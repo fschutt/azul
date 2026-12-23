@@ -18,19 +18,48 @@ static FILE: &str = "AZL_MAIL";
 pub const PER_HOUR: u64 = 200;
 pub const MOST_PER_HOUR: u64 = 100_000;
 
+/// What becomes of the mails of a preview: somebody tries a shop there, and its customers get no mail unless the owner wants it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Previews {
+    /// The app hears that they were taken, and nobody gets them.
+    #[default]
+    Hold,
+    /// They go out like the ones of the site.
+    Send,
+}
+
+impl Previews {
+    pub const ALL: [Previews; 2] = [Previews::Hold, Previews::Send];
+
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Previews::Hold => "hold",
+            Previews::Send => "send",
+        }
+    }
+
+    /// The one with this word; `None` is a word that this version does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Previews> {
+        Previews::ALL.into_iter().find(|previews| previews.word() == word)
+    }
+}
+
 /// How a site sends mail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailSettings {
     pub server: Mail,
     /// The recipients in one hour.
     pub per_hour: u64,
+    pub previews: Previews,
 }
 
 impl MailSettings {
     /// The settings as JSON; without `secrets`, the password is the word `true` when there is one.
     #[must_use]
     pub fn to_json(&self, secrets: bool) -> Value {
-        json!({ "server": self.server.to_json(secrets), "per_hour": self.per_hour })
+        json!({ "server": self.server.to_json(secrets), "per_hour": self.per_hour, "previews": self.previews.word() })
     }
 
     /// Reads the settings; a password that is `true` or left out is the one of `before` when the server and the user are the same.
@@ -48,7 +77,11 @@ impl MailSettings {
             None | Some(Value::Null) => PER_HOUR,
             Some(number) => number.as_u64().filter(|number| (1..=MOST_PER_HOUR).contains(number)).ok_or_else(|| format!("the mails in one hour are a number from 1 to {MOST_PER_HOUR}"))?,
         };
-        Ok(MailSettings { server, per_hour })
+        let previews = match value.get("previews") {
+            None | Some(Value::Null) => Previews::default(),
+            Some(word) => word.as_str().and_then(Previews::of_word).ok_or("the mails of the previews are hold or send")?,
+        };
+        Ok(MailSettings { server, per_hour, previews })
     }
 }
 

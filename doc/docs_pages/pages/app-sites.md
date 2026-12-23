@@ -72,6 +72,8 @@ azproxy mail test --site blog.example.org --to me@example.org --proxy pages
 
 AzWorkspace has the same form under Advanced on the Health page of the site.
 
+A [preview](/pages/proxy/docs/update-and-rollback) of the site sends no mails: somebody can try a shop in it, and the customers of the shop hear nothing. The app gets a good answer, and `azproxy mail status` shows how many mails there were and the last address. With `azproxy mail set --site blog.example.org --previews send --proxy pages` they go out like the ones of the site.
+
 Reach a host, such as the one of a payment provider: add `"reach": ["https://api.stripe.com"]` to `run`, and confirm the host when you deploy. `azproxy hosts --site blog.example.org --proxy pages` shows the hosts of each version, and the ones that the app asked for and did not get to.
 
 ## Reference
@@ -95,9 +97,11 @@ What the cache of answers keeps: an answer 200 to a `GET` of a visitor who is no
 
 What the proxy keeps of the database: the answers to the questions that a WordPress asks for its pages, from the second time on, up to 64 MB for a site and a tenth of the memory of the server for all sites. A write to a table makes the answers from it old, on every server of the network, and the proxy asks for them again in the background. A change by another way, such as the console of your database provider, shows after ten minutes at most, or at once with [Show changes now](/pages/proxy/docs/database). A visitor with a cart gets a page of his own that is made from these answers, and his cart itself always comes from the database. Visitors who are signed in, forms and jobs always ask the database. `azproxy status` shows how many answers are kept and how many questions they answered.
 
-What the app finds for its mails: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `SMTP_PASSWORD`, a login that is good for this app on this server and nowhere else. The login of your mail server stays with the proxy. Every mail has the sender that you set; another address that the app names becomes the address for answers. A mail has at most 25 MB and 50 recipients, and a site has a limit for one hour on each server (`--per-hour`, 200 recipients by default). `azproxy mail status` shows what became of the last mails. A mail whose end the mail server did not answer is named unknown, and the proxy sends it no second time.
+What the app finds for its mails: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` and `SMTP_PASSWORD`, a login that is good for this app on this server and nowhere else. The login of your mail server stays with the proxy. Every mail has the sender that you set; another address that the app names becomes the address for answers. A mail has at most 25 MB and 50 recipients, and a site has a limit for one hour on each server (`--per-hour`, 200 recipients by default). `azproxy mail status` shows what became of the last mails. A mail whose end the mail server did not answer is named unknown, and the proxy sends it no second time. The server functions of a site do not send mails.
 
 What the app finds for its hosts: `HTTPS_PROXY`, which curl and most libraries read by themselves, and `AZL_HOSTS` with the list. The proxy connects at port 443 to a host of the list and to no other, and only for HTTPS with that name. A name that leads to a private address or to the server itself is refused.
+
+While a new version does not start, the one before goes on answering. When azproxy starts again in that time, the app of this older version sends no mails and reaches no hosts for a few seconds.
 
 While the app starts, a request waits up to ten seconds for it, unless another server of the network can answer. The proxy asks `health.path` every ten seconds, and an app that does not answer three times in a row is started again. After a start of azproxy itself its ports open when the sites are loaded, after 20 seconds at the latest: until then a browser goes to the next address of the name. azproxy and azrun tell systemd that they answer, and one that hangs for 90 seconds is started again.
 

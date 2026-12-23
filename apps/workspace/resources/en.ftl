@@ -4736,6 +4736,35 @@ azworkspace-advdb-saved = Saved on every server.
 azworkspace-advdb-missed = { $servers } missed the change: { $why }
 azworkspace-advdb-range = { $name } is a number from { $least } to { $most }.
 
+# Why a server did not do something (ws_answer.rs): a text of its own, and the end of "missed the change: …"
+azworkspace-answer-unreachable = Cannot be reached
+azworkspace-answer-silent = Does not answer
+azworkspace-answer-unreadable = Unknown answer
+azworkspace-answer-old = Its azproxy is too old. Update the server.
+azworkspace-answer-needs-database = The website needs a database
+azworkspace-answer-no-site = The website is not there
+azworkspace-answer-no-version = The version is not there
+azworkspace-answer-no-server = azproxy does not run there
+azworkspace-answer-preparing = The pages are still being made
+azworkspace-answer-not-yet = Still shows the version before
+azworkspace-answer-not-seen = Not known which version it shows
+azworkspace-answer-not-held-back = New versions go live at once there
+azworkspace-answer-not-for-it = Not meant for this server
+azworkspace-answer-no-database = The website has no database there
+azworkspace-answer-database = The database does not answer or refuses the login
+azworkspace-answer-statements = Approved queries do not run
+azworkspace-answer-statements-unasked = Not known whether the approved queries run
+azworkspace-answer-secrets = Secrets of the website are still there
+azworkspace-answer-log = The log was changed by somebody else
+azworkspace-answer-busy = Another change is running there
+azworkspace-answer-mail-refused = Refused. Check the mail server, the user and the sender.
+azworkspace-answer-stranger = This computer does not know the server
+azworkspace-answer-refused = Refused: { $why }
+azworkspace-answer-failed = Failed: { $why }
+azworkspace-answer-unreached = Not reached: { $why }
+azworkspace-answer-not-known = Not known: { $why }
+azworkspace-answer-not-asked = Not asked: { $why }
+
 # Site: Advanced
 azworkspace-busy-outside = Changing the mail server
 azworkspace-busy-outside-test = Sending the test mail
@@ -4755,6 +4784,12 @@ azworkspace-outside-from-ph = shop@example.org
 azworkspace-outside-per-hour = Recipients per hour and server
 azworkspace-outside-per-hour-ph = 200
 azworkspace-outside-per-hour-range = Recipients per hour are a number from 1 to { $most }.
+azworkspace-outside-previews = Send mails from previews
+azworkspace-outside-previews-too = previews too
+azworkspace-outside-kept-back = { $count ->
+    [one] One mail from previews not sent, to { $to }
+   *[other] { $count } mails from previews not sent, the last to { $to }
+}
 azworkspace-outside-save = Save
 azworkspace-outside-saved = Mail server saved on every server.
 azworkspace-outside-off = Remove
@@ -4770,6 +4805,7 @@ azworkspace-outside-missing = Mail server and sender are needed.
 azworkspace-outside-save-first = Save first: the test uses what is saved.
 azworkspace-outside-no-address = Type a mail address for the test.
 azworkspace-outside-sent = Sent
+azworkspace-outside-held = Preview, not sent
 azworkspace-outside-refused = Refused by the mail server
 azworkspace-outside-refused-here = Not a valid mail
 azworkspace-outside-away = Mail server does not answer

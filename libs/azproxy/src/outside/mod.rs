@@ -9,9 +9,13 @@
 //! All apps of a server share the loopback of the runner, so a door asks for the password that only the app of its site was given. It is
 //! made of a key that stays with the proxy and of the number of the version, so the proxy knows which version asks.
 //!
+//! The mails of a preview go nowhere, unless the owner wants them to ([`settings::Previews`], [`held`]). What is a preview is read from what the
+//! visitors are shown at that moment ([`crate::server::OnShow`]).
+//!
 //! What became of each mail is an [`outcome::Outcome`], and one line in the log of the site, with the domains of its recipients.
 
 pub mod command;
+mod held;
 pub mod hosts;
 pub mod hosts_command;
 pub mod outcome;
@@ -46,7 +50,7 @@ use crate::{
         audit::{self, AuditEvent, AuditLog, Decision},
         service::made_secret,
     },
-    server::Shared,
+    server::{OnShow, Shared, Stands},
     site::Site,
     store::Store,
     visitor::{
@@ -136,7 +140,7 @@ fn without_addresses(words: &str) -> String {
 fn event_of(host: &str, over: &Over) -> AuditEvent {
     let decision = match &over.outcome {
         Outcome::Sent { .. } => Decision::Allow,
-        Outcome::Refused(No::Door(_)) | Outcome::NotSetUp | Outcome::LimitReached(Limit::Recipients | Limit::Size) => Decision::Deny,
+        Outcome::Held { .. } | Outcome::Refused(No::Door(_)) | Outcome::NotSetUp | Outcome::LimitReached(Limit::Recipients | Limit::Size) => Decision::Deny,
         Outcome::LimitReached(Limit::Hour) => Decision::Busy,
         Outcome::Refused(No::Server { .. }) | Outcome::Away { .. } | Outcome::Unreadable { .. } | Outcome::Unknown { .. } | Outcome::GivenUp => Decision::Error,
     };
@@ -163,10 +167,12 @@ fn line_of(host: &str, over: &Over) -> String {
 }
 
 /// A version whose app may use the doors.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Version {
     /// When it was on the site last.
     last: u64,
+    /// How it stood then.
+    stands: Stands,
     /// The hosts that its app reaches.
     hosts: Vec<String>,
 }
@@ -177,6 +183,7 @@ struct Versions {
     seen: Arc<RwLock<BTreeMap<u64, Version>>>,
     /// The one that the runner has live ([`Shared::answering`]): it answers for the site, whatever the proxy wants to show.
     answering: Arc<AtomicU64>,
+    on_show: OnShow,
 }
 
 impl Versions {
@@ -184,14 +191,26 @@ impl Versions {
         (version != 0 && self.answering.load(Ordering::Relaxed) == version) || self.seen.read().unwrap_or_else(PoisonError::into_inner).contains_key(&version)
     }
 
+    /// How a version stands at this moment, and not at the last look: a preview that has just gone live has real customers.
+    fn stands(&self, version: u64, now: u64) -> Stands {
+        if version != 0 && self.answering.load(Ordering::Relaxed) == version {
+            return Stands::OnSite;
+        }
+        // The last requests of one that has left are the ones of before. One that nobody knows sends nothing.
+        self.on_show.stands(version, now).or_else(|| self.seen.read().unwrap_or_else(PoisonError::into_inner).get(&version).map(|one| one.stands)).unwrap_or(Stands::Preview)
+    }
+
     /// The versions that are on the site now. The others stay for a while.
     /// `hosts` gives the ones of a version that is in none of the pictures: after a new start only its folder has them.
-    fn note(&self, shown: &[(u64, Vec<String>)], now: u64, hosts: &dyn Fn(u64) -> Vec<String>) {
+    fn note(&self, shown: &[(u64, Stands, Vec<String>)], now: u64, hosts: &dyn Fn(u64) -> Vec<String>) {
         let mut seen = self.seen.write().unwrap_or_else(PoisonError::into_inner);
-        seen.extend(shown.iter().map(|(version, hosts)| (*version, Version { last: now, hosts: hosts.clone() })));
+        seen.extend(shown.iter().map(|(version, stands, hosts)| (*version, Version { last: now, stands: *stands, hosts: hosts.clone() })));
         match self.answering.load(Ordering::Relaxed) {
             0 => {}
-            version => seen.entry(version).or_insert_with(|| Version { last: now, hosts: hosts(version) }).last = now,
+            version => {
+                let one = seen.entry(version).or_insert_with(|| Version { last: now, stands: Stands::OnSite, hosts: hosts(version) });
+                (one.last, one.stands) = (now, Stands::OnSite);
+            }
         }
         seen.retain(|_, version| now.saturating_sub(version.last) <= STAYS);
     }
@@ -224,8 +243,8 @@ pub struct Service {
 impl Service {
     /// One look, before the one at the app: the doors are open while the site has an app.
     pub fn look(&mut self, store: &Store, shared: &Shared, group: Option<u32>, now: u64, log: &mut dyn FnMut(&str)) {
-        let shown = app::shown(shared, now);
-        let Some(host) = shown.first().and_then(|site| app::host_of(site)) else {
+        let shown = app::standing(shared, now);
+        let Some(host) = shown.first().and_then(|(site, _)| app::host_of(site)) else {
             // A site that is still being loaded has no version yet: nothing is taken away from it.
             if shared.get().is_some() {
                 // The list of the owner may be the one of an app that was here before.
@@ -252,8 +271,8 @@ impl Service {
             self.say(why.join("; "), log);
             return;
         }
-        self.versions.answering = Arc::clone(&shared.answering);
-        self.versions.note(&shown.iter().map(|site| (site.version, hosts_of(site).to_vec())).collect::<Vec<_>>(), now, &|version| hosts_on_disk(store, version));
+        (self.versions.answering, self.versions.on_show) = (Arc::clone(&shared.answering), shared.on_show());
+        self.versions.note(&shown.iter().map(|(site, stands)| (site.version, *stands, hosts_of(site).to_vec())).collect::<Vec<_>>(), now, &|version| hosts_on_disk(store, version));
         why.extend(self.note(store).err());
         if !self.mail.as_ref().is_some_and(Door::in_place) {
             // The one before closes first: it may be the same socket.
@@ -323,13 +342,21 @@ impl Service {
         let (root, of_stand, of_over, lines) = (store.proxy_root().to_path_buf(), self.host.clone(), self.host.clone(), Arc::clone(&counts));
         let away = Arc::new(Mutex::new(None));
         let known_away = Arc::clone(&away);
+        let (versions, held_in, counting) = (self.versions.clone(), store.clone(), Mutex::new(()));
         let desk = Desk {
             site: self.host.clone(),
             login: self.login("mail"),
             stand: Arc::new(move || settings::stand(&root, &of_stand)),
+            stands: Arc::new(move |version| versions.stands(version, crate::clock::now())),
             away: Arc::new(move |server| away_lately(&known_away, server, Instant::now())),
             open: Arc::new(move |server| noted(&away, server, Handing::open(server, &|| mail_tls(&server.host)))),
             over: Arc::new(move |over| {
+                if let Outcome::Held { to } = &over.outcome {
+                    let _one = counting.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Err(why) = held::add(&held_in, over.version, to, crate::clock::now()) {
+                        eprintln!("azproxy: {of_over}: a mail of a preview is not counted: {}", why.message);
+                    }
+                }
                 if !is_written(&of_over, &lines, &over.outcome, now_ms()) {
                     return;
                 }
@@ -443,7 +470,7 @@ impl Lately {
 fn is_written(host: &str, lines: &Counts, outcome: &Outcome, now_ms: u64) -> bool {
     match outcome {
         Outcome::Sent { .. } | Outcome::Unknown { .. } => true,
-        Outcome::Refused(_) | Outcome::Away { .. } | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::GivenUp => {
+        Outcome::Held { .. } | Outcome::Refused(_) | Outcome::Away { .. } | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::GivenUp => {
             let fits = lines.spend("line", 1, &[(Who::Site, LINES)], now_ms).is_ok();
             if !fits && lines.spend("left out", 1, &[(Who::Site, smtp::hour_of(1))], now_ms).is_ok() {
                 eprintln!("azproxy: {host}: more than {} mails were not sent in this hour: the others of them have no line", LINES.most);

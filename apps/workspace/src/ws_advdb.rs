@@ -4,7 +4,10 @@ use azproxy::outcome::{may_have, Answer, Cause};
 use azworkspace_core::words::Words;
 use serde_json::Value;
 
-use crate::ws_site_backend::{Said, SiteBackend};
+use crate::{
+    ws_answer,
+    ws_site_backend::{Said, SiteBackend},
+};
 
 /// The setting of a relay that is shown.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -157,7 +160,7 @@ fn first(said: &[Said]) -> Result<&Value, Words> {
     for one in said {
         match &one.answer {
             Answer::Done(value) | Answer::Partly { did: value, .. } => return Ok(value),
-            Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => why = why.or_else(|| one.answer.trouble()),
+            Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => why = why.or_else(|| ws_answer::why(&one.answer)),
         }
     }
     Err(why.map_or_else(|| Words::new("azworkspace-pages-backend-unreachable"), |why| Words::new("azworkspace-site-failed").arg("why", why)))
@@ -170,7 +173,7 @@ pub(crate) fn missed(said: &[Said]) -> Option<Words> {
     if !open.is_empty() {
         return Some(Words::new("azworkspace-databases-unsure").arg("servers", open.join(", ")));
     }
-    let troubles: Vec<(&str, String)> = said.iter().filter_map(|one| Some((one.server.as_str(), one.answer.trouble()?))).collect();
+    let troubles: Vec<(&str, String)> = said.iter().filter_map(|one| Some((one.server.as_str(), ws_answer::why(&one.answer)?))).collect();
     let (_, why) = troubles.first()?;
     let names: Vec<&str> = troubles.iter().map(|(server, _)| *server).collect();
     Some(Words::new("azworkspace-advdb-missed").arg("servers", names.join(", ")).arg("why", why.as_str()))

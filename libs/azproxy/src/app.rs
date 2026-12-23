@@ -68,7 +68,7 @@ use crate::{
         store::{load_config, relay_dir_for, RelayMode},
     },
     rollout::{self, Chosen, Visit},
-    server::{Mode, Shared, Wire},
+    server::{Mode, Shared, Stands, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site},
     sites::{Route, Sites},
@@ -223,6 +223,15 @@ fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
 /// The versions of the site with a program that visitors can be shown now ([`wanted`]).
 pub(crate) fn shown(shared: &Shared, now: u64) -> Vec<Arc<Site>> {
     wanted(shared, now).into_iter().map(|(site, _)| site).collect()
+}
+
+/// [`shown`], with how each of them stands.
+pub(crate) fn standing(shared: &Shared, now: u64) -> Vec<(Arc<Site>, Stands)> {
+    let stands = |mode| match mode {
+        AppMode::Live | AppMode::Candidate => Stands::OnSite,
+        AppMode::Preview => Stands::Preview,
+    };
+    wanted(shared, now).into_iter().map(|(site, mode)| (site, stands(mode))).collect()
 }
 
 /// External DB credentials/URLs are never auto-generated; they must be set: `azproxy set --site HOST --secret NAME --network NAME`.

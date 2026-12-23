@@ -53,11 +53,11 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// The version that is live and the picture of a rollout, shared between the listener and the thread that looks at the place.
 #[derive(Debug, Default)]
 pub struct Shared {
-    site: RwLock<Option<Arc<Site>>>,
+    site: Arc<RwLock<Option<Arc<Site>>>>,
     /// The version that was live before this one, loaded still: a page that a visitor got from a proxy that was behind names hashed
     /// files of that version, and the visitor's next requests may reach a proxy that has moved on ([`Shared::older`]).
     previous: RwLock<Option<Arc<Site>>>,
-    picture: RwLock<Arc<Picture>>,
+    picture: Arc<RwLock<Arc<Picture>>>,
     /// Who may visit the site: its sign-in settings, the sessions and the tokens.
     pub visitor: Arc<crate::visitor::Visitor>,
     /// The pages of the site that are answered from memory.
@@ -96,13 +96,48 @@ pub struct Shared {
     pub(crate) loads: Mutex<()>,
 }
 
+/// What the visitors are shown at this moment, for a part that has to know it between two looks of the loop ([`Shared::on_show`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OnShow {
+    site: Arc<RwLock<Option<Arc<Site>>>>,
+    picture: Arc<RwLock<Arc<Picture>>>,
+}
+
+impl OnShow {
+    /// How a version is shown at `now` (seconds since 1970), in the order of [`crate::app`]: the live one and both versions of a share stand on
+    /// the site, also when a preview names them. `None` for a version that no visitor is shown.
+    pub(crate) fn stands(&self, version: u64, now: u64) -> Option<Stands> {
+        let is_it = |site: &Arc<Site>| site.version == version;
+        if self.site.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(is_it) {
+            return Some(Stands::OnSite);
+        }
+        let picture = Arc::clone(&self.picture.read().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if picture.split.as_ref().is_some_and(|split| is_it(&split.old) || is_it(&split.new)) {
+            return Some(Stands::OnSite);
+        }
+        picture.previews.iter().any(|preview| preview.until > now && is_it(&preview.site)).then_some(Stands::Preview)
+    }
+}
+
+/// How a version stands: for all visitors, or for the ones with the link of a preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stands {
+    OnSite,
+    Preview,
+}
+
 impl Shared {
+    /// What the visitors are shown, to ask for at any time.
+    pub(crate) fn on_show(&self) -> OnShow {
+        OnShow { site: Arc::clone(&self.site), picture: Arc::clone(&self.picture) }
+    }
+
     #[must_use]
     pub fn new(site: Option<Site>) -> Shared {
         let shared = Shared {
-            site: RwLock::new(site.map(Arc::new)),
+            site: Arc::new(RwLock::new(site.map(Arc::new))),
             previous: RwLock::new(None),
-            picture: RwLock::new(Arc::new(Picture::default())),
+            picture: Arc::default(),
             visitor: Arc::default(),
             kept: Arc::default(),
             showing: Mutex::default(),

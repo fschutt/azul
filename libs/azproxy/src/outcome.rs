@@ -25,6 +25,8 @@ pub const NO_DATABASE: &str = "no-database";
 pub const DATABASE_CHECK: &str = "database-check";
 /// The code of a log that was changed.
 pub const LOG_BROKEN: &str = "log-broken";
+/// The code of the settings of a mail server that cannot be right.
+pub const MAIL_REFUSED: &str = "mail-refused";
 /// The code of a server whose azproxy does not know the command.
 pub const TOO_OLD: &str = "server-too-old";
 
@@ -77,6 +79,8 @@ pub enum Cause {
     AccessUnsure,
     /// The visitors of the site have to sign in, and the server has no settings for it.
     AccessMissing,
+    /// The settings of a mail server cannot be right.
+    MailRefused,
     /// This computer has no record of the server and cannot ask it.
     Stranger,
     /// A failure that ends a command and that no reader of a row acts on. Its word goes to scripts as it is, and a program that finds it treats
@@ -106,6 +110,7 @@ impl Cause {
             TOO_OLD => Cause::TooOld,
             "access-unsure" => Cause::AccessUnsure,
             "access-missing" => Cause::AccessMissing,
+            MAIL_REFUSED => Cause::MailRefused,
             other => Cause::Unlisted(other.to_string()),
         }
     }
@@ -145,6 +150,7 @@ impl answer::Cause for Cause {
             Cause::Busy => "server-busy",
             Cause::AccessUnsure => "access-unsure",
             Cause::AccessMissing => "access-missing",
+            Cause::MailRefused => MAIL_REFUSED,
             Cause::Stranger => "unknown-server",
             Cause::Unlisted(code) => code,
         }

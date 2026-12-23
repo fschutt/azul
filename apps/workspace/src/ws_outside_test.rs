@@ -55,7 +55,7 @@ impl SiteBackend for Two {
 }
 
 fn set_on(host: &str) -> Value {
-    json!({ "ok": true, "is": "set", "settings": { "server": { "host": host, "port": 587, "user": "u", "password": true, "from": "shop@example.org" }, "per_hour": 200 }, "last": [] })
+    json!({ "ok": true, "is": "set", "settings": { "server": { "host": host, "port": 587, "user": "u", "password": true, "from": "shop@example.org" }, "per_hour": 200, "previews": "hold" }, "last": [], "held": [] })
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn a_password_is_sent_once_and_only_when_one_is_typed() {
     let mut st = opened(&SampleSite::new(1_800_000_000, false));
     assert_eq!(st.text(OutField::Host), "smtp.example.org");
     let (words, password) = words_of(update(&mut st, OutAct::Save, true).unwrap());
-    assert_eq!(words, ["set", "--host=smtp.example.org", "--port=587", "--from=shop@example.org", "--per-hour=200", "--user=shop@example.org", "--keep-password"]);
+    assert_eq!(words, ["set", "--host=smtp.example.org", "--port=587", "--from=shop@example.org", "--per-hour=200", "--previews=hold", "--user=shop@example.org", "--keep-password"]);
     assert_eq!(password, None);
     st.set(OutField::Password, "geheim");
     assert!(!format!("{st:?}").contains("geheim"));
@@ -75,6 +75,32 @@ fn a_password_is_sent_once_and_only_when_one_is_typed() {
     let answer = run(&SampleSite::new(1_800_000_000, false), &main_only(), HOST, call.unwrap());
     assert_eq!(apply(&mut st, HOST, answer), None);
     assert!(st.text(OutField::Password).is_empty(), "the servers have it");
+}
+
+#[test]
+fn the_mails_of_the_previews_go_out_only_when_the_switch_is_on_and_saved() {
+    let backend = SampleSite::new(1_800_000_000, false);
+    let mut st = opened(&backend);
+    assert_eq!(st.previews(), Previews::Hold);
+    assert_eq!(update(&mut st, OutAct::Previews, false).unwrap_err().key, "azworkspace-pages-not-allowed");
+    assert!(update(&mut st, OutAct::Previews, true).unwrap().is_none(), "nothing is asked before it is saved");
+    assert_eq!((st.previews(), update(&mut st, OutAct::Test, true).unwrap_err().key.as_str()), (Previews::Send, "azworkspace-outside-save-first"));
+    let call = update(&mut st, OutAct::Save, true).unwrap().unwrap();
+    assert!(words_of(Some(call.clone())).0.contains(&"--previews=send".to_string()));
+    assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
+    assert!(matches!(st.held.as_ref().unwrap().one(), Some(Stand::Set(server)) if server.previews == Previews::Send));
+    assert!(update(&mut st, OutAct::Previews, true).unwrap().is_none());
+    assert_eq!(st.previews(), Previews::Hold);
+}
+
+#[test]
+fn the_mails_of_previews_that_went_to_nobody_are_counted_over_all_servers() {
+    let one = json!({ "held": [{ "version": 8, "mails": 2, "at": 50, "to": "anna@example.net" }, { "version": 7, "mails": 1, "at": 40, "to": "bob@example.net" }] });
+    let two = json!({ "held": [{ "version": 8, "mails": 4, "at": 60, "to": "carla@example.net" }] });
+    assert_eq!(kept_back(&[&one, &two]), Some(KeptBack { mails: 7, at: 60, to: "carla@example.net".to_string() }));
+    assert_eq!((kept_back(&[&json!({ "held": [] })]), kept_back(&[])), (None, None));
+    let st = opened(&SampleSite::new(1_800_000_000, false));
+    assert_eq!(st.held.unwrap().kept_back, Some(KeptBack { mails: 4, at: 1_800_000_000 - 900, to: "anna@example.net".to_string() }));
 }
 
 #[test]
@@ -144,7 +170,7 @@ fn the_hosts_of_the_app_are_the_ones_of_every_version_and_server() {
     let said = |versions: Value, refused: Value| Said { server: "pages-1".to_string(), answer: Answer::Done(json!({ "ok": true, "versions": versions, "refused": refused })) };
     let silent = Said { server: "pages-2".to_string(), answer: Answer::Failed(Reason::new(Cause::NoServer, "no route")) };
     let heard = |said: Vec<Said>| Heard { said, silent: Vec::new() };
-    let no_route = ("pages-2".to_string(), Trouble::Server("failed: no route".to_string()));
+    let no_route = ("pages-2".to_string(), Trouble::Known(Words::new("azworkspace-answer-no-server")));
     assert_eq!(reach_of(&heard(vec![silent.clone()])), Reach::Silent(vec![no_route.clone()]));
     assert_eq!(reach_of(&heard(Vec::new())), Reach::NotKnown);
     let one = said(json!([{ "version": 3, "hosts": ["api.example.org"] }, { "version": 4, "hosts": ["api.example.org", "pay.example.org"] }]), json!([{ "at": 5, "host": "a.example.org", "is": "not-listed" }]));
@@ -169,12 +195,12 @@ fn a_server_that_does_not_answer_is_shown() {
     });
     let mut st = opened(&backend);
     let held = st.held.clone().unwrap();
-    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: Trouble::Server("failed: no route".to_string()) }), 1));
+    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: Trouble::Known(Words::new("azworkspace-answer-no-server")) }), 1));
     st.set(OutField::To, "me@example.org");
     let call = update(&mut st, OutAct::Test, true).unwrap().unwrap();
     assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
     let Told::Tried(all) = &st.told[HOST] else { panic!() };
-    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked(Trouble::Server("failed: no route".to_string()))));
+    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked(Trouble::Known(Words::new("azworkspace-answer-no-server")))));
 }
 
 /// The connection broke after the server was asked for a mail: nobody says that it failed, or somebody sends it twice.
@@ -182,7 +208,8 @@ fn a_server_that_does_not_answer_is_shown() {
 fn a_test_mail_without_an_answer_may_be_sent() {
     let row = |answer: Answer<Value>| tried(Said { server: "pages-1".to_string(), answer }).1;
     let reason = || Reason::new(Cause::NoServer, "it broke");
-    assert_eq!(row(Answer::NoAnswer { sent: Sent::Maybe, reason: reason() }), Tried::Became(Became::Known(Kind::Unknown), "it broke".to_string()));
+    let lost = Tried::Lost(Words::new("azworkspace-answer-no-server"));
+    assert_eq!((row(Answer::NoAnswer { sent: Sent::Maybe, reason: reason() }), row(Answer::NotKnown(reason()))), (lost.clone(), lost));
     assert!(matches!(row(Answer::NoAnswer { sent: Sent::No, reason: reason() }), Tried::NotAsked(_)));
     let left = vec![azproxy::outcome::Left::Undone(reason())];
     assert_eq!(row(Answer::Partly { did: json!({ "outcome": { "is": "refused-by-server", "words": "535" } }), left }), Tried::Became(Became::Known(Kind::RefusedByServer), "535".to_string()));
@@ -224,6 +251,13 @@ fn what_was_typed_for_one_site_never_reaches_another() {
 fn a_status_that_is_not_known_or_not_readable_is_no_empty_form() {
     assert_eq!(stand_of(&json!({ "is": "parked" })), Stand::NotKnown);
     assert_eq!(stand_of(&json!({ "is": "set" })), Stand::NotKnown);
+    // Nobody is told that a preview sends nothing when that is not known.
+    for word in [json!("maybe"), Value::Null] {
+        let mut odd = set_on("smtp.example.org");
+        assert!(matches!(stand_of(&odd), Stand::Set(_)));
+        odd["settings"]["previews"] = word;
+        assert_eq!(stand_of(&odd), Stand::NotKnown);
+    }
     assert_eq!(stand_of(&json!({ "is": "unreadable", "message": "damaged" })), Stand::Unreadable { why: "damaged".to_string() });
 }
 
@@ -234,5 +268,5 @@ fn the_answers_of_azproxy_are_understood() {
     let settings = azproxy::outside::settings::MailSettings::from_json(&written, None).unwrap();
     let answer = json!({ "is": "set", "settings": settings.to_json(false), "last": [] });
     assert!(!answer.to_string().contains("geheim"));
-    assert_eq!(stand_of(&answer), Stand::Set(MailServer { host: "smtp.example.org".to_string(), port: 465, user: "u".to_string(), from: "shop@example.org".to_string(), per_hour: 200 }));
+    assert_eq!(stand_of(&answer), Stand::Set(MailServer { host: "smtp.example.org".to_string(), port: 465, user: "u".to_string(), from: "shop@example.org".to_string(), per_hour: 200, previews: Previews::Hold }));
 }

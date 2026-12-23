@@ -152,6 +152,7 @@ mod ws_move_fakes;
 mod ws_nav;
 mod ws_databases;
 mod ws_advdb;
+mod ws_answer;
 mod ws_advdb_ui;
 mod ws_host_site;
 mod ws_sign_out;

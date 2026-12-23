@@ -75,3 +75,19 @@ fn settings_that_cannot_be_right_are_refused() {
     value["per_hour"] = Value::Null;
     assert_eq!(MailSettings::from_json(&value, None).unwrap().per_hour, PER_HOUR);
 }
+
+#[test]
+fn the_mails_of_a_preview_go_out_only_when_the_owner_says_so() {
+    let mut value = given(Value::Null, Value::Null);
+    assert_eq!(MailSettings::from_json(&value, None).unwrap().previews, Previews::Hold);
+    for previews in Previews::ALL {
+        value["previews"] = json!(previews.word());
+        let settings = MailSettings::from_json(&value, None).unwrap();
+        assert_eq!(settings.previews, previews);
+        assert_eq!(MailSettings::from_json(&settings.to_json(true), None).unwrap(), settings);
+    }
+    for word in [json!("sent"), json!(true), json!("")] {
+        value["previews"] = word;
+        assert!(MailSettings::from_json(&value, None).is_err(), "{value}");
+    }
+}

@@ -53,14 +53,18 @@ fn s(text: &str) -> AzString {
 }
 
 /// `words` in the language of the window: its key with its arguments (a number stays a number, so
-/// that a plural is chosen).
+/// that a plural is chosen, and a key of this app is said, too: a worker has no language).
 #[must_use]
 pub(crate) fn say(words: &Words) -> String {
     let args: Vec<(&str, Arg)> = words
         .args
         .iter()
         .map(|(name, value)| {
-            let arg = value.parse::<i64>().map_or_else(|_| Arg::from(value.as_str()), Arg::from);
+            let arg = if value.starts_with("azworkspace-") && azul_appkit::l10n::is_key(value) {
+                Arg::word(value, value)
+            } else {
+                value.parse::<i64>().map_or_else(|_| Arg::from(value.as_str()), Arg::from)
+            };
             (name.as_str(), arg)
         })
         .collect();

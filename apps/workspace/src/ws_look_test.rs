@@ -10,6 +10,9 @@ fn words_are_said_in_english_with_their_arguments_and_a_number_stays_a_number() 
     assert_eq!(say(&Words::new("azworkspace-line-updates").arg("count", 1)), "One app has an update.");
     assert_eq!(say(&Words::new("azworkspace-line-updates").arg("count", 3)), "3 apps have an update.");
     assert_eq!(say(&Words::new("azworkspace-ssh-unreachable").arg("host", "203.0.113.10")), "203.0.113.10 did not answer.");
+    // A key as an argument is a word of the window; a name that only looks like one stays.
+    assert_eq!(say(&Words::new("azworkspace-ssh-unreachable").arg("host", "azworkspace-answer-old")), "Its azproxy is too old. Update the server. did not answer.");
+    assert_eq!(say(&Words::new("azworkspace-ssh-unreachable").arg("host", "azworkspace-1.example.org")), "azworkspace-1.example.org did not answer.");
 }
 
 #[test]

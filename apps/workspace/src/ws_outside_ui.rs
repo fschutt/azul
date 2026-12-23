@@ -5,7 +5,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azproxy::outside::{hosts, outcome::Kind};
+use azproxy::outside::{hosts, outcome::Kind, settings::Previews};
 use azworkspace_core::{admin_model::Workspace, checks::Level};
 
 use crate::{
@@ -14,7 +14,8 @@ use crate::{
     ws_actions::Act,
     ws_groups_ui::gbutton,
     ws_look::{ago_seconds, button, card, controls, danger, dot, field, heading, muted, plain, say, secret_field},
-    ws_outside::{Became, Held, Line, NotReached, OutAct, OutField, OutUi, Reach, Stand, Told, Tried, Trouble, Why},
+    ws_outside::{Became, Held, KeptBack, Line, NotReached, OutAct, OutField, OutUi, Reach, Stand, Told, Tried, Trouble, Why},
+    ws_runners_ui::switch,
     ws_site::{Site, SiteAct, SiteUi},
 };
 
@@ -28,6 +29,7 @@ fn act(a: OutAct) -> Act {
 fn became(became: Became) -> (Level, &'static str) {
     match became {
         Became::Known(Kind::Sent) => (Level::Ok, "azworkspace-outside-sent"),
+        Became::Known(Kind::Held) => (Level::Warn, "azworkspace-outside-held"),
         Became::Known(Kind::RefusedHere) => (Level::Fail, "azworkspace-outside-refused-here"),
         Became::Known(Kind::RefusedByServer) => (Level::Fail, "azworkspace-outside-refused"),
         Became::Known(Kind::Away) => (Level::Fail, "azworkspace-outside-away"),
@@ -49,8 +51,7 @@ fn with_words(what: &str, words: &str) -> String {
 
 fn trouble(why: &Trouble) -> String {
     match why {
-        Trouble::Server(words) => words.clone(),
-        Trouble::Network(words) => say(words),
+        Trouble::Known(words) => say(words),
         Trouble::Unread => t("azworkspace-outside-not-known"),
     }
 }
@@ -62,7 +63,10 @@ fn line(level: Level, text: &str) -> Dom {
 fn stand(stand: &Stand) -> (Level, String) {
     match stand {
         Stand::NotSetUp => (Level::Warn, t("azworkspace-outside-none")),
-        Stand::Set(server) => (Level::Ok, format!("{}:{}, {}", server.host, server.port, server.from)),
+        Stand::Set(server) => {
+            let words = format!("{}:{}, {}", server.host, server.port, server.from);
+            (Level::Ok, if is_on(server.previews) { format!("{words}, {}", t("azworkspace-outside-previews-too")) } else { words })
+        }
         Stand::Unreadable { why } => (Level::Fail, with_words(&t("azworkspace-outside-unreadable"), why)),
         Stand::NotKnown => (Level::Warn, t("azworkspace-outside-not-known")),
         Stand::Silent { why } => (Level::Fail, trouble(why)),
@@ -98,6 +102,7 @@ fn told(told: &Told) -> Dom {
                     let (level, key) = became(*what);
                     line(level, &format!("{server}: {}", with_words(&t(key), words)))
                 }
+                Tried::Lost(why) => line(Level::Warn, &format!("{server}: {}", with_words(&t("azworkspace-outside-unknown"), &say(why)))),
                 Tried::NotAsked(why) => line(Level::Fail, &format!("{server}: {}", trouble(why))),
             })
             .collect(),
@@ -116,6 +121,20 @@ fn last(lines: &[Line], now: u64) -> Dom {
         })
         .collect();
     pieces::column("gap: 4px; min-width: 0px;", rows).with_id("workspace-outside-last")
+}
+
+/// How many mails of previews went to nobody, and the last address.
+fn kept_back(one: &KeptBack, now: u64) -> Dom {
+    let what = t_args("azworkspace-outside-kept-back", &[("count", Arg::from(one.mails)), ("to", Arg::from(one.to.as_str()))]);
+    line(Level::Warn, &format!("{what}, {}", ago_seconds(now.saturating_sub(one.at)))).with_id("workspace-outside-kept-back")
+}
+
+/// Whether the switch for the mails of the previews is on.
+const fn is_on(previews: Previews) -> bool {
+    match previews {
+        Previews::Hold => false,
+        Previews::Send => true,
+    }
 }
 
 /// The words for a host that the app did not get to.
@@ -180,8 +199,10 @@ fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not
             ],
         )
         .with_id("workspace-outside-form"),
+        switch(app, "workspace-outside-previews", &t("azworkspace-outside-previews"), is_on(st.previews()), act(OutAct::Previews), may),
         controls(buttons),
     ];
+    rows.extend(held.kept_back.as_ref().map(|one| kept_back(one, f.now)));
     if held.server().is_some() {
         rows.push(pieces::flex_row(
             "gap: 10px; flex-wrap: wrap; align-items: flex-end; min-width: 0px;",

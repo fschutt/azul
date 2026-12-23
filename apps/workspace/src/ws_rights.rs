@@ -103,7 +103,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Databases(_) => servers(DATABASES),
         Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look) | SiteAct::Out(OutAct::Toggle | OutAct::Look)) => Need::Person,
         Act::Site(SiteAct::Adv(_)) => servers(DATABASES),
-        Act::Site(SiteAct::Refresh | SiteAct::Out(OutAct::Save | OutAct::Off | OutAct::Test)) => servers(PAGES),
+        Act::Site(SiteAct::Refresh | SiteAct::Out(OutAct::Previews | OutAct::Save | OutAct::Off | OutAct::Test)) => servers(PAGES),
         Act::Site(SiteAct::Keys(KeysAct::Look | KeysAct::CopyShown)) => Need::Person,
         Act::Site(SiteAct::Keys(_)) => servers(PAGES),
         Act::Deploy(DeployAct::Look | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,

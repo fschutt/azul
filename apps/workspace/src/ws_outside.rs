@@ -12,7 +12,7 @@ use azproxy::{
     outside::{
         hosts,
         outcome::Kind,
-        settings::{Is, MOST_PER_HOUR},
+        settings::{Is, Previews, MOST_PER_HOUR},
     },
 };
 use azworkspace_core::{stalwart_plan::Secret, words::Words};
@@ -20,6 +20,7 @@ use serde_json::Value;
 
 use crate::{
     ws_advdb::missed,
+    ws_answer,
     ws_site_backend::{Said, SiteBackend},
 };
 
@@ -41,6 +42,8 @@ pub(crate) struct MailServer {
     pub(crate) user: String,
     pub(crate) from: String,
     pub(crate) per_hour: u64,
+    /// What becomes of the mails of the previews of the site.
+    pub(crate) previews: Previews,
 }
 
 /// How the mail of the site stands on one server.
@@ -80,6 +83,15 @@ pub(crate) struct Line {
     pub(crate) refused: u64,
 }
 
+/// The mails of previews that went to nobody, of all servers together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KeptBack {
+    pub(crate) mails: u64,
+    /// The newest of them: when it came, and the address of its last recipient.
+    pub(crate) at: u64,
+    pub(crate) to: String,
+}
+
 /// Why the app did not get to a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Why {
@@ -113,6 +125,7 @@ pub(crate) struct Held {
     pub(crate) stands: Vec<(String, Stand)>,
     /// The newest mails of all servers.
     pub(crate) last: Vec<Line>,
+    pub(crate) kept_back: Option<KeptBack>,
     pub(crate) reach: Reach,
 }
 
@@ -157,6 +170,8 @@ pub(crate) enum OutAct {
     /// Opens or closes the part.
     Toggle,
     Look,
+    /// The mails of the previews go out, or they do not: a switch of the form.
+    Previews,
     Save,
     /// Takes the mail server away.
     Off,
@@ -172,6 +187,7 @@ pub(crate) struct Form {
     password: Secret,
     from: String,
     per_hour: String,
+    previews: Previews,
     to: String,
 }
 
@@ -179,7 +195,7 @@ impl Form {
     fn of(server: Option<&MailServer>, to: String) -> Form {
         let (port, per_hour) = server.map_or((587, azproxy::outside::settings::PER_HOUR), |server| (server.port, server.per_hour));
         let server = server.cloned().unwrap_or_default();
-        Form { host: server.host, port: port.to_string(), user: server.user, password: Secret::new(""), from: server.from, per_hour: per_hour.to_string(), to }
+        Form { host: server.host, port: port.to_string(), user: server.user, password: Secret::new(""), from: server.from, per_hour: per_hour.to_string(), previews: server.previews, to }
     }
 }
 
@@ -201,10 +217,8 @@ pub(crate) enum Told {
 /// Why nothing is known of a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Trouble {
-    /// The words of its row.
-    Server(String),
-    /// Its whole network could not be asked.
-    Network(Words),
+    /// It did not do it, or its whole network could not be asked.
+    Known(Words),
     /// Its answer is not the one of this question.
     Unread,
 }
@@ -214,6 +228,8 @@ pub(crate) enum Trouble {
 pub(crate) enum Tried {
     /// What became of it, with the words of the mail server.
     Became(Became, String),
+    /// The server was asked for it and its answer was lost: it may be sent.
+    Lost(Words),
     /// The server, or the network with this name, did not take the call.
     NotAsked(Trouble),
 }
@@ -242,6 +258,11 @@ impl OutUi {
             OutField::PerHour => &self.form.per_hour,
             OutField::To => &self.form.to,
         }
+    }
+
+    /// Whether the mails of the previews go out, as the form has it.
+    pub(crate) fn previews(&self) -> Previews {
+        self.form.previews
     }
 
     pub(crate) fn set(&mut self, field: OutField, text: &str) {
@@ -337,8 +358,15 @@ pub(crate) fn update(st: &mut OutUi, act: OutAct, may: bool) -> Result<Option<Ou
             Ok((st.open && st.held.is_none()).then_some(OutCall::Look))
         }
         OutAct::Look => Ok(Some(OutCall::Look)),
-        OutAct::Save | OutAct::Off | OutAct::Test if !may => Err(Words::new("azworkspace-pages-not-allowed")),
-        OutAct::Save | OutAct::Off | OutAct::Test if running => Err(Words::new("azworkspace-outside-running")),
+        OutAct::Previews | OutAct::Save | OutAct::Off | OutAct::Test if !may => Err(Words::new("azworkspace-pages-not-allowed")),
+        OutAct::Previews | OutAct::Save | OutAct::Off | OutAct::Test if running => Err(Words::new("azworkspace-outside-running")),
+        OutAct::Previews => {
+            st.form.previews = match st.form.previews {
+                Previews::Hold => Previews::Send,
+                Previews::Send => Previews::Hold,
+            };
+            Ok(None)
+        }
         OutAct::Save => {
             let form = &st.form;
             let (host, from, user) = (form.host.trim(), form.from.trim(), form.user.trim());
@@ -347,7 +375,7 @@ pub(crate) fn update(st: &mut OutUi, act: OutAct, may: bool) -> Result<Option<Ou
             }
             let port = number(&form.port, u64::from(u16::MAX), "azworkspace-outside-port-range")?;
             let per_hour = number(&form.per_hour, MOST_PER_HOUR, "azworkspace-outside-per-hour-range")?;
-            let mut words = vec!["set".to_string(), format!("--host={host}"), format!("--port={port}"), format!("--from={from}"), format!("--per-hour={per_hour}")];
+            let mut words = vec!["set".to_string(), format!("--host={host}"), format!("--port={port}"), format!("--from={from}"), format!("--per-hour={per_hour}"), format!("--previews={}", form.previews.word())];
             let password = (!user.is_empty() && !form.password.expose().is_empty()).then(|| form.password.clone());
             match (user, &password) {
                 ("", _) => words.push("--no-login".to_string()),
@@ -398,12 +426,24 @@ fn ask_each(networks: &[String], call: &dyn Fn(&str) -> Result<Vec<Said>, Words>
 fn stand_of(answer: &Value) -> Stand {
     let server = &answer["settings"]["server"];
     let text = |value: &Value| value.as_str().unwrap_or("").to_string();
-    match answer["is"].as_str().and_then(Is::of_word) {
-        Some(Is::NotSetUp) => Stand::NotSetUp,
-        Some(Is::Set) if server.is_object() => Stand::Set(MailServer { host: text(&server["host"]), port: server["port"].as_u64().unwrap_or(0), user: text(&server["user"]), from: text(&server["from"]), per_hour: answer["settings"]["per_hour"].as_u64().unwrap_or(0) }),
-        Some(Is::Unreadable) => Stand::Unreadable { why: text(&answer["message"]) },
-        Some(Is::Set) | None => Stand::NotKnown,
+    match (answer["is"].as_str().and_then(Is::of_word), answer["settings"]["previews"].as_str().and_then(Previews::of_word)) {
+        (Some(Is::NotSetUp), _) => Stand::NotSetUp,
+        (Some(Is::Set), Some(previews)) if server.is_object() => Stand::Set(MailServer { host: text(&server["host"]), port: server["port"].as_u64().unwrap_or(0), user: text(&server["user"]), from: text(&server["from"]), per_hour: answer["settings"]["per_hour"].as_u64().unwrap_or(0), previews }),
+        (Some(Is::Unreadable), _) => Stand::Unreadable { why: text(&answer["message"]) },
+        // Settings of which it is not known what becomes of the mails of a preview are not shown as if it were.
+        (Some(Is::Set) | None, _) => Stand::NotKnown,
     }
+}
+
+/// The mails of previews that went to nobody, from the answers of the servers.
+fn kept_back(answers: &[&Value]) -> Option<KeptBack> {
+    let all: Vec<KeptBack> = answers
+        .iter()
+        .flat_map(|answer| answer["held"].as_array().into_iter().flatten().take(64))
+        .filter_map(|one| Some(KeptBack { mails: one["mails"].as_u64()?, at: one["at"].as_u64()?, to: one["to"].as_str()?.chars().take(MOST_TYPED).collect() }))
+        .collect();
+    let mails = all.iter().fold(0, |sum: u64, one| sum.saturating_add(one.mails));
+    all.into_iter().max_by_key(|one| one.at).map(|newest| KeptBack { mails, ..newest })
 }
 
 /// The hosts of the app, from the answers of the servers.
@@ -416,7 +456,7 @@ fn reach_of(heard: &Heard) -> Reach {
             Err(why) => silent.push((one.server.clone(), why)),
         }
     }
-    silent.extend(heard.silent.iter().map(|(network, words)| (network.clone(), Trouble::Network(words.clone()))));
+    silent.extend(heard.silent.iter().map(|(network, words)| (network.clone(), Trouble::Known(words.clone()))));
     if answers.is_empty() {
         return if silent.is_empty() { Reach::NotKnown } else { Reach::Silent(silent) };
     }
@@ -438,8 +478,12 @@ fn reach_of(heard: &Heard) -> Reach {
 fn said(answer: &Answer<Value>) -> Result<&Value, Trouble> {
     match answer {
         Answer::Done(value) | Answer::Partly { did: value, .. } => Ok(value),
-        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => Err(Trouble::Server(answer.trouble().unwrap_or_default())),
+        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => Err(trouble_of(answer)),
     }
+}
+
+fn trouble_of(answer: &Answer<Value>) -> Trouble {
+    ws_answer::trouble(answer).map_or(Trouble::Unread, Trouble::Known)
 }
 
 fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<Held, Words> {
@@ -447,7 +491,8 @@ fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<He
     if heard.said.iter().all(|one| said(&one.answer).is_err()) {
         return Err(heard.why().unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable")));
     }
-    let mut held = Held::default();
+    let answers: Vec<&Value> = heard.said.iter().filter_map(|one| said(&one.answer).ok()).collect();
+    let mut held = Held { kept_back: kept_back(&answers), ..Held::default() };
     for one in &heard.said {
         let answer = match said(&one.answer) {
             Ok(answer) => answer,
@@ -459,7 +504,7 @@ fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<He
         held.stands.push((one.server.clone(), stand_of(answer)));
         held.last.extend(answer["last"].as_array().into_iter().flatten().take(64).map(|line| Line { at: line["at"].as_u64().unwrap_or(0), became: Became::of(&line["is"]), to: line["to"].as_str().unwrap_or("").chars().take(200).collect(), refused: line["refused"].as_u64().unwrap_or(0) }));
     }
-    held.stands.extend(heard.silent.into_iter().map(|(network, words)| (network, Stand::Silent { why: Trouble::Network(words) })));
+    held.stands.extend(heard.silent.into_iter().map(|(network, words)| (network, Stand::Silent { why: Trouble::Known(words) })));
     held.last.sort_by(|a, b| b.at.cmp(&a.at));
     held.last.truncate(LAST);
     held.reach = reach_of(&ask_each(networks, &|network| backend.hosts(network, host)));
@@ -479,9 +524,8 @@ fn tried(one: Said) -> (String, Tried) {
     let short = |words: &str| words.chars().take(300).collect();
     let tried = match &one.answer {
         Answer::Done(did) | Answer::Partly { did, .. } => Tried::Became(Became::of(&did["outcome"]["is"]), short(did["outcome"]["words"].as_str().unwrap_or(""))),
-        // The server was asked for the mail, and its answer was lost: it may be sent.
-        Answer::NoAnswer { sent: Sent::Maybe, reason } | Answer::NotKnown(reason) => Tried::Became(Became::Known(Kind::Unknown), short(&reason.text)),
-        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => Tried::NotAsked(Trouble::Server(one.answer.trouble().unwrap_or_default())),
+        Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => ws_answer::trouble(&one.answer).map_or(Tried::Became(Became::NotKnown, String::new()), Tried::Lost),
+        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => Tried::NotAsked(trouble_of(&one.answer)),
     };
     (one.server, tried)
 }
@@ -500,7 +544,7 @@ pub(crate) fn run(backend: &dyn SiteBackend, networks: &[String], host: &str, ca
             match (heard.said.is_empty(), heard.why()) {
                 (true, Some(why)) => End::Refused(why),
                 (true, None) | (false, _) => {
-                    let silent = heard.silent.into_iter().map(|(network, words)| (network, Tried::NotAsked(Trouble::Network(words))));
+                    let silent = heard.silent.into_iter().map(|(network, words)| (network, Tried::NotAsked(Trouble::Known(words))));
                     End::Tried(heard.said.into_iter().map(tried).chain(silent).collect())
                 }
             }

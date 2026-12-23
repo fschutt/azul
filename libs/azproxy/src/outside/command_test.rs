@@ -48,15 +48,19 @@ fn the_owner_sets_changes_shows_and_takes_away_the_mail_server() {
     let rig = rig();
     assert_eq!(rig.json("status --site blog.example.org")["is"], "not-set-up");
     let (code, text) = rig.go("set --site blog.example.org --host mail.example.org --user blog --from blog@example.org", Some("the-password\n"));
-    assert_eq!((code, text.as_str()), (Ok(0), "blog.example.org sends its mails through mail.example.org as blog@example.org\n"));
+    assert_eq!((code, text.as_str()), (Ok(0), "blog.example.org sends its mails through mail.example.org as blog@example.org; the mails of its previews go to nobody\n"));
     let status = rig.json("status --site blog.example.org");
     assert_eq!((status["is"].as_str(), status["settings"]["server"]["port"].as_u64(), status["settings"]["per_hour"].as_u64()), (Some("set"), Some(587), Some(200)));
     assert!(!status.to_string().contains("the-password"));
+    assert_eq!((&status["settings"]["previews"], &status["held"]), (&json!("hold"), &json!([])));
     // One thing changed, the rest stays, the password too.
     assert_eq!(rig.go("set --site blog.example.org --per-hour 30", None).0, Ok(0));
     let Stand::Set(settings) = settings::stand(rig.store.proxy_root(), HOST) else { panic!("not set") };
     assert_eq!((settings.per_hour, settings.server.password.as_ref().map(|text| text.as_str()), settings.server.user.as_deref()), (30, Some("the-password"), Some("blog")));
+    let (code, text) = rig.go("set --site blog.example.org --previews send", None);
+    assert!(code == Ok(0) && text.contains("the mails of its previews go out, too"), "{text}");
     assert_eq!(rig.go("set --site blog.example.org --user blog --keep-password --port 465", None).0, Ok(0));
+    assert_eq!(rig.json("status --site blog.example.org")["settings"]["previews"], "send", "what is not said stays");
     // Another server never gets the password of this one.
     assert!(rig.go("set --site blog.example.org --host mail.example.com", None).0.is_err());
     assert_eq!(rig.go("set --site blog.example.org --host mail.example.com --no-login", None).0, Ok(0));
@@ -77,6 +81,8 @@ fn a_call_that_is_none_changes_nothing() {
         "set --site blog.example.org --host mail.example.org",
         "set --site blog.example.org --host mail.example.org --from a@b.example --port many",
         "set --site blog.example.org --host mail.example.org --from a@b.example --user x --no-login",
+        "set --site blog.example.org --host mail.example.org --from a@b.example --previews live",
+        "status --site blog.example.org --previews send",
         "status --site blog.example.org --host mail.example.org",
         "test --site blog.example.org --user x",
         "test --site blog.example.org",
@@ -88,6 +94,19 @@ fn a_call_that_is_none_changes_nothing() {
     assert!(rig.go("set --site blog.example.org --host mail.example.org --user x --from a@b.example", None).0.is_err(), "a user needs a password");
     assert!(rig.go("status --site other.example.org", None).0.is_err(), "a site that is not there");
     assert_eq!(settings::stand(rig.store.proxy_root(), HOST), Stand::NotSetUp);
+}
+
+#[test]
+fn the_owner_sees_how_many_mails_of_a_preview_went_to_nobody() {
+    let rig = rig();
+    let site = rig.store.site(HOST).unwrap();
+    for (version, to) in [(7, "anna@example.net"), (8, "bob@example.net"), (8, "carla@example.net")] {
+        held::add(&site, version, to, 1_800_000_000 - 100 + version).unwrap();
+    }
+    let status = rig.json("status --site blog.example.org");
+    assert_eq!(status["held"], json!([{ "version": 8, "mails": 2, "at": 1_799_999_908, "to": "carla@example.net" }, { "version": 7, "mails": 1, "at": 1_799_999_907, "to": "anna@example.net" }]));
+    let (code, text) = rig.go("status --site blog.example.org", None);
+    assert!(code == Ok(0) && text.contains("held 2 mails of the preview of version 8, the last one on ") && text.contains(" to carla@example.net\nheld 1 mail of the preview of version 7,"), "{text}");
 }
 
 #[test]

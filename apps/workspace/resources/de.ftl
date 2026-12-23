@@ -4736,6 +4736,35 @@ azworkspace-advdb-saved = Auf allen Servern gespeichert.
 azworkspace-advdb-missed = { $servers } hat die Änderung nicht erhalten: { $why }
 azworkspace-advdb-range = { $name } ist eine Zahl von { $least } bis { $most }.
 
+# Warum ein Server etwas nicht getan hat (ws_answer.rs): ein Text für sich und das Ende von „hat die Änderung nicht erhalten: …“
+azworkspace-answer-unreachable = Nicht erreichbar
+azworkspace-answer-silent = Antwortet nicht
+azworkspace-answer-unreadable = Unbekannte Antwort
+azworkspace-answer-old = Das azproxy dort ist zu alt. Aktualisieren Sie den Server.
+azworkspace-answer-needs-database = Die Website braucht eine Datenbank
+azworkspace-answer-no-site = Die Website gibt es dort nicht
+azworkspace-answer-no-version = Die Version gibt es dort nicht
+azworkspace-answer-no-server = azproxy läuft dort nicht
+azworkspace-answer-preparing = Die Seiten werden noch erstellt
+azworkspace-answer-not-yet = Zeigt noch die vorige Version
+azworkspace-answer-not-seen = Unbekannt, welche Version dort zu sehen ist
+azworkspace-answer-not-held-back = Neue Versionen gehen dort sofort online
+azworkspace-answer-not-for-it = Nicht für diesen Server bestimmt
+azworkspace-answer-no-database = Die Website hat dort keine Datenbank
+azworkspace-answer-database = Die Datenbank antwortet nicht oder lehnt die Anmeldung ab
+azworkspace-answer-statements = Freigegebene Abfragen laufen nicht
+azworkspace-answer-statements-unasked = Unbekannt, ob die freigegebenen Abfragen laufen
+azworkspace-answer-secrets = Geheimnisse der Website sind noch dort
+azworkspace-answer-log = Das Protokoll wurde von anderer Stelle geändert
+azworkspace-answer-busy = Dort läuft gerade eine andere Änderung
+azworkspace-answer-mail-refused = Abgelehnt. Prüfen Sie den Mailserver, den Benutzer und den Absender.
+azworkspace-answer-stranger = Dieser Computer kennt den Server nicht
+azworkspace-answer-refused = Abgelehnt: { $why }
+azworkspace-answer-failed = Fehlgeschlagen: { $why }
+azworkspace-answer-unreached = Nicht erreicht: { $why }
+azworkspace-answer-not-known = Unbekannt: { $why }
+azworkspace-answer-not-asked = Nicht gefragt: { $why }
+
 # Site: Erweitert
 azworkspace-busy-outside = Der Mailserver wird geändert
 azworkspace-busy-outside-test = Die Testmail wird gesendet
@@ -4755,6 +4784,12 @@ azworkspace-outside-from-ph = shop@example.org
 azworkspace-outside-per-hour = Empfänger pro Stunde und Server
 azworkspace-outside-per-hour-ph = 200
 azworkspace-outside-per-hour-range = Empfänger pro Stunde ist eine Zahl von 1 bis { $most }.
+azworkspace-outside-previews = E-Mails aus Vorschauen senden
+azworkspace-outside-previews-too = auch Vorschauen
+azworkspace-outside-kept-back = { $count ->
+    [one] Eine E-Mail aus Vorschauen nicht gesendet, an { $to }
+   *[other] { $count } E-Mails aus Vorschauen nicht gesendet, die letzte an { $to }
+}
 azworkspace-outside-save = Speichern
 azworkspace-outside-saved = Mailserver auf allen Servern gespeichert.
 azworkspace-outside-off = Entfernen
@@ -4770,6 +4805,7 @@ azworkspace-outside-missing = Mailserver und Absender werden gebraucht.
 azworkspace-outside-save-first = Speichern Sie zuerst: Der Test nimmt, was gespeichert ist.
 azworkspace-outside-no-address = Geben Sie eine Mailadresse für den Test ein.
 azworkspace-outside-sent = Gesendet
+azworkspace-outside-held = Vorschau, nicht gesendet
 azworkspace-outside-refused = Vom Mailserver abgelehnt
 azworkspace-outside-refused-here = Keine gültige E-Mail
 azworkspace-outside-away = Mailserver antwortet nicht

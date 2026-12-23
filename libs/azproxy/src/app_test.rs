@@ -484,6 +484,27 @@ fn the_version_that_goes_on_answering_keeps_its_way_to_the_mail() {
     assert_eq!([5, 6, 4].map(sign_in), ["235", "235", "535"]);
 }
 
+/// What counts as a preview is read when a mail comes, and not at the last look: a preview that went live a moment ago has real customers.
+#[test]
+fn the_deployment_says_at_every_moment_which_version_is_a_preview() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let (two, three) = (Arc::new(version(&dir, 2)), Arc::new(version(&dir, 3)));
+    let preview = |site: &Arc<Site>, until: u64| crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until, site: Arc::clone(site), of_key: true };
+    let picture = |previews: Vec<crate::rollout::Preview>| crate::rollout::Picture { host: HOST.to_string(), previews, ..crate::rollout::Picture::default() };
+    let on_show = shared.on_show();
+    let now = |at: u64| [1, 2, 3].map(|version| on_show.stands(version, at));
+    assert_eq!(now(100), [Some(Stands::OnSite), None, None]);
+    // A link that has ended shows nothing, and a preview of the version that is live is no preview.
+    shared.set_picture(picture(vec![preview(&two, 1_000), preview(&three, 50), preview(&shared.get().unwrap(), 1_000)]));
+    assert_eq!(now(100), [Some(Stands::OnSite), Some(Stands::Preview), None]);
+    assert_eq!(standing(&shared, 100).iter().map(|(site, stands)| (site.version, *stands)).collect::<Vec<_>>(), [(1, Stands::OnSite), (2, Stands::Preview)]);
+    shared.set_arc(Arc::clone(&two));
+    assert_eq!(now(100), [Some(Stands::Preview), Some(Stands::OnSite), None], "at once, without a look");
+    shared.set_picture(crate::rollout::Picture { split: Some(crate::rollout::Split { new: three, old: two, percent: 10 }), ..picture(Vec::new()) });
+    assert_eq!(now(100), [None, Some(Stands::OnSite), Some(Stands::OnSite)], "both versions of a share have visitors of the site");
+}
+
 /// The key of the doors could not be written at the first start (a full disk): the app has no mail until it starts again with it.
 #[test]
 fn an_app_that_was_started_without_its_ways_out_starts_again_when_there_are_some() {

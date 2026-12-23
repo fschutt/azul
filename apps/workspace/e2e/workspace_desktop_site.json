@@ -298,6 +298,14 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-outside-previews"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-kept-back"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-outside-save"
       },
       {

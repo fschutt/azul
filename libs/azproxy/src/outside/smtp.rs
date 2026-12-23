@@ -6,6 +6,8 @@
 //! never kept here. Its head is written anew: `From` is the sender of the settings with the name that the app gave, and another address the
 //! app had there becomes `Reply-To`.
 //!
+//! A mail of a preview is read and goes nowhere, unless the owner wants it to ([`Previews`]). The app gets the same answers.
+//!
 //! The end of the mail is said to the mail server only when the app has said it to us. Until then the mail can be dropped, and nobody gets
 //! half of it. After it nothing is tried a second time ([`Outcome::Unknown`]).
 
@@ -21,7 +23,7 @@ use azul_crypto::ct::ct_eq;
 
 use super::{
     outcome::{Limit, No, Outcome, Reason},
-    settings::{MailSettings, Stand},
+    settings::{MailSettings, Previews, Stand},
 };
 use crate::{
     acme::unbase64,
@@ -30,6 +32,7 @@ use crate::{
         counts::{Counts, Rate, Who},
         mail::{coded_words, is_address},
     },
+    server::Stands,
     visitor::{
         access::{mail_address, Mail},
         mail::{Fault, Handing},
@@ -90,6 +93,8 @@ pub struct Desk {
     pub site: String,
     pub login: Login,
     pub stand: Arc<dyn Fn() -> Stand + Send + Sync>,
+    /// How a version stands at this moment. The deployment says it, and nothing that the app says or sends.
+    pub(crate) stands: Arc<dyn Fn(u64) -> Stands + Send + Sync>,
     /// What is known of a mail server that is not asked now, because it was not reached a moment ago.
     pub away: Arc<dyn Fn(&Mail) -> Option<Fault> + Send + Sync>,
     pub open: Arc<dyn Fn(&Mail) -> Result<Handing, Fault> + Send + Sync>,
@@ -99,11 +104,78 @@ pub struct Desk {
     pub now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
+/// Where a mail goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goes {
+    /// To the mail server of the owner.
+    Out,
+    /// To nobody.
+    Nowhere,
+}
+
+impl Goes {
+    fn of(stands: Stands, previews: Previews) -> Goes {
+        match (stands, previews) {
+            (Stands::OnSite, Previews::Hold | Previews::Send) | (Stands::Preview, Previews::Send) => Goes::Out,
+            (Stands::Preview, Previews::Hold) => Goes::Nowhere,
+        }
+    }
+
+    /// What its recipients are counted under: the mails that go nowhere use up nothing of the hour of the site.
+    const fn counted(self) -> &'static str {
+        match self {
+            Goes::Out => "mail",
+            Goes::Nowhere => "held",
+        }
+    }
+}
+
+/// The way of a mail that has begun.
+enum Way {
+    Out(Handing),
+    /// The address of the last recipient is all that is kept.
+    Nowhere { to: String },
+}
+
+impl Way {
+    const fn goes(&self) -> Goes {
+        match self {
+            Way::Out(_) => Goes::Out,
+            Way::Nowhere { .. } => Goes::Nowhere,
+        }
+    }
+
+    fn recipient(&mut self, address: &str) -> Result<(), Fault> {
+        match self {
+            Way::Out(handing) => handing.recipient(address),
+            Way::Nowhere { to } => {
+                *to = address.to_string();
+                Ok(())
+            }
+        }
+    }
+
+    fn text(&mut self) -> Result<(), Fault> {
+        match self {
+            Way::Out(handing) => handing.text(),
+            Way::Nowhere { .. } => Ok(()),
+        }
+    }
+
+    /// Says the end of the mail.
+    fn end(self) -> Result<Outcome, Fault> {
+        match self {
+            Way::Out(handing) => handing.end().map(|answer| Outcome::Sent { answer }),
+            Way::Nowhere { to } => Ok(Outcome::Held { to }),
+        }
+    }
+}
+
 /// A mail between its sender and its text.
 struct Begun {
     version: u64,
     settings: Box<MailSettings>,
-    handing: Handing,
+    way: Way,
     domains: Vec<String>,
     taken: usize,
     asked: usize,
@@ -389,23 +461,28 @@ impl Session<'_> {
         // A site whose hour is used up, and an app that begins one mail after the other, do not reach the mail server.
         let (hour, begins) = (hour_of(settings.per_hour), hour_of(settings.per_hour.saturating_add(MORE_BEGUN)));
         let now = (self.desk.now_ms)();
-        if self.desk.counts.is_full("mail", &Who::Site, hour, now) {
+        let goes = Goes::of((self.desk.stands)(version), settings.previews);
+        if self.desk.counts.is_full(goes.counted(), &Who::Site, hour, now) {
             return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
         }
-        if let Some(fault) = (self.desk.away)(&settings.server) {
-            return self.no_mail(version, outcome_of(fault, &settings, None));
-        }
-        if self.desk.counts.spend("begun", 1, &[(Who::Site, begins)], now).is_err() {
-            return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
-        }
-        match (self.desk.open)(&settings.server) {
-            Ok(handing) => {
-                self.begun = Some(Begun { version, settings, handing, domains: Vec::new(), taken: 0, asked: 0, no: None });
-                self.say("250 2.1.0 The sender is the one of this site")?;
-                Ok(Go::On)
+        let way = match goes {
+            Goes::Nowhere => Way::Nowhere { to: String::new() },
+            Goes::Out => {
+                if let Some(fault) = (self.desk.away)(&settings.server) {
+                    return self.no_mail(version, outcome_of(fault, &settings, None));
+                }
+                if self.desk.counts.spend("begun", 1, &[(Who::Site, begins)], now).is_err() {
+                    return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
+                }
+                match (self.desk.open)(&settings.server) {
+                    Ok(handing) => Way::Out(handing),
+                    Err(fault) => return self.no_mail(version, outcome_of(fault, &settings, None)),
+                }
             }
-            Err(fault) => self.no_mail(version, outcome_of(fault, &settings, None)),
-        }
+        };
+        self.begun = Some(Begun { version, settings, way, domains: Vec::new(), taken: 0, asked: 0, no: None });
+        self.say("250 2.1.0 The sender is the one of this site")?;
+        Ok(Go::On)
     }
 
     fn recipient(&mut self, rest: &str) -> io::Result<Go> {
@@ -423,7 +500,7 @@ impl Session<'_> {
         } else if !mail_address(address) {
             Err(Outcome::Refused(No::Door(Reason::Address)))
         } else {
-            begun.handing.recipient(address).map_err(|fault| outcome_of(fault, &begun.settings, Some(address)))
+            begun.way.recipient(address).map_err(|fault| outcome_of(fault, &begun.settings, Some(address)))
         };
         match taken {
             Ok(()) => {
@@ -457,16 +534,16 @@ impl Session<'_> {
             self.say("554 5.5.1 No recipient was taken")?;
             return Ok(Go::On);
         }
-        let Begun { version, settings, mut handing, domains, taken, asked, .. } = begun;
+        let Begun { version, settings, mut way, domains, taken, asked, .. } = begun;
         let over = |desk: &Desk, outcome: Outcome| (desk.over)(&Over { version, domains: domains.clone(), recipients: taken, refused: asked - taken, outcome });
-        if self.desk.counts.spend("mail", taken as u64, &[(Who::Site, hour_of(settings.per_hour))], (self.desk.now_ms)()).is_err() {
+        if self.desk.counts.spend(way.goes().counted(), taken as u64, &[(Who::Site, hour_of(settings.per_hour))], (self.desk.now_ms)()).is_err() {
             let outcome = Outcome::LimitReached(Limit::Hour);
             let reply = outcome.reply();
             over(self.desk, outcome);
             self.say(&reply)?;
             return Ok(Go::On);
         }
-        if let Err(fault) = handing.text() {
+        if let Err(fault) = way.text() {
             let outcome = outcome_of(fault, &settings, None);
             let reply = outcome.reply();
             over(self.desk, outcome);
@@ -478,12 +555,12 @@ impl Session<'_> {
             return Err(error);
         }
         let mut lines = Lines { from: &mut self.reader, whole: true, left: MOST_MAIL, until: Instant::now() + TEXT_WAIT };
-        let passed = pass(&mut lines, &settings.server.from, &mut handing);
+        let passed = pass(&mut lines, &settings.server.from, &mut way);
         let (outcome, go) = match passed {
-            Ok(()) => (handing.end().map_or_else(|fault| outcome_of(fault, &settings, None), |answer| Outcome::Sent { answer }), Go::On),
+            Ok(()) => (way.end().unwrap_or_else(|fault| outcome_of(fault, &settings, None)), Go::On),
             Err(why) => {
                 // The mail server gets no end of this mail, so it throws it away.
-                drop(handing);
+                drop(way);
                 let outcome = match why {
                     Broken::Gone => Outcome::GivenUp,
                     Broken::TooLarge => Outcome::LimitReached(Limit::Size),
@@ -635,9 +712,12 @@ trait Parts {
     fn part(&mut self, bytes: &[u8]) -> Result<(), Fault>;
 }
 
-impl Parts for Handing {
+impl Parts for Way {
     fn part(&mut self, bytes: &[u8]) -> Result<(), Fault> {
-        Handing::part(self, bytes)
+        match self {
+            Way::Out(handing) => handing.part(bytes),
+            Way::Nowhere { .. } => Ok(()),
+        }
     }
 }
 

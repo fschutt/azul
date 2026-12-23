@@ -10,8 +10,9 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use super::{
+    held::{self, Held},
     outcome::Outcome,
-    settings::{self, MailSettings, Stand},
+    settings::{self, MailSettings, Previews, Stand},
 };
 use crate::{
     args::Parsed,
@@ -93,7 +94,7 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
             let settings = changed(parsed, password.as_ref().map(|text| text.as_str()), &settings::stand(root, host))?;
             settings::keep(root, host, &settings)?;
             note(&settings.server.host);
-            json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}", settings.server.host, settings.server.from) })
+            json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}; {}", settings.server.host, settings.server.from, of_previews(settings.previews)) })
         }
         Verb::Off => {
             settings::forget(root, host)?;
@@ -104,7 +105,7 @@ fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zer
             let to = parsed.value("to").ok_or_else(|| Failure::usage("mail test: say who gets it: --to ADDRESS"))?;
             tested(&test(&settings::stand(root, host), host, to, env.now)?)
         }
-        Verb::Status => status(&site, &settings::stand(root, host), host, limit_of(parsed)?)?,
+        Verb::Status => status(&site, &settings::stand(root, host), host, limit_of(parsed)?, env.now)?,
     };
     say(out, &if parsed.has("json") { format!("{answer}\n") } else { answer_text(&answer) })?;
     Ok(rows::of_value(answer).end().code())
@@ -118,7 +119,7 @@ fn tested(outcome: &Outcome) -> Value {
     let left = match outcome {
         Outcome::Sent { .. } => return json!({ "ok": true, "outcome": outcome.to_json(), "message": words }),
         Outcome::Unknown { .. } => Left::Open(reason),
-        Outcome::Refused(_) | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::Away { .. } | Outcome::GivenUp => Left::Undone(reason),
+        Outcome::Held { .. } | Outcome::Refused(_) | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::Away { .. } | Outcome::GivenUp => Left::Undone(reason),
     };
     json!({ "ok": true, "outcome": outcome.to_json(), "message": "the test mail", "left": [rows::left_to_value(&left)] })
 }
@@ -134,7 +135,7 @@ fn limit_of(parsed: &Parsed) -> Result<usize, Failure> {
 fn words_of(parsed: &Parsed, verb: Verb, host: &str) -> Result<Vec<String>, Failure> {
     let word = verb.word();
     let mut words = vec!["mail".to_string(), word.to_string(), "--site".to_string(), host.to_string(), "--json".to_string()];
-    for (flag, of) in [("host", Verb::Set), ("port", Verb::Set), ("user", Verb::Set), ("from", Verb::Set), ("per-hour", Verb::Set), ("to", Verb::Test), ("limit", Verb::Status)] {
+    for (flag, of) in [("host", Verb::Set), ("port", Verb::Set), ("user", Verb::Set), ("from", Verb::Set), ("per-hour", Verb::Set), ("previews", Verb::Set), ("to", Verb::Test), ("limit", Verb::Status)] {
         let Some(value) = parsed.value(flag) else { continue };
         if of != verb {
             return Err(Failure::usage(format!("mail {word}: --{flag} belongs to mail {}", of.word())));
@@ -180,8 +181,12 @@ fn changed(parsed: &Parsed, password: Option<&str>, stand: &Stand) -> Result<Mai
         (Some(_), None) => Value::Bool(true),
     };
     let per_hour = number("per-hour")?.or(before.map(|before| before.per_hour)).unwrap_or(settings::PER_HOUR);
-    let value = json!({ "server": { "host": host, "port": port, "user": user, "password": secret, "from": from }, "per_hour": per_hour });
-    MailSettings::from_json(&value, before).map_err(|why| Failure::new(exit::REFUSED, "mail-refused", why))
+    let previews = match parsed.value("previews") {
+        Some(word) => Previews::of_word(word).ok_or_else(|| Failure::usage("mail set: --previews is hold or send"))?,
+        None => before.map(|before| before.previews).unwrap_or_default(),
+    };
+    let value = json!({ "server": { "host": host, "port": port, "user": user, "password": secret, "from": from }, "per_hour": per_hour, "previews": previews.word() });
+    MailSettings::from_json(&value, before).map_err(|why| Failure::new(exit::REFUSED, rows::MAIL_REFUSED, why))
 }
 
 /// Sends one mail and says what became of it.
@@ -211,18 +216,29 @@ pub fn test(stand: &Stand, host: &str, to: &str, now: u64) -> Result<Outcome, Fa
     Ok(sent.map_or_else(Outcome::from, |answer| Outcome::Sent { answer }))
 }
 
-/// How the mail of a site stands, without its password, and what became of the last mails.
-fn status(site: &Store, stand: &Stand, host: &str, limit: usize) -> Result<Value, Failure> {
+/// What becomes of the mails of the previews, in words.
+const fn of_previews(previews: Previews) -> &'static str {
+    match previews {
+        Previews::Hold => "the mails of its previews go to nobody",
+        Previews::Send => "the mails of its previews go out, too",
+    }
+}
+
+/// How the mail of a site stands, without its password, what became of the last mails, and how many of its previews went to nobody.
+fn status(site: &Store, stand: &Stand, host: &str, limit: usize, now: u64) -> Result<Value, Failure> {
     let file = site.mail_log_file();
     let last = if file.is_file() { audit::newest(&file, limit).map_err(|why| Failure::new(exit::FAILED, "mail-log", why))? } else { Vec::new() };
     let rows: Vec<Value> = last.iter().filter(|line| line.alias == "mail").map(|line| json!({ "at": line.ts, "is": line.kind, "to": line.stmt, "recipients": line.count, "refused": line.rows, "words": line.reason })).collect();
     let (settings, words) = match stand {
         Stand::NotSetUp => (Value::Null, format!("{host} has no mail server")),
-        Stand::Set(settings) => (settings.to_json(false), format!("{host} sends its mails through {}:{} as {}, to at most {} recipients in one hour on this server", settings.server.host, settings.server.port, settings.server.from, settings.per_hour)),
+        Stand::Set(settings) => (settings.to_json(false), format!("{host} sends its mails through {}:{} as {}, to at most {} recipients in one hour on this server; {}", settings.server.host, settings.server.port, settings.server.from, settings.per_hour, of_previews(settings.previews))),
         Stand::Unreadable { why } => (Value::Null, format!("the mail settings of {host} cannot be read: {why}")),
     };
     let lines: Vec<String> = last.iter().filter(|line| line.alias == "mail").map(|line| format!("\n{} {} to {} ({}) {}", crate::http::http_date(line.ts), line.kind, if line.stmt.is_empty() { "nobody" } else { &line.stmt }, line.count, line.reason)).collect();
-    Ok(json!({ "ok": true, "is": stand.is().word(), "settings": settings, "last": rows, "message": format!("{words}{}", lines.concat()) }))
+    let held = held::read(site, now)?;
+    let held_lines: Vec<String> = held.iter().map(|one| format!("\nheld {} of the preview of version {}, the last one on {} to {}", if one.mails == 1 { "1 mail".to_string() } else { format!("{} mails", one.mails) }, one.version, crate::http::http_date(one.at), one.to)).collect();
+    let held: Vec<Value> = held.iter().map(Held::to_json).collect();
+    Ok(json!({ "ok": true, "is": stand.is().word(), "settings": settings, "last": rows, "held": held, "message": format!("{words}{}{}", held_lines.concat(), lines.concat()) }))
 }
 
 #[cfg(test)]

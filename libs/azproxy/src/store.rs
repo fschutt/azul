@@ -250,6 +250,12 @@ impl Store {
         self.root.join("mail").join("log.jsonl")
     }
 
+    /// The mails of its previews that went nowhere ([`crate::outside::held`]).
+    #[must_use]
+    pub(crate) fn mail_held_file(&self) -> PathBuf {
+        self.root.join("mail").join("held.json")
+    }
+
     #[must_use]
     pub fn drive_file(&self) -> PathBuf {
         self.root.join("drive.json")

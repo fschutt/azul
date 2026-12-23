@@ -6,7 +6,7 @@ use std::{
 
 use super::*;
 use crate::{
-    outside::settings::MailSettings,
+    outside::settings::{MailSettings, Previews},
     visitor::{access::Mail, mail::Step},
 };
 
@@ -62,7 +62,7 @@ impl Server {
 
     pub(in crate::outside) fn settings(&self) -> MailSettings {
         let server = Mail { host: "127.0.0.1".to_string(), port: self.port, implicit_tls: false, user: Some("owner-login".to_string()), password: Some(zeroize::Zeroizing::new("owner-password".to_string())), from: "blog@example.org".to_string() };
-        MailSettings { server, per_hour: 10 }
+        MailSettings { server, per_hour: 10, previews: Previews::Hold }
     }
 }
 
@@ -110,6 +110,7 @@ fn desk(stand: Stand) -> (Desk, Arc<Mutex<Vec<Over>>>) {
         site: "blog.example.org".to_string(),
         login: Arc::new(|user, password| (user == "v3" && password == "door").then_some(3)),
         stand: Arc::new(move || stand.clone()),
+        stands: Arc::new(|_| Stands::OnSite),
         away: Arc::new(|_| None),
         open: Arc::new(|server| Handing::open(server, &|| Err("no TLS in this test".to_string()))),
         over: Arc::new(move |one| kept.lock().unwrap().push(one.clone())),
@@ -342,6 +343,40 @@ fn the_limits_hold() {
     assert_eq!(over.lock().unwrap()[3].refused, 1);
     thread::sleep(Duration::from_millis(200));
     assert_eq!(server.heard(calls).len(), 4);
+}
+
+/// The deployment says that it is a preview; the app hears what it would hear on the site.
+#[test]
+fn a_preview_never_reaches_the_mail_server() {
+    let server = Server::new(Mood::Good);
+    let (mut desk, over) = desk_of(&server);
+    desk.stands = Arc::new(|version| if version == 3 { Stands::Preview } else { Stands::OnSite });
+    desk.open = Arc::new(|_: &Mail| -> Result<Handing, Fault> { panic!("no connection for a preview") });
+    let mut app = App::ready(&desk);
+    assert_eq!(app.mail("bob@example.net", "From: Shop <shop@b.example>\r\nX-Site: live\r\n\r\nyour order\r\n"), "250 2.0.0 Taken. This is a preview, so nobody gets the mail\r\n");
+    // Its mails are as good as the ones of the site, or as bad, and it has a limit of its own.
+    app.ask("MAIL FROM:<a@b.example>");
+    assert!(app.ask("RCPT TO:<not an address>").starts_with("553 "));
+    app.ask("RSET");
+    assert!(app.mail("bob@example.net", &format!("X: {}\r\n\r\nhello\r\n", "a".repeat(MOST_LINE + 10))).starts_with("554 5.6.0 "));
+    assert!((0..8).all(|_| app.mail("anna@example.net", "Subject: x\r\n\r\nhello\r\n").starts_with("250 ")));
+    assert!(app.ask("MAIL FROM:<a@b.example>").starts_with("451 4.7.1 "));
+    app.leave();
+    let over = over.lock().unwrap();
+    assert_eq!(over[0], Over { version: 3, domains: vec!["example.net".to_string()], recipients: 1, refused: 0, outcome: Outcome::Held { to: "bob@example.net".to_string() } });
+    assert_eq!(over.iter().filter(|one| one.outcome.kind().word() == "held").count(), 9);
+    assert!(!desk.counts.is_full("mail", &Who::Site, hour_of(1), 1_800_000_000_000), "nothing of the hour of the site is used up");
+}
+
+#[test]
+fn the_owner_can_let_the_mails_of_a_preview_out() {
+    let server = Server::new(Mood::Good);
+    let (mut desk, over) = desk(Stand::Set(Box::new(MailSettings { previews: Previews::Send, ..server.settings() })));
+    desk.stands = Arc::new(|_| Stands::Preview);
+    let mut app = App::ready(&desk);
+    assert_eq!(app.mail("bob@example.net", "Subject: x\r\n\r\nhello\r\n"), "250 2.0.0 Ok: queued as 4XYZ\r\n");
+    app.leave();
+    assert_eq!((kinds(&over), server.heard(1).len()), (vec!["sent"], 1));
 }
 
 #[test]

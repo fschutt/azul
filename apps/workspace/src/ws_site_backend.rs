@@ -249,7 +249,7 @@ pub(crate) struct SampleSite {
 
 impl SampleSite {
     pub(crate) fn new(now: u64, failing: bool) -> SampleSite {
-        SampleSite { now, failing, keys: Mutex::new(ws_site_keys::sample(now)), mail: Mutex::new(json!({ "server": { "host": "smtp.example.org", "port": 587, "user": "shop@example.org", "password": true, "from": "shop@example.org" }, "per_hour": 200 })), made: std::sync::atomic::AtomicU64::new(0) }
+        SampleSite { now, failing, keys: Mutex::new(ws_site_keys::sample(now)), mail: Mutex::new(json!({ "server": { "host": "smtp.example.org", "port": 587, "user": "shop@example.org", "password": true, "from": "shop@example.org" }, "per_hour": 200, "previews": "hold" })), made: std::sync::atomic::AtomicU64::new(0) }
     }
 }
 
@@ -281,7 +281,7 @@ impl SiteBackend for SampleSite {
         let number = |flag: &str| value(flag).parse::<u64>().unwrap_or(0);
         let answer = match words.first() {
             Some(&"set") => {
-                *set = json!({ "server": { "host": value("--host="), "port": number("--port="), "user": value("--user="), "from": value("--from=") }, "per_hour": number("--per-hour=") });
+                *set = json!({ "server": { "host": value("--host="), "port": number("--port="), "user": value("--user="), "from": value("--from=") }, "per_hour": number("--per-hour="), "previews": value("--previews=") });
                 json!({ "ok": true })
             }
             Some(&"off") => {
@@ -289,8 +289,8 @@ impl SiteBackend for SampleSite {
                 json!({ "ok": true })
             }
             Some(&"test") => json!({ "outcome": azproxy::outside::outcome::Outcome::Sent { answer: "250 2.0.0 Ok: queued".to_string() }.to_json() }),
-            _ if set.is_null() => json!({ "is": "not-set-up", "last": [] }),
-            _ => json!({ "is": "set", "settings": *set, "last": [{ "at": self.now.saturating_sub(180), "is": "sent", "to": "example.net", "recipients": 1, "words": "" }] }),
+            _ if set.is_null() => json!({ "is": "not-set-up", "last": [], "held": [] }),
+            _ => json!({ "is": "set", "settings": *set, "last": [{ "at": self.now.saturating_sub(180), "is": "sent", "to": "example.net", "recipients": 1, "words": "" }], "held": [{ "version": 8, "mails": 2, "at": self.now.saturating_sub(900), "to": "anna@example.net" }] }),
         };
         Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), answer: Answer::Done(answer.clone()) }).to_vec())
     }

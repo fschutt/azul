@@ -4,6 +4,7 @@ use super::*;
 fn all() -> Vec<Outcome> {
     vec![
         Outcome::Sent { answer: "250 2.0.0 Ok: queued as 4XYZ".to_string() },
+        Outcome::Held { to: "anna@example.net".to_string() },
         Outcome::Refused(No::Door(Reason::Address)),
         Outcome::Refused(No::Door(Reason::Form)),
         Outcome::Refused(No::Server { step: Step::Recipient, code: 550, words: "5.1.1 no such user".to_string() }),
@@ -33,14 +34,22 @@ fn every_kind_has_a_word_of_its_own_and_comes_back_from_it() {
 }
 
 #[test]
-fn only_a_mail_that_was_sent_has_a_good_answer() {
+fn only_a_mail_that_was_sent_or_belongs_to_a_preview_has_a_good_answer() {
     for outcome in all() {
         let reply = outcome.reply();
         let good = reply.starts_with('2');
-        assert_eq!(good, outcome.kind() == Kind::Sent, "{outcome:?}: {reply}");
+        assert_eq!(good, matches!(outcome.kind(), Kind::Sent | Kind::Held), "{outcome:?}: {reply}");
         assert!(reply.len() < 300 && !reply.contains(['\r', '\n']) && reply.as_bytes()[3] == b' ', "{reply}");
     }
     assert_eq!(all()[0].reply(), "250 2.0.0 Ok: queued as 4XYZ");
+}
+
+/// The words go to logs, and the address is for the owner alone.
+#[test]
+fn a_mail_that_was_held_names_nobody() {
+    let held = Outcome::Held { to: "anna@example.net".to_string() };
+    assert!(![held.reply(), held.detail(), held.to_json().to_string()].iter().any(|words| words.contains("anna") || words.contains('@')));
+    assert!(held.detail().contains("preview"));
 }
 
 #[test]
