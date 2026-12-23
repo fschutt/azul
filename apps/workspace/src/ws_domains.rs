@@ -248,7 +248,10 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
     if view.looked_at > 0 {
         children.push(muted(&look_line(view)));
     }
-    children.push(ws_look::asked_dns());
+    // who was asked is a choice on the page of "I manage my DNS myself"
+    if !view.advanced || view.ask == Ask::Public {
+        children.push(ws_look::asked_dns());
+    }
     card("workspace-names-header", children)
 }
 
