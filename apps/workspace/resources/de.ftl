@@ -1511,6 +1511,7 @@ azworkspace-sync-code-waiting = Das Sicherungsprogramm wartet auf seine Regeln o
 azworkspace-sync-code-large = Eine Nachricht ist für den Speicher zu groß. Die Nachricht bleibt auf dem Server.
 azworkspace-sync-code-unproven = Der Speicher weist nicht nach, was er gespeichert hat. Stellen Sie den Bucket auf die Verschlüsselung SSE-S3 um.
 azworkspace-sync-code-unsupported = Dieser Speicher kann eine Kopie nicht vor dem Überschreiben schützen. Verwenden Sie einen anderen Speicher.
+azworkspace-sync-code-trust = Der Server kann seine Liste der gesperrten Zertifizierungsstellen nicht lesen und verbindet sich mit niemandem.
 azworkspace-sync-code-stopped = Das Sicherungsprogramm läuft nicht.
 azworkspace-sync-code-other = Das Sicherungsprogramm meldet { $code }.
 # Der Signaturdienst für Domain-Connect-Links
@@ -3903,7 +3904,7 @@ azworkspace-team-place-taken = In diesem Ordner gibt es schon einen gemeinsamen 
 azworkspace-team-place-unfit = Dort lässt sich kein Arbeitsbereich freigeben ({ $why }).
 azworkspace-team-failed = Der gemeinsame Arbeitsbereich ließ sich nicht lesen ({ $why }).
 azworkspace-team-put-back = Die gemeinsame Liste auf dem Laufwerk wurde repariert. Einzelne Änderungen können fehlen.
-azworkspace-team-older-here = Dieser Computer hatte eine ältere Version des Arbeitsbereichs. Jetzt hat er die aktuelle.
+azworkspace-team-other-state = Dieser Computer hatte eine andere Version des Arbeitsbereichs. Jetzt hat er die aktuelle. Bitte prüfen Sie Ihre letzten Änderungen.
 azworkspace-team-code-bad = Dieser Code gilt nicht ({ $why }).
 azworkspace-team-not-expected = { $address } steht nicht in der Liste oder ist schon dabei.
 azworkspace-team-not-read = { $path } ließ sich nicht lesen. Bis dahin wird nichts geändert.

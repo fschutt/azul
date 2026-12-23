@@ -162,8 +162,8 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/tls/src/trust.rs",
         NOTHING_BLOCKED,
-        2,
-        "Trust::public itself, and the roots of `Trust::from_lists`, next to the keys of the list",
+        3,
+        "Trust::public itself, and the roots of `Trust::of` and `Trust::public_of_this_person`, next to the keys of the list",
     ),
     Allow::exactly(
         "libs/mesh/src/me.rs",

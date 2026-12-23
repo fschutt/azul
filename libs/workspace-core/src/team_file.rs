@@ -2,7 +2,8 @@
 //! far as it was read ([`crate::team`]). It lies beside `workspace.json` and holds no secret: the keys of the member are in the keyring.
 //!
 //! `workspace.json` has the state of this file, and what the person here changed since. So it is written first and this file after it: the other
-//! way round, a program that stops in between would take what others said for changes that the person here takes back.
+//! way round, a program that stops in between would take what others said for changes that the person here takes back. `Workspace::list_read` says
+//! which state it has: when that is not the one of this file, the next start takes the state of this file.
 
 use std::{fs, path::Path};
 

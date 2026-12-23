@@ -52,6 +52,12 @@ pub fn link_failure(code: &str, path: &Path) -> Failure {
             exit::DENIED,
             "holds credentials that have expired. Renew the credentials file".to_string(),
         ),
+        "trust-unreadable" => {
+            return Failure::config(
+                code,
+                "the `trust` section of the shared config (~/.azlin/config.json) or a certificate it names cannot be read, so no server is believed",
+            )
+        }
         "state-unusable" => (exit::IO, "cannot be used: the state folder cannot be made".to_string()),
         other => (exit::CONFIG, format!("cannot be used (code {other})")),
     };

@@ -95,6 +95,8 @@ struct Submission {
     host: String,
     roots: Option<Vec<String>>,
     extra_ca: Option<Vec<u8>>,
+    /// The turn of the person's list of blocked authorities (`ClientTls::turn`).
+    turn: u64,
     parameters: TlsParameters,
 }
 
@@ -150,8 +152,8 @@ impl TlsMemory {
 
     /// The lettre parameters for the outgoing server `host`: the ones made before for the same
     /// `roots` and `extra_ca` (the bytes of the extra certificate), else those `build` makes,
-    /// kept for the next send. A server with other roots than before gets new parameters, and the
-    /// old ones are dropped with their sessions: a connection is never resumed under roots it
+    /// kept for the next send. A server with other roots than before, or after the person changed what is blocked, gets new
+    /// parameters, and the old ones are dropped with their sessions: a connection is never resumed under roots it
     /// was not verified with.
     ///
     /// # Errors
@@ -164,9 +166,10 @@ impl TlsMemory {
         extra_ca: Option<&[u8]>,
         build: impl FnOnce() -> Result<TlsParameters, String>,
     ) -> Result<TlsParameters, String> {
+        let turn = self.tls.turn();
         let mut kept = self.submission.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = kept.iter().find(|s| {
-            s.host == host && s.roots.as_deref() == roots && s.extra_ca.as_deref() == extra_ca
+            s.host == host && s.turn == turn && s.roots.as_deref() == roots && s.extra_ca.as_deref() == extra_ca
         }) {
             return Ok(found.parameters.clone());
         }
@@ -185,6 +188,7 @@ impl TlsMemory {
             host: host.to_string(),
             roots: roots.map(<[String]>::to_vec),
             extra_ca: extra_ca.map(<[u8]>::to_vec),
+            turn,
             parameters: parameters.clone(),
         });
         drop(kept);

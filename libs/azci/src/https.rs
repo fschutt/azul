@@ -175,7 +175,7 @@ impl Client {
     fn with_policy(redirects: u32, policy: ClientTls) -> Client {
         let phases = Arc::new(Phases::default());
         let seen = phases.clone();
-        let agents = Agents::following(Trust::public_of_this_person(), policy, move |tls| {
+        let agents = Agents::trusting(&Trust::public_of_this_person(), policy, move |tls| {
             let config = ureq::Agent::config_builder().tls_config(tls).http_status_as_error(false).max_redirects(redirects).build();
             let connector = TimedConnector { inner: connector(TLS_MEMORY_HOSTS), phases: seen.clone() };
             let resolver = TimedResolver { inner: DefaultResolver::default(), phases: seen.clone() };

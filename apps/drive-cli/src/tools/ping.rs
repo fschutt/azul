@@ -79,7 +79,7 @@ impl Default for UreqPinger {
 impl UreqPinger {
     #[must_use]
     pub fn new() -> UreqPinger {
-        UreqPinger::believing(Trust::public_of_this_person(), ClientTls::strict())
+        UreqPinger::believing(&Trust::public_of_this_person(), ClientTls::strict())
     }
 
     /// A pinger that trusts `roots` and nothing else (a test's throw-away root), with the hybrid groups for
@@ -94,10 +94,10 @@ impl UreqPinger {
     #[must_use]
     pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqPinger {
         let blocked = Blocked::none();
-        UreqPinger::believing(Ok(Trust { roots, blocked }), tls)
+        UreqPinger::believing(&Trust { roots, blocked }, tls)
     }
 
-    fn believing(trust: Result<Trust, String>, tls: ClientTls) -> UreqPinger {
+    fn believing(trust: &Trust, tls: ClientTls) -> UreqPinger {
         // One TLS configuration for each agent, and the group each host took.
         let make = |tls| {
             let config = ureq::Agent::config_builder()
@@ -113,7 +113,7 @@ impl UreqPinger {
             )
         };
         UreqPinger {
-            agents: Agents::following(trust, tls, make),
+            agents: Agents::trusting(trust, tls, make),
         }
     }
 }

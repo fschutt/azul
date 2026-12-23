@@ -384,6 +384,10 @@ impl Memory for Files {
         if art.as_ref().is_some_and(|a| !a.is_dir()) {
             return None;
         }
+        // and its log, which this run gives in its place: the folder of an old run is cleaned up some day
+        if !crate::ci_outputs::log_file(&self.dir.with_file_name(run.to_string()), &entry.id).is_file() {
+            return None;
+        }
         let is = |name: &str| field(&text, name)?.parse::<bool>().ok();
         // a job that asked GitHub or a host is not remembered
         let basis = Basis { assumed: is("assumed")?, approximated: is("approximated")?, asked: false };
@@ -391,6 +395,11 @@ impl Memory for Files {
     }
 
     fn adopt(&self, entry: &Entry, recalled: &Recalled) -> Result<(), String> {
+        // the log at once: the old run can be cleaned up while this one goes on
+        crate::ci_outputs::take_old_log(&self.run_dir, &recalled.run.to_string(), &entry.id)?;
+        if !crate::ci_outputs::log_file(&self.run_dir, &entry.id).is_file() {
+            return Err(format!("the log of {} in run {} is gone", entry.id, recalled.run));
+        }
         let Some(from) = &recalled.art else { return Ok(()) };
         let to = self.run_dir.join("art").join(slug(&entry.id));
         if let Some(parent) = to.parent() {

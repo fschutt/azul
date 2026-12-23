@@ -863,9 +863,10 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             outcome
         }
     };
+    // the group ends first: a process that is left in it would hold the pipes open, and the relays read until they close
+    let group = group.map(cgroup::Group::end);
     // the whole error output is read before the job is judged: the line of a host panic may come last
     let missing: Vec<String> = relays.into_iter().filter_map(|relay| Copied::of(relay).trouble()).collect();
-    let group = group.map(cgroup::Group::end);
     for note in group.iter().flat_map(|end| &end.notes) {
         eprintln!("{note}");
     }
