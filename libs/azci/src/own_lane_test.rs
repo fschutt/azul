@@ -166,7 +166,7 @@ fn command(base: &Path, folder: &Path, text: &str) -> (Store, Job) {
     (store, job)
 }
 
-/// What runs in a box is tried by native-box-smoke.sh on a machine with podman: this test runs inside of one, too.
+/// What runs in a box is tried by native-box-smoke.sh: the program of a test is not azci and makes none.
 #[test]
 fn a_command_runs_in_a_box_or_not_at_all() {
     let base = folder("command");

@@ -190,7 +190,7 @@ fn free(folder: &Path) -> Option<(u64, u64)> {
 pub fn disk_has_room(folder: &Path, limits: Limits, own: &Path) -> Result<(), String> {
     let (megabytes, files) = free(folder).ok_or("the free room of the disk is not known")?;
     if megabytes < limits.disk + FLOOR_MB {
-        let more = limits.disk.saturating_sub(taken(folder, &[own.to_path_buf()], u64::MAX).map_or(0, |(there, _)| there));
+        let more = limits.disk.saturating_sub(taken(&[own.to_path_buf()], u64::MAX).map_or(0, |(there, _)| there));
         if megabytes < more + FLOOR_MB {
             return Err(format!("the disk has {megabytes} MB free, and a native job needs {} MB: the {more} MB that it may still take and {FLOOR_MB} MB beside them", more + FLOOR_MB));
         }
@@ -201,24 +201,24 @@ pub fn disk_has_room(folder: &Path, limits: Limits, own: &Path) -> Result<(), St
     Ok(())
 }
 
-/// The megabytes and the number of the files below some folders, counted until there are more files than `most`. A job can give a folder to
-/// another user of its box, and then only the root of a box can look into it (`boxes`: their folder): that one counts it.
-pub fn taken(boxes: &Path, folders: &[PathBuf], most: u64) -> Result<(u64, u64), String> {
+/// The megabytes and the number of the files below some folders, counted until there are more files than `most`. In a box there is one user, this one: a
+/// folder that a job closed against it opens for the look. What cannot be read then is an error, never nothing.
+pub fn taken(folders: &[PathBuf], most: u64) -> Result<(u64, u64), String> {
     let (mut bytes, mut files, mut todo) = (0u64, 0u64, folders.to_vec());
-    // what went while it was counted takes nothing
-    let closed = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
     while let Some(at) = todo.pop() {
+        let _opened = Opened::new(&at)?;
         let entries = match fs::read_dir(&at) {
-            Err(e) if closed(&e) => return crate::own_box::counted(boxes, folders, most),
-            other => other.into_iter().flatten().flatten(),
+            // what went while it was counted takes nothing
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+            other => other.map_err(|e| crate::fsio::io_error(&at, &e))?,
         };
-        for entry in entries {
+        for entry in entries.flatten() {
             files += 1;
             match entry.metadata() {
                 Ok(meta) if meta.is_dir() => todo.push(entry.path()),
                 Ok(meta) => bytes += on_disk(&meta),
-                Err(e) if closed(&e) => return crate::own_box::counted(boxes, folders, most),
-                Err(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(crate::fsio::io_error(&entry.path(), &e)),
             }
         }
         if files > most {
@@ -226,6 +226,44 @@ pub fn taken(boxes: &Path, folders: &[PathBuf], most: u64) -> Result<(u64, u64),
         }
     }
     Ok((bytes >> 20, files))
+}
+
+/// A folder that nobody may read is open while this lives, and has its mode again after it. A link is not followed.
+struct Opened {
+    #[cfg(unix)]
+    closed: Option<(fs::File, u32)>,
+}
+
+impl Opened {
+    #[cfg(not(target_os = "linux"))]
+    fn new(_: &Path) -> Result<Opened, String> {
+        Ok(Opened {
+            #[cfg(unix)]
+            closed: None,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn new(at: &Path) -> Result<Opened, String> {
+        use std::os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt}};
+        let Ok(folder) = fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW).open(at) else { return Ok(Opened { closed: None }) };
+        let mode = folder.metadata().map_err(|e| crate::fsio::io_error(at, &e))?.mode() & 0o7777;
+        if mode & 0o500 == 0o500 {
+            return Ok(Opened { closed: None });
+        }
+        fs::set_permissions(format!("/proc/self/fd/{}", folder.as_raw_fd()), fs::Permissions::from_mode(mode | 0o500)).map_err(|e| crate::fsio::io_error(at, &e))?;
+        Ok(Opened { closed: Some((folder, mode)) })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Opened {
+    fn drop(&mut self) {
+        use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+        if let Some((folder, mode)) = &self.closed {
+            let _ = fs::set_permissions(format!("/proc/self/fd/{}", folder.as_raw_fd()), fs::Permissions::from_mode(*mode));
+        }
+    }
 }
 
 /// Where a box writes.
@@ -242,8 +280,8 @@ pub struct Writes {
 
 impl Writes {
     fn count(&self, most: u64) -> Result<(u64, u64), String> {
-        let (own, own_files) = taken(&self.boxes, &self.own, most)?;
-        let (shared, shared_files) = taken(&self.boxes, &self.shared, most.saturating_add(self.begun.1))?;
+        let (own, own_files) = taken(&self.own, most)?;
+        let (shared, shared_files) = taken(&self.shared, most.saturating_add(self.begun.1))?;
         Ok((own.saturating_add(shared.saturating_sub(self.begun.0)), own_files.saturating_add(shared_files.saturating_sub(self.begun.1))))
     }
 }

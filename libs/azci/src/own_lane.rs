@@ -316,7 +316,7 @@ impl Place {
         // the box of the last job of the place, when its azci was killed: as long as it stands, its programs write here
         let stands = box_file(&dir);
         if let Ok(last) = crate::fsio::read_text_capped(&stands, 4096) {
-            if !own_box::gone_from(root, last.trim()) {
+            if !own_box::gone_from(last.trim()) {
                 return Err(format!("the place {}: the box of its last job ({}) does not end, and nothing runs beside it", dir.display(), last.trim()));
             }
             let _ = fs::remove_file(&stands);
@@ -329,7 +329,7 @@ impl Place {
         if let Err(why) = prepare(&dir, &source, sha, say) {
             // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
             say(&format!("the place {} is made anew: {why}", dir.display()));
-            remove_of_a_job(&dir, &dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
         }
         let _ = private::write(&used_file(&dir), "");
         for line in make_room(&root.join(PLACES), &dir, Room::here(root).places, short_of(system::disk_kb(root))) {
@@ -443,14 +443,6 @@ pub fn remove_tree(path: &Path) -> Result<(), String> {
     gone(fs::remove_dir_all(path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The same for what a job left in `place`, which is STORE/places/REPOSITORY/NAME: a folder that it gave to another user of its box is closed to
-/// this one, and the root of a box removes it.
-fn remove_of_a_job(place: &Path, path: &Path) -> Result<(), String> {
-    let Err(why) = remove_tree(path) else { return Ok(()) };
-    let store = place.ancestors().nth(3).ok_or_else(|| why.clone())?;
-    own_box::removed(store, path).map_err(|more| format!("{why}; {more}"))
-}
-
 /// Gives this user the right to write into the folder and into every folder below it.
 #[cfg(unix)]
 fn open_folders(folder: &Path) {
@@ -504,9 +496,7 @@ fn build_folders(places: &Path) -> Vec<(std::time::SystemTime, PathBuf, u64)> {
     for dir in folders(places).iter().flat_map(|repo| folders(repo)) {
         let folders = marked(&dir);
         // a folder of a job that is closed to this user is counted by the root of a box
-        let seen: Vec<(u64, bool)> = folders.iter().map(|path| walked(path)).collect();
-        let hidden = dir.ancestors().nth(3).filter(|_| seen.iter().any(|(_, closed)| *closed)).and_then(|store| own_box::counted(&store.join(own_box::FOLDER), &folders, u64::MAX).ok());
-        let bytes = hidden.map_or_else(|| seen.iter().map(|(bytes, _)| *bytes).sum(), |(megabytes, _)| megabytes << 20);
+        let bytes = folders.iter().map(|path| bytes_of(path)).sum();
         let used = fs::metadata(used_file(&dir)).and_then(|meta| meta.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         found.push((used, dir, bytes));
     }
@@ -550,7 +540,7 @@ fn make_room(places: &Path, own: &Path, most: u64, mut short: u64) -> Vec<String
         if dir != own && held.is_none() {
             continue;
         }
-        match marked(&dir).iter().try_for_each(|folder| remove_of_a_job(&dir, folder)) {
+        match marked(&dir).iter().try_for_each(|folder| remove_tree(folder)) {
             Ok(()) => {
                 let why = if sum > most { format!("all of them together may have {}", crate::textfmt::size(most)) } else { "the disk is nearly full".to_string() };
                 (sum, short) = (sum.saturating_sub(bytes), short.saturating_sub(bytes));
@@ -589,7 +579,7 @@ pub fn bytes_of(folder: &Path) -> u64 {
     walked(folder).0
 }
 
-/// The same, and whether something below belongs to another user of a box or is a folder that this user may not write.
+/// The same, and whether something below cannot be read or is a folder that nobody may write.
 fn walked(folder: &Path) -> (u64, bool) {
     let (mut sum, mut seen, mut todo) = (0u64, std::collections::HashSet::new(), vec![folder.to_path_buf()]);
     let mut closed = fs::symlink_metadata(folder).is_ok_and(|meta| is_closed(&meta));
@@ -672,7 +662,7 @@ fn sweep(dir: &Path) -> Result<Vec<String>, String> {
             kept.push(name.display().to_string());
             continue;
         }
-        remove_of_a_job(dir, &path)?;
+        remove_tree(&path)?;
     }
     Ok(kept)
 }
@@ -1037,7 +1027,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         command.stdin(Stdio::null()).stdout(open()?).stderr(open()?);
         private::like_the_user(&mut command);
         sealed.wake()?;
-        let ended = run_noted(job, &mut command, COMMAND_LIMIT.min(sealed.left()), Some(sealed.watch())).map_err(|e| format!("podman: {e}"));
+        let ended = run_noted(job, &mut command, COMMAND_LIMIT.min(sealed.left()), Some(sealed.watch())).map_err(|e| format!("the step: {e}"));
         if let Some((_, pass)) = &pass {
             keeper.end(pass).refused.iter().for_each(|line| crate::ci_log::line(job, &format!("closed: {line}")));
         }
@@ -1045,7 +1035,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         if let Some(text) = crate::rustc_cache::said(&sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES)) {
             crate::ci_log::line(job, &text);
         }
-        // a command whose box did not last to its end has not passed, whatever podman says
+        // a command whose box did not last to its end has not passed, whatever its code says
         ended.and_then(|ended| whole.map(|()| ended))
     })();
     let cancelled = job.cancel_requested();
