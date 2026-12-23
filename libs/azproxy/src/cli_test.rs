@@ -2601,3 +2601,30 @@ fn check_names_the_site_it_needs_and_the_network_it_cannot_guess() {
     assert_eq!(run(&words("check --site pages.test"), &env, &mut out, &mut err), 64);
     assert!(String::from_utf8_lossy(&err).contains("there is no network yet"), "{}", String::from_utf8_lossy(&err));
 }
+
+/// A server that was off when the owner took a site from the network shows it still: the next install must not sign it back.
+#[cfg(feature = "install")]
+#[test]
+fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
+    use crate::{netsite::NetworkSite, sitelist::{Listing, ProxySites, SiteInfo}};
+
+    let dir = TempDir::new("azproxy-cli");
+    let home = Home::new(dir.path().join("home"));
+    let shown = |host: &str| SiteInfo::from_json(&serde_json::json!({"host": host, "mode": "auto", "live": {"version": 1, "root": "00"}, "staged": [], "previews": {"count": 0, "open": 0, "last_end": 0}, "bytes": 0, "changed": 0})).unwrap();
+    let hosts = ["gone.test", "here.test", "never.test", "torn.test"];
+    let server = |name: &str, sites: Vec<SiteInfo>| ProxySites { proxy: name.to_string(), address: String::new(), sites: Ok(sites), memory: None, peers: None, disk: None };
+    let notes = home.dir().join("network-sites/main");
+    std::fs::create_dir_all(&notes).unwrap();
+    for (host, gone) in [("gone.test", true), ("here.test", false)] {
+        let text = NetworkSite { network: "main".to_string(), host: host.to_string(), publisher: [3; 32], mode: Mode::Auto, closed: false, approval: None, gone, issued: 1_800_000_000 };
+        std::fs::write(notes.join(format!("{host}.txt")), text.body()).unwrap();
+    }
+    std::fs::write(notes.join("torn.test.txt"), "azproxy-netw").unwrap();
+    // The removal from one server, as the line says it: the note of the network stays.
+    crate::netsite::forget_last(&home, "main", "gone.test").unwrap();
+    let mut listing = Listing { proxies: vec![server("fra1", hosts.map(shown).to_vec()), server("new1", vec![shown("gone.test")])] };
+    let lines = leave_out_gone(&home, &mut listing, "main", "new1");
+    let left = |at: usize| listing.proxies[at].sites.as_ref().unwrap().iter().map(|site| site.host.as_str()).collect::<Vec<_>>();
+    assert_eq!((left(0), left(1)), (vec!["here.test", "never.test"], vec!["gone.test"]));
+    assert!(lines.len() == 2 && lines[0].contains("azproxy site remove gone.test --proxy fra1") && lines[1].contains("torn.test.txt is damaged"), "{lines:?}");
+}
