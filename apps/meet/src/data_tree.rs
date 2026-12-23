@@ -473,10 +473,18 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
     }
 }
 
+/// Whether the person took the meetings service out: then nothing is asked of any, also not of the ones that rooms of before name.
+pub(crate) fn service_out(s: &MeetState) -> bool {
+    s.room.as_ref().is_some_and(|room| room.server_out)
+}
+
 /// The requests the rooms send now: a message for somebody who is not connected, a key, a record. What is new in a room comes with the
 /// one request for all of them (`watch`). With a service that does not know it, the room on screen is read every
 /// [`CHAT_OPEN_SYNC_MS`], the others every [`CHAT_IDLE_SYNC_MS`] (their unread counts).
 pub(crate) fn chat_jobs(s: &mut MeetState) -> Vec<HttpJob> {
+    if service_out(s) {
+        return Vec::new();
+    }
     let open = active_room_id(s);
     let now = wall_ms();
     let Some(me) = s.identity.as_ref() else {

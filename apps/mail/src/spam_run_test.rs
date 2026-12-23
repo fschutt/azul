@@ -9,8 +9,8 @@ use crate::{
 
 /// What the server writes into a message it took for spam, and into one the sender's domain disowns.
 const SPAMMY: &str = "X-Spam-Status: Yes, score=12.0\r\nAuthentication-Results: mx.example.org; dmarc=fail; spf=fail\r\n";
-/// What a message the sender's domain vouches for carries.
-const VOUCHED: &str = "Authentication-Results: mx.example.org; spf=pass; dkim=pass; dmarc=pass\r\n";
+/// What a message carries that the server took for mail.
+const SCORED_LOW: &str = "X-Spam-Score: -1.5\r\nAuthentication-Results: mx.example.org; spf=pass; dkim=pass; dmarc=pass\r\n";
 
 /// A message: its number, the sender and the headers the server added.
 struct Letter {
@@ -78,20 +78,20 @@ fn spam_in_the_inbox_and_mail_in_junk_are_suggested_and_the_rest_is_left() {
     write_folder(
         &store,
         INBOX,
-        &[letter(1, "Friend <friend@example.net>", VOUCHED), letter(2, "Shop <win@spam.example>", SPAMMY), letter(3, "Ada <ada@example.net>", "")],
+        &[letter(1, "Friend <friend@example.net>", SCORED_LOW), letter(2, "Shop <win@spam.example>", SPAMMY), letter(3, "Ada <ada@example.net>", "")],
     );
-    write_folder(&store, JUNK, &[letter(1, "Bank <bank@example.com>", VOUCHED), letter(2, "Pill <pill@spam.example>", SPAMMY)]);
-    let rows = scan(&store, &Learned::default()).unwrap();
+    write_folder(&store, JUNK, &[letter(1, "Bank <bank@example.com>", SCORED_LOW), letter(2, "Pill <pill@spam.example>", SPAMMY)]);
+    let rows = scan(&store, &Learned::default(), &crate::phish::Surroundings::new(), "imap.example.org").unwrap();
     let seen: Vec<(&str, u32, Suggestion)> = rows.iter().map(|r| (r.folder.as_str(), r.uid, r.suggestion)).collect();
     assert_eq!(
         seen,
         [(INBOX, 2, Suggestion::ToJunk), (JUNK, 1, Suggestion::ToInbox)],
-        "the spam of the Inbox goes to Junk, the vouched mail of Junk goes to the Inbox, a message with no sign stays: {rows:?}"
+        "the spam of the Inbox goes to Junk, the mail of Junk the server scored low goes to the Inbox, a message with no sign stays: {rows:?}"
     );
     assert_eq!(rows[0].address, "win@spam.example");
     assert_eq!(rows[0].from, "Shop <win@spam.example>");
     assert!(rows[0].reasons.contains(&Reason::ServerMarked) && rows[0].reasons.contains(&Reason::DmarcFail), "{rows:?}");
-    assert_eq!(rows[1].reasons, vec![Reason::DomainVouches]);
+    assert_eq!(rows[1].reasons, vec![Reason::ScoreLow]);
 }
 
 #[test]
@@ -101,10 +101,10 @@ fn a_message_the_person_decided_is_not_suggested_again() {
     let mut kept = letter(2, "Shop <win@spam.example>", SPAMMY);
     kept.flags = &["$notjunk"];
     write_folder(&store, INBOX, &[kept, letter(3, "Other <more@spam.example>", SPAMMY)]);
-    let mut put_back = letter(1, "Bank <bank@example.com>", VOUCHED);
+    let mut put_back = letter(1, "Bank <bank@example.com>", SCORED_LOW);
     put_back.flags = &["$junk"];
     write_folder(&store, JUNK, &[put_back]);
-    let rows = scan(&store, &Learned::default()).unwrap();
+    let rows = scan(&store, &Learned::default(), &crate::phish::Surroundings::new(), "imap.example.org").unwrap();
     assert_eq!(rows.iter().map(|r| (r.folder.as_str(), r.uid)).collect::<Vec<_>>(), [(INBOX, 3)], "{rows:?}");
 }
 
@@ -113,8 +113,8 @@ fn no_junk_folder_means_no_suggestion_to_move_into_it() {
     let dir = TempDir::new("spam-run-no-junk");
     let store = store_of(&dir);
     write_folder(&store, INBOX, &[letter(1, "Shop <win@spam.example>", SPAMMY)]);
-    assert!(scan(&store, &Learned::default()).unwrap().is_empty());
-    assert!(scan(&store, &Learned::default()).is_ok(), "a folder that is not there is no error");
+    assert!(scan(&store, &Learned::default(), &crate::phish::Surroundings::new(), "imap.example.org").unwrap().is_empty());
+    assert!(scan(&store, &Learned::default(), &crate::phish::Surroundings::new(), "imap.example.org").is_ok(), "a folder that is not there is no error");
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn what_the_person_decided_before_changes_the_look() {
     let mut learned = Learned::default();
     learned.moved("pill@spam.example", true);
     learned.moved("ada@example.net", false);
-    let rows = scan(&store, &learned).unwrap();
+    let rows = scan(&store, &learned, &crate::phish::Surroundings::new(), "imap.example.org").unwrap();
     assert_eq!(
         rows.iter().map(|r| (r.folder.as_str(), r.uid, r.suggestion)).collect::<Vec<_>>(),
         [(INBOX, 1, Suggestion::ToJunk), (JUNK, 1, Suggestion::ToInbox)],
@@ -140,8 +140,8 @@ fn at_most_fifty_suggestions_are_made_and_the_newest_mail_comes_first() {
     let store = store_of(&dir);
     let letters: Vec<Letter> = (1..=120).map(|n| letter(n, "Shop <win@spam.example>", SPAMMY)).collect();
     write_folder(&store, INBOX, &letters);
-    write_folder(&store, JUNK, &[letter(1, "Bank <bank@example.com>", VOUCHED)]);
-    let rows = scan(&store, &Learned::default()).unwrap();
+    write_folder(&store, JUNK, &[letter(1, "Bank <bank@example.com>", SCORED_LOW)]);
+    let rows = scan(&store, &Learned::default(), &crate::phish::Surroundings::new(), "imap.example.org").unwrap();
     assert_eq!(rows.len(), MOST_SUGGESTIONS);
     assert_eq!(rows[0].uid, 120, "the newest first");
     assert!(rows.iter().all(|r| r.folder == INBOX), "the Inbox filled the list before Junk was looked at");
@@ -172,15 +172,17 @@ fn a_suggestion_names_the_folder_the_message_goes_to() {
 fn a_look_reads_the_list_of_senders_first_and_a_list_that_cannot_be_used_stops_the_suggestions() {
     let dir = TempDir::new("spam-run-look");
     let root = dir.folder();
-    let account = crate::sample::sample_account();
+    let mut account = crate::sample::sample_account();
+    // the server whose word is in the mail
+    account.imap.host = "imap.example.org".into();
     let store = MailStore::new(account::mail_root(&root, &account));
     write_folder(&store, INBOX, &[letter(1, "Shop <win@spam.example>", SPAMMY)]);
     write_folder(&store, JUNK, &[]);
-    let found = look(&root, &account);
+    let found = look(&root, &account, &[], &[]);
     assert_eq!(found.learned, Ok(Learned::default()));
     assert_eq!(found.rows.as_ref().map(Vec::len), Ok(1), "{found:?}");
     write_learned(&root, &account.id, "{ not json").unwrap();
-    let found = look(&root, &account);
+    let found = look(&root, &account, &[], &[]);
     assert!(found.learned.is_err());
     assert_eq!(found.rows, Ok(Vec::new()), "nothing is suggested over a list that cannot be read");
 }

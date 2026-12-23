@@ -27555,6 +27555,7 @@ impl LayoutWindow {
             self.layout_cache.reset_incremental();
             self.system_style_notice.raise();
         }
+        self.gesture_drag_manager.set_system_long_press(system_style.preferences.long_press_ms);
         self.system_style = Some(system_style);
     }
 
@@ -38632,6 +38633,19 @@ mod autotest_generated {
             ],
             "the caret's block must be searched first"
         );
+    }
+
+    /// The touch-and-hold time of the system's accessibility settings reaches the gestures with the style.
+    #[test]
+    fn the_long_press_time_of_the_system_is_the_one_of_the_gestures() {
+        let mut w = window_with_fixture();
+        let own = w.gesture_drag_manager.long_press_after_ms();
+        let mut style = azul_css::system::SystemStyle::default();
+        style.preferences.long_press_ms = azul_css::OptionU32::Some(1_500);
+        w.set_system_style(Arc::new(style));
+        assert_eq!(w.gesture_drag_manager.long_press_after_ms(), 1_500);
+        w.set_system_style(Arc::new(azul_css::system::SystemStyle::default()));
+        assert_eq!(w.gesture_drag_manager.long_press_after_ms(), own, "the system says none again");
     }
 
     #[test]

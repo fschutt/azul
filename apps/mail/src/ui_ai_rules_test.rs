@@ -5,7 +5,7 @@ use crate::ui_ai_rules::{describe, set_enabled, set_sensitivity};
 #[test]
 fn the_five_rules_come_off_and_a_toggle_turns_one_on() {
     let mut rules = builtin_rules();
-    assert_eq!(rules.len(), 5);
+    assert_eq!(rules.len(), 6);
     assert!(rules.iter().all(|r| !r.enabled));
     set_enabled(&mut rules, "invoice", true);
     assert_eq!(rules.iter().filter(|r| r.enabled).map(|r| r.id.as_str()).collect::<Vec<_>>(), ["invoice"]);

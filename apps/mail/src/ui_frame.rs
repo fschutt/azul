@@ -137,7 +137,8 @@ fn frame(s: &MailApp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
     let phone = s.phone;
     // The sidebar first: the tab strip starts where it leaves off and clears what it leaves of the
     // window's controls.
-    let sidebar = azul_appkit::frame::sidebar_in_window(ui_sidebar::sidebar(s, app), info);
+    let sidebar = azul_appkit::rail_budget::fit_last(ui_sidebar::sidebar(s, app), phone, info);
+    let sidebar = azul_appkit::frame::sidebar_in_window(sidebar, info);
     let shell = Shell::new(info, sidebar, phone);
     let header = ui_main::ribbon(s, app, &shell.strip);
     // FILE selected: the File pages are the body, under the strip, the pills and the gold line

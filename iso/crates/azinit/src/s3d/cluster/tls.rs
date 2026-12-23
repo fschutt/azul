@@ -303,7 +303,20 @@ impl ClientCertVerifier for PinnedVerifier {
     }
 }
 
-/// The cluster listener's TLS: a client certificate is required and checked against `pins`.
+/// What the cluster port lets in: its TLS ([`server_config`]), which checks a key against the pins in the
+/// handshake, and the same pins, against which every request on the open connection is checked again.
+#[derive(Clone)]
+pub struct Door {
+    /// Made with `pins`.
+    pub tls: Arc<rustls::ServerConfig>,
+    /// The nodes of the block now.
+    pub pins: Arc<Pins>,
+}
+
+/// The cluster listener's TLS: a client certificate is required and checked against `pins`. No
+/// connection goes on from an earlier one (rustls does that by itself, with a certificate it
+/// remembers): the certificate would not be asked for, and a node that was taken out would come in
+/// with it again and again.
 pub fn server_config(
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
@@ -317,11 +330,14 @@ pub fn server_config(
         .with_single_cert(vec![cert], key)
         .map_err(|e| e.to_string())?;
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    cfg.send_tls13_tickets = 0;
     Ok(Arc::new(cfg))
 }
 
 /// The cluster client's TLS. `dangerous()` only means the chain check is replaced: the peer's key
-/// is checked against `pins` instead.
+/// is checked against `pins` instead, on every connection ([`server_config`] says why none goes on
+/// from an earlier one).
 pub fn client_config(
     cert: CertificateDer<'static>,
     key: PrivateKeyDer<'static>,
@@ -336,6 +352,7 @@ pub fn client_config(
         .with_client_auth_cert(vec![cert], key)
         .map_err(|e| e.to_string())?;
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg.resumption = rustls::client::Resumption::disabled();
     Ok(Arc::new(cfg))
 }
 
