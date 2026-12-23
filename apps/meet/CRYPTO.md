@@ -215,8 +215,8 @@ records as always, makes a key for the accepted ones and posts the message under
   joined meanwhile. The Worker does get that copy, so a Worker that works together with a newcomer
   can open a message that was written before that one joined and was not confirmed when the app
   ended, however long ago.
-- From a refusal until the room itself has read the new list of members, nothing is sealed, nothing
-  is handed to the connected members, and no message counts as delivered to everybody.
+- From a refusal until the room itself has read the new list of members, nothing is sealed, the
+  refused record is handed to nobody, and no message counts as delivered to everybody.
 - The Worker cannot check the ML-DSA half of a signature, the apps do. A device that is listed and
   not accepted gets no key. The post names it with the reason (`refused`), so that it does not stop
   the room: every member is in the key or in `refused`, never in both. The app shows it in the list
@@ -232,10 +232,15 @@ records as always, makes a key for the accepted ones and posts the message under
   offers to register again. The line goes with the next message of that sender it can read. A device
   whose own listed record does not verify, or that is not listed any more, says that too.
 - A copy of a key that does not open can be the doing of the member who made the key or of the
-  Worker. The device blames nobody: it counts the message as damaged and makes a new key for all
-  members, which the others use from then on.
+  Worker. The device blames nobody: it counts the message as damaged and, unless a newer key for the
+  members of now comes within a short wait, makes one, which the others use from then on. The wait is
+  up to 60 ms for each member and another one for each device, so that not everybody makes a key.
+- A Worker that keeps back a copy of a key, or spoils its signature, looks to that device like a
+  member that left it out: the window then names the sender, who did nothing.
 - A list with a lower `members_rev` than one read before changes nothing. When the room's own
-  question brings one, the Worker was set back to an earlier day, and the next answer counts.
+  question brings one, the Worker was set back to an earlier day: the next answer counts, and the log
+  is read once more from its beginning.
+- A new key has an epoch of at most 1000 above the highest the Worker has.
 - Not covered: a Worker that says it took a message and does not deliver it. An own message counts as
   sent by the Worker's answer, or when it is read back from the log with this device's signature.
 - Not covered: somebody with the link who joins and leaves without pause, from many addresses. Then

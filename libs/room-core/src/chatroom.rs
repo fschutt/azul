@@ -27,6 +27,7 @@ use crate::delivery::{Delivery, Way};
 use crate::crypto::Plain;
 use crate::entry::{Entry, Kind};
 use crate::limits::{self, ServiceLimits};
+use crate::new_key::{Due, NewKey};
 use crate::posting::{MessageRule, NotAccepted, NotSent, NotTaken, OwnRecord, PostEnd, Refusal, RoomLine, Sight, Standing, Tries, Unopened, WayOut};
 use crate::strong;
 
@@ -42,6 +43,9 @@ pub const MAX_NAME_CHARS: usize = 64;
 pub const MAX_LISTED: usize = 2000;
 /// Messages and keys that wait (for their key, for their sender's record), at most.
 const MAX_WAITING: usize = 500;
+
+/// How far above the highest epoch it has the service lets a new key be.
+const MAX_EPOCH_STEP: u64 = 1000;
 /// Up-to-date reads a message waits for its key before it counts as written before this device
 /// could read it.
 const WAIT_READS: u32 = 3;
@@ -764,6 +768,8 @@ pub struct ChatRoom {
     members_rev: Option<u64>,
     /// The highest number of a list of members read here: a lower one was overtaken on its way.
     newest_rev: u64,
+    /// The number of the list of members this device went by last, kept also while the list is read anew.
+    taken_rev: u64,
     members_read_at: Option<u64>,
     keys: BTreeMap<String, HeldKey>,
     waiting_keys: Vec<WireKey>,
@@ -843,8 +849,12 @@ pub struct ChatRoom {
     /// chat is read, as a numbered one is until `read_seq`.
     read_ts: u64,
     admit_queue: VecDeque<String>,
-    /// Make a new key at the next chance (after letting someone in).
-    rotate: bool,
+    /// Whether a new key is to be made although there is one for the members of now.
+    new_key: NewKey,
+    /// The keys made or held here that the service has no record of: no message goes under them any more.
+    not_kept: BTreeSet<String>,
+    /// The highest epoch of a key the service named with its last answer.
+    service_epoch: u64,
     /// Register again: with the link's proof (a knock that got the link), or a new name.
     rejoin: bool,
     pending_key: Option<HeldKey>,
@@ -901,6 +911,7 @@ impl ChatRoom {
             departed: BTreeMap::new(),
             members_rev: None,
             newest_rev: 0,
+            taken_rev: 0,
             members_read_at: None,
             keys: BTreeMap::new(),
             waiting_keys: Vec::new(),
@@ -941,7 +952,9 @@ impl ChatRoom {
             read_alone: false,
             read_ts: 0,
             admit_queue: VecDeque::new(),
-            rotate: false,
+            new_key: NewKey::NotAsked,
+            not_kept: BTreeSet::new(),
+            service_epoch: 0,
             rejoin: false,
             pending_key: None,
             in_flight: None,
@@ -1798,7 +1811,9 @@ impl ChatRoom {
             .on_its_way()
             .iter()
             .any(|o| !self.sealed.contains_key(&o.id) && self.tries.get(&o.id).is_none_or(|t| t.may_go(now_ms)));
-        let wants_key = self.rotate || (unsealed && self.usable_key(me.device()).is_none());
+        let newest = self.usable_key(me.device()).map(|key| key.epoch);
+        let asked = self.new_key.look(me.device(), self.members.len(), newest, now_ms) == Due::Make && self.invite.is_some();
+        let wants_key = asked || (unsealed && newest.is_none());
         if wants_key {
             let fresh = self
                 .members_read_at
@@ -1986,7 +2001,8 @@ impl ChatRoom {
             );
             return None;
         }
-        let epoch = self.max_epoch + 1;
+        // (a service that was set back does not take an epoch far above the ones it has)
+        let epoch = self.max_epoch.min(self.service_epoch + MAX_EPOCH_STEP - 1) + 1;
         let recipients: Vec<KeyRecipient> = members
             .iter()
             .map(|device| {
@@ -2099,7 +2115,7 @@ impl ChatRoom {
 
     /// The key to send with: the newest held key sealed to exactly the members as listed now; none
     /// while this device is not listed itself, and none while the service says that the members are
-    /// others than the ones listed here.
+    /// others than the ones listed here. One the service has no record of is not used.
     fn usable_key(&self, me: &str) -> Option<&HeldKey> {
         if self.list_changed || !self.members.contains_key(me) {
             return None;
@@ -2107,7 +2123,7 @@ impl ChatRoom {
         let current: BTreeSet<String> = self.members.keys().cloned().collect();
         self.keys
             .values()
-            .filter(|k| k.members == current)
+            .filter(|k| k.members == current && !self.not_kept.contains(k.key.id()))
             .max_by(|a, b| (a.epoch, a.key.id()).cmp(&(b.epoch, b.key.id())))
     }
 
@@ -2168,6 +2184,7 @@ impl ChatRoom {
                 if matches!(status, 200 | 201) {
                     if let Some(held) = pending.filter(|k| k.key.id() == id) {
                         self.max_epoch = self.max_epoch.max(held.epoch);
+                        self.service_epoch = self.service_epoch.max(held.epoch);
                         changes.keys.push(KeyEvent {
                             epoch: held.epoch,
                             key_id: id.clone(),
@@ -2177,7 +2194,7 @@ impl ChatRoom {
                         });
                         self.keys.insert(id.clone(), held);
                     }
-                    self.rotate = false;
+                    self.new_key = NewKey::NotAsked;
                     self.failures = 0;
                     changes.shown = true;
                 } else {
@@ -2187,6 +2204,10 @@ impl ChatRoom {
                     }
                     if status == 403 {
                         self.state = Membership::Joining;
+                    }
+                    if status == 429 {
+                        let has_one = self.usable_key(me.device()).is_some();
+                        self.new_key = self.new_key.after_too_many(has_one, now_ms);
                     }
                     self.failed(now_ms, &mut changes, refused_error(status, &error));
                 }
@@ -2199,7 +2220,7 @@ impl ChatRoom {
                 self.admit_queue.retain(|d| d != device);
                 if status == 200 {
                     // The newcomer gets a key at once, and with it the link.
-                    self.rotate = true;
+                    self.new_key = NewKey::Now;
                     self.read_members_again();
                     changes.shown = true;
                 } else if status != 409 {
@@ -2269,10 +2290,10 @@ impl ChatRoom {
             }
             PostEnd::KeyMissing => {
                 // The key is not there: make another, and seal the message again with it.
-                self.posting = None;
+                self.not_kept.extend(self.posting.take().map(|record| record.key_id));
                 self.maybe_there.remove(id);
                 self.sealed.remove(id);
-                self.rotate = true;
+                self.new_key = NewKey::Now;
                 self.tries.entry(id.to_string()).or_default().refuse(now_ms, NotTaken::KeyMissing);
                 self.failed(now_ms, changes, refused_error(status, error));
             }
@@ -2521,13 +2542,16 @@ impl ChatRoom {
         }
         // After a refusal only what the room itself asked for then says who the members are now.
         let too_old = answer.members_rev < self.newest_rev || (self.list_changed && asked == Asked::Together);
+        let mut set_back = false;
         let list = match answer.members {
             // Whoever is not in it yet has not left.
             Some(_) if too_old => ListRead::Overtaken,
             Some(records) => {
                 self.take_members(me, records, answer.left.unwrap_or_default(), changes);
+                set_back = answer.members_rev < self.taken_rev;
                 self.members_rev = Some(answer.members_rev);
                 self.newest_rev = answer.members_rev;
+                self.taken_rev = answer.members_rev;
                 self.list_changed = false;
                 self.members_read_at = Some(now_ms);
                 ListRead::Taken
@@ -2539,6 +2563,7 @@ impl ChatRoom {
             }
         };
         self.max_epoch = self.max_epoch.max(answer.epoch);
+        self.service_epoch = answer.epoch;
         let waiting_keys = std::mem::take(&mut self.waiting_keys);
         for key in waiting_keys.into_iter().chain(answer.keys) {
             self.take_key(me, key, changes);
@@ -2562,7 +2587,7 @@ impl ChatRoom {
             self.drop_unreadable(me, changes);
             if !self.members.contains_key(me.device()) {
                 self.member_since = None;
-            } else if self.member_since.is_none() {
+            } else if self.member_since.is_none() && matches!(list, ListRead::Taken | ListRead::Same) {
                 self.member_since = Some(self.cursor);
             }
             if !self.synced_once {
@@ -2571,8 +2596,22 @@ impl ChatRoom {
                 changes.shown = true;
             }
         }
+        if set_back {
+            self.read_from_the_beginning();
+        }
         changes.shown |= before != self.unopened();
         list
+    }
+
+    /// The service was set back to an earlier day: its numbers begin lower than the ones read here. What it has is read once more, and
+    /// what is known already changes nothing.
+    fn read_from_the_beginning(&mut self) {
+        self.cursor = 0;
+        self.key_cursor = 0;
+        self.stored_seq = 0;
+        self.member_since = None;
+        self.readable_up_to.clear();
+        self.read_alone = true;
     }
 
     /// What still has no key after a few reads was written before this device could read it: no copy of its key was ever sealed to
@@ -2934,6 +2973,7 @@ impl ChatRoom {
         }
         match crypto::open_key(me, &self.room, &k.key_id, k.epoch, &k.sender, &k.sealed) {
             Ok((key, secret)) => {
+                self.bad_copies.remove(&k.key_id);
                 if self.invite.is_none() {
                     self.adopt_invite(&secret, changes);
                 }
@@ -2960,8 +3000,10 @@ impl ChatRoom {
             Err(_) => {
                 self.bad_keys += 1;
                 self.max_epoch = self.max_epoch.max(k.epoch);
-                if self.bad_copies.len() < MAX_WAITING {
-                    self.bad_copies.insert(k.key_id, k.epoch);
+                self.bad_copies.insert(k.key_id, k.epoch);
+                if self.bad_copies.len() > MAX_WAITING {
+                    let oldest = self.bad_copies.iter().min_by_key(|(_, epoch)| **epoch).map(|(id, _)| id.clone());
+                    oldest.and_then(|id| self.bad_copies.remove(&id));
                 }
             }
         }
@@ -3067,11 +3109,11 @@ impl ChatRoom {
             self.named.insert(record_name(&m.id, &m.sender));
         }
         if let Some(epoch) = self.bad_copies.get(&m.key_id).copied().filter(|_| self.known.contains_key(&m.sender)) {
-            // Lost here, whoever is to blame. The next ones go under this device's own key, unless there is a newer one already.
+            // Lost here, whoever is to blame. The next ones go under a new key for the members of now.
             if self.sealed_before.insert(record_name(&m.id, &m.sender)) {
                 self.unreadable += 1;
             }
-            self.rotate |= !self.keys.values().any(|key| key.epoch > epoch);
+            self.new_key = self.new_key.after_a_broken_copy(epoch);
             return Sight::Damaged;
         }
         let Some(key) = self
