@@ -399,6 +399,14 @@ fn home_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
 
 // ==== Share ====
 
+/// What the folder becomes: a website is deployed, any other folder is packaged.
+fn page_button(s: &DriveState, app: &RefAny) -> RibbonButton {
+    match crate::website_folder::entries(s).as_slice() {
+        [Action::DeployToAzPages] => button(s, app, "cloud_upload", "azdrive-menu-deploy-azpages", Action::DeployToAzPages),
+        _ => button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage),
+    }
+}
+
 fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
     RibbonTab::create(label(RibbonTabKind::Share.key()))
         .with_group(group(
@@ -412,7 +420,7 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
         .with_group(group(
             "azdrive-group-pages",
             vec![
-                large(button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage)),
+                large(page_button(s, app)),
                 large(button(s, app, "how_to_reg", "azdrive-ribbon-send-page", Action::SendPage)),
                 small(button(s, app, "outbox", "azdrive-ribbon-sent-pages", Action::SentPages)),
             ],
