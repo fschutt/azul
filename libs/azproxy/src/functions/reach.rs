@@ -7,7 +7,7 @@
 //! neither its key nor its answers. A redirect to another host is another connection, which has to be on the list like the first.
 //!
 //! Many hosts can stand behind one server, which answers for the name in the first message of TLS. For an `https://` host that name has to be the
-//! one of the list, too ([`hello_for`]). The name inside of the TLS (`Host:`) is the one thing that nobody sees here.
+//! one of the list, too ([`pass_tls`]). The name inside of the TLS (`Host:`) is the one thing that nobody sees here.
 
 use std::{
     fmt,
@@ -175,13 +175,15 @@ fn serve(mut sandbox: UnixStream, may: &May, connect: &Connect, say: &Arc<dyn Fn
     if sandbox.write_all(b"ok\n").is_err() {
         return;
     }
-    let first = match speaks {
-        Speaks::Tls => hello_for(&sandbox, &[], &asked.host),
-        Speaks::Anything => Ok(Vec::new()),
+    let passed = match speaks {
+        Speaks::Tls => pass_tls(&sandbox, &[], &host, &asked.host),
+        Speaks::Anything => {
+            pass(&sandbox, &host);
+            Ok(())
+        }
     };
-    match first {
-        Ok(first) if (&host).write_all(&first).is_ok() => pass(&sandbox, &host),
-        Ok(_) | Err(NoHello::Gone) => {}
+    match passed {
+        Ok(()) | Err(NoHello::Gone) => {}
         Err(no @ (NoHello::NotTls | NoHello::OtherName { .. })) => say(&format!("function {}: {}: {no}", asked.function, asked.host)),
     }
 }
@@ -209,16 +211,17 @@ impl fmt::Display for NoHello {
 }
 
 /// Reads the first message of TLS of a program (`inside`) and gives all bytes that were read, for the host, when the message is for the name `host`.
-/// `ahead` is what the program said before it was asked to.
+/// `ahead` is what the program said before it was asked to. The message for a host that is an address names none.
 ///
 /// # Errors
 ///
 /// Why nothing goes to the host.
-pub fn hello_for(mut inside: &UnixStream, ahead: &[u8], host: &str) -> Result<Vec<u8>, NoHello> {
+fn hello_for(mut inside: &UnixStream, ahead: &[u8], host: &str) -> Result<Vec<u8>, NoHello> {
     let until = Instant::now() + HELLO_WAIT;
     let (mut said, mut read) = (ahead.to_vec(), 0);
     let mut acceptor = Acceptor::default();
     let mut buffer = vec![0u8; 16 * 1024];
+    let wanted = host.parse::<IpAddr>().is_err().then_some(host);
     loop {
         while read < said.len() {
             let mut rest = &said[read..];
@@ -229,7 +232,7 @@ pub fn hello_for(mut inside: &UnixStream, ahead: &[u8], host: &str) -> Result<Ve
                 Ok(None) | Err(_) => return Err(NoHello::NotTls),
                 Ok(Some(accepted)) => {
                     let name = accepted.client_hello().server_name().map(str::to_ascii_lowercase);
-                    return if name.as_deref() == Some(host) { Ok(said) } else { Err(NoHello::OtherName { name }) };
+                    return if name.as_deref() == wanted { Ok(said) } else { Err(NoHello::OtherName { name }) };
                 }
             }
         }
@@ -247,6 +250,20 @@ pub fn hello_for(mut inside: &UnixStream, ahead: &[u8], host: &str) -> Result<Ve
             Err(_) => return Err(NoHello::Gone),
         }
     }
+}
+
+/// [`pass`] for a program that may speak TLS with the host `name` and nothing else. `ahead` is what it said before it was asked to.
+///
+/// # Errors
+///
+/// Why nothing went to the host.
+pub fn pass_tls(inside: &UnixStream, ahead: &[u8], mut host: &TcpStream, name: &str) -> Result<(), NoHello> {
+    let first = hello_for(inside, ahead, name)?;
+    // A host that takes nothing holds the place of the program no longer than this.
+    if host.set_write_timeout(Some(WRITE_WAIT)).and_then(|()| host.write_all(&first)).is_ok() {
+        pass(inside, host);
+    }
+    Ok(())
 }
 
 /// Passes the bytes of a program on this machine (`inside`) and a host both ways, until one side ends.

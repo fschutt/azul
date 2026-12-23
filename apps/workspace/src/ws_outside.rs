@@ -98,9 +98,11 @@ pub(crate) struct NotReached {
 /// The hosts that the app reaches.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Reach {
-    /// No server said.
+    /// Nobody was asked.
     #[default]
     NotKnown,
+    /// No server gave a list, each with the reason.
+    Silent(Vec<(String, Trouble)>),
     /// The hosts of the versions on the servers that answered, each once, the newest ones that were refused, and the servers that said nothing.
     Known { names: BTreeSet<String>, refused: Vec<NotReached>, silent: Vec<(String, Trouble)> },
 }
@@ -414,10 +416,10 @@ fn reach_of(heard: &Heard) -> Reach {
             Err(why) => silent.push((one.server.clone(), why)),
         }
     }
-    if answers.is_empty() {
-        return Reach::NotKnown;
-    }
     silent.extend(heard.silent.iter().map(|(network, words)| (network.clone(), Trouble::Network(words.clone()))));
+    if answers.is_empty() {
+        return if silent.is_empty() { Reach::NotKnown } else { Reach::Silent(silent) };
+    }
     let short = |value: &Value| value.as_str().unwrap_or("").chars().take(253).collect::<String>();
     let list = |answer: &Value, name: &str| answer[name].as_array().cloned().unwrap_or_default();
     let names: BTreeSet<String> = answers.iter().flat_map(|answer| list(answer, "versions")).flat_map(|version| list(&version, "hosts")).map(|name| short(&name)).collect();

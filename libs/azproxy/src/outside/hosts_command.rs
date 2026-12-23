@@ -78,15 +78,18 @@ fn read(text: &[u8]) -> Option<BTreeMap<u64, Vec<String>>> {
 fn versions(site: &Store) -> Result<BTreeMap<u64, Vec<String>>, Failure> {
     let failed = |why: String| Failure::new(exit::FAILED, "hosts-list", why);
     let file = site.hosts_file();
-    if file.is_file() {
-        return read(&perm::read_capped(&file, MOST_BYTES)?).ok_or_else(|| failed(format!("{} is no list of hosts", file.display())));
+    // Nothing is written for a site that never had a host.
+    let list = if file.is_file() { read(&perm::read_capped(&file, MOST_BYTES)?).ok_or_else(|| failed(format!("{} is no list of hosts", file.display())))? } else { BTreeMap::new() };
+    // A list without the hosts of the live version is the one of an earlier version.
+    if let Some(live) = site.current()? {
+        let meta = crate::site::meta_in(&live)?;
+        let hosts = meta.run.map(|run| run.reach).unwrap_or_default();
+        let has = meta.generated.and_then(|made| list.get(&made.version));
+        if !hosts.is_empty() && has != Some(&hosts) {
+            return Err(failed("the list is not written yet: azproxy writes it when it runs, and its log says why it could not".to_string()));
+        }
     }
-    // Nothing is written for a site that never had a host. One whose live version names some has a list that is not written yet.
-    let Some(live) = site.current()? else { return Ok(BTreeMap::new()) };
-    match crate::site::meta_in(&live)?.run {
-        Some(run) if !run.reach.is_empty() => Err(failed("the list is not written yet: azproxy writes it when it runs, and its log says why it could not".to_string())),
-        Some(_) | None => Ok(BTreeMap::new()),
-    }
+    Ok(list)
 }
 
 fn status(site: &Store, host: &str) -> Result<Value, Failure> {

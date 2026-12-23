@@ -14,7 +14,7 @@ use crate::{
     ws_actions::Act,
     ws_groups_ui::gbutton,
     ws_look::{ago_seconds, button, card, controls, danger, dot, field, heading, muted, plain, say, secret_field},
-    ws_outside::{Became, Held, Line, OutAct, OutField, OutUi, Reach, Stand, Told, Tried, Trouble, Why},
+    ws_outside::{Became, Held, Line, NotReached, OutAct, OutField, OutUi, Reach, Stand, Told, Tried, Trouble, Why},
     ws_site::{Site, SiteAct, SiteUi},
 };
 
@@ -139,15 +139,19 @@ fn why_not_reached(why: Why) -> &'static str {
 
 /// The hosts that the app reaches, and the last ones that it did not get to.
 fn reach(reach: &Reach, now: u64) -> Dom {
+    let missing = |silent: &[(String, Trouble)]| silent.iter().map(|(server, why)| line(Level::Fail, &format!("{server}: {}", trouble(why)))).collect::<Vec<_>>();
+    // A request that was no question for a host has none.
+    let refusal = |one: &NotReached| if one.host.is_empty() { t(why_not_reached(one.why)) } else { with_words(&one.host, &t(why_not_reached(one.why))) };
     let lines = match reach {
         Reach::NotKnown => vec![muted(&t("azworkspace-advdb-unknown"))],
+        Reach::Silent(silent) => missing(silent),
         Reach::Known { names, refused, silent } => {
             let mut lines: Vec<Dom> = names.iter().map(|name| line(Level::Ok, name)).collect();
             if lines.is_empty() {
                 lines.push(muted(&t("azworkspace-outside-hosts-none")));
             }
-            lines.extend(silent.iter().map(|(server, why)| line(Level::Fail, &format!("{server}: {}", trouble(why)))));
-            lines.extend(refused.iter().map(|one| line(Level::Warn, &format!("{}, {}", with_words(&one.host, &t(why_not_reached(one.why))), ago_seconds(now.saturating_sub(one.at))))));
+            lines.extend(missing(silent));
+            lines.extend(refused.iter().map(|one| line(Level::Warn, &format!("{}, {}", refusal(one), ago_seconds(now.saturating_sub(one.at))))));
             lines
         }
     };

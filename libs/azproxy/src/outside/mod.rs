@@ -312,20 +312,9 @@ impl Service {
         })
     }
 
-    /// A log for the owner. A damaged one keeps no app from its mail or its hosts: each line of it stands in the log of the proxy as well.
-    fn journal(&self, of: &str, file: PathBuf) -> Option<AuditLog> {
-        match AuditLog::open(file, LOG_BYTES, LOG_FILES) {
-            Ok(journal) => Some(journal),
-            Err(why) => {
-                eprintln!("azproxy: {}: the log of the {of} is not written: {why}", self.host);
-                None
-            }
-        }
-    }
-
     /// Opens the mail door of the site.
     fn open_mail(&self, store: &Store, group: Option<u32>) -> Result<Door, String> {
-        let journal = self.journal("mails", store.mail_log_file());
+        let journal = Journal { host: self.host.clone(), of: "mails", file: store.mail_log_file(), log: Mutex::default() };
         let counts = Arc::new(Counts::default());
         // What went out in this hour before a new start of the proxy counts, too.
         for (at, recipients) in sent_lately(store, crate::clock::now()) {
@@ -345,9 +334,7 @@ impl Service {
                     return;
                 }
                 eprintln!("azproxy: {}", line_of(&of_over, over));
-                if let Some(Err(why)) = journal.as_ref().map(|journal| journal.append(&event_of(&of_over, over), crate::clock::now())) {
-                    eprintln!("azproxy: {of_over}: the log of the mails: {why}");
-                }
+                journal.append(&event_of(&of_over, over), crate::clock::now());
             }),
             counts,
             now_ms: Arc::new(now_ms),
@@ -359,7 +346,7 @@ impl Service {
 impl Service {
     /// Opens the host door of the site.
     fn open_hosts(&self, store: &Store, group: Option<u32>) -> Result<Door, String> {
-        let journal = self.journal("hosts", store.hosts_log_file());
+        let journal = Journal { host: self.host.clone(), of: "hosts", file: store.hosts_log_file(), log: Mutex::default() };
         let (site, versions, lately) = (self.host.clone(), self.versions.clone(), Mutex::new(Lately::default()));
         let desk = hosts::Desk {
             login: self.login("hosts"),
@@ -381,12 +368,30 @@ impl Service {
                 }
                 eprintln!("azproxy: {site}: version {} asked for {:?}: {}", refused.version, refused.host, refused.no);
                 let event = AuditEvent { site: site.clone(), alias: "hosts".to_string(), stmt: refused.host.clone(), kind: refused.no.kind().word().to_string(), decision: Decision::Deny, reason: refused.no.to_string(), count: 1, rows: 0 };
-                if let Some(Err(why)) = journal.as_ref().map(|journal| journal.append(&event, now)) {
-                    eprintln!("azproxy: {site}: the log of the hosts: {why}");
-                }
+                journal.append(&event, now);
             }),
         };
         Door::open(&store.hosts_socket(&self.host), group, "azl-hosts", MOST_HOSTS, Arc::new(move |stream, guest| hosts::serve(&stream, guest, &desk)))
+    }
+}
+
+/// The log of a door, for the owner. A damaged one keeps no app from its mail or its hosts: each line stands in the log of the proxy as well.
+struct Journal {
+    host: String,
+    of: &'static str,
+    file: PathBuf,
+    /// Opened with its first line, and again after a fault, so that one that is mended goes on by itself.
+    log: Mutex<Option<AuditLog>>,
+}
+
+impl Journal {
+    fn append(&self, event: &AuditEvent, now: u64) {
+        let mut held = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        let opened = held.take().map_or_else(|| AuditLog::open(self.file.clone(), LOG_BYTES, LOG_FILES), Ok);
+        match opened.and_then(|log| log.append(event, now).map(|_| log)) {
+            Ok(log) => *held = Some(log),
+            Err(why) => eprintln!("azproxy: {}: the log of the {} is not written: {why}", self.host, self.of),
+        }
     }
 }
 

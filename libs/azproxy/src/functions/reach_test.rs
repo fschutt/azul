@@ -133,6 +133,11 @@ fn a_first_message_in_pieces_is_put_together() {
     assert_eq!(hello_for(&inside, ahead, "host.test"), Ok(good));
     drop(writer.join().unwrap());
     assert_eq!(hello_for(&inside, &[22, 3], "host.test"), Err(NoHello::Gone));
+    // TLS to an address names nobody.
+    for address in ["93.184.216.34", "2606:2800:21f::1"] {
+        assert_eq!(hello_for(&inside, &hello(None), address), Ok(hello(None)));
+        assert_eq!(hello_for(&inside, &hello(Some("evil.test")), address), Err(NoHello::OtherName { name: Some("evil.test".to_string()) }));
+    }
     // A record that promises more than one can have.
     assert_eq!(hello_for(&inside, &[22, 3, 1, 255, 255, 1], "host.test"), Err(NoHello::NotTls));
 }

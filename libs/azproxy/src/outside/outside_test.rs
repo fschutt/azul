@@ -164,10 +164,8 @@ fn a_disk_that_takes_nothing_keeps_the_door_open() {
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
     service.versions.note(&[(4, vec!["api.example.org".to_string()])], 1, &|_| Vec::new());
-    for file in [store.hosts_file(), store.hosts_log_file(), store.mail_log_file()] {
-        // A folder where the file should be.
-        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
-    }
+    // A folder where the file should be.
+    std::fs::create_dir_all(store.hosts_file().join("in-the-way")).unwrap();
     assert!(service.note(&store).is_err() && service.note(&store).is_err());
     for door in [service.open_hosts(&store, None).unwrap(), service.open_mail(&store, None).unwrap()] {
         assert!(UnixStream::connect(door.socket()).is_ok());
@@ -175,6 +173,25 @@ fn a_disk_that_takes_nothing_keeps_the_door_open() {
     std::fs::remove_dir(store.hosts_file().join("in-the-way")).and_then(|()| std::fs::remove_dir(store.hosts_file())).unwrap();
     service.note(&store).unwrap();
     assert!(store.hosts_file().is_file());
+}
+
+#[test]
+fn a_damaged_log_stops_nothing_and_goes_on_when_it_is_mended() {
+    let dir = TempDir::new("outside");
+    let store = Store::new(dir.path().join("r")).ensure_site(HOST).unwrap();
+    let file = store.hosts_log_file();
+    let anchor = file.with_file_name("log.jsonl.anchor");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&anchor, "{").unwrap();
+    assert!(AuditLog::open(file.clone(), LOG_BYTES, LOG_FILES).is_err());
+    let journal = Journal { host: HOST.to_string(), of: "hosts", file: file.clone(), log: Mutex::default() };
+    let event = AuditEvent { site: HOST.to_string(), alias: "hosts".to_string(), stmt: "a.example.org".to_string(), kind: "not-listed".to_string(), decision: Decision::Deny, reason: String::new(), count: 1, rows: 0 };
+    journal.append(&event, 1_800_000_000);
+    assert!(!file.exists());
+    std::fs::remove_file(&anchor).unwrap();
+    journal.append(&event, 1_800_000_001);
+    journal.append(&event, 1_800_000_002);
+    assert_eq!(crate::relay::audit::newest(&file, 10).unwrap().iter().map(|line| line.ts).collect::<Vec<_>>(), [1_800_000_002, 1_800_000_001]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The host door: a proxy for HTTPS, as every program for the web can use one (`HTTPS_PROXY`). It knows one request, `CONNECT NAME:443`, and
 //! connects to the hosts that the signed file of the version names in `run.reach`, and to no other. What goes through is the app's own TLS:
 //! this program sees neither its key nor its answers, and it lets nothing through before the first message of the TLS names the same host
-//! ([`crate::functions::reach::hello_for`]).
+//! ([`crate::functions::reach::pass_tls`]).
 //!
 //! The name is looked up once, here. One address that is not public refuses it, and the connection goes to an address that was looked at
 //! ([`crate::functions::reach::connect_public`]), so a name that changes between the look and the connection leads nowhere else.
@@ -21,7 +21,7 @@ use super::smtp::Login;
 use crate::{
     acme::unbase64,
     door::{hear, Entered, Guest, Heard},
-    functions::reach::{hello_for, pass, Connect, NoHello, NoWay, CONNECT_WAIT},
+    functions::reach::{pass_tls, Connect, NoHello, NoWay, CONNECT_WAIT},
 };
 
 /// The bytes of the head of a request, and how long an app may take to send it.
@@ -288,14 +288,8 @@ pub fn serve(stream: &UnixStream, guest: &Guest, desk: &Desk) {
                     return;
                 }
                 // The app may have sent the beginning of its TLS behind its request without waiting. From here on it hears no reason, only the end.
-                let no = match hello_for(stream, reader.buffer(), &name) {
-                    Ok(first) => {
-                        if (&host).write_all(&first).is_ok() {
-                            pass(stream, &host);
-                        }
-                        return;
-                    }
-                    Err(NoHello::Gone) => return,
+                let no = match pass_tls(stream, reader.buffer(), &host, &name) {
+                    Ok(()) | Err(NoHello::Gone) => return,
                     Err(NoHello::NotTls) => No::NotTls,
                     Err(NoHello::OtherName { name }) => No::OtherName(name),
                 };

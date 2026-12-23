@@ -3,6 +3,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     cli::Vars,
+    fixtures::{container_with, keyset, open, PROGRAM, SITE},
     keychain::Keychain,
     relay::audit::{AuditEvent, AuditLog, Decision},
 };
@@ -39,6 +40,28 @@ fn the_owner_sees_the_hosts_of_each_version_and_the_refused_ones() {
     // The version is gone: the list says so.
     note(&site, &BTreeMap::new()).unwrap();
     assert!(go(&store, "--site blog.example.org").1.starts_with("the app of blog.example.org reaches no host\n"));
+}
+
+/// The disk was full, or azproxy does not run: the list is not the one of the live version, and nobody says that its app reaches no host.
+#[test]
+fn a_list_without_the_live_version_is_not_known() {
+    let dir = TempDir::new("hosts-command");
+    let store = Store::new(&dir.path().join("proxy"));
+    let site = store.ensure_site(HOST).unwrap();
+    let text = format!(
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\nreach = [\"https://api.example.org\"]\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n",
+        "f2".repeat(32)
+    );
+    let keys = keyset();
+    let (bytes, _) = container_with(&keys, &text, SITE, 8, &[("index.php", b"<?php echo 1;")]);
+    crate::fixtures::decode(&open(bytes, &keys), &site.versions_dir().join("8-test")).unwrap();
+    site.set_current("8-test").unwrap();
+    let hosts = || vec!["api.example.org".to_string()];
+    assert_eq!(go(&store, "--site blog.example.org").0, Err(exit::FAILED), "nothing is written");
+    note(&site, &BTreeMap::from([(7, hosts())])).unwrap();
+    assert_eq!(go(&store, "--site blog.example.org").0, Err(exit::FAILED), "the list is the one of version 7");
+    note(&site, &BTreeMap::from([(7, hosts()), (8, hosts())])).unwrap();
+    assert!(go(&store, "--site blog.example.org").1.contains("version 8 reaches api.example.org\n"));
 }
 
 #[test]
