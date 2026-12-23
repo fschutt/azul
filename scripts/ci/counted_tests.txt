@@ -20,3 +20,9 @@ storage-sdk | 135 | -       | -p azlin-storage-sdk
 dav-core    | 205 | -       | -p azlin-dav-core
 dav-ui      | 17 | libazul | -p azlin-dav-ui --lib
 app-identity| 5 | libazul | -p azlin-app-identity --lib --features link
+# No command ran these four until 23 December. The numbers come from counting the tests in the sources, a little less for the two large ones;
+# after the first run: counted_tests.py --note metrics space-kit linkkit linkpass
+metrics     | 180 | -       | -p azlin-metrics
+space-kit   | 200 | -       | -p azlin-space-kit
+linkkit     | 8 | -       | -p azlin-linkkit
+linkpass    | 5 | -       | -p azlin-linkpass
