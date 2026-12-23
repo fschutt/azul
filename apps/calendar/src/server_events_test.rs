@@ -70,6 +70,7 @@ pub(crate) fn state(dir: &Path) -> CalState {
         sheet: None,
         goto_editing: false,
         goto_text: String::new(),
+        jump_draft: None,
         undo: None,
         undo_says: azul_appkit::l10n::Text::default(),
         language: LanguagePref::System,

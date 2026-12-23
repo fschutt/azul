@@ -18,7 +18,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_groups_ui::chip,
-    ws_look::{self, button, button_text, card, code, controls, danger, heading, line_row, muted, plain, primary},
+    ws_look::{self, button, button_text, card, code, controls, danger, heading, line_row, muted, plain},
     ws_sshkeys::{SshAct, SshSheet},
 };
 

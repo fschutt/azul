@@ -43,9 +43,14 @@ azproxy relay push-statements --site shop.example.org --folder ./site --network 
 - Change the password of the database with Change password. The page needs no change.
 - A page that sends the admin an [approval](/pages/proxy/docs/approval) lists new and changed statements.
 
+- What the app of the page writes is on the page at once. A change by another way, such as the console of your database provider, is there after ten minutes at most while the site has visitors. Show changes now in Monitor shows it at once.
+- Nobody else writes to the database? Switch on Only our servers write to this database under Databases, Advanced. The database then gets fewer questions.
+
 The same in a terminal:
 
 ```bash
+azproxy refresh --site shop.example.org --network main
+azproxy relay settings only_our_writes=on --site shop.example.org --network main
 azproxy relay statements --site shop.example.org --network main
 azproxy relay disable --id list_orders --site shop.example.org --network main
 azproxy relay check --site shop.example.org --network main
@@ -55,7 +60,7 @@ azproxy relay check --site shop.example.org --network main
 
 - `azl.sql(handle, values)`: resolves with `columns`, `rows` and `objects()`. A large whole number comes as text.
 - An error has a `code`, such as `AZ_DENIED_HANDLE` for a statement that is not approved.
-- Databases: Add database, Bind site, Check, Statements, Audit, Change password, Remove database.
+- Databases: Add database, Bind site, Check, Statements, Audit, Change password, Unbind, Remove database. Unbind takes the database away from one site on all its servers; the database stays at its provider.
 - `azproxy relay settings --site HOST` shows the caps of a site, for example the statements in ten seconds and the rows of an answer. See [Limits](/pages/proxy/docs/limits).
 
 ## Limits

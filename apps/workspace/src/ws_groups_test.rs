@@ -102,12 +102,13 @@ fn the_end_of_february_is_right_in_a_leap_year_and_in_a_year_that_is_none() {
     assert_eq!(date_words(21_244), "1 Mar");
     assert_eq!(date_words(day_of(1_800_000_000) + 44), "28 Feb");
     assert_eq!(date_words(day_of(1_800_000_000) + 45), "1 Mar");
+    assert_eq!(date_year_words(21_243), "29 Feb 2028");
 }
 
 #[test]
 fn every_day_of_four_hundred_years_has_a_month_and_a_day_in_range() {
     for day in (0..146_097u32).step_by(7) {
-        let (month, d) = month_and_day(day);
+        let (_, month, d) = civil(day);
         assert!(month < 12, "{day}");
         assert!((1..=31).contains(&d), "{day}");
     }

@@ -97,7 +97,8 @@ pub(crate) fn apply(ws: &mut Ws, mut answer: Answer) -> Next {
         Answer::Numbers { host, days, .. } => ws.site_ui.numbers.answered(host, *days, now),
         Answer::Changes { scope, .. } => ws.site_ui.changes.ask(scope, now),
         Answer::Keys { host, .. } => ws.site_ui.keys.ask(host, now),
-        Answer::Adv { .. } => {}
+        // Nothing of it is looked at by itself.
+        Answer::Refresh(_) | Answer::Adv { .. } => {}
     }
     let mut cmds = ws_site::apply(&mut ws.site_ui, &ws.workspace, answer);
     // Only the form of a key is closed by its answer: not a key that is shown, and no other sheet that was opened meanwhile.

@@ -44,7 +44,7 @@ pub static SETTINGS: [Setting; 10] = [
 /// The most columns that can be marked secret.
 const MAX_COLUMNS: usize = 256;
 
-/// Changes one setting: a number of [`SETTINGS`], or `secret_columns=a,b,c`.
+/// Changes one setting: a number of [`SETTINGS`], `only_our_writes=on|off`, or `secret_columns=a,b,c`.
 ///
 /// # Errors
 ///
@@ -59,7 +59,15 @@ pub fn change(config: &mut RelayConfig, word: &str) -> Result<(), String> {
         config.secret_columns = columns;
         return Ok(());
     }
-    let setting = SETTINGS.iter().find(|setting| setting.name == name).ok_or_else(|| format!("{name:?} is no setting of a relay ({}, secret_columns)", SETTINGS.iter().map(|setting| setting.name).collect::<Vec<_>>().join(", ")))?;
+    if name == "only_our_writes" {
+        config.only_our_writes = match value {
+            "on" => true,
+            "off" => false,
+            _ => return Err("only_our_writes is on or off".to_string()),
+        };
+        return Ok(());
+    }
+    let setting = SETTINGS.iter().find(|setting| setting.name == name).ok_or_else(|| format!("{name:?} is no setting of a relay ({}, only_our_writes, secret_columns)", SETTINGS.iter().map(|setting| setting.name).collect::<Vec<_>>().join(", ")))?;
     let number: u64 = value.parse().ok().filter(|number| (setting.least..=setting.most).contains(number)).ok_or_else(|| format!("{name} is from {} to {}", setting.least, setting.most))?;
     (setting.set)(config, number);
     Ok(())
@@ -72,6 +80,7 @@ pub fn to_json(config: &RelayConfig) -> Json {
     json!({
         "settings": SETTINGS.iter().map(|setting| json!({ "name": setting.name, "value": (setting.get)(config), "usual": (setting.get)(&usual), "least": setting.least, "most": setting.most })).collect::<Vec<_>>(),
         "secret_columns": config.secret_columns,
+        "only_our_writes": config.only_our_writes,
         "who_may_write": config.who_may_write.word(),
         "mode": config.mode.word(),
         "address": config.address,
@@ -97,7 +106,7 @@ pub fn run(words: &[String], relay_dir: &Path, as_json: bool) -> Result<String, 
     Ok(if as_json {
         format!("{}\n", to_json(&config))
     } else {
-        SETTINGS.iter().map(|setting| format!("{}={}\n", setting.name, (setting.get)(&config))).chain([format!("secret_columns={}\n", config.secret_columns.join(","))]).collect()
+        SETTINGS.iter().map(|setting| format!("{}={}\n", setting.name, (setting.get)(&config))).chain([format!("only_our_writes={}\n", if config.only_our_writes { "on" } else { "off" }), format!("secret_columns={}\n", config.secret_columns.join(","))]).collect()
     })
 }
 

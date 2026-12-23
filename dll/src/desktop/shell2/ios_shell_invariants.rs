@@ -506,13 +506,15 @@ fn the_audio_users_of_the_ios_build_set_an_audio_session_before_their_engine() {
         "msg_send![engine, inputNode]",
         "AppleMicrophone::start",
     );
-    let sink = body(AUDIO_SINK_RS, "pub(super) fn open(rate: u32, channels: u16)");
+    let sink = body(AUDIO_SINK_RS, "pub(super) fn open(rate: u32, channels: u16, device: Option<u32>)");
     in_order(
         sink,
         "SessionUse::Playback",
-        "AVAudioEngine::new()",
+        "Self::start(rate, channels, ",
         "AvfSink::open",
     );
+    let start = body(AUDIO_SINK_RS, "    fn start(rate: u32, channels: u16, device: Option<u32>)");
+    at(start, "AVAudioEngine::new()", "AvfSink::start");
 }
 
 /// The keyboard hangs on `UIKeyInput` and `UITextInput`: when neither the name nor the classes

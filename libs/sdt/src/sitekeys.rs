@@ -265,7 +265,7 @@ static HEALTH: [Key; 5] = [
     key("path", "The page that shows that the app is well.", Shape::Text("/healthz")).needed(),
     key("expect", "The statuses that are good. Default: 200.", Shape::Ints(100, 599, 200)),
     key("wait_seconds", "How long a new version gets until it has to answer. Default: 60.", Shape::Int(1, 600, 60)),
-    key("interval_seconds", "Default: 30.", Shape::Int(5, 3600, 30)),
+    key("interval_seconds", "Default: 10.", Shape::Int(5, 3600, 10)),
     key("fail_after", "How many checks in a row have to fail. Default: 3.", Shape::Int(1, 20, 3)),
 ];
 

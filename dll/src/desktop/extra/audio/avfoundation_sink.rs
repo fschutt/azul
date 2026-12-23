@@ -42,7 +42,9 @@ unsafe impl Sync for AvfSink {}
 impl AvfSink {
     /// Build and start an engine with a player node connected to the main mixer in standard
     /// deinterleaved `f32` format (rejects more than 2 channels).
-    pub(super) fn open(rate: u32, channels: u16) -> Result<AvfSink, String> {
+    ///
+    /// `device` is the HAL's id of the output (macOS); `None`: the system's own.
+    pub(super) fn open(rate: u32, channels: u16, device: Option<u32>) -> Result<AvfSink, String> {
         // iOS: the default session is silenced by the Ring/Silent switch and the screen lock; the
         // playback category is what a sink that must be heard needs (a no-op on macOS).
         if let Err(why) = crate::desktop::extra::audio_session::activate(
@@ -50,6 +52,17 @@ impl AvfSink {
         ) {
             crate::plog_warn!("[audio] {why}: playing in the default session");
         }
+        match device {
+            Some(id) => Self::start(rate, channels, Some(id)).or_else(|why| {
+                crate::plog_warn!("[audio] the chosen speaker does not open ({why}): the system's own is used");
+                Self::start(rate, channels, None)
+            }),
+            None => Self::start(rate, channels, None),
+        }
+    }
+
+    /// An engine that plays on `device`, or on the system's own.
+    fn start(rate: u32, channels: u16, device: Option<u32>) -> Result<AvfSink, String> {
         let ch = channels.max(1) as u32;
         let sample_rate = if rate == 0 { 48_000.0 } else { rate as f64 };
         unsafe {
@@ -69,6 +82,9 @@ impl AvfSink {
             };
             let engine = AVAudioEngine::new();
             let player = AVAudioPlayerNode::new();
+            if let Some(id) = device {
+                set_output_device(&engine, id)?;
+            }
             engine.attachNode(&player);
             let mixer = engine.mainMixerNode();
             engine.connect_to_format(&player, &mixer, Some(&format));
@@ -91,6 +107,26 @@ impl AvfSink {
             })
         }
     }
+}
+
+/// Puts the engine's output on the HAL device `id`. To be done before the engine starts.
+#[cfg(target_os = "macos")]
+fn set_output_device(engine: &AVAudioEngine, id: u32) -> Result<(), String> {
+    use objc2::{msg_send, runtime::AnyObject};
+    use objc2_foundation::NSError;
+    // SAFETY: the output node has an `AUAudioUnit` (macOS 10.13), whose `setDeviceID:error:` takes an `AudioObjectID` (u32).
+    unsafe {
+        let node = engine.outputNode();
+        let unit: objc2::rc::Retained<AnyObject> = msg_send![&*node, AUAudioUnit];
+        let set: Result<(), objc2::rc::Retained<NSError>> = msg_send![&*unit, setDeviceID: id, error: _];
+        set.map_err(|e| format!("the chosen speaker cannot be used ({})", e.localizedDescription()))
+    }
+}
+
+/// A phone plays where its system says.
+#[cfg(not(target_os = "macos"))]
+fn set_output_device(_engine: &AVAudioEngine, _id: u32) -> Result<(), String> {
+    Err(String::from("this system chooses the speaker itself"))
 }
 
 impl super::OutputDevice for AvfSink {

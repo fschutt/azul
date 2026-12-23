@@ -316,9 +316,27 @@ pub fn import_file(path: &Path, limits: &Limits) -> Result<Loaded, StoreError> {
     load(&bytes, limits)
 }
 
+/// Where a board is read from.
+enum Source {
+    File(PathBuf),
+    /// The document itself, which another computer has sent; the name is what the person is told it is. No picture is looked for beside it.
+    Bytes { name: String, bytes: Vec<u8> },
+}
+
+/// The board in the document `bytes` that another computer has sent; `name` is what it is called here (whose copy it is, and not only what he
+/// calls it). A picture it names outside of itself is none.
+///
+/// # Errors
+/// It is no board of this version, or a newer one's.
+pub fn read_sent(name: &str, bytes: &[u8], limits: &Limits) -> Result<Loaded, StoreError> {
+    let mut loaded = crate::whiteboard_store::read_capped(bytes, &|_beside| None, &AzulCodec, limits, bytes.len())?;
+    loaded.meta.board_name = name.to_string();
+    Ok(loaded)
+}
+
 /// What an import on its Thread is given.
 struct ImportInit {
-    job: Option<(PathBuf, Limits)>,
+    job: Option<(Source, Limits)>,
     on_done: WriteBackCallbackType,
 }
 
@@ -329,14 +347,19 @@ pub struct ImportAnswer {
 }
 
 extern "C" fn import_worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some(((path, limits), on_done)) = init
+    let Some(((source, limits), on_done)) = init
         .downcast_mut::<ImportInit>()
         .and_then(|mut i| Some((i.job.take()?, i.on_done)))
     else {
         return;
     };
-    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let result = import_file(&path, &limits);
+    let (file, result) = match source {
+        Source::File(path) => (path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), import_file(&path, &limits)),
+        Source::Bytes { name, bytes } => {
+            let result = read_sent(&name, &bytes, &limits);
+            (name, result)
+        }
+    };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
         RefAny::new(Some(ImportAnswer { result, file })),
@@ -348,7 +371,15 @@ extern "C" fn import_worker(mut init: RefAny, mut sender: ThreadSender, _receive
 pub fn spawn_import(info: &mut CallbackInfo, app: &RefAny, path: PathBuf, limits: Limits, on_done: WriteBackCallbackType) {
     info.add_thread(
         ThreadId::unique(),
-        Thread::create(RefAny::new(ImportInit { job: Some((path, limits)), on_done }), app.clone(), import_worker),
+        Thread::create(RefAny::new(ImportInit { job: Some((Source::File(path), limits)), on_done }), app.clone(), import_worker),
+    );
+}
+
+/// The same for the document `bytes` that another computer has sent, which is called `name` where the person is told of it.
+pub fn spawn_import_bytes(info: &mut CallbackInfo, app: &RefAny, name: String, bytes: Vec<u8>, limits: Limits, on_done: WriteBackCallbackType) {
+    info.add_thread(
+        ThreadId::unique(),
+        Thread::create(RefAny::new(ImportInit { job: Some((Source::Bytes { name, bytes }, limits)), on_done }), app.clone(), import_worker),
     );
 }
 

@@ -31,12 +31,20 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn is_sample(&self) -> bool;
     /// The last 24 hours of `host` on every server of `network`.
     fn day(&self, network: &str, host: &str) -> Result<SiteDay, Words>;
+    /// The last 24 hours of every site on the servers of `network`, asked once.
+    fn every_day(&self, _network: &str) -> Result<Vec<SiteDay>, Words> {
+        Err(Words::new("azworkspace-gap-pages-none"))
+    }
     /// The numbers of the last `days` days on every server of `network`, put together.
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words>;
     /// What was changed on the servers of `network`: on this site, or on all of them.
     fn changes(&self, network: &str, host: Option<&str>) -> Result<Seen, Words>;
     /// `azproxy relay WORDS --site HOST --network NETWORK --json`.
     fn relay(&self, network: &str, host: &str, words: &[&str]) -> Result<Vec<Said>, Words>;
+    /// Makes every page of the site again on every server of `network`.
+    fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
     /// The deploy keys of a site, and the versions of them that wait for a yes.
     fn deploy_keys(&self, _network: &str, _host: &str) -> Result<ws_site_keys::Seen, Words> {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
@@ -73,6 +81,16 @@ impl AzproxySite {
     }
 }
 
+/// The answers of `azproxy refresh ... --network NAME --json`.
+fn each_said(out: &[u8]) -> Option<Vec<Said>> {
+    let value: Value = serde_json::from_slice(out).ok()?;
+    let row = |row: &Value| Said {
+        server: row["proxy"].as_str().unwrap_or("").to_string(),
+        result: row["error"].as_str().map_or_else(|| Ok(row["answer"].clone()), |why| Err(why.chars().take(300).collect())),
+    };
+    Some(value.as_array()?.iter().take(64).map(row).collect())
+}
+
 /// The answers of `azproxy relay ... --network NAME --json`.
 pub(crate) fn said_of(out: &[u8]) -> Option<Vec<Said>> {
     let value: Value = serde_json::from_slice(out).ok()?;
@@ -102,6 +120,15 @@ impl SiteBackend for AzproxySite {
         }
     }
 
+    fn every_day(&self, network: &str) -> Result<Vec<SiteDay>, Words> {
+        let line = ["status", "--network", network, "--json"].map(str::to_string);
+        let ran = self.0.run_up_to(MAX_DAY_BYTES, self.0.keychain()?, &line, None);
+        if ran.out.len() >= MAX_DAY_BYTES {
+            return Err(failed("the answer is too long"));
+        }
+        SiteDay::parse_all(&ran.out).ok_or_else(|| failed(&ran.why))
+    }
+
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words> {
         let ran = self.call(&["numbers", "--network", network, "--site", host, "--days", &days.to_string(), "--json"])?;
         let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
@@ -125,6 +152,11 @@ impl SiteBackend for AzproxySite {
         let line: Vec<&str> = std::iter::once("relay").chain(words.iter().copied()).chain(["--site", host, "--network", network, "--json"]).collect();
         let ran = self.call(&line)?;
         said_of(&ran.out).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn refresh(&self, network: &str, host: &str) -> Result<Vec<Said>, Words> {
+        let ran = self.call(&["refresh", "--site", host, "--network", network, "--json"])?;
+        each_said(&ran.out).ok_or_else(|| failed(&ran.why))
     }
 
     fn deploy_keys(&self, network: &str, host: &str) -> Result<ws_site_keys::Seen, Words> {
@@ -208,6 +240,10 @@ impl SiteBackend for SampleSite {
     fn relay(&self, _network: &str, _host: &str, _words: &[&str]) -> Result<Vec<Said>, Words> {
         let config = azproxy::relay::store::RelayConfig { address: Some("mysql://shop@db1.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
         Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(azproxy::relay::settings::to_json(&config)) }).to_vec())
+    }
+
+    fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(Value::Null) }).to_vec())
     }
 
     fn deploy_keys(&self, _network: &str, _host: &str) -> Result<ws_site_keys::Seen, Words> {

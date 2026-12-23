@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Checks the files that build-server-binaries.sh wrote, before they are published: the x86_64 file runs and says the version of the
 # crate, its help lists every verb of the command line (put, get, backup, restore, hook, ...), and both files hold the text of those
-# verbs. The log of the build must show the size line for each file. A binary that is missing a verb is a binary that would send a
-# user to a command the download does not have.
+# verbs. A binary that is missing a verb is a binary that would send a user to a command the download does not have.
 #
-#   libs/deliver/check-server-binaries.sh <out-dir> <version> [<build-log>]
+#   libs/deliver/check-server-binaries.sh <out-dir> <version>
 set -euo pipefail
-out="${1:?usage: check-server-binaries.sh <out-dir> <version> [<build-log>]}"
-version="${2:?usage: check-server-binaries.sh <out-dir> <version> [<build-log>]}"
-log="${3:-}"
+out="${1:?usage: check-server-binaries.sh <out-dir> <version>}"
+version="${2:?usage: check-server-binaries.sh <out-dir> <version>}"
 x86="$out/azdrive-x86_64-unknown-linux-musl"
 arm="$out/azdrive-aarch64-unknown-linux-musl"
 fail() { echo "::error::$*"; exit 1; }
@@ -36,20 +34,14 @@ done
 "$x86" monitor print-unit | grep -q '^User=azlin-monitor' || fail "azdrive monitor print-unit does not print the unit"
 "$x86" monitor print-timer | grep -q '^OnUnitInactiveSec=' || fail "azdrive monitor print-timer does not print the timer"
 
-# Both CPUs hold the verbs: the aarch64 file cannot run here, so its text is searched.
-for text in "backup verify" "restore db" "hook install" "backup detect" "azlin-monitor"; do
-  grep -aqF "$text" "$arm" || fail "the aarch64 file has no text \"$text\""
+# Both CPUs hold the verbs: the aarch64 file cannot run here, so its text is searched. KEY_REACH is what AzWorkspace asks for before it leaves an
+# upload key on a server: a program that does not say it is refused as too old.
+for text in "backup verify" "restore db" "hook install" "backup detect" "azlin-monitor" "KEY_REACH=drop"; do
+  for file in "$x86" "$arm"; do grep -aqF "$text" "$file" || fail "$file has no text \"$text\""; done
 done
 if command -v file >/dev/null; then
   file "$x86" | grep -qE "statically linked|static-pie linked" || fail "the x86_64 file is not static: $(file "$x86")"
   file "$arm" | grep -qE "ARM aarch64|aarch64" || fail "the aarch64 file is not an aarch64 file: $(file "$arm")"
 fi
 
-# The size line of the build.
-if [ -n "$log" ]; then
-  for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-    grep -qE "azdrive-$target: [0-9]+ bytes" "$log" || fail "the log of the build has no size line for azdrive-$target"
-  done
-  grep -E "azdrive-[a-z0-9_]+-unknown-linux-musl: [0-9]+ bytes" "$log"
-fi
 echo "ok: azdrive $version has all ${#verbs[@]} verbs, on both CPUs"

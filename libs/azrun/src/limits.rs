@@ -56,6 +56,10 @@ pub struct Limits {
     /// The calls of one site that wait for a sandbox, and how long they do.
     pub function_queue: usize,
     pub function_queue_seconds: u64,
+    /// The seconds a request that no other server can take waits for an app that starts, and how many wait at the same moment, all sites
+    /// together: one more is told at once to try again, so that the sites whose app runs keep their connections.
+    pub start_wait_seconds: u64,
+    pub start_waiting: usize,
 }
 
 impl Default for Limits {
@@ -88,6 +92,8 @@ impl Default for Limits {
             function_connections: 256,
             function_queue: 64,
             function_queue_seconds: 5,
+            start_wait_seconds: 10,
+            start_waiting: 64,
         }
     }
 }
@@ -126,7 +132,9 @@ impl Limits {
             "function-connections" => self.function_connections = check(1, 4096)? as usize,
             "function-queue" => self.function_queue = check(0, 4096)? as usize,
             "function-queue-seconds" => self.function_queue_seconds = check(1, 120)?,
-            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds)")),
+            "start-wait-seconds" => self.start_wait_seconds = check(0, 60)?,
+            "start-waiting" => self.start_waiting = check(0, 4096)? as usize,
+            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds, start-wait-seconds, start-waiting)")),
         }
         if self.port_first > self.port_last {
             return Err(format!("port-first {} is above port-last {}", self.port_first, self.port_last));

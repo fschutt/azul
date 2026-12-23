@@ -665,6 +665,23 @@ extern "C" fn on_import_picked(data: RefAny, mut info: CallbackInfo, result: Ref
     Update::DoNothing
 }
 
+/// A board that another computer of the review has sent, called `name`: it is read on a Thread, as a file is, and becomes a board of its own.
+pub(crate) fn take_sent_board(app: &RefAny, info: &mut CallbackInfo, name: String, bytes: Vec<u8>) {
+    whiteboard_archive::spawn_import_bytes(info, app, name, bytes, crate::whiteboard::LIMITS, on_imported as WriteBackCallbackType);
+}
+
+/// What is sent of the open board: its name and the way to its document ([`crate::whiteboard_azboard::document`]). The board as it is, with its
+/// pictures and the lines they show; not its history, whose reasons may hold what was said. `None`: it is empty.
+pub(crate) fn board_to_send(s: &AppState) -> Option<(String, ExportRequest)> {
+    let glue = s.wb.try_borrow().ok()?;
+    let wb = &glue.panel.wb;
+    if wb.board.is_empty() {
+        return None;
+    }
+    let request = wb.export_request(whiteboard_export::ExportPictures::Embedded, whiteboard_export::ExportScope::Board, None, crate::agent_window::unix_now_ms());
+    Some((wb.active_board().1.to_string(), request))
+}
+
 /// The file has been read: it becomes a board of its own (once the open board is kept), or the person is told why not.
 extern "C" fn on_imported(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(answer) = whiteboard_archive::take_imported(&mut msg) else {

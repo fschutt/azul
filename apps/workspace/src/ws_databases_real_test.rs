@@ -12,7 +12,7 @@ use azworkspace_core::{
     stalwart_plan::Secret,
 };
 
-use super::{all_of, answer_of, delivery_of, first_of, map_error, on_server, parse_audit, parse_audit_verify, parse_statements, serving, worst_of, AzproxyDatabases};
+use super::{all_of, Found, answer_of, delivery_of, first_of, map_error, on_server, parse_audit, parse_audit_verify, parse_statements, serving, worst_of, AzproxyDatabases};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 fn ran(status: i32, out: &str, why: &str) -> Ran {
@@ -54,7 +54,7 @@ fn failed(name: &str, status: i32, error: &str) -> (String, Result<serde_json::V
 #[test]
 fn every_command_names_its_server_and_asks_for_json() {
     let plan = BindPlan { host: HOST.to_string(), alias: "main".to_string(), engine: Engine::MySql, url: "mysql://wp@db.example.net/wp".to_string(), access: DbAccess::ReadWrite, secret_name: None };
-    for args in [plan.args(), BindPlan::set_secret_args(HOST, "DB_URL"), BindPlan::check_args(HOST, "main"), BindPlan::statements_args(HOST), BindPlan::approve_args(HOST, "s1"), BindPlan::disable_args(HOST, "s1"), BindPlan::audit_args(HOST, 5), BindPlan::audit_verify_args(HOST)] {
+    for args in [plan.args(), BindPlan::set_secret_args(HOST, "DB_URL"), BindPlan::unbind_args(HOST), BindPlan::check_args(HOST, "main"), BindPlan::statements_args(HOST), BindPlan::approve_args(HOST, "s1"), BindPlan::disable_args(HOST, "s1"), BindPlan::audit_args(HOST, 5), BindPlan::audit_verify_args(HOST)] {
         let words = on_server(&args, "web1");
         assert_eq!(words[words.len() - 2..], ["--proxy".to_string(), "web1".to_string()], "{words:?}");
         assert_eq!(words.iter().filter(|word| *word == "--json").count(), 1, "{words:?}");
@@ -76,6 +76,23 @@ fn the_servers_of_a_website_are_read_from_the_site_list() {
     let one = format!(r#"{{"proxies":[],"sites":[{{"host":"{HOST}"}}]}}"#);
     assert_eq!((serving(one.as_bytes(), HOST, "web1"), serving(one.as_bytes(), "x.test", "web1")), (names(&["web1"]), names(&[])));
     assert_eq!(serving(b"nothing", HOST, "web1"), None);
+}
+
+#[test]
+fn a_change_goes_to_the_servers_of_every_network_and_names_the_ones_that_say_nothing() {
+    let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut found = Found::default();
+    found.add("main", Some(names(&["web1", "web2"])));
+    found.add("shop", Some(names(&["web2", "web3"])));
+    found.add("test", Some(Vec::new()));
+    found.add("old", None);
+    let found = found.or_nobody(HOST).unwrap();
+    assert_eq!((found.servers, found.silent), (names(&["web1", "web2", "web3"]), names(&["old"])));
+    let mut nobody = Found::default();
+    nobody.add("main", Some(Vec::new()));
+    assert!(matches!(nobody.clone().or_nobody(HOST), Err(DatabasesError::Refused(words)) if words.key == "azworkspace-databases-no-server"));
+    nobody.add("old", None);
+    assert_eq!(nobody.or_nobody(HOST), Err(DatabasesError::Unreachable));
 }
 
 #[test]

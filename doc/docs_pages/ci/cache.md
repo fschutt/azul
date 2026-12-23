@@ -52,9 +52,10 @@ Ask other machines for an entry before compiling:
 azci cache env --peers build-1,build-2
 ```
 
-Fill this machine with the entries of the shared cache before the first build:
+Fill this machine with the entries of the shared cache before the first build. `ci:push` takes what the jobs of a push need, and brings their tools:
 
 ```bash
+azci cache pull ci:push
 azci cache pull --lock Cargo.lock
 azci cache pull --all --dry
 ```
@@ -97,7 +98,7 @@ azci cache purge --yes
 - `azci cache env [--dir DIR] [--peers LIST]`: lines that turn the cache on.
 - `azci cache suggest [FILE] [--called] [--json]`: folders worth a cache.
 - `azci cache sync NODE [--push | --pull] [--dir DIR]`: copy the entries one side lacks.
-- `azci cache pull [--all | --lock FILE | --graph PACKAGE] [--workers N] [--max-mb N] [--keep-free-mb N] [--dry]`.
+- `azci cache pull [--all | --lock FILE | --graph PACKAGE | ci:push | FILE.yml] [--workers N] [--max-mb N] [--keep-free-mb N] [--dry]`.
 - `azci cache step restore|save|list|drop`: step caches; `--deps`, `--outputs`, `--bust TEXT`.
 - `azci cache gc`: delete the oldest entries until the folder is at 90 percent of its limit. `azci cache purge --yes`: delete all.
 - `azci cache pool-key [--create | --public]`: the signing key of this machine.

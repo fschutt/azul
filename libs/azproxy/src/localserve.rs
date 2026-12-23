@@ -110,9 +110,9 @@ pub fn prepare(home: &Home, source: &Path, bind: &str, exposure: Exposure, port:
             Err(error) => return Err(Failure::io(what, &error)),
         }
     }
-    let accepted = push::accept(&site, &limits, now, &file, false)?;
+    let accepted = push::accept(&site, &limits, now, &file, push::Put::Known)?;
     let (version, files) = match accepted {
-        Accepted::Live { version, files } | Accepted::Staged { version, files } => (version, files),
+        Accepted::Live { version, files } | Accepted::Staged { version, files, .. } => (version, files),
         Accepted::Same { version } => (version, site_files(&site)),
     };
     let config = Config { root: state, bind: bind.to_string(), port, poll_seconds: 3600, proxy_from: crate::proxy_protocol::Trusted::default(), https: None, exposure, runtime: None };

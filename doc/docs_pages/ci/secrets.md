@@ -74,7 +74,7 @@ A host that a secret may go to can take other data of the job too, and a value t
 
 ## In AzWorkspace
 
-Open Runners, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Edit replaces the value, New value makes a random one, and Delete removes the secret.
+Open Runners, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Show asks for Touch ID or the password of the computer and shows the value, Edit replaces it, New value makes a random one, and Delete removes the secret.
 
 The keys of the stores are in the keyring of your system. An `azci` without a window asks AzWorkspace for the secrets a job names, and gets them for that job only.
 

@@ -27,6 +27,8 @@ names! {
     RIBBON = "ribbon";
     /// The band of the Home tab: the range shown as the title, the four buttons, the search bar.
     BAND = "band";
+    /// The first line of the band: the shown day as an address, which the person types over to go to another day.
+    JUMP_FIELD = "jump-field";
     SIDEBAR = "sidebar";
     PREVIEW = "preview";
     // ---- the sidebar ----

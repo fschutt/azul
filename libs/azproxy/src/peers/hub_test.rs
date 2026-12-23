@@ -105,7 +105,10 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                     return;
                 }
                 if *refuses.lock().unwrap() {
-                    let _ = raw::write_answer(&mut stream, 503, &[("X-Azrun-Refusal", "yes".to_string()), ("Retry-After", "5".to_string())], b"the app is starting\n");
+                    if request.header(azrun::bridge::PATIENT).is_some() {
+                        seen.lock().unwrap().push(format!("{} would wait", request.target));
+                    }
+                    let _ = raw::write_answer(&mut stream, 503, &[("X-Azrun-Refusal", "starting".to_string()), ("Retry-After", "5".to_string())], b"the app is starting\n");
                     return;
                 }
                 // An app that keeps what it is sent, and takes it away again.
@@ -392,6 +395,9 @@ fn a_runner_that_refuses_or_is_not_ready_hands_the_request_on() {
     *b.runner.as_ref().unwrap().refuses.lock().unwrap() = true;
     let nobody = get(&a, "/x");
     assert!(nobody.starts_with("HTTP/1.1 503") && nobody.contains("Retry-After: 5") && nobody.contains("the app is starting"), "{nobody}");
+    // Only the last one that was asked was told that the request may wait for the app: with another server left, waiting costs the visitor time.
+    let waits = |node: &Node| node.seen().iter().filter(|line| line.ends_with("would wait")).count();
+    assert_eq!((waits(&a), waits(&b)), (1, 0), "{:?} {:?}", a.seen(), b.seen());
 }
 
 #[test]
@@ -506,6 +512,24 @@ fn seat_of(node: &Node) -> Option<Seat> {
 }
 
 #[test]
+fn a_server_whose_app_starts_lets_a_request_of_another_server_wait_and_one_whose_app_failed_does_not() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    *b.runner.as_ref().unwrap().refuses.lock().unwrap() = true;
+    // Its runner is asked as long as the app may come: also when b does not know yet how it stands.
+    for (word, asked) in [("starting", true), ("failed", false), ("just started", true), ("stopped", false)] {
+        *b.runner.as_ref().unwrap().word.lock().unwrap() = word.to_string();
+        look_around(&[&a, &b]);
+        let before = b.seen().len();
+        let answer = get(&a, "/x");
+        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Retry-After: 5"), "{word}: {answer}");
+        assert_eq!(answer.contains("the app is starting"), asked, "{word}: {answer}");
+        assert_eq!(b.seen()[before..].iter().any(|line| line == "/x would wait"), asked, "{word}: {:?}", b.seen());
+    }
+}
+
+#[test]
 fn an_app_that_keeps_files_runs_on_the_server_that_has_them_whatever_happens_there() {
     let dir = TempDir::new("peers");
     let (mut a, mut b, mut c) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", true, UPLOADS), node(&dir, "c", false, UPLOADS));
@@ -535,6 +559,7 @@ fn an_app_that_keeps_files_runs_on_the_server_that_has_them_whatever_happens_the
     for node in [&a, &b, &c] {
         assert!(get(node, "/x").starts_with("HTTP/1.1 503"));
     }
+    assert!(b.seen().iter().filter(|line| *line == "/x would wait").count() >= 3, "only b may run it, so everybody's request waits there: {:?}", b.seen());
     *b.runner.as_ref().unwrap().word.lock().unwrap() = "ready".to_string();
     *b.runner.as_ref().unwrap().refuses.lock().unwrap() = false;
     b.look();
@@ -1204,7 +1229,7 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
     let request = raw::read_request(&mut std::io::Cursor::new(format!("POST /order HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\n\r\n")), 65536).unwrap();
-    let visit = azrun::bridge::Visit { site: HOST, version: None, peer: a.addr.ip(), https: false, body_cap: 100, wait: Duration::from_secs(5), add_headers: &[], error_page: None, ahead: None };
+    let visit = azrun::bridge::Visit { site: HOST, version: None, peer: a.addr.ip(), https: false, body_cap: 100, wait: Duration::from_secs(5), add_headers: &[], error_page: None, ahead: None, patient: false };
     let text = super::pass::question(HOST, Some(1), &request, false, &visit, true);
     let peer = Arc::clone(&a.hub().peers()[0]);
     // The `go` arrives and the asker is cut off before it could say another word: it will ask elsewhere.

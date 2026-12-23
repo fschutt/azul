@@ -614,6 +614,17 @@ azreview-peers-busy = { $who } is busy
 azreview-peers-other-project = { $who } reviews another project
 azreview-peers-version = { $who } has another version of AzReview
 azreview-peers-tampered = The code of { $who } is wrong. Somebody may be in between.
+azreview-peers-board-send = Send board
+azreview-peers-board-offer = { $who } sends the board “{ $name }” ({ $size }).
+azreview-peers-board-open = Open a copy
+azreview-peers-board-of = { $name } ({ $who })
+azreview-peers-board-offered = Waiting for a yes to the board
+azreview-peers-board-going = Sending the board, { $percent } %
+azreview-peers-board-coming = Receiving a board, { $percent } %
+azreview-peers-board-taken = { $who } has the board
+azreview-peers-board-refused = { $who } declined the board
+azreview-peers-board-lost = The board of or for { $who } did not arrive
+azreview-peers-board-not-sent = The board could not be sent
 
 # The marks of an earlier version
 azreview-earlier-marks = { $count ->

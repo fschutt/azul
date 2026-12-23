@@ -1,8 +1,9 @@
-use std::{io::Cursor, sync::Arc, thread};
+use std::{io::Cursor, sync::Arc, thread, time::Instant};
 
 use super::*;
 use crate::{
     http::Request,
+    limits::Limits,
     testkit::{plan, plan_with_toml, rig, runner, test_limits, Rig},
 };
 
@@ -170,7 +171,7 @@ fn a_file_that_every_server_has_and_this_one_not_yet_is_left_to_another_server()
     let ask = |target: &str| visit(&runner, &request("GET", target, &[]), b"");
     assert!(ask("/files/here.png").1 == b"abc");
     let (head, _, _) = ask("/files/2026/12/new.png");
-    assert!(status_of(&head) == 404 && header_of(&head, REFUSAL_HEADER) == Some("yes"), "the mark lets the proxy ask the next server: {head}");
+    assert!(status_of(&head) == 404 && header_of(&head, REFUSAL_HEADER) == Some("started"), "the mark lets the proxy ask the next server: {head}");
     for target in ["/files/", "/files/dir/", "/files/run.php", "/other.png"] {
         let (head, body, _) = ask(target);
         assert!(body == b"no such path" && header_of(&head, REFUSAL_HEADER).is_none(), "{target} is for the app: {head}");
@@ -416,5 +417,67 @@ fn an_app_that_is_still_starting_answers_503_and_a_stopped_version_answers_503()
     assert!(instance.wait_ended(Duration::from_secs(10)));
     let (head, _, _) = visit(&runner, &request("GET", "/ok", &[("X-Azrun-Version", "1")]), b"");
     assert_eq!(status_of(&head), 503);
+    runner.shutdown();
+}
+
+/// A runner with the plan of a version whose app starts, but says that it is well only when `well` is called.
+fn starting(rig: &Rig) -> (Arc<Runner>, impl Fn()) {
+    let flags = rig.scratch.path().join("flags");
+    std::fs::create_dir_all(&flags).unwrap();
+    std::fs::write(flags.join("unhealthy"), b"").unwrap();
+    let runner = runner(rig);
+    runner.add(crate::testkit::plan(rig, 1, "memory_mb = 64", &format!("AZRUN_FAKE_APP_FLAGS = \"{}\"", flags.display()))).unwrap();
+    (runner, move || std::fs::remove_file(flags.join("unhealthy")).unwrap())
+}
+
+#[test]
+fn a_request_that_nobody_else_can_take_waits_for_an_app_that_starts() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let (runner, well) = starting(&rig);
+    let began = Instant::now();
+    assert_eq!(status_of(&visit(&runner, &request("GET", "/ok", &[]), b"").0), 503, "another server may have it, so it is told at once");
+    assert!(began.elapsed() < Duration::from_secs(10));
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| visit(&runner, &request("POST", "/echo", &[(crate::bridge::PATIENT, "1"), ("Content-Length", "3")]), b"abc"));
+        thread::sleep(Duration::from_millis(300));
+        assert!(!waits.is_finished());
+        well();
+        let (head, body, _) = waits.join().unwrap();
+        let body = String::from_utf8_lossy(&body).into_owned();
+        assert!(status_of(&head) == 200 && body.ends_with("\n\nabc"), "{head}{body}");
+        assert!(!body.to_ascii_lowercase().contains("patient"), "the word between the programs does not reach the app: {body}");
+    });
+    runner.shutdown();
+}
+
+#[test]
+fn a_waiting_request_is_told_when_the_time_is_up_and_one_too_many_at_once() {
+    let patient = request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]);
+    let short = rig(Limits { start_wait_seconds: 1, ..test_limits() });
+    let (runner, _) = starting(&short);
+    let began = Instant::now();
+    let (head, _, _) = visit(&runner, &patient, b"");
+    assert!(status_of(&head) == 503 && head.contains("Retry-After: 5\r\n") && began.elapsed() >= Duration::from_secs(1), "{head}");
+    // A site that the proxy has not told of yet is waited for right after the start too.
+    let began = Instant::now();
+    let unknown = Request { headers: vec![("X-Azrun-Site".to_string(), "other.test".to_string()), (crate::bridge::PATIENT.to_string(), "1".to_string())], ..patient.clone() };
+    assert!(status_of(&visit(&runner, &unknown, b"").0) == 503 && began.elapsed() >= Duration::from_secs(1));
+    runner.shutdown();
+
+    let full = rig(Limits { start_wait_seconds: 60, start_waiting: 0, ..test_limits() });
+    let (runner, _) = starting(&full);
+    let began = Instant::now();
+    assert!(status_of(&visit(&runner, &patient, b"").0) == 503 && began.elapsed() < Duration::from_secs(20));
+    runner.shutdown();
+}
+
+#[test]
+fn an_app_that_failed_is_not_waited_for() {
+    let rig = rig(Limits { start_wait_seconds: 60, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64");
+    runner.stop_version("blog.test", 1).unwrap();
+    assert!(runner.lookup("blog.test", Some(1)).map_or(true, |instance| instance.wait_ended(Duration::from_secs(10))));
+    let began = Instant::now();
+    assert!(status_of(&visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b"").0) >= 500 && began.elapsed() < Duration::from_secs(20));
     runner.shutdown();
 }

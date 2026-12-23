@@ -369,7 +369,7 @@ fn the_values_of_a_panel_are_offered_as_csv_to_copy_or_to_save() {
     reduce(&mut ws, MonitorAct::ExportCopy, &mut out);
     assert!(out.iter().any(|e| matches!(e, Effect::Copy(text) if *text == shown.text)));
     reduce(&mut ws, MonitorAct::ExportSave, &mut out);
-    assert!(out.iter().any(|e| matches!(e, Effect::Job(job) if matches!(**job, WsJob::SaveText { .. }))));
+    assert!(out.iter().any(|e| matches!(e, Effect::SaveAs { name, text } if *name == shown.file && *text == shown.text)));
 }
 
 #[test]

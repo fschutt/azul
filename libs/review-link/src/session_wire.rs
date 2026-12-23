@@ -6,7 +6,7 @@
 
 use crate::access::ScreenId;
 use crate::frame::{is_safe_relative_path, Role};
-use crate::limits::{MAX_NAME_BYTES, MAX_PAGE_COUNT, MAX_PATH_BYTES, MAX_SCREENS, MAX_SESSION_FRAME_BYTES, MAX_VERSION_BYTES};
+use crate::limits::{GIFT_PART_BYTES, MAX_GIFT_NAME_BYTES, MAX_NAME_BYTES, MAX_PAGE_COUNT, MAX_PATH_BYTES, MAX_SCREENS, MAX_SESSION_FRAME_BYTES, MAX_VERSION_BYTES};
 use crate::session_frame::{Greeting, Hold, Refused, ScreenCard, Talk};
 use crate::wire::{DecodeError, EncodeError, Reader, Writer};
 
@@ -33,6 +33,11 @@ mod tag {
     pub const RELEASE: u8 = 19;
     pub const TAKEN_BACK: u8 = 20;
     pub const SHOW: u8 = 21;
+    pub const OFFER: u8 = 22;
+    pub const WANT: u8 = 23;
+    pub const PART: u8 = 24;
+    pub const GOT: u8 = 25;
+    pub const NO_GIFT: u8 = 26;
 }
 
 fn tag_of(talk: &Talk) -> u8 {
@@ -52,6 +57,11 @@ fn tag_of(talk: &Talk) -> u8 {
         Talk::Release { .. } => tag::RELEASE,
         Talk::TakenBack { .. } => tag::TAKEN_BACK,
         Talk::Show { .. } => tag::SHOW,
+        Talk::Offer { .. } => tag::OFFER,
+        Talk::Want { .. } => tag::WANT,
+        Talk::Part { .. } => tag::PART,
+        Talk::Got { .. } => tag::GOT,
+        Talk::NoGift { .. } => tag::NO_GIFT,
     }
 }
 
@@ -115,6 +125,26 @@ pub fn encode(talk: &Talk) -> Result<Vec<u8>, EncodeError> {
             path(&mut w, file)?;
             page(&mut w, *at)?;
         }
+        Talk::Offer { gift, name, size, hash } => {
+            w.u32(*gift);
+            w.string(name, "gift name", MAX_GIFT_NAME_BYTES)?;
+            w.u32(*size);
+            w.bytes(hash);
+        }
+        Talk::Want { gift, from } => {
+            w.u32(*gift);
+            w.u32(*from);
+        }
+        Talk::Part { gift, from, bytes } => {
+            if bytes.len() > GIFT_PART_BYTES {
+                return Err(EncodeError::TooLong { field: "part", len: bytes.len(), max: GIFT_PART_BYTES });
+            }
+            w.u32(*gift);
+            w.u32(*from);
+            w.u16(bytes.len() as u16);
+            w.bytes(bytes);
+        }
+        Talk::Got { gift } | Talk::NoGift { gift } => w.u32(*gift),
     }
     if w.buf.len() > MAX_SESSION_FRAME_BYTES {
         return Err(EncodeError::TooLong { field: "frame", len: w.buf.len(), max: MAX_SESSION_FRAME_BYTES });
@@ -243,6 +273,17 @@ pub fn decode(bytes: &[u8]) -> Result<Talk, DecodeError> {
             }
             Talk::Show { screen, file, page: read_page(&mut r)? }
         }
+        tag::OFFER => {
+            Talk::Offer { gift: r.u32("gift")?, name: r.string("gift name", MAX_GIFT_NAME_BYTES)?, size: r.u32("gift size")?, hash: read_number(&mut r)? }
+        }
+        tag::WANT => Talk::Want { gift: r.u32("gift")?, from: r.u32("from")? },
+        tag::PART => {
+            let (gift, from) = (r.u32("gift")?, r.u32("from")?);
+            let len = r.count("part", GIFT_PART_BYTES)?;
+            Talk::Part { gift, from, bytes: r.take(len, "part")?.to_vec() }
+        }
+        tag::GOT => Talk::Got { gift: r.u32("gift")? },
+        tag::NO_GIFT => Talk::NoGift { gift: r.u32("gift")? },
         other => return Err(DecodeError::UnknownTag(other)),
     };
     r.end()?;

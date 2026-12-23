@@ -22,7 +22,6 @@ use crate::{
     ws_actions::Act,
     ws_deploy::{DeployAct, DeploySheet},
     ws_graphs::when,
-    ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_look::{self, ago_seconds, button, card, controls, dot, frame_page, grey_dot, heading, muted, plain},
     ws_nav::View,
@@ -105,6 +104,7 @@ fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Sit
         out.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips).with_id("workspace-site-chips"));
     }
     let mut row = vec![pieces::block("font-size: 16px; font-weight: bold;", pieces::text(shown.host.as_str())), button(app, "azworkspace-site-look", "workspace-site-look", act(SiteAct::Look))];
+    row.push(gbutton(app, "azworkspace-site-refresh", "workspace-site-refresh", act(SiteAct::Refresh), f.may_manage_servers(model), "azworkspace-pages-not-allowed"));
     if let Some(checked) = st.days.get(&shown.host).filter(|_| of_day).and_then(|day| day.counting().map(|server| server.checked).min()) {
         row.push(muted(&ago_seconds(f.now.saturating_sub(checked))));
     }
