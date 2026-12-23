@@ -580,7 +580,7 @@ impl World {
         let source = ServerSource { base: format!("file://{}", dir.path().join("source").display()), cache: dir.path().join("programs"), release: Some(hex(&keys.verify_keys().to_bytes())), now: NOW };
         let home = Home::new(dir.path().join("home"));
         for (name, seed) in [("a", 4), ("b", 5)] {
-            home.save_record(&ProxyRecord { name: name.to_string(), login: "root@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![seed; 32], link: Some(crate::fixtures::link(seed)), version: "azproxy 0.2.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }).unwrap();
+            home.save_record(&ProxyRecord { name: name.to_string(), login: "root@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![seed; 32], link: crate::fixtures::link(seed), version: "azproxy 0.2.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }).unwrap();
         }
         azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
         let release = newest(&source).unwrap();

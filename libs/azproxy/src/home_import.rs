@@ -27,7 +27,7 @@ use crate::{
     home::{valid_name, Home, ProxyRecord},
     keychain::Keychain,
     machines::networks_of,
-    proxylist::saved,
+    proxylist::{saved, Kept},
 };
 
 /// The most files of one folder that are read.
@@ -204,8 +204,9 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
     }
     for network in &done.networks {
         let newer = match (saved(&from, &network.name)?, saved(to, &network.name)?) {
-            (Some(theirs), Some(mine)) => theirs.serial > mine.serial,
-            (theirs, _) => theirs.is_some(),
+            (Kept::List(theirs), Kept::List(mine)) => theirs.serial > mine.serial,
+            (Kept::List(_), Kept::Nothing | Kept::Damaged(_)) => true,
+            (Kept::Nothing | Kept::Damaged(_), _) => false,
         };
         if newer {
             let name = format!("{}.txt", network.name);
