@@ -368,6 +368,13 @@ pub fn is_ignored(entry: Option<&Ignore>, node_azci: &str, reference: &str, now:
     }
 }
 
+/// Whether `node update --all` leaves the node `name` alone at `now`: its build is the one that was read of it last.
+pub fn left_alone(store: &Store, name: &str, reference: &str, now: u64) -> Result<bool, String> {
+    let ignores = load_ignores(store)?;
+    let azci = load_seen(store).ok().and_then(|cache| cache.get(name).map(|seen| seen.reported.azci.clone())).unwrap_or_default();
+    Ok(is_ignored(ignores.get(name), &azci, reference, now))
+}
+
 fn shown(reported: &Reported) -> &str {
     if reported.azci.is_empty() {
         "an older azci"
@@ -460,16 +467,16 @@ pub fn ignore_command(store: &Store, args: &[String]) -> Result<(), String> {
         Some(entry) => {
             ignores.insert(name.clone(), entry);
             match mode {
-                IgnoreMode::Days(days) => format!("node {name}: no warning for {days} days"),
+                IgnoreMode::Days(days) => format!("node {name}: `azci node update --all` leaves it alone for {days} days"),
                 IgnoreMode::Forever => {
-                    format!("node {name}: no warning for good (azci node ignore-version {name} --clear ends it)")
+                    format!("node {name}: `azci node update --all` leaves it alone for good (azci node ignore-version {name} --clear ends it)")
                 }
-                _ => format!("node {name}: no warning until the build of the node or of this machine changes"),
+                _ => format!("node {name}: `azci node update --all` leaves it alone until the build of the node or of this machine changes"),
             }
         }
         None => {
             ignores.remove(&name);
-            format!("node {name}: the warning is on again")
+            format!("node {name}: `azci node update --all` updates it again")
         }
     };
     save_ignores(store, &ignores)?;
@@ -747,7 +754,7 @@ pub fn update_node(
     ))
 }
 
-/// A node over ssh: the real `Fleet`. What it reads of `__facts` goes to the cache of the warning.
+/// A node over ssh: the real `Fleet`. What it reads of `__facts` goes to the cache of `azci node ls`.
 pub struct SshFleet<'a> {
     pub store: &'a Store,
 }
@@ -997,6 +1004,10 @@ pub fn update_command(store: &Store, args: &[String]) -> Result<(), String> {
     };
     let mut not_done = 0;
     for name in &names {
+        if all && left_alone(store, name, &build(), now_ms())? {
+            crate::say(&format!("node {name}: left alone (azci node ignore-version {name} --clear ends it)"));
+            continue;
+        }
         let outcome = update_node(&fleet, name, &programs, dry_run);
         crate::say(&outcome.text(name));
         if !outcome.is_ok() {
