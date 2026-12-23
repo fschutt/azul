@@ -5,14 +5,14 @@
 //! sent, a job and the shell come in under the other name: they ask the database each time, and what they write makes the answers here old.
 //!
 //! What the app sets of its connection (`SET NAMES`, `sql_mode`) is a part of the key of each answer. It is said to the database when a connection
-//! is needed. Anything that a connection may keep for itself, a transaction above all, ends this: the rest of the page goes through as every other
-//! request does ([`super::front::commands`]).
+//! is needed. A transaction has its connection for itself until it ends. Anything else that a connection may keep for itself ends this: the rest of the
+//! page goes through as every other request does ([`super::front::commands`]).
 //!
 //! A person who is signed in comes the same way with a name of his request ([`crate::answers::ahead`]), when the proxy knows what his page asked the last
 //! time: he gets the answers that were asked for this request alone, after it began, and none that is kept.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     io::{self, BufReader, BufWriter, Write},
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, PoisonError},
@@ -27,7 +27,7 @@ use super::{
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ahead::{Plain, Visit, GOOD_FOR}, judge::{self, Does}, key_of, Answers, Behind, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, Answers, Behind, Key, Question, Said, MOST_ANSWER},
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -82,6 +82,11 @@ fn is_whole(bytes: &[u8]) -> bool {
         (last, at, number) = (Some(packet), at + 4 + len, number.wrapping_add(1));
     }
     matches!(last.and_then(end_of_rows), Some(Some(status)) if status & (SERVER_STATUS_IN_TRANS | SERVER_MORE_RESULTS_EXISTS | SERVER_STATUS_CURSOR_EXISTS) == 0)
+}
+
+/// Whether the packets are the plain "done" of a statement that changed no row itself, and no transaction runs.
+fn is_done(bytes: &[u8]) -> bool {
+    matches!(bytes, [_, _, _, _, 0, 0, 0, low, high, ..] if u16::from_le_bytes([*low, *high]) & SERVER_STATUS_IN_TRANS == 0)
 }
 
 /// A connection to the database that says the settings of its question first.
@@ -214,18 +219,27 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     let mut sets: Vec<String> = Vec::new();
     // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
     // sure to see it.
-    let writes_now = |text: &str, is_done: bool| {
+    let seen_by_all = |tables: &Tables| {
         if let Some(visit) = visit {
-            let tables = answers.counted(&tables_of(text)).map_or(Tables::Unknown, Tables::Known);
-            if is_done && target.is_tidb() {
-                visit.wrote(&tables);
+            if target.is_tidb() {
+                visit.wrote(tables);
                 ask_ahead(target, visit);
             } else {
-                visit.writes(&tables);
+                visit.writes(tables);
             }
+        }
+    };
+    let written = |text: &str| answers.counted(&tables_of(text)).map_or(Tables::Unknown, Tables::Known);
+    let writes_now = |text: &str, is_done: bool| {
+        if is_done {
+            seen_by_all(&written(text));
+        } else if let Some(visit) = visit {
+            visit.writes(&written(text));
         }
         target.wrote(text);
     };
+    // The tables that the transaction which runs has written: others see it when it has ended.
+    let mut within: Option<BTreeSet<String>> = None;
     if let Some(visit) = visit.filter(|visit| answers.may_keep(&[]) && visit.begins()) {
         ask_ahead(target, visit);
     }
@@ -271,7 +285,8 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         match &does {
             // Without its database the app gets what is kept, and an error for everything else. An answer without rows would say that there are none, and a
             // WordPress without settings offers its installation.
-            _ if visit.is_none() && answers.is_down() => {
+            // One that has a transaction has its connection: that one says whether it answers, and nothing of the transaction is left out.
+            _ if visit.is_none() && within.is_none() && answers.is_down() => {
                 count_it();
                 let is_set = matches!(does, Does::Sets) && answers.knows_set(&key) && sets.len() < MOST_SETS;
                 let said = match (&does, &before) {
@@ -295,6 +310,8 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 continue;
             }
             Does::Own => break (last, message),
+            // It ends the one before without a word.
+            Does::Begins if within.is_some() => break (last, message),
             Does::Sets if sets.len() >= MOST_SETS => break (last, message),
             Does::Sets if answers.knows_set(&key) => {
                 count_it();
@@ -302,6 +319,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 say(out, &ok_packet())?;
                 continue;
             }
+            Does::Reads { .. } if within.is_some() => {}
             Does::Reads { tables, counts } => {
                 // A question about the server and the settings alone has one answer for all.
                 let ahead = visit.filter(|_| !tables.is_empty());
@@ -331,7 +349,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 }
                 Before::Given(None, _) | Before::There | Before::Counts(..) => {}
             },
-            Does::Sets | Does::Passes => {}
+            Does::Sets | Does::Passes | Does::Begins | Does::Ends => {}
         }
         count_it();
         // From here on the database is asked.
@@ -369,10 +387,16 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
         }
         // It may leave something at its connection (`LAST_INSERT_ID(5)`), so that one does not rest as it is.
-        line.is_plain &= !matches!(does, Does::Passes);
+        line.is_plain &= !matches!(does, Does::Passes | Does::Begins | Does::Ends);
         let writes = matches!(does, Does::Passes) && Kind::guess(&text) == Kind::Write;
         if writes {
             writes_now(&text, false);
+            if let (Some(within), Tables::Known(names)) = (&mut within, written(&text)) {
+                within.extend(names);
+            }
+        }
+        if does == Does::Ends {
+            target.wrote(&text);
         }
         let (tick, started) = (answers.written.now(), Instant::now());
         let was_sure = line.is_sure;
@@ -389,6 +413,8 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 // The answer is lost, and the write may be done.
                 if writes {
                     writes_now(&text, false);
+                } else if does == Does::Ends {
+                    target.wrote(&text);
                 }
                 return fail(out, if let Passed::Nothing(why) = passed { Some(why) } else { None });
             }
@@ -396,10 +422,21 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let took = started.elapsed();
         // Before the app knows that it is done: what it asks next is asked after the write.
         if writes {
-            writes_now(&text, true);
+            writes_now(&text, within.is_none());
+        }
+        let is_ok = copy.as_ref().is_some_and(|copy| copy.get(4) == Some(&0));
+        match does {
+            Does::Begins if is_ok => within = Some(BTreeSet::new()),
+            // With an error, or another one that began at once, all goes on at this connection.
+            Does::Ends => {
+                target.wrote(&text);
+                if copy.as_ref().is_some_and(|copy| is_done(copy)) {
+                    seen_by_all(&Tables::Known(within.take().unwrap_or_default().into_iter().collect()));
+                }
+            }
+            _ => {}
         }
         out.flush()?;
-        let is_ok = copy.as_ref().is_some_and(|copy| copy.get(4) == Some(&0));
         let whole = copy.filter(|copy| is_whole(copy));
         before = match (does, whole) {
             (Does::Sets, _) => {
@@ -410,6 +447,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 }
                 Before::There
             }
+            (Does::Reads { .. }, _) if within.is_some() => Before::There,
             (Does::Reads { tables, counts }, Some(copy)) => {
                 let question = Question { flags: login.flags, charset: login.charset, sets: sets.clone(), text, counts };
                 if let Some(visit) = visit.filter(|_| !tables.is_empty()) {
@@ -528,7 +566,7 @@ fn ahead(target: &Arc<Target>, visit: &Visit, question: &Question, line: &mut Op
             *line = Some(own);
         }
         let own = line.as_mut()?;
-        let asked = own.ready(target, &question.sets).map_err(Passed::from).and_then(|()| own.ask(target, &question.text, &mut io::sink(), &mut patient(Instant::now() + GOOD_FOR, || visit.is_over())));
+        let asked = own.ready(target, &question.sets).map_err(Passed::from).and_then(|()| own.ask(target, &question.text, &mut io::sink(), &mut patient(Instant::now() + PATIENCE, || visit.is_over())));
         match asked {
             Ok(copy) => return Some(copy.filter(|copy| is_whole(copy)).map(Arc::from)),
             // It rested, and the database closed it meanwhile.

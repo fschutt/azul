@@ -30,7 +30,11 @@ pub enum Does {
     Sets,
     /// It goes to the database, and the connection is as before.
     Passes,
-    /// From now on the connection may have something of its own that no other has: a transaction, a lock, a variable, a table for the time being.
+    /// A transaction begins: until it ends each statement goes to this connection.
+    Begins,
+    /// `COMMIT` or `ROLLBACK`: the connection is as before the transaction.
+    Ends,
+    /// From now on the connection may have something of its own that no other has: a lock, a variable, a table for the time being.
     Own,
 }
 
@@ -94,6 +98,8 @@ pub fn does(text: &str) -> Does {
         "SELECT" => select(text, &tokens, &plain, runs_comments),
         "INSERT" | "REPLACE" | "UPDATE" | "DELETE" if !runs_comments && !has_variable(text, &tokens) => Does::Passes,
         "SET" if !runs_comments && is_plain_set(text, &tokens) => Does::Sets,
+        "START" if plain.len() == 2 && plain[1].is(&["TRANSACTION"]) => Does::Begins,
+        "BEGIN" | "COMMIT" | "ROLLBACK" if plain.len() == 1 || (plain.len() == 2 && plain[1].is(&["WORK"])) => if plain[0].is(&["BEGIN"]) { Does::Begins } else { Does::Ends },
         "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" if !runs_comments && !has_variable(text, &tokens) => Does::Passes,
         _ => Does::Own,
     }
@@ -104,8 +110,9 @@ fn select(text: &str, tokens: &Placed, plain: &[Token], runs_comments: bool) -> 
         return Does::FoundRows;
     }
     let has = |words: &[&str]| plain.iter().any(|token| token.is(words));
-    // A lock, and a variable that is set, stay in the connection. The count of rows belongs to a statement that may not have gone there.
-    if has_variable(text, tokens) || has(&["GET_LOCK", "RELEASE_LOCK", "INTO", "FOUND_ROWS", "ROW_COUNT"]) || (has(&["FOR"]) && has(&["UPDATE"])) || (has(&["LOCK"]) && has(&["SHARE"])) {
+    // A lock with a name, and a variable that is set, stay in the connection; the lock of a row (`FOR UPDATE`) ends with its transaction. The count of
+    // rows belongs to a statement that may not have gone there.
+    if has_variable(text, tokens) || has(&["GET_LOCK", "RELEASE_LOCK", "INTO", "FOUND_ROWS", "ROW_COUNT"]) {
         return Does::Own;
     }
     // A comment that the server reads can set something too (`/*+ SET_VAR(...) */`).
@@ -122,7 +129,9 @@ fn select(text: &str, tokens: &Placed, plain: &[Token], runs_comments: bool) -> 
     if tokens.iter().any(|one| sign_at(text, one, "@")) {
         return Does::Passes;
     }
-    let never = plain.iter().any(|token| matches!(token, Token::Word { text, .. } if NEVER.contains(&text.as_str())));
+    // `FOR UPDATE` is in NEVER.
+    let locks = has(&["LOCK"]) && has(&["SHARE"]);
+    let never = locks || plain.iter().any(|token| matches!(token, Token::Word { text, .. } if NEVER.contains(&text.as_str())));
     let calls_unknown = plain.windows(2).any(|pair| {
         pair[1] == Token::Open
             && match &pair[0] {

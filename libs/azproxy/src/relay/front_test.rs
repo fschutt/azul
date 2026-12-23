@@ -157,6 +157,12 @@ pub(in crate::relay) fn db_as(version: &'static str) -> Db {
                     if message.windows(4).any(|word| word == b"SLOW") {
                         thread::sleep(Duration::from_millis(slows.load(Ordering::SeqCst)));
                     }
+                    if message.windows(4).any(|word| word == b"LOST") {
+                        // It is done, and nobody hears of it.
+                        thread::sleep(Duration::from_millis(1_500));
+                        says.lock().unwrap().iter_mut().filter(|(start, _)| start.starts_with("SELECT option_value")).for_each(|(_, rows)| *rows = vec![vec!["after-commit"]]);
+                        break;
+                    }
                     if !answer(&mut sock, id, last, &message, &says)? {
                         break;
                     }

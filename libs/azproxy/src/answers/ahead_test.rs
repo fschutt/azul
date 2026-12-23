@@ -11,7 +11,7 @@ fn plain(text: &str, table: &str) -> Plain {
 
 fn begin(answers: &Arc<Answers>, id: &str, who: &str, page: &str) -> (Running, Arc<Visit>) {
     let path = page.split('?').next().unwrap();
-    let running = Ahead::begin(answers, id.to_string(), key(who), key(page), key(path)).unwrap();
+    let running = Ahead::begin(answers, id.to_string(), key(who), key(page), key(path), false).unwrap();
     let visit = answers.ahead.find(running.id()).unwrap();
     (running, visit)
 }

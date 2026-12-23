@@ -167,14 +167,13 @@ fn a_change_of_the_tables_on_another_server_is_looked_at() {
 fn what_was_written_after_an_answer_is_not_given_without_the_database_either() {
     let answers = answers(1 << 20);
     keep(&answers, "the post", 10, 1);
-    // Thirty other posts are written, and nobody wants this one meanwhile.
-    for number in 0..IDLE_ROUNDS {
+    // Other posts are written, and nobody wants this one meanwhile.
+    for number in 0..2 {
         answers.ran(&format!("UPDATE posts SET a = {number}"));
-        for (key, _) in answers.take_old(10) {
-            let tick = answers.written.now();
-            answers.came(&key, tick, Some(said(10)));
-        }
-        std::thread::sleep(PAUSE);
+        let old = answers.take_old(10);
+        assert_eq!(old.len(), 1);
+        answers.came(&old[0].0, answers.written.now(), Some(said(10)));
+        std::thread::sleep(PAUSES[1] + Duration::from_millis(100));
     }
     // Now it is this one: nobody asks for the answer again.
     answers.ran("DELETE FROM posts WHERE id = 17");

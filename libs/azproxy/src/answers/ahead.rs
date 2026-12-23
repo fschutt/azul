@@ -25,11 +25,11 @@ use crate::sqlgate::resultcache::Tables;
 /// The most persons of a site, pages of a person, and questions of a page.
 const MOST_PERSONS: usize = 100;
 const MOST_PAGES: usize = 30;
-const MOST_ASKS: usize = 200;
+const MOST_ASKS: usize = 1_000;
 /// The longest question, and the bytes of all lists of a site.
 const MOST_TEXT: usize = 8 * 1024;
-const MOST_BYTES: usize = 8 * 1024 * 1024;
-const MOST_OF_ONE: usize = 2 * 1024 * 1024;
+const MOST_BYTES: usize = 16 * 1024 * 1024;
+const MOST_OF_ONE: usize = 4 * 1024 * 1024;
 /// The bytes of all answers of a site that wait to be used.
 const MOST_HELD: usize = 64 * 1024 * 1024;
 /// How long a list is good for, and how long a path is not asked for ahead when its answers were not used.
@@ -39,8 +39,11 @@ const POOR_FOR: Duration = Duration::from_secs(600);
 const MOST_RUNNING: usize = 64;
 /// The longest wait of a request for an answer that is on its way: then the app asks itself, this question and all others.
 const MOST_WAIT: Duration = Duration::from_secs(3);
-/// How long an answer is good for after it was asked. A page that runs longer asks the rest itself.
-pub const GOOD_FOR: Duration = Duration::from_secs(10);
+/// How long an answer is good for after it was asked. A page with twenty plugins runs for ten seconds and more, and WordPress itself reads its settings
+/// once for all of that time. A request that changes something gets shorter ones: a plugin takes a lock in one table and then asks another one what is
+/// left to do.
+const GOOD_FOR: Duration = Duration::from_secs(60);
+const GOOD_FOR_A_CHANGE: Duration = Duration::from_secs(10);
 /// How often one question is asked ahead for one request that writes.
 const MOST_TIMES: u8 = 4;
 
@@ -205,6 +208,7 @@ pub struct Visit {
     who: Key,
     page: Key,
     path: Key,
+    good_for: Duration,
     held: Arc<AtomicUsize>,
     state: Mutex<State>,
     turned: Condvar,
@@ -308,7 +312,7 @@ impl Visit {
         // The app asks what is not here itself.
         let State { queue, list, .. } = &mut *state;
         queue.retain(|at| list.get(*at).is_some_and(|(one, _)| one.plain.key != *key));
-        let slot = state.slots.remove(key).filter(|slot| slot.since.elapsed() < GOOD_FOR)?;
+        let slot = state.slots.remove(key).filter(|slot| slot.since.elapsed() < self.good_for)?;
         state.used += 1;
         state.note(slot.plain);
         slot.rows.map(|rows| Arc::clone(&rows.rows))
@@ -411,9 +415,9 @@ impl Ahead {
     }
 
     /// A request of the person `who` for `page` begins, whose path alone is `path`: what it asked the last time is asked ahead when the app comes to its
-    /// database ([`Visit::begins`]). `None` when too many run.
+    /// database ([`Visit::begins`]). `changes`: it is no `GET`. `None` when too many run.
     #[must_use]
-    pub fn begin(answers: &Arc<super::Answers>, id: String, who: Key, page: Key, path: Key) -> Option<Running> {
+    pub fn begin(answers: &Arc<super::Answers>, id: String, who: Key, page: Key, path: Key, changes: bool) -> Option<Running> {
         let ahead = &answers.ahead;
         let mut inner = ahead.lock();
         if inner.running.len() >= MOST_RUNNING {
@@ -421,7 +425,7 @@ impl Ahead {
         }
         let list: Vec<(Asked, u8)> = inner.persons.get(&who).map(|person| Ahead::list(person, &page, &path)).unwrap_or_default().into_iter().map(|one| (one, 0)).collect();
         let state = State { queue: (0..list.len()).collect(), list, ..State::default() };
-        let visit = Arc::new(Visit { who, page, path, held: Arc::clone(&ahead.held), state: Mutex::new(state), turned: Condvar::new() });
+        let visit = Arc::new(Visit { who, page, path, good_for: if changes { GOOD_FOR_A_CHANGE } else { GOOD_FOR }, held: Arc::clone(&ahead.held), state: Mutex::new(state), turned: Condvar::new() });
         inner.running.insert(id.clone(), visit);
         drop(inner);
         Some(Running { answers: Arc::clone(answers), id })
