@@ -196,30 +196,50 @@ fn a_write_that_is_tried_without_the_database_takes_no_page_away_and_one_of_anot
     assert_eq!(answers.get_any(&key("the post")), None);
 }
 
-/// One answer is asked again now and then: another one, though nobody wrote its table, says that somebody writes past every proxy.
+/// An answer that is asked again and is another one, though no app wrote its table, says that somebody writes past every proxy.
 #[test]
-fn a_sample_that_changed_without_a_write_says_that_somebody_else_wrote() {
+fn an_answer_that_changed_without_a_write_says_that_somebody_else_wrote() {
     let answers = answers(1 << 20);
-    keep(&answers, "the post", 10, 1);
+    let is_foreign = || answers.is_foreign_after(Duration::ZERO);
     assert_eq!(answers.longest_now(), LONGEST);
-    answers.set_watched(true);
-    assert!(answers.longest_now() > LONGEST);
-    let ask = |bytes: usize| {
-        let sample = answers.take_sample().unwrap();
-        assert!(answers.take_sample().is_none(), "it is on its way");
-        (sample.key, answers.written.now(), Some(said(bytes)))
-    };
-    let (key, tick, same) = ask(10);
-    assert!(!answers.sampled(&key, tick, same));
-    // An app wrote meanwhile: that is known.
-    let (key, tick, new) = ask(11);
+    answers.set_watched(Watched::InTurn);
+    assert_eq!(answers.longest_now(), Duration::from_secs(600), "a change of somebody else is seen after this time at most");
+    keep(&answers, "the post", 10, 1);
+    let again = |bytes: usize| answers.came_again(&key("the post"), answers.written.now(), Some(said(bytes)));
+    again(10);
+    assert!(!is_foreign());
+    // An app wrote: here, or on another server whose word comes a moment later.
     answers.ran("UPDATE posts SET a = 1");
-    assert!(!answers.sampled(&key, tick, new));
-    let old = answers.take_old(10);
-    answers.came(&old[0].0, answers.written.now(), Some(said(11)));
-    let (key, tick, new) = ask(12);
-    assert!(answers.sampled(&key, tick, new));
-    assert!(answers.take_sample().is_none(), "one that changes by itself does not say it again and again");
+    again(11);
+    assert!(!is_foreign());
+    again(12);
+    assert!(!answers.is_foreign(), "the word may be on its way");
+    answers.heard(&Tables::Known(vec!["posts".to_string()]));
+    assert!(!is_foreign());
+    again(12);
+    again(13);
+    assert!(is_foreign());
+    again(14);
+    assert!(!is_foreign(), "one that changes by itself does not say it again and again");
+}
+
+#[test]
+fn every_answer_is_asked_in_turn_while_the_site_has_visitors() {
+    let answers = answers(1 << 20);
+    answers.set_watched(Watched::InTurn);
+    keep(&answers, "the post", 10, 1);
+    let old = |ago: u64| {
+        let mut inner = answers.lock();
+        let entry = inner.entries.get_mut(&key("the post")).unwrap();
+        (entry.at, entry.rounds, entry.asking) = (Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), 9, None);
+    };
+    old(400);
+    assert!(answers.take_old(10).is_empty());
+    old(500);
+    assert_eq!(answers.take_old(10).len(), 1);
+    answers.set_visited(false);
+    old(500);
+    assert!(answers.take_old(10).is_empty(), "nobody looks at the site");
 }
 
 /// No grammar decides which tables a question reads: each name in it that is a table counts.

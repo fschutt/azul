@@ -19,7 +19,7 @@ pub mod written;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock,
     },
     time::{Duration, Instant},
@@ -32,8 +32,12 @@ use crate::sqlgate::{
 
 /// How old an answer may be at most while the database answers and nobody looks for writes that went past every proxy.
 pub const LONGEST: Duration = Duration::from_secs(300);
-/// The same while somebody does ([`crate::relay::watch`]).
-const LONGEST_WATCHED: Duration = Duration::from_secs(3_600);
+/// The same where every answer is asked again in turn, so that a change of somebody else is seen after this time at most, and where the database says
+/// when a table was written ([`crate::relay::watch`]).
+const LONGEST_IN_TURN: Duration = Duration::from_secs(600);
+const LONGEST_TOLD: Duration = Duration::from_secs(3_600);
+/// How long after an answer that changed by itself the word of another server may come, that it was an app that wrote.
+const WORD_TIME: Duration = Duration::from_secs(5);
 /// The most bytes of one answer, and of all of a site.
 pub const MOST_ANSWER: usize = 1024 * 1024;
 const MOST_SITE: u64 = 64 * 1024 * 1024;
@@ -115,11 +119,15 @@ struct Entry {
     is_odd: bool,
 }
 
-/// An answer that is asked again to see whether somebody wrote past every proxy.
-#[derive(Clone, Debug)]
-pub struct Sample {
-    pub key: Key,
-    pub question: Arc<Question>,
+/// How writes that go past every proxy are noticed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watched {
+    /// By nothing: everything goes by its age.
+    No = 0,
+    /// Every answer is asked again in turn while the site has visitors.
+    InTurn = 1,
+    /// The database says when a table was written.
+    Told = 2,
 }
 
 impl Entry {
@@ -161,6 +169,8 @@ struct Inner {
     halved: Option<Instant>,
     /// Which tables were written since the other servers heard of it; `None` for all of them.
     untold: Option<BTreeSet<String>>,
+    /// Answers that changed by themselves: the tick of the one before, and when it was seen.
+    doubts: Vec<(Key, u64, Instant)>,
 }
 
 /// What the answers of a site did.
@@ -199,8 +209,9 @@ pub struct Answers {
     most: usize,
     /// The database does not answer.
     down: AtomicBool,
-    /// Somebody looks for writes that go past every proxy.
-    watched: AtomicBool,
+    /// A [`Watched`].
+    watched: AtomicU8,
+    visited: AtomicBool,
     /// How many questions of pages got no answer.
     missed: AtomicU64,
     given: AtomicU64,
@@ -254,7 +265,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: AtomicBool::new(false), missed: AtomicU64::new(0),
+            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: AtomicU8::new(0), visited: AtomicBool::new(true), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -279,34 +290,55 @@ impl Answers {
     /// How old an answer, and a page that is made of answers, may be now.
     #[must_use]
     pub fn longest_now(&self) -> Duration {
-        if self.watched.load(Ordering::Relaxed) { LONGEST_WATCHED } else { LONGEST }
+        match self.watched.load(Ordering::Relaxed) {
+            1 => LONGEST_IN_TURN,
+            2 => LONGEST_TOLD,
+            _ => LONGEST,
+        }
     }
 
-    /// Whether writes that go past every proxy are looked for.
-    pub fn set_watched(&self, watched: bool) {
-        self.watched.store(watched, Ordering::Relaxed);
+    pub fn set_watched(&self, watched: Watched) {
+        self.watched.store(watched as u8, Ordering::Relaxed);
     }
 
-    /// The good answer that was asked the longest ago, to ask it again. The caller ends it with [`Answers::sampled`].
+    /// Whether somebody looked at a page of the site in the last minutes: only then the answers are asked in turn. Who comes after a quiet time finds
+    /// the page as it was, and has all of it asked again.
+    pub fn set_visited(&self, visited: bool) {
+        self.visited.store(visited, Ordering::Relaxed);
+    }
+
+    /// The new answer to a question of [`Answers::take_old`]. One that changed though nobody wrote its tables is remembered for
+    /// [`Answers::is_foreign`].
+    pub fn came_again(&self, key: &Key, tick: u64, said: Option<Said>) {
+        let before = self.lock().entries.get(key).filter(|entry| !entry.is_odd && !entry.tables.is_empty()).map(|entry| entry.tick);
+        if self.came(key, tick, said) {
+            if let Some(before) = before {
+                let mut inner = self.lock();
+                if inner.doubts.len() < MOST_UNTOLD {
+                    inner.doubts.push((*key, before, Instant::now()));
+                }
+            }
+        }
+    }
+
+    /// Whether an answer changed by itself and no server has said since that an app wrote: somebody writes past every proxy.
     #[must_use]
-    pub fn take_sample(&self) -> Option<Sample> {
-        let mut inner = self.lock();
-        let (now, tick) = (Instant::now(), self.written.now());
-        let (key, entry) = inner.entries.iter_mut().filter(|(_, entry)| !entry.is_odd && !entry.tables.is_empty() && entry.asking.is_none() && self.is_good(entry, now)).min_by_key(|(_, entry)| entry.at)?;
-        entry.asking = Some(tick);
-        Some(Sample { key: *key, question: Arc::clone(&entry.question) })
+    pub fn is_foreign(&self) -> bool {
+        self.is_foreign_after(WORD_TIME)
     }
 
-    /// The new answer to a sample, asked at `tick`. Returns whether it says that somebody else wrote.
-    pub fn sampled(&self, key: &Key, tick: u64, said: Option<Said>) -> bool {
-        let was_good = self.lock().entries.get(key).is_some_and(|entry| !self.is_written(entry, entry.tick));
-        let is_new = self.came(key, tick, said);
-        // Not when a proxy was told of a write meanwhile.
-        let is_foreign = is_new && was_good && self.lock().entries.get_mut(key).is_some_and(|entry| {
-            entry.is_odd = !self.is_written(entry, tick);
-            entry.is_odd
-        });
-        is_foreign
+    fn is_foreign_after(&self, wait: Duration) -> bool {
+        let mut inner = self.lock();
+        let ripe: Vec<(Key, u64, Instant)> = inner.doubts.extract_if(.., |(_, _, at)| at.elapsed() >= wait).collect();
+        let mut found = false;
+        for (key, before, _) in ripe {
+            if let Some(entry) = inner.entries.get_mut(&key) {
+                if !self.written.is_newer(&entry.tables, before, entry.rows.as_ref()) {
+                    (entry.is_odd, found) = (true, true);
+                }
+            }
+        }
+        found
     }
 
     fn is_good(&self, entry: &Entry, now: Instant) -> bool {
@@ -620,11 +652,16 @@ impl Answers {
         let mut inner = self.lock();
         let now = Instant::now();
         let tick = self.written.now();
+        let in_turn = self.watched.load(Ordering::Relaxed) == Watched::InTurn as u8 && self.visited.load(Ordering::Relaxed);
         let mut old: Vec<(f64, Key)> = inner
             .entries
             .iter()
             .filter(|(_, entry)| {
-                let is_old = !self.is_good(entry, now) || (now.duration_since(entry.at) > self.longest(entry) * 4 / 5 && entry.rounds == 0);
+                let is_late = now.duration_since(entry.at) > self.longest(entry) * 4 / 5;
+                if in_turn && is_late && !entry.is_odd && entry.asking.is_none() && !self.is_written(entry, entry.tick) {
+                    return true;
+                }
+                let is_old = !self.is_good(entry, now) || (is_late && entry.rounds == 0);
                 is_old && entry.asking.is_none() && PAUSES.get(entry.rounds as usize).is_some_and(|pause| entry.last_round.is_none_or(|at| now.duration_since(at) >= *pause))
             })
             .map(|(key, entry)| (entry.worth(), *key))

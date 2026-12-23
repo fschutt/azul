@@ -44,6 +44,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 const CHECK_AGAIN: Duration = Duration::from_secs(5);
 /// How often the numbers of the kept answers are written down.
 const COUNT_EVERY: Duration = Duration::from_secs(15);
+/// A site has visitors when somebody got a page in this time.
+const VISITED_SECONDS: u64 = 900;
 /// How often what the audit log sums up is brought to the disk.
 const FLUSH_EVERY: Duration = Duration::from_secs(10);
 
@@ -399,6 +401,9 @@ impl Service {
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
+            if let Some(relay) = shared.relay() {
+                relay.answers().into_iter().for_each(|answers| answers.set_visited(shared.kept.is_visited_since(now.saturating_sub(VISITED_SECONDS))));
+            }
             self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words(answers.ahead.counts()))));
         }
         if let Some((_, Some(words))) = self.counted.as_ref().filter(|_| state.word == Word::Ready) {

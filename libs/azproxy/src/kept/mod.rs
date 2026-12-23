@@ -465,6 +465,12 @@ impl Kept {
         self.longest.store(longest.as_secs(), Ordering::Relaxed);
     }
 
+    /// Whether somebody got a page since `since` (seconds since 1970).
+    #[must_use]
+    pub fn is_visited_since(&self, since: u64) -> bool {
+        self.lock().sets.iter().flat_map(|set| set.pages.iter()).any(|(_, page)| page.copies.iter().any(|copy| copy.asked() >= since))
+    }
+
     pub(crate) fn longest(&self) -> u64 {
         self.longest.load(Ordering::Relaxed)
     }

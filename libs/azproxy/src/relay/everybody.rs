@@ -516,17 +516,11 @@ pub(super) fn attend(target: &Arc<Target>) {
             answers.set_behind(behind);
         }
         round(&target, &answers);
-        watch.look(&target, &answers, &mut |sample| {
-            let tick = answers.written.now();
-            let mut line = None;
-            let said = again(&target, &sample.question, &mut line);
-            if let Some((line, _)) = line.filter(|_| said.is_ok()) {
-                line.rest(&target);
-            }
-            let is_answered = said.is_ok();
-            let is_foreign = answers.sampled(&sample.key, tick, said.unwrap_or_default());
-            is_answered.then_some(is_foreign)
-        });
+        watch.look(&target, &answers);
+        if answers.is_foreign() {
+            // Which other tables were written nobody knows.
+            target.wrote(super::watch::SOMETHING);
+        }
         drop(target);
         // A write of many statements comes as one round.
         thread::sleep(Duration::from_millis(20));
@@ -651,7 +645,7 @@ fn round(target: &Arc<Target>, answers: &Answers) {
             let said = if is_down { Ok(None) } else { again(target, &question, &mut line) };
             // The others are given back unasked.
             is_down |= said.is_err();
-            answers.came(&key, tick, said.unwrap_or_default());
+            answers.came_again(&key, tick, said.unwrap_or_default());
         }
         if let Some((line, _)) = line.filter(|_| !is_down) {
             line.rest(target);

@@ -2,8 +2,8 @@
 //! is known at once ([`crate::answers::written`]), so nothing that is kept has to be asked again because it got old; this is for the rest.
 //!
 //! MySQL and MariaDB say for each table when it was written last. A time that moved without a write that came through a proxy is a write of somebody
-//! else. TiDB has no such question for the user of one database, so there one of the kept answers in turn is asked again each time: one that is another
-//! one, though nobody wrote its tables, says the same. Until a server has answered one of the two, answers and pages go by their age.
+//! else. TiDB has no such question for the user of one database, so there every kept answer is asked again in turn within ten minutes while the site has
+//! visitors ([`Answers::take_old`]): one that is another one, though nobody wrote its tables, says the same.
 
 use std::{
     collections::HashMap,
@@ -17,13 +17,15 @@ use super::{
     front::Target,
     mysql::MySqlConn,
 };
-use crate::answers::{Answers, Sample};
+use crate::answers::{Answers, Watched};
 
 /// The time between two looks.
 pub(super) const LOOK_EVERY: Duration = Duration::from_secs(30);
 static TIMES: &str = "SELECT CONCAT(COALESCE(update_time, '-'), '|', table_name) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'";
 /// MySQL 8 keeps the times for a day unless a connection says otherwise; MariaDB does not know the word, and does not keep them.
 static FRESH: &str = "SET SESSION information_schema_stats_expiry = 0";
+/// What stands for a write that nobody knows the tables of.
+pub(super) static SOMETHING: &str = "CALL written_past_the_proxy()";
 /// The most tables that are looked at.
 const MOST_TABLES: usize = 5_000;
 
@@ -59,8 +61,8 @@ fn word_of(tables: &[String]) -> Vec<String> {
 }
 
 impl Watch {
-    /// Looks when it is time. `ask` runs a question of the kept answers again and gives the new answer.
-    pub(super) fn look(&mut self, target: &Arc<Target>, answers: &Answers, ask: &mut dyn FnMut(&Sample) -> Option<bool>) {
+    /// Looks when it is time.
+    pub(super) fn look(&mut self, target: &Arc<Target>, answers: &Answers) {
         if self.next.is_some_and(|next| Instant::now() < next) {
             return;
         }
@@ -84,20 +86,12 @@ impl Watch {
                     word_of(&found).iter().for_each(|text| target.wrote(text));
                 }
                 self.seen = Some(Seen { tick, times: now });
-                answers.set_watched(true);
+                answers.set_watched(Watched::Told);
             }
-            Ok(None) => {
-                if let Some(sample) = answers.take_sample() {
-                    if ask(&sample) == Some(true) {
-                        // Which other tables were written nobody knows.
-                        target.wrote("CALL written_past_the_proxy()");
-                    }
-                }
-                answers.set_watched(true);
-            }
+            Ok(None) => answers.set_watched(Watched::InTurn),
             Ok(Some(_)) | Err(_) => {
                 self.seen = None;
-                answers.set_watched(false);
+                answers.set_watched(Watched::No);
             }
         }
     }
