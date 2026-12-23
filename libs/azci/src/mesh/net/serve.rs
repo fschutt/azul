@@ -980,6 +980,13 @@ impl Server {
         Ok(())
     }
 
+    /// Stops a job whose end nobody waits for.
+    fn stop(&self, running: &mut dyn Running) {
+        if let Err(fault) = running.cancel() {
+            self.say(&format!("job {} was not told to stop: {fault}", running.code()));
+        }
+    }
+
     fn member_still(&self, id: &str) -> Result<(), Refusal> {
         let signed = self.list_now().map_err(|why| Refusal::Unreadable(Fault::System(why)))?;
         signed.list.find(id).map(|_| ()).ok_or(Refusal::NoMember)
@@ -990,7 +997,7 @@ impl Server {
     /// be read, which ends only the jobs of machines that left.
     pub fn end_unwelcome(&self) -> Result<Vec<String>, Refusal> {
         let applied = self.applied();
-        let mut ended = Vec::new();
+        let (mut ended, mut goes_on) = (Vec::new(), None);
         // out of the lock before a job is ended
         let senders = locked(&self.senders).all().map_err(|why| Refusal::Unreadable(Fault::System(why)))?;
         for (code, sender) in senders {
@@ -1001,12 +1008,20 @@ impl Server {
             };
             let Some(mut running) = self.exec.open(&code) else { continue };
             if running.finished().is_none() {
-                running.cancel();
-                self.say(&format!("job {code} ends: {why}"));
-                ended.push(code);
+                match running.cancel() {
+                    Ok(()) => {
+                        self.say(&format!("job {code} ends: {why}"));
+                        ended.push(code);
+                    }
+                    Err(fault) => goes_on = Some(fault),
+                }
             }
         }
-        applied.map(|_| ended)
+        // whoever asked looks again after an error
+        match goes_on {
+            Some(fault) => Err(Refusal::Unreadable(fault)),
+            None => applied.map(|_| ended),
+        }
     }
 
     /// What tells that the list or the settings changed.
@@ -1089,7 +1104,7 @@ impl Server {
     }
 
     async fn list_stream(&self, send: &mut SendStream) -> Result<(), String> {
-        send_json(send, &json!({"t": "list", "list": self.list()?.envelope})).await
+        send_json(send, &json!({"t": "list", "list": self.list()?.envelope, "rights": rights::envelope(&self.home)})).await
     }
 
     /// A member hands over a list. It is kept only if the owner signed it and its epoch is higher than this machine's.
@@ -1342,12 +1357,15 @@ impl Server {
         let code = running.code();
         let goes_on = |code: &str| self.exec.open(code).is_some_and(|mut running| running.finished().is_none());
         if let Err(why) = locked(&self.senders).note(&code, &device.id, &goes_on) {
-            self.say(&format!("the sender of job {code} is not noted: {why}"));
+            // nobody could end it when its sender goes out
+            self.say(&format!("job {code} of {} ends, because its sender could not be noted: {why}", device.name));
+            self.stop(running.as_mut());
+            return send_json(send, &ended(&Refusal::Unreadable(Fault::System(why)), true)).await;
         }
         // a sender that went out while the job started: whoever looked for its jobs before this line did not find this one
         if let Err(why) = self.member_still(&device.id).and_then(|()| self.takes_from(&device.id)) {
             self.say(&format!("job {code} of {} ends: {why}", device.name));
-            running.cancel();
+            self.stop(running.as_mut());
             return send_json(send, &ended(&why, true)).await;
         }
         let told = send_json(send, &json!({"t": "started", "job": code})).await;
@@ -1358,7 +1376,7 @@ impl Server {
             return Ok(());
         }
         if let Err(why) = told {
-            running.cancel();
+            self.stop(running.as_mut());
             return Err(why);
         }
         self.follow(conn, session, send, recv, &mut running, Tail { offset: 0, ends_with_connection: true, pack: false }).await
@@ -1377,7 +1395,7 @@ impl Server {
             if !over_time && began.elapsed().as_secs() > MAX_JOB_S {
                 over_time = true;
                 self.say(&format!("job {} ran over {} hours and was cancelled", running.code(), MAX_JOB_S / 3600));
-                running.cancel();
+                self.stop(running.as_mut());
             }
         }
         drop(permit);
@@ -1395,7 +1413,7 @@ impl Server {
                 _ = tick.tick() => {}
                 _ = conn.closed() => {
                     if ends_with_connection {
-                        running.cancel();
+                        self.stop(running.as_mut());
                         return Err("the submitter went away; the job was cancelled".to_string());
                     }
                     return Ok(());
@@ -1413,7 +1431,7 @@ impl Server {
                 let sent = if pack { send_log_packed(send, &bytes).await } else { send_log(send, &bytes).await };
                 if sent.is_err() {
                     if ends_with_connection {
-                        running.cancel();
+                        self.stop(running.as_mut());
                     }
                     return Err("the submitter stopped reading the log".to_string());
                 }
@@ -1428,7 +1446,7 @@ impl Server {
             }
             if ends_with_connection && !over_time && began.elapsed().as_secs() > MAX_JOB_S {
                 over_time = true;
-                running.cancel();
+                self.stop(running.as_mut());
                 send_log(send, format!("[box {}] the job ran over {} hours and was cancelled\n", self.name, MAX_JOB_S / 3600).as_bytes()).await?;
             }
         };
@@ -1514,12 +1532,15 @@ impl Server {
             }
             "cancel" => {
                 self.say(&format!("{} stops job {}", device.name, control.job));
-                let mut running = tokio::task::spawn_blocking(move || {
-                    running.cancel();
-                    running
+                let (mut running, stopped) = tokio::task::spawn_blocking(move || {
+                    let stopped = running.cancel();
+                    (running, stopped)
                 })
                 .await
                 .map_err(s)?;
+                if let Err(fault) = stopped {
+                    return send_json(send, &reject(&format!("the job {} was not told to stop: {fault}", control.job))).await;
+                }
                 send_json(send, &state_message(&control.job, running.finished())).await
             }
             _ => send_json(send, &state_message(&control.job, running.finished())).await,

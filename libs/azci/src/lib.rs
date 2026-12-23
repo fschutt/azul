@@ -1112,6 +1112,10 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
     for name in &names {
         nodes.push(nodes::ssh_of(store, name)?);
     }
+    // the steps that run on this machine; a node judges its own
+    for step in steps.iter().filter(|step| names.is_empty() || is_native(step)) {
+        rights::admit(rights::Asked::By(rights::Origin::Here), &profile::parse(step).command)?;
+    }
     let checkout = runner::checkout_root()?;
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;

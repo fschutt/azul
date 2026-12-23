@@ -647,7 +647,7 @@ fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap
             Os::Unknown => "unknown",
         };
         // a list that is full left something out, and nobody knows what
-        let mut found: BTreeSet<Option<Class>> = mine.iter().map(|e| e.judgement.class).collect();
+        let mut found: BTreeSet<Option<Class>> = mine.iter().map(|e| e.counted).collect();
         if evidence.len() >= MOST_FINDINGS {
             found.insert(None);
         }
@@ -921,6 +921,11 @@ impl Checker<'_> {
 
     /// Keeps what a judgement of the class of a command says.
     fn note_class(&mut self, site: &Site, text: String, judgement: Judgement) {
+        let counted = judgement.class;
+        self.note_counted(site, text, judgement, counted);
+    }
+
+    fn note_counted(&mut self, site: &Site, text: String, judgement: Judgement, counted: Option<Class>) {
         if self.evidence.len() >= MOST_FINDINGS {
             return;
         }
@@ -931,6 +936,7 @@ impl Checker<'_> {
             via: site.via.clone(),
             text,
             judgement,
+            counted,
         });
     }
 
@@ -957,8 +963,8 @@ impl Checker<'_> {
             step_class::judge(command, &cx)
         };
         if let Some(judgement) = judgement {
-            let text = command.text();
-            self.note_class(site, text, judgement);
+            let counted = crate::rights::counted(command, &judgement);
+            self.note_counted(site, command.text(), judgement, counted);
         }
     }
 

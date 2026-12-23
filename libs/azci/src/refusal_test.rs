@@ -33,6 +33,7 @@ fn refusals() -> Vec<Refusal> {
         Refusal::Withheld { version: 9 },
         Refusal::Unjudged("no file".to_string()),
         Refusal::NoMember,
+        Refusal::Outside,
         Refusal::Unknown,
     ]);
     all.extend(faults().into_iter().map(Refusal::Unreadable));

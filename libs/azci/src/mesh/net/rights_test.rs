@@ -170,6 +170,7 @@ fn a_change_names_only_members_and_raises_the_number() {
     let rule = Rule { senders: Some([agent.id_hex(), "f".repeat(64)].into()), ..Rule::default() };
     let signed = net.save(rule);
     assert_eq!(signed.record.rule_of(&net.box_id).senders, Some([agent.id_hex()].into()), "an id that is no member goes out");
+    let mut list = devices::load(&net.pc).unwrap().unwrap().list;
     list.remove("helper").unwrap();
     devices::commit(&net.pc, &net.owner, &list).unwrap();
     let signed = commit(&net.pc, &net.owner, |_| {}).unwrap();
@@ -211,10 +212,37 @@ fn a_machine_that_joins_has_to_have_the_settings_that_the_list_names() {
     assert_eq!(offer(&net.box_, &first.envelope, "mallory"), Err(Fault::Older { version: 1, seen: 2 }));
     assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
     assert_eq!(net.rule().rule, no_tests());
-    // the owner lost both files: the next ones have a higher number all the same
+    // the owner lost both files: they are not taken for none, and the ones that start anew have a higher number all the same
     std::fs::remove_file(net.pc.rights_file()).unwrap();
     std::fs::remove_file(net.pc.rights_state_file()).unwrap();
-    assert_eq!(net.save(Rule::default()).record.epoch, 3);
+    assert!(commit(&net.pc, &net.owner, |_| {}).is_err());
+    assert_eq!(start_anew(&net.pc, &net.owner).unwrap().record.epoch, 3);
+}
+
+#[test]
+fn settings_that_were_saved_raise_the_floor_of_the_list() {
+    let net = net("rights-floor");
+    let first = net.save(Rule::default());
+    let second = net.save(no_tests());
+    let list = devices::load(&net.pc).unwrap().unwrap();
+    assert_eq!(list.list.settings, 2);
+    devices::offer(&net.box_, &list.envelope).unwrap();
+    offer(&net.box_, &second.envelope, "pc").unwrap();
+    for gone in [net.box_.rights_file(), net.box_.rights_state_file()] {
+        std::fs::remove_file(gone).unwrap();
+    }
+    assert_eq!(applied(&net.box_, &net.box_id), Err(Refusal::Unreadable(Fault::Gone { seen: 2 })));
+    assert_eq!(offer(&net.box_, &first.envelope, "mallory"), Err(Fault::Older { version: 1, seen: 2 }));
+    assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
+}
+
+#[test]
+fn a_machine_whose_key_is_not_in_the_list_has_no_defaults() {
+    let net = net("rights-key");
+    net.save(no_tests());
+    let other = Identity::generate().unwrap().id_hex();
+    assert_eq!(applied(&net.pc, &other), Err(Refusal::Outside));
+    assert_eq!(applied(&net.pc, ""), Err(Refusal::Outside));
 }
 
 #[test]

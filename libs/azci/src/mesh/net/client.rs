@@ -603,12 +603,16 @@ async fn ask_once(conn: &Connection, what: &Value) -> Result<Value, String> {
 /// How long a job with secrets waits for the machine with the owner key.
 const KEEPER_TIME: Duration = Duration::from_secs(4);
 
+/// The name that the owner's list has for the key of the connection, not the one that the machine gives itself.
+fn name_of_peer(conn: &Connection, home: &Home) -> String {
+    let peer = conn.remote_id().to_string();
+    my_list(home).ok().and_then(|signed| signed.list.find(&peer).map(|device| device.name.clone())).unwrap_or_default()
+}
+
 /// The machine whose settings of the runners have the higher number hands them to the other. The one that gets them checks them itself.
 async fn sync_rights(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
     let theirs = pong["rights"]["epoch"].as_u64()?;
-    // the name that the owner's list has for the key of the connection, not the one that the machine gives itself
-    let peer = conn.remote_id().to_string();
-    let from = my_list(home).ok().and_then(|signed| signed.list.find(&peer).map(|device| device.name.clone())).unwrap_or_default();
+    let from = name_of_peer(conn, home);
     // settings that cannot be read here any more count as none: the ones of the other machine are taken when they are good
     let mine = rights::load(home).ok().flatten();
     let held = mine.as_ref().map_or(0, |mine| mine.record.epoch);
@@ -633,6 +637,11 @@ async fn sync_members(conn: &Connection, home: &Home, pong: &Value) -> Option<St
     if theirs > mine.list.epoch {
         let answer = ask_once(conn, &json!({"t": "list"})).await.ok()?;
         let (list, kept) = devices::offer(home, answer.get("list")?).ok()?;
+        // the list says from which number on this machine has to have the settings: they come with it
+        if let Some(envelope) = answer.get("rights").filter(|envelope| !envelope.is_null()) {
+            // drop: a refusal is noted for azci status, and the settings are asked for once more after the list
+            let _ = rights::offer(home, envelope, &name_of_peer(conn, home));
+        }
         return kept.then(|| format!("took the list of members at epoch {} (this machine had {})", list.epoch, mine.list.epoch));
     }
     if theirs < mine.list.epoch {

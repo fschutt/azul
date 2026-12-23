@@ -22,7 +22,7 @@ use crate::{
     ci_ask,
     refusal::{Fault, Refusal, Work},
     shell::{self, Kind, Shell},
-    step_class::{self, Class, Context, JobClass, PathState},
+    step_class::{self, Class, Context, JobClass, Judgement, PathState},
     workflow::{What, Workflow},
 };
 
@@ -381,8 +381,16 @@ pub fn admit_secrets(packed: &[u8]) -> Result<(), Refusal> {
 static STARTS_MORE: [&str; 5] = ["source", ".", "trap", "alias", "bind"];
 /// Words of `cargo` and its like that stand for an optimized or a complete build.
 static HEAVY_WORDS: [&str; 5] = ["--release", "-r", "--workspace", "--all", "--profile"];
-/// Programs that start what a file of the project or an image says.
-static RUNS_A_FILE: [&str; 12] = ["make", "gmake", "just", "task", "rake", "npm", "pnpm", "yarn", "bun", "docker", "podman", "buildah"];
+/// Verbs of `cargo` that optimize without a word for it.
+static HEAVY_VERBS: [&str; 2] = ["install", "bench"];
+/// Actions that build an image or a release, or start an emulator.
+static HEAVY_ACTIONS: [&str; 4] = ["docker/build-push-action", "docker/bake-action", "taiki-e/upload-rust-binary-action", "reactivecircus/android-emulator-runner"];
+/// Programs that start what a file of the project or an image says, or the program that their words name.
+static RUNS_A_FILE: [&str; 38] = [
+    "make", "gmake", "just", "task", "rake", "npm", "pnpm", "yarn", "bun", "docker", "podman", "buildah", "cmake", "ninja", "meson", "mvn", "mvnw",
+    "gradle", "gradlew", "bazel", "bazelisk", "xcodebuild", "msbuild", "tox", "nox", "npx", "bundle", "uv", "xvfb-run", "xvfb-run.sh", "dbus-run-session",
+    "strace", "ltrace", "valgrind", "gdb", "lldb", "perf", "hyperfine",
+];
 /// Verbs of `cargo` that start a program or an alias.
 static CARGO_RUNS: [&str; 4] = ["run", "r", "xtask", "script"];
 /// Shells whose first word is the script that they run.
@@ -425,44 +433,108 @@ impl Kinds {
     }
 }
 
-/// Whether the words of one command make it a heavy run.
-fn is_heavy(command: &shell::Command) -> bool {
-    let name = shell::program_base(&command.program);
-    let has = |words: &[&str]| command.args.iter().any(|arg| words.contains(&arg.split_once('=').map_or(arg.as_str(), |(word, _)| word)));
-    match name {
-        "cargo" | "cross" => has(&HEAVY_WORDS),
-        "docker" | "podman" | "buildah" => has(&["build", "buildx", "bake"]),
-        _ => name.starts_with("qemu-system") || name == "emulator",
+/// A word of a command without the quotes around it.
+fn bare(word: &str) -> &str {
+    word.trim_matches(['"', '\''])
+}
+
+/// The first word that is no option.
+fn verb(command: &shell::Command) -> &str {
+    command.args.iter().map(|arg| bare(arg)).find(|arg| !arg.starts_with(['-', '+'])).unwrap_or("")
+}
+
+/// What a judged command counts as. The judge calls some commands harmless that start what it did not read; here nobody knows what those do.
+pub fn counted(command: &shell::Command, judgement: &Judgement) -> Option<Class> {
+    match judgement.class {
+        // it compiles what it packs
+        Some(Class::Generator) if matches!(shell::program_base(&command.program), "cargo" | "cross") && verb(command) == "package" => Some(Class::Builder),
+        Some(Class::Generator) if judgement.weak && !sets_up(command) => None,
+        class => class,
     }
 }
 
-/// The weight of a script with the scripts that it starts. `read` gives the text of a file of the checkout.
-fn weigh_script(script: &str, shell: Shell, read: &dyn Fn(&str) -> Option<String>, depth: usize) -> Weight {
-    let functions = step_class::functions_of(script);
-    let commands = shell::commands(script, shell);
-    commands.iter().fold(Weight::Light, |weight, command| weight.or(weigh_command(command, &functions, read, depth)))
+/// Whether a command puts packages or a toolchain in place, or is a small tool of the shell.
+fn sets_up(command: &shell::Command) -> bool {
+    let name = shell::program_base(&command.program);
+    let verb = verb(command);
+    match name {
+        "npm" | "yarn" | "pnpm" | "bun" => !matches!(verb, "run" | "run-script" | "exec" | "x" | "dlx"),
+        "pip" | "pip3" | "gem" | "bundle" | "bundler" => verb != "exec",
+        _ if step_class::INSTALLER_PROGRAMS.contains(&name) => !matches!(verb, "run" | "exec" | "tool" | "x"),
+        _ if name.starts_with("python") => command.args.windows(2).any(|two| two[0] == "-m" && bare(&two[1]) == "pip"),
+        // a cmdlet of PowerShell
+        _ if name.contains('-') => matches!(name, "Invoke-WebRequest" | "Invoke-RestMethod") || !(name.starts_with("Start-") || name.starts_with("Invoke-")),
+        _ => false,
+    }
 }
 
-fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, read: &dyn Fn(&str) -> Option<String>, depth: usize) -> Weight {
+/// Whether the words of one command make it a heavy run.
+fn is_heavy(command: &shell::Command) -> bool {
+    let name = shell::program_base(&command.program);
+    let has = |words: &[&str]| command.args.iter().map(|arg| bare(arg)).any(|arg| words.contains(&arg.split_once('=').map_or(arg, |(word, _)| word)));
+    match name {
+        "cargo" | "cross" => has(&HEAVY_WORDS) || HEAVY_VERBS.contains(&verb(command)),
+        "docker" | "podman" | "buildah" => has(&["build", "buildx", "bake"]),
+        "go" => has(&["./..."]),
+        "swift" | "dotnet" | "zig" => command.args.iter().any(|arg| arg.to_ascii_lowercase().contains("release")),
+        _ => name.starts_with("qemu-system") || matches!(name, "emulator" | "qemu-kvm" | "kvm"),
+    }
+}
+
+/// Where a script runs.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    /// The text of a file of the checkout.
+    read: &'a dyn Fn(&str) -> Option<String>,
+    /// How many scripts started this one.
+    depth: usize,
+    /// It runs in another folder than the one that `read` looks in.
+    moved: bool,
+}
+
+/// Adds the weight of a script with the scripts that it starts. One that starts in another folder is not read: it counts as every kind.
+fn weigh_script(script: &str, shell: Shell, mut place: Place<'_>, kinds: &mut Kinds) {
+    let functions = step_class::functions_of(script);
+    for command in shell::commands(script, shell) {
+        place.moved |= matches!(shell::program_base(&command.program), "cd" | "pushd" | "chdir" | "Set-Location" | "Push-Location");
+        weigh_command(&command, &functions, place, kinds);
+    }
+}
+
+/// The file that a command starts.
+fn started(command: &shell::Command) -> Option<&str> {
+    let name = shell::program_base(&command.program);
+    if SHELLS.contains(&name) {
+        return command.args.first().map(|word| bare(word)).filter(|word| !word.starts_with('-'));
+    }
+    Some(command.program.as_str()).filter(|program| program.contains('/'))
+}
+
+fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, place: Place<'_>, kinds: &mut Kinds) {
     let text = crate::textfmt::one_line(&command.text(), 160);
     let name = shell::program_base(&command.program);
     // `command cargo build` starts cargo
     if let ("command" | "builtin", Some((program, args))) = (name, command.args.split_first()) {
-        if !program.starts_with('-') && depth < MOST_DEPTH {
+        if !program.starts_with('-') && place.depth < MOST_DEPTH {
             let inner = shell::Command { program: program.clone(), kind: Kind::Program, args: args.to_vec(), env: Vec::new(), wrappers: Vec::new() };
-            return weigh_command(&inner, functions, read, depth + 1);
+            return weigh_command(&inner, functions, Place { depth: place.depth + 1, ..place }, kinds);
         }
     }
     if is_heavy(command) {
-        return Weight::Heavy(text);
+        return kinds.weigh(Weight::Heavy(text));
     }
     // its body is a part of the script
     if functions.contains(&command.program) {
-        return Weight::Light;
+        return;
     }
-    let started = if SHELLS.contains(&name) { command.args.first().filter(|word| !word.starts_with('-')) } else { Some(&command.program).filter(|program| program.contains('/')) };
-    if let Some(script) = started.and_then(|path| read(path)).filter(|_| depth < MOST_DEPTH).filter(|script| is_shell(script)) {
-        return weigh_script(&script, Shell::Bash, read, depth + 1);
+    let started = started(command);
+    let interpreted = ["python", "node", "ruby", "perl", "php", "deno"].iter().any(|language| name.starts_with(language)).then(|| verb(command)).filter(|script| !script.is_empty());
+    if place.moved && started.or(interpreted).is_some_and(|path| !path.starts_with('/')) {
+        kinds.note(true, true, &text);
+        return kinds.weigh(Weight::Unclear(text));
+    }
+    if let Some(script) = started.and_then(|path| (place.read)(path)).filter(|_| place.depth < MOST_DEPTH).filter(|script| is_shell(script)) {
+        return weigh_script(&script, Shell::Bash, Place { depth: place.depth + 1, ..place }, kinds);
     }
     let open = match command.kind {
         Kind::Dynamic => true,
@@ -470,13 +542,14 @@ fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, read: &
         Kind::Program => {
             let builder = matches!(name, "cargo" | "cross");
             let made_up = command.args.iter().any(|arg| arg.contains(['$', '`']));
-            let verb = command.args.iter().find(|arg| !arg.starts_with(['-', '+'])).map_or("", String::as_str);
             let context = Context { path_state: &|_| PathState::Missing, read_text: &|_| None, earlier: &[], functions, artifacts: false, checkout: false };
-            let known = step_class::judge(command, &context).is_some_and(|judgement| judgement.class.is_some());
-            started.is_some() || RUNS_A_FILE.contains(&name) || (builder && made_up) || (name == "cargo" && CARGO_RUNS.contains(&verb)) || !known
+            let known = step_class::judge(command, &context).is_some_and(|judgement| counted(command, &judgement).is_some());
+            started.is_some() || RUNS_A_FILE.contains(&name) || (builder && made_up) || (name == "cargo" && CARGO_RUNS.contains(&verb(command))) || !known
         }
     };
-    if open { Weight::Unclear(text) } else { Weight::Light }
+    if open {
+        kinds.weigh(Weight::Unclear(text));
+    }
 }
 
 /// Whether the text of a file is a script of a shell, as far as its first line tells.
@@ -500,13 +573,13 @@ pub fn kinds_of(command: &str) -> Kinds {
     for command in shell::commands(text, Shell::Bash) {
         let said = command.text();
         match step_class::judge(&command, &context) {
-            Some(judgement) => kinds.class(judgement.class, &said),
+            Some(judgement) => kinds.class(counted(&command, &judgement), &said),
             None if command.kind == Kind::Builtin && !STARTS_MORE.contains(&command.program.as_str()) => {}
             None if functions.contains(&command.program) => {}
             None => kinds.class(None, &said),
         }
     }
-    kinds.weigh(weigh_script(text, Shell::Bash, &|_| None, 0));
+    weigh_script(text, Shell::Bash, Place { read: &|_| None, depth: 0, moved: false }, &mut kinds);
     kinds
 }
 
@@ -536,17 +609,26 @@ pub fn kinds_of_job(workflow: &Workflow, key: &str, root: &Path) -> Result<Kinds
     for job in workflow.jobs.iter().filter(|job| job.key == key) {
         labels(&job.runs_on, &mut kinds);
         for step in &job.steps {
-            kinds.weigh(match &step.what {
+            match &step.what {
                 What::Run { script, shell } => match Shell::of(shell.as_deref(), false) {
-                    shell @ (Shell::Bash | Shell::Pwsh) => weigh_script(script, shell, &read, 0),
-                    Shell::Interpreter(name) => Weight::Unclear(format!("a script for {name}")),
+                    shell @ (Shell::Bash | Shell::Pwsh) => {
+                        let folder = step.working_directory.as_deref().or(step.raw.directory.as_deref()).unwrap_or("");
+                        let moved = !matches!(folder.trim_end_matches('/'), "" | ".");
+                        weigh_script(script, shell, Place { read: &read, depth: 0, moved }, &mut kinds);
+                    }
+                    Shell::Interpreter(name) => kinds.weigh(Weight::Unclear(format!("a script for {name}"))),
                 },
+                What::Uses { action, .. } if HEAVY_ACTIONS.contains(&action.as_str()) => {
+                    kinds.note(true, false, action);
+                    kinds.weigh(Weight::Heavy(format!("the action {action}")));
+                }
                 What::Uses { action, .. } => match step_class::judge_action(action).class {
-                    Some(Class::Generator | Class::Publisher) => Weight::Light,
-                    Some(Class::Builder | Class::Runner) | None => Weight::Unclear(format!("the action {action}")),
+                    // the steps of an action of the checkout are not weighed
+                    Some(Class::Generator | Class::Publisher) if !action.starts_with("./") => {}
+                    Some(_) | None => kinds.weigh(Weight::Unclear(format!("the action {action}"))),
                 },
-                What::Nothing => Weight::Light,
-            });
+                What::Nothing => {}
+            }
         }
     }
     Ok(kinds)

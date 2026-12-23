@@ -62,7 +62,7 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     } else {
         (name, args)
     };
-    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "leave" | "ls" | "list" | "set" | "status" | "update" | "create" | "show" | "remove" | "role");
+    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "leave" | "ls" | "list" | "set" | "status" | "update" | "create" | "show" | "remove" | "role" | "defaults");
     let result = match sub {
         "serve" => serve_command(store, rest),
         "__serve" => daemon_command(store, rest),
@@ -70,7 +70,8 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
         "show" if name == "network" => network::show_command(rest),
         "remove" if name == "network" => network::remove_command(store, rest),
         "role" if name == "network" => network::role_command(store, rest),
-        _ if name == "network" => Err(format!("usage: azci network [--json]; azci network create NAME; azci network remove MACHINE; azci network role MACHINE agent|member; azci join NAME; azci leave; not `network {sub}`")),
+        "defaults" if name == "network" => network::defaults_command(store, rest),
+        _ if name == "network" => Err(format!("usage: azci network [--json]; azci network create NAME; azci network remove MACHINE; azci network role MACHINE agent|member; azci network defaults; azci join NAME; azci leave; not `network {sub}`")),
         "join" => network::join_command(store, rest),
         "leave" => network::leave_command(store, rest),
         "requests" => requests_command(rest),

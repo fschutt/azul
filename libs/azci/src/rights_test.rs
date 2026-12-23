@@ -43,6 +43,19 @@ fn the_kinds_of_a_command_are_read_from_its_programs() {
         ("trap 'cargo test' EXIT", true, true),
         ("an-unknown-program", true, true),
         ("t() { cargo test; }; t", false, true),
+        ("cargo package", true, false),
+        // the judge calls them harmless and did not read what they start
+        ("uv run pytest", true, true),
+        ("python3 -m tox", true, true),
+        ("python3 -m coverage run -m pytest", true, true),
+        ("npm run build", true, true),
+        ("rake package", true, true),
+        // putting packages in place is neither
+        ("npm ci", false, false),
+        ("pip install x", false, false),
+        ("python3 -m pip install x", false, false),
+        ("uv sync", false, false),
+        ("apt-get install -y x", false, false),
     ] {
         let kinds = kinds_of(command);
         assert_eq!((kinds.builds.is_some(), kinds.tests.is_some()), (builds, tests), "{command}: {kinds:?}");
@@ -76,6 +89,19 @@ fn heavy_runs_are_told_by_their_words_and_labels() {
         ("docker build .", "heavy"),
         ("docker run image", "unclear"),
         ("qemu-system-x86_64 -m 512", "heavy"),
+        ("qemu-kvm -m 512", "heavy"),
+        ("cargo build \"--release\"", "heavy"),
+        ("cargo install --path .", "heavy"),
+        ("cargo bench", "heavy"),
+        ("go build ./...", "heavy"),
+        ("swift build -c release", "heavy"),
+        ("dotnet publish -c Release", "heavy"),
+        ("xvfb-run -a cargo test --workspace --release", "unclear"),
+        ("cmake --build b --config Release", "unclear"),
+        ("mvn package", "unclear"),
+        ("cd web && ./build.sh", "unclear"),
+        ("npm ci", "unclear"),
+        ("pip install x", "light"),
         // what a heavy run hides in
         ("./ci/build.sh", "unclear"),
         ("bash ci/build.sh", "unclear"),
@@ -138,6 +164,19 @@ fn every_step_of_a_workflow_job_counts() {
         assert_eq!(word(&kinds_of_job(&workflow, "one", &keep).unwrap().weight), weight, "{script}");
     }
     assert!(kinds_of_job(&workflow, "none", &keep).is_err());
+    // a script of another folder is not the one of the same name at the top
+    std::fs::write(keep.join("s.sh"), "echo a\n").unwrap();
+    let step = |lines: &str| {
+        let text = format!("on: push\njobs:\n  one:\n    runs-on: ubuntu-latest\n    steps:\n{lines}");
+        kinds_of_job(&crate::workflow::read(&text, "ci.yml", &crate::workflow::Options::default()).unwrap(), "one", &keep).unwrap()
+    };
+    assert_eq!(step("      - run: ./s.sh\n"), Kinds::default());
+    for lines in ["      - run: ./s.sh\n        working-directory: web\n", "      - run: cd web && ./s.sh\n", "      - run: |\n          pushd web\n          bash s.sh\n"] {
+        let kinds = step(lines);
+        assert!(kinds.builds.is_some() && kinds.tests.is_some() && word(&kinds.weight) == "unclear", "{lines}: {kinds:?}");
+    }
+    let image = step("      - uses: docker/build-push-action@v6\n");
+    assert!(image.builds.is_some() && word(&image.weight) == "heavy", "{image:?}");
 }
 
 #[test]

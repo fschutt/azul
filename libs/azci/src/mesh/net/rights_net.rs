@@ -3,11 +3,11 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::{
     job::Store,
-    refusal::{Fault, Refusal},
+    refusal::Fault,
     rights::{Compute, HeavyRuns, Rule},
 };
 
@@ -32,6 +32,26 @@ pub enum Follows {
     Stopped(Fault),
     /// It did not answer: what the connection said.
     Silent(String),
+}
+
+impl Follows {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Follows::Version { epoch, since } => json!({"tag": "version", "version": epoch, "since": since}),
+            Follows::Stopped(fault) => json!({"tag": "stopped", "why": fault.to_json()}),
+            Follows::Silent(why) => json!({"tag": "silent", "why": why}),
+        }
+    }
+}
+
+impl std::fmt::Display for Follows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Follows::Version { epoch, since } => write!(f, "follows version {epoch} since {}", crate::clock::iso_time(since * 1000)),
+            Follows::Stopped(fault) => write!(f, "takes no job: {fault}"),
+            Follows::Silent(why) => write!(f, "not reached: {why}"),
+        }
+    }
 }
 
 /// One machine of the network.
@@ -92,10 +112,10 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
             Ok::<_, String>(said)
         })?;
     }
-    said.push((me.clone(), Ok(serde_json::json!({"rights": rights::pong_part(home, &me)}))));
+    said.push((me.clone(), Ok(json!({"rights": rights::pong_part(home, &me)}))));
     // both may have come with the answers
     let Some(signed) = devices::load(home)? else { return Ok(None) };
-    let held = rights::load(home).map_err(Refusal::Unreadable)?;
+    let held = rights::load(home).map_err(unread)?;
     let rows = signed.list.devices.iter().map(|device| {
         let answer = said.iter().find(|(id, _)| *id == device.id).map_or_else(|| Err("no answer".to_string()), |(_, answer)| answer.clone());
         let part = answer.as_ref().ok().map(|pong| pong["rights"].clone());
@@ -113,6 +133,10 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
         }
     });
     Ok(Some(Overview { epoch: held.as_ref().map_or(0, |held| held.record.epoch), owner_here: home.owner_key_file().is_file(), rows: rows.collect() }))
+}
+
+fn unread(fault: Fault) -> String {
+    format!("the settings of the machines cannot be read here: {fault}. On the machine that holds the owner key, azci network defaults sets every machine back to the defaults")
 }
 
 fn follows_of(answer: &Result<Value, String>) -> Follows {
@@ -146,6 +170,13 @@ pub fn save(store: &Store, home: &Home, id: &str, rule: Rule) -> Result<Overview
         return Err("there is no such machine in the network any more".to_string());
     }
     rights::commit(home, &owner, |record| record.set(id, rule))?;
+    look(store, home)?.ok_or_else(|| "this machine is in no network".to_string())
+}
+
+/// Sets every machine back to the defaults and hands that out, also when the settings here cannot be read any more.
+pub fn start_anew(store: &Store, home: &Home) -> Result<Overview, String> {
+    let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key changes the settings of the machines")?;
+    rights::start_anew(home, &owner)?;
     look(store, home)?.ok_or_else(|| "this machine is in no network".to_string())
 }
 

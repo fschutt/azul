@@ -159,6 +159,8 @@ pub enum Refusal {
     Unjudged(String),
     /// The sender is no member of the network any more.
     NoMember,
+    /// The machine has the files of a network and is none of its members: it was taken out, or its key is another one.
+    Outside,
     /// The machine gave a reason that this azci does not know, or none.
     Unknown,
 }
@@ -181,6 +183,7 @@ impl Refusal {
             Refusal::Withheld { version } => json!({"no": "withheld", "version": version}),
             Refusal::Unjudged(why) => json!({"no": "unjudged", "detail": why}),
             Refusal::NoMember => json!({"no": "no-member"}),
+            Refusal::Outside => json!({"no": "outside"}),
             Refusal::Unknown => json!({"no": "unknown"}),
         }
     }
@@ -207,6 +210,7 @@ impl Refusal {
             Some("withheld") => Refusal::Withheld { version: value["version"].as_u64().unwrap_or(0) },
             Some("unjudged") => Refusal::Unjudged(text("detail")),
             Some("no-member") => Refusal::NoMember,
+            Some("outside") => Refusal::Outside,
             Some(_) | None => Refusal::Unknown,
         }
     }
@@ -238,10 +242,11 @@ impl fmt::Display for Refusal {
             Refusal::TooHeavy { command } => write!(f, "a heavy run of another machine needs {HEAVY_CORES} processors and {HEAVY_MEMORY_GB} GB: {command}"),
             Refusal::NoHardware => write!(f, "the machine has no hardware for confidential compute (AMD SEV-SNP or Intel TDX)"),
             Refusal::NoConfidential => write!(f, "this azci starts no confidential job"),
-            Refusal::Unreadable(fault) => write!(f, "the machine takes no job: {fault}. It goes on when the owner of the network saves the settings again"),
+            Refusal::Unreadable(fault) => write!(f, "the machine takes no job: {fault}. It goes on with good settings from the machine that holds the owner key"),
             Refusal::Withheld { version } => write!(f, "the machine follows version {version} of its settings and does not hand them over"),
             Refusal::Unjudged(why) => write!(f, "what the job is cannot be read: {why}"),
             Refusal::NoMember => write!(f, "its sender was taken out of the network"),
+            Refusal::Outside => write!(f, "the machine is no member of its network any more (azci leave takes it out here too)"),
             Refusal::Unknown => write!(f, "it does not say why in a way that this azci knows (azci update)"),
         }
     }

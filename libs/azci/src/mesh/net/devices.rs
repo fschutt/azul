@@ -365,6 +365,18 @@ pub fn commit(home: &Home, owner: &Owner, list: &List) -> Result<Signed, String>
     })
 }
 
+/// Signs the list again with the number of the newest settings of the machines.
+pub fn note_settings(home: &Home, owner: &Owner, settings: u64) -> Result<(), String> {
+    locked(&home.members_file(), || {
+        let current = load(home)?.ok_or("this machine is in no network")?.list;
+        if current.settings >= settings {
+            return Ok(());
+        }
+        let list = List { settings, epoch: current.epoch + 1, issued: now_s(), ..current };
+        save(home, &list.sign(owner)?)
+    })
+}
+
 /// Offers a list from the network to this machine: its signature must be the owner's, and it is kept only when its
 /// epoch is strictly higher than the one this machine has (never a lower or an equal one). A machine with no list (it is
 /// joining) takes the first one it is given, once: the person compared the fingerprints before this was asked. Returns the

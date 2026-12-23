@@ -109,6 +109,8 @@ pub struct Evidence {
     pub via: Option<String>,
     pub text: String,
     pub judgement: Judgement,
+    /// What the settings of a runner count it as (`rights::counted`).
+    pub counted: Option<Class>,
 }
 
 /// Programs that write or read data and are portable: the shell's own tools, archives, text tools.
@@ -130,7 +132,7 @@ static GENERATOR_PROGRAMS: &[&str] = &[
 ];
 
 /// Programs that install packages or a toolchain: setup, not a product.
-static INSTALLER_PROGRAMS: &[&str] = &[
+pub static INSTALLER_PROGRAMS: &[&str] = &[
     "apt-get", "apt", "apt-cache", "dpkg", "dnf", "yum", "apk", "pacman", "snap", "brew", "choco", "winget", "scoop",
     "rustup", "rustup-init", "opam", "conda", "mamba", "asdf", "nvm", "sdkmanager", "update-alternatives",
     "pipx", "uv", "ghcup", "shards", "cpanm", "cpan", "luarocks-admin", "dotnet-install",

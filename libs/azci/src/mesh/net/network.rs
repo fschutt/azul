@@ -81,7 +81,7 @@ pub fn status_line() -> Option<String> {
     let have = summary(&home).ok().flatten()?;
     let mut lines = vec![format!("network: {}", have.line())];
     // a machine that never saw settings has nothing to tell about them
-    let told = if home.rights_file().exists() || home.rights_state_file().exists() { super::rights::status_lines(&home) } else { Vec::new() };
+    let told = if matches!(super::rights::load(&home), Ok(None)) && !home.rights_state_file().exists() { Vec::new() } else { super::rights::status_lines(&home) };
     lines.extend(told.into_iter().map(|line| format!("settings of this machine: {line}")));
     Some(lines.join("\n"))
 }
@@ -328,6 +328,26 @@ pub fn role_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     crate::say(&format!("\"{name}\" is {} of the network; the list of members is at epoch {epoch}.", if role == devices::ROLE_AGENT { "an agent" } else { "a member" }));
     say_handed(&handed_to);
+    Ok(0)
+}
+
+/// `azci network defaults [--json]`: on the machine that holds the owner key, every machine works by the defaults again.
+pub fn defaults_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    if !args.is_empty() {
+        return Err("usage: azci network defaults [--json]".to_string());
+    }
+    let seen = super::rights_net::start_anew(store, &Home::open()?)?;
+    if json_out {
+        let machines: Vec<Value> = seen.rows.iter().map(|row| json!({"name": row.name, "id": row.id, "follows": row.follows.to_json()})).collect();
+        json_line(&json!({"v": 1, "ok": true, "kind": "network", "version": seen.epoch, "machines": machines}));
+        return Ok(0);
+    }
+    crate::say(&format!("Every machine of the network works by the defaults again (version {}).", seen.epoch));
+    for row in &seen.rows {
+        crate::say(&format!("  {}: {}", row.name, row.follows));
+    }
     Ok(0)
 }
 
