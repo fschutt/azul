@@ -709,8 +709,7 @@ pub(crate) fn open_backstage(s: &mut CalState, page: BackstagePage) {
     store_typed_name(s);
     if page == BackstagePage::Print && s.backstage != Some(BackstagePage::Print) {
         s.print = print::Settings::for_view(s.view, s.anchor, s.week_first);
-        s.print_message.clear();
-        s.print_failed = false;
+        s.print_note = crate::print_ui::PrintNote::Quiet;
     }
     s.backstage = Some(page);
 }

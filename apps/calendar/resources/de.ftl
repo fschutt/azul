@@ -155,7 +155,6 @@ azcalendar-print-making-preview = Die Vorschau wird erstellt…
 azcalendar-print-updating-preview = Die Vorschau wird aktualisiert…
 azcalendar-print-page-of = Seite { $page } von { $pages }
 azcalendar-print-preview-first = Die Vorschau zeigt die ersten { $shown } Seiten; „Drucken“ speichert alle { $pages }.
-azcalendar-print-not-saved = Der Ausdruck wurde nicht gespeichert.
 azcalendar-print-saved = { $name } gespeichert ({ $what })
 azcalendar-print-printed = Gedruckt am { $day } - AzCalendar
 

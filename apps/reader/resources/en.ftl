@@ -112,8 +112,6 @@ azreader-seek = Place in the book
 azreader-toggle-controls = Show or hide the controls
 azreader-shelves = Shelves
 azreader-this-book = This book
-azreader-saved-a-copy = Saved { $name }
-azreader-copy-not-saved = Changes could not be saved.
 azreader-copy-failed = Could not save copy: { $why }
 azreader-pdf-failed = Could not export PDF.
 

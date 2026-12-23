@@ -672,8 +672,6 @@ azmail-imap-hold-refused = { $count ->
  }
 azmail-imap-problem = Der Server hat eine Änderung in { $folder } nicht angenommen: { $why }
 azmail-cmd-save-attachment = Speichern unter...
-azmail-notice-attachment-saved = „{ $name }“ gespeichert
-azmail-notice-attachment-not-saved = Der Anhang wurde nicht gespeichert.
 azmail-option-recent-only = Zuerst nur neuere Post laden (ein Jahr, 5000 Nachrichten je Ordner)
 azmail-option-notify = Benachrichtigungen bei neuer Post
 azmail-option-notify-content = Absender und Betreff anzeigen

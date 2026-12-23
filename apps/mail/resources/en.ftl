@@ -672,8 +672,6 @@ azmail-imap-hold-refused = { $count ->
  }
 azmail-imap-problem = The server did not take a change in { $folder }: { $why }
 azmail-cmd-save-attachment = Save as...
-azmail-notice-attachment-saved = Saved { $name }
-azmail-notice-attachment-not-saved = The attachment was not saved.
 azmail-option-recent-only = Download only recent mail at first (a year, 5000 messages a folder)
 azmail-option-notify = Notifications for new mail
 azmail-option-notify-content = Show sender and subject

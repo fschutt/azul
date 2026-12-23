@@ -3,12 +3,11 @@
 //! built again afterwards.
 
 use azul::{
-    dialog::{ExportResult, FileDialog, FileOpenResult},
+    dialog::{FileDialog, FileOpenResult},
     dom::{DomId, DomNodeId},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
-    vec::U8Vec,
     widgets::{SidebarState, TextInput},
 };
 use azul_appkit::l10n::{label, t, t_args, Arg};
@@ -1297,19 +1296,10 @@ fn open_file(s: &mut ChatApp, app: &RefAny, file: &Attachment) {
         s.notice = t("azchat-file-not-sent");
         return;
     };
-    let _request = FileDialog::export_bytes(attach::save_name(&file.name).as_str(), "", U8Vec::from(bytes), app.clone(), on_file_saved);
-}
-
-extern "C" fn on_file_saved(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
-    let Some(saved) = ExportResult::downcast(result).into_option() else {
-        return Update::DoNothing;
-    };
-    let notice = match (saved.saved_as.into_option(), saved.error.into_option()) {
-        (Some(name), _) => t_args("azchat-file-saved", &[("name", Arg::from(name.as_str().to_string()))]),
-        (None, Some(why)) => t_args("azchat-file-save-failed", &[("why", Arg::from(why.as_str().to_string()))]),
-        (None, None) => return Update::DoNothing, // cancelled
-    };
-    ui::with_app(&mut data, &mut info, |s, _info, _| s.notice = notice)
+    azul_appkit::share::save_as(app, attach::save_name(&file.name).as_str(), "", bytes, |app, info, answer| match answer.sentence() {
+        Some(said) => ui::with_app(app, info, |s, _info, _| s.notice = said),
+        None => Update::DoNothing,
+    });
 }
 
 /// The report of a message is made: an email to the address for abuse opens in the person's mail program ([`azul_appkit::abuse`]); the

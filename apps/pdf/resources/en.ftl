@@ -96,7 +96,6 @@ azpdf-open-damaged = { $title } is damaged: { $why }
 azpdf-shortcut-next-hit = The next match
 azpdf-shortcut-previous-hit = The previous match
 azpdf-shortcut-save-copy = Save the filled or signed copy
-azpdf-saved = Saved { $name }
 azpdf-not-filled = The form could not be filled: { $why }
 azpdf-sample-not-made = Could not create sample PDF: { $why }
 azpdf-recent-not-saved = The recent list could not be saved: { $why }
