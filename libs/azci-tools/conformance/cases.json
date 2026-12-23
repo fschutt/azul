@@ -4454,6 +4454,27 @@
    ]
   },
   {
+   "id": "wget-convert-links",
+   "judged": [
+    "wget"
+   ],
+   "tools": [
+    "wget"
+   ],
+   "script": "wget -q -k http://open.test/; echo $?; grep -o '&amp;' index.html | wc -l; grep -c 'href=\"http://open.test/a?x&amp;y' index.html; wget --version | grep -c 'GNU Wget 1.25.0'",
+   "want": 0,
+   "door": {
+    "open.test:80": "<html><body><a href=\"a?x&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y&amp;y\">one</a></body></html>\n"
+   },
+   "asked": [
+    "open.test:80"
+   ],
+   "stdout": "0\n400\n1\n1\n",
+   "programs": [
+    "wget"
+   ]
+  },
+  {
    "id": "openssl-one-program",
    "judged": [
     "openssl"

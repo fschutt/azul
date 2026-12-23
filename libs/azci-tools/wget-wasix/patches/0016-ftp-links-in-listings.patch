@@ -1,0 +1,95 @@
+From 6b5166521a95318648a64d09dbf23b27d979ac4e Mon Sep 17 00:00:00 2001
+From: Acts1631 <acts1631kjv@proton.me>
+Date: Sun, 5 Jul 2026 17:25:09 -0400
+Subject: [PATCH] ftp: reject unsafe symlink targets in directory listings
+
+* src/ftp-ls.c: New function ftp_ls_unsafe_symlink_target(),
+  (ftp_parse_unix_ls): Reject unsafe symlink targets.
+
+ftp_parse_unix_ls() copied the target of a symlink entry (the text
+after " -> " in a LIST response) verbatim into f->linkto, which is
+later passed straight to symlink() when recreating the remote
+directory tree locally (this only happens when the user has disabled
+the safe default with --retr-symlinks=no; see CVE-2014-4877).  Because
+the target was never validated, a malicious or compromised FTP server
+could use an absolute path or a "../" sequence to make Wget create a
+symlink pointing anywhere on the local filesystem.
+
+Add ftp_ls_unsafe_symlink_target() and reject any symlink entry whose
+target is an absolute path or contains a ".." path component (as an
+exact path component, not merely the substring "..", so names like
+"foo..bar" are unaffected).  The rejected entry is skipped, same as
+any other malformed listing line.
+
+Verified with a fake FTP server returning a LIST response with a
+symlink pointing to /tmp/opencode/evil_target and to
+../../../../etc/passwd while running with -r --retr-symlinks=no:
+before the fix Wget creates the symlink outside the download tree;
+after the fix the entry is skipped with a debug message.  Legitimate
+relative symlinks (e.g. "somefile.txt", "foo..bar") continue to be
+created as before.
+
+Copyright-paperwork-exempt: Yes
+---
+ src/ftp-ls.c | 41 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/src/ftp-ls.c b/src/ftp-ls.c
+index 3c7f64d8..9ea99471 100644
+--- a/src/ftp-ls.c
++++ b/src/ftp-ls.c
+@@ -82,6 +82,35 @@ clean_line (char *line, int len)
+   return len;
+ }
+ 
++/* Return true if TARGET is not safe to use as the target of a
++   symbolic link created locally to mirror a symlink reported by an
++   FTP server: an absolute path, or a relative path containing a ".."
++   path component, can point outside of the download directory.  A
++   malicious or compromised FTP server could otherwise use a crafted
++   directory listing to make Wget create a symlink pointing anywhere
++   on the local file system.  */
++static bool
++ftp_ls_unsafe_symlink_target (const char *target)
++{
++  const char *p;
++
++  if (!*target)
++    return true;
++
++  if (*target == '/')
++    return true;
++
++  for (p = target; *p; p++)
++    {
++      if (p[0] == '.' && p[1] == '.'
++          && (p[2] == '\0' || p[2] == '/')
++          && (p == target || p[-1] == '/'))
++        return true;
++    }
++
++  return false;
++}
++
+ /* Convert the Un*x-ish style directory listing stored in FILE to a
+    linked list of fileinfo (system-independent) entries.  The contents
+    of FILE are considered to be produced by the standard Unix `ls -la'
+@@ -294,6 +323,18 @@ ftp_parse_unix_ls (FILE *fp, int ignore_perms)
+                           error = 1;
+                           break;
+                         }
++                      /* Reject symlink targets that could escape the
++                         download directory (absolute paths, or paths
++                         containing a ".." component) before storing
++                         them; they are later passed directly to
++                         symlink().  */
++                      if (ftp_ls_unsafe_symlink_target (p + 4))
++                        {
++                          DEBUGP (("Rejecting unsafe symlink target: %s\n",
++                                   p + 4));
++                          error = 1;
++                          break;
++                        }
+                       cur.linkto = xstrdup (p + 4);
+                       DEBUGP (("link to: %s\n", cur.linkto));
+                       /* And separate it from the file name.  */

@@ -1,0 +1,43 @@
+From d82590289cfa1bc1b772ec5963d869c784189211 Mon Sep 17 00:00:00 2001
+From: Acts1631 <acts1611kjv@proton.me>
+Date: Fri, 10 Jul 2026 17:13:14 -0400
+Subject: [PATCH] http: keep NTLM authorization on its original host
+
+* src/http.c (persistent_available_p): Check for different hosts on same
+  authorized connection.
+
+For cleartext HTTP, Wget's persistent-connection optimization reuses a socket
+for a different hostname when that name resolves to the existing peer address.
+After NTLM authentication succeeds, Wget marks the socket authorized because
+NTLM is connection-bound. A request for the alternate virtual host can
+therefore run on the victim host's authenticated connection.
+
+This patch refuses a different-hostname reuse when the persistent connection
+is NTLM-authorized, forcing a new TCP connection.
+
+Copyright-paperwork-exempt: Yes
+---
+ src/http.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/http.c b/src/http.c
+index d6b968f8..953a9cd5 100644
+--- a/src/http.c
++++ b/src/http.c
+@@ -1485,9 +1485,15 @@ persistent_available_p (const char *host, int port, bool ssl,
+   if (port != pconn.port)
+     return false;
+ 
++  /* NTLM authentication is bound to the TCP connection.  Never reuse
++     an authorized connection for another HTTP hostname, even when the
++     names resolve to the same peer address. */
++  if (pconn.authorized && 0 != c_strcasecmp (host, pconn.host))
++    return false;
++
+   /* If the host is the same, we're in business.  If not, there is
+      still hope -- read below.  */
+-  if (0 != strcasecmp (host, pconn.host))
++  if (0 != c_strcasecmp (host, pconn.host))
+     {
+       /* Check if pconn.socket is talking to HOST under another name.
+          This happens often when both sites are virtual hosts

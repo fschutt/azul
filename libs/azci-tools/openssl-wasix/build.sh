@@ -8,7 +8,7 @@
 set -euo pipefail
 : "${AZCI_STAGE:?}"
 TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"
-run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "openssl: $* failed" >&2; exit 4; }; }
+run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2 || true; echo "--"; tail -n 15 "$log" >&2; echo "openssl: $* failed" >&2; exit 4; }; }
 export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_AUTOCONF_WORKAROUNDS=yes SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1764633600}"
 # wasixcc has -fPIC only together with exceptions, and this is one program. The wrapper lies on PATH, and the source paths in the program are relative: so
 # `openssl version -a` says the same from any folder

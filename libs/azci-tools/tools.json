@@ -3088,7 +3088,7 @@
         "spdx": "GPL-3.0-or-later WITH OpenSSL-exception AND Apache-2.0 AND Zlib",
         "files": "COPYING of the release; the tree holds the licences of OpenSSL and zlib"
       },
-      "needed_by": "wget calls in scripts. GNU wget 1.25.0 (ftp.gnu.org) with the fixes of four advisories from its git, built by libs/azci-tools/wget-wasix/build.sh with OpenSSL 3.5.10 and zlib 1.4. It takes the place of the package icedcoffee/wget of the Wasmer registry, which has none of the four",
+      "needed_by": "wget calls in scripts. GNU wget 1.25.0 (ftp.gnu.org) with 18 fixes from its git (seven advisories, their own mends, and what reads memory it should not or takes a password to another site), built by libs/azci-tools/wget-wasix/build.sh with OpenSSL 3.5.10 and zlib 1.4. It takes the place of the package icedcoffee/wget of the Wasmer registry, which has none of them",
       "get": "build",
       "source": {
         "url": "https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz",
@@ -3109,13 +3109,13 @@
           "file": "libs/azci-tools/wget-wasix/patches/0001-metalink-names-buffer-underflow.patch",
           "sha384": "00eee63386d7fe6eb45ac7ed282db49efa969bfac10292e38dd471a7159219f6e678a2f77ec1c35f7b38ee6e50559f07",
           "upstream": "https://gitlab.com/gnuwget/wget/-/commit/37a40fcb450153f69537c7cbc2a7a4fb0b6f7826",
-          "why": "CVE-2026-58469: the name of a file in a Metalink document could be read before its start. In the git of wget since 2026, in no release yet"
+          "why": "CVE-2026-58469: the name of a file in a Metalink document could be read before its start. In the git of wget since 2026, in no release yet. Our build has no Metalink; patch 0006 mends this one"
         },
         {
           "file": "libs/azci-tools/wget-wasix/patches/0002-convert-links-integer-overflow.patch",
           "sha384": "ae7dfe3582698b3e6829ed86089c706aec25a5c2b42886223ac30b4c065af80e56b94ade925424b0eeb429af88760bae",
           "upstream": "https://gitlab.com/gnuwget/wget/-/commit/dd692d9cea5335b181d877ae917fe6e75587a812",
-          "why": "CVE-2026-58472: -k (convert links) could write past its buffer for a very long link. In the git of wget since 2026, in no release yet"
+          "why": "CVE-2026-58472: -k (convert links) could write past its buffer for a very long link. In the git of wget since 2026, in no release yet. Patch 0005 mends this one"
         },
         {
           "file": "libs/azci-tools/wget-wasix/patches/0003-file-names-in-another-character-set.patch",
@@ -3127,7 +3127,91 @@
           "file": "libs/azci-tools/wget-wasix/patches/0004-content-range-integer-overflow.patch",
           "sha384": "a73ca42ba3e64bfb985737b119df3733a65eefbd1854865574b6b7e2edcbdfbf3f5e9193521d96c86117f9bb711b5af2",
           "upstream": "https://gitlab.com/gnuwget/wget/-/commit/43d3ba9336bc94937e6fae2365c6ffd30c34ffcf",
-          "why": "CVE-2026-58470: a server could send a Content-Range whose numbers do not fit. In the git of wget since 2026, in no release yet"
+          "why": "CVE-2026-58470: a server could send a Content-Range whose numbers do not fit. In the git of wget since 2026, in no release yet. Patch 0007 mends this one"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0005-convert-links-room-for-the-quoted-characters.patch",
+          "sha384": "d309ebf4b47222432786d59d10f2c6a409a3d4204c5467cf31e8061fc8e44190951ad644bcc254904c92add53e2f2233",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/f76978a51ba9365e7ecaed96c1cfb73197a38ca2",
+          "why": "the mend of CVE-2026-58472 (patch 0002) counted one byte too few for each &amp;, &lt;, &gt;, quote and space, and `wget -k` wrote behind its buffer"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0006-metalink-names-a-space-at-the-end.patch",
+          "sha384": "c32bd9dd6d5bd8960185c7f95b16abfaf4c704cf0a9a0ea650b9c8b92e2d585917406b6630351a31363664294be82a3b",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/7b1cdecc49bc77bde220fc575c8a00386c3f3bcf",
+          "why": "the mend of CVE-2026-58469 (patch 0001) asked the wrong way round and emptied the names. Our build has no Metalink"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0007-content-range-of-more-than-2-gib.patch",
+          "sha384": "260f541f70459d077402bfcd2ac4a26238e080ba1c6d704d45ae6f27c4c231a78a2bbbdb838ebbe3d0f61295d4db1857",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/01ff771caac1958662ca8665eed2021ec386a7af",
+          "why": "the mend of CVE-2026-58470 (patch 0004) reads the numbers as long, which has 32 bits here: `wget -c` refused files of more than 2 GiB"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0008-headers-of-the-user-stay-at-their-site.patch",
+          "sha384": "4bb17b209aa163a8f4b84f9999fdf9daace1e3fd38d7e870d5e2dcee6f30abdef0a78eee53bd001d516526e275047892",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/581b53633159200125bcdee697762c62449b1067",
+          "why": "CVE-2021-31879: the headers Authorization and Cookie that the user gives went along to another site after a redirect"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0009-the-header-for-the-proxy-stays-too.patch",
+          "sha384": "3308d771bb1c45c01ff0ac3aa76d5f11e7819e4f72b7f8f7b256666938742476a5002a3af6edaabe4d3e7f1a26342309",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/402095ad274b0e052ee1932f12844d4dc1a056be",
+          "why": "the same for Proxy-Authorization"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0010-headers-of-the-user-and-the-first-site.patch",
+          "sha384": "dca2111b48acb0f5dfce435e21ab81061aa08ef4e896d4a8393dfb0da7568d1af1330df545eda9d5e83c5928c206d542",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/34b9afbafb52f9296e5a9105c71059aea9c38987",
+          "why": "mends patch 0008: the site is scheme, host and port of the first address, and an address was read after it was freed"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0011-a-password-stays-at-its-site.patch",
+          "sha384": "f1f36bf777b271a610164aed5405678c75d514550d7af711f5e5879e92e7261dfccae5de56169e47f828d740d7f01570",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/bf87865276d3db0b917424dc47f797b7caf8aa36",
+          "why": "a name and password for one site were sent to another port or scheme of the same host"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0012-ntlm-stays-at-its-site.patch",
+          "sha384": "3d5a5cc8eb3611329f6a946e0b5a426ef77528e4d839463a7bade3f23d6f0610046ac2217bbaa0a91957a75220291d3e",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/d82590289cfa1bc1b772ec5963d869c784189211",
+          "why": "the same for NTLM"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0013-chunk-size-integer-overflow.patch",
+          "sha384": "06128946b92f1a24c11ee49c1f9e8b14ee50078dfb020bb99d4ffc59a9a30946898b831dca3a535dbb5ac88efc6564ae",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/6b17faf864162e16435c837cec25537b8fa4a61b",
+          "why": "the size of a chunk could overflow"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0014-www-authenticate-use-after-free.patch",
+          "sha384": "39a017a538718c25c8834ff6f4ed8fb2d9763925f808ee631dffcfd971e8e21afd99e869b799bff98ee5586894a4ee48",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/24df88a67afceea7ff4415426045aa7fa7bbff45",
+          "why": "memory was read after it was freed when a server sends several WWW-Authenticate headers"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0015-a-refused-cookie-leaves-the-others.patch",
+          "sha384": "b395d57e95c43d2c80e4e8637d725c43c1c73126ca2e6b78026d2540c4508c70786dbe94690a856e874de0f31cc20c9e",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/b9c6ee8a17c82d0546d27d2c6851d9d144899e05",
+          "why": "a cookie for a foreign domain threw a stored one away"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0016-ftp-links-in-listings.patch",
+          "sha384": "fb6173227d68b94232549c480e5196e3de8bb916f1fb4c9442e1d09b52eeb85965dd888d4ed761bdd7a50e77ead42f69",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/6b5166521a95318648a64d09dbf23b27d979ac4e",
+          "why": "a link in the listing of an FTP server could lead out of the folder"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0017-ftp-address-of-the-data.patch",
+          "sha384": "3629c6de3270e37dd32f0e2e974ca10e156d3e180b965a5c99eb13901890bdad8a4b0129d5e065e976bc48c9d53ff2df",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/4f85853f641863d5915786a8413e1a213726a62b",
+          "why": "CVE-2026-15146: an FTP server could send the program to any other address (PASV)"
+        },
+        {
+          "file": "libs/azci-tools/wget-wasix/patches/0018-ftp-opie-loop.patch",
+          "sha384": "a6ec2915068c3e289be60ef14c370df1889dc3e45afad41863d38e57e3bf9c0ce5b1da6af8a08b310a039efd562fe256",
+          "upstream": "https://gitlab.com/gnuwget/wget/-/commit/e9697d98e7249b0f68a6be040a4f3dcc5bc101fa",
+          "why": "CVE-2026-16599: an FTP server could keep the program computing without end (OPIE)"
         }
       ],
       "build": [

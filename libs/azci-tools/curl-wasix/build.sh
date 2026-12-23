@@ -7,7 +7,7 @@
 set -euo pipefail
 SRC=$PWD; TOP="$(cd .. && pwd)"; J="${AZCI_JOBS:-2}"; L="$TOP/libs"
 folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
-run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "curl: $* failed" >&2; exit 4; }; }
+run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2 || true; echo "--"; tail -n 15 "$log" >&2; echo "curl: $* failed" >&2; exit 4; }; }
 export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CC="$TOP/wbin/wcc" AR=wasixar RANLIB=wasixranlib
 OPT="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
