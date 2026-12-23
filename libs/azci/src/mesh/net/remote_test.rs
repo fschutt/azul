@@ -62,8 +62,8 @@ fn a_follower_that_cannot_start_says_it_in_the_job() {
     cannot_follow(&followed, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
     assert!(!remote::ended(&followed));
 
-    // the job has passed meanwhile
-    let passed = job(Some("b0x"));
+    // the job has passed meanwhile: the end of a follower that cannot start would be "turned away" here
+    let passed = job(None);
     end(&passed, Status::Passed, Some(0), None);
     cannot_follow(&passed, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
     assert_eq!(passed.state().status, Status::Passed);
