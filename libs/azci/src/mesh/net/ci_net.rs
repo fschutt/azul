@@ -164,6 +164,7 @@ async fn ask_always(bound: Arc<endpoint::Bound>, home: Home, target: Target, mem
                 match client::ping(&conn).await {
                     Ok(pong) => {
                         // which secrets it may see stands in the settings that this machine holds: the newest ones, before a job goes there
+                        // drop: only a line to print; settings that did not come leave the ones that are here
                         let _ = client::sync_list(&conn, &home, &pong).await;
                         member.set(facts_of(&pong));
                     }

@@ -31,6 +31,7 @@ pub fn sample_with_runners() -> Workspace {
         }
     }
     for name in ["PAGES_DEPLOY_KEY", "REGISTRY_TOKEN", "SIGNING_CERTIFICATE", "CHAT_WEBHOOK"] {
+        // drop: a name that the sample has already stays as it is
         let _ = ws.add_secret(&c, name);
     }
     ws

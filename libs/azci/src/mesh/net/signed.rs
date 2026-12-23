@@ -303,7 +303,7 @@ impl Senders {
             return Err(format!("{code:?} cannot be noted as a job"));
         }
         if self.lines >= MAX_SENDERS * 2 {
-            let text = fs::read_to_string(&self.file).unwrap_or_default();
+            let text = fs::read_to_string(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
             let all: Vec<&str> = text.lines().collect();
             let (old, new) = all.split_at(all.len().saturating_sub(MAX_SENDERS));
             let running = old.iter().filter(|line| line.split_once(' ').is_some_and(|(code, _)| goes_on(code)));
@@ -323,9 +323,13 @@ impl Senders {
     }
 
     /// Every job of the file with its sender, the newest last.
-    pub fn all(&self) -> Vec<(String, String)> {
-        let text = fs::read_to_string(&self.file).unwrap_or_default();
-        text.lines().filter_map(|line| line.split_once(' ')).map(|(code, device)| (code.to_string(), device.to_string())).collect()
+    pub fn all(&self) -> Result<Vec<(String, String)>, String> {
+        let text = match fs::read_to_string(&self.file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", self.file.display())),
+        };
+        Ok(text.lines().filter_map(|line| line.split_once(' ')).map(|(code, device)| (code.to_string(), device.to_string())).collect())
     }
 
     /// The id of the device that sent the job `code`.

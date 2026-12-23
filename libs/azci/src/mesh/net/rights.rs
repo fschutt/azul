@@ -434,10 +434,10 @@ pub fn status_lines(home: &Home) -> Vec<String> {
 
 /// [`status_lines`] in JSON.
 pub fn status_json(home: &Home) -> Value {
-    let state = State::load(home).unwrap_or_default();
-    let (epoch, fault) = match load(home) {
-        Ok(found) => (found.map_or(0, |signed| signed.record.epoch), Value::Null),
-        Err(why) => (0, json!({"tag": why.to_json(), "text": why.to_string()})),
+    let (state, epoch, fault) = match (load(home), State::load(home)) {
+        (Ok(found), Ok(state)) => (state, found.map_or(0, |signed| signed.record.epoch), Value::Null),
+        (Err(why), Ok(state)) => (state, 0, json!({"tag": why.to_json(), "text": why.to_string()})),
+        (Ok(_) | Err(_), Err(why)) => (State::default(), 0, json!({"tag": why.to_json(), "text": why.to_string()})),
     };
     let refused = state.refused.as_ref().map(|refused| json!({"at": refused.at, "from": refused.from, "tag": refused.why.to_json(), "text": refused.why.to_string()}));
     json!({"version": epoch, "since": state.since, "from": state.from, "error": fault, "refused": refused})

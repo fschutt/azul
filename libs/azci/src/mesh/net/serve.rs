@@ -991,7 +991,9 @@ impl Server {
     pub fn end_unwelcome(&self) -> Result<Vec<String>, Refusal> {
         let applied = self.applied();
         let mut ended = Vec::new();
-        for (code, sender) in locked(&self.senders).all() {
+        // out of the lock before a job is ended
+        let senders = locked(&self.senders).all().map_err(|why| Refusal::Unreadable(Fault::System(why)))?;
+        for (code, sender) in senders {
             let may_send = || applied.as_ref().map_or(Ok(()), |applied| applied.takes_from(Origin::Member(&sender)));
             let why = match self.member_still(&sender).and_then(|()| may_send()) {
                 Ok(()) | Err(Refusal::Unreadable(_)) => continue,
@@ -1102,6 +1104,7 @@ impl Server {
                 client::take_hints(&self.home, &list, &self.identity.id_hex(), request.get("hints"));
                 // the list says from which number on this machine has to have the settings: they come with it, and what is refused is noted
                 if let Some(envelope) = request.get("rights").filter(|envelope| !envelope.is_null()) {
+                    // drop: a refusal is noted for azci status, and the list that came with them stays
                     let _ = self.take_rights(session, envelope);
                 }
                 send_json(send, &json!({"t": "ok", "epoch": list.epoch, "kept": kept})).await

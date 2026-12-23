@@ -235,6 +235,7 @@ async fn may_have(setup: &Setup, bound: &Bound, conn: &Connection, target: &Targ
     let home = &setup.home;
     client::ask_keeper(&bound.endpoint, home, &setup.identity.id_hex(), &target.id).await;
     let pong = client::ping(conn).await?;
+    // drop: only a line to print; a box with newer settings than the ones that came is refused below
     let _ = client::sync_list(conn, home, &pong).await;
     let applied = rights::applied(home, &target.id)?.ok_or(Refusal::Unreadable(refusal::Fault::NoNetwork))?;
     if let Some(version) = pong["rights"]["epoch"].as_u64().filter(|version| *version > applied.version) {

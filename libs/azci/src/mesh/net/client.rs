@@ -663,10 +663,12 @@ pub async fn ask_keeper(endpoint: &Endpoint, home: &Home, me: &str, target: &str
     let asking = async {
         let conn = endpoint::connect(endpoint, keeper.parse::<EndpointId>().map_err(s)?, &hints_of(home, &keeper)).await?;
         let pong = ping(&conn).await?;
+        // drop: only a line to print; settings that did not come leave the ones that are here
         let _ = sync_list(&conn, home, &pong).await;
         conn.close(0u32.into(), b"asked");
         Ok::<_, String>(())
     };
+    // drop: a keeper that does not answer leaves the settings that are here
     let _ = tokio::time::timeout(KEEPER_TIME, asking).await;
 }
 
