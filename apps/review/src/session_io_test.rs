@@ -8,7 +8,7 @@ use crate::{
 };
 
 fn write(key: &str, bytes: &[u8]) -> Write {
-    Write { key: key.to_string(), bytes: bytes.to_vec(), holds: Vec::new() }
+    Write { key: key.to_string(), bytes: bytes.to_vec(), over: Over::Anything, holds: Vec::new() }
 }
 
 fn stroke(id: u64) -> Stroke {
@@ -29,6 +29,7 @@ fn read(s: &mut AppState) -> usize {
     let (plain, own) = keys_of(&s.root, &file);
     let found = pick(&s.root, &file, s.archive_now(&plain).expect("plain"), s.archive_now(&own).expect("own"));
     assert!(s.shelf.was_read(&file, &found.key));
+    s.shelf.on_disk = s.disk_now(&found.key);
     if let Some(loaded) = found.loaded {
         assert!(s.adopt(loaded));
     }
@@ -37,13 +38,7 @@ fn read(s: &mut AppState) -> usize {
 
 /// Puts everything that waits on the disk.
 fn flush(s: &mut AppState, data: &Path) {
-    let drive = LocalDrive::new(data.to_path_buf());
-    for w in s.shelf.take_all() {
-        assert_eq!(run_job(&drive, FileJob::Put { key: w.key, bytes: w.bytes }).error(), None);
-        for key in w.holds {
-            assert_eq!(run_job(&drive, FileJob::Delete { key }).error(), None);
-        }
-    }
+    write_all(&LocalDrive::new(data.to_path_buf()), s.shelf.take_all());
     s.shelf.writing = None;
 }
 
@@ -253,8 +248,81 @@ fn marks_made_while_the_disk_refused_the_archive_come_back() {
     // that is on the disk
     let (s, came) = come(Ok(Some(archive_with(&[1]))), Ok(Some(b"no zip".to_vec())));
     assert_eq!(s.strokes.len(), 1);
-    assert_eq!(came.writes, vec![Write { key: format!("{}.damaged", second_key(&own)), bytes: b"no zip".to_vec(), holds: vec![second_key(&own)] }]);
+    assert_eq!(came.writes, vec![Write { key: format!("{}.damaged", second_key(&own)), bytes: b"no zip".to_vec(), over: Over::Anything, holds: vec![second_key(&own)] }]);
     assert!(s.problem.is_some());
+}
+
+/// Two programs have one file open, and each writes the whole archive: neither loses what the other marked.
+#[test]
+fn two_windows_on_one_file_keep_the_marks_of_both() {
+    let root = scratch_folder("session-io-two", &[]);
+    let data = scratch_folder("session-io-two-data", &[]);
+    let drive = LocalDrive::new(data.to_path_buf());
+    let open = || {
+        let mut s = app(&root, &data);
+        s.read_open_now(false);
+        s
+    };
+    let mark = |s: &mut AppState, ms: u64| {
+        let id = s.next_stroke_id;
+        s.next_stroke_id += 1;
+        s.keep(Stroke { started_unix_ms: ms, ..stroke(id) });
+    };
+    let marks = |s: &AppState| {
+        let mut times: Vec<u64> = s.strokes.iter().map(|s| s.started_unix_ms).collect();
+        times.sort_unstable();
+        times
+    };
+    let save = |s: &mut AppState| {
+        let mut next = Next::SaveOpen;
+        loop {
+            next = match next {
+                Next::Write(write) => match run_job(&drive, write.job()) {
+                    FileOutcome::Changed { theirs, .. } => s.meet_theirs(theirs).0,
+                    outcome => {
+                        assert_eq!(outcome.error(), None);
+                        s.shelf.wrote(true)
+                    }
+                },
+                Next::SaveOpen => {
+                    assert!(s.shelf.may_save());
+                    let write = s.open_write(false);
+                    s.shelf.put(write).map_or(Next::Nothing, Next::Write)
+                }
+                Next::Nothing | Next::Read => return,
+            }
+        }
+    };
+
+    let (mut ada, mut ben) = (open(), open());
+    mark(&mut ada, 10);
+    save(&mut ada);
+    mark(&mut ben, 20);
+    save(&mut ben);
+    assert_eq!(marks(&ben), vec![10, 20]);
+
+    // what one takes away does not come back from the other
+    assert!(ada.undo());
+    save(&mut ada);
+    save(&mut ben);
+    assert_eq!((marks(&ada), marks(&ben)), (vec![20], vec![20]));
+
+    // a file that is left while the other window has written it: its marks are there when it opens again
+    mark(&mut ada, 40);
+    save(&mut ada);
+    mark(&mut ben, 30);
+    let _writes = ben.leave_open_file();
+    write_all(&drive, ben.shelf.take_all());
+    assert_eq!(marks(&open()), vec![20, 30, 40]);
+
+    // and one that is left with nothing new writes nothing over what the other marked
+    let mut idle = open();
+    save(&mut idle);
+    mark(&mut ada, 50);
+    save(&mut ada);
+    let _writes = idle.leave_open_file();
+    write_all(&drive, idle.shelf.take_all());
+    assert_eq!(marks(&open()), vec![20, 30, 40, 50]);
 }
 
 /// The disk was full for a moment and nothing was drawn since: a window that closes writes what is not on the disk.
@@ -285,7 +353,7 @@ fn a_write_that_failed_is_made_up_for_when_the_window_closes() {
 }
 
 fn write_of(key: &str) -> Write {
-    Write { key: key.to_string(), bytes: b"x".to_vec(), holds: Vec::new() }
+    Write { key: key.to_string(), bytes: b"x".to_vec(), over: Over::Anything, holds: Vec::new() }
 }
 
 fn wait_for(path: &Path, bytes: usize) -> Vec<u8> {
