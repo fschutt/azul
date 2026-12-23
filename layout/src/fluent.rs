@@ -50,10 +50,7 @@ use core::{
     fmt::Write,
     sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
 };
-use std::{
-    io::{Cursor, Read, Seek, Write as IoWrite},
-    sync::Mutex,
-};
+use std::sync::Mutex;
 
 use azul_css::{
     corety::OptionString, impl_option, impl_vec, impl_vec_clone, impl_vec_debug, AzString,
@@ -62,7 +59,6 @@ use azul_css::{
 use fluent::{concurrent::FluentBundle, FluentArgs, FluentResource, FluentValue};
 use fluent_syntax::parser;
 use unic_langid::LanguageIdentifier;
-use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 /// Report of missing translations across multiple locales.
 #[derive(Debug, Default, Clone)]
@@ -762,8 +758,9 @@ impl FluentLocalizerHandle {
         data: &[u8],
         locale_override: Option<&str>,
     ) -> FluentZipLoadResult {
-        let cursor = Cursor::new(data);
-        let mut archive = match ZipArchive::new(cursor) {
+        // Nothing is written: a path only names the locale, wherever it leads.
+        let config = ZipReadConfig::default().with_allow_path_traversal(true);
+        let mut archive = match ZipReader::open(std::io::Cursor::new(data), &config) {
             Ok(a) => a,
             Err(e) => {
                 return FluentZipLoadResult {
@@ -781,8 +778,8 @@ impl FluentLocalizerHandle {
         let mut errors: Vec<FluentLoadError> = Vec::new();
 
         for i in 0..archive.len() {
-            let mut file = match archive.by_index(i) {
-                Ok(f) => f,
+            let entry = match archive.describe(i) {
+                Ok(entry) => entry,
                 Err(e) => {
                     files_failed += 1;
                     errors.push(FluentLoadError::ReadEntry(AzString::from(format!(
@@ -791,20 +788,10 @@ impl FluentLocalizerHandle {
                     continue;
                 }
             };
-
-            let name = match file.name() {
-                Ok(n) => n.to_string(),
-                Err(e) => {
-                    files_failed += 1;
-                    errors.push(FluentLoadError::ReadEntry(AzString::from(format!(
-                        "Failed to read the name of file {i}: {e}"
-                    ))));
-                    continue;
-                }
-            };
+            let name = entry.path;
 
             // Skip directories and non-.fluent files
-            if file.is_dir() || !name.ends_with(".fluent") {
+            if entry.is_directory || !name.ends_with(".fluent") {
                 continue;
             }
 
@@ -821,14 +808,20 @@ impl FluentLocalizerHandle {
             };
 
             // Read file content
-            let mut content = String::new();
-            if let Err(e) = file.read_to_string(&mut content) {
-                files_failed += 1;
-                errors.push(FluentLoadError::ReadFile(AzString::from(format!(
-                    "Failed to read {name}: {e}"
-                ))));
-                continue;
-            }
+            let content = archive
+                .contents(i, &name)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()));
+            let content = match content {
+                Ok(content) => content,
+                Err(e) => {
+                    files_failed += 1;
+                    errors.push(FluentLoadError::ReadFile(AzString::from(format!(
+                        "Failed to read {name}: {e}"
+                    ))));
+                    continue;
+                }
+            };
 
             // Add resource
             if self.add_resource(&locale, &content) {
@@ -1313,7 +1306,7 @@ fn get_error_position(source: &str, offset: usize) -> (u32, u32) {
 // ZIP Creation (uses ZipFileEntry from zip module)
 // ============================================================================
 
-use crate::zip::{ZipFile, ZipFileEntry, ZipWriteConfig};
+use crate::zip::{ZipFile, ZipFileEntry, ZipReadConfig, ZipReader, ZipWriteConfig};
 
 /// Create a ZIP archive from Fluent file entries.
 ///
@@ -3022,6 +3015,20 @@ mod autotest_generated {
         let r = h.load_from_zip(&zip);
         assert_eq!((r.files_loaded, r.files_failed), (0, 1));
         assert!(matches!(r.errors.as_slice()[0], FluentLoadError::Parse(_)));
+
+        // a member that is no text is a ReadFile failure; siblings still load
+        let zip = crate::zip::zip_create(
+            vec![
+                ZipFileEntry::file("it-IT.fluent", vec![0xFF, 0xFE, 0x00]),
+                ZipFileEntry::file("pt-PT.fluent", b"z = 3\n".to_vec()),
+            ],
+            &ZipWriteConfig::default(),
+        )
+        .expect("zip");
+        let r = h.load_from_zip(&zip);
+        assert_eq!((r.files_loaded, r.files_failed), (1, 1));
+        assert!(matches!(r.errors.as_slice()[0], FluentLoadError::ReadFile(_)));
+        assert_eq!(tr(&h, "pt-PT", "z"), "3");
     }
 
     #[test]

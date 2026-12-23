@@ -97,9 +97,9 @@ impl Zip {
         Self::from_archive(ZipFile::new())
     }
 
-    /// Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature.
+    /// Parses a ZIP archive from `bytes`, refusing one with a path that leaves the folder it is unpacked into (`..`, an absolute path). Returns an empty handle on malformed input or without the `zip` feature.
     ///
-    /// An archive that unpacks to more than 1 GiB in one entry, to more than 2 GiB in all, or has more than 100,000 entries is refused; `from_bytes_with_limits` asks for other limits.
+    /// An archive that unpacks to more than 1 GiB in one entry, to more than 2 GiB in all (a quarter of both on a 32-bit system), or has more than 100,000 entries is refused; `from_bytes_with_limits` asks for other limits.
     ///
     /// # Arguments
     ///

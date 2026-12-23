@@ -688,6 +688,8 @@ fn a_project_exports_as_a_zip_and_a_zip_imports_back_without_leaving_the_root() 
     // One bad entry spoils the whole archive: nothing of it is written.
     let evil = zip_base64(&[("styles/ok.css", "ok"), ("../evil.txt", "evil")]);
     let evil_abs = zip_base64(&[("/tmp/azb-evil-abs.txt", "evil")]);
+    // Few bytes that unpack to more than a file may have (16 MiB).
+    let evil_big = zip_base64(&[("styles/big.css", &" ".repeat(16 * 1024 * 1024 + 1))]);
     let result = run(
         "project_zip",
         true,
@@ -711,6 +713,7 @@ fn a_project_exports_as_a_zip_and_a_zip_imports_back_without_leaving_the_root() 
             /* 8 */ serde_json::json!({ "op": "project_list" }),
             /* 9 */
             serde_json::json!({ "op": "assert_response", "not_contains": "styles/ok.css" }),
+            /* 10 */ serde_json::json!({ "op": "project_import_zip", "data": evil_big }),
         ],
     );
     for i in [0, 1, 2, 3, 4, 5, 8, 9] {
@@ -721,7 +724,7 @@ fn a_project_exports_as_a_zip_and_a_zip_imports_back_without_leaving_the_root() 
             failures(&result)
         );
     }
-    for (i, needle) in [(6, ".."), (7, "absolute")] {
+    for (i, needle) in [(6, ".."), (7, "absolute"), (10, "\"styles/big.css\" is larger than")] {
         let (st, err) = step(&result, i);
         assert_eq!(
             st,
