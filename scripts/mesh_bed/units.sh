@@ -4,7 +4,7 @@
 set -eu
 cd /home/azbuild/mesh-bed
 XDG_RUNTIME_DIR=/run/user/$(id -u); export XDG_RUNTIME_DIR
-run() { systemd-run --user --quiet --collect --unit="$1" -p RuntimeMaxSec=11h -p StandardOutput=append:/home/azbuild/mesh-bed/"$1".log -p StandardError=append:/home/azbuild/mesh-bed/"$1".log "${@:2}"; }
+run() { systemd-run --user --quiet --collect --unit="$1" -p RuntimeMaxSec=5h -p StandardOutput=append:/home/azbuild/mesh-bed/"$1".log -p StandardError=append:/home/azbuild/mesh-bed/"$1".log "${@:2}"; }
 if [ "${1:-}" = sshd ]; then # only the sshd that azproxy and azci use, after a test had stopped it
   systemctl --user stop mesh-bed-sshd-home 2> /dev/null || true
   systemctl --user reset-failed mesh-bed-sshd-home 2> /dev/null || true
