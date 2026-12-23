@@ -3,6 +3,5 @@
   "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
   "package": { "root": "public" },
   "routes": { "index": ["index.html"], "not_found": "/404.html" },
-  "cache": [{ "match": "/static/*", "ttl": "1y", "immutable": true }],
-  "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/static/*"] }
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/static/*", "/app-*", "/component---*", "/framework-*", "/webpack-runtime-*", "/styles.*"] }
 }

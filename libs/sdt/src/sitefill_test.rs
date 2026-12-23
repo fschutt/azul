@@ -109,6 +109,29 @@ fn the_paths_of_a_pattern_are_known_before_the_pages_are_rendered() {
 }
 
 #[test]
+fn the_site_file_of_a_project_is_its_template_with_the_host_the_folder_and_the_rules_of_the_project() {
+    let redirects = [Redirect { from: "/old/*".to_string(), to: "/new/*".to_string(), status: 301 }];
+    let pair = |from: &str, to: &str| (from.to_string(), to.to_string());
+    let rewrites = [pair("/*", "/index.html"), pair("/app/*", "/app/index.html")];
+    let headers = [("/*".to_string(), vec![pair("X-Frame-Options", "DENY")])];
+    let exclude = words(&["/_redirects", "/_headers"]);
+    let facts = ProjectFacts { name: "docs", host: "docs.a.test", root: "website/build", exclude: &exclude, not_found: Some("/missing.html"), redirects: &redirects, rewrites: &rewrites, headers: &headers };
+    let made = of_project(templates::find("docusaurus").unwrap(), &facts, NOW).unwrap();
+    let meta = sitefile::parse(&made, NOW).unwrap().meta;
+    assert_eq!((meta.site.name.as_str(), meta.site.hosts.as_slice(), meta.package.root.as_str()), ("docs", words(&["docs.a.test"]).as_slice(), "website/build"));
+    assert_eq!((meta.package.exclude.as_slice(), meta.routes.not_found.as_str(), meta.redirects.as_slice()), (exclude.as_slice(), "/missing.html", redirects.as_slice()));
+    let froms: Vec<&str> = meta.rewrites.iter().map(|rule| rule.to.as_str()).collect();
+    assert_eq!(froms, ["/app/index.html", "/*.html", "/index.html"], "the page for every address comes last");
+    assert_eq!((meta.headers[0].pattern.as_str(), meta.headers[0].set.as_slice()), ("/*", headers[0].1.as_slice()));
+    // The names of a template stay.
+    let sphinx = of_project(templates::find("sphinx").unwrap(), &ProjectFacts { name: "a", host: "a.test", root: "docs/_build/html", exclude: &exclude, ..ProjectFacts::default() }, NOW).unwrap();
+    assert_eq!(sitefile::parse(&sphinx, NOW).unwrap().meta.package.exclude, ["/.buildinfo", "/_redirects", "/_headers"]);
+    let plain = of_project(templates::find("hugo").unwrap(), &ProjectFacts { name: "a", host: "a.test", root: "public", ..ProjectFacts::default() }, NOW).unwrap();
+    assert!(!plain.contains("redirects") && !plain.contains("exclude") && !plain.contains("headers"), "{plain}");
+    assert!(of_project(templates::find("hugo").unwrap(), &ProjectFacts { name: "a", host: "no host", root: "public", ..ProjectFacts::default() }, NOW).is_err());
+}
+
+#[test]
 fn a_part_that_is_turned_off_is_written_and_what_else_stands_there_stays() {
     let of = |more: &str| format!("{{ \"format\": 3, \"site\": {{ \"name\": \"A\", \"hosts\": [\"a.test\"], \"kind\": \"static\" }}{more} }}");
     let set = |more: &str, on: &[Part]| {

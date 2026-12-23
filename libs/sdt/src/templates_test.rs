@@ -11,8 +11,8 @@ fn author(text: &str) -> crate::error::Result<crate::sitemeta::SiteMeta> {
 }
 
 #[test]
-fn there_are_twelve_templates_with_one_name_each() {
-    assert_eq!(names(), ["static", "spa", "astro", "svelte", "next", "remix", "gatsby", "angular", "az-app", "php", "wordpress", "laravel"]);
+fn every_template_has_one_name() {
+    assert_eq!(names(), ["static", "spa", "astro", "svelte", "next", "remix", "gatsby", "angular", "docusaurus", "eleventy", "hexo", "hugo", "jekyll", "mkdocs", "pelican", "sphinx", "vitepress", "zola", "az-app", "php", "wordpress", "laravel"]);
     assert!(find("static").is_some() && find("hono").is_none() && find("django").is_none() && find("").is_none());
 }
 
