@@ -108,7 +108,7 @@ pub(crate) fn card_button(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: 
 pub(crate) fn sheet(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &ConnectSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
         ConnectSheet::Setup { page } => ("azworkspace-pageconnect-title", setup(st, model, f, app, page)),
-        ConnectSheet::Progress { page } => ("azworkspace-pageconnect-title", progress(st, model, f, app)),
+        ConnectSheet::Progress { page: _ } => ("azworkspace-pageconnect-title", progress(st, model, f, app)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
