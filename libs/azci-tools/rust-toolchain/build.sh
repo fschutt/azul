@@ -47,7 +47,7 @@ static-libstdcpp = true
 ninja = false
 download-ci-llvm = false
 link-shared = false
-targets = "WebAssembly;X86"
+targets = "WebAssembly;X86;AArch64"
 experimental-targets = ""
 [target.'wasm32-wasip1']
 wasi-root = "$S"
@@ -66,7 +66,10 @@ codegen-backends = ["llvm"]
 [target.'$NATIVE']
 cc = "gcc"
 EOF
-export WASI_SDK_PATH="$SDK" WASI_SYSROOT="$S" RUSTFLAGS_NOT_BOOTSTRAP="" AZ_NO_SCCACHE=1 RUSTC_LLVM_ONLY_TARGETS=webassembly
+export WASI_SDK_PATH="$SDK" WASI_SYSROOT="$S" RUSTFLAGS_NOT_BOOTSTRAP="" AZ_NO_SCCACHE=1
+# With x86 and aarch64 the guest can check the code of a Linux program (`cargo check --target x86_64-unknown-linux-gnu`): without them rustc refuses the
+# target at its first question. The standard library of such a target is a rust-std of the same release beside this one.
+export RUSTC_LLVM_ONLY_TARGETS=webassembly,x86,aarch64
 export CFLAGS_wasm32_wasip1_threads="--target=$HOST" CXXFLAGS_wasm32_wasip1_threads="--target=$HOST"
 # ingest.sh names the compiler of the C rows in CC and AR
 unset CC AR NM RANLIB CFLAGS CXXFLAGS RUSTC RUSTFLAGS RUSTC_WRAPPER CARGO_TARGET_DIR RUSTUP_TOOLCHAIN \
