@@ -59,7 +59,7 @@ fn package(dir: &Path, text: &str, public: &[String], statements: &[String], agr
     let meta = sitefile::parse(text, PROGRAM).unwrap_or_else(|error| panic!("{error}\n{text}")).meta;
     let found = walk(&dir.join("app"), &Excludes::default(), &[], &SdtLimits::default()).unwrap();
     let kit = kit(&dir.join("kit"));
-    BrowserPhp { kit: &kit, public, settings_table_ok, statements, agreed }.add(&meta, &found.files, &SdtLimits::default())
+    BrowserPhp { kit: &kit, public, settings_table_ok, statements, agreed }.add(&meta, &found.files, &BTreeMap::from([("/css/a.css".to_string(), 2)]), &SdtLimits::default())
 }
 
 /// The names in the archive, with the bytes of the ones that are in it.
@@ -132,6 +132,8 @@ fn only_what_the_pages_reach_goes_out() {
         ]
     );
     assert_eq!(archive["css/a.css"], None, "a file that a visitor gets anyway is only named");
+    let pak = &added.files.iter().find(|file| file.path.ends_with(".pak")).unwrap().bytes;
+    assert!(String::from_utf8_lossy(pak).contains("\n2 - css/a.css\n"), "with the size of what goes out, 2 of its 3 bytes in the folder");
     assert_eq!(archive.len(), here.len() + 1, "{:?}", archive.keys());
     says(&added, "admin/index.php");
     says(&added, "cron/sync.php");
