@@ -2490,17 +2490,21 @@ mod deploy_acme {
         let (status, _, err) = run("add main two");
         assert_eq!(status.unwrap(), exit::TRY_LATER);
         assert!(err.contains("the new list of main is not on two") && err.contains("Next: azproxy network add main two"), "{err}");
-        // Now one does not answer either.
+        assert_eq!(kept(&home), listed(2, &["one", "two"]), "the same list is given again, and the number stays");
+        // Now one does not answer either: nobody would take a list, and nobody says whether another computer signed one.
         servers.silence("one", true);
-        let (status, out, err) = run("remove main two");
-        assert_eq!(status.unwrap(), exit::TRY_LATER);
-        assert!(out.contains("no server has this list, and a server that was taken out keeps its access") && !out.contains("gets it from"), "{out}");
-        assert!(err.contains("is not on one") && err.contains("Next: azproxy network add main one"), "{err}");
-        assert_eq!(run("add main one").0.unwrap(), exit::TRY_LATER, "still nobody has it: not 0");
+        servers.given();
+        for line in ["remove main two", "remove main two", "add main one"] {
+            let failure = run(line).0.unwrap_err();
+            assert_eq!((failure.code.as_str(), failure.exit), ("nobody-says", exit::TRY_LATER), "{line}: not 0 while nobody has it");
+            assert!(failure.message.contains("so no server list was signed. Next: the same command again"), "{}", failure.message);
+        }
+        assert_eq!((kept(&home), servers.given()), (listed(2, &["one", "two"]), Vec::new()));
         servers.silence("one", false);
-        assert_eq!(run("add main one").0.unwrap(), 0);
-        assert_eq!((servers.held("one"), servers.held("two")), (kept(&home), None));
-        assert_eq!(servers.held("one").unwrap().1, ["one"]);
+        let (status, _, err) = run("add main one");
+        assert_eq!(status.unwrap(), 0);
+        assert!(err.contains("two was taken out of main before"), "{err}");
+        assert_eq!((servers.held("one"), servers.held("two")), (listed(3, &["one"]), None));
         servers.given();
         assert_eq!((run("add main one").0.unwrap(), servers.given()), (0, Vec::new()), "delivered: nothing more to give");
         // A server that was installed anew under its name has another key: the list with the old one lets the old one in.
@@ -2575,20 +2579,17 @@ mod deploy_acme {
             } else {
                 std::fs::remove_file(&path).unwrap();
             }
-            let before = second.network("main").unwrap();
             servers.given();
             servers.silence("one", true);
             servers.silence("two", true);
-            for line in ["add main one", "remove main two", "remove main one two"] {
-                let (status, out, err) = typed(&servers, &second, line);
-                let failure = status.unwrap_err();
-                assert_eq!(failure.code, "nobody-says", "{line}: {out}{err}");
-                assert!(failure.message.contains(if is_there { "is damaged" } else { "is missing" }) && failure.message.contains("no list was signed. Next: the same command again"), "{}", failure.message);
+            for line in ["add main one", "remove main two", "remove main two"] {
+                let failure = typed(&servers, &second, line).0.unwrap_err();
+                assert_eq!((failure.code.as_str(), failure.exit, failure.message.contains("on this computer is damaged")), ("nobody-says", exit::TRY_LATER, is_there), "{line}: {}", failure.message);
             }
-            assert_eq!((second.network("main").unwrap(), servers.given(), kept(&second)), (before, Vec::new(), None));
-            // One is back and says who is in it. four, which this computer does not know, stays.
+            assert_eq!((servers.given(), kept(&second)), (Vec::new(), None));
+            // One is back and says who is in it. four, which this computer does not know, stays, and two is out: a person said so.
             servers.silence("one", false);
-            let (status, out, err) = typed(&servers, &second, "remove main two");
+            let (status, out, err) = typed(&servers, &second, "add main one");
             assert_eq!((status.unwrap(), servers.held("one")), (0, listed(2, &["four", "one"])), "{out}{err}");
             assert_eq!(servers.held("four"), listed(1, &["four", "one", "two"]), "it takes the new one from one at its next look");
         }
@@ -2608,7 +2609,80 @@ mod deploy_acme {
         assert_eq!(crate::proxylist::undelivered(&second, "main"), ["four", "one"]);
         servers.tell(&second, &["one"]);
         assert_eq!(typed(&servers, &second, "add main one").0.unwrap(), 0);
-        assert_eq!(servers.held("one"), listed(3, &["four", "one"]));
+        assert_eq!(servers.held("one"), listed(2, &["four", "one"]));
+    }
+
+    /// A computer that is behind is offline while a person takes a server out there, and types what the command says until it ends with 0.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_removal_on_a_computer_that_is_behind_and_offline_holds_when_the_servers_answer_again() {
+        let (servers, first) = crate::scripted::Servers::new(&["four", "one", "three", "two"], NOW);
+        let silence = |is_silent: bool| ["four", "one", "three", "two"].iter().for_each(|name| servers.silence(name, is_silent));
+        assert_eq!(typed(&servers, &first, "create main one three two").0.unwrap(), 0);
+        let second = servers.computer("second", &first, &["one", "three", "two"]);
+        assert_eq!(typed(&servers, &second, "add main one").0.unwrap(), 0);
+        // The first computer goes on: the servers are two lists further, with the same names.
+        assert_eq!(typed(&servers, &first, "add main four").0.unwrap(), 0);
+        assert_eq!(typed(&servers, &first, "remove main four").0.unwrap(), 0);
+        silence(true);
+        for line in ["remove main three", "add main one", "add main one"] {
+            assert_eq!(typed(&servers, &second, line).0.unwrap_err().code, "nobody-says", "{line}");
+        }
+        assert_eq!(kept(&second), listed(1, &["one", "three", "two"]), "the number does not go up while nobody answers");
+        silence(false);
+        let (status, out, err) = typed(&servers, &second, "add main one");
+        assert_eq!((status.unwrap(), servers.held("one"), servers.held("two")), (0, listed(4, &["one", "two"]), listed(4, &["one", "two"])), "{out}{err}");
+        assert!(!out.contains("New here"), "{out}");
+    }
+
+    /// The same, when the servers changed in the meantime: one was put in elsewhere, and one was taken out.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_command_that_is_typed_again_and_again_offline_does_not_beat_the_list_of_the_servers() {
+        let (servers, first) = crate::scripted::Servers::new(&["five", "four", "one", "three", "two"], NOW);
+        let silence = |is_silent: bool| ["five", "four", "one", "three", "two"].iter().for_each(|name| servers.silence(name, is_silent));
+        assert_eq!(typed(&servers, &first, "create main one three two").0.unwrap(), 0);
+        let second = servers.computer("second", &first, &["five", "one", "three", "two"]);
+        assert_eq!(typed(&servers, &second, "add main one").0.unwrap(), 0);
+        assert_eq!(typed(&servers, &first, "remove main three").0.unwrap(), 0);
+        assert_eq!(typed(&servers, &first, "add main four").0.unwrap(), 0);
+        silence(true);
+        for _ in 0..4 {
+            assert_eq!(typed(&servers, &second, "remove main two").0.unwrap_err().code, "nobody-says");
+        }
+        // A server that joins answers, and the ones that are in do not: the list is signed once, however often it is given.
+        servers.silence("five", false);
+        for _ in 0..4 {
+            assert_eq!(typed(&servers, &second, "add main five").0.unwrap(), exit::TRY_LATER);
+        }
+        assert_eq!(kept(&second), listed(2, &["five", "one", "three"]));
+        silence(false);
+        let (status, out, err) = typed(&servers, &second, "add main five");
+        assert_eq!(status.unwrap(), 0, "{out}{err}");
+        assert_eq!((servers.held("one"), servers.held("five")), (listed(4, &["five", "four", "one"]), listed(4, &["five", "four", "one"])), "{out}{err}");
+    }
+
+    /// One server takes the list without the server that a person took out, and a silent one holds a newer list that still names it.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_removal_is_noted_until_every_server_has_a_list_without_the_server() {
+        let (servers, first) = crate::scripted::Servers::new(&["four", "one", "three", "two"], NOW);
+        assert_eq!(typed(&servers, &first, "create main one three two").0.unwrap(), 0);
+        let second = servers.computer("second", &first, &["one", "three", "two"]);
+        assert_eq!(typed(&servers, &second, "add main one").0.unwrap(), 0);
+        servers.silence("one", true);
+        assert_eq!(typed(&servers, &first, "add main four").0.unwrap(), exit::TRY_LATER);
+        assert_eq!(typed(&servers, &first, "remove main four").0.unwrap(), exit::TRY_LATER);
+        servers.silence("one", false);
+        servers.silence("two", true);
+        servers.silence("three", true);
+        assert_eq!(typed(&servers, &second, "remove main three").0.unwrap(), exit::TRY_LATER);
+        assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["one", "two"]), listed(3, &["one", "three", "two"])));
+        servers.silence("two", false);
+        servers.silence("three", false);
+        let (status, out, err) = typed(&servers, &second, "add main two");
+        assert_eq!((status.unwrap(), servers.held("one"), servers.held("two")), (0, listed(4, &["one", "two"]), listed(4, &["one", "two"])), "{out}{err}");
+        assert!(!crate::proxylist::is_leaving(&second, "main", "three"), "every server has it");
     }
 
     /// A person takes a server out, and the list cannot be signed. What was decided holds for the next list, also when that is about another server.
@@ -2708,7 +2782,7 @@ mod deploy_acme {
         assert_eq!((servers.held("one"), servers.held("two")), (listed(2, &["one", "three", "two"]), listed(1, &["one", "two"])));
         servers.silence("two", false);
         assert_eq!(typed(&servers, &home, "add main three").0.unwrap(), 0);
-        assert_eq!(servers.held("two"), listed(3, &["one", "three", "two"]));
+        assert_eq!(servers.held("two"), listed(2, &["one", "three", "two"]));
     }
 
     /// Two computers changed the network while each saw another server. A server that only one of the two lists names is not let in by the next one:

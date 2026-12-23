@@ -131,10 +131,10 @@ fn add(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> 
     Ok(exit::OK)
 }
 
-/// Whether the server list of `network` names `proxy`, as this computer has it.
+/// Whether the server list of `network` names `proxy`, as this computer has it, or not every server has the list without it yet.
 #[cfg(feature = "install")]
 fn is_listed(home: &Home, network: &str, proxy: &str) -> bool {
-    crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_some_and(|list| list.members.iter().any(|member| member.name == proxy)))
+    crate::proxylist::is_leaving(home, network, proxy) || crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_some_and(|list| list.members.iter().any(|member| member.name == proxy)))
 }
 
 #[cfg(not(feature = "install"))]

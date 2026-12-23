@@ -2634,7 +2634,8 @@ fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &
         }
         _ => return networks::run(parsed, &home, out),
     };
-    let caught = crate::proxylist::catch_up(ssh, &home, name, About::Servers(&named), env.now, out, err)?;
+    let about = if left.is_empty() { About::Servers(&named) } else { About::Leaving(&left) };
+    let caught = crate::proxylist::catch_up(ssh, &home, name, about, env.now, out, err)?;
     // The members are saved before the list is signed. A signing that fails loses no removal.
     let status = networks::run(parsed, &home, out)?;
     if status != exit::OK {
@@ -2656,6 +2657,10 @@ fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &
     let done = network_changed(&home, ssh, env, name, caught, &left, &crate::steer::DnsAsk::default(), None, out, err);
     if !left.is_empty() && done.is_ok() {
         say(out, &secrets_left(&home, name, &left.join(", ")))?;
+    }
+    // It says itself what to do.
+    if matches!(&done, Err(failure) if failure.code == "nobody-says") {
+        return done;
     }
     let mut missing = crate::proxylist::undelivered(&home, name);
     let now = crate::proxylist::saved(&home, name)?.list();

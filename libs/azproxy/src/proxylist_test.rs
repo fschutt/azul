@@ -319,7 +319,7 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
     let Renewed::Signed(published) = again().0 else { panic!("a network that has no list yet") };
     assert_eq!((published.list.serial, published.given, published.failed.len(), published.caught.silent.len()), (1, vec!["one".to_string()], 1, 1));
     servers.silence("two", false);
-    assert!(matches!(again().0, Renewed::Signed(published) if published.failed.is_empty() && published.list.serial == 2));
+    assert!(matches!(again().0, Renewed::Signed(published) if published.failed.is_empty() && published.list.serial == 1), "the same list again: nothing in it changed");
     let (done, given) = again();
     assert!(matches!(done, Renewed::Same) && given.is_empty(), "{done:?}");
     // One that says the key of another server gets no list signed, and the owner can still take it out.
@@ -355,7 +355,7 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
     // One that joined here and that no list names yet.
     network.add("three").unwrap();
     home.save_network(&network).unwrap();
-    assert!(matches!(again().0, Renewed::Signed(published) if published.list.members.len() == 3 && published.list.serial == 8 && published.failed.is_empty()));
+    assert!(matches!(again().0, Renewed::Signed(published) if published.list.members.len() == 3 && published.list.serial == 6 && published.failed.is_empty()));
     assert!(matches!(again().0, Renewed::Same));
     // A file here that is no list, or longer than one: the servers have the list.
     let signed = std::fs::read_to_string(&path).unwrap();
@@ -368,7 +368,7 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
     }
     // A server that has lost its list is alone until it has one.
     servers.loses_its_list("three");
-    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 9 && published.given.len() == 3));
+    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 6 && published.given.len() == 3));
     assert_eq!(servers.held("three"), servers.held("one"));
     // When no server answers either, nobody knows who is in the network, and nothing is signed.
     std::fs::write(&path, "torn").unwrap();
@@ -382,7 +382,7 @@ fn the_list_is_signed_anew_when_a_server_is_not_as_it_says_and_when_nobody_has_i
     assert!(matches!(again().0, Renewed::NotSigned(failure) if failure.code == "nobody-says"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "torn");
     silence(false);
-    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 10 && published.failed.is_empty()));
+    assert!(matches!(again().0, Renewed::Signed(published) if published.list.serial == 6 && published.failed.is_empty()));
     assert_eq!(servers.held("two"), servers.held("one"));
 }
 
