@@ -84,6 +84,8 @@ What the cache of answers keeps: an answer 200 to a `GET` of a visitor who is no
 
 What the proxy keeps of the database: the answers to the questions that a WordPress asks for its pages, from the second time on, up to 64 MB for a site and a tenth of the memory of the server for all sites. A write to a table makes the answers from it old, on every server of the network, and the proxy asks for them again in the background. An answer is five minutes old at most. Visitors who are signed in, forms and jobs always ask the database. `azproxy status` shows how many answers are kept and how many questions they answered.
 
+While the app starts, a request waits up to ten seconds for it, unless another server of the network can answer. The proxy asks `health.path` every ten seconds, and an app that does not answer three times in a row is started again. After a start of azproxy itself its ports open when the sites are loaded, after 20 seconds at the latest: until then a browser goes to the next address of the name. azproxy and azrun tell systemd that they answer, and one that hangs for 90 seconds is started again.
+
 While the database does not answer, visitors see the pages that are kept, with a line on top that says so. A sign-in, a form or an order gets a page with the status 503, so nothing is lost without a word. When the database is back, the proxy makes every page again.
 
 ## Limits

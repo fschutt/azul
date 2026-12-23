@@ -29,7 +29,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::KeepShare { page, part } => {
             let keyring = ws.services.keyring_for_jobs();
-            out.push(Effect::Job(Box::new(WsJob::KeepShare { name: share_store_name(&page), part, keyring })));
+            crate::ws_actions::work_quietly(ws, WsJob::KeepShare { name: share_store_name(&page), part, keyring }, out);
         }
         Out::AddServer(role) => {
             ws.drafts.server_role = Some(role);

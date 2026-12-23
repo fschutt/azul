@@ -118,7 +118,8 @@ impl ServerBinary {
 
 /// The script of the `Deliver` step for the program of one CPU: the two users and their group, the
 /// folders, the one program at its pinned checksum, and the two units (the text each side prints
-/// with `print-unit`). The units are installed and not started.
+/// with `print-unit`). The units are installed and not started; one that runs goes on with the new
+/// program. A server whose program is newer than the list's keeps it (`AZ-ERROR=program-newer`).
 ///
 /// # Errors
 ///
@@ -230,9 +231,16 @@ pub fn deliver_script_staged(binaries: &[ServerBinary], triple: &str, mode: Mode
   CHANGED=1
 }
 want_program() {
-  # want_program <name> <address> <sha256>
+  # want_program <name> <address> <sha256> <version>
   have=$($SUDO sha256sum "@@BIN@@/$1" 2>/dev/null | awk '{ print $1 }' || true)
   if [ "$have" = "$3" ]; then return 0; fi
+  if [ -n "$have" ]; then
+    # a newer app was here: its program is not replaced with an older one. One that says no version is
+    runs=$("@@BIN@@/$1" version 2>/dev/null | sed -n "1s/^$1 \([0-9][0-9.]*\)$/\1/p" || true)
+    if [ -n "$runs" ] && [ "$runs" != "$4" ] && [ "$(printf '%s\n%s\n' "$runs" "$4" | sort -V | tail -n 1)" = "$runs" ]; then
+      echo "AZ-ERROR=program-newer:$runs" >&2; exit 23
+    fi
+  fi
   if [ "${MODE:-apply}" = check ]; then
     if [ -n "$have" ]; then echo "AZ-DRIFT=binary:$1"; DRIFT=$((DRIFT + 1)); else echo "AZ-MISSING=binary:$1"; MISSING=$((MISSING + 1)); fi
     return 0
@@ -266,14 +274,18 @@ want_unit() {
             }
             None => binary.url.clone(),
         };
-        script.push_str(&format!("want_program {} {} {}\n", sh_quote(&binary.name), sh_quote(&address), sh_quote(&binary.sha256.to_ascii_lowercase())));
+        let (name, sha256, version) = (sh_quote(&binary.name), sh_quote(&binary.sha256.to_ascii_lowercase()), sh_quote(&binary.version));
+        script.push_str(&format!("want_program {name} {} {sha256} {version}\n", sh_quote(&address)));
     }
     for binary in &chosen {
         for (unit, side) in [(DELIVER_UNIT, "deliver"), (SYNC_UNIT, "sync")] {
             script.push_str(&format!("want_unit {unit} {side} {} {}\n", sh_quote(&binary.name), sh_quote(&binary.sha256.to_ascii_lowercase())));
         }
     }
-    script.push_str(&finish(true));
+    script.push_str(&format!(
+        "if [ \"${{MODE:-apply}}\" != check ] && [ \"$CHANGED\" = 1 ]; then\n  $SUDO systemctl daemon-reload\n  # only a side that runs: the old program would go on in it\n  $SUDO systemctl try-restart {DELIVER_UNIT}.service {SYNC_UNIT}.service\nfi\n"
+    ));
+    script.push_str(FINISH);
     Ok(StepScript { id: StepId::Deliver, shown: script.clone(), script })
 }
 
@@ -318,14 +330,15 @@ pub fn local_file(binary: &ServerBinary, list_dir: &Path) -> Outcome<PathBuf> {
     Ok(path)
 }
 
-/// The last lines of a file step: a look prints its state; an apply reloads the units when `units`
-/// is set and a file changed, and prints `changed` or `unchanged`.
-pub(crate) fn finish(units: bool) -> String {
-    let reload = if units { "  $SUDO systemctl daemon-reload\n" } else { "" };
-    format!(
-        "if [ \"${{MODE:-apply}}\" = check ]; then\n  if [ \"$DRIFT\" -gt 0 ]; then echo 'AZ-STATE=drift'\n  elif [ \"$MISSING\" -gt 0 ]; then echo 'AZ-STATE=needed'\n  else echo 'AZ-STATE=unchanged'; fi\n  exit 0\nfi\nif [ \"$CHANGED\" = 1 ]; then\n{reload}  echo 'AZ-STATE=changed'\nelse\n  echo 'AZ-STATE=unchanged'\nfi\n"
-    )
-}
+/// The last lines of a file step: a look prints its state; an apply prints `changed` or `unchanged`.
+const FINISH: &str = r#"if [ "${MODE:-apply}" = check ]; then
+  if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'
+  elif [ "$MISSING" -gt 0 ]; then echo 'AZ-STATE=needed'
+  else echo 'AZ-STATE=unchanged'; fi
+  exit 0
+fi
+if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
+"#;
 
 /// The public drop key of the drive (the audit's header: a suite id and the key id).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -505,7 +518,7 @@ pub fn drive_script(link: &DriveLink, drop: &DropFile, now: u64, mode: Mode, lim
     script.push_str(&format!(
         "  for u in {DELIVER_UNIT} {SYNC_UNIT}; do\n    if [ \"${{MODE:-apply}}\" = check ]; then\n      if ! $SUDO systemctl is-active --quiet \"$u.service\"; then echo \"AZ-MISSING=running:$u\"; MISSING=$((MISSING + 1)); fi\n    elif [ \"$CHANGED\" = 1 ]; then\n      $SUDO systemctl enable \"$u.service\" >/dev/null 2>&1\n      $SUDO systemctl restart \"$u.service\"\n    else\n      $SUDO systemctl enable --now \"$u.service\" >/dev/null 2>&1\n    fi\n  done\nfi\n"
     ));
-    script.push_str(&finish(false));
+    script.push_str(FINISH);
     Ok(StepScript { id: StepId::Drive, shown: script.clone(), script })
 }
 
@@ -678,7 +691,7 @@ pub fn rules_script(rules: &Rules, mode: Mode, limits: &Limits) -> Outcome<StepS
     script.push_str(&heredoc("AZLIN_SYNC_RULES", &text)?);
     script.push_str(&format!("put 0600 {DELIVER_USER}:{DELIVER_USER} {} < \"$TMP/text\"\n", sh_quote(RULES_FILE)));
     script.push_str("if [ \"${MODE:-apply}\" != check ] && [ \"$CHANGED\" = 1 ] && $SUDO systemctl is-active --quiet azlin-deliver.service; then\n  $SUDO systemctl restart azlin-deliver.service\nfi\n");
-    script.push_str(&finish(false));
+    script.push_str(FINISH);
     Ok(StepScript { id: StepId::SyncRule, shown: script.clone(), script })
 }
 

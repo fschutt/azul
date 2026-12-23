@@ -2781,7 +2781,11 @@ fn a_node_dragged_inside_a_view_moves_by_a_value_after_its_first_move() {
         "the window's own list is the allocation it was"
     );
 
-    assert!(lw.end_drag_visual(), "the drag moved something back");
+    assert_eq!(
+        lw.end_drag(),
+        ProcessEventResult::ShouldReRenderCurrentWindow,
+        "the drag moved something back, and the view's list was built here"
+    );
     assert_eq!(frames_under(&lw, child, key), 0, "the view's list closed the frame");
 }
 

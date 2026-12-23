@@ -35,6 +35,8 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "OOMPolicy=continue",
         "Environment=AZRUN_UNIT=2",
         "Restart=on-failure",
+        "WatchdogSec=90",
+        "NotifyAccess=main",
     ] {
         assert!(text.lines().any(|have| have == line), "{line}: {text}");
     }

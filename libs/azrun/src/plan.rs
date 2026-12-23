@@ -266,7 +266,7 @@ impl Plan {
             }
         }
         let secrets: Vec<(String, String)> = announce.secrets.iter().filter(|(name, _)| run.secrets.contains(name)).cloned().collect();
-        let health = meta.health.clone().unwrap_or(Health { path: "/".to_string(), expect: vec![200], wait_seconds: run.limits.start_seconds, interval_seconds: 30, fail_after: 3 });
+        let health = meta.health.clone().unwrap_or(Health { path: "/".to_string(), expect: vec![200], wait_seconds: run.limits.start_seconds, interval_seconds: 10, fail_after: 3 });
         let statics = meta.routes.statics.iter().filter_map(|route| match &route.from {
             Source::Mount(name) => Some(MountRoute { prefix: route.prefix.clone(), mount: name.clone() }),
             Source::Tree => None,

@@ -504,3 +504,13 @@ fn the_lines_of_the_window_hold_the_page_lines_and_a_press_on_one_opens_the_page
     assert_eq!(ws.section, Section::Pages);
     assert_eq!(ws.pages_ui.page, Some(page(&ws, "Press kit")));
 }
+
+/// The key of a share link was on its way to the key store, and the window closed: the link was kept without it.
+#[test]
+fn a_share_link_on_its_way_to_the_key_store_counts_and_holds_the_window() {
+    let mut ws = window();
+    let page = page(&ws, "Product launch");
+    let mut out = Vec::new();
+    carry_out(&mut ws, Out::KeepShare { page, part: None }, &mut out);
+    assert_eq!((ws.running, ws.holds, keeps(&out).len()), (1, true, 1));
+}

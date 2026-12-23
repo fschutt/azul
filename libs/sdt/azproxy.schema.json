@@ -802,7 +802,7 @@
           "minimum": 1,
           "maximum": 600
         },
-        "interval_seconds": { "description": "Default: 30.", "type": "integer", "minimum": 5, "maximum": 3600 },
+        "interval_seconds": { "description": "Default: 10.", "type": "integer", "minimum": 5, "maximum": 3600 },
         "fail_after": {
           "description": "How many checks in a row have to fail. Default: 3.",
           "type": "integer",
