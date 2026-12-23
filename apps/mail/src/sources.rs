@@ -17,7 +17,7 @@ use crate::{
     local_actions,
     pop3_source::Pop3Source,
     store::MailStore,
-    sync::{self, MailSource, Progress, SyncError, SyncOptions, SyncReport},
+    sync::{self, MailSource, Problem, Progress, SyncError, SyncOptions, SyncReport},
 };
 
 /// Connects to the account's server and signs in. `roots` and `extra_ca` are what TLS trusts
@@ -77,40 +77,39 @@ pub(crate) fn sync(
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<SyncReport, SyncError> {
     let server_folders = has_server_folders(account);
+    let mut problems = Vec::new();
     if server_folders {
         // Mail sent from here goes to the server's Sent folder first (unless the provider files its own
         // copy: Gmail, Outlook), so that the sync brings every program's Sent folder back as one.
         // Drafts saved here go to the server's Drafts folder, and the ones they replaced leave it.
-        if let Err(e) = imap_actions::apply_draft_deletes(source, store) {
-            eprintln!("[azmail] the replaced drafts could not be deleted on the server: {e}");
-        }
-        if let Err(e) = imap_actions::upload_local_drafts(source, store) {
-            eprintln!("[azmail] the drafts could not be filed on the server: {e}");
-        }
+        problems.extend(imap_actions::apply_draft_deletes(source, store).err().map(Problem::OldDraftsStay));
+        problems.extend(imap_actions::upload_local_drafts(source, store).err().map(Problem::DraftsNotFiled));
         if !crate::account::saves_sent_copy(account) {
-            if let Err(e) = imap_actions::upload_sent_copies(source, store) {
-                eprintln!("[azmail] the sent copies could not be filed on the server: {e}");
-            }
+            problems.extend(imap_actions::upload_sent_copies(source, store).err().map(Problem::SentNotFiled));
         }
-    } else if let Err(e) = local_actions::ensure_folders(store) {
-        eprintln!("[azmail] the folders of this computer could not be made: {e}");
+    } else {
+        problems.extend(local_actions::ensure_folders(store).err().map(Problem::NoFolders));
     }
     let mut result = sync::sync_account(source, store, options, progress);
     if let (Ok(report), true) = (result.as_mut(), server_folders) {
         match rules {
-            Ok(set) => match rules_run::after_sync(source, store, Some(set), options) {
-                Ok(outcome) => report.rules = Some(outcome),
-                Err(e) => report.rules_problem = Some(e.to_string()),
-            },
+            Ok(set) => {
+                match rules_run::after_sync(source, store, Some(set), options) {
+                    Ok(outcome) => report.rules = Some(outcome),
+                    Err(e) => report.rules_problem = Some(e.to_string()),
+                }
+                problems.extend(rules_run::folders_gone(set, &report.folders).into_iter().map(Problem::RuleFolderGone));
+            }
             Err(why) => report.rules_problem = Some(why.clone()),
         }
     }
     source.close();
-    // The copy of a sent mail that the server has now as well is taken out of the folder here.
-    if result.is_ok() && server_folders {
-        if let Err(e) = imap_actions::drop_twins(store, "sent") {
-            eprintln!("[azmail] the sent copies here could not be tidied: {e}");
+    if let Ok(report) = result.as_mut() {
+        // The copy of a sent mail that the server has now as well is taken out of the folder here.
+        if server_folders {
+            problems.extend(imap_actions::drop_twins(store, "sent").err().map(Problem::SentTwice));
         }
+        report.problems = problems;
     }
     result
 }
