@@ -42,4 +42,4 @@ Before the first list is signed (an app without these stays on the version it wa
 
 - The build of AzWorkspace needs `AZPROXY_RELEASE_PUBLIC_KEY`, as `libs/azproxy/build-release.sh` sets it. Without it the app asks for no list.
 - The install of a first mail server should ask for the list first. Today the app asks once a day when it has a server, and on the Versions page.
-- `check_tools_list_signed.py` needs the row `stalwart-install` in `SELF_ROWS`.
+- `check_tools_list_signed.py` needs the name `stalwart` in `MANIFEST_PROGRAMS`.
