@@ -36,7 +36,7 @@ use azrun::{
 };
 
 use crate::{
-    answers::{ahead::Running, Answers},
+    answers::Answers,
     config::{Config, DEFAULT_ROOT},
     http,
     kept::{
@@ -48,7 +48,9 @@ use crate::{
         serve::Found,
     },
     numbers,
+    outage::{self, Sent},
     peers::{
+        ahead::Whose,
         hub::Hub,
         pass::{self, Ran},
         seat::Place,
@@ -92,7 +94,26 @@ pub fn socket_for(root: &Path) -> PathBuf {
 /// database that the relay hands to the app ([`AppWay::Door`]; without it the app does not start). A database for the visitors alone
 /// ([`AppWay::Apart`]) says nothing about the file of the app.
 pub(crate) fn has_database_elsewhere(store: &Store, host: &str) -> bool {
-    load_config(&relay_dir_for(store.proxy_root(), host)).is_ok_and(|config| config.engine == BackendKind::MySql && config.mode == RelayMode::Text)
+    address_of(store, host) == Address::Known
+}
+
+/// The address of the database that the relay hands to the app of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Address {
+    Known,
+    /// The settings of the relay are there and cannot be read.
+    Unreadable,
+    Missing,
+}
+
+pub(crate) fn address_of(store: &Store, host: &str) -> Address {
+    let folder = relay_dir_for(store.proxy_root(), host);
+    match load_config(&folder) {
+        Ok(config) if config.engine == BackendKind::MySql && config.mode == RelayMode::Text => Address::Known,
+        Ok(_) => Address::Missing,
+        Err(_) if matches!(fs::symlink_metadata(folder.join("config.toml")), Err(error) if error.kind() == io::ErrorKind::NotFound) => Address::Missing,
+        Err(_) => Address::Unreadable,
+    }
 }
 
 /// Whether the runner of this proxy has a home on this server: then its apps may have files here, also while it does not run.
@@ -759,7 +780,7 @@ pub(crate) fn is_away(shared: &Shared) -> bool {
 
 /// The answer to a visitor while the database of the site does not answer ([`crate::outage`]). Whoever is signed in gets the page of everybody: his own
 /// cannot be made.
-fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, now: u64) -> http::Response {
+fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, now: u64) -> http::Response {
     let kept = &claim.shared.kept;
     let language = claim.request.header("Accept-Language");
     let head_only = claim.request.method == "HEAD";
@@ -773,8 +794,8 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
         }
     });
     let headers = |copy: &kept::copy::Copy| copy.parts.headers.iter().chain(&copy.parts.added).cloned().collect::<Vec<_>>();
-    copy.and_then(|copy| crate::outage::copy(&copy.parts.plain, &copy.parts.content_type, &headers(&copy), language, head_only, now))
-        .unwrap_or_else(|| crate::outage::refusal(language, kept::changes(&claim.request.method), head_only, now))
+    copy.and_then(|copy| outage::copy(&copy.parts.plain, &copy.parts.content_type, &headers(&copy), language, head_only, now))
+        .unwrap_or_else(|| outage::refusal(language, sent, head_only, now))
 }
 
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
@@ -798,7 +819,7 @@ impl App for OwnApp {
         // The version is named, also when it is the live one: the runner may still have the one before, and its page would be kept as one of
         // this version. The app of another site has numbers of its own.
         let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
-        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None };
+        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None, patient: false };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
         let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, request, false, &mut io::empty(), &mut answer, &passed);
@@ -904,8 +925,9 @@ fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, r
         Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, root: site.root, request, signed_in, visit: passed }, reader, writer),
         None => {
             let _running = hub.map(|hub| hub.begin(passed.site));
-            let ahead = hub.and_then(|hub| hub.ask_ahead(passed.site, request));
-            let passed = Passed { ahead: ahead.as_ref().map(Running::id), ..*passed };
+            let whose = hub.map(|hub| hub.whose(passed.site, request));
+            // A page that is made ahead of the visitors (`peer` is nobody) comes again by itself.
+            let passed = Passed { ahead: whose.as_ref().and_then(Whose::name), patient: passed.peer != NOBODY, ..*passed };
             Ran { relayed: bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, &passed), same: true }
         }
     }
@@ -1078,7 +1100,9 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         true
     };
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
-        return refuse(in_outage(claim, &site, head, private, secure, now), wire);
+        let cell = RefCell::new(&mut *wire);
+        let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
+        return refuse(in_outage(claim, &site, head, private, secure, &sent, now), wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
@@ -1117,7 +1141,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 return true;
             }
             // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
-            _ if missed(&claim.shared) != before => return refuse(crate::outage::refusal(claim.request.header("Accept-Language"), false, ask.head_only, now), wire),
+            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), wire),
             Found::Bytes(_) | Found::Ask => {}
         }
     }
@@ -1147,14 +1171,19 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         add_headers: &added,
         error_page: page.as_deref(),
         ahead: None,
+        patient: false,
     };
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
-    let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut writer, &passed);
+    let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
+    let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut outlet, &passed);
+    // No version is at fault when the database went, on this server or on the one that ran the app.
+    let fault = if same && !is_away(&claim.shared) { fault_of(&relayed) } else { Fault::None };
+    let relayed = outlet.end(relayed);
     // What the proxy refused by itself (a body that is too large, an app that starts) is no answer of the app.
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
-    count(relayed.version.unwrap_or(site.version), relayed.status, way, if same { fault_of(&relayed) } else { Fault::None });
+    count(relayed.version.unwrap_or(site.version), relayed.status, way, fault);
     numbers::of_app(claim, address, relayed.status, writer.kind(), relayed.bytes, writer.made_in(), if relayed.refused { numbers::Made::Before } else { numbers::Made::Server });
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();

@@ -73,6 +73,8 @@ azlin-idtoken = { path = "../idtoken" }
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
 # pinned before the first command, a script on the standard input of `sh -s`. Not written a second time.
 azlin-workspace-core = { path = "../workspace-core", optional = true }
+# What came of a command that several servers got: one row for each, and none can be left out.
+azlin-mesh = { path = "../mesh" }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.
 azlin-lan = { path = "../lan" }
 # HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with

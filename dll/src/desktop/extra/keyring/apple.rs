@@ -76,9 +76,9 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
             protection,
             prompt,
         } => store(service, key.as_str(), secret.as_str().as_bytes(), prompt.item_label.as_str(), *protection, interaction),
-        KeyringRequest::Get { key } => get(service, key.as_str()),
+        KeyringRequest::Get { key } => get(service, key.as_str(), interaction),
         KeyringRequest::Unlock { key, prompt } => unlock(service, key.as_str(), prompt, interaction),
-        KeyringRequest::Delete { key } => delete(service, key.as_str()),
+        KeyringRequest::Delete { key } => delete(service, key.as_str(), interaction),
     }
 }
 
@@ -377,7 +377,7 @@ fn store(service: &str, key: &str, secret: &[u8], label: &str, protection: Keyri
 }
 
 /// Reads an unprotected item, returning `WouldPrompt` without UI if metadata indicates protection.
-fn get(service: &str, key: &str) -> KeyringResult {
+fn get(service: &str, key: &str, interaction: Interaction) -> KeyringResult {
     let meta = read_meta(service, key);
     if meta.is_some() {
         return match item_state(service, key) {
@@ -388,11 +388,11 @@ fn get(service: &str, key: &str) -> KeyringResult {
                 },
                 KeyringResult::Stored,
             ),
-            Err(status) => result_of(logic::after_plain_read(status, true), KeyringResult::Stored),
+            Err(status) => result_of(logic::after_plain_read(status, true, interaction), KeyringResult::Stored),
         };
     }
-    match read_unprotected(service, key) {
-        KeyringResult::NotFound => from_login_keychain(service, key),
+    match read_unprotected(service, key, interaction) {
+        KeyringResult::NotFound => from_login_keychain(service, key, interaction),
         answer => answer,
     }
 }
@@ -400,7 +400,7 @@ fn get(service: &str, key: &str) -> KeyringResult {
 /// For a program that keeps its items in the keychain of its team: the item `key` that is still in the login keychain,
 /// where a build without the entitlement had put it. It is written to the team's keychain, read back, and only then
 /// taken out of the login keychain. macOS may ask about it once.
-fn from_login_keychain(service: &str, key: &str) -> KeyringResult {
+fn from_login_keychain(service: &str, key: &str, interaction: Interaction) -> KeyringResult {
     let Some(mut search) = team_group(service).and_then(|_| in_login_keychain(service, key)) else {
         return KeyringResult::NotFound;
     };
@@ -408,7 +408,7 @@ fn from_login_keychain(service: &str, key: &str) -> KeyringResult {
     let bytes = match found.map(|items| items.into_iter().find_map(|item| if let SearchResult::Data(bytes) = item { Some(bytes) } else { None })) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return KeyringResult::NotFound,
-        Err(error) => return result_of(logic::after_plain_read(error.code(), false), KeyringResult::Stored),
+        Err(error) => return result_of(logic::after_plain_read(error.code(), false, interaction), KeyringResult::Stored),
     };
     let is_moved = write_plain(service, key, &bytes, "").is_ok() && matches!(generic_password(item(service, key)), Ok(back) if back == bytes);
     if is_moved {
@@ -427,7 +427,7 @@ fn forget_in_login_keychain(service: &str, key: &str) {
 
 /// Reads an item without showing UI via `kSecUseAuthenticationUISkip`, returning `WouldPrompt` if
 /// authentication is required (falls back to `get_generic_password` on `errSecParam`).
-fn read_unprotected(service: &str, key: &str) -> KeyringResult {
+fn read_unprotected(service: &str, key: &str, interaction: Interaction) -> KeyringResult {
     let mut search = search_for(service, key);
     search.load_data(true).limit(Limit::Max(1)).skip_authenticated_items(true);
     let status = match search.search() {
@@ -445,7 +445,7 @@ fn read_unprotected(service: &str, key: &str) -> KeyringResult {
         Err(error) if error.code() == ERR_SEC_PARAM => {
             return match generic_password(item(service, key)) {
                 Ok(bytes) => text_of(bytes),
-                Err(error) => result_of(logic::after_plain_read(error.code(), false), KeyringResult::Stored),
+                Err(error) => result_of(logic::after_plain_read(error.code(), false, interaction), KeyringResult::Stored),
             };
         }
         Err(error) => error.code(),
@@ -455,10 +455,10 @@ fn read_unprotected(service: &str, key: &str) -> KeyringResult {
             // There, and not handed over: a user check (or the keychain's own dialog) was needed.
             Ok(ItemState::Present) => KeyringResult::WouldPrompt,
             Ok(ItemState::Absent) => KeyringResult::NotFound,
-            Err(status) => result_of(logic::after_plain_read(status, false), KeyringResult::Stored),
+            Err(status) => result_of(logic::after_plain_read(status, false, interaction), KeyringResult::Stored),
         };
     }
-    result_of(logic::after_plain_read(status, false), KeyringResult::Stored)
+    result_of(logic::after_plain_read(status, false, interaction), KeyringResult::Stored)
 }
 
 /// `keyring_unlock`: the ONLY read that may show the sheet. An unprotected item is read plainly.
@@ -467,9 +467,9 @@ fn unlock(service: &str, key: &str, prompt: &KeyringPrompt, interaction: Interac
     if meta.is_none() {
         // No meta record: a plain item, read as it is - unless the keychain says it is bound to a check anyway (an item an
         // older azul made with an access control, before the records existed): the sheet below reads that one.
-        match read_unprotected(service, key) {
+        match read_unprotected(service, key, interaction) {
             KeyringResult::WouldPrompt => {}
-            KeyringResult::NotFound => return from_login_keychain(service, key),
+            KeyringResult::NotFound => return from_login_keychain(service, key, interaction),
             plain => return plain,
         }
     }
@@ -528,12 +528,12 @@ fn unlock(service: &str, key: &str, prompt: &KeyringPrompt, interaction: Interac
 }
 
 /// `keyring_delete`: the item and its meta record; deleting what is not there is a success.
-fn delete(service: &str, key: &str) -> KeyringResult {
+fn delete(service: &str, key: &str, interaction: Interaction) -> KeyringResult {
     // the login keychain first: one that could not be removed there would come back at the next read
     if let Some(search) = team_group(service).and_then(|_| in_login_keychain(service, key)) {
         if let Err(error) = search.delete() {
             if error.code() != ERR_SEC_ITEM_NOT_FOUND {
-                return result_of(logic::after_plain_read(error.code(), false), KeyringResult::Deleted);
+                return result_of(logic::after_plain_read(error.code(), false, interaction), KeyringResult::Deleted);
             }
         }
     }
@@ -541,7 +541,7 @@ fn delete(service: &str, key: &str) -> KeyringResult {
     let meta = delete_item(&meta_service(service), key);
     match (item, meta) {
         (Ok(()), Ok(())) => KeyringResult::Deleted,
-        (Err(status), _) | (_, Err(status)) => result_of(logic::after_plain_read(status, false), KeyringResult::Deleted),
+        (Err(status), _) | (_, Err(status)) => result_of(logic::after_plain_read(status, false, interaction), KeyringResult::Deleted),
     }
 }
 
@@ -557,7 +557,7 @@ pub(super) fn needs_prompt(service: &str, key: &str) -> KeyringNeed {
             Need::Biometric => KeyringNeed::Biometric,
             Need::Invalidated => KeyringNeed::Invalidated,
         },
-        Err(status) => match logic::after_plain_read(status, meta.is_some()) {
+        Err(status) => match logic::after_plain_read(status, meta.is_some(), Interaction::Quiet) {
             Outcome::Unavailable => KeyringNeed::Unavailable,
             _ => KeyringNeed::Error,
         },

@@ -4,6 +4,10 @@
 //! offered no STARTTLS or had a bad certificate; one address had no MX record. Only the time at the
 //! start of each line is replaced, by a time inside the window of the test.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -64,7 +68,11 @@ fn lines_at(seconds_ago: u64) -> String {
 
 /// Whether this computer can run the script: a shell, `find`, `awk`, and a `date` that takes `-d`.
 fn tools() -> bool {
-    Command::new("sh").arg("-c").arg("command -v find >/dev/null && command -v awk >/dev/null && date -u -d '1 hour ago' +%s >/dev/null 2>&1").status().is_ok_and(|s| s.success())
+    let there = Command::new("sh").arg("-c").arg("command -v find >/dev/null && command -v awk >/dev/null && date -u -d '1 hour ago' +%s >/dev/null 2>&1").status().is_ok_and(|s| s.success());
+    if !there {
+        leave_out(Needs::ServerTools, "find, awk and a date that takes -d");
+    }
+    there
 }
 
 /// Runs the script for a log directory of the test (no root needed) and reads its answer.

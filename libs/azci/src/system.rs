@@ -305,6 +305,22 @@ pub fn kill_group(_pid: u32) -> bool {
     false
 }
 
+/// How many files this program may have open.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub fn open_files() -> Option<u64> {
+    let mut now = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: the call writes the struct, which lives until it returns.
+    let done = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut now) };
+    (done == 0).then_some(now.rlim_cur as u64)
+}
+
+/// Windows has no such number, and its library does not keep the folders open on the way down.
+#[cfg(not(unix))]
+pub fn open_files() -> Option<u64> {
+    Some(0)
+}
+
 /// The exit code of a command that its limit ended, as `timeout` says it.
 pub const LIMIT_EXIT: i32 = 124;
 

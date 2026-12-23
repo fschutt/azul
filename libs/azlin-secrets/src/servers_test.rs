@@ -2,6 +2,10 @@
 //! names one ("URL TOKEN"), else they say that they were skipped:
 //! `AZLIN_SECRETS_TEST_LIBSQL`, `AZLIN_SECRETS_TEST_VAULT` (an empty server each).
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -167,7 +171,7 @@ pub(crate) fn a_write_that_comes_between_wins(
 
 fn server(variable: &str, kind: StoreKind, name: &'static str) {
     let Ok(server) = std::env::var(variable) else {
-        eprintln!("skipped: {variable} is not set");
+        leave_out(Needs::SecretServers, &format!("{variable} is not set"));
         return;
     };
     let (url, token) = server.split_once(' ').expect("URL TOKEN");

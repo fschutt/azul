@@ -13,6 +13,19 @@ use serde_json::{json, Value};
 use super::*;
 use crate::crypto::{random_id, Invite};
 
+#[path = "chatroom_members_changed_test.rs"]
+mod members_changed_test;
+
+/// Whether the service takes the message `post` of a sender that has the key (`postMessage` of the real one): each of the `members` is
+/// either among those who have the key or among the devices the post names as refused, and nobody else is in either.
+pub(super) fn takes(members: &BTreeSet<&str>, has_key: &BTreeSet<&str>, post: &Value) -> bool {
+    let refused: Vec<&str> = post["refused"].as_array().into_iter().flatten().map(|r| r["device"].as_str().unwrap()).collect();
+    let named: BTreeSet<&str> = refused.iter().copied().collect();
+    named.len() == refused.len()
+        && has_key.is_disjoint(&named)
+        && has_key.union(&named).copied().collect::<BTreeSet<&str>>() == *members
+}
+
 fn reply(status: u16, body: Value) -> (u16, String) {
     (status, body.to_string())
 }
@@ -50,6 +63,10 @@ struct Service {
     require_kem: bool,
     /// A service from before suite 3: it asks for a `dh` and knows no `kem`.
     before_suite_3: bool,
+    /// Somebody joins or leaves at every post: none is taken.
+    never_still: bool,
+    /// How many posts of messages came.
+    posts: usize,
 }
 
 impl Service {
@@ -68,6 +85,8 @@ impl Service {
             enforce: ServiceLimits::default(),
             require_kem: true,
             before_suite_3: false,
+            never_still: false,
+            posts: 0,
         }
     }
 
@@ -258,6 +277,7 @@ impl Service {
     }
 
     fn post_message(&mut self, caller: &str, body: &Value) -> (u16, String) {
+        self.posts += 1;
         let Some(sender) = self.rows.get(caller).filter(|m| m.state == "member").cloned() else {
             return reply(403, json!({ "error": "not_a_member" }));
         };
@@ -274,11 +294,19 @@ impl Service {
         if !crypto::verify(caller, &bare, &input) {
             return reply(401, json!({ "error": "bad_message_signature" }));
         }
-        if !self.keys.iter().any(|k| k["key_id"] == json!(key_id)) {
-            return reply(409, json!({ "error": "unknown_key" }));
+        if let Some(there) = self.messages.iter().find(|m| m["id"] == json!(id)) {
+            if there["sender"] != json!(caller) {
+                return reply(409, json!({ "error": "id_taken" }));
+            }
+            return reply(200, json!({ "ok": true, "id": id, "seq": there["seq"], "key_id": there["key_id"], "duplicate": true }));
         }
-        if self.messages.iter().any(|m| m["id"] == json!(id) && m["sender"] != json!(caller)) {
-            return reply(409, json!({ "error": "id_taken" }));
+        let Some(key) = self.keys.iter().find(|k| k["key_id"] == json!(key_id)) else {
+            return reply(409, json!({ "error": "unknown_key" }));
+        };
+        let members = self.rows.iter().filter(|(_, row)| row.state == "member").map(|(device, _)| device.as_str()).collect();
+        let has_key = key["members"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        if self.never_still || !takes(&members, &has_key, body) {
+            return reply(409, json!({ "error": "members_changed" }));
         }
         self.seq += 1;
         self.messages.push(json!({
@@ -314,6 +342,7 @@ impl Service {
             },
             "now": self.now,
             "members_rev": self.rev,
+            "message_rule": "key_for_members",
         });
         if let Some(limits) = &self.advertised {
             out["limits"] = limits.clone();
@@ -877,7 +906,8 @@ fn a_record_without_a_key_is_given_up_after_three_quiet_answers() {
     ben.room.mark_stored();
     assert_eq!(ben.room.stored(), service.messages[0]["seq"].as_u64().unwrap() - 1);
     let shown: Vec<bool> = (0..3).map(|_| ben.room.on_watched(&ben.me, 200, None, service.now).shown).collect();
-    assert_eq!(shown.iter().filter(|s| **s).count(), 1, "{shown:?}");
+    assert!(shown.iter().all(|s| !s), "that it was there is not told: {shown:?}");
+    assert_eq!(ben.room.unopened(), Unopened::default());
     assert!(!ben.room.reads_again());
     assert_eq!(ben.room.before_join(), 1);
     ben.room.mark_stored();
@@ -1014,6 +1044,8 @@ fn a_copied_id() -> (Service, Device, Device, Device, RoomMessage) {
     cleo.room.peer_records(&cleo.me);
     let real = ada.room.send(&ada.me, "the real one", service.now).unwrap();
     assert!(cleo.room.requeue(&real.id, Entry::message("a copy", None, service.now)));
+    // An app that does not ask the service first, as it should.
+    cleo.room.maybe_there.clear();
     (service, ada, ben, cleo, real)
 }
 

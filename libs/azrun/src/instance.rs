@@ -37,6 +37,7 @@ use crate::{
     phpwire::{self, FULL_HEADER, PROBE_HEADER},
     plan::Plan,
     ports::PortPool,
+    stands::Stands,
 };
 
 /// What every instance of a runner shares.
@@ -74,6 +75,16 @@ impl State {
             State::Failed(_) => "failed",
         }
     }
+
+    /// The same for the one whose request was turned away.
+    pub const fn stands(&self) -> Stands {
+        match self {
+            State::Starting => Stands::Starting,
+            State::Ready => Stands::Started,
+            State::Draining | State::Stopped => Stands::Stopped,
+            State::Failed(_) => Stands::Failed,
+        }
+    }
 }
 
 /// Why a request was not passed to the app.
@@ -82,6 +93,7 @@ pub struct Refusal {
     pub status: u16,
     pub retry_after: Option<u64>,
     pub text: String,
+    pub app: Stands,
 }
 
 struct Live {
@@ -308,7 +320,7 @@ impl Instance {
     pub fn admit(self: &Arc<Instance>) -> Result<Inflight, Refusal> {
         let mut live = self.lock();
         match &live.state {
-            State::Starting if !live.anew => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string() }),
+            State::Starting if !live.anew => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string(), app: Stands::Starting }),
             // One that comes while the process is exchanged waits at the gate.
             State::Ready | State::Starting => {
                 live.last_request = Instant::now();
@@ -316,8 +328,8 @@ impl Instance {
                 *count += 1;
                 Ok(Inflight { instance: Arc::clone(self) })
             }
-            State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string() }),
-            State::Failed(why) => Err(Refusal { status: 503, retry_after: Some(30), text: format!("the app failed to start: {why}") }),
+            State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string(), app: Stands::Stopped }),
+            State::Failed(why) => Err(Refusal { status: 503, retry_after: Some(30), text: format!("the app failed to start: {why}"), app: Stands::Failed }),
         }
     }
 
@@ -327,11 +339,15 @@ impl Instance {
         *self.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Asks for the process to be ended and started again.
+    /// Asks for the process to be ended and started again. From this moment on no request goes to the old process: it may hang, and what it was
+    /// given then would be lost with it.
     pub fn restart(&self, why: &str) {
         let mut live = self.lock();
         if live.restart_wanted.is_none() {
             live.restart_wanted = Some(why.to_string());
+        }
+        if live.state == State::Ready {
+            live.state = State::Starting;
         }
         drop(live);
         self.changed.notify_all();
@@ -655,6 +671,8 @@ impl Instance {
                 // A probe waits for its place in the gate, so it never runs beside a job on the database; a busy app is a live app.
                 match self.site.gate.acquire(1, 1000, Duration::from_secs(2)) {
                     Err(_) => {}
+                    // Somebody asked for a new process while the probe waited for its place: the old one, which may hang, is not asked first.
+                    Ok(_) if self.lock().restart_wanted.is_some() => continue,
                     Ok(permit) => {
                         let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
                         drop(permit);
@@ -678,7 +696,8 @@ impl Instance {
                         }
                     }
                 }
-                next_probe = Instant::now() + interval;
+                // From the start of this check: one without an answer takes ten seconds, and three of them are to tell soon that the app hangs.
+                next_probe = now + interval;
             }
             if now >= next_memory {
                 next_memory = now + Duration::from_secs(2);

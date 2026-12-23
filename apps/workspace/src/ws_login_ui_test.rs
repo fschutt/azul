@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use azworkspace_core::{account::create_now, admin_model::Workspace, key_store::MemoryKeyStore, limits::Limits, words::Words};
+use azworkspace_core::{account::create_now, admin_model::Workspace, key_store::MemoryKeyStore, limits::Limits};
 
 use super::*;
 use crate::{has_id, ws::Services, ws_login::LoginUi};
@@ -77,7 +77,7 @@ fn the_screen_says_the_name_and_the_two_buttons_and_nothing_else() {
     for phone in [false, true] {
         let mut said = Vec::new();
         texts(&screen(&window(phone), &app()), &mut said);
-        let may_say = ["Azlin Workspace", "Create Account", "Sign in"];
+        let may_say = ["Azlin Workspace", "Create new account", "Log in"];
         for text in &said {
             assert!(text.trim().is_empty() || may_say.contains(&text.as_str()), "phone: {phone}: {text:?} is said");
         }
@@ -103,20 +103,28 @@ fn without_the_picture_the_form_has_the_window_alone() {
 }
 
 #[test]
-fn a_known_account_is_named_with_one_button_and_a_refusal_has_its_reason() {
+fn a_known_account_is_named_beside_log_in_and_a_refusal_has_its_reason() {
     let _english = crate::l10n::in_english();
-    let mut ws = window(false);
-    let store = MemoryKeyStore::new();
-    ws.login.file = Some(create_now(&store, 1_800_000_000).expect("an account").file);
-    assert_eq!(ws.login.leads(), Doing::LogIn);
-    let dom = screen(&ws, &app());
-    assert!(has_id(&dom, "workspace-login-account"));
-    assert!(has_id(&dom, "workspace-login-log-in") && !has_id(&dom, "workspace-login-create"), "the computer knows the account: that one signs in");
-    ws.login.step = Step::Refused(Words::new("azworkspace-login-other-key"));
-    assert!(has_id(&screen(&ws, &app()), "workspace-login-problem"));
-    // while a press works the button waits, and no line is added
-    ws.login.step = Step::Working(Doing::LogIn);
-    let dom = screen(&ws, &app());
-    assert!(!has_id(&dom, "workspace-login-problem") && !has_id(&dom, "workspace-login-asks"));
-    assert!(has_id(&dom, "workspace-login-log-in"));
+    for phone in [false, true] {
+        let mut ws = window(phone);
+        let store = MemoryKeyStore::new();
+        ws.login.file = Some(create_now(&store, 1_800_000_000).expect("an account").file);
+        assert_eq!(ws.login.leads(), Doing::LogIn);
+        let dom = screen(&ws, &app());
+        let mut order = Vec::new();
+        ids_in_order(&dom, &["workspace-login-account", "workspace-login-log-in", "workspace-login-create", "workspace-login-cancel", "workspace-login-details"], &mut order);
+        assert_eq!(order, ["workspace-login-account", "workspace-login-log-in", "workspace-login-create"], "phone: {phone}");
+        ws.login.step = Step::Refused(Refusal::OtherKey);
+        let dom = screen(&ws, &app());
+        for id in ["workspace-login-problem", "workspace-login-log-in", "workspace-login-create"] {
+            assert!(has_id(&dom, id), "phone: {phone}: {id}");
+        }
+        // while a press works there is its line and Cancel, and no button that would do nothing
+        for (step, line) in [(Step::Working(Doing::LogIn), "workspace-login-works"), (Step::Working(Doing::Create), "workspace-login-works"), (Step::Asking(Doing::LogIn), "workspace-login-asks")] {
+            ws.login.step = step;
+            let dom = screen(&ws, &app());
+            assert!(has_id(&dom, line) && has_id(&dom, "workspace-login-cancel"), "phone: {phone}: {line}");
+            assert!(!has_id(&dom, "workspace-login-problem") && !has_id(&dom, "workspace-login-log-in") && !has_id(&dom, "workspace-login-create"), "phone: {phone}: {line}");
+        }
+    }
 }

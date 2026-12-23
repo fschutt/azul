@@ -116,7 +116,7 @@ azproxy access sign-out --site intern.example.org --network main
 - `azl.signIn()`: resolves with `signedIn`, `user` (the claims) and `name`. With `{ login, password }` a page with its own form signs in one of the site's own users.
 - `azl.user()`: the same without a sign-in page. `azl.signOut({ everywhere: true })` ends the sessions on all devices; the other servers of a network hear of it in about a minute. `azl.account()` opens the page with the devices.
 - `azl.fetch(path)`: `fetch` to the site with the token of the visitor.
-- `azproxy access show | set | invite | rotate | sign-out | check`: the settings of a site. `rotate` makes a new key for the tokens and signs nobody out. `check` lets each server look at the user table, the provider and the mail server.
+- `azproxy access show | set | invite | rotate | sign-out | check`: the settings of a site. `rotate` makes a new key for the tokens and signs nobody out. A change goes to every server that has the site, whichever network you name. `check` lets each server look at the user table, the provider and the mail server.
 - `mode`: `anonymous`, `idp`, `passkeys`, `team`, `keys` or `users`.
 - `require`: the addresses that only a signed-in visitor reaches. `/members/*` closes a folder with everything in it, `/account` closes one page, `/*` closes the site. On a site that runs an app, `/account` closes everything below it too. In the mode `team` it is the whole site when it is left out.
 - `session_hours`: how long a visitor stays signed in, 168 by default, at most 2160.
@@ -140,7 +140,7 @@ HTTPS: TLS 1.3 only, HTTP/1.1 only. Every HTTPS answer carries `Strict-Transport
 - A site with several hosts, such as `example.org` and `www.example.org`, needs settings at one of them. What they close is closed at all of its hosts on that server, and a visitor is led to the host with the settings to sign in.
 - The settings, the passkeys and the accounts belong to the host of the site. A new host starts with new ones.
 - The servers of a network hand settings and sign-outs to each other on port 80. A server that has left the network knows the keys until you run `azproxy access sign-out` and change the client secret and the mail password. Passkeys that were added while it was one of them stay.
-- A site that had settings is closed while they cannot be read. A deploy sends the settings to a new server before the site. A computer that has not seen the settings asks the other servers of the network for them, and says so when none answers. A server that was off while you closed a site shows it until it has asked the others, about a minute.
+- A site that had settings is closed while they cannot be read. A deploy sends the settings to a new server before the site. A computer that has not seen the settings asks its other servers for them. While one that may have settings gives no answer, the site does not go out: try again, or say who may see it with `azproxy access set --site HOST --network NAME --replace < access.json`. A server that was off while you closed a site shows it until it has asked the others, about a minute.
 - A site has at most 8 preview links at once, each from 1 minute to 7 days.
 - The TLS provider of the proxy is not audited, and neither is its ML-KEM code. A TLS front with an audited provider in front of the plain listener, with azproxy on the loopback, covers that need. Let the front send the PROXY protocol and name it with `--proxy-from`, so that the tries of a password are counted for each visitor.
 

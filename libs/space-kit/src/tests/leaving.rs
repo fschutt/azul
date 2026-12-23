@@ -117,6 +117,9 @@ fn nobody_goes_who_has_the_only_key_of_a_space() {
     let hers = anna.space("hr", false).unwrap();
     hers.revoke("owner").unwrap();
     let entries = owner.inner.people().unwrap().next;
+    assert_eq!(owner.closed_without_member("anna").unwrap(), ["hr"]);
+    assert_eq!(owner.closed_without_device(&id_of(&anna)).unwrap(), ["hr"]);
+    assert!(owner.closed_without_member("owner").unwrap().is_empty());
     assert!(denied(owner.remove_member("anna", false)).contains("hr"));
     assert_eq!(owner.inner.people().unwrap().next, entries, "nothing was done");
     denied(hers.revoke("anna"));

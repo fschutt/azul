@@ -31,6 +31,10 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn is_sample(&self) -> bool;
     /// The last 24 hours of `host` on every server of `network`.
     fn day(&self, network: &str, host: &str) -> Result<SiteDay, Words>;
+    /// The last 24 hours of every site on the servers of `network`, asked once.
+    fn every_day(&self, _network: &str) -> Result<Vec<SiteDay>, Words> {
+        Err(Words::new("azworkspace-gap-pages-none"))
+    }
     /// The numbers of the last `days` days on every server of `network`, put together.
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words>;
     /// What was changed on the servers of `network`: on this site, or on all of them.
@@ -77,6 +81,16 @@ impl AzproxySite {
     }
 }
 
+/// The servers that did not do all of it, or of which it is not known.
+pub(crate) fn missed_of(rows: &[(String, azproxy::outcome::Answer<()>)]) -> Vec<String> {
+    use azproxy::outcome::Answer;
+    let missed = |answer: &Answer<()>| match answer {
+        Answer::Done(()) => false,
+        Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => true,
+    };
+    rows.iter().filter(|(_, answer)| missed(answer)).map(|(server, _)| server.clone()).take(64).collect()
+}
+
 /// The answers of `azproxy refresh ... --network NAME --json`.
 fn each_said(out: &[u8]) -> Option<Vec<Said>> {
     let value: Value = serde_json::from_slice(out).ok()?;
@@ -114,6 +128,15 @@ impl SiteBackend for AzproxySite {
         } else {
             Err(Words::new("azworkspace-pages-backend-unreachable"))
         }
+    }
+
+    fn every_day(&self, network: &str) -> Result<Vec<SiteDay>, Words> {
+        let line = ["status", "--network", network, "--json"].map(str::to_string);
+        let ran = self.0.run_up_to(MAX_DAY_BYTES, self.0.keychain()?, &line, None);
+        if ran.out.len() >= MAX_DAY_BYTES {
+            return Err(failed("the answer is too long"));
+        }
+        SiteDay::parse_all(&ran.out).ok_or_else(|| failed(&ran.why))
     }
 
     fn numbers(&self, network: &str, host: &str, days: u32) -> Result<View, Words> {
@@ -160,7 +183,7 @@ impl SiteBackend for AzproxySite {
         }
         let ran = self.call(&line)?;
         let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        Made::of_json(&value).ok_or_else(|| failed(&ran.why))
+        Made::of_json(&value, missed_of(&ran.rows)).ok_or_else(|| failed(&ran.why))
     }
 
     fn deploy_key_rotate(&self, network: &str, host: &str, id: &str, by: &str) -> Result<Made, Words> {
@@ -170,16 +193,16 @@ impl SiteBackend for AzproxySite {
         }
         let ran = self.call(&line)?;
         let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        Made::of_json(&value).ok_or_else(|| failed(&ran.why))
+        Made::of_json(&value, missed_of(&ran.rows)).ok_or_else(|| failed(&ran.why))
     }
 
     fn deploy_key_stop(&self, network: &str, host: &str, id: &str) -> Result<Vec<String>, Words> {
         let ran = self.call(&["deploy-key", "revoke", id, "--site", host, "--network", network, "--json"])?;
-        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        if ran.status != 0 {
+        // Without a row the command ended before any server had the stop.
+        if ran.rows.is_empty() {
             return Err(failed(&ran.why));
         }
-        Ok(value["failed"].as_array().into_iter().flatten().filter_map(|one| one["proxy"].as_str()).take(64).map(str::to_string).collect())
+        Ok(missed_of(&ran.rows))
     }
 
     fn deploy_key_let(&self, network: &str, host: &str, yes: &Yes) -> Result<(), Words> {
@@ -188,7 +211,12 @@ impl SiteBackend for AzproxySite {
             line.push("--yes");
         }
         let ran = self.call(&line)?;
-        if ran.status == 0 { Ok(()) } else { Err(failed(&ran.why)) }
+        let missed = missed_of(&ran.rows);
+        match (ran.status, missed.is_empty()) {
+            (0, _) => Ok(()),
+            (_, true) => Err(failed(&ran.why)),
+            (_, false) => Err(Words::new("azworkspace-site-keys-let-without").arg("version", yes.version).arg("servers", missed.join(", "))),
+        }
     }
 }
 
@@ -265,3 +293,7 @@ impl SiteBackend for SampleSite {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "ws_site_backend_test.rs"]
+mod ws_site_backend_test;

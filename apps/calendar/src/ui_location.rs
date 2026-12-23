@@ -6,14 +6,18 @@
 //! follows what is typed.
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType},
+    callbacks::{
+        ButtonOnClickCallbackType, LocationOnEventCallbackType, TextInputOnFocusLostCallbackType,
+        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
+    },
+    dom::VirtualKeyCode,
     menu::{Menu, MenuItem, MenuPopupPosition, StringMenuItem},
     prelude::*,
-    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
+    widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind, OnTextInputReturn, TextInputState, TextInputValid},
 };
 use azul_appkit::{
     edit_line::band_button,
-    home_band::{HomeBand, Row, LEAD_PX},
+    home_band::{Binding, HomeBand, Row, LEAD_PX},
     l10n::{label, t, DateStyle},
 };
 use chrono::Datelike;
@@ -85,16 +89,79 @@ pub(crate) fn place(s: &CalState) -> Place {
     nav::place_of(s.view, s.anchor, s.visible_range(), &Words)
 }
 
+fn text_return(update: Update) -> OnTextInputReturn {
+    OnTextInputReturn { update, valid: TextInputValid::Yes }
+}
+
+/// Takes the day `text` names: the view goes there, and a text that is no day puts the notice up. An empty text leaves the view as it is.
+pub(crate) fn commit_goto(s: &mut CalState, text: &str) {
+    match nav::jump_of(text, s.today, s.anchor) {
+        nav::Jump::To(day) => s.set_anchor(day),
+        nav::Jump::Stay => {}
+        nav::Jump::NotADate => s.notice = azul_appkit::l10n::Text::key("azcalendar-goto-not-a-date"),
+    }
+}
+
+/// The first line of the band reports text: it is kept until Enter goes there.
+extern "C" fn on_jump_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    if let Some(mut s) = data.downcast_mut::<CalState>() {
+        let (typed, cut) = nav::capped_goto(state.get_text().as_str());
+        if cut {
+            eprintln!("[azcalendar] the first line of the band keeps its first {} characters", nav::MAX_GOTO_CHARS);
+        }
+        s.jump_draft = Some(typed);
+    }
+    text_return(Update::DoNothing)
+}
+
+/// Enter goes to the day the text names, Escape gives it up.
+extern "C" fn on_jump_key(mut data: RefAny, info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    let update = match (key, data.downcast_mut::<CalState>()) {
+        (Some(VirtualKeyCode::Return), Some(mut s)) => {
+            s.jump_draft = None;
+            commit_goto(&mut s, state.get_text().as_str());
+            Update::RefreshDom
+        }
+        (Some(VirtualKeyCode::Escape), Some(mut s)) => {
+            s.jump_draft = None;
+            Update::RefreshDom
+        }
+        _ => Update::DoNothing,
+    };
+    text_return(update)
+}
+
+/// Leaving the first line puts the shown day back in it.
+extern "C" fn on_jump_blur(mut data: RefAny, _info: CallbackInfo, _state: TextInputState) -> Update {
+    let Some(mut s) = data.downcast_mut::<CalState>() else {
+        return Update::DoNothing;
+    };
+    if s.jump_draft.take().is_some() {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
+}
+
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
+///
+/// Line 1, small and in a monospace font: the shown day as an address (`2026-12-17`); a person types a day over it ("24 Dec", "+1w",
+/// "today") and Enter goes there. Line 2: the range shown. Line 3: the search bar.
 #[must_use]
 pub(crate) fn band(s: &CalState, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let place = place(s);
     let button = |icon: &str, name: &str, callback: ButtonOnClickCallbackType| {
         band_button(icon, name, app.clone(), callback, None, None, phone)
     };
+    let jump_text = s.jump_draft.clone().unwrap_or_else(|| nav::jump_text(s.anchor));
+    let jump = Binding::create(ids::JUMP_FIELD.as_str(), &jump_text, "azcalendar-jump-field")
+        .with_on_text(app.clone(), on_jump_text as TextInputOnTextInputCallbackType)
+        .with_on_key(app.clone(), on_jump_key as TextInputOnVirtualKeyDownCallbackType)
+        .with_on_focus_lost(app.clone(), on_jump_blur as TextInputOnFocusLostCallbackType);
     let band = HomeBand::create(
         ids::BAND.as_str(),
-        Row::Hidden,
+        Row::Edit(jump),
         Row::Text(place.name.clone()),
         crate::commands::bar_dom(app, window_width),
     )
@@ -160,13 +227,8 @@ extern "C" fn on_location(mut data: RefAny, mut info: CallbackInfo, event: Locat
         }
         LocationEventKind::EditCommitted => {
             s.goto_editing = false;
-            let (typed, _) = nav::capped_goto(event.text.as_str());
             s.goto_text.clear();
-            match nav::parse_goto(&typed, s.today, s.anchor) {
-                Some(day) => s.set_anchor(day),
-                None if typed.trim().is_empty() => {}
-                None => s.notice = azul_appkit::l10n::Text::key("azcalendar-goto-not-a-date"),
-            }
+            commit_goto(&mut s, event.text.as_str());
         }
         LocationEventKind::EditCancelled => {
             s.goto_editing = false;

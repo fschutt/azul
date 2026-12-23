@@ -492,6 +492,85 @@ fn two_own_computers_do_not_drive_each_other_in_circles() {
     assert_eq!(room.at("linux").session.driver_of(MAIN), None);
 }
 
+// ---- a board, handed over
+
+/// The boards that came to `name`: from whom, what they are called, their bytes.
+fn boards(room: &mut Room, name: &str) -> Vec<(String, String, Vec<u8>)> {
+    let events = std::mem::take(&mut room.at(name).events);
+    events
+        .into_iter()
+        .filter_map(|e| match e {
+            SessionEvent::Gift { who, name, bytes } => Some((who.user, name, bytes)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_own_computer_gets_a_board_at_once_and_a_person_after_a_yes() {
+    let mut room = desk();
+    let (linux, ben) = (MockNet::key("linux"), MockNet::key("ben"));
+    let board: Vec<u8> = (0..2_000_000u32).map(|i| (i % 253) as u8).collect();
+    room.does("mac", |s, now| assert_eq!(s.give(now, &linux, "Parser", board.clone()), Given::Offered));
+    room.run(1_000);
+    assert_eq!(boards(&mut room, "linux"), vec![("mac".to_string(), "Parser".to_string(), board.clone())]);
+    assert!(room.at("mac").events.iter().any(|e| matches!(e, SessionEvent::GiftTaken(who) if who.user == "linux")));
+
+    room.does("mac", |s, now| assert_eq!(s.give(now, &ben, "Par\u{202E}ser", board.clone()), Given::Offered));
+    room.does("mac", |s, now| assert_eq!(s.give(now, &linux, "another", board.clone()), Given::OneIsUnderWay));
+    let asked = room.at("ben").session.questions();
+    assert!(matches!(asked.as_slice(), [Question::Gift { who, name, size: 2_000_000 }] if who.user == "mac" && name == "Parser"), "{asked:?}");
+    assert_eq!(room.at("mac").session.giving(), Some((ben.as_str(), None)));
+    assert!(boards(&mut room, "ben").is_empty(), "nothing before the yes");
+    room.does("ben", |s, now| s.answer_gift(now, true));
+    room.run(1_000);
+    assert_eq!(boards(&mut room, "ben").len(), 1);
+    assert_eq!(room.at("mac").session.giving(), None);
+}
+
+#[test]
+fn a_board_that_is_not_wanted_or_breaks_off_is_told_and_nothing_of_it_stays() {
+    let mut room = desk();
+    let ben = MockNet::key("ben");
+    let board = vec![7u8; 8_000_000];
+    let told = |room: &mut Room, what: fn(&SessionEvent) -> bool| std::mem::take(&mut room.at("mac").events).iter().filter(|e| what(e)).count();
+    room.does("mac", |s, now| assert_eq!(s.give(now, &ben, "a", board.clone()), Given::Offered));
+    room.does("ben", |s, now| s.answer_gift(now, false));
+    assert_eq!(told(&mut room, |e| matches!(e, SessionEvent::GiftRefused(_))), 1);
+    // nobody answers
+    room.does("mac", |s, now| assert_eq!(s.give(now, &ben, "b", board.clone()), Given::Offered));
+    room.run(GIFT_OFFER_MS + 1_000);
+    assert_eq!(told(&mut room, |e| matches!(e, SessionEvent::GiftRefused(_))), 1);
+    assert!(room.at("ben").session.questions().is_empty());
+    // he leaves in the middle of it
+    room.does("mac", |s, now| assert_eq!(s.give(now, &ben, "c", board.clone()), Given::Offered));
+    let now = room.now;
+    room.at("ben").session.answer_gift(now, true);
+    room.run(30);
+    assert!(room.at("ben").session.getting().is_some_and(|(_, percent)| percent < 100));
+    let now = room.now;
+    room.net.kill_connections(now, "ben");
+    room.run(50);
+    assert_eq!(told(&mut room, |e| matches!(e, SessionEvent::GiftLost(_))), 1);
+    assert!(room.at("mac").session.giving().is_none() && room.at("ben").session.getting().is_none());
+    assert!(boards(&mut room, "ben").is_empty());
+    assert_eq!(room.at("mac").session.give(0, &ben, "too large", vec![0; MAX_GIFT_BYTES + 1]), Given::NotThisSize);
+    assert_eq!(room.at("mac").session.give(0, "nobody", "x", vec![1]), Given::NotHere);
+}
+
+#[test]
+fn a_person_does_not_offer_boards_again_and_again() {
+    let mut room = desk();
+    let ben = MockNet::key("ben");
+    let mut asked = 0;
+    for _ in 0..8 {
+        room.does("mac", |s, now| assert_eq!(s.give(now, &ben, "x", vec![1; 10]), Given::Offered));
+        asked += room.at("ben").session.questions().len();
+        room.does("mac", |s, now| s.stop_giving(now));
+    }
+    assert_eq!(asked, MAX_OFFERS);
+}
+
 // ---- who does not keep to the rules
 
 /// Ben showed a page on Anna's screen, and read on himself. "Follow" goes to her page although it was his move that brought her there.
@@ -773,6 +852,44 @@ fn a_member_that_does_not_hold_the_screen_cannot_show_a_page_on_it() {
     room.run(100);
     let shown = room.shown("anna").len();
     assert!((1..=ORDERS_PER_SECOND).contains(&shown), "{shown}");
+}
+
+/// A member that offers one board and sends another, sends what nobody asked for, or asks for the same stretch for ever.
+#[test]
+fn a_member_that_cheats_with_a_board_gets_nothing_in_and_nothing_out_for_ever() {
+    let mut room = Room::of(&["anna"]);
+    let (anna, key) = (MockNet::key("anna"), MockNet::key("eve"));
+    let mut eve = Rude::dials(&mut room, "eve", "anna");
+    eve.greets(&mut room, "azul");
+    let number = [9u8; 32];
+    eve.says(&mut room, &Talk::Ask { promise: promise_of(&number, &key, &anna) });
+    eve.says(&mut room, &Talk::Reveal { number });
+    room.does("anna", |s, now| s.answer(now, &key, Answer::Person));
+    eve.says(&mut room, &Talk::Yes { own: true });
+    let offered = vec![1u8; 100];
+    let offer = |gift: u32, size: u32| Talk::Offer { gift, name: "x".to_string(), size, hash: hash_of(&offered) };
+    // before the yes nothing is taken
+    eve.says(&mut room, &offer(1, 100));
+    eve.says(&mut room, &Talk::Part { gift: 1, from: 0, bytes: offered.clone() });
+    room.does("anna", |s, now| s.answer_gift(now, true));
+    // and then something else is sent than was offered
+    eve.says(&mut room, &Talk::Part { gift: 1, from: 0, bytes: vec![2u8; 100] });
+    assert!(room.at("anna").session.getting().is_none());
+    // a size that is none
+    eve.says(&mut room, &offer(2, u32::MAX));
+    eve.says(&mut room, &offer(3, 0));
+    assert!(room.at("anna").session.questions().is_empty());
+    assert!(boards(&mut room, "anna").is_empty());
+    // Anna hands her one, and she asks for its beginning again and again
+    room.does("anna", |s, now| assert_eq!(s.give(now, &key, "mine", vec![3; 5_000_000]), Given::Offered));
+    let gift = eve.hears(&room).into_iter().find_map(|t| if let Talk::Offer { gift, .. } = t { Some(gift) } else { None }).expect("an offer");
+    let mut parts = 0;
+    for _ in 0..20 {
+        eve.says(&mut room, &Talk::Want { gift, from: 0 });
+        parts += eve.hears(&room).iter().filter(|t| matches!(t, Talk::Part { .. })).count();
+    }
+    assert!(parts <= crate::limits::GIFT_STRETCH_PARTS, "{parts}");
+    assert!(room.at("anna").session.giving().is_none());
 }
 
 #[test]

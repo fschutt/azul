@@ -5,7 +5,7 @@
 //! - [`journal`]: sign-outs and passkeys, the same on every server after a round of [`share`].
 //! - [`throttle`], [`people`], [`idp`], [`mail`]: the ways to sign in and what bounds them.
 //! - [`front`]: the requests under `/_azl/auth/`, `/_azl/azl.js`, and the gate in front of the paths that need a sign-in.
-//! - [`owner`]: the commands of the owner's computer.
+//! - [`owner`]: the commands of the owner's computer, and `known`: what it knows of a site when a server is silent.
 //!
 //! A visitor who has signed in has a session in the cookie `__Host-azl-session` (`Secure`, `HttpOnly`, `SameSite=Lax`): no script reads it.
 //! The page asks for a token with it (`azl.js` does), which lives fifteen minutes and goes to the relay in `Authorization`. The relay takes
@@ -20,6 +20,8 @@ pub mod command;
 pub mod front;
 pub mod idp;
 pub mod journal;
+#[cfg(feature = "install")]
+pub mod known;
 pub mod mail;
 pub mod owner;
 pub mod page;

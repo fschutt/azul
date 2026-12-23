@@ -9,6 +9,11 @@
 #![cfg(feature = "test-support")]
 #![allow(unused_imports, dead_code)]
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
+
 mod common;
 mod envelope_common;
 
@@ -823,7 +828,7 @@ fn c12_the_alg_table_equals_the_seven_rows_of_the_plan() {
 }
 
 /// The table against the plan's own text (R7 of the W1 rules: the plan is found through
-/// `AZLIN_PLAN_MD`, else next to the azul checkout; absent and `AZLIN_PLAN_MD` unset is a skip,
+/// `AZLIN_PLAN_MD`, else next to the azul checkout; absent and `AZLIN_PLAN_MD` unset leaves the test out,
 /// absent and set is a failure).
 #[test]
 fn c12_the_alg_table_matches_the_plan_text() {
@@ -841,7 +846,7 @@ fn c12_the_alg_table_matches_the_plan_text() {
                 "AZLIN_PLAN_MD is set and {} cannot be read: {e}",
                 path.display()
             );
-            println!("SKIPPED: plan not present");
+            leave_out(Needs::Plan, "azul-apps is not beside this checkout");
             return;
         }
     };

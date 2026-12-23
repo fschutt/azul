@@ -281,6 +281,14 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         runner.refuse_functions(&why);
     }
     let server = Arc::new(server::Server::spawn(Arc::clone(&runner), listener, socket.clone()));
+    if let Some(watched) = crate::watchdog::Watched::of(&|name| std::env::var(name).ok(), std::process::id()) {
+        let socket = socket.clone();
+        // It ends with the process: systemd asks no more once the service stops.
+        thread::Builder::new()
+            .name("azrun-watchdog".to_string())
+            .spawn(move || watched.run(&std::sync::atomic::AtomicBool::new(false), &mut || crate::client::call(&socket, "GET", "/v1/state", &[], b"", std::time::Duration::from_secs(10)).is_ok()))
+            .map_err(|error| format!("azrun serve: the thread for the watchdog of systemd: {error}"))?;
+    }
     // drop: a runner whose log is closed still runs its apps, and `azrun state` says the walls too
     let _ = writeln!(out, "azrun: walls of the apps: {}", runner.walls().sentence());
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());

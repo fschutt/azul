@@ -42,15 +42,25 @@ fn a_failed_check_is_failed_unless_the_device_says_locked_out_or_not_enrolled() 
 fn an_item_that_is_gone_while_its_meta_record_stays_is_invalidated() {
     assert_eq!(after_unlock(ERR_SEC_ITEM_NOT_FOUND, DeviceState::Ready, true), Outcome::Invalidated);
     assert_eq!(after_unlock(ERR_SEC_ITEM_NOT_FOUND, DeviceState::Ready, false), Outcome::NotFound);
-    assert_eq!(after_plain_read(ERR_SEC_ITEM_NOT_FOUND, true), Outcome::Invalidated);
-    assert_eq!(after_plain_read(ERR_SEC_ITEM_NOT_FOUND, false), Outcome::NotFound);
+    assert_eq!(after_plain_read(ERR_SEC_ITEM_NOT_FOUND, true, Interaction::Quiet), Outcome::Invalidated);
+    assert_eq!(after_plain_read(ERR_SEC_ITEM_NOT_FOUND, false, Interaction::Quiet), Outcome::NotFound);
 }
 
 #[test]
 fn a_sheet_that_was_forbidden_is_would_prompt_not_denied() {
     assert_eq!(after_unlock(ERR_SEC_INTERACTION_NOT_ALLOWED, DeviceState::Ready, true), Outcome::WouldPrompt);
     for status in [ERR_SEC_INTERACTION_NOT_ALLOWED, ERR_SEC_AUTH_FAILED, ERR_SEC_USER_CANCELED] {
-        assert_eq!(after_plain_read(status, true), Outcome::WouldPrompt, "{status}: a protected item is not read without the check");
+        assert_eq!(after_plain_read(status, true, Interaction::Quiet), Outcome::WouldPrompt, "{status}: a protected item is not read without the check");
+    }
+}
+
+/// The dialog of the login keychain was on the screen: its end is the person's answer, not "somebody would have to be asked".
+#[test]
+fn the_answer_to_a_dialog_of_the_keychain_is_told() {
+    for interaction in [Interaction::Dialogs, Interaction::UserCheck] {
+        assert_eq!(after_plain_read(ERR_SEC_USER_CANCELED, false, interaction), Outcome::Cancelled);
+        assert_eq!(after_plain_read(ERR_SEC_AUTH_FAILED, false, interaction), Outcome::Failed);
+        assert_eq!(after_plain_read(ERR_SEC_INTERACTION_NOT_ALLOWED, false, interaction), Outcome::WouldPrompt);
     }
 }
 
@@ -60,14 +70,14 @@ fn a_sheet_that_was_forbidden_is_would_prompt_not_denied() {
 fn no_status_of_the_user_check_is_denied() {
     for status in [ERR_SEC_USER_CANCELED, ERR_SEC_AUTH_FAILED, ERR_SEC_INTERACTION_NOT_ALLOWED, ERR_SEC_ITEM_NOT_FOUND, ERR_SEC_PARAM] {
         assert_ne!(after_unlock(status, DeviceState::Ready, true), Outcome::Denied, "{status}");
-        assert_ne!(after_plain_read(status, true), Outcome::Denied, "{status}");
+        assert_ne!(after_plain_read(status, true, Interaction::Quiet), Outcome::Denied, "{status}");
     }
 }
 
 #[test]
 fn a_build_that_cannot_bind_items_is_unavailable() {
     assert_eq!(after_unlock(ERR_SEC_MISSING_ENTITLEMENT, DeviceState::Ready, false), Outcome::Unavailable);
-    assert_eq!(after_plain_read(ERR_SEC_MISSING_ENTITLEMENT, false), Outcome::Unavailable);
+    assert_eq!(after_plain_read(ERR_SEC_MISSING_ENTITLEMENT, false, Interaction::Quiet), Outcome::Unavailable);
     assert_eq!(after_store(ERR_SEC_MISSING_ENTITLEMENT, true, DeviceState::Ready), Outcome::Unavailable);
     assert_eq!(after_unlock(ERR_SEC_NOT_AVAILABLE, DeviceState::Ready, false), Outcome::Unavailable);
 }
@@ -75,7 +85,7 @@ fn a_build_that_cannot_bind_items_is_unavailable() {
 #[test]
 fn an_unknown_status_is_an_error_whatever_the_device_says() {
     assert_eq!(after_unlock(-9999, DeviceState::Ready, true), Outcome::Error);
-    assert_eq!(after_plain_read(-9999, false), Outcome::Error);
+    assert_eq!(after_plain_read(-9999, false, Interaction::Quiet), Outcome::Error);
     assert_eq!(after_store(-9999, false, DeviceState::Ready), Outcome::Error);
 }
 

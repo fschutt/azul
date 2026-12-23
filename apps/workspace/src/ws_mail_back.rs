@@ -82,8 +82,7 @@ struct ReadOnly(Arc<dyn KeyringStore>);
 
 impl KeyringStore for ReadOnly {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        // the entries are AzDrive's: they stay where they are, so an AzDrive of the time before finds them too
-        self.0.look(key)
+        self.0.get(key)
     }
 
     fn set(&self, _key: &str, _secret: &str) -> Result<(), KeyringError> {
@@ -142,6 +141,18 @@ fn name_the_pill_folder() {
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join("AzWorkspace").join("analysis"));
     azul_storage::crypto::codec::set_analysis_marker_dir(folder);
+}
+
+/// The Azlin drive `ask`, opened with the sign-in that AzDrive keeps on this computer. The keyring is only read. Blocking.
+///
+/// # Errors
+///
+/// This computer has no sign-in or no key of the drive, or the storage did not answer.
+pub(crate) fn open_drive(keyring: &Arc<dyn KeyringStore>, ask: &CopyAsk) -> Outcome<Arc<dyn Drive>> {
+    let keyring: Arc<dyn KeyringStore> = Arc::new(ReadOnly(keyring.clone()));
+    let session = session_of(keyring.as_ref(), ask)?;
+    name_the_pill_folder();
+    mail_drive::open(&session, None, Box::new(AzulTransport::azlin("AzWorkspace")), keyring).map_err(|e| drive_words(&e))
 }
 
 impl MailCopies for DriveCopies {

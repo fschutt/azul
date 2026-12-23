@@ -30,12 +30,13 @@ use std::{
 use azlin_sdt::rng::{OsRng, Rng};
 
 use crate::{
-    gate::Denied,
+    gate::{Denied, Permit},
     http::{self, Framing, ReadError, Request},
     instance::Instance,
     logs,
     mounts,
     runner::Runner,
+    stands::Stands,
 };
 
 /// The answers of an app may have a longer head than the requests of a visitor.
@@ -225,8 +226,8 @@ pub fn is_own_header(name: &str) -> bool {
     name.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("x-azrun-"))
 }
 
-pub(crate) fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>) {
-    let mut headers = vec![("Content-Type", "text/plain; charset=utf-8".to_string()), (REFUSAL_HEADER, "yes".to_string())];
+pub(crate) fn refuse(writer: &mut dyn Write, status: u16, text: &str, retry_after: Option<u64>, app: Stands) {
+    let mut headers = vec![("Content-Type", "text/plain; charset=utf-8".to_string()), (REFUSAL_HEADER, app.word().to_string())];
     if let Some(seconds) = retry_after {
         headers.push(("Retry-After", seconds.to_string()));
     }
@@ -451,13 +452,49 @@ fn answer_file(instance: &Instance, request: &Request, found: MountFile, writer:
     instance.logs().line("request", &format!("{id} {} {} {status} {}ms {sent}B v{} (mount file)", request.method, request.path(), started.elapsed().as_millis(), instance.plan.version));
 }
 
+/// A request that may go to the app now.
+struct Admitted {
+    permit: Permit,
+    port: u16,
+}
+
+/// Why a request got no place in the app.
+enum Turned {
+    QueueFull,
+    Busy,
+    /// The app started again while the request was in the queue, and is not ready yet.
+    Restarting,
+}
+
+/// Waits for a place in the app. When the app starts again meanwhile, the request gives its place back, so that the start is not held up, and
+/// waits `patience` for the new process.
+fn place_in(instance: &Instance, patience: Duration) -> Result<Admitted, Turned> {
+    let limits = &instance.plan.run.limits;
+    let queue = usize::try_from(limits.queue).unwrap_or(usize::MAX);
+    let until = Instant::now() + patience;
+    loop {
+        let permit = instance.gate().acquire(1, queue, Duration::from_secs(limits.queue_seconds)).map_err(|denied| match denied {
+            Denied::QueueFull => Turned::QueueFull,
+            Denied::Waited => Turned::Busy,
+        })?;
+        if let Some(port) = instance.port() {
+            return Ok(Admitted { permit, port });
+        }
+        drop(permit);
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || instance.wait_ready(left).is_err() {
+            return Err(Turned::Restarting);
+        }
+    }
+}
+
 /// Serves one request of a visitor. The answer is written to `writer`; `reader` holds the body. Returns whether the body of the
 /// request was read to its end (when it was not, the caller reads and drops what is left before it closes the connection).
 pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
     let started = Instant::now();
     let limits = &runner.context().limits;
     let Some(site) = request.header("X-Azrun-Site") else {
-        refuse(writer, 400, "the request has no X-Azrun-Site header", None);
+        refuse(writer, 400, "the request has no X-Azrun-Site header", None, Stands::NotKnown);
         return false;
     };
     let version = match request.header("X-Azrun-Version") {
@@ -465,22 +502,24 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         Some(text) => match text.parse::<u64>() {
             Ok(number) => Some(number),
             Err(_) => {
-                refuse(writer, 400, "X-Azrun-Version is the number of a version", None);
+                refuse(writer, 400, "X-Azrun-Version is the number of a version", None, Stands::NotKnown);
                 return false;
             }
         },
     };
-    let instance = match runner.lookup(site, version) {
+    let patience = if request.header(crate::bridge::PATIENT).is_some() { Duration::from_secs(limits.start_wait_seconds) } else { Duration::ZERO };
+    let instance = match runner.lookup_patiently(site, version, patience) {
         Ok(instance) => instance,
         Err(refusal) => {
-            refuse(writer, refusal.status, &refusal.text, refusal.retry_after);
+            refuse(writer, refusal.status, &refusal.text, refusal.retry_after, refusal.app);
             return false;
         }
     };
+    let stands = || instance.state().stands();
     let framing = match http::framing(&request.headers) {
         Ok(framing) => framing,
         Err(why) => {
-            refuse(writer, 400, why, None);
+            refuse(writer, 400, why, None, stands());
             return false;
         }
     };
@@ -491,7 +530,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         }
         if is_elsewhere(&instance, request) {
             // The mark lets the proxy ask the next server: the file may be on its way here.
-            refuse(writer, 404, "there is no such file", None);
+            refuse(writer, 404, "there is no such file", None, stands());
             return true;
         }
     }
@@ -502,7 +541,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     let too_large = format!("the body is over {} MiB, the limit of this site", run_limits.body_mb);
     if framing != Framing::None && request.header("Expect").is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
         if matches!(framing, Framing::Fixed(length) if length > body_cap) {
-            refuse(writer, 413, &too_large, None);
+            refuse(writer, 413, &too_large, None, stands());
             return false;
         }
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
@@ -516,10 +555,10 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     };
     if let Err(error) = read {
         match error {
-            ReadError::BodyTooLarge => refuse(writer, 413, &too_large, None),
-            ReadError::Bad(why) => refuse(writer, 400, why, None),
-            ReadError::Io(_) if spool.failed.is_some() => refuse(writer, 507, &format!("the runner cannot keep the body of the request: {}", spool.failed.as_deref().unwrap_or("")), Some(30)),
-            error if error.is_timeout() => refuse(writer, 408, "the body of the request did not arrive in time", None),
+            ReadError::BodyTooLarge => refuse(writer, 413, &too_large, None, stands()),
+            ReadError::Bad(why) => refuse(writer, 400, why, None, stands()),
+            ReadError::Io(_) if spool.failed.is_some() => refuse(writer, 507, &format!("the runner cannot keep the body of the request: {}", spool.failed.as_deref().unwrap_or("")), Some(30), stands()),
+            error if error.is_timeout() => refuse(writer, 408, "the body of the request did not arrive in time", None, stands()),
             _ => {}
         }
         return false;
@@ -527,40 +566,40 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     let inflight = match instance.admit() {
         Ok(inflight) => inflight,
         Err(refusal) => {
-            refuse(writer, refusal.status, &refusal.text, refusal.retry_after);
+            refuse(writer, refusal.status, &refusal.text, refusal.retry_after, refusal.app);
             return true;
         }
     };
-    let queue = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
-    let permit = match instance.gate().acquire(1, queue, Duration::from_secs(run_limits.queue_seconds)) {
-        Ok(permit) => permit,
-        Err(why) => {
-            let text = if why == Denied::QueueFull { "the app is busy and its queue is full: try again in a moment" } else { "the app is busy: try again in a moment" };
-            refuse(writer, 503, text, Some(5));
+    let Admitted { permit, port } = match place_in(&instance, patience) {
+        Ok(admitted) => admitted,
+        Err(turned) => {
+            let (text, app) = match turned {
+                Turned::QueueFull => ("the app is busy and its queue is full: try again in a moment", Stands::Started),
+                Turned::Busy => ("the app is busy: try again in a moment", Stands::Started),
+                Turned::Restarting => ("the app is restarting: try again in a moment", stands()),
+            };
+            refuse(writer, 503, text, Some(5), app);
             return true;
         }
-    };
-    let Some(port) = instance.port() else {
-        refuse(writer, 503, "the app is restarting: try again in a moment", Some(5));
-        return true;
     };
     let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
     let mut head_sent = false;
     let outcome = exchange(&instance, request, &id, &mut spool, port, writer, deadline, limits.head_bytes, &mut head_sent);
+    // Before the place is free: the next one in the queue must not be given to a process that hangs.
+    if matches!(&outcome, Ok(Done { restart: true, .. }) | Err(Failure { restart: true, .. })) {
+        instance.restart("a request ran over its time");
+    }
     drop(permit);
     drop(inflight);
     let done = match outcome {
         Ok(done) => done,
         Err(failure) => {
             if !head_sent {
-                refuse(writer, failure.status, &failure.text, failure.retry_after);
+                refuse(writer, failure.status, &failure.text, failure.retry_after, stands());
             }
             Done { status: failure.status, bytes: 0, note: Some(failure.text), restart: failure.restart }
         }
     };
-    if done.restart {
-        instance.restart("a request ran over its time");
-    }
     let mut line = format!("{id} {} {} {} {}ms {}B v{}", request.method, request.path(), done.status, started.elapsed().as_millis(), done.bytes, instance.plan.version);
     if let Some(note) = done.note {
         line.push_str(&format!(" ({note})"));

@@ -165,6 +165,15 @@ pub(crate) const fn state_is_raised(
     }
 }
 
+/// The two states a drag gives to nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragState {
+    /// `:dragging`: the node that is dragged.
+    Dragging,
+    /// `:drag-over`: the node it would be dropped on.
+    DragOver,
+}
+
 /// Result of a restyle operation, indicating what needs to be updated
 #[derive(Debug, Clone, Default)]
 pub struct RestyleResult {
@@ -192,6 +201,28 @@ impl RestyleResult {
     #[must_use]
     pub fn has_changes(&self) -> bool {
         !self.changed_nodes.is_empty()
+    }
+
+    /// Takes in the properties a change of state gave some nodes, and what they ask for: a layout, a list, or neither
+    /// (`gpu_only_changes`, which starts as `true`).
+    fn take_in(&mut self, changes: RestyleNodes) {
+        for (node_id, props) in changes {
+            for change in &props {
+                let prop_type = change.current_prop.get_type();
+                // Counted as a member of a line, where a font or text property moves the text (`IfcOnly`).
+                let scope = prop_type.relayout_scope(true);
+                self.max_relayout_scope = self.max_relayout_scope.max(scope);
+                if scope != RelayoutScope::None {
+                    self.needs_layout = true;
+                    self.gpu_only_changes = false;
+                }
+                if !prop_type.is_gpu_only_property() {
+                    self.gpu_only_changes = false;
+                }
+                self.needs_display_list = true;
+            }
+            self.changed_nodes.entry(node_id).or_default().extend(props);
+        }
     }
 
     /// Merge another `RestyleResult` into this one
@@ -3180,28 +3211,34 @@ impl StyledDom {
             gpu_only_changes: true,
             ..RestyleResult::default()
         };
-        for (node_id, props) in self.restyle_nodes_focus_visible(&[node], visible) {
-            for change in &props {
-                let prop_type = change.current_prop.get_type();
-                let scope = prop_type.relayout_scope(true);
-                if scope > result.max_relayout_scope {
-                    result.max_relayout_scope = scope;
-                }
-                if scope != RelayoutScope::None {
-                    result.needs_layout = true;
-                    result.gpu_only_changes = false;
-                }
-                if !prop_type.is_gpu_only_property() {
-                    result.gpu_only_changes = false;
-                }
-                result.needs_display_list = true;
-            }
-            result
-                .changed_nodes
-                .entry(node_id)
-                .or_default()
-                .extend(props);
-        }
+        let changes = self.restyle_nodes_focus_visible(&[node], visible);
+        result.take_in(changes);
+        self.hand_down(&result);
+        result
+    }
+
+    /// `node` takes or drops a state of the drag, as [`Self::restyle_on_state_change`] does it for the pointer and the focus.
+    #[must_use]
+    pub fn restyle_on_drag_state(&mut self, node: NodeId, state: DragState, on: bool) -> RestyleResult {
+        let changes = match state {
+            DragState::Dragging => self.restyle_nodes_state(
+                &[node],
+                on,
+                |node_state, val| node_state.dragging = val,
+                azul_css::dynamic_selector::PseudoStateType::Dragging,
+            ),
+            DragState::DragOver => self.restyle_nodes_state(
+                &[node],
+                on,
+                |node_state, val| node_state.drag_over = val,
+                azul_css::dynamic_selector::PseudoStateType::DragOver,
+            ),
+        };
+        let mut result = RestyleResult {
+            gpu_only_changes: true,
+            ..RestyleResult::default()
+        };
+        result.take_in(changes);
         self.hand_down(&result);
         result
     }
@@ -3227,37 +3264,13 @@ impl StyledDom {
             gpu_only_changes: true,
             ..RestyleResult::default()
         };
-        let mut process = |changes: RestyleNodes, result: &mut RestyleResult| {
-            for (node_id, props) in changes {
-                for change in &props {
-                    let prop_type = change.current_prop.get_type();
-                    let scope = prop_type.relayout_scope(true);
-                    if scope > result.max_relayout_scope {
-                        result.max_relayout_scope = scope;
-                    }
-                    if scope != RelayoutScope::None {
-                        result.needs_layout = true;
-                        result.gpu_only_changes = false;
-                    }
-                    if !prop_type.is_gpu_only_property() {
-                        result.gpu_only_changes = false;
-                    }
-                    result.needs_display_list = true;
-                }
-                result
-                    .changed_nodes
-                    .entry(node_id)
-                    .or_default()
-                    .extend(props);
-            }
-        };
         if let Some(old) = lost {
             let changes = self.restyle_nodes_seat_focus(&[old], false);
-            process(changes, &mut result);
+            result.take_in(changes);
         }
         if let Some(new) = gained {
             let changes = self.restyle_nodes_seat_focus(&[new], true);
-            process(changes, &mut result);
+            result.take_in(changes);
         }
         self.hand_down(&result);
         result
@@ -3632,56 +3645,18 @@ impl StyledDom {
             ..RestyleResult::default()
         };
 
-        // Helper closure to merge changes and analyze property categories
-        let mut process_changes = |changes: RestyleNodes| {
-            for (node_id, props) in changes {
-                for change in &props {
-                    let prop_type = change.current_prop.get_type();
-
-                    // Conservatively pass `node_is_ifc_member = true` so font/text property
-                    // changes yield `IfcOnly` instead of `None`.
-                    let scope = prop_type.relayout_scope(/* node_is_ifc_member */ true);
-
-                    // Track the highest scope seen
-                    if scope > result.max_relayout_scope {
-                        result.max_relayout_scope = scope;
-                    }
-
-                    // Any scope above None triggers layout
-                    if scope != RelayoutScope::None {
-                        result.needs_layout = true;
-                        result.gpu_only_changes = false;
-                    }
-
-                    // Check if this is a GPU-only property
-                    if !prop_type.is_gpu_only_property() {
-                        result.gpu_only_changes = false;
-                    }
-
-                    // Any visual change needs display list update (unless GPU-only)
-                    result.needs_display_list = true;
-                }
-
-                result
-                    .changed_nodes
-                    .entry(node_id)
-                    .or_default()
-                    .extend(props);
-            }
-        };
-
         // 1. Process focus changes
         if let Some(focus) = focus_changes {
             if let Some(old) = focus.lost_focus {
                 // A node that loses focus loses its seen focus with it.
                 let changes = self.restyle_nodes_focus_visible(&[old], false);
-                process_changes(changes);
+                result.take_in(changes);
                 let changes = self.restyle_nodes_focus(&[old], false);
-                process_changes(changes);
+                result.take_in(changes);
             }
             if let Some(new) = focus.gained_focus {
                 let changes = self.restyle_nodes_focus(&[new], true);
-                process_changes(changes);
+                result.take_in(changes);
             }
         }
         // `:focus-within` follows the focus up the tree: the chain the focus
@@ -3691,11 +3666,11 @@ impl StyledDom {
             let (dropped, taken) = self.focus_within_change(lost, gained);
             if !dropped.is_empty() {
                 let changes = self.restyle_nodes_focus_within(&dropped, false);
-                process_changes(changes);
+                result.take_in(changes);
             }
             if !taken.is_empty() {
                 let changes = self.restyle_nodes_focus_within(&taken, true);
-                process_changes(changes);
+                result.take_in(changes);
             }
         }
 
@@ -3703,11 +3678,11 @@ impl StyledDom {
         if let Some(hover) = hover_changes {
             if !hover.left_nodes.is_empty() {
                 let changes = self.restyle_nodes_hover(&hover.left_nodes, false);
-                process_changes(changes);
+                result.take_in(changes);
             }
             if !hover.entered_nodes.is_empty() {
                 let changes = self.restyle_nodes_hover(&hover.entered_nodes, true);
-                process_changes(changes);
+                result.take_in(changes);
             }
         }
 
@@ -3715,11 +3690,11 @@ impl StyledDom {
         if let Some(active) = active_changes {
             if !active.deactivated.is_empty() {
                 let changes = self.restyle_nodes_active(&active.deactivated, false);
-                process_changes(changes);
+                result.take_in(changes);
             }
             if !active.activated.is_empty() {
                 let changes = self.restyle_nodes_active(&active.activated, true);
-                process_changes(changes);
+                result.take_in(changes);
             }
         }
 

@@ -118,6 +118,11 @@ impl Wizard {
         }
     }
 
+    /// Whether a package manager of this computer can bring the apps: one that this program may run.
+    pub(crate) fn has_manager(&self) -> bool {
+        self.package_manager.is_some_and(|pm| !pm.runs_as_root())
+    }
+
     /// The apps the ticks pick.
     pub(crate) fn selected(&self) -> Vec<&'static AppEntry> {
         self.components
@@ -528,7 +533,8 @@ fn can_go_back(step: Step) -> bool {
 /// Opens the install over the page: a new run of the wizard on its first step. Not on a phone, which installs no
 /// apps.
 pub(crate) fn open(m: &mut Manager) {
-    if !crate::can_install(m) || m.install_open {
+    let way = crate::install_way(m);
+    if way == crate::InstallWay::NotHere || m.install_open {
         return;
     }
     // an install that runs is shown again, not started over
@@ -541,6 +547,9 @@ pub(crate) fn open(m: &mut Manager) {
     if std::mem::take(&mut m.install_unseen) {
         m.install_open = true;
         println!("AZWORKSPACE_SCREEN wizard");
+        return;
+    }
+    if way != crate::InstallWay::Open {
         return;
     }
     let package_manager = m.wizard.package_manager;
@@ -822,7 +831,7 @@ mod tests {
         m.wizard.progress.finished = true;
         m.install_unseen = true;
         open(&mut m);
-        if crate::can_install(&m) {
+        if crate::install_way(&m) != crate::InstallWay::NotHere {
             assert!(m.install_open && !m.install_unseen);
             assert_eq!((m.wizard.step, m.wizard.progress.failed), (Step::Installing, 3), "the run is shown, not started over");
         }

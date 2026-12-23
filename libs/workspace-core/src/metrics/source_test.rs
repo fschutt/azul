@@ -11,7 +11,7 @@ use super::{
     source_domains::{days_until, role_code, samples_of, DomainsSource, Expiry, NoExpiry, RdapExpiry},
     source_drive::{self, DriveSource},
     source_mail::{self, MailSource},
-    source_other::{NoPages, NoRunners, NoStorage, PageReading, PagesApi, PagesSource, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WorkspaceSource},
+    source_other::{page_readings, runner_readings, NoPages, NoRunners, NoStorage, PageReading, PagesApi, PagesSource, Reach, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WorkspaceSource},
     source_server::{self, Sampler, ServerSource},
     testkit::{ok, target, FakeSsh, Ports, NOW},
 };
@@ -19,6 +19,9 @@ use crate::{
     admin_model::sample,
     dns::{Kind as Dns, StaticDns},
     dns_records::{Expected, Need, Role, State},
+    mesh::{Machine, MachineKind, MachineState, UpdateState},
+    runs::{Run, RunJob, RunState},
+    site_day::{Certificate, SiteDay},
     words::{Outcome, Words},
 };
 
@@ -324,7 +327,7 @@ struct SomePages;
 
 impl PagesApi for SomePages {
     fn read(&self) -> Outcome<Vec<PageReading>> {
-        Ok(vec![PageReading { name: "docs".to_string(), up: false, cert_days: Some(20.0), response_ms: None, served: Some(1000) }])
+        Ok(vec![PageReading { name: "docs".to_string(), up: false, cert_days: Some(20.0), response_ms: None, per_minute: Some(12.5) }])
     }
 }
 
@@ -332,7 +335,7 @@ struct SomeRunners;
 
 impl RunnersApi for SomeRunners {
     fn read(&self) -> Outcome<Vec<RunnerReading>> {
-        Ok(vec![RunnerReading { name: "r1".to_string(), online: true, queue: 3, job_seconds: Some(61.0), failed_jobs: 2, secrets_used: 1 }])
+        Ok(vec![RunnerReading { name: "r1".to_string(), reach: Reach::Answers, queue: 3, job_seconds: Some(61.0), failed_day: 2 }])
     }
 }
 
@@ -354,6 +357,7 @@ fn pages_runners_and_storage_give_their_readings_or_say_they_are_not_set_up() {
     let runners = RunnersSource(Arc::new(SomeRunners)).collect(&ctx);
     assert_eq!(value(&runners.samples, "runner.offline", None), Some(0.0));
     assert_eq!(value(&runners.samples, "runner.queue.length", None), Some(3.0));
+    assert_eq!((value(&runners.samples, "runner.job.failed.day", None), value(&pages.samples, "pages.requests.minute", None)), (Some(2.0), Some(12.5)));
     let storage = StorageSource(Arc::new(SomeStorage(Some(200)))).collect(&ctx);
     assert_eq!(value(&storage.samples, "storage.used.pct", None), Some(25.0));
     let no_plan = StorageSource(Arc::new(SomeStorage(None))).collect(&ctx);
@@ -493,4 +497,67 @@ fn what_a_worker_fetched_is_put_in_by_the_thread_that_owns_the_history_and_the_r
     let same = source_server::backfill(&FakeSsh::says(&text), &target(), "srv-1", &mut direct, 0).unwrap();
     assert_eq!(report, same);
     assert_eq!(store.len(), direct.len());
+}
+
+#[test]
+fn the_numbers_of_the_pages_come_from_the_day_of_each() {
+    let now = 1_800_000_123;
+    let mut day = SiteDay::sample("shop.example.org", now, false);
+    let last = now - now % 300 - 300;
+    let requests: u64 = day.servers.iter().map(|server| server.steps.iter().find(|step| step.start == last).unwrap().requests).sum();
+    let read = |day: &SiteDay| page_readings(std::slice::from_ref(day), now).into_iter().next();
+    let one = read(&day).unwrap();
+    assert_eq!((one.name.as_str(), one.up, one.cert_days), ("shop.example.org", true, Some(61.0)));
+    assert_eq!(one.per_minute, Some(requests as f64 / 5.0));
+    assert!(one.response_ms.is_some_and(|ms| ms > 30.0 && ms < 60.0), "{one:?}");
+    // one server has no version of it: the other serves; none has one: down
+    day.servers[0].live = None;
+    day.servers[0].certificate = Certificate::Ended;
+    assert!(read(&day).is_some_and(|one| one.up && one.cert_days == Some(0.0)));
+    day.servers[1].live = None;
+    assert!(read(&day).is_some_and(|one| !one.up));
+    // counts that are old say nothing about now, and nobody who answered says nothing at all
+    day.servers.iter_mut().for_each(|server| server.checked = now - 7_200);
+    assert_eq!(read(&day).unwrap().per_minute, None);
+    day.servers.iter_mut().for_each(|server| server.reachable = false);
+    assert_eq!(read(&day), None);
+}
+
+#[test]
+fn every_site_of_an_answer_is_read_and_a_server_without_it_does_not_count_for_it() {
+    let answer = br#"{"proxies":[
+        {"name":"a","reachable":true,"sites":[{"host":"b.example","live":{"version":2}},{"host":"a.example","live":null}]},
+        {"name":"b","reachable":true,"sites":[{"host":"b.example","live":{"version":2}}]},
+        {"name":"c","reachable":false}]}"#;
+    let days = SiteDay::parse_all(answer).unwrap();
+    let seen: Vec<_> = days.iter().map(|day| (day.host.as_str(), day.servers.len())).collect();
+    assert_eq!(seen, [("a.example", 1), ("b.example", 2)]);
+    let up: Vec<_> = page_readings(&days, 1_800_000_000).into_iter().map(|one| (one.up, one.per_minute)).collect();
+    assert_eq!(up, [(false, None), (true, None)]);
+    assert_eq!(SiteDay::parse_all(b"no"), None);
+}
+
+#[test]
+fn the_numbers_of_the_runners_come_from_the_machines_and_the_runs() {
+    let now = 1_800_000_000;
+    let machine = |name: &str, state: MachineState| Machine { kind: MachineKind::Member, id: format!("id-{name}"), name: name.to_string(), login: String::new(), os: String::new(), arch: String::new(), version: None, update: UpdateState::Unknown, state };
+    let job = |node: &str, state: RunState, seconds: u64| RunJob { name: "test".to_string(), state, code: None, node: node.to_string(), seconds, reason: String::new() };
+    let run = |started_at: u64, jobs: Vec<RunJob>| Run { code: String::new(), title: String::new(), repository: String::new(), branch: String::new(), state: RunState::Running, started_at, seconds: 0, jobs };
+    let machines = [machine("box", MachineState::Running(1)), machine("lap", MachineState::Silent(9)), machine("far", MachineState::Unasked)];
+    let runs = [
+        run(now - 60, vec![job("box", RunState::Waiting, 0), job("box", RunState::Running, 5), job("", RunState::Failed, 7)]),
+        run(now - 600, vec![job("box", RunState::Failed, 80), job("box", RunState::Unchanged, 0), job("gone", RunState::Failed, 3)]),
+        run(now - 90_000, vec![job("box", RunState::Failed, 90)]),
+    ];
+    let one = |name: &str, reach: Reach, queue: u64, job_seconds: Option<f64>, failed_day: u64| RunnerReading { name: name.to_string(), reach, queue, job_seconds, failed_day };
+    assert_eq!(runner_readings(&machines, &runs, "desk", now), [one("box", Reach::Answers, 1, Some(80.0), 1), one("lap", Reach::Silent, 0, None, 0), one("far", Reach::NotAsked, 0, None, 0), one("desk", Reach::Answers, 0, Some(7.0), 1)]);
+    assert!(runner_readings(&[], &[], "desk", now).is_empty(), "a computer that never ran a job is no runner");
+    let ctx = Context::at(now);
+    struct Unasked;
+    impl RunnersApi for Unasked {
+        fn read(&self) -> Outcome<Vec<RunnerReading>> {
+            Ok(vec![RunnerReading { name: "far".to_string(), reach: Reach::NotAsked, queue: 0, job_seconds: None, failed_day: 0 }])
+        }
+    }
+    assert!(value(&RunnersSource(Arc::new(Unasked)).collect(&ctx).samples, "runner.offline", None).is_none(), "nobody asked it: not offline");
 }

@@ -39,6 +39,8 @@ pub(crate) enum Act {
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
+    /// Shows or hides the text typed into the field of a secret.
+    Reveal(Field),
     /// "Browse" of a path field: the dialog of the system fills it.
     Browse(Field, PathKind),
     /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
@@ -68,6 +70,7 @@ pub(crate) enum Act {
     /// "Yes, it is mine": a workspace of an earlier version belongs to the account that is signed in, as the owner with this address.
     Own(Option<String>),
     Recovery(crate::ws_recovery::RecoveryAct),
+    Team(crate::ws_team::TeamAct),
     CopyRow(String, usize),
     CopyAll(String),
     CopyZone(String),
@@ -185,7 +188,7 @@ pub(crate) enum Act {
     File(crate::ws_openfile::FileAct),
     /// The updates of the servers, and what is taken over.
     Fleet(crate::ws_fleet::FleetAct),
-    /// A button of the login screen: "Create Account", "Sign in".
+    /// A button of the login screen: "Create new account", "Log in".
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
@@ -274,6 +277,10 @@ pub(crate) enum Effect {
     PickSdt,
     /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
     Browse(PathKind),
+    /// The save dialog of the system for `text`, with `name` as the name of the file.
+    SaveAs { name: String, text: String },
+    /// The question of the system to the person at this computer (Touch ID, the password), with the reason it shows.
+    AskPerson(Words),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -292,6 +299,13 @@ pub(crate) fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) 
     ws.running += 1;
     ws.holds |= crate::ws_close::holds(&job, Some(words));
     ws.busy = Some(Busy { words: Words::new(words) });
+    out.push(Effect::Job(Box::new(job)));
+}
+
+/// Work without words at the foot: something is kept that nobody waits for. It counts, and it holds the window, as every other work does.
+pub(crate) fn work_quietly(ws: &mut Ws, job: WsJob, out: &mut Vec<Effect>) {
+    ws.running += 1;
+    ws.holds |= crate::ws_close::holds(&job, None);
     out.push(Effect::Job(Box::new(job)));
 }
 
@@ -489,6 +503,7 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
         Some(Pick::Advanced) => (None, Some(ConnectPath::Checklist)),
         None => (None, None),
     };
+    let before = crate::ws_cloudflare::company_of(ws, domain);
     if let Some(entry) = ws.workspace.domain_mut(domain) {
         if provider.is_some() {
             entry.provider = provider;
@@ -496,6 +511,9 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
         if let Some(path) = path {
             entry.path = path;
         }
+    }
+    if before != crate::ws_cloudflare::company_of(ws, domain) {
+        crate::ws_cloudflare::company_changed(ws, domain);
     }
 }
 
@@ -677,7 +695,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::Domain(name) => {
             ws.open_section(Section::Domains);
             ws.tab = 1;
-            ws.domain_open = Some(name.clone());
+            ws_cloudflare::open(ws, Some(name.clone()));
             if line.fix == Some(Fix::AddDnsRecords) {
                 look_at(ws, name, out);
             }
@@ -716,6 +734,7 @@ fn show_view(ws: &mut Ws, index: usize) {
     ws.tab = index.min(ws.views().len().saturating_sub(1));
     // A file belongs to the page it was made of.
     ws.monitor.export = None;
+    ws.readable = Field::None;
     match ws.view() {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
@@ -730,7 +749,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -793,6 +812,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
             }
         }
+        Act::Reveal(field) => ws.readable = if ws.readable == field { Field::None } else { field },
         Act::Browse(field, pick) => {
             ws.browsing = Some(field);
             out.push(Effect::Browse(pick));
@@ -804,6 +824,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Dismiss => {}
         Act::Own(address) => ws.own(address.as_deref(), &mut out),
         Act::Recovery(act) => crate::ws_recovery::reduce(ws, act, &mut out),
+        Act::Team(act) => crate::ws_team::reduce(ws, act, &mut out),
         Act::ReadKeys => {
             let _opened = ws.services.gate.open("read the saved keys");
         }
@@ -843,7 +864,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             match ws.workspace.add_domain(&typed, &ws.limits) {
                 Ok(added) => {
                     ws.drafts.domain.clear();
-                    ws.domain_open = Some(added.id.clone());
+                    ws_cloudflare::open(ws, Some(added.id.clone()));
                     ws.domain_view(&added.id);
                     ws.tab = 1;
                     ws.notice = added.notes.into_iter().next();
@@ -859,7 +880,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::OpenDomain(name) => {
-            ws.domain_open = Some(name.clone());
+            ws_cloudflare::open(ws, Some(name.clone()));
             ws.tab = 1;
             let known = ws.domain_view_of(&name).is_some_and(|v| v.discovery.is_some());
             if !known {
@@ -868,7 +889,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::BackToDomains => {
-            ws.domain_open = None;
+            ws_cloudflare::open(ws, None);
             ws.tab = 0;
         }
         Act::Discover(name) => {
@@ -921,8 +942,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::SaveZone(name) => {
             let text = ws_dns::zone_file(&name, &lines_of(ws, &name));
-            let path = ws.dir.join(advanced::zone_file_name(&name));
-            work(ws, "azworkspace-busy-save", WsJob::SaveText { path, text }, &mut out);
+            out.push(Effect::SaveAs { name: advanced::zone_file_name(&name), text });
         }
         Act::LookNow(name) => look_at(ws, &name, &mut out),
         Act::CheckLines(name) => {
@@ -978,7 +998,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 crate::ws_vm_picker::reduce(ws, crate::ws_vm_picker::VmAct::Load, &mut out);
             }
         }
-        Act::DropKey => ws.pending_key = None,
+        Act::DropKey => {
+            ws.pending_key = None;
+            ws.workspace.onboarding.typed.key = None;
+        }
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),
         Act::Next => next_page(ws, &mut out),
@@ -993,6 +1016,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Resume => {
             ws.workspace.onboarding.stopped = false;
             ws.onboarding_open = true;
+            ws.bring_typed_server();
             server_defaults(ws);
             // the key the server shows is asked for in memory only: after a restart it is read again
             if let Some(job) = ws.workspace.onboarding.server.clone().filter(|_| ws.workspace.onboarding.page == Page::Fingerprint).and_then(|id| crate::ws_jobs::check_job(ws, &id)) {
@@ -1001,32 +1025,40 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::StartAgain => {
             ws.workspace.onboarding.restart();
+            for draft in [&mut ws.drafts.server_name, &mut ws.drafts.server_host, &mut ws.drafts.server_port, &mut ws.drafts.server_user] {
+                draft.clear();
+            }
+            ws.pending_key = None;
             ws.onboard = crate::ws_onboard::Transient::default();
             ws.onboarding_open = true;
             out.push(Effect::Save);
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
         Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
-        Act::CfCheck(domain) => match ws_cloudflare::token(ws) {
-            Ok(token) => {
-                let services = ws.services.clone();
-                work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, token, services }, &mut out);
+        Act::CfCheck(domain) => {
+            match ws_cloudflare::token(ws, &domain) {
+                Ok((company, token)) => {
+                    let services = ws.services.clone();
+                    work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, company, token, services }, &mut out);
+                    ws_cloudflare::name_company(ws, company);
+                }
+                Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
-            Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
-        },
+        }
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
-            match ws_cloudflare::token(ws) {
+            match ws_cloudflare::token(ws, &domain) {
                 Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
-                Ok(token) => {
+                Ok((company, token)) => {
                     let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, token, records, replace, services }, &mut out);
+                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, company, token, records, replace, services }, &mut out);
+                    ws_cloudflare::name_company(ws, company);
                 }
                 Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
         }
         Act::CfForget(domain) => {
-            ws.drafts.cf_token.clear();
+            ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
             ws.domain_view(&domain).cf = Cf::Idle;
         }
         Act::QuickAddress => {
@@ -1184,7 +1216,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
-                ws.domain_open = None;
+                ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
+                ws_cloudflare::open(ws, None);
                 out.push(Effect::Save);
             }
             Err(words) => ws.notice = Some(words),
@@ -1265,6 +1298,12 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::RecoveryCode if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Save)),
         Field::RecoveryCode => Some(Act::Login(crate::ws_login::LoginAct::Recover)),
         Field::AccountName => Some(Act::Login(crate::ws_login::LoginAct::SaveName)),
+        Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::Join)),
+        Field::TeamFolder => match app.downcast_ref::<Manager>().map(|m| m.ws.sheet.clone()) {
+            Some(Sheet::Team(crate::ws_team::TeamSheet::Share)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
+            Some(Sheet::Team(crate::ws_team::TeamSheet::Join)) => Some(Act::Team(crate::ws_team::TeamAct::Join)),
+            _ => None,
+        },
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
@@ -1316,11 +1355,13 @@ fn signed_out_by_time(ws: &mut Ws) -> bool {
     if away && ws.suspended() {
         return true;
     }
-    if ws.login.expire_if_due(&ws.dir, now()) {
-        ws.lock();
-        return true;
+    match ws.login.pass_time(&ws.dir, now(), ws.started.elapsed()) {
+        crate::ws_login::Session::Ended => {
+            ws.lock();
+            true
+        }
+        crate::ws_login::Session::Runs | crate::ws_login::Session::None => false,
     }
-    false
 }
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
@@ -1365,6 +1406,11 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     };
     let ws = &mut guard.ws;
     if signed_out_by_time(ws) {
+        let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
+        drop(guard);
+        if let Some(job) = save {
+            ws_jobs::spawn(info, &handle, job, limits);
+        }
         return Update::RefreshDom;
     }
     // a dialog of the system can still lie over the login screen: what it answers is nobody's action
@@ -1377,7 +1423,9 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         show_row(info, &guard.ws);
     }
     let limits = guard.ws.limits.clone();
-    let save = if effects.contains(&Effect::Save) { guard.ws.take_save() } else { None };
+    let changes = effects.contains(&Effect::Save);
+    guard.ws.team.changed |= changes;
+    let save = if changes { guard.ws.take_save() } else { None };
     drop(guard);
     for effect in effects {
         match effect {
@@ -1406,6 +1454,8 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let title = azul_appkit::l10n::label("azworkspace-fleet-import");
                 let _request = azul::dialog::FileDialog::open_directory(title, azul::option::OptionString::None, handle.clone(), crate::ws_host_fleet::on_folder);
             }
+            Effect::SaveAs { name, text } => crate::ws_save::ask(&handle, &name, text),
+            Effect::AskPerson(why) => crate::ws_person::ask(info, &why),
             Effect::Say(line) => println!("{line}"),
         }
     }
@@ -1492,16 +1542,39 @@ pub(crate) fn nobody_acts(ws: &Ws) -> bool {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    if let Some(mut guard) = app.downcast_mut::<Manager>() {
-        let ws = &mut guard.ws;
-        if signed_out_by_time(ws) {
+    let Some(mut guard) = app.downcast_mut::<Manager>() else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let ws = &mut guard.ws;
+    if signed_out_by_time(ws) {
+        let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
+        drop(guard);
+        if let Some(job) = save {
+            ws_jobs::spawn(&mut info.callback_info, app, job, limits);
+        }
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if crate::ws_host_login::tick(ws, std::time::Instant::now()) {
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    // what is not on the disk is tried again, whoever sits there
+    if crate::ws_access::save_due(ws, now()) {
+        if let Some(job) = ws.take_save() {
+            let limits = ws.limits.clone();
+            drop(guard);
+            ws_jobs::spawn(&mut info.callback_info, app, job, limits);
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
-        if nobody_acts(ws) {
-            return TimerCallbackReturn::continue_unchanged();
-        }
-    } else {
-        return TimerCallbackReturn::terminate_unchanged();
+    }
+    // Also for somebody who waits to be let in: nothing else tells him.
+    let team = !ws.login.shown() && crate::ws_team::due(ws, now());
+    if !team && nobody_acts(ws) {
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    drop(guard);
+    if team {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Team(crate::ws_team::TeamAct::Look));
+        return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_site::due(&m.ws, now())) {
         let _updated = run_timed(app, &mut info.callback_info, Act::Site(crate::ws_site::SiteAct::Look));

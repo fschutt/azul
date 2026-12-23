@@ -103,7 +103,7 @@ fn prune_leaves_the_version_that_visitors_get() {
     }
     store.set_current(&names[3]).unwrap();
     let mut holder = crate::serving::Holder::take(&store).unwrap();
-    holder.tell(Some(1), Some(4));
+    holder.tell(crate::serving::Gives { live: Some((1, root_of(1))), next: Some((4, root_of(4))), share: None });
     store.prune(1, &names[3]);
     assert_eq!(store.versions(), [names[0].clone(), names[3].clone()]);
     drop(holder);

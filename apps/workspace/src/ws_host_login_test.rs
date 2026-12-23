@@ -1,6 +1,6 @@
 //! The login screen inside the window: the start asks the keyring nothing, a press opens the gate and signs in.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use azul_storage::{
     keyring::{CountingKeyring, GatedKeyring, KeyringGate},
@@ -13,7 +13,7 @@ use crate::{
     ws::Services,
     ws_actions::{reduce as reduce_act, Act},
     ws_e2e::press,
-    ws_login::Step,
+    ws_login::{Refusal, Step},
 };
 
 /// The services of a real run over a keyring that counts what it is asked, behind a closed gate: the keyring of the
@@ -66,10 +66,10 @@ fn create_new_account_opens_the_gate_keeps_the_key_and_signs_in() {
     press(&mut ws, Act::Login(LoginAct::Create));
     assert_eq!(gate.opened_by(), Some("create an account"), "the press opened the gate, before any operation");
     assert!(person.inner().names().contains(&account::ACCOUNT_KEY_NAME.to_string()));
-    assert!(!timer.inner().names().contains(&account::ACCOUNT_KEY_NAME.to_string()), "the quiet one is asked for the note of the recovery code only");
+    assert!(!timer.inner().names().contains(&account::ACCOUNT_KEY_NAME.to_string()), "the quiet one writes nothing");
     let signed = ws.login.account().expect("signed in").clone();
     assert!(!ws.login.shown());
-    assert_eq!(account::load_file(dir.path()).expect("read").map(|f| f.public.key_id), Some(signed.key_id.clone()));
+    assert_eq!(account::load_file(dir.path()).map(|f| f.public.key_id), Some(signed.key_id.clone()));
     assert!(ws.notice.is_none(), "no sentence says who signed in: {:?}", ws.notice);
     // the next start of the same device remembers the sign-in
     let (services, _gate, _person, _timer) = counted();
@@ -91,7 +91,7 @@ fn a_press_that_is_refused_keeps_the_screen_with_the_reason() {
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     press(&mut ws, Act::Login(LoginAct::LogIn));
     assert!(ws.login.shown());
-    assert!(matches!(&ws.login.step, Step::Refused(words) if words.key == "azworkspace-login-no-key"));
+    assert!(matches!(&ws.login.step, Step::Refused(Refusal::NoAccount)));
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn sign_out_closes_the_gate_forgets_the_sign_in_and_the_next_start_shows_the_log
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     press(&mut ws, Act::Login(LoginAct::Create));
     assert!(gate.is_open(), "sign-in opened the keyring gate");
-    let file = account::load_file(dir.path()).expect("read");
+    let file = account::load_file(dir.path());
     assert!(account::remembered_now(dir.path(), file.as_ref(), now).is_some(), "a sign-in is remembered");
     press(&mut ws, Act::Login(LoginAct::SignOut));
     assert!(!gate.is_open(), "sign-out closed the keyring gate");
@@ -173,7 +173,7 @@ fn a_long_suspension_signs_out_once_and_loses_no_save() {
 
     assert!(ws.suspended());
     assert!(ws.login.shown() && !gate.is_open(), "the window asks for the sign-in");
-    let file = account::load_file(dir.path()).expect("read");
+    let file = account::load_file(dir.path());
     assert!(account::remembered_now(dir.path(), file.as_ref(), azul_appkit::update::unix_now()).is_none(), "the next start asks too");
     assert!(ws.vm.sending, "an order on its way is still known: none is sent twice");
     assert!(!ws.suspended(), "the app is back, and the same absence is told once more: its work is done");
@@ -255,6 +255,7 @@ fn an_owner_whose_account_file_is_lost_signs_in_and_is_the_owner() {
     let dir = TempDir::new("login-file-lost");
     let services = owner_of(&dir);
     std::fs::remove_file(account::path_in(dir.path())).unwrap();
+    account::forget(dir.path()).unwrap();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     assert!(ws.login.shown());
     press(&mut ws, Act::Login(LoginAct::LogIn));

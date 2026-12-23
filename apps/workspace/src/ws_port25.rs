@@ -367,8 +367,7 @@ fn keep_job(ws: &Ws) -> Option<WsJob> {
 /// Writes the state (no busy line: a save is quiet).
 fn keep(ws: &mut Ws, out: &mut Vec<Effect>) {
     if let Some(job) = keep_job(ws) {
-        ws.running += 1;
-        out.push(Effect::Job(Box::new(job)));
+        crate::ws_actions::work_quietly(ws, job, out);
     }
 }
 

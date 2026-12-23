@@ -169,6 +169,11 @@ mod nodes;
 mod offload;
 mod compile_room;
 mod own_box;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod own_filter;
+mod own_box_setup;
+mod own_end;
+mod own_jail;
 mod own_lane;
 mod own_limits;
 mod pack;
@@ -340,6 +345,16 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     // the first process of the box of a native job: it has no store
     if args.first().map(String::as_str) == Some(own_box::HOLD) {
         return own_box::hold(&args[1..]);
+    }
+    // the walls of that box, and the program that asks it for a step: they have none either
+    match args.first().map(String::as_str) {
+        Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
+        Some(own_jail::STEP) => return own_jail::step(&args[1..]),
+        Some(own_box::TRY) => return own_jail::try_it(),
+        _ => {}
+    }
+    if own_box_setup::is_asked(args) {
+        return own_box_setup::command();
     }
     let store = open_folders()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once

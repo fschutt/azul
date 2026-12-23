@@ -722,29 +722,25 @@ pub struct Hello {
 
 /// Connects to the helper of `paths` and exchanges the first frames.
 pub fn connect(paths: &Paths, kind: Kind) -> io::Result<(Stream, Hello)> {
-    let mut stream = match kind {
+    match kind {
         #[cfg(unix)]
-        Kind::Unix => Stream::Unix(std::os::unix::net::UnixStream::connect(&paths.socket)?),
+        Kind::Unix => greet(Stream::Unix(std::os::unix::net::UnixStream::connect(&paths.socket)?), &json!({"hello": {"protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION")}})),
         #[cfg(not(unix))]
-        Kind::Unix => return Err(io::Error::new(io::ErrorKind::Unsupported, "no Unix socket here")),
+        Kind::Unix => Err(io::Error::new(io::ErrorKind::Unsupported, "no Unix socket here")),
         Kind::Loopback => {
             let text = fs::read_to_string(&paths.port)?;
             let mut lines = text.lines();
             let port: u16 = lines.next().and_then(|p| p.trim().parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no port"))?;
             let token = lines.next().unwrap_or("").to_string();
             let tcp = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(500))?;
-            let mut stream = Stream::Tcp(tcp);
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-            write_frame(&mut stream, &json!({"hello": {"protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"), "token": token}}), &[])?;
-            return finish_hello(stream);
+            greet(Stream::Tcp(tcp), &json!({"hello": {"protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"), "token": token}}))
         }
-    };
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    write_frame(&mut stream, &json!({"hello": {"protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION")}}), &[])?;
-    finish_hello(stream)
+    }
 }
 
-fn finish_hello(mut stream: Stream) -> io::Result<(Stream, Hello)> {
+fn greet(mut stream: Stream, first: &Value) -> io::Result<(Stream, Hello)> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write_frame(&mut stream, first, &[])?;
     let (head, _) = read_frame(&mut stream)?;
     let hello = &head["hello"];
     let (Some(protocol), Some(remote)) = (hello["protocol"].as_u64(), hello["remote"].as_str()) else {

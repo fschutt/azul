@@ -101,6 +101,8 @@
 
 pub mod access;
 pub mod account;
+/// What an account leaves on this computer when it is removed.
+pub mod account_remove;
 /// The accounts this computer knows and what the person calls them.
 pub mod accounts_here;
 pub mod account_passkey;
@@ -218,6 +220,8 @@ pub mod stalwart_plan;
 mod stalwart_postmaster;
 mod stalwart_register;
 pub mod stalwart_ssh;
+pub mod team;
+pub mod team_file;
 pub mod timing;
 pub mod test_mail;
 pub mod upgrade;

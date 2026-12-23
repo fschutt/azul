@@ -153,6 +153,16 @@ impl Install {
         StepId::ALL.iter().copied().find(|&s| !matches!(self.status(s), StepStatus::Done(_)))
     }
 
+    /// Runs the four steps of the mail to the drive once more when all of them are done: a server gets the program and the
+    /// files of today, and a step that finds them there changes nothing. While one is open the run goes on at that one.
+    pub fn storage_again(&mut self) {
+        if self.has_storage() && self.next_storage_step().is_none() {
+            for step in crate::stalwart_flow::STORAGE_STEPS {
+                self.set(step, StepStatus::Pending);
+            }
+        }
+    }
+
     /// Every step is done.
     #[must_use]
     pub fn finished(&self) -> bool {
@@ -225,6 +235,33 @@ pub struct NewServer {
     pub roles: Vec<ServerRole>,
 }
 
+impl Server {
+    /// A server of which nothing is known but its place.
+    pub(crate) fn named(id: &str, name: &str, host: &str, port: u16, user: &str) -> Server {
+        Server {
+            id: id.to_string(),
+            name: name.to_string(),
+            host: host.to_string(),
+            port,
+            user: user.to_string(),
+            key: None,
+            host_key: None,
+            host_key_record: None,
+            kex_rule: None,
+            roles: Vec::new(),
+            ipv4: None,
+            install: Install::default(),
+            checks: Vec::new(),
+            checked_at: 0,
+            programs: Vec::new(),
+            classical_key: None,
+            openssh: String::new(),
+            host_key_from_order: false,
+            order: None,
+        }
+    }
+}
+
 /// How the domain's records get to the name provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectPath {
@@ -258,6 +295,13 @@ pub struct Domain {
 
 /// What stands before the id of an account that is none of the people.
 pub static ACCOUNT: &str = "account:";
+
+impl Domain {
+    /// A domain of which nothing is decided yet.
+    pub(crate) fn named(name: &str) -> Domain {
+        Domain { name: name.to_string(), mail_server: None, provider: None, path: ConnectPath::Undecided, dmarc: DmarcPolicy::Quarantine, dkim: Vec::new(), records: Vec::new(), checked_at: 0, spf_include: None }
+    }
+}
 
 /// What a person may do in the workspace. One role per person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -324,6 +368,9 @@ pub struct Person {
     /// The id of the key of this person's account (`crate::account`). `None`: this person has not opened the workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The id of the member this person is in the space of a workspace that several people share (`crate::team`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 impl Person {
@@ -439,6 +486,35 @@ pub struct StorageAnswer {
     pub drive: String,
 }
 
+/// The most characters kept of one typed line.
+const TYPED_MAX: usize = 253;
+
+/// What was typed about the server of the setup before it is in the list, and the key that was made or pasted for it. No secret: the key is
+/// named, and it stays where it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedServer {
+    pub name: String,
+    pub host: String,
+    pub port: String,
+    pub user: String,
+    pub key: Option<KeyRef>,
+}
+
+impl TypedServer {
+    /// The lines as they stand in the fields, each one cut at 253 characters.
+    #[must_use]
+    pub fn of(name: &str, host: &str, port: &str, user: &str, key: Option<KeyRef>) -> TypedServer {
+        let line = |text: &str| text.trim().chars().take(TYPED_MAX).collect::<String>();
+        TypedServer { name: line(name), host: line(host), port: line(port), user: line(user), key }
+    }
+
+    /// Whether there is an answer in it. The port and the user do not count: the page fills them in by itself.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.name.is_empty() && self.host.is_empty() && self.key.is_none()
+    }
+}
+
 /// How far the first setup got, with every answer, so a stop is not a loss.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Onboarding {
@@ -452,6 +528,9 @@ pub struct Onboarding {
     pub domain: String,
     /// The server of pages 5 to 9.
     pub server: Option<Id>,
+    /// What was typed on pages 5 and 6 while there is no server yet.
+    #[serde(default, skip_serializing_if = "TypedServer::is_empty")]
+    pub typed: TypedServer,
     /// The first address of page 12 (the part before the `@`).
     pub first_address: String,
     /// The user stopped for now.
@@ -468,6 +547,7 @@ impl Default for Onboarding {
             storage: StorageAnswer::default(),
             domain: String::new(),
             server: None,
+            typed: TypedServer::default(),
             first_address: String::new(),
             stopped: false,
             finished: false,
@@ -655,27 +735,7 @@ impl Workspace {
             self.can_add_runner(limits)?;
         }
         let id = self.next_id("srv");
-        self.servers.push(Server {
-            id: id.clone(),
-            name,
-            host,
-            port: new.port,
-            user,
-            key: None,
-            host_key: None,
-            host_key_record: None,
-            kex_rule: None,
-            roles,
-            ipv4: None,
-            install: Install::default(),
-            checks: Vec::new(),
-            checked_at: 0,
-            programs: Vec::new(),
-            classical_key: None,
-            openssh: String::new(),
-            host_key_from_order: false,
-            order: None,
-        });
+        self.servers.push(Server { roles, ..Server::named(&id, &name, &host, new.port, &user) });
         Ok(Added { id, notes })
     }
 
@@ -781,17 +841,7 @@ impl Workspace {
         if self.domain(&name).is_some() {
             return Err(Words::new("azworkspace-model-domain-exists").arg("name", &name));
         }
-        self.domains.push(Domain {
-            name: name.clone(),
-            mail_server: None,
-            provider: None,
-            path: ConnectPath::Undecided,
-            dmarc: DmarcPolicy::Quarantine,
-            dkim: Vec::new(),
-            records: Vec::new(),
-            checked_at: 0,
-            spf_include: None,
-        });
+        self.domains.push(Domain::named(&name));
         Ok(Added { id: name, notes: Vec::new() })
     }
 
@@ -900,7 +950,7 @@ impl Workspace {
         let (name, cut) = cap_text(name.trim(), limits.name_chars, "azworkspace-limit-name");
         notes.extend(cut);
         let name = if name.is_empty() { local.clone() } else { name };
-        let person = Person { name, local_part: local, domain, role, mailbox: Mailbox::No, account: None };
+        let person = Person { name, local_part: local, domain, role, mailbox: Mailbox::No, account: None, member: None };
         let id = person.address();
         self.people.push(person);
         Ok(Added { id, notes })

@@ -38,7 +38,9 @@ use crate::{
     repo_steps,
     said,
     lanes::{LaneModel, Reason},
-    native_linux, own_lane, runner, secrets,
+    native_linux,
+    own_end::BoxEnd,
+    own_lane, runner, secrets,
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
     step_place, step_plan,
@@ -872,26 +874,21 @@ impl NativeExec {
     }
 
     /// Runs a step in the own lane: what it prints goes into the log of the job as it comes, and from there into the file `log` for the report.
-    fn run_own(own: &own_lane::Own, process: &mut Command, log: &Path, limit_s: u64) -> Result<Ended, String> {
+    fn run_own(own: &own_lane::Own, mut step: crate::own_box::Step, log: &Path, limit_s: u64) -> Result<BoxEnd, String> {
         let whole = own.record.job.log_path();
         let open = || crate::private::append(&whole).map_err(|e| format!("{}: {e}", whole.display()));
         let (out, errors) = (open()?, open()?);
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
-        process.stdout(out).stderr(errors);
-        own.sealed.wake()?;
-        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s).min(own.sealed.left()), Some(own.sealed.watch())).map_err(|e| format!("podman: {e}"))?;
-        // only podman ended with the limit, a cancel or a signal: the programs of the step are still there
-        if !matches!(ended, Ended::Code(_)) {
-            own.sealed.end_all();
-        }
-        own.sealed.rest()?;
+        step.command.stdout(out).stderr(errors);
+        crate::private::like_the_user(&mut step.command);
+        let end = own_lane::run_noted(&own.record.job, &own.sealed, step, Duration::from_secs(limit_s));
         let copied = (|| {
             let mut all = fs::File::open(&whole)?;
             std::io::Seek::seek(&mut all, std::io::SeekFrom::Start(from))?;
             std::io::copy(&mut all, &mut fs::File::create(log)?)
         })();
         copied.map_err(|e| crate::fsio::io_error(log, &e))?;
-        Ok(ended)
+        Ok(end)
     }
 
     /// The log of a step that fails becomes a job of `store`, so that `azci logs CODE` shows the whole of it.
@@ -1002,8 +999,6 @@ impl Exec for NativeExec {
             Some(own) => own.record.job.dir.join(format!("step.{}.log", self.count)),
             None => self.work.join(WORK).join(format!("log.{}", self.count)),
         };
-        let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
-        let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
         let (mut kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
@@ -1027,41 +1022,40 @@ impl Exec for NativeExec {
             kept = own_lane::merged(kept, &variables, &own.programs);
         }
         kept.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
-        let mut process = match &self.own {
-            Some(own) => own.sealed.step(command, &kept),
-            None => {
-                let mut process = Command::new("bash");
-                process.arg("-c").arg(command).env_clear().envs(kept).current_dir(&self.work);
-                process
-            }
-        };
         let began = Instant::now();
         let started_ms = crate::clock::now_ms();
-        process.stdin(Stdio::null()).stdout(file).stderr(errors);
-        crate::private::like_the_user(&mut process);
-        let ended = match &self.own {
-            Some(own) => NativeExec::run_own(own, &mut process, &log, limit_s),
-            None => crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}")),
+        let (exit, stopped, signal) = match &self.own {
+            Some(own) => {
+                let end = NativeExec::run_own(own, own.sealed.step(command, &kept), &log, limit_s);
+                if let (Some(keeper), Some(pass)) = (&self.keeper, &pass) {
+                    self.said = keeper.end(pass);
+                }
+                let end = end?;
+                let signal = match &end {
+                    BoxEnd::NotStarted(why) => return Err(why.to_string()),
+                    BoxEnd::Signal(signal) => Some(*signal),
+                    BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NoAnswer(_) => None,
+                };
+                (end.exit(), end.stopped(), signal)
+            }
+            None => {
+                let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+                let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
+                let mut process = Command::new("bash");
+                process.arg("-c").arg(command).env_clear().envs(kept).current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
+                crate::private::like_the_user(&mut process);
+                match crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))? {
+                    Ended::Code(code) => (Some(code), None, None),
+                    Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s)), None),
+                    Ended::Signal(signal) => (None, Some(signal_stop(signal)), Some(signal)),
+                    Ended::Unknown => (None, Some(unknown_stop()), None),
+                }
+            }
         };
-        if let (Some(keeper), Some(pass)) = (&self.keeper, &pass) {
-            self.said = keeper.end(pass);
-        }
-        let ended = ended?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
         let said = said::read(&log);
-        let (exit, stopped) = match ended {
-            Ended::Code(code) => (Some(code), None),
-            Ended::Limit if self.own.as_ref().is_some_and(|own| own.record.job.cancel_requested()) => (Some(130), Some("it was cancelled".to_string())),
-            Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s))),
-            Ended::Signal(signal) => (None, Some(signal_stop(signal))),
-            Ended::Unknown => (None, Some(unknown_stop())),
-        };
         // the whole log of a step that failed stays, as a job of the store
-        let signal = match ended {
-            Ended::Signal(signal) => Some(signal),
-            _ => None,
-        };
         self.last_exit = exit;
         let kept = self.logs.as_ref().filter(|_| exit != Some(0) && self.own.is_none()).map(|store| crate::log_keep::keep_step(store, command, &log, exit, signal, started_ms));
         let _ = fs::remove_file(&log);
@@ -2780,7 +2774,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if forge.is_none() && (!native || native_door) {
         let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
-        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
+        let opening = crate::door_guest::Opening { store, root: &root, clone: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
         match crate::door_guest::Keeper::open(&opening, &secrets) {
             Ok((opened, packed, names)) => {
                 opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));

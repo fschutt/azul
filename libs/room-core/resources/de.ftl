@@ -19,3 +19,35 @@ azmeet-request-too-large-service = Der Besprechungsserver hat die Anfrage als zu
 azmeet-room-too-many-members = Dieser Raum hat { $members } Mitglieder und überschreitet das Serverlimit ({ $limit }); es kann kein neuer Raumschlüssel erstellt werden.
 azmeet-room-full-limit = Dieser Raum ist voll (Limit: { $limit } Mitglieder).
 azmeet-service-too-old = Dieser Besprechungsserver ist für diese App zu alt und kann ihre Schlüssel nicht speichern. Die Verwaltung bitten, ihn zu aktualisieren.
+
+# Nachrichten, die nicht hinausgingen, und Geräte, die ein Raum nennt und die App nicht annimmt
+
+azmeet-not-sent = Nicht gesendet
+azmeet-not-sent-count = { $count ->
+    [one] 1 Nachricht wurde nicht gesendet: Es kommen und gehen ständig Personen.
+   *[other] { $count } Nachrichten wurden nicht gesendet: Es kommen und gehen ständig Personen.
+ }
+azmeet-not-sent-key = { $count ->
+    [one] 1 Nachricht wurde nicht gesendet: Dem Besprechungsserver fehlt ihr Schlüssel.
+   *[other] { $count } Nachrichten wurden nicht gesendet: Dem Besprechungsserver fehlt ihr Schlüssel.
+ }
+azmeet-send-again = Noch einmal senden
+azmeet-messages-on-their-way = { $count ->
+    [one] 1 Nachricht ist unterwegs
+   *[other] { $count } Nachrichten sind unterwegs
+ }
+azmeet-messages-damaged = { $count ->
+    [one] 1 Nachricht konnte nicht gelesen werden
+   *[other] { $count } Nachrichten konnten nicht gelesen werden
+ }
+azmeet-own-record-refused = Andere Mitglieder können dieses Gerät nicht prüfen.
+azmeet-own-record-missing = Der Besprechungsserver führt dieses Gerät nicht mehr.
+azmeet-left-out-by = Diese Mitglieder nehmen dieses Gerät nicht an: { $names }.
+azmeet-register-again = Neu anmelden
+azmeet-not-accepted = Nicht angenommen
+azmeet-not-accepted-signature = Signatur stimmt nicht
+azmeet-not-accepted-old = Anmeldung ist veraltet
+azmeet-not-accepted-unreadable = Anmeldung ist nicht lesbar
+azmeet-not-accepted-keys = Schlüssel haben sich geändert
+azmeet-not-accepted-not-let-in = Von keinem Mitglied eingelassen
+azmeet-not-accepted-version = Andere App-Version

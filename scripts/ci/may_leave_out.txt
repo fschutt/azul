@@ -1,0 +1,7 @@
+# What a test may leave itself out for on every computer: `need | reason` (scripts/ci/leave_out.rs has the needs). A tool that a computer can have does
+# not belong here: install it, or name it for the run with AZ_MAY_LEAVE_OUT.
+plan | the plan is private and lies on no computer that runs the tests; whoever has it names it with AZLIN_PLAN_MD
+berlin-tiles | the tiles of Berlin are too large for the repository; Monaco is tested everywhere
+mutation-round | it compiles the crates with their faults planted, which no other test may see: a run of its own
+built-programs | the test needs azci and AzWorkspace built beforehand: scripts/ci/workspace_ci_secrets.sh builds them and runs it
+secret-servers | the test needs a libsql server or a Vault with its address in the environment; the stores themselves are tested without one

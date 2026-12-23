@@ -1,6 +1,10 @@
 //! The step cache against a fixture project in a folder of the test run: two jobs, a changed file, the scopes, the trust rules,
 //! the refusals of a save and the command.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 use crate::scratch::Scratch;
 
@@ -360,6 +364,18 @@ fn an_entry_of_a_signer_outside_the_key_list_a_forged_text_and_a_changed_archive
     let changed = restore(&spec, &run, &store, &trust_a, &root);
     assert!(!changed.hit && changed.reason == "the archive does not match its hash", "{}", changed.reason);
     assert!(!root.join("gen").exists());
+}
+
+#[test]
+fn a_pool_list_that_asks_for_two_hosts_vouches_for_no_step() {
+    let (a, b) = (Signing::generate().unwrap().verify_keys(), Signing::generate().unwrap().verify_keys());
+    let id = a.bundle_id().to_hex();
+    let believes = |quorum: usize| {
+        let trust = Trust::new(quorum, None, Ok(Pool::new(1, 0, &[a.clone(), b.clone()])));
+        ListTrust::new(None, ListTrust::alone(&trust)).believes(&id)
+    };
+    assert!(believes(1), "one signer is enough for this list");
+    assert!(!believes(2), "a step has one signature, and the list asks for two");
 }
 
 #[test]
@@ -939,7 +955,7 @@ fn a_step_entry_is_signed_by_the_signer_process_and_believed_for_its_public_keys
     let base = folder("step-signer");
     let socket = base.join("run").join("signer.sock");
     if socket.as_os_str().len() > 100 {
-        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
         return;
     }
     let signing = Signing::generate().unwrap();
