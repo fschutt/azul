@@ -103,7 +103,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "It costs money."
+        "text": "and it costs money"
       },
       {
         "op": "assert_response",

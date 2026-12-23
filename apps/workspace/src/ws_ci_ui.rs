@@ -66,7 +66,7 @@ fn system(os: Os) -> String {
         Os::Linux => "Linux".to_string(),
         Os::Mac => "macOS".to_string(),
         Os::Windows => "Windows".to_string(),
-        Os::Unknown => t("azworkspace-ci-system-unknown-label"),
+        Os::Unknown => t("azworkspace-ci-system-unknown"),
     }
 }
 

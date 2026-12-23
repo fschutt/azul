@@ -29,7 +29,7 @@ fn the_removal_waits_for_the_looks_and_a_successor() {
     let ben = ws.groups_ui.person.clone().expect("a person");
     let text = |ws: &Ws| format!("{:?}", column(offboard(ws, &app, &ben)));
     assert!(text(&ws).contains("Choose what is removed and what stays"));
-    assert!(text(&ws).contains("Pages that go live by themselves") && text(&ws).contains("Ben Example"), "what ends where names the pages");
+    assert!(text(&ws).contains("Automatic publishing") && text(&ws).contains("Ben Example"), "what ends where names the pages");
     // the chips of one row say what they do: "Remove" removes and "Keep" keeps, whatever was pressed before
     let item = Ref::new(RefKind::AppPassword, "c/2", "");
     for stay in [false, true, true, false, false] {

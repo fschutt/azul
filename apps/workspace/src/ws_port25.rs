@@ -56,7 +56,7 @@ const FMT: u32 = 1;
 
 /// What the ticket says the server is for, when the user wrote nothing. The ticket is English on
 /// purpose: the support of the provider reads it.
-pub(crate) const DEFAULT_PURPOSE: &str = "Mail server of a small business";
+pub(crate) const DEFAULT_PURPOSE: &str = "Small business mail server";
 
 /// The most messages a day the page accepts.
 const VOLUME_DIGITS: usize = 6;

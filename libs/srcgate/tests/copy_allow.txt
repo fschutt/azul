@@ -11,12 +11,6 @@ apps/drive/resources/de.ftl | azdrive-add-consent | phrase | "Ich bitte Azlin" (
 apps/workspace/resources/en.ftl | azworkspace-login-create | phrase | the owner's own words for the button: it stands beside "Log in" of an account that is there, and makes another one
 
 # A sentence whose key ends in the word it is about.
-apps/calendar/resources/en.ftl | azcalendar-give-a-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
-apps/calendar/resources/de.ftl | azcalendar-give-a-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
-apps/password-manager/resources/en.ftl | azpasswordmanager-item-needs-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
-apps/password-manager/resources/de.ftl | azpasswordmanager-item-needs-title | label-stop | a message that asks for a title, a sentence; the key names what is missing
-apps/workspace/resources/en.ftl | azworkspace-monitor-limit-title | label-stop | the limit of a title's length, a sentence like the other limits of a dashboard
-apps/workspace/resources/de.ftl | azworkspace-monitor-limit-title | label-stop | the limit of a title's length, a sentence like the other limits of a dashboard
 
 # The stop of an abbreviation.
 apps/erp/resources/en.ftl | azerp-label-fields-asset-number-label | label-stop | "Asset no." ends in the stop of its abbreviation
