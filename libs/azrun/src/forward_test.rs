@@ -140,15 +140,17 @@ fn a_file_has_an_etag_and_a_visitor_that_has_it_gets_a_304() {
 }
 
 #[test]
-fn a_picture_goes_out_in_the_form_that_the_browser_names_unless_the_picture_is_newer() {
+fn a_picture_goes_out_in_the_form_that_the_browser_names_unless_it_is_of_another_picture() {
     let rig = rig(test_limits());
     let runner = live_with_files(&rig);
     let folder = files_folder(&rig);
-    for (name, bytes) in [("2026/a.jpg", "the jpeg"), (".azl-pic/webp/2026/a.jpg", "webp"), ("b.png", "png"), (".azl-pic/webp/b.png", "larger"), ("c.jpg", "a new picture"), (".azl-pic/webp/c.jpg", "old"), ("d.pdf", "pages of text"), (".azl-pic/webp/d.pdf", "pdf")] {
+    for (name, bytes) in [("2026/a.jpg", "the jpeg"), (".azl-pic/webp/2026/a.jpg", "webp"), ("b.png", "png"), (".azl-pic/webp/b.png", "larger"), ("c.jpg", "a new picture"), (".azl-pic/webp/c.jpg", "old"), ("e.jpg", "put back from a backup"), (".azl-pic/webp/e.jpg", "newer"), ("d.pdf", "pages of text"), (".azl-pic/webp/d.pdf", "pdf")] {
         std::fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
         std::fs::write(folder.join(name), bytes).unwrap();
     }
-    std::fs::File::options().write(true).open(folder.join(".azl-pic/webp/c.jpg")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    for (name, secs) in [("2026/a.jpg", 9), (".azl-pic/webp/2026/a.jpg", 9), ("b.png", 9), (".azl-pic/webp/b.png", 9), ("c.jpg", 9), (".azl-pic/webp/c.jpg", 1), ("e.jpg", 1), (".azl-pic/webp/e.jpg", 9)] {
+        std::fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+    }
     let known = "image/avif,image/webp,*/*;q=0.8";
     let ask = |target: &str, accept: &str| visit(&runner, &request("GET", target, &[("Accept", accept)]), b"");
     for (target, accept, kind, wanted, vary) in [
@@ -156,6 +158,8 @@ fn a_picture_goes_out_in_the_form_that_the_browser_names_unless_the_picture_is_n
         ("/files/2026/a.jpg", "image/*,*/*", "image/jpeg", "the jpeg", Some("Accept")),
         ("/files/b.png", known, "image/png", "png", Some("Accept")),
         ("/files/c.jpg", known, "image/jpeg", "a new picture", Some("Accept")),
+        ("/files/e.jpg", known, "image/jpeg", "put back from a backup", Some("Accept")),
+        ("/files/2026/a.jpg", "text/html,image/webp,*/*;q=0.8", "image/jpeg", "the jpeg", Some("Accept")),
         ("/files/d.pdf", known, "application/pdf", "pages of text", None),
     ] {
         let (head, body, _) = ask(target, accept);
