@@ -362,6 +362,24 @@ fn parts_of(words: &str) -> Result<Vec<sitefill::Part>, Failure> {
     }
 }
 
+/// The largest `azproxy.json` that is read for [`optimized`].
+const MAX_SITE_FILE: u64 = 1024 * 1024;
+
+/// What the `azproxy.json` of a folder has made smaller; `None` for a folder without one.
+///
+/// # Errors
+///
+/// (74) for a file that cannot be read, (2) for one that is no `azproxy.json`.
+pub fn optimized(folder: &Path) -> Result<Option<Vec<sitefill::Part>>, Failure> {
+    let path = folder.join(sitefile::FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = azlin_sdt::source::read_plain_file(&path, None, MAX_SITE_FILE).map_err(|error| failure(&error))?;
+    let text = String::from_utf8(bytes).map_err(|_| Failure::new(exit::REFUSED, "sdt-toml-syntax", format!("{} is no text", path.display())))?;
+    sitefill::optimized(&text, PROGRAM_VERSION).map(Some).map_err(|error| failure(&error))
+}
+
 /// `--optimize LIST`: what the packager makes smaller is written into `optimize` of the folder's `azproxy.json`, for this build and the later ones.
 pub(crate) fn optimize(folder: &Path, words: &str, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
     let parts = parts_of(words)?;
