@@ -5,6 +5,9 @@
 //!
 //! A server that could not be told hears of everything when it answers again. A server of an earlier version knows no such word and keeps no
 //! answers; what it writes is told by its count of writes alone, and then everything counts as written here ([`Hub::wrote_elsewhere`]).
+//!
+//! This is the way of [`crate::config::NetworkPages::Own`], and of a server that shares its pages towards each one that does not. Servers that
+//! number their changes ([`super::told`]) say only the line `! SITES` in this way.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -14,6 +17,7 @@ use std::{
 use super::{
     hub::{Hub, WORD_TIME},
     peer::lock,
+    told::Way,
 };
 use crate::{answers::Answers, sqlgate::resultcache::Tables};
 
@@ -26,12 +30,16 @@ const MOST_SITES: usize = 4_096;
 #[derive(Debug, Default)]
 pub struct Told {
     /// Held while the others are told, so that a word that a site changed never comes before its tables.
-    telling: Mutex<()>,
-    /// The servers that missed a word.
-    missed: Mutex<BTreeSet<String>>,
+    pub(super) telling: Mutex<()>,
+    /// The servers that missed which tables were written. One that numbers its changes stays among them: it is told of all tables once when it is
+    /// started again with a version that goes by counts.
+    pub(super) missed: Mutex<BTreeSet<String>>,
+    /// The servers that missed which apps are without their database here.
+    missed_away: Mutex<BTreeSet<String>>,
     /// The start of each server that said such a word.
     says: Mutex<BTreeMap<String, u64>>,
-    /// The sites whose app is without its database: as it was told, and as each server said it.
+    /// The sites whose app is without its database: as it was told (held while it is told, so that two lines never overtake each other), and as each
+    /// server said it.
     away_here: Mutex<BTreeSet<String>>,
     away: Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
@@ -72,38 +80,63 @@ impl Hub {
         lock(&self.told.away).get(id).is_some_and(|names| names.contains(name))
     }
 
-    fn all_names(&self) -> Vec<String> {
+    pub(super) fn all_names(&self) -> Vec<String> {
         self.sites().map(|sites| sites.hosts()).unwrap_or_default()
     }
 
     /// Tells the others which tables the apps wrote since the last call, and waits until they know.
     pub fn tell_of_tables(&self) {
         let _one = lock(&self.told.telling);
-        let mut word = String::new();
+        let written = self.untold();
+        self.tell_tables(&written);
+    }
+
+    /// The tables that the apps wrote since the last call.
+    pub(super) fn untold(&self) -> Vec<(String, Tables)> {
+        let mut written = Vec::new();
         for name in self.all_names() {
-            for tables in self.answers_of(&name).iter().filter_map(|answers| answers.take_untold()) {
-                word.push_str(&line(&name, &tables));
-            }
+            written.extend(self.answers_of(&name).iter().filter_map(|answers| answers.take_untold()).map(|tables| (name.clone(), tables)));
         }
+        written
+    }
+
+    /// Tells the servers that go by counts what was written, and all of them which apps are without their database here.
+    pub(super) fn tell_tables(&self, written: &[(String, Tables)]) {
+        let word: String = written.iter().map(|(name, tables)| line(name, tables)).collect();
+        let mut away_here = lock(&self.told.away_here);
         let away: BTreeSet<String> = self.all_names().into_iter().filter(|name| self.is_away_here(name)).collect();
-        let is_news = std::mem::replace(&mut *lock(&self.told.away_here), away.clone()) != away;
+        let is_news = std::mem::replace(&mut *away_here, away.clone()) != away;
         let away = format!("! {}\n", away.into_iter().collect::<Vec<_>>().join(","));
         for peer in self.partners() {
             if !peer.is_up() || peer.is_doubtful() {
                 lock(&self.told.missed).insert(peer.id.clone());
+                lock(&self.told.missed_away).insert(peer.id.clone());
                 continue;
             }
+            let way = self.way_to(&peer);
             let is_missed = lock(&self.told.missed).contains(&peer.id);
-            if word.is_empty() && !is_missed && !is_news {
+            let lines = match way {
+                Way::Counts if is_missed => "* all\n",
+                Way::Counts => &word,
+                // It knows by the numbers what it missed.
+                Way::Numbers => "",
+            };
+            if lines.is_empty() && !is_news && !lock(&self.told.missed_away).contains(&peer.id) {
                 continue;
             }
-            let text = format!("written {}\n{away}{}", self.boot(), if is_missed { "* all\n" } else { &word });
-            let told = peer.ask(self.key(), &text, 1024, WORD_TIME).is_ok();
-            let mut missed = lock(&self.told.missed);
-            if told {
-                missed.remove(&peer.id);
+            let text = format!("written {}\n{away}{lines}", self.boot());
+            if peer.ask(self.key(), &text, 1024, WORD_TIME).is_ok() {
+                lock(&self.told.missed_away).remove(&peer.id);
+                match way {
+                    Way::Counts => {
+                        lock(&self.told.missed).remove(&peer.id);
+                    }
+                    // Nothing was said to it about tables.
+                    Way::Numbers => {}
+                }
             } else {
-                missed.insert(peer.id.clone());
+                lock(&self.told.missed).insert(peer.id.clone());
+                lock(&self.told.missed_away).insert(peer.id.clone());
             }
         }
     }

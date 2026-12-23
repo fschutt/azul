@@ -7,7 +7,8 @@
 //! - [`hub`]: all of them, and the apps that run here.
 //! - [`pass`]: a request on its way to a server that can run it. [`answer`] is the other side.
 //!
-//! - [`changes`]: what was written on any of them, for the pages and answers that are kept. [`numbers`]: that nobody misses a change.
+//! - [`changes`]: what was written on any of them, for the pages and answers that are kept. [`numbers`]: that nobody misses a change. [`told`]:
+//!   how they tell each other. [`neighbour`]: a page that another server has already.
 //! - [`files`]: the uploads of an app, which every server has. [`seat`]: the one server that runs an app that keeps other files. [`secrets`]: what an app needs to be the same on every server.
 //!
 //! **Trust.** The servers of one network trust each other with the visitors of every app and the secrets that azproxy made for it. A server
@@ -33,12 +34,14 @@ pub mod choose;
 pub mod files;
 pub mod health;
 pub mod hub;
+pub mod neighbour;
 pub mod numbers;
 pub mod pass;
 pub mod peer;
 pub mod seat;
 pub mod secrets;
 pub mod tables;
+pub mod told;
 
 /// The file in the folder of the proxy that says how the servers stand, written every five seconds by `azproxy serve`.
 pub static STATUS_FILE: &str = "peers.json";
