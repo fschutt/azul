@@ -25,6 +25,7 @@ pub mod error;
 pub mod fate;
 pub mod filelock;
 pub mod folder;
+pub mod framework;
 pub mod hashed;
 pub mod json;
 pub mod jsontree;
@@ -66,6 +67,7 @@ pub mod text;
 pub mod tomlite;
 pub mod tree;
 pub mod unzip;
+pub mod workflow;
 pub mod writer;
 pub mod zip;
 
