@@ -1,5 +1,5 @@
-//! A connection of the app that makes a page for everybody ([`super::front::EVERYBODY`]): it gets the kept answers ([`crate::answers`]), and has a
-//! connection to the database only once it asks something that is not kept.
+//! A connection of the app that makes a page for everybody: it gets the kept answers ([`crate::answers`]), and has a connection to the database only once
+//! it asks something that is not kept. It is known by the name that its request has ([`crate::peers::ahead`]), or by [`super::front::EVERYBODY`].
 //!
 //! Nothing of any visitor is in the request of such a page, so nothing of any visitor is in what it asks. A person who is signed in, a form that is
 //! sent, a job and the shell come in under the other name: they ask the database each time, and what they write makes the answers here old.
@@ -10,7 +10,7 @@
 //!
 //! A visitor with a cart or a language ([`crate::peers::ahead`]) gets the kept answers too, and no answer to his request is kept: his questions may name him.
 //!
-//! A person who is signed in comes the same way with a name of his request ([`crate::answers::ahead`]), when the proxy knows what his page asked the last
+//! A person who may be signed in comes the same way with a name of his request ([`crate::answers::ahead`]), when the proxy knows what his page asked the last
 //! time: he gets the answers that were asked for this request alone, after it began, and none that is kept.
 
 use std::{
@@ -24,13 +24,15 @@ use std::{
 
 use super::{
     backend::RelayError,
-    dialect::{self, Translator},
-    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Ended, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
+    dialect::{self, begins, has, Translator},
+    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Begun, Command, Ended, Held, InUse, Parted, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, COM_STMT_PREPARE, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
     trouble::{Fault, Way},
+    watch::{word_of, Watch},
 };
 use crate::{
-    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Found, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Connected, Ending, Plain, Reader, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Question, Said, MOST_ANSWER},
+    kept::marks,
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -45,6 +47,8 @@ const MOST_NAMES: usize = 20_000;
 /// How long an answer in the background is waited for, and when a database that did not say what stands behind its tables is asked again.
 const PATIENCE: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
+/// How often what stands behind the tables is read when nothing says that it is another.
+const LOOK_IN_TURN: Duration = Duration::from_secs(600);
 /// How long the connections that asked ahead rest for the next request of a person, who reads a page before he opens another.
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
@@ -202,7 +206,7 @@ impl Line {
     }
 }
 
-/// The statement before the one that comes, for `SELECT FOUND_ROWS()`.
+/// The last statement with rows, for `SELECT FOUND_ROWS()`.
 enum Before {
     /// It was asked of the database, or there was none.
     There,
@@ -212,11 +216,14 @@ enum Before {
     Counts(Key, u64),
 }
 
-/// Who the page is for that the app makes with a connection.
-pub(super) enum Reader {
-    Everybody,
-    Visitor,
-    Person(Arc<Visit>),
+impl Before {
+    /// What it is after one more statement that the database has answered. The count belongs to the last one with rows: a write or an error has none.
+    fn after(self, has_rows: bool) -> Before {
+        match self {
+            Before::Given(..) if !has_rows => self,
+            Before::Given(..) | Before::There | Before::Counts(..) => Before::There,
+        }
+    }
 }
 
 /// The way to the database for a reader. It takes a connection with the first question that needs one. After a connection failed the app of a visitor or
@@ -290,8 +297,26 @@ fn asks(text: &str) -> bool {
     }
 }
 
+/// Whether an answer that was given has to be asked for on the connection before `message` goes there: the app may ask, then or later, how many rows it
+/// had. A question has rows of its own, and one for what the last write did has to come right behind the write.
+fn needs_the_one_before(message: &[u8]) -> bool {
+    let text = message.get(1..).unwrap_or_default();
+    match message.first() {
+        Some(&(COM_QUERY | COM_STMT_PREPARE)) if has(text, "ROW_COUNT") || begins(text, &["GET"]) => false,
+        Some(&COM_QUERY) if begins(text, &["SELECT"]) => has(text, "FOUND_ROWS"),
+        Some(_) | None => true,
+    }
+}
+
+/// A transaction that runs.
+struct Within {
+    begun: Instant,
+    /// The tables that it has written: others see it when it has ended.
+    tables: BTreeSet<String>,
+}
+
 /// Serves a connection until the app leaves.
-pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), reader: &Reader, mut line: Line) -> io::Result<()> {
+pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream, connected): (&Shared, &UnixStream, Option<&Connected<'_>>), reader: &Reader, mut line: Line) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(answers) = target.answers().cloned() else { return Ok(()) };
     let answers: &Answers = &answers;
@@ -321,8 +346,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         }
         target.wrote(text);
     };
-    // The tables that the transaction which runs has written: others see it when it has ended.
-    let mut within: Option<BTreeSet<String>> = None;
+    let mut within: Option<Within> = None;
+    let ends = |ending: Ending| {
+        if let Some(connected) = connected {
+            connected.ends(ending);
+        }
+    };
     if let Some(visit) = visit.filter(|visit| answers.may_keep(&[]) && visit.begins()) {
         ask_ahead(target, visit);
     }
@@ -334,16 +363,26 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             Command::Is(last, message) => (last, message),
             Command::Refused => continue,
             Command::Left => {
+                ends(Ending::ByTheApp);
                 line.rest(target);
+                return Ok(());
+            }
+            Command::Silent => {
+                ends(Ending::Silent);
                 return Ok(());
             }
             Command::Lost => return Ok(()),
         };
+        // The answers here were for a request that is over: what comes now is asked like any other.
+        if message.first() != Some(&COM_QUIT) && connected.is_some_and(Connected::has_ended) {
+            break (last, message);
+        }
         let reply = last.wrapping_add(1);
         let count_it = || shared.commands.fetch_add(1, Relaxed);
         let say = |out: &mut BufWriter<&UnixStream>, packet: &[u8]| out.write_all(&frame(reply, packet)).and_then(|()| out.flush());
         let text = match message.first() {
             Some(&COM_QUIT) => {
+                ends(Ending::ByTheApp);
                 line.rest(target);
                 return Ok(());
             }
@@ -395,7 +434,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 Source::Nowhere => {
                     count_it();
                     answers.miss();
-                    before = Before::There;
                     target.troubles.note(way, text.as_bytes(), Fault::Away);
                     say(out, &error_packet(1105, "HY000", AWAY))?;
                     continue;
@@ -404,7 +442,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             },
             Does::Sets if is_away && answers.knows_set(&key) && sets.len() < MOST_SETS => {
                 count_it();
-                before = Before::There;
                 sets.push(text);
                 say(out, &ok_packet())?;
                 continue;
@@ -423,7 +460,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     }
                     say(out, &error_packet(1105, "HY000", AWAY))?;
                 }
-                before = Before::There;
                 continue;
             }
             Does::Own => break (last, message),
@@ -491,11 +527,13 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         if writes {
             writes_now(&text, false);
             if let (Some(within), Tables::Known(names)) = (&mut within, written(&text)) {
-                within.extend(names);
+                within.tables.extend(names);
             }
         }
+        // The end of a long one names no table: what it wrote first is not known by then.
+        let end: &str = if within.as_ref().is_some_and(|within| marks::end_of(within.begun.elapsed()).is_empty()) { "" } else { &text };
         if does == Does::Ends {
-            target.wrote(&text);
+            target.wrote(end);
         }
         let (tick, started) = (answers.written.now(), Instant::now());
         let was_sure = line.is_sure;
@@ -513,7 +551,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 if writes {
                     writes_now(&text, false);
                 } else if does == Does::Ends {
-                    target.wrote(&text);
+                    target.wrote(end);
                 }
                 return fail(out, if let Passed::Nothing(why) = passed { Some(why) } else { None });
             }
@@ -528,18 +566,21 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         }
         let is_ok = copy.as_ref().is_some_and(|copy| copy.get(4) == Some(&0));
         match does {
-            Does::Begins if is_ok => within = Some(BTreeSet::new()),
+            Does::Begins if is_ok => within = Some(Within { begun: started, tables: BTreeSet::new() }),
             // With an error, or another one that began at once, all goes on at this connection.
             Does::Ends => {
-                target.wrote(&text);
+                target.wrote(end);
                 if copy.as_ref().is_some_and(|copy| is_done(copy)) {
-                    seen_by_all(&Tables::Known(within.take().unwrap_or_default().into_iter().collect()));
+                    seen_by_all(&Tables::Known(within.take().map(|within| within.tables).unwrap_or_default().into_iter().collect()));
                 }
             }
             _ => {}
         }
         out.flush()?;
+        // One that is too long for a copy has rows.
+        let has_rows = copy.as_ref().is_none_or(|copy| !matches!(copy.get(4), Some(0x00 | 0xFF)));
         let whole = copy.filter(|copy| is_whole(copy));
+        let past = std::mem::replace(&mut before, Before::There);
         before = match (does, whole) {
             (Does::Sets, _) => {
                 if is_ok {
@@ -547,9 +588,9 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     sets.push(text);
                     line.said.clone_from(&sets);
                 }
-                Before::There
+                past.after(has_rows)
             }
-            (Does::Reads { .. }, _) if within.is_some() => Before::There,
+            (Does::Reads { .. }, _) if within.is_some() => past.after(has_rows),
             (Does::Reads { tables, counts }, Some(copy)) => {
                 let question = Question { flags: login.flags, charset: login.charset, sets: sets.clone(), text, counts };
                 if let Some(visit) = visit.filter(|_| !tables.is_empty()) {
@@ -557,7 +598,6 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                         visit.saw(Plain { key, question, tables });
                         more_ahead(target, Some(visit));
                     }
-                    before = Before::There;
                     continue;
                 }
                 match reader {
@@ -570,12 +610,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 }
             }
             (Does::FoundRows, Some(copy)) => {
-                if let Before::Counts(key, tick) = before {
+                if let Before::Counts(key, tick) = past {
                     answers.put_count(&key, tick, Arc::from(copy));
                 }
                 Before::There
             }
-            _ => Before::There,
+            _ => past.after(has_rows),
         };
     };
     // The rest goes through one connection, and nobody looks at what it writes for this request.
@@ -590,33 +630,110 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         answers.miss();
         return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}")))).and_then(|()| out.flush());
     }
+    if let (Before::Given(_, counted), true) = (&before, needs_the_one_before(&begun.1)) {
+        if let Err(passed) = line.ask(target, counted, &mut io::sink(), &mut |conn| target.wait_for(conn, input)) {
+            shared.failed.fetch_add(1, Relaxed);
+            target.has_failed();
+            target.troubles.note(way, counted.as_bytes(), Fault::from(&passed));
+            answers.miss();
+            return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", "MySQL server has gone away"))).and_then(|()| out.flush());
+        }
+    }
+    let words = std::mem::take(&mut line.words);
     let Some(conn) = line.used.as_mut().and_then(|used| used.conn.as_mut()) else { return Ok(()) };
-    if commands(input, out, conn, target, login, (shared, stream), Some((begun.0, begun.1, way))).unwrap_or(false) {
-        line.rest(target);
-    } else {
-        answers.miss();
+    let begun = Begun { last: begun.0, message: begun.1, words, within: within.map(|within| within.begun), way };
+    match commands(input, out, conn, target, login, (shared, stream), Some(begun)).unwrap_or(Parted::Within) {
+        Parted::Between => {
+            ends(Ending::ByTheApp);
+            line.rest(target);
+        }
+        Parted::Within => answers.miss(),
+        Parted::Silent => {
+            ends(Ending::Silent);
+            answers.miss();
+        }
     }
     Ok(())
+}
+
+/// What is known of what stands behind the tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    /// It was never read.
+    Never,
+    Since(Instant),
+    /// It was read then, and the database did not say it when it was asked after that: nobody knows what is another since.
+    Lost(Instant),
+}
+
+/// When what stands behind the tables is read.
+struct Reading {
+    /// Not before this.
+    next: Instant,
+    known: Known,
+}
+
+impl Reading {
+    fn new() -> Reading {
+        Reading { next: Instant::now(), known: Known::Never }
+    }
+
+    /// Reads when somebody asked for it, and in its turn while the site has visitors: a trigger or a key that somebody adds in a console is told by nobody.
+    /// What is another then makes the answers and the pages old, here and on every server of the network, that a write has left as they were since.
+    fn look(&mut self, target: &Arc<Target>, answers: &Answers, now: Instant) {
+        if now < self.next {
+            return;
+        }
+        let is_asked = answers.take_look();
+        let is_due = match self.known {
+            Known::Never => false,
+            Known::Since(last) | Known::Lost(last) => answers.is_visited() && now.duration_since(last) >= LOOK_IN_TURN,
+        };
+        if !is_asked && !is_due {
+            return;
+        }
+        // A page may ask for a name that is no table each time.
+        self.next = now + LOOK_AGAIN;
+        let changed = match (behind(target), self.known) {
+            (Ok(behind), before) => {
+                self.known = Known::Since(now);
+                let changed = answers.set_behind(Some(behind));
+                match before {
+                    Known::Never | Known::Since(_) => changed,
+                    Known::Lost(_) => Changed::Everything,
+                }
+            }
+            (Err(_), before) if is_asked => {
+                self.known = match before {
+                    Known::Never => Known::Never,
+                    Known::Since(last) | Known::Lost(last) => Known::Lost(last),
+                };
+                answers.set_behind(None)
+            }
+            // Nobody says that anything is another: what is known stays until the next try.
+            (Err(_), _) => Changed::Nothing,
+        };
+        match changed {
+            Changed::Nothing => {}
+            Changed::Tables(tables) => target.wrote_past(&word_of(&tables)),
+            Changed::Everything => target.wrote_past(&[crate::refresh::SOMETHING.to_string()]),
+        }
+    }
 }
 
 /// Starts the thread that asks the old answers of `target` again. It ends with the target.
 pub(super) fn attend(target: &Arc<Target>) {
     let Some(answers) = target.answers().cloned() else { return };
     let weak = Arc::downgrade(target);
-    let mut look_at = Instant::now();
-    let mut watch = super::watch::Watch::default();
+    let mut reading = Reading::new();
+    let mut watch = Watch::default();
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
         if answers.is_down() {
             continue;
         }
-        if Instant::now() >= look_at && answers.take_look() {
-            let behind = behind(&target).ok();
-            // A page may ask for a name that is no table each time.
-            look_at = Instant::now() + LOOK_AGAIN;
-            answers.set_behind(behind);
-        }
+        reading.look(&target, &answers, Instant::now());
         round(&target, &answers);
         watch.look(&target, &answers);
         if answers.is_foreign() {
@@ -744,7 +861,7 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
             for one in &found {
                 let mut parts = one.splitn(3, '|');
                 if let (Some(room), Some(table), Some(column)) = (parts.next().and_then(Room::of), parts.next(), parts.next()) {
-                    drop(rooms.entry(table.to_string()).or_default().insert(column.to_string(), room));
+                    rooms.entry(table.to_string()).or_default().insert(column.to_string(), room);
                 }
             }
         }

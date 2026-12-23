@@ -13,8 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{backend::RelayError, everybody::Reader};
-use crate::sqlgate::tokens::{placed, Rules, Token};
+use super::backend::RelayError;
+use crate::{
+    answers::ahead::Reader,
+    sqlgate::tokens::{placed, Rules, Token},
+};
 
 /// The same trouble is said again after this time.
 const SAY_AGAIN: Duration = Duration::from_secs(600);

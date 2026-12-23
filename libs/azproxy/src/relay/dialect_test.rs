@@ -140,6 +140,17 @@ fn the_session_is_asked_only_when_it_matters_and_again_after_it_may_have_changed
     assert_eq!(asked.get(), 4);
 }
 
+#[test]
+fn the_count_belongs_to_the_last_statement_with_rows() {
+    let of = |between: &str| said(Server::TiDb, Some(plain()), &["SELECT SQL_CALC_FOUND_ROWS a FROM t LIMIT 5", between, "SELECT FOUND_ROWS()"]).remove(2);
+    for between in ["INSERT INTO p VALUES (1)", "SET @asked = 1", "START TRANSACTION", "rollback", "COMMIT", "DROP TABLE p"] {
+        assert!(of(between).starts_with("SELECT (SELECT COUNT(*) FROM (SELECT  a FROM t "), "{between}: {}", of(between));
+    }
+    for between in ["SELECT 1", "SHOW TABLES", "DESCRIBE t", "SET sql_mode = 'NO_BACKSLASH_ESCAPES'", "set names gbk", "SET CHARACTER SET gbk", "SET character_set_client = gbk"] {
+        assert_eq!(of(between), "SELECT FOUND_ROWS()", "{between}");
+    }
+}
+
 /// The text without the word, and the rows that `FOUND_ROWS()` counts.
 #[test]
 fn the_rows_of_a_list_are_counted_without_its_limit() {
@@ -171,6 +182,7 @@ fn a_count_belongs_to_the_last_statement_with_rows_and_stands_in_its_place() {
         (vec!["INSERT INTO log VALUES (1)", "UPDATE t SET a = 1", "COMMIT"], true),
         (vec!["SELECT 1"], false),
         (vec!["SHOW TABLES"], false),
+        (vec!["SET @a = 1", "START TRANSACTION"], true),
         (vec!["SET SESSION sql_mode=''"], false),
         (vec!["SELECT FOUND_ROWS()"], false),
         (vec!["CALL p()"], false),
