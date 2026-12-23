@@ -11,6 +11,7 @@ use azul_crypto::rng::OsRng;
 use super::*;
 use crate::{
     cli,
+    clock::Clock,
     config::Config,
     deploykey::{
         bed::{live_on, Bed, NOW},
@@ -19,7 +20,6 @@ use crate::{
     },
     fixtures::HOST,
     http::parse,
-    server::Clock,
     store::Store,
 };
 

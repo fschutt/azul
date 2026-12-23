@@ -46,11 +46,12 @@ use self::{
 use crate::{
     app,
     door::{Door, Most},
+    edge::Rate,
     functions::reach::connect_public,
-    line::counts::{Counts, Rate, Who},
+    line::counts::{Counts, Who},
     relay::{
         audit::{self, AuditEvent, AuditLog, Decision},
-        service::made_secret,
+        store::made_secret,
     },
     server::{OnShow, Shared, Stands},
     site::Site,

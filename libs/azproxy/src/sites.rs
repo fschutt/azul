@@ -22,9 +22,7 @@ use std::{
     },
 };
 
-use azdrive_cli::tools::exit::{self, Failure};
-
-use crate::{kept::{ask::Ports, fixed::Pins}, limits::Limits, memory::MemoryPool, peers::hub::Hub, server::Shared, store::Store};
+use crate::{kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared, store::Store};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -230,56 +228,6 @@ impl Sites {
             (Some(only), None) => Route::Site(Arc::clone(only)),
             _ => Route::Foreign,
         }
-    }
-}
-
-/// Whether the proxy has room for the site `host`: a site that has its folder already always has. A new one is refused
-/// when the proxy has as many sites as the setting `sites` allows.
-///
-/// # Errors
-///
-/// A refusal (2) that names the setting and the sites there are.
-pub fn room_for(proxy: &Store, host: &str, limits: &Limits) -> Result<(), Failure> {
-    let names = proxy.site_names();
-    if names.iter().any(|name| name == host) || names.len() < limits.sites {
-        return Ok(());
-    }
-    Err(Failure::new(
-        exit::REFUSED,
-        "sites-full",
-        format!("this proxy serves {} sites already ({}) and the most is {} (setting sites): take a site away first, or raise sites", names.len(), names.join(", "), limits.sites),
-    ))
-}
-
-/// The site a command works on: the one that was named, or the only one the proxy has. A site that is named and has
-/// no folder yet is made when `create` is set (and there is room for it); otherwise it is an error.
-///
-/// # Errors
-///
-/// A usage failure (64) for a name that is no host name, for no site and none named, for several and none named, and
-/// for a name that is no site when `create` is not set; the refusal of [`room_for`].
-pub fn pick_site(proxy: &Store, named: Option<&str>, create: bool, limits: &Limits) -> Result<Store, Failure> {
-    let names = proxy.site_names();
-    match named {
-        Some(host) if create => {
-            room_for(proxy, host, limits)?;
-            proxy.ensure_site(host)
-        }
-        Some(host) if names.iter().any(|name| name == host) => proxy.site(host),
-        Some(host) => Err(Failure::usage(format!("this proxy has no site {host}{}", list_of(&names)))),
-        None => match names.as_slice() {
-            [only] => proxy.site(only),
-            [] => Err(Failure::usage("this proxy has no site yet: name the host of the first one with --site HOST (for example --site pages.example.org)")),
-            many => Err(Failure::usage(format!("this proxy has {} sites ({}): say which with --site HOST", many.len(), many.join(", ")))),
-        },
-    }
-}
-
-fn list_of(names: &[String]) -> String {
-    if names.is_empty() {
-        " and no site at all yet".to_string()
-    } else {
-        format!(" (it has: {})", names.join(", "))
     }
 }
 

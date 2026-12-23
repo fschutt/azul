@@ -902,16 +902,6 @@ fn from_provider(visitor: &Visitor, site: &Site, ask: &Ask<'_>) -> Response {
     signed_in(visitor, site, ask, Person { subject, claims, name, mark: String::new() }, false, &own_path(Some(part(&begun, "to"))))
 }
 
-/// Seals an invitation: for a member of the team, or for a new person of the mode passkeys.
-///
-/// # Errors
-///
-/// The words of the random source or the crypto.
-pub fn invitation(ring: &super::token::Ring, member: Option<&str>, seconds: u64, now: u64) -> Result<String, String> {
-    let id = random(16).map_err(|_| "the random source of this server did not answer".to_string())?;
-    ring.seal(Purpose::Invite, &json!({"j": id, "m": member, "e": now + seconds}), now)
-}
-
 /// Whom an invitation is for: its id, and the subject that the passkey will have.
 fn invited(visitor: &Visitor, site: &Site, sealed: &str, now: u64) -> Option<(String, Option<String>, String)> {
     let value = site.ring.open(Purpose::Invite, sealed, now)?;

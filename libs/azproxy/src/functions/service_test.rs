@@ -43,7 +43,7 @@ struct Runner {
 
 fn runner(dir: &TempDir) -> Arc<Runner> {
     std::fs::create_dir_all(dir.path().join("r")).unwrap();
-    let listener = UnixListener::bind(app::socket_for(&dir.path().join("r"))).unwrap();
+    let listener = UnixListener::bind(socket_for(&dir.path().join("r"))).unwrap();
     let runner = Arc::new(Runner::default());
     let told = Arc::clone(&runner);
     thread::spawn(move || {

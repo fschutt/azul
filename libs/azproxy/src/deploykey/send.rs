@@ -29,11 +29,10 @@ use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, RootCertStor
 use serde_json::{json, Value};
 
 use super::{
-    door::PATH,
     list::May,
     take::{Done, Shown, NUMBER_ROOM},
     ticket::{self, Do, Link, Ticket},
-    Secret,
+    Secret, PATH,
 };
 use crate::{
     args::Parsed,

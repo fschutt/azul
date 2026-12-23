@@ -2,6 +2,8 @@
 //! new site goes live once its owner gave it the address of a database, and until then its version stays a preview. A site that lives on
 //! such a file goes on, and its status says so.
 
+use std::{fs, io};
+
 use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::{
     sitemeta::SiteMeta,
@@ -9,8 +11,11 @@ use azlin_sdt::{
 };
 
 use crate::{
-    app::Address,
     outcome::{Answer, Cause},
+    relay::{
+        backend::BackendKind,
+        store::{load_config, relay_dir_for, RelayMode},
+    },
     released::{self, Database},
     site::Site,
     store::Store,
@@ -108,7 +113,7 @@ impl Need {
 }
 
 fn address(site: &Store) -> Address {
-    site.site_name().map_or(Address::Missing, |host| crate::app::address_of(site, &host))
+    site.site_name().map_or(Address::Missing, |host| address_of(site, &host))
 }
 
 fn has_address(site: &Store) -> bool {
@@ -285,6 +290,32 @@ pub fn status_line(site: &Store) -> Option<&'static str> {
     match lives(site) {
         Lives::OnAFile if !has_address(site) => Some("a file on this server, for trying out (azproxy relay bind gives the site a database)"),
         Lives::OnAFile | Lives::LeftAFile | Lives::OnNoFile | Lives::NoVersion | Lives::Unreadable => None,
+    }
+}
+
+/// Whether the app of a site has its database on another machine, so that a folder for a database file holds nothing of it: the site has a
+/// database that the relay hands to the app ([`AppWay::Door`]; without it the app does not start). A database for the visitors alone
+/// ([`AppWay::Apart`]) says nothing about the file of the app.
+pub(crate) fn has_database_elsewhere(store: &Store, host: &str) -> bool {
+    address_of(store, host) == Address::Known
+}
+
+/// The address of the database that the relay hands to the app of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Address {
+    Known,
+    /// The settings of the relay are there and cannot be read.
+    Unreadable,
+    Missing,
+}
+
+pub(crate) fn address_of(store: &Store, host: &str) -> Address {
+    let folder = relay_dir_for(store.proxy_root(), host);
+    match load_config(&folder) {
+        Ok(config) if config.engine == BackendKind::MySql && config.mode == RelayMode::Text => Address::Known,
+        Ok(_) => Address::Missing,
+        Err(_) if matches!(fs::symlink_metadata(folder.join("config.toml")), Err(error) if error.kind() == io::ErrorKind::NotFound) => Address::Missing,
+        Err(_) => Address::Unreadable,
     }
 }
 

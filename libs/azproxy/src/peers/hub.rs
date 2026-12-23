@@ -36,13 +36,14 @@ use super::{
     told::{Pages, ToldInNumbers, Way},
 };
 use crate::{
-    app::{MemoryCap, Walls},
+    clock::Clock,
     config::NetworkPages,
     kept::word::What,
     limits::spread,
     orderer,
     proxylist::{self, Kept, ProxyList},
-    server::{Clock, Shared},
+    runner_says::{MemoryCap, Walls},
+    server::Shared,
     site::Site,
     sites::Sites,
     store::Store,
@@ -398,7 +399,7 @@ impl Hub {
         let boot = u64::from_be_bytes(boot);
         let numbered = ToldInNumbers::new(&own, boot);
         let hub = Hub {
-            runner: sites.runner().map_or_else(|| crate::app::socket_for(store.root()), std::path::Path::to_path_buf),
+            runner: sites.runner().map_or_else(|| crate::runner_says::socket_for(store.root()), std::path::Path::to_path_buf),
             roster,
             store,
             clock: Arc::clone(clock),
@@ -723,7 +724,7 @@ impl Hub {
     /// database on another machine.
     fn kept_folders(&self, name: &str, site: &Site) -> Vec<String> {
         let mounts = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.mounts.clone()).unwrap_or_default();
-        let database_elsewhere = crate::app::has_database_elsewhere(&self.store, name);
+        let database_elsewhere = crate::app_database::has_database_elsewhere(&self.store, name);
         let kept = mounts.into_iter().filter_map(|mount| match mount.source {
             MountSource::Persist { name, exclusive, preview, version_scope: false, everywhere: false, .. } if preview != PreviewMode::Empty && !(exclusive && database_elsewhere) => Some(name),
             _ => None,
@@ -799,7 +800,7 @@ impl Hub {
     fn has_files(&self, name: &str, folders: &[String]) -> Need {
         if !self.runner.exists() {
             // A runner that is only stopped has its files still.
-            return if crate::app::may_have_files(self.store.root()) { Need::Unknown } else { Need::Empty };
+            return if crate::runner_says::may_have_files(self.store.root()) { Need::Unknown } else { Need::Empty };
         }
         let link = Link::new(self.runner.clone());
         let mut need = Need::Empty;

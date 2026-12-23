@@ -456,7 +456,7 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
     }
     if let Some(site) = &live {
         let is_back = plan.rollout.as_ref().is_some_and(|rollout| rollout.percent == 0);
-        if !shared.kept.may_go_live(site, shared.get().as_ref(), crate::app::has_runner(store), is_back) {
+        if !shared.kept.may_go_live(site, shared.get().as_ref(), crate::runner_says::has_runner(store), is_back) {
             return Some(format!("version {} goes live when its {}", site.version, if is_back { "app runs" } else { "pages are made" }));
         }
         if let Err(failure) = make_live(store, shared, site) {

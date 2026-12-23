@@ -321,7 +321,7 @@ impl Adopter<'_> {
             if let Some(sentence) = self.foreign_host(&file.meta.site.hosts, &file.sig.publisher)? {
                 return self.refuse(seen, sentence);
             }
-            if let Some(sentence) = crate::app::missing_runner(self.store.proxy_root()) {
+            if let Some(sentence) = crate::runner_says::missing_runner(self.store.proxy_root()) {
                 return self.refuse(seen, sentence);
             }
         }

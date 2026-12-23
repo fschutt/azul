@@ -28,7 +28,6 @@ use std::{
 };
 
 use crate::{
-    peers::told::Hears,
     sqlgate::{
         resultcache::Tables,
         tokens::{placed, Token},
@@ -313,6 +312,16 @@ impl Inner {
             (word, Hears::All | Hears::NotAll) => word,
         }
     }
+}
+
+/// Whether this server hears what the others write to a site.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub enum Hears {
+    #[default]
+    All,
+    /// One of them does not answer: what it wrote meanwhile nobody here knows.
+    NotAll,
 }
 
 /// What the answers of a site did.

@@ -8,7 +8,7 @@ use azdrive_cli::tools::{exit::Failure, perm};
 use serde_json::{json, Value};
 
 use crate::{
-    app::Address,
+    app_database::Address,
     app_jobs::{self, JobState, Weight},
     firstrun::Outcome,
     store::Store,
@@ -152,7 +152,7 @@ impl Services {
     #[must_use]
     pub fn load(store: &Store, now: u64) -> Services {
         // A database address counts from the moment it is set, also while no proxy runs that would write how its relay stands.
-        let set = || match crate::app::address_of(store, &store.site_name()?) {
+        let set = || match crate::app_database::address_of(store, &store.site_name()?) {
             Address::Known => Some(ServiceState::new(now, Word::Starting, 0, "the database address is set")),
             Address::Unreadable => Some(ServiceState::new(now, Word::Failed, 0, "the file with the database address cannot be read")),
             Address::Missing => None,

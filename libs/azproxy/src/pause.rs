@@ -303,7 +303,7 @@ pub fn turned_away(head: &[u8], mode: &crate::server::Mode, sites: &crate::sites
     if !shared.is_paused() {
         return None;
     }
-    let may_upload = target.split('?').next() == Some(crate::deploykey::door::PATH);
+    let may_upload = target.split('?').next() == Some(crate::deploykey::PATH);
     let extras = crate::http::extras(head);
     let query = target.split('#').next().and_then(|target| target.split_once('?')).map(|(_, query)| query);
     if crate::rollout::has_open_preview(&shared, query, extras.cookie.as_deref(), now) {

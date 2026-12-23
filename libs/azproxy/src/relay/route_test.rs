@@ -2,6 +2,7 @@ use std::{net::TcpStream, sync::Mutex, thread};
 
 use super::*;
 use crate::{
+    clock::Clock,
     limits::Limits,
     relay::{
         backend::{BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend},
@@ -9,7 +10,7 @@ use crate::{
         store::RelayConfig,
         Relay,
     },
-    server::{Clock, Server},
+    server::Server,
     sqlgate::{
         allowlist::{Allowlist, Entry},
         normalize::{normalize, Dialect, Limits as TextLimits},

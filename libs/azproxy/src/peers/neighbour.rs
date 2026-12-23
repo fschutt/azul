@@ -19,9 +19,10 @@ use super::{
     health::App,
     hub::Hub,
     peer::{lock, patient, Peer},
-    told::{Hears, Way},
+    told::Way,
 };
 use crate::{
+    answers::Hears,
     app,
     config::NetworkPages,
     kept::{

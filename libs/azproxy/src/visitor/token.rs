@@ -180,6 +180,16 @@ impl Ring {
     }
 }
 
+/// Seals an invitation: for a member of the team, or for a new person of the mode passkeys.
+///
+/// # Errors
+///
+/// The words of the random source or the crypto.
+pub fn invitation(ring: &Ring, member: Option<&str>, seconds: u64, now: u64) -> Result<String, String> {
+    let id = super::random(16).map_err(|_| "the random source of this server did not answer".to_string())?;
+    ring.seal(Purpose::Invite, &serde_json::json!({"j": id, "m": member, "e": now + seconds}), now)
+}
+
 #[cfg(test)]
 #[path = "token_test.rs"]
 mod tests;

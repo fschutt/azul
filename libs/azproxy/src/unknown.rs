@@ -131,7 +131,7 @@ impl HostCheck {
 
     /// Counts a check for the client; false past [`CHECKS_PER_MINUTE`] in its minute.
     fn may_ask(&self, client: Option<IpAddr>, now: u64) -> bool {
-        let key = client.map_or(IpAddr::from([0, 0, 0, 0]), crate::server::address_key);
+        let key = client.map_or(IpAddr::from([0, 0, 0, 0]), crate::address::address_key);
         let minute = now / 60;
         let mut asked = self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         trim(&mut asked, |(at, _)| *at);

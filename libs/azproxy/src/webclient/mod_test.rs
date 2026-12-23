@@ -402,16 +402,16 @@ fn a_named_version_gives_no_file_of_the_proxy_and_no_script_of_the_site() {
 #[test]
 fn only_the_plain_spelling_is_a_path_of_the_browser() {
     for path in ["/_azl/version", "/_azl/sw.js", "/_azl/start.js", "/_azl/m/0123.json", "/_azl/rt/0a/php.wasm", "/_azl/app/77/a/b.php"] {
-        assert!(is_own(path) && !crate::relay::route::is_own(path), "{path}");
+        assert!(is_own(path) && !crate::relay::is_own(path), "{path}");
     }
     for path in ["/_azl/app/77/a/b.php/", "/_azl//app/77/a/b.php", "/x/../_azl/app/77/a/b.php", "/_azl/./app/77/a/b.php", "/_azl/rt/0a/php.wasm/"] {
-        assert!(!is_own(path) && crate::relay::route::is_own(path), "{path}: an app would run the script that lies there");
+        assert!(!is_own(path) && crate::relay::is_own(path), "{path}: an app would run the script that lies there");
     }
     for path in ["//_azl/version", "/_azl//version", "/_azl/./version", "/_azl/m/../statements.toml", "/_azl/m/x/../../statements.toml", "/_azl/rt/../statements.toml", "/_azl/app/../../wp-config.php", "/_azl/statements.toml", "/_azl/rt/list.toml", "/_azl/app/77/x.toml", "/_azl/sql"] {
         assert!(!is_own(path) && !is_file(path), "{path}");
     }
     for path in ["//_azl/version", "/_azl/m/../statements.toml", "/_azl/rt/../statements.toml", "/_azl/statements.toml", "/_azl/rt/list.toml", "/_azl/sql"] {
-        assert!(crate::relay::route::is_own(path), "{path} belongs to the proxy, so no app gets it");
+        assert!(crate::relay::is_own(path), "{path} belongs to the proxy, so no app gets it");
     }
 }
 

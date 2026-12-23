@@ -29,8 +29,9 @@ use super::{
 use crate::{
     acme::unbase64,
     door::{self, Entered, Guest, Heard},
+    edge::Rate,
     line::{
-        counts::{Counts, Rate, Who},
+        counts::{Counts, Who},
         mail::{coded_words, is_address},
     },
     visitor::{

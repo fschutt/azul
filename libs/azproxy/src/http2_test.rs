@@ -10,11 +10,11 @@ use super::*;
 use crate::{
     certs,
     cli::Vars,
+    clock::Clock,
     config::{Config, Https},
     keychain::Keychain,
     limits::Limits,
     pki,
-    server::Clock,
     sitelist,
     tls::Policy,
 };

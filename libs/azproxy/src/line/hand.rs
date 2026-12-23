@@ -986,7 +986,7 @@ impl Work {
 
     /// Checks and counts a mail; what is left is to hand it over, which waits for the mail server.
     fn letter(&self, socket: &Socket, input: &[u8]) -> Result<impl FnOnce() -> Result<(), Refusal> + Send + 'static, Refusal> {
-        use super::counts::Rate;
+        use crate::edge::Rate;
         let denied = || Refusal::new("AZ_DENIED", "this site does not allow it to this page");
         let rules = socket.is.plan.mail.as_ref().ok_or_else(denied)?;
         let mailer = (self.core.outside.mailer)(&socket.shared).ok_or_else(denied)?;
