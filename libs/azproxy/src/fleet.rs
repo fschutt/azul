@@ -572,7 +572,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
         }
         // the servers that stay, the ones without a login here too; a list that was never signed is known to no server
         let stay: Vec<String> = proxylist::members(home, &network).into_iter().filter(|server| server != name).collect();
-        if !stay.is_empty() && proxylist::saved(home, &network)? != Kept::Nothing {
+        if !stay.is_empty() && (proxylist::saved(home, &network)? != Kept::Nothing || matches!(caught.found, proxylist::Found::Nobody(_))) {
             // without the key of the network nothing is signed, and no other key is made in its place
             if home.control_keys(false).is_err() {
                 missed.extend(stay);

@@ -185,6 +185,12 @@ impl Servers {
         home.save_record(&self.record(name)).unwrap();
     }
 
+    /// `name` takes the lists that `home` signs from now on, and no others.
+    pub fn trusts(&self, name: &str, home: &Home) {
+        let owner = home.control_keys(false).unwrap().keys.verify_keys();
+        assert_eq!(crate::control::trust(&self.server(name).store, &crate::records::public_text(&owner), true).unwrap(), crate::control::Trusted::Replaced);
+    }
+
     /// The disk of `name` has another text where the list of the network `main` was.
     pub fn loses_its_list(&self, name: &str) {
         std::fs::write(proxylist::dir(self.server(name).store.root()).join("main.txt"), "torn").unwrap();
