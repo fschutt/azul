@@ -1014,7 +1014,7 @@
           "src/llvm-project/llvm/LICENSE.TXT": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
         }
       },
-      "needed_by": "Rust builds and gate commands inside Wasm: rustc, clippy-driver, rustfmt, cargo-clippy and cargo-fmt 1.100.1 built by libs/azci-tools/rust-toolchain/build.sh into a tree that the package mounts at /rust, with the standard library of wasm32-wasip1 (built from the patched source) and that of wasm32-unknown-unknown (as Rust publishes it). Tests and build scripts are programs of wasm32-wasip1: they start programs and read files, and have no threads. rustdoc is not there: cargo test says so in one line and skips the doc tests",
+      "needed_by": "Rust builds and gate commands inside Wasm: rustc, clippy-driver, rustfmt, cargo-clippy and cargo-fmt 1.100.1 built by libs/azci-tools/rust-toolchain/build.sh into a tree that the package mounts at /rust, with the standard library of wasm32-wasip1 (built from the patched source) and those of wasm32-unknown-unknown, x86_64-unknown-linux-gnu and aarch64-unknown-linux-gnu (as Rust publishes them; for the last two the guest checks code and links no program). Tests and build scripts are programs of wasm32-wasip1: they start programs and read files, and have no threads. rustdoc is not there: cargo test says so in one line and skips the doc tests",
       "get": "build",
       "needs_engine": "7.6.0-p83",
       "source": {
@@ -1029,6 +1029,14 @@
         {
           "url": "https://static.rust-lang.org/dist/rust-std-1.100.1-wasm32-unknown-unknown.tar.xz",
           "sha256": "8021de8ffd8f11cd1f745fc9ea3cb3f48f6f4de453684aea7fd6e6d75c37a1f1"
+        },
+        {
+          "url": "https://static.rust-lang.org/dist/rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+          "sha256": "27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1"
+        },
+        {
+          "url": "https://static.rust-lang.org/dist/rust-std-1.100.1-aarch64-unknown-linux-gnu.tar.xz",
+          "sha256": "0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26"
         }
       ],
       "patches": [

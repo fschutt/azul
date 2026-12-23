@@ -68,7 +68,7 @@ cc = "gcc"
 EOF
 export WASI_SDK_PATH="$SDK" WASI_SYSROOT="$S" RUSTFLAGS_NOT_BOOTSTRAP="" AZ_NO_SCCACHE=1
 # With x86 and aarch64 the guest can check the code of a Linux program (`cargo check --target x86_64-unknown-linux-gnu`): without them rustc refuses the
-# target at its first question. The standard library of such a target is a rust-std of the same release beside this one.
+# target at its first question. Their standard libraries are those that Rust publishes for the same release. The guest has no linker for them.
 export RUSTC_LLVM_ONLY_TARGETS=webassembly,x86,aarch64
 export CFLAGS_wasm32_wasip1_threads="--target=$HOST" CXXFLAGS_wasm32_wasip1_threads="--target=$HOST"
 # ingest.sh names the compiler of the C rows in CC and AR
@@ -90,7 +90,9 @@ case "${1:-}" in
     "$SDK/bin/llvm-strip" --strip-all -o "$OUT/bin/rustc.wasm" "$BIN/rustc.wasm"
     for c in clippy-driver rustfmt cargo-clippy cargo-fmt; do "$SDK/bin/llvm-strip" --strip-all -o "$OUT/programs/$c.wasm" "$BIN/$c.wasm"; done
     cp -RL "$TOP/build/$NATIVE/stage1/lib/rustlib/wasm32-wasip1" "$OUT/lib/rustlib/wasm32-wasip1"
-    cp -RL "$TOP/rust-std-1.100.1-wasm32-unknown-unknown/rust-std-wasm32-unknown-unknown/lib/rustlib/wasm32-unknown-unknown" "$OUT/lib/rustlib/"
+    for a in wasm32-unknown-unknown x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+      cp -RL "$TOP/rust-std-1.100.1-$a/rust-std-$a/lib/rustlib/$a" "$OUT/lib/rustlib/"
+    done
     cp COPYRIGHT LICENSE-MIT LICENSE-APACHE "$HERE/LICENSE-homescoop.txt" "$OUT/share/licenses/"
     cp src/llvm-project/llvm/LICENSE.TXT "$OUT/share/licenses/LICENSE-llvm.txt"
     (cd "$OUT" && find . -type f -name '*.wasm' -exec sha256sum {} +) ;;
