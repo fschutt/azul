@@ -77,7 +77,7 @@ def sha384(path):
     return "sha384:" + digest.hexdigest()
 
 
-folder = os.path.join(cache, "compiled", "cranelift-opts-rkyv-v26")
+folder = os.path.join(cache, "compiled", "cranelift-opts-unwind644e69365d6edcac-rkyv-v26")
 files = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
 from_store = 0
 for file in files:
