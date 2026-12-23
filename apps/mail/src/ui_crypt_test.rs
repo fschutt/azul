@@ -192,7 +192,7 @@ fn only_a_saved_recovery_file_ends_the_reminder() {
     let made = || NewRecovery { key: cert("ada@example.org").fingerprint, file: String::new(), code: SecretText::new(String::new()), shared: false };
     let mut cancelled = made();
     assert_eq!(cancelled.saved(Went::Nowhere), None);
-    assert_eq!(cancelled.done(), None, "Code Noted after a cancelled dialog");
+    assert_eq!(cancelled.done(), None, "Code Saved after a cancelled dialog");
     let mut saved = made();
     assert_eq!(saved.saved(Went::Saved), Some(saved.key.clone()));
     // A phone's share sheet came up: whether the file was kept only the person knows.

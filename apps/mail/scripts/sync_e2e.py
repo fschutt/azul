@@ -428,7 +428,7 @@ class Run:
         self.click('Next >')
         self.until('the sending page', lambda: self.shows('Send mail:'))
         self.click('Next >')
-        self.until('the last page', lambda: self.shows('Finish adds the account'))
+        self.until('the last page', lambda: self.shows('Incoming: '))
         self.click('Finish')
 
         first = self.wait_sync(1)

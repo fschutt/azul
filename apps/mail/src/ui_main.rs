@@ -550,7 +550,6 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
                 azul_appkit::look::section("azmail-option-notify", notify_options(s, app)),
                 azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
-                azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
     }, spelling, ai]
@@ -3402,13 +3401,13 @@ mod tests {
         let _words = crate::l10n::in_english();
         assert_eq!(
             t("azmail-notice-outbox-busy"),
-            "Send/Receive is using the Outbox: try again in a moment."
+            "Send/Receive is using the Outbox. Try again in a moment."
         );
         let _language = azul_appkit::l10n::set_locale("de-DE");
         let german = t("azmail-notice-outbox-busy");
         let _words = crate::l10n::in_english();
         assert!(
-            german.starts_with("Senden/Empfangen benutzt den Postausgang"),
+            german.starts_with("Senden/Empfangen verwendet den Postausgang"),
             "{german}"
         );
         // Send/Receive is done: the same Delete goes through.

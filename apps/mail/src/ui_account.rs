@@ -38,7 +38,10 @@ use azul::{
     },
 };
 
-use azul_appkit::l10n::{self, t, t_args, Arg};
+use azul_appkit::{
+    help::with_help,
+    l10n::{self, t, t_args, Arg},
+};
 
 use crate::{
     account::{self, Account, AccountForm, Incoming, Secret},
@@ -755,7 +758,16 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     let mut page = Dom::create_div().with_css("display: flex; flex-direction: column;");
     if !editor.editing {
         // The kind first: an IMAP server's mail, or the user's own Azlin drive.
-        page.add_child(label("azmail-acct-type"));
+        let kind_note = if f.azlin {
+            AZLIN_NOTE
+        } else {
+            match f.incoming {
+                Incoming::Imap => "azmail-acct-imap-note",
+                Incoming::Pop3 => "azmail-acct-pop3-note",
+                Incoming::Jmap => "azmail-acct-jmap-note",
+            }
+        };
+        page.add_child(with_help(label("azmail-acct-type"), kind_note));
         page.add_child(
             Segmented::create(strings(&KINDS))
                 .with_selected_index(kind_index(f))
@@ -764,17 +776,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
                 .with_id(ids::ACCT_KIND),
         );
     }
-    let intro = if f.azlin {
-        AZLIN_NOTE
-    } else {
-        match f.incoming {
-            Incoming::Imap => "azmail-acct-imap-note",
-            Incoming::Pop3 => "azmail-acct-pop3-note",
-            Incoming::Jmap => "azmail-acct-jmap-note",
-        }
-    };
     let page = page
-        .with_child(note(intro))
         .with_child(label("azmail-acct-your-name"))
         .with_child(input(
             app,
@@ -798,7 +800,11 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         return page;
     }
     let mut page = page
-        .with_child(label(secret_label))
+        // A token runs out: a grant the provider's tool gives is renewed before each sign-in.
+        .with_child(with_help(
+            label(secret_label),
+            if f.xoauth2 { "azmail-acct-oauth-grant-note" } else { "azmail-acct-app-password-note" },
+        ))
         .with_child(input(
             app,
             TextInput::create_password(),
@@ -806,13 +812,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
             editor.secret.expose(),
             secret_placeholder,
             ids::ACCT_SECRET,
-        ))
-        // A token runs out: a grant the provider's tool gives is renewed before each sign-in.
-        .with_child(note(if f.xoauth2 {
-            "azmail-acct-oauth-grant-note"
-        } else {
-            "azmail-acct-app-password-note"
-        }));
+        ));
     if !editor.drawn.note.is_empty() {
         // The provider's note in the window's language (azlin-mail-core's English without it).
         let shown = match account::provider_for(&f.email) {
@@ -883,24 +883,22 @@ fn azlin_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; margin-top: 12px;")
-                .with_child(
+                .with_child(with_help(
                     Button::create(l10n::label("azmail-acct-create-drive"))
                         .with_on_click(app.clone(), on_create_drive as ButtonOnClickCallbackType)
                         .dom()
                         .with_id(ids::AZLIN_CREATE_DRIVE),
-                ),
+                    "azmail-acct-new-drive-what",
+                )),
         );
-        let text = if editor.azlin_busy {
-            t("azmail-acct-asking-drive")
+        if editor.azlin_busy {
+            page.add_child(note("azmail-acct-asking-drive"));
         } else if editor.azlin_session.is_some() {
-            new_drive_note(
+            page.add_child(note(&new_drive_note(
                 f.drive_id.trim(),
                 editor.azlin_recovery.as_ref().map(Secret::expose),
-            )
-        } else {
-            t("azmail-acct-new-drive-what")
-        };
-        page.add_child(note(&text));
+            )));
+        }
         // The code is on the page: the user says when it is written down.
         if editor.azlin_recovery.is_some() && !editor.azlin_code_saved {
             page.add_child(
@@ -962,8 +960,10 @@ fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
         ));
     }
     if f.incoming == Incoming::Pop3 {
-        page.add_child(check(app, f.pop3_delete, Flag::Pop3Delete, "azmail-acct-pop3-delete"));
-        page.add_child(note("azmail-acct-pop3-delete-note"));
+        page.add_child(with_help(
+            check(app, f.pop3_delete, Flag::Pop3Delete, "azmail-acct-pop3-delete"),
+            "azmail-acct-pop3-delete-note",
+        ));
     }
     page
         .with_child(label("azmail-acct-user-name"))
@@ -1005,7 +1005,7 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
                 "azmail-acct-server-note",
                 &[("host", Arg::from(host.as_str()))],
             )))
-            .with_child(label("azmail-acct-server-password"))
+            .with_child(with_help(label("azmail-acct-server-password"), "azmail-acct-server-password-note"))
             .with_child(input(
                 app,
                 TextInput::create_password(),
@@ -1013,14 +1013,18 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
                 &sending.relay_key,
                 if saved { "azmail-acct-keep-saved" } else { "" },
                 ids::RELAY_KEY,
-            ))
-            .with_child(note("azmail-acct-server-password-note"));
+            ));
     }
-    if editor.form.azlin {
-        page.add_child(note(AZLIN_SENDING_NOTE));
-    }
-    let mut page = page
-        .with_child(label("azmail-acct-send-mail"))
+    let direct = !sending.smtp && !sending.submission && !sending.relay;
+    let title = label("azmail-acct-send-mail");
+    let title = match (editor.form.azlin, direct) {
+        (true, true) => with_help(title, &format!("{} {}", t(AZLIN_SENDING_NOTE), t("azmail-acct-direct-note"))),
+        (true, false) => with_help(title, AZLIN_SENDING_NOTE),
+        (false, true) => with_help(title, "azmail-acct-direct-note"),
+        (false, false) => title,
+    };
+    page = page
+        .with_child(title)
         .with_child(
             Segmented::create(strings(&crate::sending::ROUTE_CHOICES))
                 .with_selected_index(sending.route_index())
@@ -1072,8 +1076,6 @@ fn sending_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(note(&text));
     } else if sending.relay {
         page.add_child(relay_fields(editor, app));
-    } else {
-        page.add_child(note("azmail-acct-direct-note"));
     }
     // A relay's protection is the service's own (implicit TLS or STARTTLS, always on).
     if !sending.relay {
@@ -1144,7 +1146,6 @@ fn relay_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         &format!("relay-secret-{}", service.id),
         service.secret,
     )));
-    page.add_child(note("azmail-relay-key-note"));
     let region = match sending.relay_region.trim() {
         "" => "region",
         typed => typed,
@@ -1202,11 +1203,9 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     let sending = &editor.sending;
     let mut page = Dom::create_div()
         .with_css("display: flex; flex-direction: column; margin-top: 16px;")
-        .with_child(check(
-            app,
-            sending.dkim,
-            Flag::Dkim,
-            "azmail-acct-dkim",
+        .with_child(with_help(
+            check(app, sending.dkim, Flag::Dkim, "azmail-acct-dkim"),
+            "azmail-acct-dkim-what",
         ));
     if !sending.dkim {
         return page;
@@ -1271,7 +1270,6 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(note("azmail-acct-working"));
     }
     if public_key.is_empty() {
-        page.add_child(note("azmail-acct-dkim-what"));
         return page;
     }
     let domain = match sending.dkim_domain.trim() {
@@ -1284,7 +1282,10 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     };
     let record_css = "font-family: monospace; font-size: 12px; overflow-wrap: anywhere; \
                       margin-top: 4px;";
-    page.add_child(label("azmail-acct-publish-txt"));
+    page.add_child(with_help(
+        label("azmail-acct-publish-txt"),
+        &["azmail-dkim-note-spf", "azmail-dkim-note-ptr", "azmail-dkim-note-port"].map(t).join(" "),
+    ));
     page.add_child(
         Dom::create_span_with_text(dkim::record_name(&selector, &domain))
             .with_css(record_css)
@@ -1306,31 +1307,14 @@ fn dkim_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
     for line in &editor.dkim_report {
         page.add_child(note(line));
     }
-    for line in dkim_notes(&domain, editor.form.email.trim()) {
-        page.add_child(note(&line));
-    }
-    page
+    page.with_child(note(&dmarc_note(&domain, editor.form.email.trim())))
 }
 
-/// What the Sending page says under the DKIM record: DMARC, SPF, reverse DNS and port 25, for
-/// `domain` and the sender `address`. One paragraph per entry.
-fn dkim_notes(domain: &str, address: &str) -> Vec<String> {
+/// The DMARC record to publish, under the DKIM record, for `domain` and the sender `address`.
+fn dmarc_note(domain: &str, address: &str) -> String {
     let domain = dkim::domain_name(domain);
     let (dmarc_name, dmarc_value) = dkim::dmarc_record(&domain, address);
-    vec![
-        t_args(
-            "azmail-dkim-note-dmarc",
-            &[
-                ("name", Arg::from(dmarc_name)),
-                ("value", Arg::from(dmarc_value)),
-                ("domain", Arg::from(domain.as_str())),
-                ("address", Arg::from(address.trim())),
-            ],
-        ),
-        t_args("azmail-dkim-note-spf", &[("domain", Arg::from(domain.as_str()))]),
-        t("azmail-dkim-note-ptr"),
-        t("azmail-dkim-note-port"),
-    ]
+    t_args("azmail-dkim-note-dmarc", &[("name", Arg::from(dmarc_name)), ("value", Arg::from(dmarc_value))])
 }
 
 /// "Check DNS"'s report as the Sending page shows it: one line for DKIM, DMARC and SPF each.
@@ -1440,10 +1424,6 @@ fn finish_summary(editor: &AccountEditor) -> Dom {
     let line = |text: String| Dom::create_span_with_text(text).with_css("margin-top: 6px;");
     Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
-        .with_child(
-            Dom::create_span_with_text(l10n::label("azmail-acct-finish-what"))
-                .with_css("font-size: 14px;"),
-        )
         .with_child(line(t_args(
             "azmail-acct-summary-account",
             &[("address", Arg::from(f.email.trim()))],
@@ -1835,22 +1815,15 @@ extern "C" fn on_settings_save(mut data: RefAny, mut info: CallbackInfo) -> Upda
 
 #[cfg(test)]
 mod tests {
-    use super::{dkim_notes, dkim_report_lines, new_drive_note};
+    use super::{dkim_report_lines, dmarc_note, new_drive_note};
     use crate::dkim::{DnsReport, Published};
 
     #[test]
-    fn the_notes_say_what_dmarc_spf_reverse_dns_and_port_25_need() {
+    fn the_dmarc_record_to_publish_is_on_the_page() {
         let _words = crate::l10n::in_english();
-        let notes = dkim_notes("example.org", "ada@example.org").join("\n");
-        assert!(notes.contains("_dmarc.example.org"), "{notes}");
-        assert!(
-            notes.contains("v=DMARC1; p=none; rua=mailto:ada@example.org"),
-            "{notes}"
-        );
-        assert!(notes.contains("SPF"), "{notes}");
-        assert!(notes.contains("~all"), "{notes}");
-        assert!(notes.contains("PTR"), "{notes}");
-        assert!(notes.contains("port 25"), "{notes}");
+        let note = dmarc_note("example.org", "ada@example.org");
+        assert!(note.contains("_dmarc.example.org"), "{note}");
+        assert!(note.contains("v=DMARC1; p=none; rua=mailto:ada@example.org"), "{note}");
     }
 
     /// "We always encrypt": a drive AzMail made is encrypted as it was made, and its page shows
@@ -1874,8 +1847,8 @@ mod tests {
             spf: Some(String::from("v=spf1 mx -all")),
         });
         assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(lines[3].starts_with("DNS servers asked: "), "{lines:?}");
-        assert!(lines[0].contains("published"), "{lines:?}");
+        assert!(lines[3].starts_with("DNS servers: "), "{lines:?}");
+        assert!(lines[0].contains("found, with this key"), "{lines:?}");
         assert_eq!(lines[1], "DMARC: v=DMARC1; p=none");
         assert!(lines[2].starts_with("SPF (v=spf1 mx -all)"), "{lines:?}");
         assert!(

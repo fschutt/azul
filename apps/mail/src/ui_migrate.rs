@@ -19,6 +19,7 @@ use azul::{
 };
 use azul_appkit::{
     backstage::{command_button, note, page as backstage_page},
+    help::with_help,
     l10n::{self, t, t_args, Arg},
 };
 
@@ -130,15 +131,16 @@ pub(crate) fn busy(s: &MailApp) -> bool {
 pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
     let mut children = vec![note("azmail-migrate-intro")];
     let method = s.migration_method;
-    children.push(note(&t_args(
+    let line = note(&t_args(
         "azmail-migrate-method",
         &[("method", Arg::from(t(&format!("azmail-migrate-choice-{}", method.word()))))],
-    )));
-    children.push(note(if startable(method) {
-        "azmail-migrate-pull-what"
+    ));
+    if startable(method) {
+        children.push(with_help(line, "azmail-migrate-pull-what"));
     } else {
-        "azmail-migrate-unfinished"
-    }));
+        children.push(line);
+        children.push(note("azmail-migrate-unfinished"));
+    }
     if let Some(provider) = method.needs_app() {
         children.extend(app_rows(s, app, provider));
     }

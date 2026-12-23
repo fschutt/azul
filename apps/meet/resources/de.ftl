@@ -182,12 +182,12 @@ azmeet-keyring-denied = verweigert
 azmeet-keyring-unavailable = nicht verfügbar
 azmeet-keyring-error = fehlerhaft
 azmeet-keyring-file-unused = wurde nicht benutzt: die Identitätsdatei { $why }
-azmeet-keyring-session = Der Systemschlüsselbund { $why }: Der Schlüssel dieses Geräts gilt nur, bis AzMeet beendet wird, und seine Räume kommen danach nicht zurück.
+azmeet-keyring-session = Der Schlüsselbund { $why }. AzMeet vergisst den Schlüssel dieses Geräts beim Beenden, und Sie verlieren seine Räume.
 azmeet-no-device-key = Es kann kein Geräteschlüssel erstellt werden ({ $why }): AzMeet kann keinem Raum beitreten.
 azmeet-keyring-unreadable = enthält einen Schlüssel, den AzMeet nicht lesen kann ({ $why })
 azmeet-keyring-is = ist { $state }
 azmeet-keyring-not-kept = hat ihn nicht behalten ({ $state })
-azmeet-keyring-run-only = Der Systemschlüsselbund { $why }: Der Schlüssel dieses Geräts gilt nur, bis AzMeet beendet wird.
+azmeet-keyring-run-only = Der Schlüsselbund { $why }. AzMeet vergisst den Schlüssel dieses Geräts beim Beenden.
 azmeet-leaving-room = Raum wird verlassen...
 azmeet-members-only-call = Nur ein Mitglied des Raums tritt seinem Anruf bei.
 azmeet-left-meeting = Die Besprechung wurde verlassen.
@@ -197,9 +197,9 @@ azmeet-no-network = Keine Netzwerkverbindung, daher ist niemand erreichbar: { $w
 
 ## AzMeet: rooms, identity, times
 
-azmeet-identity-keyring = im Systemschlüsselbund aufbewahrt
+azmeet-identity-keyring = im Schlüsselbund gespeichert
 azmeet-identity-file = in { $path } aufbewahrt
-azmeet-identity-session = nur für diesen Lauf: Der Systemschlüsselbund { $why }
+azmeet-identity-session = nur bis zum Beenden: Der Schlüsselbund { $why }
 azmeet-span-min = { $min } Min.
 azmeet-span-h = { $h } Std.
 azmeet-span-h-min = { $h } Std. { $min } Min.

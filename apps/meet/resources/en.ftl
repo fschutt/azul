@@ -182,12 +182,12 @@ azmeet-keyring-denied = denied
 azmeet-keyring-unavailable = unavailable
 azmeet-keyring-error = error
 azmeet-keyring-file-unused = was not used: the identity file { $why }
-azmeet-keyring-session = The system keyring { $why }: this device's key lives only until AzMeet quits, and its rooms do not come back after.
+azmeet-keyring-session = The keychain { $why }. AzMeet forgets this device's key when you quit, and you lose its rooms.
 azmeet-no-device-key = No device key can be created ({ $why }): AzMeet cannot join a room.
 azmeet-keyring-unreadable = contains an unreadable key ({ $why })
 azmeet-keyring-is = is { $state }
 azmeet-keyring-not-kept = did not keep it ({ $state })
-azmeet-keyring-run-only = The system keyring { $why }: this device's key lives only until AzMeet quits.
+azmeet-keyring-run-only = The keychain { $why }. AzMeet forgets this device's key when you quit.
 azmeet-leaving-room = Leaving room...
 azmeet-members-only-call = Only a member of the room joins its call.
 azmeet-left-meeting = You left the meeting.
@@ -197,9 +197,9 @@ azmeet-no-network = No network link, so nobody can be reached: { $why }
 
 ## AzMeet: rooms, identity, times
 
-azmeet-identity-keyring = kept in the system keyring
+azmeet-identity-keyring = saved in the keychain
 azmeet-identity-file = kept in { $path }
-azmeet-identity-session = for this run only: the system keyring { $why }
+azmeet-identity-session = only until you quit: the keychain { $why }
 azmeet-span-min = { $min } min
 azmeet-span-h = { $h } h
 azmeet-span-h-min = { $h } h { $min } min
