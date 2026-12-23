@@ -44,13 +44,18 @@ struct Listed {
 /// Whether the change of the voters needs `node`, which the map removed. Raft changes them only with a majority of the old ones too, and
 /// it speaks over the same links: where the ones that stay are no such majority, a server that was cut off at once would leave a group
 /// that never decides anything again. A dead one is no loss here, it has no word to give.
-fn has_to_agree(node: u64, now: &Voters, stay: &BTreeSet<u64>) -> bool {
+///
+/// A node whose core knows of no voters lets it in too. It may be the one that takes the place, and the removed server the leader that
+/// has to send it the log: refused there, the change would wait for ever. The log says who votes, and from then on that counts. The
+/// price: a node without a log lets in a server that was removed long ago and still has its row, until a leader has sent it the log.
+pub fn has_to_agree(node: u64, now: &Voters, stay: &BTreeSet<u64>) -> bool {
     match now {
         Voters::Are(sets) => sets
             .iter()
             .any(|set| set.contains(&node) && set.intersection(stay).count() * 2 <= set.len()),
-        // nobody stays in on a guess: once the core has said who votes, this is asked again
-        Voters::NotRead => false,
+        Voters::Nobody => true,
+        // without a core there is nobody here who takes a leader's word: this is asked again once one runs
+        Voters::NoCore => false,
     }
 }
 
@@ -163,7 +168,7 @@ impl Roster {
         }
         if self.leaving != now.leaving {
             if !now.leaving.is_empty() {
-                log::warn!(target: "azlin::cluster", "servers {:?} were removed and are let in until the Raft voters are changed: the others are no majority without them", now.leaving);
+                log::warn!(target: "azlin::cluster", "servers {:?} were removed and are let in until Raft has voters that decide without them", now.leaving);
             }
             self.leaving = now.leaving;
         }

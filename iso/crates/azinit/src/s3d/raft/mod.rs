@@ -191,8 +191,10 @@ pub(crate) enum Membership {
 pub enum Voters {
     /// Each of these sets decides by its own majority: one, or the old and the new one while the voters are being changed.
     Are(Vec<BTreeSet<u64>>),
-    /// No core runs here, or it has reported none yet.
-    NotRead,
+    /// A core runs and knows of no voters: this node has no log and no leader has added it yet, or its core has started just now.
+    Nobody,
+    /// No core runs here, so nobody was asked.
+    NoCore,
 }
 
 /// Why no membership was read ([`Membership::Unread`]).
@@ -1000,13 +1002,13 @@ impl RaftNode {
     /// The voters of the group as this node's core holds them now.
     pub fn voters(&self) -> Voters {
         let Some(raft) = self.handle() else {
-            return Voters::NotRead;
+            return Voters::NoCore;
         };
         // the watch's guard is let go at the end of the statement
         let config = raft.metrics().borrow().membership_config.clone();
         let sets = config.membership().get_joint_config().clone();
         if sets.iter().all(BTreeSet::is_empty) {
-            Voters::NotRead
+            Voters::Nobody
         } else {
             Voters::Are(sets)
         }

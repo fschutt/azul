@@ -1260,10 +1260,18 @@ fn testround29_a_datacenter_is_counted_down_before_its_writes_go_around_it() {
         "planned work is no outage"
     );
     // a server of a datacenter with others is not the datacenter
-    let crowded = map(3);
+    let mut crowded = map(3);
     assert_eq!(
         dc_down_since(&crowded, &[(Subject::Server(3), down(T0))]),
         None
+    );
+    // the others were removed, and the map goes on listing them
+    for gone in &mut crowded.servers[..2] {
+        gone.state = ServerState::Removed;
+    }
+    assert_eq!(
+        dc_down_since(&crowded, &[(Subject::Server(3), down(T0))]),
+        Some(T0)
     );
 }
 

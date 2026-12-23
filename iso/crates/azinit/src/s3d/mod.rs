@@ -2172,7 +2172,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let net = cluster::Net::new(&cfg.seed)?;
     let mut roster = cluster::roster::Roster::default();
     // the core does not run yet: a removed server that it still needs comes back in with the first look of roster_loop
-    roster.refresh(&control, &raft::Voters::NotRead, &net);
+    roster.refresh(&control, &raft::Voters::NoCore, &net);
     // who is in was asked above, or the control plane was not reached: from here on the others are answered
     net.begin(control.reached());
     let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(net.clone())));
@@ -3111,10 +3111,17 @@ async fn membership_loop(node: Arc<Node>) {
 /// map was taken in, and once in a poll's time whatever happens, as when the Raft voters were changed.
 async fn roster_loop(node: Arc<Node>, mut roster: cluster::roster::Roster) {
     loop {
-        roster.refresh(&node.control, &node.raft.voters(), &node.net);
+        let voters = node.raft.voters();
+        roster.refresh(&node.control, &voters, &node.net);
+        // as long as the core has not said who votes, a removed server may be let in, or be missed: that is looked at again soon
+        let pause = match voters {
+            raft::Voters::Are(_) => node.control.poll_interval,
+            raft::Voters::Nobody | raft::Voters::NoCore => {
+                node.control.poll_interval.min(Duration::from_secs(1))
+            }
+        };
         // drop: both ends mean the same, look now
-        let _ = tokio::time::timeout(node.control.poll_interval, node.control.taken_in.notified())
-            .await;
+        let _ = tokio::time::timeout(pause, node.control.taken_in.notified()).await;
     }
 }
 

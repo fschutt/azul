@@ -11,7 +11,7 @@
 //!
 //! The pure editing steps are functions over the draft, so the tests drive them without Turso.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use azlin_proto::args;
@@ -27,6 +27,9 @@ use azlin_proto::placement::sign::{self, MapKey, MapRow};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
+use azinit::s3d::cluster::roster::has_to_agree;
+use azinit::s3d::placed::map_voters;
+use azinit::s3d::raft::Voters;
 use azinit::util::now;
 
 use super::config::{config_dir, secret_name};
@@ -598,6 +601,15 @@ pub fn disk_by_serial(draft: &Draft, serial: &str) -> Option<DiskId> {
 
 // ---- the plan ---------------------------------------------------------------------------------
 
+/// Whether the servers that stay need `server`, which leaves with `new`, to change the Raft voters: they are no majority of the voters
+/// that `old` names. The servers judge it by the same rule ([`has_to_agree`]) and by the voters that Raft holds.
+fn still_votes(old: &ClusterMap, new: &ClusterMap, server: ServerId) -> bool {
+    let ids = |map: &ClusterMap| -> BTreeSet<u64> {
+        map_voters(map).unwrap_or_default().into_keys().collect()
+    };
+    has_to_agree(u64::from(server), &Voters::Are(vec![ids(old)]), &ids(new))
+}
+
 /// One line of what the draft changes against the published map.
 fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
     let mut out = Vec::new();
@@ -619,10 +631,14 @@ fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
             | (Some(ServerState::Removed), ServerState::Removed)
             | (None, ServerState::Removed) => {}
             (None, ServerState::Member) => out.push(format!("server {} ({}) joins", s.name, s.id)),
-            (Some(ServerState::Member), ServerState::Removed) => out.push(format!(
-                "server {} ({}) is removed: the others let it in no more",
-                s.name, s.id
-            )),
+            (Some(ServerState::Member), ServerState::Removed) => {
+                let then = if still_votes(old, new, s.id) {
+                    "keep it running until the Raft voters are changed, the servers that stay are no majority without it"
+                } else {
+                    "the others let it in no more"
+                };
+                out.push(format!("server {} ({}) is removed: {then}", s.name, s.id));
+            }
             (Some(ServerState::Removed), ServerState::Member) => {
                 out.push(format!("server {} ({}) is taken in again", s.name, s.id));
             }

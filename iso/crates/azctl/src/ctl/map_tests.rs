@@ -236,6 +236,39 @@ fn a_server_is_removed_only_after_a_published_drain() {
     }
 }
 
+/// Where the servers that stay are no majority of the voters, the removed one has to run on until the voters were changed: the plan
+/// says so before anybody switches it off.
+#[test]
+fn the_plan_says_when_a_removed_server_has_to_run_on() {
+    let line = |servers: &[u32]| -> Vec<String> {
+        let seed = Seed([3; 32]);
+        let mut published = draft_with_server(&seed).map;
+        for id in servers {
+            let one = Server {
+                id: *id,
+                name: format!("s{id}"),
+                cluster_addr: format!("10.0.0.{id}:9001"),
+                ..published.servers[0].clone()
+            };
+            map::put_server(&mut published, one).unwrap();
+        }
+        let mut next = Draft::on(Some(&published), "eu1", T0);
+        map::remove_server(Some(&published), &mut next.map, 7, true).unwrap();
+        map::plan_doc(Some(&published), &next, &[], 0, 1).changes
+    };
+    let two = line(&[8]);
+    assert_eq!(two.len(), 1, "{two:?}");
+    assert!(
+        two[0].contains("(7) is removed: keep it running until"),
+        "{two:?}"
+    );
+    let three = line(&[8, 9]);
+    assert_eq!(
+        three,
+        ["server ams1-s1 (7) is removed: the others let it in no more"]
+    );
+}
+
 /// TESTREVIEW27 (map_tests.rs:190): a removal was allowed as soon as the drain was published.
 /// Draining -> Out moves no position, so `map apply`'s unsettled gate (moves only) never asked
 /// whether the drain had copied anything away.

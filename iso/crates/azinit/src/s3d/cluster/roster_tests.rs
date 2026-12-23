@@ -89,15 +89,15 @@ fn the_list_is_the_signed_rows_and_the_map_puts_nobody_in() {
     ];
     let others = [row(3, three.to_string())];
     let all = map(&[1, 2, 3, 4, 5].map(|id| (id, ServerState::Member)));
-    let got = listed(&rows(&own, &others), Some(&all), &Voters::NotRead, 1, &one);
+    let got = listed(&rows(&own, &others), Some(&all), &Voters::NoCore, 1, &one);
     assert_eq!(got.servers, vec![(1, one), (2, two), (3, three)]);
     assert_eq!(got.without, vec![4]);
     let at = |last: u8| std::net::IpAddr::from([10, 0, 0, last]);
     assert_eq!(got.at, [(at(1), one), (at(2), two), (at(3), three)].into());
     assert_eq!(got.own, OwnRow::Right);
-    let without_map = listed(&rows(&own, &others), None, &Voters::NotRead, 1, &one);
+    let without_map = listed(&rows(&own, &others), None, &Voters::NoCore, 1, &one);
     assert_eq!(without_map, got, "a block store has no map");
-    let gone = listed(&rows(&own[..1], &[]), Some(&all), &Voters::NotRead, 1, &one);
+    let gone = listed(&rows(&own[..1], &[]), Some(&all), &Voters::NoCore, 1, &one);
     assert_eq!(
         gone.servers,
         vec![(1, one)],
@@ -116,7 +116,7 @@ fn a_server_that_the_map_says_was_removed_is_out_with_or_without_its_row() {
         (2, ServerState::Removed),
         (3, ServerState::Removed),
     ]);
-    let got = listed(&rows, Some(&map), &Voters::NotRead, 1, &ids[0]);
+    let got = listed(&rows, Some(&map), &Voters::NoCore, 1, &ids[0]);
     assert_eq!(
         got.servers,
         vec![(1, ids[0]), (4, ids[3])],
@@ -129,7 +129,7 @@ fn a_server_that_the_map_says_was_removed_is_out_with_or_without_its_row() {
 #[test]
 fn a_node_whose_own_row_is_not_right_is_told_apart() {
     let (one, other) = (new_id(), new_id());
-    let own = |of: &[Node]| listed(&rows(of, &[]), None, &Voters::NotRead, 1, &one).own;
+    let own = |of: &[Node]| listed(&rows(of, &[]), None, &Voters::NoCore, 1, &one).own;
     assert_eq!(own(&[row(1, one.to_string())]), OwnRow::Right);
     assert_eq!(own(&[row(1, other.to_string())]), OwnRow::Another);
     assert_eq!(own(&[row(1, String::new())]), OwnRow::NoId);
@@ -144,12 +144,12 @@ fn a_node_that_has_read_nothing_gives_the_links_no_list() {
     let control = control(1, &seed);
     let net = Net::new(&seed).unwrap();
     let mut roster = Roster::default();
-    roster.refresh(&control, &Voters::NotRead, &net);
+    roster.refresh(&control, &Voters::NoCore, &net);
     assert_eq!(roster.list, Given::Missing);
     assert_eq!(net.member(&new_id()), Member::NotKnown);
     // once there was a list, a reading that names nobody counts too
     roster.list = Given::Yes;
-    roster.refresh(&control, &Voters::NotRead, &net);
+    roster.refresh(&control, &Voters::NoCore, &net);
     assert_eq!(net.member(&new_id()), Member::No);
 }
 
@@ -181,9 +181,11 @@ fn a_removed_server_goes_when_the_ones_that_stay_can_change_the_voters() {
     // the ones that stay decide alone: it is cut off at once
     assert_eq!(asked(&[1], &voters(&[&[1, 2, 3]]), &[2, 3]), nobody);
     assert_eq!(asked(&[1], &four, &[2, 3, 4]), nobody);
-    // one that never voted, and a core that has not said who votes
+    // one that never voted
     assert_eq!(asked(&[9], &voters(&[&[1, 2]]), &[1, 2]), nobody);
-    assert_eq!(asked(&[1], &Voters::NotRead, &[2]), nobody);
+    // the one that takes the place has no log: the removed server may be the leader that has to send it
+    assert_eq!(asked(&[1], &Voters::Nobody, &[2, 3]), vec![1]);
+    assert_eq!(asked(&[1], &Voters::NoCore, &[2, 3]), nobody);
 }
 
 /// From what the rows and the map say to the request on a link that is open: when the row of server 1 goes, or the map says that it was
@@ -220,24 +222,33 @@ async fn a_removal_in_the_rows_or_in_the_map_stops_the_next_request_on_an_open_l
     let mut roster = Roster::default();
     publish(&members);
     poll(&both);
-    roster.refresh(&control, &Voters::NotRead, &two.net);
+    roster.refresh(&control, &Voters::NoCore, &two.net);
     assert!(stored(&one.write(2, b"a member").await));
     let refused = |wrote: Wrote<Locator>| assert!(!stored(&wrote), "{wrote:?}");
     // its row went, and the map still lists it
     poll(&both[1..]);
-    roster.refresh(&control, &Voters::NotRead, &two.net);
+    roster.refresh(&control, &Voters::NoCore, &two.net);
     refused(one.write(2, b"no row").await);
     poll(&both);
-    roster.refresh(&control, &Voters::NotRead, &two.net);
+    roster.refresh(&control, &Voters::NoCore, &two.net);
     assert!(stored(&one.write(2, b"a member again").await));
     // the map says it was removed, and its row is still there
     let mut without = members.successor(T);
     without.servers[0].state = ServerState::Removed;
     publish(&without);
+    // before the core runs it is out; a core without a log may need it as its leader
+    roster.refresh(&control, &Voters::NoCore, &two.net);
+    refused(one.write(2, b"no core").await);
+    roster.refresh(&control, &Voters::Nobody, &two.net);
+    assert!(stored(&one.write(2, b"no log yet").await));
     // server 2 alone is no majority of the two that vote: the change of the voters needs server 1 once more
     roster.refresh(&control, &voters(&[&[1, 2]]), &two.net);
     assert!(stored(&one.write(2, b"it still votes").await));
     roster.refresh(&control, &voters(&[&[2]]), &two.net);
     refused(one.write(2, b"removed").await);
-    assert_eq!(two.got().len(), 3, "server 2 took what the member sent");
+    assert_eq!(
+        two.got().len(),
+        4,
+        "server 2 took what it sent while it was in"
+    );
 }
