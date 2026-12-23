@@ -705,6 +705,12 @@
           "why": "The code that unwinds the stack for fork went into every program that imports proc_fork, also into those that never fork: the first compile of clang took 7.7 GB instead of 2.5. A program asks for it now with the custom section wasix.engine_fork, and a fork with neither that nor asyncify gives ENOSYS instead of ending the program."
         },
         {
+          "file": "libs/azci-tools/wasmer-bugs/killed-child-with-threads.patch",
+          "sha384": "bcd6b8ed4cdcd89a8ba9e32a8a1377ab6677f7b0856d47e174bd3700263e79fc1f5cc15c7129374958f97abae92bbb5c",
+          "upstream": null,
+          "why": "A program that forked a child with two threads and killed it was told now and then that the child had ended with 0: a killed program counted as one that had passed."
+        },
+        {
           "file": "libs/azci-tools/wasmer-bugs/napi-globals-at-exit.patch",
           "sha384": "1c04c13e16a3b2d12661afe100d8385f0c61637bf8a06688dac969ee61a0cf5ef08f470aecbb0129f3cf4d6c0677f89e",
           "upstream": null,
