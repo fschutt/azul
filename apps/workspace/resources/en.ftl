@@ -3678,6 +3678,7 @@ azworkspace-pages-workflow-no-list = The project has no { $file }.
 azworkspace-pages-workflow-locks = More than one lock file: { $files }.
 azworkspace-pages-workflow-no-repository = The folder is in no git repository.
 azworkspace-pages-workflow-no-branch = The repository is on no branch.
+azworkspace-pages-workflow-branch-not-read = The branch of the repository could not be read.
 azworkspace-pages-workflow-name = { $name } cannot stand in a workflow.
 azworkspace-pages-workflow-there = { $file } is there already.
 azworkspace-pages-version-is-live = { $version } (live)

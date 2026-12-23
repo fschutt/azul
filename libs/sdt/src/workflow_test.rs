@@ -1,3 +1,4 @@
+use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
@@ -19,34 +20,8 @@ fn astro() -> Build {
 fn a_project_at_the_top_gets_the_whole_file() {
     assert_eq!(
         text(&astro()).unwrap(),
-        "name: Pages
-
-on:
-  push:
-    branches: [\"main\"]
-
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-jobs:
-  pages:
-    runs-on: ubuntu-latest
-    env:
-      ASTRO_TELEMETRY_DISABLED: \"1\"
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-      - run: npm ci
-      - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: \"dist\"
-      - uses: actions/deploy-pages@v4
-"
+        // azci reads the same file in its tests
+        include_str!("../testdata/pages.yml")
     );
 }
 
@@ -96,7 +71,11 @@ fn what_has_no_program_no_command_or_a_name_that_yaml_reads_gets_no_file() {
         assert!(matches!(text(&Build { folder: folder.to_string(), ..astro() }), Err(Cannot::Name(_))), "{folder:?}");
         assert!(matches!(text(&Build { output: folder.to_string(), ..astro() }), Err(Cannot::Name(_))), "{folder:?}");
     }
+    for output in ["a*b", "a:b", "~/x"] {
+        assert!(matches!(text(&Build { output: output.to_string(), ..astro() }), Err(Cannot::Name(_))), "{output:?}");
+    }
     assert!(matches!(text(&Build { version: ToolVersion::Stated("22\"\n".to_string()), ..astro() }), Err(Cannot::Name(_))));
+    assert_eq!(text(&Build { version: ToolVersion::NotRead { file: ".nvmrc".to_string() }, ..astro() }).unwrap(), text(&astro()).unwrap());
 }
 
 #[test]
@@ -114,6 +93,8 @@ fn the_repository_is_found_from_a_folder_in_it_and_from_a_second_checkout() {
     fs::write(top.join("two/.git"), format!("gitdir: {}\n", top.join("one/.git/worktrees/two").display())).unwrap();
     fs::write(top.join("one/.git/worktrees/two/HEAD"), "ref: refs/heads/second\n").unwrap();
     assert_eq!(repository(&top.join("two")).unwrap().branch, "second");
+    fs::write(top.join("one/.git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+    assert!(matches!(repository(&docs), Err(Cannot::BranchNotRead)));
     fs::write(top.join("one/.git/HEAD"), "1f2e3d4c5b6a79881f2e3d4c5b6a79881f2e3d4c\n").unwrap();
     assert!(matches!(repository(&docs), Err(Cannot::NoBranch)));
 }
@@ -121,10 +102,24 @@ fn the_repository_is_found_from_a_folder_in_it_and_from_a_second_checkout() {
 #[test]
 fn the_file_is_written_once_and_never_over_one_that_is_there() {
     let dir = TempDir::new("sdt-workflow");
-    let path = write(dir.path(), &astro()).unwrap();
+    let path = write(dir.path(), &astro(), &mut OsRng).unwrap();
     assert_eq!(path, dir.path().join(PATH));
     assert_eq!(fs::read_to_string(&path).unwrap(), text(&astro()).unwrap());
     fs::write(&path, "mine").unwrap();
-    assert!(matches!(write(dir.path(), &astro()), Err(Cannot::IsThere(at)) if at == path));
+    assert!(matches!(write(dir.path(), &astro(), &mut OsRng), Err(Cannot::IsThere(at)) if at == path));
     assert_eq!(fs::read_to_string(&path).unwrap(), "mine");
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no half file is left");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_on_the_way_is_not_followed() {
+    let dir = TempDir::new("sdt-workflow");
+    let (top, other) = (dir.path().join("top"), dir.path().join("other"));
+    for folder in [&top, &other] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&other, top.join(".github")).unwrap();
+    assert!(matches!(write(&top, &astro(), &mut OsRng), Err(Cannot::Disk { path, .. }) if path == top.join(".github")));
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
 }

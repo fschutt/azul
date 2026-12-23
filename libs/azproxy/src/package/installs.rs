@@ -22,6 +22,8 @@ use super::{
 
 /// The most bytes that are read of a file.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// The most bytes that are read of the start of a lock file.
+const MAX_START: u64 = 64 * 1024;
 /// The longest version that is taken.
 const MAX_VERSION: usize = 100;
 
@@ -34,25 +36,35 @@ pub struct Needs {
     pub version: ToolVersion,
 }
 
-/// The files of a repository, read one at a time.
+/// The files of a repository, read one at a time. A link is not followed: what it leads to is no file of the project.
 struct Files<'a> {
     top: &'a Path,
 }
 
 impl Files<'_> {
-    fn at(&self, dir: &str, name: &str) -> PathBuf {
-        self.top.join(under(dir, name))
+    /// The path of a file; `None` when there is none.
+    fn at(&self, dir: &str, name: &str) -> Option<PathBuf> {
+        let path = self.top.join(under(dir, name));
+        fs::symlink_metadata(&path).ok().filter(fs::Metadata::is_file)?;
+        path.canonicalize().ok()?.starts_with(self.top.canonicalize().ok()?).then_some(path)
     }
 
     fn has(&self, dir: &str, name: &str) -> bool {
-        self.at(dir, name).is_file()
+        self.at(dir, name).is_some()
     }
 
     /// The text; `None` for a file that is not there, is no text, or is larger than what is read.
     fn text(&self, dir: &str, name: &str) -> Option<String> {
         let mut text = String::new();
-        fs::File::open(self.at(dir, name)).ok()?.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
+        fs::File::open(self.at(dir, name)?).ok()?.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
         (text.len() as u64 <= MAX_BYTES).then_some(text)
+    }
+
+    /// The first lines of a file that may be large.
+    fn start(&self, dir: &str, name: &str) -> Option<String> {
+        let mut bytes = Vec::new();
+        fs::File::open(self.at(dir, name)?).ok()?.take(MAX_START).read_to_end(&mut bytes).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn json(&self, dir: &str, name: &str) -> Option<Json> {
@@ -142,7 +154,7 @@ fn node(files: &Files<'_>, dir: &str, framework: Framework) -> Result<(Installs,
             Lock::Npm => Installs::NpmLocked,
             Lock::Pnpm => Installs::Pnpm,
             // The lock file of yarn 2 and later starts with a table of its own; the yarn of the store is 1.
-            Lock::Yarn if files.text(at, "yarn.lock").is_some_and(|text| text.lines().any(|line| line == "__metadata:")) => return Err(Cannot::NoInstaller("yarn 2 or later")),
+            Lock::Yarn if files.start(at, "yarn.lock").is_some_and(|text| text.lines().any(|line| line == "__metadata:")) => return Err(Cannot::NoInstaller("yarn 2 or later")),
             Lock::Yarn => Installs::Yarn,
             Lock::Bun => return Err(Cannot::NoInstaller("bun")),
             Lock::Deno => return Err(Cannot::NoInstaller("deno")),
@@ -190,21 +202,38 @@ fn version(files: &Files<'_>, dir: &str, tool: Tool) -> ToolVersion {
         Tool::Ruby => (&[".ruby-version"], "ruby"),
     };
     let in_folder = |at: &&str| {
-        let first = |name: &&str| files.text(at, name)?.lines().map(|line| line.split_once('#').map_or(line, |(before, _)| before).trim().to_string()).find(|line| !line.is_empty());
-        let of_list = || files.text(at, ".tool-versions")?.lines().find_map(|line| Some(line.strip_prefix(listed)?.strip_prefix([' ', '\t'])?.split_whitespace().next()?.to_string()));
-        own.iter().find_map(first).or_else(of_list).or_else(|| in_the_packages(files, at, tool)).filter(|text| is_version(text))
+        // a file of the version alone has one, or something is wrong with it
+        let alone = own.iter().find(|name| files.has(at, name)).map(|name| {
+            let first = files.text(at, name).and_then(|text| text.lines().map(|line| line.split_once('#').map_or(line, |(before, _)| before).trim().to_string()).find(|line| !line.is_empty()));
+            stated(first.unwrap_or_default(), under(at, name))
+        });
+        let of_list = || {
+            let text = files.text(at, ".tool-versions")?;
+            let version = text.lines().find_map(|line| Some(line.strip_prefix(listed)?.strip_prefix([' ', '\t'])?.split_whitespace().next()?.to_string()))?;
+            Some(stated(version, under(at, ".tool-versions")))
+        };
+        alone.or_else(of_list).or_else(|| in_the_packages(files, at, tool).map(|(version, name)| stated(version, under(at, name))))
     };
-    upwards(dir).iter().find_map(in_folder).map_or(ToolVersion::NotStated, ToolVersion::Stated)
+    upwards(dir).iter().find_map(in_folder).unwrap_or(ToolVersion::NotStated)
 }
 
-/// The version that the list of the packages asks for: `engines` of `package.json`, `ruby` of a `Gemfile`.
-fn in_the_packages(files: &Files<'_>, at: &str, tool: Tool) -> Option<String> {
+/// What a file says as the version of the program.
+fn stated(text: String, file: String) -> ToolVersion {
+    if is_version(&text) {
+        ToolVersion::Stated(text)
+    } else {
+        ToolVersion::NotRead { file }
+    }
+}
+
+/// The version that the list of the packages asks for, and the name of the list: `engines` of `package.json`, `ruby` of a `Gemfile`.
+fn in_the_packages(files: &Files<'_>, at: &str, tool: Tool) -> Option<(String, &'static str)> {
     match tool {
-        Tool::Node => files.json(at, "package.json")?.get("engines")?.get("node")?.as_str().map(|text| text.trim().to_string()),
+        Tool::Node => files.json(at, "package.json")?.get("engines")?.get("node")?.as_str().map(|text| (text.trim().to_string(), "package.json")),
         Tool::Ruby => files.text(at, "Gemfile")?.lines().find_map(|line| {
             let rest = line.trim().strip_prefix("ruby ")?.trim_start();
             let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-            rest[1..].split_once(quote).map(|(version, _)| version.to_string())
+            rest[1..].split_once(quote).map(|(version, _)| (version.to_string(), "Gemfile"))
         }),
         Tool::Python => None,
     }

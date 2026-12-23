@@ -10,7 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::framework::{BuildScript, Framework};
+use azul_crypto::rng::Rng;
+
+use crate::{
+    framework::{BuildScript, Framework},
+    partfile::PartFile,
+};
 
 /// Where the workflow lies, from the top of the repository.
 pub static PATH: &str = ".github/workflows/pages.yml";
@@ -89,6 +94,8 @@ pub enum ToolVersion {
     Stated(String),
     /// No file of the project says one.
     NotStated,
+    /// This file is there for it, and what stands in it is no version. The workflow states none.
+    NotRead { file: String },
 }
 
 /// A project that is to be built. The folders are from the top of the repository, without a slash at either end; the top itself is empty.
@@ -126,6 +133,8 @@ pub enum Cannot {
     NoRepository,
     /// The repository is at a commit and on no branch.
     NoBranch,
+    /// git keeps the branches in another form than a file for each (`reftable`).
+    BranchNotRead,
     /// A name that a workflow would read as something else.
     Name(String),
     /// A workflow of this name is there; it stays as it is.
@@ -145,6 +154,7 @@ impl Cannot {
             Cannot::NoCommand(framework) => format!("{} has no build command that holds for every project: write {PATH} by hand", framework.name()),
             Cannot::NoRepository => "the folder is in no git repository, and azci builds what is committed".to_string(),
             Cannot::NoBranch => "the repository is on no branch: change to the branch that is to be built (git switch NAME)".to_string(),
+            Cannot::BranchNotRead => "git keeps the branches of this repository in a form that is not read here (reftable): write the workflow by hand".to_string(),
             Cannot::Name(name) => format!("{name:?} cannot stand in a workflow: give the folder or the branch another name"),
             Cannot::IsThere(path) => format!("{} is there already and stays as it is", path.display()),
             Cannot::Disk { path, error } => format!("{}: {error}", path.display()),
@@ -290,7 +300,7 @@ pub fn text(build: &Build) -> Result<String, Cannot> {
         out.push_str(&format!("      - uses: {action}\n"));
         match &build.version {
             ToolVersion::Stated(version) => out.push_str(&format!("        with:\n          {input}: {}\n", value(version)?)),
-            ToolVersion::NotStated => {}
+            ToolVersion::NotStated | ToolVersion::NotRead { .. } => {}
         }
     }
     for (line, folder) in [(build.installs.line(), &build.install_in), (command(build)?, &build.folder)] {
@@ -301,6 +311,10 @@ pub fn text(build: &Build) -> Result<String, Cannot> {
         }
     }
     let output = if build.output.is_empty() { "." } else { &build.output };
+    // azci takes the folder from this line, and these signs make a pattern or another place of it
+    if output.contains(['*', ':']) || output.starts_with('~') {
+        return Err(Cannot::Name(output.to_string()));
+    }
     out.push_str(&format!("      - uses: actions/upload-pages-artifact@v3\n        with:\n          path: {}\n      - uses: actions/deploy-pages@v4\n", value(output)?));
     Ok(out)
 }
@@ -340,6 +354,10 @@ pub fn repository(folder: &Path) -> Result<Repository, Cannot> {
     let head = git.join("HEAD");
     let text = small(&head).map_err(disk(&head))?;
     let branch = text.trim().strip_prefix("ref: refs/heads/").ok_or(Cannot::NoBranch)?.to_string();
+    // what git writes there when the branches are in a table
+    if branch == ".invalid" {
+        return Err(Cannot::BranchNotRead);
+    }
     Ok(Repository { top, below, branch })
 }
 
@@ -350,25 +368,38 @@ fn small(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
-/// Writes the workflow into the repository `top` and says where it lies. One that is there is never written over.
+/// Writes the workflow into the repository `top` and says where it lies. One that is there is never written over, and one that could not be written
+/// whole is not there.
 ///
 /// # Errors
 ///
-/// What [`text`] says, a workflow that is there already, and the error of the disk.
-pub fn write(top: &Path, build: &Build) -> Result<PathBuf, Cannot> {
+/// What [`text`] says, a workflow that is there already, a link on the way to it, and the error of the disk.
+pub fn write(top: &Path, build: &Build, rng: &mut dyn Rng) -> Result<PathBuf, Cannot> {
     let text = text(build)?;
     let path = top.join(PATH);
-    let disk = |error: io::Error| Cannot::Disk { path: path.clone(), error };
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(disk)?;
+    let is_there = || fs::symlink_metadata(&path).is_ok();
+    if is_there() {
+        return Err(Cannot::IsThere(path));
     }
-    let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(Cannot::IsThere(path)),
-        Err(error) => return Err(disk(error)),
-    };
-    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).map_err(disk)?;
-    Ok(path)
+    let mut folder = top.to_path_buf();
+    for name in Path::new(PATH).parent().into_iter().flat_map(Path::iter) {
+        folder.push(name);
+        match fs::symlink_metadata(&folder) {
+            Ok(meta) if meta.is_dir() => {}
+            // whoever made the project would choose the place
+            Ok(_) => return Err(Cannot::Disk { path: folder, error: io::Error::other("it is a link or a file, and the workflow needs a folder there") }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&folder).map_err(|error| Cannot::Disk { path: folder.clone(), error })?,
+            Err(error) => return Err(Cannot::Disk { path: folder, error }),
+        }
+    }
+    let mut part = PartFile::create(&path, rng).map_err(|error| Cannot::Disk { path: path.clone(), error: io::Error::other(error.to_string()) })?;
+    part.write_all(text.as_bytes()).map_err(|error| Cannot::Disk { path: path.clone(), error })?;
+    match part.commit_new() {
+        Ok(()) => Ok(path),
+        // somebody was faster
+        Err(_) if is_there() => Err(Cannot::IsThere(path)),
+        Err(error) => Err(Cannot::Disk { path: path.clone(), error: io::Error::other(error.to_string()) }),
+    }
 }
 
 #[cfg(test)]

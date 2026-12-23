@@ -15,6 +15,7 @@ fn stated(files: &[(&str, &str)], dir: &str, framework: Framework) -> Option<Str
     match needs(files, dir, framework).unwrap().version {
         ToolVersion::Stated(version) => Some(version),
         ToolVersion::NotStated => None,
+        ToolVersion::NotRead { file } => Some(format!("not read: {file}")),
     }
 }
 
@@ -28,6 +29,24 @@ fn the_lock_file_says_which_program_installs() {
     assert!(matches!(with("yarn.lock", "# x\n\n__metadata:\n  version: 8\n"), Err(Cannot::NoInstaller("yarn 2 or later"))));
     assert!(matches!(with("bun.lock", "{}"), Err(Cannot::NoInstaller("bun"))));
     assert!(matches!(needs(&[("eleventy.config.js", "x")], "", Framework::Eleventy), Err(Cannot::NoList { file: "package.json", .. })));
+}
+
+#[test]
+fn the_mark_of_a_new_yarn_is_found_in_a_large_lock_file() {
+    let large = format!("# x\n\n__metadata:\n  version: 8\n{}", "# line\n".repeat(700_000));
+    assert!(large.len() as u64 > MAX_BYTES);
+    assert!(matches!(needs(&[("package.json", "{}"), ("yarn.lock", &large)], "", Framework::Astro), Err(Cannot::NoInstaller("yarn 2 or later"))));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_is_no_file_of_the_project() {
+    let dir = fixture("installs-link", &[("token", "ghp_abcdefghijklmnop\n"), ("project/package.json", "{}")]);
+    let top = dir.path().join("project");
+    std::os::unix::fs::symlink("../token", top.join(".nvmrc")).unwrap();
+    std::os::unix::fs::symlink("..", top.join("up")).unwrap();
+    assert_eq!(read(&top, "", Framework::Astro).unwrap().version, ToolVersion::NotStated);
+    assert!(Files { top: &top }.text("up", "token").is_none() && Files { top: &top }.has("", "package.json"));
 }
 
 #[test]
@@ -69,7 +88,8 @@ fn the_nearest_file_says_the_version_and_no_file_says_none() {
     assert_eq!(stated(&[package, (".nvmrc", "# ours\nv22.9.1\n")], "", Framework::Astro).as_deref(), Some("v22.9.1"));
     assert_eq!(stated(&[("package.json", "{}"), (".tool-versions", "ruby 3.4.1\nnodejs 22.9.1\n")], "", Framework::Astro).as_deref(), Some("22.9.1"));
     assert_eq!(stated(&[(".nvmrc", "22"), ("web/.node-version", "24"), ("web/package.json", "{}")], "web", Framework::Astro).as_deref(), Some("24"));
-    assert_eq!(stated(&[("package.json", "{}"), (".nvmrc", "$(id)\n")], "", Framework::Astro), None);
+    assert_eq!(stated(&[("package.json", "{}"), (".nvmrc", "$(id)\n")], "", Framework::Astro).as_deref(), Some("not read: .nvmrc"));
+    assert_eq!(stated(&[("web/package.json", "{}"), ("web/.nvmrc", "\n")], "web", Framework::Astro).as_deref(), Some("not read: web/.nvmrc"));
     assert_eq!(stated(&[("package.json", "{}")], "", Framework::Astro), None);
     assert_eq!(stated(&[("mkdocs.yml", "x"), (".python-version", "3.12\n3.11\n")], "", Framework::MkDocs).as_deref(), Some("3.12"));
     assert_eq!(stated(&[("Gemfile", "source 'x'\nruby '3.4.1'\n")], "", Framework::Jekyll).as_deref(), Some("3.4.1"));

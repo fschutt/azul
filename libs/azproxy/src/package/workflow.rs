@@ -14,7 +14,7 @@ use azlin_sdt::{
     limits::Limits as SdtLimits,
     sitefile,
     sitemeta::Kind as SiteKind,
-    workflow::{self, Build, Cannot},
+    workflow::{self, Build, Cannot, ToolVersion},
 };
 use azul_crypto::{rng::OsRng, Rng};
 
@@ -73,7 +73,7 @@ fn failure_of(cannot: &Cannot) -> Failure {
     let code = match cannot {
         Cannot::NoTool { .. } | Cannot::NoInstaller(_) => "workflow-no-tool",
         Cannot::NoCommand(_) | Cannot::NoList { .. } | Cannot::SeveralLocks(_) => "workflow-unknown",
-        Cannot::NoRepository | Cannot::NoBranch => "workflow-no-repository",
+        Cannot::NoRepository | Cannot::NoBranch | Cannot::BranchNotRead => "workflow-no-repository",
         Cannot::Name(_) => "workflow-name",
         Cannot::IsThere(_) => "workflow-there",
         Cannot::Disk { path, error } => return Failure::io(&path.display().to_string(), error),
@@ -131,6 +131,9 @@ pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
     };
     let project_folder = in_repository(&repository.below, &made_of.folder)?;
     let needs = installs::read(&repository.top, &project_folder, made_of.framework)?;
+    if let ToolVersion::NotRead { file } = &needs.version {
+        let _ = writeln!(err, "azproxy: what stands in {file} is no version: the workflow states none");
+    }
     let build = Build {
         framework: made_of.framework,
         script: made_of.script,
@@ -146,7 +149,7 @@ pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
     if site.is_none() {
         project::write_file(&tree, &made_of, &host, &place, rng, err)?;
     }
-    let path = workflow::write(&repository.top, &build)?;
+    let path = workflow::write(&repository.top, &build, rng)?;
     Ok(Written { path, project: made_of.text(), host })
 }
 

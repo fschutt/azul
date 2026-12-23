@@ -43,6 +43,7 @@ fn no_workflow(why: &Cannot) -> PagesError {
         Cannot::SeveralLocks(files) => Words::new("azworkspace-pages-workflow-locks").arg("files", files.join(", ")),
         Cannot::NoRepository => Words::new("azworkspace-pages-workflow-no-repository"),
         Cannot::NoBranch => Words::new("azworkspace-pages-workflow-no-branch"),
+        Cannot::BranchNotRead => Words::new("azworkspace-pages-workflow-branch-not-read"),
         Cannot::Name(name) => Words::new("azworkspace-pages-workflow-name").arg("name", name),
         Cannot::IsThere(path) => Words::new("azworkspace-pages-workflow-there").arg("file", path.display().to_string()),
         Cannot::Disk { .. } => return PagesError::Failed(why.text()),

@@ -3678,6 +3678,7 @@ azworkspace-pages-workflow-no-list = Das Projekt hat keine Datei { $file }.
 azworkspace-pages-workflow-locks = Mehr als eine Lock-Datei: { $files }.
 azworkspace-pages-workflow-no-repository = Der Ordner liegt in keinem Git-Repository.
 azworkspace-pages-workflow-no-branch = Das Repository steht auf keinem Branch.
+azworkspace-pages-workflow-branch-not-read = Der Branch des Repositorys war nicht lesbar.
 azworkspace-pages-workflow-name = { $name } kann nicht in einem Workflow stehen.
 azworkspace-pages-workflow-there = { $file } gibt es schon.
 azworkspace-pages-version-is-live = { $version } (aktiv)
