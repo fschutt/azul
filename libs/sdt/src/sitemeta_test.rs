@@ -473,6 +473,31 @@ fn the_database_is_asked_ahead_when_the_site_does_not_say_no() {
 }
 
 #[test]
+fn an_app_reaches_named_hosts_by_https_and_nothing_else() {
+    let with = |reach: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"\nreach = [{reach}]")));
+    assert!(read(WORDPRESS_EXAMPLE).unwrap().run.unwrap().reach.is_empty());
+    assert_eq!(with("\"https://api.stripe.com\", \"https://hooks.example.org:443\"").unwrap().run.unwrap().reach, ["api.stripe.com", "hooks.example.org"]);
+    for (reach, part) in [
+        ("\"https://api.stripe.com\", \"https://api.stripe.com:443\"", "twice"),
+        ("\"tcp://db.example.org:3307\"", "HTTPS at port 443"),
+        ("\"https://api.example.org:8443\"", "HTTPS at port 443"),
+        ("\"https://93.184.216.34\"", "is an address"),
+        ("\"https://169.254.169.254\"", "metadata"),
+        ("\"https://127.1\"", "is a host and a port"),
+        ("\"https://printer.local\"", "private network"),
+        ("\"https://API.example.org\"", "is a host and a port"),
+        ("\"https://*\"", "is a host and a port"),
+        ("\"https://*.example.org\"", "is a host and a port"),
+        ("\"https://api.example.org/v1\"", "without a path"),
+        ("\"http://api.example.org\"", "starts with https://"),
+    ] {
+        let error = with(reach).unwrap_err();
+        assert!(error.detail.contains(part), "{reach}: {error}");
+        assert_eq!(error.code, "sdt-toml-value", "{reach}");
+    }
+}
+
+#[test]
 fn the_mounts_have_their_shapes() {
     let wp = |from: &str, to: &str| WORDPRESS_EXAMPLE.replace(from, to);
     let uploads = "quota_mb = 2048, preview = \"ro\"";

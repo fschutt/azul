@@ -189,13 +189,14 @@ static JOB: [Key; 5] = [
     key("timeout_seconds", "Default: 60.", Shape::Int(1, 3600, 60)),
 ];
 
-static RUN: [Key; 14] = [
+static RUN: [Key; 15] = [
     key("runtime", "The tool that runs the app, from the tools store.", Shape::Table(&RUNTIME)),
     key("module", "Instead of runtime: a program among the files (files/app.wasm).", Shape::Text("files/app.wasm")),
     key("command", "The program and its words. ${HOST} and ${PORT} are filled in.", Shape::Texts("php")).needed(),
     key("port", "auto, or the port the app listens on. Default: auto.", Shape::OneOf(&[Shape::Word(&["auto"]), Shape::Int(1, 65_535, 8080)])),
     key("workdir", "The folder the app starts in. It lies in a mount.", Shape::Text("/app")),
-    key("network", "loopback: the app reaches no other host.", Shape::Word(&["loopback"])),
+    key("network", "loopback: the app has no network of its own.", Shape::Word(&["loopback"])),
+    key("reach", "The hosts the app may reach, through the proxy: https://HOST. Default: none.", Shape::Texts("https://api.stripe.com")),
     key("overlap", "true: the old and the new version run at the same time during a switch. Default: false.", Shape::Flag(false)),
     key("server", "false: a program that listens on no port. Default: true.", Shape::Flag(true)),
     key("ask_ahead", "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.", Shape::Flag(false)),
