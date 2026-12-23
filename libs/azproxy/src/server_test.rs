@@ -1174,6 +1174,27 @@ fn a_hashed_file_that_the_live_version_has_not_is_answered_from_the_version_befo
     running.finish();
 }
 
+/// An app whose page takes every address (the template `spa`): the page of the live version is no answer for a script of the version before.
+#[test]
+fn the_page_of_an_app_does_not_stand_in_for_a_script_of_the_version_before() {
+    use crate::kept::bed::{text, version};
+    let dir = TempDir::new("azproxy-server");
+    let rules = text("static", "[[rewrite]]\nfrom = \"/*\"\nto = \"/index.html\"\nonly_if_missing = true\n[optimize]\nhashed_names = [\"/assets/*\"]\n");
+    let shared = Arc::new(Shared::new(None));
+    shared.set_arc(version(&dir, 1, &rules, &[("index.html", b"<h1>one</h1>"), ("assets/index-DiwrgTda.js", b"old code"), ("assets/photo.jpg", b"old photo"), ("docs/index.html", b"old docs")]));
+    shared.set_arc(version(&dir, 2, &rules, &[("index.html", b"<h1>two</h1>"), ("assets/index-CUvQtVyF.js", b"new code")]));
+    let running = Running::start(Arc::clone(&shared), Limits::default());
+    let old = get(&running, "/assets/index-DiwrgTda.js");
+    assert!(old.starts_with("HTTP/1.1 200 ") && old.ends_with("old code") && old.contains("immutable"), "{old}");
+    let part = talk(running.addr, b"GET /assets/index-DiwrgTda.js HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\nRange: bytes=0-2\r\n\r\n");
+    assert!(part.starts_with("HTTP/1.1 206 ") && part.ends_with("old"), "{part}");
+    for path in ["/assets/index-never0there.js", "/assets/photo.jpg", "/docs/", "/user/7"] {
+        let page = get(&running, path);
+        assert!(page.ends_with("<h1>two</h1>") && !page.contains("immutable"), "{path}: {page}");
+    }
+    running.finish();
+}
+
 #[test]
 fn the_version_before_is_kept_when_another_one_takes_over_and_dropped_when_a_rollout_begins() {
     let dir = TempDir::new("azproxy-server");
