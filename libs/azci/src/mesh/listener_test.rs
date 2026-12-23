@@ -22,7 +22,7 @@ fn env<'a>(manager: Manager, dir: &'a Path, store: &'a Store, home: &'a Home) ->
 
 fn found_network(home: &Home) {
     let (owner, identity) = (Owner::generate().unwrap(), Identity::generate().unwrap());
-    devices::found(home, &owner, &identity, "pc").unwrap();
+    let _ = members::found(home, &owner, &identity, "pc", "home").unwrap();
 }
 
 #[test]

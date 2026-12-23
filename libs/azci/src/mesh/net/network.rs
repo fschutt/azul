@@ -335,13 +335,9 @@ pub fn remove_member(store: &Store, home: &Home, key: &str) -> Result<RemovedMem
 pub fn change_role(store: &Store, home: &Home, key: &str, role: Role) -> Result<(String, u64, Handed), String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key says who is an agent")?;
     let (network, _) = members::load(home)?.ok_or(client::NO_NETWORK)?;
-    let (member, view, change) = network.set_role(&owner, key, role)?;
-    let handed_to = match change {
-        members::RoleChange::Changed => hand_to_others(store, home, &view),
-        // the list is the one that the others were handed when it was made
-        members::RoleChange::WasSo => Handed::Nobody,
-    };
-    Ok((member.name, view.serial, handed_to))
+    // Also when it had the role already: whoever asks again may do so because a machine did not get the list the first time.
+    let (member, view, members::RoleChange::Changed | members::RoleChange::WasSo) = network.set_role(&owner, key, role)?;
+    Ok((member.name, view.serial, hand_to_others(store, home, &view)))
 }
 
 /// Hands the list that is kept here to the other machines. The change is made already, so a machine that cannot be reached is told for itself.
