@@ -4394,10 +4394,13 @@ pub enum DebugEvent {
         library: Option<String>,
     },
     /// Import a component library from JSON definition.
-    /// Components are added to the runtime component map as user-defined.
+    /// Components are added to the runtime component map as user-defined, beside those that a library of the same name has already.
     ImportComponentLibrary {
         /// The library definition in JSON form
         library: ExportedLibraryResponse,
+        /// Whether a component takes the place of one of the same name. Without it such a file is refused, with the names.
+        #[serde(default)]
+        replace: bool,
     },
     /// Export a component library as JSON.
     /// Only user-defined (exportable) libraries can be exported.
@@ -26798,7 +26801,7 @@ fn serve_debug_event(
             }
         }
 
-        DebugEvent::ImportComponentLibrary { library: lib_json } => {
+        DebugEvent::ImportComponentLibrary { library: lib_json, replace } => {
             use azul_core::xml::{
                 ComponentDataFieldVec, ComponentDataModel, ComponentDef, ComponentDefVec,
                 ComponentId, ComponentLibrary, ComponentLibraryVec, ComponentSource,
@@ -26877,9 +26880,30 @@ fn serve_debug_event(
                     );
                     return needs_update;
                 }
+                // Nor in the place of the person's own without a word: a file of somebody else can have the same names.
+                let taken: Vec<String> = libs
+                    .iter()
+                    .filter(|l| l.name.as_str() == lib_name)
+                    .flat_map(|l| l.components.as_ref())
+                    .map(|c| c.id.name.as_str().to_string())
+                    .filter(|name| new_lib.components.as_ref().iter().any(|c| c.id.name.as_str() == name))
+                    .collect();
+                if !taken.is_empty() && !*replace {
+                    map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                    drop(map_guard);
+                    send_err(
+                        request,
+                        format!("Library '{lib_name}' has components of these names already: {}. With \"replace\": true the ones in the file take their place", taken.join(", ")),
+                    );
+                    return needs_update;
+                }
                 let was_update =
                     if let Some(existing) = libs.iter_mut().find(|l| l.name.as_str() == lib_name) {
-                        *existing = new_lib;
+                        let mut components = core::mem::replace(&mut existing.components, ComponentDefVec::from_const_slice(&[]))
+                            .into_library_owned_vec();
+                        components.retain(|c| !taken.iter().any(|name| name == c.id.name.as_str()));
+                        components.extend(new_lib.components.into_library_owned_vec());
+                        existing.components = ComponentDefVec::from_vec(components);
                         true
                     } else {
                         libs.push(new_lib);
