@@ -107,7 +107,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Read the notes first"
+        "text": "Read the release notes first"
       },
       {
         "op": "assert_response",
