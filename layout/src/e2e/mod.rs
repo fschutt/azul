@@ -23,6 +23,12 @@
 mod full;
 pub use full::*;
 
+// The step `in_window`: steps of a scene that run in another window of the app.
+#[cfg(feature = "std")]
+mod in_window;
+#[cfg(all(test, feature = "std"))]
+mod in_window_tests;
+
 // NaN and infinity as JSON: the strings an op takes for them and a response
 // writes for them, since JSON itself has no way to spell them.
 mod float_words;
