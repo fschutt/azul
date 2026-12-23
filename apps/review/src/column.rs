@@ -214,7 +214,6 @@ pub fn settings_section(s: &AppState, app: &RefAny) -> kit::AppSection {
                 .dom()
                 .with_id(ids::SETTING_STANDBY_IDLE),
         ));
-        content.add_child(kit::note("azreview-standby-note"));
     }
     content.add_child(mic_line(s));
     content.add_child(speech_status(s));
