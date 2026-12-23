@@ -1374,9 +1374,15 @@ fn a_script_has_one_name_however_its_path_is_written() {
 }
 
 #[test]
+fn a_kept_command_is_counted_with_all_its_words() {
+    let command = shell::commands(&format!("{}sort a", "A= ".repeat(1_000)), Shell::Bash).remove(0);
+    assert!(size_of_command(&command) > 1_000 * size_of::<String>());
+}
+
+#[test]
 fn a_check_that_left_something_out_says_so() {
     assert!(!of("      - run: sort a\n").is_cut);
-    let root = scripts("cut", &[("s.sh", &"sort a\n".repeat(500))]);
-    let jobs: String = (0..500).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./s.sh\n")).collect();
+    let root = scripts("cut", &[("s.sh", &"sort a\n".repeat(210))]);
+    let jobs: String = (0..1_000).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./s.sh\n")).collect();
     assert!(with_root(&format!("on: push\njobs:\n{jobs}"), Some(&root)).is_cut);
 }
