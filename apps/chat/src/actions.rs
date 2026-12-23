@@ -1304,36 +1304,35 @@ extern "C" fn on_file_saved(mut data: RefAny, mut info: CallbackInfo, result: Re
     ui::with_app(&mut data, &mut info, |s, _info, _| s.notice = notice)
 }
 
-/// The report of a message is made: kept on this device in `chat/reports.jsonl` (ids and the reason, no text); the sender is blocked
-/// when the person asked for it.
+/// The report of a message is made: an email to the address for abuse opens in the person's mail program ([`azul_appkit::abuse`]); the
+/// sender is blocked when the person asked for it. The form stays where no mail program opened.
 fn send_report(s: &mut ChatApp) {
     let Reading::Report(form) = s.reading.clone() else { return };
-    let line = format!(
-        "{{\"room\":{:?},\"message\":{:?},\"sender\":{:?},\"reason\":{},\"blocked\":{},\"ts\":{}}}\n",
-        s.current.clone().unwrap_or_default(),
-        form.message,
-        form.sender,
-        form.reason,
-        form.block,
-        s.now_ms()
-    );
-    if !s.sample {
-        let dir = s.data_root.join("chat");
-        let written = std::fs::create_dir_all(&dir).and_then(|()| {
-            use std::io::Write;
-            std::fs::OpenOptions::new().create(true).append(true).open(dir.join("reports.jsonl")).and_then(|mut f| f.write_all(line.as_bytes()))
-        });
-        if let Err(e) = written {
-            s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
-            return;
-        }
-    }
     if form.block {
         s.index.block(&form.sender);
         save_index(s);
     }
-    s.notice = t("azchat-report-kept");
-    s.reading = Reading::Conversation;
+    let report = report_of(s, &form);
+    if s.sample || azul_appkit::abuse::open(&report) {
+        s.reading = Reading::Conversation;
+    } else {
+        s.notice = t_args(azul_appkit::abuse::NO_MAIL_KEY, &[("address", Arg::from(azul_appkit::abuse::ADDRESS))]);
+    }
+}
+
+/// What the email about a message says.
+pub(crate) fn report_of(s: &ChatApp, form: &ReportForm) -> azul_appkit::abuse::Report {
+    let message = s.current_log().and_then(|log| log.get(&form.message));
+    azul_appkit::abuse::Report {
+        app: "AzChat",
+        reason: t(&format!("azchat-reason-{}", form.reason)),
+        room: s.current.clone().unwrap_or_default(),
+        person: form.sender.clone(),
+        name: message.map(|m| s.shown_name(m)).unwrap_or_default(),
+        message: form.message.clone(),
+        text: message.map(|m| m.text.clone()).unwrap_or_default(),
+        written_ms: message.map_or(0, |m| m.ts),
+    }
 }
 
 /// Sign `i` is put at the end of the text that is written.
