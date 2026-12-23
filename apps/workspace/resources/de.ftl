@@ -3696,6 +3696,7 @@ azworkspace-mesh-asked-ago = { $minutes ->
    *[other] Vor { $minutes } Min. angefragt
 }
 azworkspace-mesh-founder-only = Nur wer das Netzwerk angelegt hat, darf annehmen. Sie können die Anfrage weiterleiten.
+azworkspace-mesh-in-network = In diesem Netzwerk
 azworkspace-mesh-machines-title = Rechner
 azworkspace-mesh-machines-none = Noch keine Runner im Netzwerk.
 azworkspace-mesh-look = Jetzt prüfen

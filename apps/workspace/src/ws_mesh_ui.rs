@@ -118,10 +118,16 @@ fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine
         buttons.push(gbutton(app, "azworkspace-mesh-update", &format!("workspace-mesh-update-{index}"), act(MeshAct::Update(Named::of(machine))), may, "azworkspace-runners-not-allowed"));
     }
     buttons.push(gbutton(app, "azworkspace-mesh-remove", &format!("workspace-mesh-remove-{index}"), act(MeshAct::AskRemove(Named::of(machine), machine.kind)), may, "azworkspace-runners-not-allowed"));
+    // for a member the program says the English words `this network`
+    let place = match machine.kind {
+        MachineKind::Member => t("azworkspace-mesh-in-network"),
+        MachineKind::Ssh => machine.login.clone(),
+    };
+    let says: Vec<String> = [state_words(&machine.state), update, version].into_iter().filter(|words| !words.is_empty()).collect();
     let lines = vec![
         pieces::block("font-weight: bold; font-size: 14px;", pieces::text(machine.name.as_str())),
-        muted(&format!("{} - {} {}", machine.login, machine.os, machine.arch)),
-        muted(&format!("{}. {} {}", state_words(&machine.state), update, version)),
+        muted(&format!("{place} - {} {}", machine.os, machine.arch)),
+        muted(&says.join(". ")),
     ];
     let mut facts = pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines);
     if known {

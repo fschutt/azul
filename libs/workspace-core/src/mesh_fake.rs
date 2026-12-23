@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// The newest version the stand-in knows.
-pub const NEWEST: &str = "azci 0.1.0 (sample)";
+pub const NEWEST: &str = "azci 0.1.0";
 
 #[derive(Debug, Default)]
 struct State {
@@ -131,7 +131,7 @@ impl FakeMesh {
             .with_rules(rules)
             .with_machine(machine("box1", "root@192.0.2.55", NEWEST, UpdateState::Current, MachineState::Idle))
             .with_machine(machine("studio-mac", "this network", NEWEST, UpdateState::Current, MachineState::Running(1)))
-            .with_machine(machine("old-nuc", "root@10.0.0.9", "azci 0.0.9 (sample)", UpdateState::Available(NEWEST.to_string()), MachineState::Silent(8)))
+            .with_machine(machine("old-nuc", "root@10.0.0.9", "azci 0.0.9", UpdateState::Available(NEWEST.to_string()), MachineState::Silent(8)))
             .with_machine(machine("build-server", "this network", NEWEST, UpdateState::Current, MachineState::Idle))
             .with_machine(machine("release-agent", "this network", NEWEST, UpdateState::Current, MachineState::Idle))
             .with_request(JoinRequest {
