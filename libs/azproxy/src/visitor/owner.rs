@@ -525,7 +525,8 @@ mod remote {
     #[must_use]
     #[derive(Debug)]
     pub enum Given {
-        /// No server that answered has settings of the site; the ones that did not answer, each with why.
+        /// No server that answered has settings of the site, or this computer knows that it is closed and they only have that it is open to
+        /// everybody; the ones that did not answer, each with why.
         NoSettings { silent: Vec<String> },
         /// The new server has them, with this serial.
         Has {
@@ -553,6 +554,10 @@ mod remote {
                 Some(_) | None => Ok(Given::NoSettings { silent }),
             };
         };
+        // A server that was off when the site was closed has it open still, and the one that knows better is silent.
+        if held.settings.mode == Mode::Anonymous && !silent.is_empty() && matches!(known::of(home, site)?, Some(Known::Closed(_))) {
+            return Ok(Given::NoSettings { silent });
+        }
         let before: Vec<String> = read.servers.rows().iter().map(|(name, _)| name).filter(|name| *name != new).cloned().collect();
         let id = id_of(home, new)?;
         let mut servers = held.servers.clone();

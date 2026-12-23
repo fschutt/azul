@@ -784,6 +784,24 @@ pub(crate) mod owner_side {
     }
 
     #[test]
+    fn a_server_that_missed_that_the_site_was_closed_does_not_open_it_on_a_new_one() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b", "c"], &["b", "c"]);
+        change(&ssh, &home, &["b", "c"], &Change::Settings(json!({ "mode": "anonymous" })), Trust::Own).unwrap();
+        ssh.off.lock().unwrap().push("b".to_string());
+        change(&ssh, &home, &["b", "c"], &Change::Settings(users()), Trust::Own).unwrap();
+        // The one that knows it is off, and the one that is back has what was true before.
+        *ssh.off.lock().unwrap() = names(&["c"]);
+        let refused = owner::before_push(&ssh, &home, "a", HOST, NOW, &mut OsRng, &mut Vec::new()).unwrap_err();
+        assert!(refused.code == "access-unsure" && refused.message.contains("c ("), "{}", refused.message);
+        assert_eq!((serial_on(&ssh, "a"), known::of(&home, HOST).unwrap().is_some_and(|known| matches!(known, known::Known::Closed(_)))), (0, true));
+        ssh.off.lock().unwrap().clear();
+        owner::before_push(&ssh, &home, "a", HOST, NOW, &mut OsRng, &mut Vec::new()).unwrap();
+        let held = access::held(&ssh.servers[0].1.site(HOST).unwrap(), NOW).unwrap().unwrap();
+        assert_eq!(held.settings.mode, access::Mode::Users, "with everybody there it goes out closed");
+    }
+
+    #[test]
     fn a_server_that_has_the_site_open_does_not_hide_one_that_has_it_closed() {
         let net = Net::new();
         let (home, ssh) = owner(&net, &["a", "b", "c", "alone"], &["a", "b", "alone"]);

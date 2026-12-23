@@ -27,6 +27,7 @@ use crate::{
     fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE},
     limits::Limits,
     proxylist::{dir, Member, ProxyList},
+    rollout::{Picture, Preview},
     server::{Clock, Mode, Server, Shared, Stop},
     site::Site,
     sites::Sites,
@@ -42,7 +43,7 @@ struct FakeRunner {
     seen: Arc<Mutex<Vec<String>>>,
     /// `ready`, `starting` or `failed`: the state of version 1.
     word: Arc<Mutex<String>>,
-    /// The version that is live; version 1 stays as `word` says beside another one.
+    /// The version that is live, 0 for none; version 1 stays as `word` says beside another one.
     live: Arc<Mutex<u64>>,
     /// Whether a visitor is refused though the state says ready.
     refuses: Arc<Mutex<bool>>,
@@ -80,8 +81,8 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                         return;
                     }
                     let number = *live.lock().unwrap();
-                    let live = if word == "ready" { number.to_string() } else { "null".to_string() };
-                    let other = if number == 1 { String::new() } else { format!(",{{\"version\":{number},\"state\":\"ready\"}}") };
+                    let live = if word == "ready" && number > 0 { number.to_string() } else { "null".to_string() };
+                    let other = if number <= 1 { String::new() } else { format!(",{{\"version\":{number},\"state\":\"ready\"}}") };
                     let folders = folders.lock().unwrap().clone();
                     let json = format!("{{\"version\":\"0.1.0\",\"walls\":\"files\",\"sites\":{{\"{HOST}\":{{\"live\":{live},\"versions\":[{{\"version\":1,\"state\":\"{word}\"}}{other}],\"folders\":[{folders}],\"gate\":{{\"places\":2,\"free\":2,\"waiting\":0}}}}}}}}");
                     let _ = raw::write_answer(&mut stream, 200, &[], json.as_bytes());
@@ -608,6 +609,31 @@ fn a_new_app_that_keeps_files_starts_on_one_server_and_only_when_all_have_answer
     let (here, there) = if places[0] == Place::Here { (&a, &b) } else { (&b, &a) };
     assert!(here.sync().iter().any(|line| line.starts_with("/v1/version")), "{:?}", here.seen());
     assert!(!there.sync().iter().any(|line| line.starts_with("/v1/version")));
+}
+
+#[test]
+fn the_app_of_a_site_that_is_only_a_preview_starts_on_one_server_and_the_other_one_shows_it_too() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", false, UPLOADS));
+    for node in [&a, &b] {
+        let site = node.sites.get(HOST).unwrap().get().unwrap();
+        let shared = Shared::new(None);
+        let preview = Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_800_000_100, site, of_key: false };
+        shared.set_picture(Picture { host: HOST.to_string(), previews: vec![preview], ..Picture::default() });
+        node.sites.add(HOST, Arc::new(shared));
+    }
+    let runner = a.runner.as_ref().unwrap();
+    *runner.live.lock().unwrap() = 0;
+    *runner.word.lock().unwrap() = "none".to_string();
+    let word = Arc::clone(&runner.word);
+    start(&mut [&mut a, &mut b]);
+    assert_eq!((a.hub().place(HOST), b.hub().place(HOST)), (Place::Here, Place::There(a.id())));
+    assert!(a.sync().iter().any(|line| line.starts_with("/v1/version")), "{:?}", a.seen());
+    *word.lock().unwrap() = "ready".to_string();
+    look_around(&[&a, &b]);
+    let page = talk(b.addr, format!("GET /hello HTTP/1.1\r\nHost: {HOST}\r\nCookie: azp-preview=tok1\r\nConnection: close\r\n\r\n").as_bytes());
+    assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.ends_with("a 0"), "{page}");
+    assert!(!get(&b, "/hello").starts_with("HTTP/1.1 200"), "nobody sees it without the link");
 }
 
 #[test]
