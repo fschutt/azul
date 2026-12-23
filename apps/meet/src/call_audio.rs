@@ -125,8 +125,9 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                     }
                 }
                 let heard = out[before..].iter().map(|(key, rate, samples)| (*key, *rate, samples.as_slice()));
-                if playout.tape.as_mut().is_some_and(|tape| !tape.turn(heard)) {
-                    playout.tape = None;
+                if let Some(tape) = playout.tape.as_mut() {
+                    // (without a writer it stands still until `record_run::pump` takes it down)
+                    tape.turn(heard);
                 }
                 if playout.unheard {
                     out.truncate(before);

@@ -54,6 +54,8 @@ pub struct Tape {
     at: u64,
     lost: u64,
     left_out: u64,
+    /// The writer is gone: nothing comes on it any more.
+    gone: bool,
     out: SyncSender<Turn>,
 }
 
@@ -62,7 +64,7 @@ impl Tape {
     #[must_use]
     pub fn new() -> (Tape, Receiver<Turn>) {
         let (out, turns) = sync_channel(WAITING);
-        let tape = Tape { voices: BTreeMap::new(), mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, out };
+        let tape = Tape { voices: BTreeMap::new(), mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, gone: false, out };
         (tape, turns)
     }
 
@@ -93,6 +95,9 @@ impl Tape {
     /// The next turn: what is played of each voice (key, rate, samples), of which only those that agreed are mixed. False when the writer
     /// is gone (the disk is full, the file was refused): the recording is over.
     pub fn turn<'a>(&mut self, played: impl IntoIterator<Item = (u64, u32, &'a [i16])>) -> bool {
+        if self.gone {
+            return false;
+        }
         let mut mix = vec![0.0f32; TURN];
         for (key, rate, samples) in played {
             let voice: Vec<f32> = samples.iter().take(TURN * 4).map(|v| f32::from(*v) / 32_768.0).collect();
@@ -122,7 +127,11 @@ impl Tape {
                 self.lost += 1;
                 true
             }
-            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Disconnected(_)) => {
+                self.gone = true;
+                self.at = at;
+                false
+            }
         }
     }
 
