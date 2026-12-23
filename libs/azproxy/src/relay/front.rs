@@ -36,6 +36,7 @@ use super::{
     dialect::{self, Reading, Server, Translator},
     everybody::Reader,
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
+    trouble::{Fault, Troubles, Way},
 };
 use crate::{
     answers::{
@@ -196,6 +197,8 @@ pub struct Target {
     took: Option<Box<dyn Fn(Duration) + Send + Sync>>,
     /// The answers that are kept for the pages.
     answers: Option<Arc<Answers>>,
+    /// The questions that ended with an error and are not in the log yet.
+    pub(super) troubles: Troubles,
 }
 
 /// A database connection in use; it counts until it is dropped.
@@ -239,7 +242,7 @@ fn collation(charset: u8) -> Option<&'static str> {
 impl Target {
     #[must_use]
     pub fn new(dialer: Dialer, read_only: bool, most: usize, wait: Duration, wrote: Box<dyn Fn(&str) + Send + Sync>) -> Target {
-        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None }
+        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None, troubles: Troubles::default() }
     }
 
     /// The same target, which gives the time of each command to `took`.
@@ -952,6 +955,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     let Some(_place) = shared.enter() else {
         shared.failed.fetch_add(1, Ordering::Relaxed);
         shared.missed();
+        target.troubles.note(Way::App, SIGN_IN, Fault::NoAnswer("AZ_TOO_MANY_CONNECTIONS"));
         return send(&mut out, seq, &error_packet(1040, "08004", "Too many connections"));
     };
     let login = Login { flags: hello.flags & (CLIENT_FOUND_ROWS | CLIENT_IGNORE_SPACE), charset: hello.charset, deprecate_eof: false };
@@ -964,7 +968,10 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     if let Some(reader) = reader {
         let line = match super::everybody::line_for(&target, login, &reader) {
             Ok(line) => line,
-            Err(error) => return send(&mut out, seq, &failed(&error)),
+            Err(error) => {
+                target.troubles.note(Way::from(&reader), SIGN_IN, Fault::from(&error));
+                return send(&mut out, seq, &failed(&error));
+            }
         };
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
@@ -972,7 +979,10 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     }
     let mut used = match target.take(login) {
         Ok(used) => used,
-        Err(error) => return send(&mut out, seq, &failed(&error)),
+        Err(error) => {
+            target.troubles.note(Way::App, SIGN_IN, Fault::from(&error));
+            return send(&mut out, seq, &failed(&error));
+        }
     };
     send(&mut out, seq, &ok_packet())?;
     stream.set_read_timeout(Some(SILENT_MOST))?;
@@ -1042,11 +1052,16 @@ pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWrit
     }
 }
 
+/// What a line of the log says of a statement that was prepared before, and of the sign-in of the app.
+static PREPARED: &[u8] = b"EXECUTE";
+static SIGN_IN: &[u8] = b"CONNECT";
+
 /// Takes commands until the app leaves, `begun` before all others. Returns whether it left between two commands, so that the database connection
 /// can rest.
-pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream): (&Shared, &UnixStream), mut begun: Option<(u8, Vec<u8>)>) -> io::Result<bool> {
+pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream): (&Shared, &UnixStream), mut begun: Option<(u8, Vec<u8>, Way)>) -> io::Result<bool> {
     // One that is begun may have settings already, which a new connection would lack.
     let mut first = begun.is_none();
+    let way = begun.as_ref().map_or(Way::App, |(.., way)| *way);
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
     let mut prepared: Vec<String> = Vec::new();
     let mut words = Translator::new(conn.server());
@@ -1055,7 +1070,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
     loop {
         let mut held = Held::of(shared);
         let (last, message) = match begun.take() {
-            Some(begun) => begun,
+            Some((last, message, _)) => (last, message),
             None => match next_command(input, out, (shared, stream), &mut held)? {
                 Command::Is(last, message) => (last, message),
                 Command::Refused => continue,
@@ -1069,7 +1084,10 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
         let command = message.first().copied().unwrap_or(0);
         let refusal = match command {
             COM_QUIT => return Ok(true),
-            COM_QUERY | COM_STMT_PREPARE => refused(&message[1..], target, conn.server()).or_else(|| resets(&message[1..], target, &mut words, conn)).map(|what| error_packet(1142, "42000", &format!("{what} is not run for an app of this site"))),
+            COM_QUERY | COM_STMT_PREPARE => refused(&message[1..], target, conn.server()).or_else(|| resets(&message[1..], target, &mut words, conn)).map(|what| {
+                target.troubles.note(way, &message[1..], Fault::NotRun(what));
+                error_packet(1142, "42000", &format!("{what} is not run for an app of this site"))
+            }),
             COM_INIT_DB if message[1..] != *target.database().as_bytes() => Some(error_packet(1044, "42000", "Access denied: this site has one database, and it has another name")),
             COM_INIT_DB | COM_STATISTICS | COM_PING | COM_STMT_EXECUTE | COM_STMT_SEND_LONG_DATA | COM_STMT_CLOSE | COM_STMT_RESET | COM_STMT_FETCH | COM_RESET_CONNECTION => None,
             _ => Some(error_packet(1047, "08S01", "Unknown command: the relay of this site does not pass it on")),
@@ -1120,7 +1138,12 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             }
         }
         target.took(started.elapsed());
+        let asked = if matches!(command, COM_QUERY | COM_STMT_PREPARE) { &message[1..] } else { PREPARED };
+        if let Ok(Ended::With(fault)) = &passed {
+            target.troubles.note(way, asked, fault.clone());
+        }
         if let Err(error) = passed {
+            target.troubles.note(way, asked, Fault::from(&error));
             // The database went away, or said something that is no answer: the app gets the error that its driver knows as "connect again".
             // It is sent only when nothing of an answer was, else the app would read it as a row.
             shared.failed.fetch_add(1, Ordering::Relaxed);
@@ -1187,6 +1210,22 @@ pub(super) enum Passed {
     Cut,
 }
 
+impl From<&Passed> for Fault {
+    fn from(passed: &Passed) -> Fault {
+        match passed {
+            Passed::Nothing(why) => Fault::from(why),
+            Passed::Cut => Fault::Cut,
+        }
+    }
+}
+
+/// How an answer that passed whole ended.
+pub(super) enum Ended {
+    Well,
+    /// With an error of the database, which the app has.
+    With(Fault),
+}
+
 impl From<RelayError> for Passed {
     fn from(error: RelayError) -> Passed {
         Passed::Nothing(error)
@@ -1195,7 +1234,8 @@ impl From<RelayError> for Passed {
 
 /// Sends the answer to `command` on to the app, packet by packet, and leaves the connection ready for the next command. `wait` waits for a
 /// packet, which then has to come within `time`.
-pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out: &mut impl Write, wait: &mut dyn FnMut(&mut MySqlConn) -> Result<(), RelayError>) -> Result<(), Passed> {
+pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out: &mut impl Write, wait: &mut dyn FnMut(&mut MySqlConn) -> Result<(), RelayError>) -> Result<Ended, Passed> {
+    let mut fault = None;
     let mut sent = false;
     let mut next = |conn: &mut MySqlConn, sent: &mut bool| -> Result<Vec<u8>, Passed> {
         let lost = |sent: bool, error: RelayError| if sent { Passed::Cut } else { Passed::Nothing(error) };
@@ -1219,6 +1259,7 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
         COM_STMT_CLOSE | COM_STMT_SEND_LONG_DATA => {}
         COM_STMT_PREPARE => {
             let head = next(conn, &mut sent)?;
+            fault = Fault::in_packet(&head);
             if head.first() == Some(&0) && head.len() >= 9 {
                 let count = |at: usize| usize::from(u16::from_le_bytes([head[at], head[at + 1]]));
                 for definitions in [count(7), count(5)].into_iter().filter(|count| *count > 0) {
@@ -1233,7 +1274,10 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
         COM_QUERY | COM_STMT_EXECUTE => loop {
             let head = next(conn, &mut sent)?;
             let status = match head.first() {
-                Some(0xFF) => break,
+                Some(0xFF) => {
+                    fault = Fault::in_packet(&head);
+                    break;
+                }
                 Some(0x00) => ok_status(&head),
                 // The database asks the client for a file: this was never offered, and nobody answers it.
                 Some(0xFB) | None => return Err(Passed::Cut),
@@ -1247,10 +1291,15 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
                     match end_of_rows(&end) {
                         // Rows that wait in a cursor come with COM_STMT_FETCH.
                         Some(Some(status)) if status & SERVER_STATUS_CURSOR_EXISTS != 0 => 0,
-                        Some(None) => break,
+                        Some(None) => {
+                            fault = Fault::in_packet(&end);
+                            break;
+                        }
                         None => return Err(Passed::Cut),
                         Some(Some(_)) => loop {
-                            if let Some(end) = end_of_rows(&next(conn, &mut sent)?) {
+                            let last = next(conn, &mut sent)?;
+                            if let Some(end) = end_of_rows(&last) {
+                                fault = Fault::in_packet(&last).filter(|_| end.is_none());
                                 break end.unwrap_or(0);
                             }
                         },
@@ -1267,7 +1316,7 @@ pub(super) fn pass_answer(conn: &mut MySqlConn, command: u8, time: Duration, out
         }
     }
     conn.clean();
-    Ok(())
+    Ok(fault.map_or(Ended::Well, Ended::With))
 }
 
 /// Whether a packet ends the rows: with the status of the server, or with `None` for an error.

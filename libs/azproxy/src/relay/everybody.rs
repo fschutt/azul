@@ -25,8 +25,9 @@ use std::{
 use super::{
     backend::RelayError,
     dialect::{self, Translator},
-    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
+    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Ended, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
+    trouble::{Fault, Way},
 };
 use crate::{
     answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Found, Key, Question, Said, MOST_ANSWER},
@@ -101,6 +102,8 @@ pub(super) struct Line {
     words: Translator,
     /// The settings that were said.
     said: Vec<String>,
+    /// The error that the last answer was.
+    fault: Option<Fault>,
     /// Only questions were asked on it: it can rest as it is.
     is_plain: bool,
     /// The database answered on it since it was taken.
@@ -110,7 +113,7 @@ pub(super) struct Line {
 
 impl Line {
     fn new(login: Login, rests: Duration) -> Line {
-        Line { login, used: None, words: Translator::default(), said: Vec::new(), is_plain: true, is_sure: false, rests }
+        Line { login, used: None, words: Translator::default(), said: Vec::new(), fault: None, is_plain: true, is_sure: false, rests }
     }
 
     fn start(&mut self, Taken { used, said, is_sure }: Taken, sets: &[String]) {
@@ -172,7 +175,12 @@ impl Line {
         let passed = conn.write_packet(0, &message).map_err(Passed::from).and_then(|_| pass_answer(conn, COM_QUERY, time, &mut copying, wait));
         target.took(started.elapsed());
         self.is_sure |= passed.is_ok();
-        passed.map(|()| copying.copy)
+        let ended = passed?;
+        self.fault = match ended {
+            Ended::Well => None,
+            Ended::With(fault) => Some(fault),
+        };
+        Ok(copying.copy)
     }
 
     /// Gives the connection back for the next one, with the settings said: one that wrote is made new first, now that nobody waits for it.
@@ -319,6 +327,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         ask_ahead(target, visit);
     }
     let mut before = Before::There;
+    let way = Way::from(reader);
     let begun = loop {
         let mut held = Held::of(shared);
         let (last, message) = match next_command(input, out, (shared, stream), &mut held)? {
@@ -387,6 +396,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     count_it();
                     answers.miss();
                     before = Before::There;
+                    target.troubles.note(way, text.as_bytes(), Fault::Away);
                     say(out, &error_packet(1105, "HY000", AWAY))?;
                     continue;
                 }
@@ -409,6 +419,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 } else {
                     if asks(&text) {
                         answers.miss();
+                        target.troubles.note(way, text.as_bytes(), Fault::Away);
                     }
                     say(out, &error_packet(1105, "HY000", AWAY))?;
                 }
@@ -442,6 +453,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let fail = |out: &mut BufWriter<&UnixStream>, why: Option<RelayError>| -> io::Result<()> {
             shared.failed.fetch_add(1, Relaxed);
             target.has_failed();
+            target.troubles.note(way, text.as_bytes(), why.as_ref().map_or(Fault::Cut, Fault::from));
             answers.miss();
             // An error is sent only when nothing of an answer was, else the app would read it as a row.
             match why {
@@ -455,6 +467,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let server = line.used.as_ref().and_then(|used| used.conn.as_ref()).map(super::mysql::MySqlConn::server).unwrap_or_default();
         if let Some(what) = refused(text.as_bytes(), target, server) {
             shared.refused.fetch_add(1, Relaxed);
+            target.troubles.note(way, text.as_bytes(), Fault::NotRun(what));
             say(out, &error_packet(1142, "42000", &format!("{what} is not run for an app of this site")))?;
             continue;
         }
@@ -506,6 +519,9 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
         };
         let took = started.elapsed();
+        if let Some(fault) = line.fault.take() {
+            target.troubles.note(way, text.as_bytes(), fault);
+        }
         // Before the app knows that it is done: what it asks next is asked after the write.
         if writes {
             writes_now(&text, within.is_none());
@@ -570,11 +586,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     if let Err(why) = line.ready(target, &sets).and_then(|()| line.make_sure(target, &sets)) {
         shared.failed.fetch_add(1, Relaxed);
         target.has_failed();
+        target.troubles.note(way, begun.1.get(1..).unwrap_or_default(), Fault::from(&why));
         answers.miss();
         return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}")))).and_then(|()| out.flush());
     }
     let Some(conn) = line.used.as_mut().and_then(|used| used.conn.as_mut()) else { return Ok(()) };
-    if commands(input, out, conn, target, login, (shared, stream), Some(begun)).unwrap_or(false) {
+    if commands(input, out, conn, target, login, (shared, stream), Some((begun.0, begun.1, way))).unwrap_or(false) {
         line.rest(target);
     } else {
         answers.miss();

@@ -432,6 +432,9 @@ impl Service {
             log(&format!("relay: {}: {}", state.word.text(), state.note));
             self.said = key;
         }
+        if let Some(target) = self.front.as_ref().and_then(|front| front.target().ok()) {
+            target.troubles.news(Instant::now()).iter().for_each(|line| log(&format!("relay: {line}")));
+        }
         // A disk that is full is said by the audit log.
         let _ = state.note_in(&store.relay_state_file());
     }
