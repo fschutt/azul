@@ -544,6 +544,12 @@ impl Transcription {
         }
     }
 
+    /// Whether lines were added that no write took yet.
+    #[must_use]
+    pub(crate) fn has_unsaved(&self) -> bool {
+        self.unsaved
+    }
+
     /// The file as it is now, once per change: `None` when nothing was added since the last call.
     pub(crate) fn take_unsaved(&mut self) -> Option<String> {
         std::mem::take(&mut self.unsaved).then(|| self.text.clone())
