@@ -231,7 +231,8 @@ fn home_of(source: &Source, change: bool) -> Result<Home, String> {
         let above = own_dir.parent().filter(|parent| parent.starts_with(&source.mount) && *parent != source.mount.as_path());
         if let Some(parent) = above {
             let second = hand_down(parent.to_path_buf(), change);
-            if second.complete() && (!change || may_make_in(parent)) {
+            // more is enough: the systemd of Ubuntu 22.04 gives a user memory and pids, and never cpu
+            if second.enabled.len() > first.enabled.len() && (!change || may_make_in(parent)) {
                 return Ok(second);
             }
         }

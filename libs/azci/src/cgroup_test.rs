@@ -252,6 +252,10 @@ fn a_unit_with_a_subgroup_for_azci_gives_the_folders_of_the_steps_the_cgroup_abo
     assert!(group.lost.is_empty(), "{:?}", group.lost);
     assert_eq!(read(&group.dir, "pids.max"), "4096");
     assert_eq!(look(&source).unwrap(), format!("{} hands down cpu memory pids and takes folders from this user", above.display()));
+    // the systemd of Ubuntu 22.04 gives a user no cpu: the cgroup above is still the better one, and the text names what it lacks
+    fs::write(above.join("cgroup.subtree_control"), "memory pids\n").unwrap();
+    let why = look(&source).unwrap_err();
+    assert!(why.starts_with(&format!("{} hands down memory pids, and cpu are missing", above.display())), "{why}");
     // the cgroup above refuses too: the folders go to the cgroup of azci, and the diagnostic names what it lacks
     fs::remove_file(above.join("cgroup.subtree_control")).unwrap();
     fs::create_dir(above.join("cgroup.subtree_control")).unwrap();
