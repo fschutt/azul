@@ -1048,7 +1048,7 @@ impl MeetState {
             let root = handle
                 .downcast_ref::<azul_appkit::ui::Kit>()
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
-            azul_appkit::ai_page::AiPanel::create(&kit, root, keyrings.clone())
+            azul_appkit::ai_page::AiPanel::create(&kit, root, keyrings.clone(), false)
         };
         MeetState {
             ai,
