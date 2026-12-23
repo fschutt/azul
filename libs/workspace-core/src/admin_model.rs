@@ -836,6 +836,23 @@ impl Workspace {
         Ok(())
     }
 
+    /// The lines `domain` has to have, as they are copied and written ([`crate::dns_records::to_have`]).
+    #[must_use]
+    pub fn lines_to_have(&self, domain: &str) -> Vec<Expected> {
+        self.domain(domain).map(|entry| crate::dns_records::to_have(&entry.records)).unwrap_or_default()
+    }
+
+    /// Notes what a look at the DNS of `domain` found. What is planned stays as it is planned, whatever line was looked for.
+    pub fn note_lines(&mut self, domain: &str, looked: Vec<Expected>, at: u64) {
+        let Some(entry) = self.domain_mut(domain) else { return };
+        let planned = entry.records.iter().find(|record| record.role == crate::dns_records::Role::Spf).map(|record| record.value.clone());
+        entry.records = looked;
+        for record in entry.records.iter_mut().filter(|record| record.role == crate::dns_records::Role::Spf) {
+            record.value = planned.clone().unwrap_or_else(|| std::mem::take(&mut record.value));
+        }
+        entry.checked_at = at;
+    }
+
     /// The mail of `domain` goes through a relay that wants `include` in the SPF line, or (`None`) through none that wants one: the line is
     /// planned anew. Answers whether something changed.
     pub fn set_spf_include(&mut self, domain: &str, include: Option<&str>) -> bool {
