@@ -2418,6 +2418,10 @@ fn sort_with_local(
         }
         return;
     }
+    if kept.is_busy() {
+        // the pass of a Send / Receive that was stopped still sorts: this one's mail is new to the next
+        return;
+    }
     kept.with(
         &azul_localai::keep::now_ms,
         |kev| kev.fits(&models),
