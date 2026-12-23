@@ -11,7 +11,11 @@ fn limits() -> Limits {
 }
 
 fn start(rig: &Rig, many: bool) -> Arc<Instance> {
-    let plan = plan(rig, 1, "memory_mb = 1024, concurrency = 1", "");
+    start_with(rig, many, "memory_mb = 1024")
+}
+
+fn start_with(rig: &Rig, many: bool, words: &str) -> Arc<Instance> {
+    let plan = plan(rig, 1, words, "");
     let paths = mounts::prepare(&rig.ctx.home, &plan, false, 10_000).unwrap();
     let instance = Instance::start_as(plan, &rig.ctx, &rig.site, paths, many).unwrap();
     instance.wait_ready(Duration::from_secs(30)).unwrap();
@@ -158,4 +162,23 @@ fn the_app_with_the_most_workers_gives_one_back_when_another_needs_the_memory() 
     drop(rich);
     crews.join(&poor);
     assert_eq!(crews.all.lock().unwrap().len(), 2, "an app that is gone is forgotten");
+}
+
+/// The number of the site for all its processes holds, however much the server has.
+#[test]
+fn a_site_gets_no_more_processes_than_its_own_memory_allows() {
+    let rig = rig(limits());
+    let instance = start_with(&rig, true, "memory_mb = 300, site_memory_mb = 300");
+    let held = request(&instance).unwrap();
+    let other = {
+        let instance = Arc::clone(&instance);
+        thread::spawn(move || drop(request(&instance)))
+    };
+    soon("the other request in the queue", || instance.gate().waiting() == 1);
+    thread::sleep(Duration::from_millis(900));
+    assert_eq!(instance.workers.view().len(), 0, "one more process needs 256 MiB at least: {}", instance.view());
+    drop(held);
+    other.join().unwrap();
+    assert!(instance.view()["held_mib"].as_u64().unwrap() < 300);
+    stop(&instance);
 }

@@ -122,7 +122,7 @@ impl Crews {
     /// The app with the most workers gives one back, when it has more than `more_than`. False when none has, or one is on its way out already.
     pub fn give_back(&self, more_than: usize) -> bool {
         let all: Vec<Arc<Workers>> = self.all.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
-        all.into_iter().map(|one| (one.count(), one)).filter(|(count, _)| *count > more_than).max_by_key(|(count, _)| *count).is_some_and(|(_, one)| one.let_one_go())
+        all.into_iter().map(|one| (one.count(), one)).filter(|(count, _)| *count > more_than).max_by_key(|(count, _)| *count).is_some_and(|(_, one)| one.let_one_go("another app needs its memory"))
     }
 }
 
@@ -133,13 +133,13 @@ impl Workers {
     }
 
     /// The worker that came last ends when it has answered. False when one is ending already.
-    fn let_one_go(&self) -> bool {
+    fn let_one_go(&self, why: &str) -> bool {
         let mut team = self.lock();
         if team.list.iter().any(|worker| worker.leaves.is_some()) {
             return false;
         }
         let Some(last) = team.list.last_mut() else { return false };
-        last.leaves = Some(("another app needs its memory".to_string(), false));
+        last.leaves = Some((why.to_string(), false));
         team.not_before = Some(Instant::now() + AFTER_A_FAILURE);
         drop(team);
         self.changed.notify_all();
@@ -307,9 +307,13 @@ impl Instance {
         if !self.workers.wants_more(self.site.gate.waiting(), limits.workers.min(cores)) {
             return;
         }
-        // A worker takes about what the first process holds, and never more than the limit of the app.
+        // A worker takes about what the first process holds, and never more than the limit of a process.
         let most = self.plan.run.limits.memory_mb;
-        let needs = first_kib.map_or(most, |kib| (kib / 1024).max(256)).min(most) + limits.room_mb;
+        let one = first_kib.map_or(most, |kib| (kib / 1024).max(256)).min(most);
+        if self.plan.run.limits.site_memory_mb.is_some_and(|all| self.held_mib(first_kib) + one > all) {
+            return;
+        }
+        let needs = one + limits.room_mb;
         if room::free_mib().is_some_and(|free| free < needs) {
             // Whoever has two more than this app gives one back, so that the apps get equal parts of what there is.
             self.ctx.crews.give_back(self.workers.count() + 1);
@@ -330,6 +334,12 @@ impl Instance {
         if started.is_err() {
             self.workers.gone(id, true);
         }
+    }
+
+    /// The MiB that all processes of the app hold; `first_kib` is the first one.
+    pub(crate) fn held_mib(&self, first_kib: Option<u64>) -> u64 {
+        let pids: Vec<u32> = self.workers.lock().list.iter().filter_map(|worker| worker.pid).collect();
+        (first_kib.unwrap_or(0) + pids.into_iter().filter_map(child::rss_kib).sum::<u64>()) / 1024
     }
 
     /// Before the first process starts: when there is no room for it, workers of other apps end, one after the other, for some seconds at most.
@@ -417,6 +427,10 @@ impl Instance {
                         }
                     }
                     None => over_since = None,
+                }
+                let first = self.first_kib();
+                if plan.run.limits.site_memory_mb.is_some_and(|all| self.held_mib(first) > all) {
+                    self.workers.let_one_go("the site is over its site_memory_mb");
                 }
                 self.workers.with(id, |worker| {
                     if !worker.works && worker.leaves.is_none() && worker.rested_since.elapsed() >= Duration::from_secs(limits.worker_rest_seconds) {

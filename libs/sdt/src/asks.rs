@@ -400,7 +400,7 @@ fn joined(words: &[String]) -> String {
 /// What `[run]` asks for.
 fn of_run(run: &Run, list: &mut Vec<Ask>) {
     let Run { program, command, port, workdir: _, overlap: _, ask_ahead: _, server: _, secrets, env, limits, mounts, jobs } = run;
-    let RunLimits { memory_mb, request_seconds, body_mb, concurrency, queue: _, queue_seconds: _, start_seconds: _, drain_seconds: _ } = limits;
+    let RunLimits { memory_mb, site_memory_mb: _, request_seconds, body_mb, concurrency, queue: _, queue_seconds: _, start_seconds: _, drain_seconds: _ } = limits;
     match program {
         Program::Package { tool, version, sha256 } => list.push(Ask::new(Group::App, &["program", tool, version, sha256], None)),
         Program::Module(path) => list.push(Ask::new(Group::App, &["module", path], None)),

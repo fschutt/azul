@@ -73,7 +73,7 @@ The keys of `azproxy.json` for an app, as the WordPress template sets them:
 - `routes`: `deny`: paths that answer 403. `preview_only`: paths that only a browser with an active preview link reaches; every other visitor gets 403. `static`: prefixes that the proxy answers itself, `"from": "tree"` (the files of the version) or `"from": "mount:NAME"` (a folder that stays).
 - `limits`: rate limits per address and per site.
 - `run`: `runtime` (tool, version, sha256), `command`, `port`, `workdir`, `network`, `overlap`, `secrets`.
-- `run.limits`: `memory_mb`, `request_seconds`, `body_mb`, `concurrency`, `queue`, `queue_seconds`, `start_seconds`, `drain_seconds`.
+- `run.limits`: `memory_mb`, `site_memory_mb`, `request_seconds`, `body_mb`, `concurrency`, `queue`, `queue_seconds`, `start_seconds`, `drain_seconds`.
 - `run.env`: environment variables of the app. `${HOST}` is the host of the site and `${secret:NAME}` a secret.
 - `run.mounts`: `guest`, `from` or `persist`, `quota_mb`, `exclusive`, `preview` (`copy`, `ro` or `empty`).
 - `run.jobs`: `name`, `command`, `every` or `when`, `timeout_seconds`.
@@ -91,6 +91,7 @@ While the database does not answer, visitors see the pages that are kept, with a
 ## Limits
 
 - The runner and the servers run Linux.
+- `memory_mb` is the limit of each process of an app. A WordPress whose database lies outside gets more processes when visitors wait, up to eight and never more than the server has processors. `site_memory_mb` is the limit of all its processes together; without it only the share of the server for all apps counts, 60 percent of its memory (`azproxy install --runner --runner-memory PERCENT`).
 - A WordPress site holds about 450 MiB of memory before the app runs a line. The template sets `"memory_mb": 1024` and `"concurrency": 1`.
 - A template of the kind `php` is written with `azproxy template init`. AzDrive offers the templates of the kinds `static` and `app`.
 

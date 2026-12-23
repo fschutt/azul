@@ -498,10 +498,18 @@ impl Instance {
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, None, command)
     }
 
+    /// The KiB that the first process holds.
+    pub(crate) fn first_kib(&self) -> Option<u64> {
+        let pid = self.lock().pid;
+        pid.and_then(child::rss_kib)
+    }
+
     /// The state as JSON, for `GET /v1/state`.
     #[must_use]
     pub fn view(&self) -> serde_json::Value {
         let workers = self.many.then(|| self.workers.view());
+        let first = self.first_kib();
+        let held = self.held_mib(first);
         let live = self.lock();
         let rss = live.pid.and_then(child::rss_kib);
         let mut value = json!({
@@ -516,6 +524,8 @@ impl Instance {
             "idle_seconds": live.last_request.elapsed().as_secs(),
             "health_misses": live.health_misses,
             "rss_kib": rss,
+            "held_mib": held,
+            "site_memory_mb": self.plan.run.limits.site_memory_mb,
             "in_flight": self.in_flight(),
             "own_folders": self.on_own_folders(),
             "dir": self.plan.dir.display().to_string(),
