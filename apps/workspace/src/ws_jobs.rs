@@ -1357,11 +1357,21 @@ fn hold_back(ws: &mut Ws, next: &mut Next) {
     if next.jobs.iter().any(|job| matches!(job, WsJob::Fleet(job) if job.changes())) {
         ws.fleet_ui.never_began();
     }
-    next.jobs.retain(WsJob::only_writes);
+    // a sign-in goes on: its second read, which lets the system ask the person, follows the first one's answer
+    next.jobs.retain(|job| job.only_writes() || matches!(job, WsJob::Login(_)));
     next.open_urls.clear();
     next.copy.clear();
     next.act = None;
     ws.let_go();
+}
+
+/// Puts an answer into the window, and says what follows it: behind the page that signs in only what may follow there ([`hold_back`]).
+pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
+    let mut next = apply(ws, result);
+    if ws.login.shown() {
+        hold_back(ws, &mut next);
+    }
+    next
 }
 
 /// An answer came back from the worker.
@@ -1385,10 +1395,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
-    let mut next = apply(&mut m.ws, result);
-    if m.ws.login.shown() {
-        hold_back(&mut m.ws, &mut next);
-    }
+    let next = settle(&mut m.ws, result);
     m.ws.running += next.jobs.len();
     m.ws.holds |= next.jobs.iter().any(|job| crate::ws_close::holds(job, None));
     if m.ws.running == 0 {

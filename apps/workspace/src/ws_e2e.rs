@@ -667,7 +667,7 @@ pub(crate) fn press(ws: &mut Ws, act: Act) {
     while let Some(job) = queue.pop() {
         let answer = ws_jobs::run(job, &ws.limits);
         ws.running = ws.running.saturating_sub(1);
-        let next = ws_jobs::apply(ws, answer);
+        let next = ws_jobs::settle(ws, answer);
         ws.running += next.jobs.len();
         queue.extend(next.jobs);
         if let Some(act) = next.act {

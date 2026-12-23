@@ -317,3 +317,46 @@ fn the_sidebar_names_the_account_and_offers_sign_out_after_a_sign_in() {
     let page = crate::ws_settings::page(&m, &app);
     assert!(crate::has_id(&page, "workspace-account-forget") && !crate::has_id(&page, "workspace-account-sign-out"));
 }
+
+/// A keyring whose entry belongs to another build of the program: the quiet one is refused, and the system would hand it to the person.
+struct Refusing;
+
+impl azul_storage::keyring::KeyringStore for Refusing {
+    fn get(&self, _key: &str) -> Result<Option<String>, azul_storage::keyring::KeyringError> {
+        Err(azul_storage::keyring::KeyringError::Denied)
+    }
+    fn set(&self, _key: &str, _secret: &str) -> Result<(), azul_storage::keyring::KeyringError> {
+        Err(azul_storage::keyring::KeyringError::Denied)
+    }
+    fn delete(&self, _key: &str) -> Result<(), azul_storage::keyring::KeyringError> {
+        Err(azul_storage::keyring::KeyringError::Denied)
+    }
+    fn protection(&self) -> azul_storage::keyring::Protection {
+        azul_storage::keyring::Protection::Os
+    }
+}
+
+/// 23 December, the owner's Mac: the page said that macOS asks now, and nothing came. The job that lets it ask was thrown away with the work of
+/// somebody who signed out, because the page that signs in was on the screen.
+#[test]
+fn a_quiet_refusal_is_followed_by_the_read_that_may_ask() {
+    let dir = TempDir::new("login-asks-second");
+    let (services, _gate, _person, _timer) = counted();
+    let mut ws = Ws::open(dir.path().to_path_buf(), services.clone());
+    press(&mut ws, Act::Login(LoginAct::Create));
+    assert!(ws.login.signed_in());
+    account::forget(dir.path()).expect("the next start signs in");
+
+    let services = Services { timer_keyring: Arc::new(Refusing), ..services };
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    assert!(ws.login.shown());
+    let first = reduce_act(&mut ws, Act::Login(LoginAct::LogIn)).into_iter().find_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).expect("the quiet read");
+    let answer = crate::ws_jobs::run(first, &Limits::default());
+    // what the window does with an answer (`ws_jobs::on_result`)
+    let mut next = crate::ws_jobs::settle(&mut ws, answer);
+    assert!(matches!(ws.login.step, Step::Asking(_)), "the page says what comes: {:?}", ws.login.step);
+    assert_eq!(next.jobs.iter().map(crate::ws_jobs::WsJob::name).collect::<Vec<_>>(), ["login"], "the read that may ask follows");
+    let answer = crate::ws_jobs::run(next.jobs.remove(0), &Limits::default());
+    crate::ws_jobs::settle(&mut ws, answer);
+    assert!(ws.login.signed_in(), "{:?}", ws.login.step);
+}
