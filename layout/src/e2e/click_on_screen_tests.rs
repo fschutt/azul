@@ -7,7 +7,13 @@
 //! Android emulator alike, while a button clicked in a page whose BODY scrolls worked (there the
 //! button's own box was found).
 
-use azul_core::{callbacks::Update, dom::Dom, refany::RefAny, styled_dom::StyledDom};
+use azul_core::{
+    callbacks::Update,
+    dom::Dom,
+    events::{EventFilter, HoverEventFilter},
+    refany::RefAny,
+    styled_dom::StyledDom,
+};
 
 use super::{runner::run_e2e_test_with_dom, E2eTest, E2eTestResult};
 use crate::{
@@ -112,4 +118,48 @@ fn a_click_by_text_on_a_button_lands_in_a_page_scrolled_far_down() {
 #[test]
 fn a_click_by_text_on_a_button_lands_in_a_page_that_hardly_scrolls() {
     assert_eq!(click_second_button(3), 1, "the button a screen down the page was pressed once");
+}
+
+/// How often a link at the start of a sentence was clicked, by the target `click` names, `down` lines below the fold.
+fn click_the_link(target: serde_json::Value, down: usize) -> usize {
+    let clicks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let link = Dom::create_span_with_text("the terms").with_id("link".into()).with_callback(
+        EventFilter::Hover(HoverEventFilter::Click),
+        RefAny::new(Clicks(clicks.clone())),
+        count_a_click as usize,
+    );
+    let mut scroller = Dom::create_div().with_css("height: 300px; overflow-y: auto;");
+    for i in 0..down {
+        scroller = scroller.with_child(Dom::create_p_with_text(format!("Line {i}")).with_css("margin: 0px; height: 40px;"));
+    }
+    scroller = scroller.with_child(
+        Dom::create_p()
+            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("Read "))
+            .with_child(link)
+            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper(" before you go on, they say what happens to the pictures that you send here.")),
+    );
+    let mut dom = Dom::create_body().with_css("margin: 0;").with_child(scroller);
+    let page = StyledDom::create(&mut dom, azul_css::parser2::new_from_str("").0);
+    let mut click = target;
+    click["op"] = "click".into();
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "click_an_inline_link",
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 900, "window_height": 400, "dpi": 96 },
+        "steps": [{ "op": "wait_frame" }, click, { "op": "wait_frame" }, { "op": "wait_frame" }],
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let result = run_e2e_test_with_dom(&test, Some(page));
+    assert!(result.status == "pass" && result.steps_failed == 0, "{}", failures(&result));
+    clicks.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A link in a sentence has no box: the click went to the middle of its paragraph, and the step passed.
+#[test]
+fn a_click_on_an_inline_link_lands_on_its_words() {
+    for target in [serde_json::json!({ "text": "the terms" }), serde_json::json!({ "selector": "#link" })] {
+        for down in [0, 30] {
+            assert_eq!(click_the_link(target.clone(), down), 1, "{target}, {down} lines above it");
+        }
+    }
 }
