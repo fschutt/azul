@@ -650,12 +650,14 @@ pub(super) fn cmd_mail_drop(settings: &Settings, net: &Net, args: &Args) -> Resu
     let key = account.enable_worker_mail_drop(&account.state().secrets(), args.on("--classic"))?;
     let public = key.value();
     let id = account.record().id.clone();
+    // It names its drive: AzWorkspace refuses the key of another one, whose copies nobody could open.
+    let own_server = (key.suite() != 1).then(|| drop_file(&id, &public)).transpose()?;
     if let Some(cloudflare) = &cloudflare {
         cloudflare.set_worker_secret(&worker, DROP_KEY_VARIABLE, &public)?;
     }
     let value = json!({"ok": true, "drive": id, "drop_public_key": public, "drop_suite": key.suite(),
-                       "worker": worker, "worker_updated": cloudflare.is_some()});
-    let text = if cloudflare.is_some() {
+                       "drop_file": own_server, "worker": worker, "worker_updated": cloudflare.is_some()});
+    let mut text = if cloudflare.is_some() {
         format!(
             "incoming mail of drive {id} is sealed to its drop key; the Worker {worker} has the \
              key now\n"
@@ -668,7 +670,18 @@ pub(super) fn cmd_mail_drop(settings: &Settings, net: &Net, args: &Args) -> Resu
             key.suite()
         )
     };
+    if let Some(file) = own_server {
+        text.push_str(&format!(
+            "\nFor a mail server of your own, paste this as the public key of the drive in AzWorkspace:\n\n    {file}\n"
+        ));
+    }
     Ok((value, text))
+}
+
+/// The public key `record` with the drive it belongs to, on one line, as AzWorkspace takes it.
+fn drop_file(drive: &str, record: &str) -> Result<String> {
+    let record: serde_json::Value = serde_json::from_str(record).context("the drop key of the drive")?;
+    Ok(json!({ "drive": drive, "drop": record }).to_string())
 }
 
 #[cfg(test)]

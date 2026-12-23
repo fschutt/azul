@@ -148,7 +148,7 @@ Restore into a new database. The restore reads and checks the backup first. An e
 azdrive restore db postgres web1-3f9a2c-postgres-shop --folder backups/web1 --to shop_sample --user restorer --secret-file backups.key
 ```
 
-The SQL of a backup runs with the rights of the database user. So the restore wants a user for the restored database alone, and refuses one that reaches other databases. On PostgreSQL, `CREATE ROLE restorer LOGIN CREATEDB` is enough. On MySQL and MariaDB, `GRANT ALL ON shop_sample.*` is enough. `--with-access-to-other-databases` restores as an administrator, for a backup from a computer you trust.
+The SQL of a backup runs with the rights of the database user. So the restore wants a user for the restored database alone, and refuses one that reaches other databases. On PostgreSQL, `CREATE ROLE restorer LOGIN CREATEDB` is enough. The restored database belongs to that role. Before the role restores another database, run `REASSIGN OWNED BY restorer TO shop;` as an administrator in each database it restored. On MySQL and MariaDB, `GRANT ALL ON shop_sample.*` is enough. `--with-access-to-other-databases` restores as an administrator, for a backup from a computer you trust.
 
 Prove that a backup restores. The backup goes into a scratch database that is counted and removed:
 

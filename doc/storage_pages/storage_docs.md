@@ -300,7 +300,7 @@ Object keys starting with `.azlin/` are reserved and rejected.
 
 **Keep rules.** `backup db`, `backup command`, and `backup prune` take retention flags, and `backup prune` needs at least one: `--keep-last N`, `--keep-daily N`, `--keep-weekly N`, `--keep-monthly N`, or `--keep-yearly N`. The newest backup is always preserved. Non-backup objects in the prefix are untouched, and `--dry-run` previews deletions.
 
-**On the drive.** Deleted files remain in trash for 30 days. Plain drive history is retained for 14 days; encrypted drive file versions are retained for 90 days without counting against quota.
+**On the drive.** Deleted files remain in trash for 30 days. Plain drive history is retained for 14 days; encrypted drive file versions are retained for 90 days and count against the quota.
 
 - `azdrive cloud restore <prefix> --as-of TIME`: Queue point-in-time restoration of a prefix using an RFC 3339 timestamp and print a job ID (`azdrive cloud restore-status <id>` queries progress).
 - `azdrive cloud gc <prefix> | --azlin [--grace-hours H] [--dry-run]`: Remove unreferenced blobs older than `--grace-hours` (default `24`).
