@@ -376,22 +376,30 @@ pub struct CursorLocation {
     pub ends_a_selection: bool,
 }
 
-/// A seat's composition phase waiting to be reported (9b-ii-a-i-d-ii-c-i).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeatPendingComposition {
-    pub phase: CompositionPhase,
+/// What the input method of a keyboard is composing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Composition {
     pub text: String,
+    /// The part of `text` its caret or selection covers, in bytes; -1 when the input method names none.
     pub cursor_begin: i32,
     pub cursor_end: i32,
 }
 
-/// A non-primary seat's input-method composition (9b-ii-a-i-d-ii-c): the
-/// text being composed and the IME's cursor span in it.
+impl Composition {
+    /// The caret's part of the text, both ends in order; `None` when the input method named none.
+    #[must_use]
+    pub fn cursor(&self) -> Option<(usize, usize)> {
+        let begin = usize::try_from(self.cursor_begin).ok()?;
+        Some((begin, usize::try_from(self.cursor_end).unwrap_or(begin)))
+    }
+}
+
+/// A step of a composition the app has not heard of: with the text that is composed, or, at its end, the one
+/// that was committed (none when it was called off).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeatPreedit {
-    pub text: String,
-    pub cursor_begin: i32,
-    pub cursor_end: i32,
+pub struct CompositionStep {
+    pub phase: CompositionPhase,
+    pub composition: Composition,
 }
 
 /// Unified text editing manager.
@@ -411,22 +419,6 @@ pub struct TextEditManager {
     pub cross_block: Option<azul_core::selection::TextSelection>,
     /// Cursor blink animation state.
     pub blink: BlinkState,
-    /// IME preedit (composition) text currently being composed.
-    /// Applies to the primary cursor only.
-    pub preedit_text: Option<String>,
-    /// Byte offset of cursor within preedit text (from IME), or -1 if unset.
-    /// Uses -1 sentinel (rather than `Option`) to match platform IME C API conventions.
-    pub preedit_cursor_begin: i32,
-    /// Byte offset of cursor end within preedit text (from IME), or -1 if unset.
-    /// Uses -1 sentinel (rather than `Option`) to match platform IME C API conventions.
-    pub preedit_cursor_end: i32,
-    /// Composition phase awaiting emission as a `Composition*` event, set by
-    /// `set_preedit` / `commit_composition` and drained by
-    /// `take_pending_composition`.
-    pub pending_composition: Option<CompositionPhase>,
-    /// Text that goes with `pending_composition`: the preedit for Start and
-    /// Update, the COMMITTED string for End.
-    pub composition_text: String,
     /// Pending on-screen-keyboard request: `Some(true)` = show, `Some(false)`
     /// = hide, `None` = nothing asked this pass.
     pub pending_soft_keyboard: Option<bool>,
@@ -457,13 +449,10 @@ pub struct TextEditManager {
     pub people: Vec<IdentifiedSelection>,
     /// The ranges the app marked, by editing host ([`crate::text_marks`]).
     pub text_marks: crate::text_marks::TextMarks,
-    /// The other seats' compositions (9b-ii-a-i-d-ii-c); the primary's is
-    /// `preedit_text` / `preedit_cursor_*`.
-    pub seat_preedits: BTreeMap<u64, SeatPreedit>,
-    /// The other seats' composition phases awaiting their events
-    /// (9b-ii-a-i-d-ii-c-i): phase, text, IME cursor begin / end. Drained by
-    /// `take_pending_seat_compositions` after the pass that emitted them.
-    pub seat_pending_compositions: BTreeMap<u64, SeatPendingComposition>,
+    /// What the input method of each keyboard is composing, by its seat.
+    pub compositions: BTreeMap<u64, Composition>,
+    /// The steps the app has not heard of, by seat; taken away in the pass that tells them.
+    pub composition_steps: BTreeMap<u64, CompositionStep>,
     /// The value the currently focused editable node had WHEN IT GAINED FOCUS.
     ///
     /// `Change` is not "the value was edited" - `TextInput` already reports
@@ -683,11 +672,6 @@ impl TextEditManager {
             multi_cursor: None,
             cross_block: None,
             blink: BlinkState::new(),
-            preedit_text: None,
-            preedit_cursor_begin: -1,
-            preedit_cursor_end: -1,
-            pending_composition: None,
-            composition_text: String::new(),
             pending_soft_keyboard: None,
             owner_colors: BTreeMap::new(),
             owner_names: BTreeMap::new(),
@@ -698,8 +682,8 @@ impl TextEditManager {
             seats: BTreeMap::new(),
             people: Vec::new(),
             text_marks: BTreeMap::new(),
-            seat_preedits: BTreeMap::new(),
-            seat_pending_compositions: BTreeMap::new(),
+            compositions: BTreeMap::new(),
+            composition_steps: BTreeMap::new(),
             pending_edit_notifications: Vec::new(),
             pending_text_changed: Vec::new(),
             value_at_focus: None,
@@ -751,7 +735,7 @@ impl TextEditManager {
         // The preedit is the composing text, which is the closest thing to a
         // live selection the IME itself put there; a real document selection
         // needs the inline content, which lives on LayoutWindow, not here.
-        self.preedit_text.clone()
+        self.preedit_text().map(String::from)
     }
 
     /// Returns the primary cursor position (the most recently added cursor).
@@ -969,7 +953,7 @@ impl TextEditManager {
 
         self.multi_cursor = None;
         self.blink.clear();
-        let had_preedit = self.clear_preedit_returning_changed();
+        let had_preedit = self.clear_preedit_for_seat(azul_core::window::PRIMARY_POINTER_SEAT);
 
         if had_cursor || had_blink || had_preedit || had_document_selection {
             self.mark_dirty();
@@ -984,141 +968,82 @@ impl TextEditManager {
 
     // === IME preedit ===
 
-    /// Set the IME preedit (composition) text.
-    ///
-    /// Also records the composition phase so the engine can emit
-    /// `CompositionStart` / `CompositionUpdate`. The four desktop shells each
-    /// run a real IME client and all of them funnelled into here, which is why
-    /// the built-in text widgets composed correctly while the `Composition*`
-    /// filters never fired: the state landed, the event never existed.
-    ///
-    /// Start vs. update is decided by whether a composition was already open,
-    /// not by which platform callback ran — Win32 sends an explicit
-    /// `WM_IME_STARTCOMPOSITION` but Wayland's `preedit_string` has no start
-    /// event at all, so the shells cannot agree on the boundary and the engine
-    /// has to own it.
-    pub fn set_preedit(&mut self, text: String, cursor_begin: i32, cursor_end: i32) {
-        let was_composing = self.preedit_text.is_some();
-        self.pending_composition = Some(if was_composing {
-            CompositionPhase::Update
-        } else {
-            CompositionPhase::Start
-        });
-        self.composition_text.clone_from(&text);
-        self.preedit_text = if text.is_empty() { None } else { Some(text) };
-        self.preedit_cursor_begin = cursor_begin;
-        self.preedit_cursor_end = cursor_end;
-        self.mark_dirty();
-    }
-
-    /// Record that a composition was committed, carrying the committed string.
-    ///
-    /// W3C defines `compositionend.data` as what was COMMITTED, not what was
-    /// pending, which is why the text is passed in rather than read off the
-    /// (already cleared) preedit.
-    /// `set_preedit` for seat `seat_id` (9b-ii-a-i-d-ii-c); the primary's for
-    /// seat 0. Empty text clears.
-    pub fn set_preedit_for_seat(
-        &mut self,
-        seat_id: u64,
-        text: String,
-        cursor_begin: i32,
-        cursor_end: i32,
-    ) {
-        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.set_preedit(text, cursor_begin, cursor_end);
-            return;
-        }
-        let was_composing = self.seat_preedits.contains_key(&seat_id);
+    /// The input method of the keyboard of seat `seat_id` composes `text`, its caret at the bytes `cursor_begin`
+    /// up to `cursor_end`. The first text begins a composition, an empty one calls it off: not every input
+    /// method says so itself (Win32 does, Wayland's `preedit_string` does not), so it is decided here.
+    pub fn set_preedit_for_seat(&mut self, seat_id: u64, text: String, cursor_begin: i32, cursor_end: i32) {
         if text.is_empty() {
-            self.clear_preedit_for_seat(seat_id);
+            let _ = self.clear_preedit_for_seat(seat_id);
             return;
         }
-        // The seat's composition event (9b-ii-a-i-d-ii-c-i): Start on the
-        // first preedit, Update after - the primary's rule.
-        self.seat_pending_compositions.insert(
-            seat_id,
-            SeatPendingComposition {
-                phase: if was_composing {
-                    CompositionPhase::Update
-                } else {
-                    CompositionPhase::Start
-                },
-                text: text.clone(),
-                cursor_begin,
-                cursor_end,
-            },
-        );
-        self.seat_preedits.insert(
-            seat_id,
-            SeatPreedit {
-                text,
-                cursor_begin,
-                cursor_end,
-            },
-        );
+        let composition = Composition { text, cursor_begin, cursor_end };
+        let is_new = self.compositions.insert(seat_id, composition.clone()).is_none();
+        // (A shell may compose twice before a pass tells the app: it hears of the beginning first.)
+        let is_unheard = self.composition_steps.get(&seat_id).is_some_and(|step| step.phase == CompositionPhase::Start);
+        let phase = if is_new || is_unheard { CompositionPhase::Start } else { CompositionPhase::Update };
+        self.composition_steps.insert(seat_id, CompositionStep { phase, composition });
         self.mark_dirty();
     }
 
-    /// `clear_preedit` for seat `seat_id`.
-    pub fn clear_preedit_for_seat(&mut self, seat_id: u64) {
-        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.clear_preedit();
-        } else if self.seat_preedits.remove(&seat_id).is_some() {
-            // A composition that vanished without a commit ENDS with empty
-            // text - a cancel, as for the primary (9b-ii-a-i-d-ii-c-i) -
-            // unless a phase is already waiting from this pass.
-            self.seat_pending_compositions
-                .entry(seat_id)
-                .or_insert(SeatPendingComposition {
-                    phase: CompositionPhase::End,
-                    text: String::new(),
-                    cursor_begin: 0,
-                    cursor_end: 0,
-                });
-            self.mark_dirty();
+    /// [`Self::set_preedit_for_seat`] for the first keyboard.
+    pub fn set_preedit(&mut self, text: String, cursor_begin: i32, cursor_end: i32) {
+        self.set_preedit_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, text, cursor_begin, cursor_end);
+    }
+
+    /// The composition of the keyboard of seat `seat_id` is over. Without a commit in this pass it was called
+    /// off, and the app hears of an end without a text. Whether there was one.
+    pub fn clear_preedit_for_seat(&mut self, seat_id: u64) -> bool {
+        if self.compositions.remove(&seat_id).is_none() {
+            return false;
         }
+        let is_told = self.composition_steps.get(&seat_id).is_some_and(|step| step.phase == CompositionPhase::End);
+        if !is_told {
+            let end = CompositionStep { phase: CompositionPhase::End, composition: Composition::default() };
+            self.composition_steps.insert(seat_id, end);
+        }
+        self.mark_dirty();
+        true
     }
 
-    /// Drain the other seats' composition phases after the pass that
-    /// emitted them (9b-ii-a-i-d-ii-c-i), as `take_pending_composition`
-    /// does for the primary's.
-    pub fn take_pending_seat_compositions(&mut self) -> BTreeMap<u64, SeatPendingComposition> {
-        core::mem::take(&mut self.seat_pending_compositions)
+    /// [`Self::clear_preedit_for_seat`] for the first keyboard.
+    pub fn clear_preedit(&mut self) {
+        let _ = self.clear_preedit_for_seat(azul_core::window::PRIMARY_POINTER_SEAT);
     }
 
-    /// Seat `seat_id`'s composition, if one is in progress.
-    #[must_use]
-    pub fn seat_preedit(&self, seat_id: u64) -> Option<&SeatPreedit> {
-        self.seat_preedits.get(&seat_id)
-    }
-
-    /// `commit_composition` for seat `seat_id`: ends its preedit and queues
-    /// its `CompositionEnd` with the committed text (9b-ii-a-i-d-ii-c-i).
+    /// The input method of the keyboard of seat `seat_id` commits `committed`, whether or not it was composing:
+    /// the end of a composition names the text that was committed (W3C).
     pub fn commit_composition_for_seat(&mut self, seat_id: u64, committed: String) {
-        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.commit_composition(committed);
-        } else {
-            // `CompositionEnd` carries the COMMITTED text (W3C), whether or
-            // not a preedit was pending.
-            self.seat_pending_compositions.insert(
-                seat_id,
-                SeatPendingComposition {
-                    phase: CompositionPhase::End,
-                    text: committed,
-                    cursor_begin: 0,
-                    cursor_end: 0,
-                },
-            );
-            self.seat_preedits.remove(&seat_id);
-            self.mark_dirty();
-        }
+        let composition = Composition { text: committed, ..Composition::default() };
+        self.composition_steps.insert(seat_id, CompositionStep { phase: CompositionPhase::End, composition });
+        let _ = self.clear_preedit_for_seat(seat_id);
     }
 
+    /// [`Self::commit_composition_for_seat`] for the first keyboard.
     pub fn commit_composition(&mut self, committed: String) {
-        self.pending_composition = Some(CompositionPhase::End);
-        self.composition_text = committed;
-        self.clear_preedit();
+        self.commit_composition_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, committed);
+    }
+
+    /// What the keyboard of seat `seat_id` is composing.
+    #[must_use]
+    pub fn seat_preedit(&self, seat_id: u64) -> Option<&Composition> {
+        self.compositions.get(&seat_id)
+    }
+
+    /// What the first keyboard is composing.
+    #[must_use]
+    pub fn preedit(&self) -> Option<&Composition> {
+        self.seat_preedit(azul_core::window::PRIMARY_POINTER_SEAT)
+    }
+
+    /// The text the first keyboard is composing.
+    #[must_use]
+    pub fn preedit_text(&self) -> Option<&str> {
+        self.preedit().map(|composition| composition.text.as_str())
+    }
+
+    /// Takes the steps of all compositions, once the app has heard of them.
+    pub fn take_composition_steps(&mut self) -> BTreeMap<u64, CompositionStep> {
+        core::mem::take(&mut self.composition_steps)
     }
 
     /// Request that the on-screen keyboard be shown or hidden.
@@ -1192,50 +1117,6 @@ impl TextEditManager {
         self.value_at_focus = None;
     }
 
-    /// Take the pending composition phase, if any. Drained once per pass by
-    /// the event-determination path.
-    pub fn take_pending_composition(&mut self) -> Option<(CompositionPhase, String)> {
-        self.pending_composition
-            .take()
-            .map(|phase| (phase, core::mem::take(&mut self.composition_text)))
-    }
-
-    /// Clear the IME preedit text (composition ended or cancelled).
-    pub fn clear_preedit(&mut self) {
-        let _ = self.clear_preedit_returning_changed();
-    }
-
-    /// Clear the preedit, reporting whether anything was actually cleared.
-    ///
-    /// Split out so `clear_editing` can decide whether a repaint is owed
-    /// without marking dirty twice — and so clearing an ALREADY-clear preedit
-    /// costs nothing, which is the common case on a focus change.
-    fn clear_preedit_returning_changed(&mut self) -> bool {
-        let changed = self.preedit_text.is_some()
-            || self.preedit_cursor_begin != -1
-            || self.preedit_cursor_end != -1;
-        if !changed {
-            return false;
-        }
-        // A cancelled composition still ENDS. Recording the phase here rather
-        // than at each call site means every shell's cancel path — macOS
-        // `unmarkText`, Wayland's empty preedit, Win32 `WM_IME_ENDCOMPOSITION`,
-        // focus loss — fires `CompositionEnd` without four separate edits, and
-        // an app that opened a composition overlay always gets told to close
-        // it. `commit_composition` runs first and has already set the phase
-        // plus the committed text, so it is not clobbered here; a cancel
-        // carries no text, which is the difference an app reads.
-        if self.preedit_text.is_some() && self.pending_composition.is_none() {
-            self.pending_composition = Some(CompositionPhase::End);
-            self.composition_text = String::new();
-        }
-        self.preedit_text = None;
-        self.preedit_cursor_begin = -1;
-        self.preedit_cursor_end = -1;
-        self.mark_dirty();
-        true
-    }
-
     // === Convenience for building cursor_locations ===
 
     /// Build the Vec of cursor locations for `LayoutContext`.
@@ -1249,7 +1130,7 @@ impl TextEditManager {
         // What an input method is composing stands at the primary caret alone.
         let primary = self.multi_cursor.as_ref().and_then(MultiCursorState::get_primary).map(|s| s.id);
         let mine = self.multi_cursor.iter().flat_map(|state| &state.selections).map(|s| {
-            let text = self.preedit_text.as_deref().filter(|_| primary == Some(s.id)).unwrap_or("");
+            let text = self.preedit_text().filter(|_| primary == Some(s.id)).unwrap_or("");
             CursorLocation {
                 block: s.block,
                 cursor: s.cursor(),
@@ -1263,7 +1144,7 @@ impl TextEditManager {
         let others = self.others().filter(|s| !s.is_part).map(|s| {
             // What another keyboard's input method is composing stands at its primary caret.
             let composing = s.owner.seat_id().filter(|seat| self.caret_of(*seat).is_some_and(|caret| caret.id == s.id));
-            let text = composing.and_then(|seat| self.seat_preedits.get(&seat)).map_or("", |p| p.text.as_str());
+            let text = composing.and_then(|seat| self.seat_preedit(seat)).map_or("", |p| p.text.as_str());
             CursorLocation {
                 block: s.block,
                 cursor: s.cursor(),
@@ -1412,9 +1293,7 @@ impl crate::managers::NodeIdRemap for TextEditManager {
         }
         if !is_left {
             self.multi_cursor = None;
-            self.preedit_text = None;
-            self.preedit_cursor_begin = -1;
-            self.preedit_cursor_end = -1;
+            self.clear_preedit();
             self.display_list_dirty = true;
         }
 
@@ -1959,9 +1838,7 @@ mod autotest_generated {
         assert!(m.get_editing_node_id().is_none());
         assert!(m.get_primary_cursor().is_none());
         assert!(!m.should_draw_cursor());
-        assert!(m.preedit_text.is_none());
-        assert_eq!(m.preedit_cursor_begin, -1, "-1 is the 'unset' IME sentinel");
-        assert_eq!(m.preedit_cursor_end, -1);
+        assert!(m.preedit().is_none());
         assert!(!m.display_list_dirty, "a fresh manager owes no repaint");
         assert!(m.build_cursor_locations().is_empty());
         assert!(m.build_text_selections_map().is_empty());
@@ -2097,11 +1974,9 @@ mod autotest_generated {
         m.initialize_editing(cursor(0, 0), blk(DOM0, NodeId::new(4)), 42);
 
         assert!(
-            m.preedit_text.is_none(),
+            m.preedit().is_none(),
             "focusing a new element must drop the old composition"
         );
-        assert_eq!(m.preedit_cursor_begin, -1);
-        assert_eq!(m.preedit_cursor_end, -1);
     }
 
     // ------------------------------------------------------------------
@@ -2163,135 +2038,10 @@ mod autotest_generated {
         assert!(!m.blink.is_visible);
         assert!(!m.blink.is_blink_timer_active());
         assert!(m.blink.last_input_time.is_none());
-        assert!(m.preedit_text.is_none());
-        assert_eq!(m.preedit_cursor_begin, -1);
-        assert_eq!(m.preedit_cursor_end, -1);
+        assert!(m.preedit().is_none());
         assert!(m.display_list_dirty);
         assert!(m.build_cursor_locations().is_empty());
         assert!(m.build_text_selections_map().is_empty());
-    }
-
-    // ------------------------------------------------------------------
-    // TextEditManager — IME preedit (numeric edges + unicode)
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn autotest_set_preedit_zero_offsets_are_not_the_unset_sentinel() {
-        let mut m = TextEditManager::new();
-        m.set_preedit("a".to_string(), 0, 0);
-
-        assert_eq!(m.preedit_text.as_deref(), Some("a"));
-        assert_eq!(
-            m.preedit_cursor_begin, 0,
-            "0 is a valid offset and must not be coerced to the -1 sentinel"
-        );
-        assert_eq!(m.preedit_cursor_end, 0);
-        assert!(m.display_list_dirty);
-    }
-
-    #[test]
-    fn autotest_set_preedit_stores_i32_extremes_verbatim() {
-        let mut m = TextEditManager::new();
-
-        m.set_preedit("x".to_string(), i32::MIN, i32::MAX);
-        assert_eq!(m.preedit_cursor_begin, i32::MIN);
-        assert_eq!(m.preedit_cursor_end, i32::MAX);
-
-        // Negative (non-sentinel) values and an inverted begin > end range are
-        // stored as-is: the manager performs no arithmetic on them, so there is
-        // nothing to overflow. Consumers must clamp.
-        m.set_preedit("x".to_string(), -42, -7);
-        assert_eq!(m.preedit_cursor_begin, -42);
-        assert_eq!(m.preedit_cursor_end, -7);
-
-        m.set_preedit("x".to_string(), 10, 2);
-        assert_eq!(m.preedit_cursor_begin, 10);
-        assert_eq!(m.preedit_cursor_end, 2);
-    }
-
-    #[test]
-    fn autotest_set_preedit_offsets_beyond_text_length_are_not_validated() {
-        // A hostile / buggy IME can report offsets far outside the string. The
-        // setter must not panic and must not silently rewrite them — it stores
-        // them verbatim, which is the contract callers have to defend against.
-        let mut m = TextEditManager::new();
-        m.set_preedit("ab".to_string(), i32::MAX, i32::MAX);
-
-        assert_eq!(m.preedit_text.as_deref(), Some("ab"));
-        assert_eq!(m.preedit_cursor_begin, i32::MAX);
-        assert_eq!(m.preedit_cursor_end, i32::MAX);
-    }
-
-    #[test]
-    fn autotest_set_preedit_empty_text_becomes_none_but_keeps_offsets() {
-        // Documented behaviour of `set_preedit`: an empty composition string maps
-        // to `None`, yet the offsets are still overwritten with whatever the IME
-        // passed. The result is a `None` text with non-sentinel offsets — callers
-        // must key off `preedit_text`, not off the offsets.
-        let mut m = TextEditManager::new();
-        m.set_preedit(String::new(), 5, 9);
-
-        assert!(m.preedit_text.is_none());
-        assert_eq!(m.preedit_cursor_begin, 5);
-        assert_eq!(m.preedit_cursor_end, 9);
-        assert!(m.display_list_dirty);
-    }
-
-    #[test]
-    fn autotest_set_preedit_preserves_unicode_verbatim() {
-        let mut m = TextEditManager::new();
-
-        for text in [
-            "こんにちは",        // CJK — the common IME case
-            "👨‍👩‍👧‍👦",                // ZWJ emoji family (one grapheme, many bytes)
-            "e\u{0301}\u{0327}", // combining acute + cedilla
-            "مرحبا",             // RTL
-            "a\u{0000}b",        // interior NUL
-            "\u{FEFF}bom",       // byte-order mark
-            "🇩🇪🇯🇵",              // regional-indicator flags
-        ] {
-            m.set_preedit(text.to_string(), 0, 1);
-            assert_eq!(
-                m.preedit_text.as_deref(),
-                Some(text),
-                "preedit text must round-trip byte-for-byte"
-            );
-        }
-    }
-
-    #[test]
-    fn autotest_set_preedit_huge_text_does_not_panic() {
-        let huge = "あ".repeat(100_000); // 300_000 bytes
-        let mut m = TextEditManager::new();
-        m.set_preedit(huge.clone(), 0, 299_999);
-
-        assert_eq!(m.preedit_text.as_deref(), Some(huge.as_str()));
-        assert_eq!(m.preedit_text.as_ref().map(String::len), Some(300_000));
-    }
-
-    #[test]
-    fn autotest_clear_preedit_is_idempotent_and_marks_dirty() {
-        let mut m = TextEditManager::new();
-        m.set_preedit("ば".to_string(), 0, 3);
-
-        m.clear_preedit();
-        assert!(m.preedit_text.is_none());
-        assert_eq!(m.preedit_cursor_begin, -1);
-        assert_eq!(m.preedit_cursor_end, -1);
-
-        m.display_list_dirty = false;
-        m.clear_preedit();
-        assert!(m.preedit_text.is_none());
-        assert_eq!(m.preedit_cursor_begin, -1);
-        assert_eq!(m.preedit_cursor_end, -1);
-        // The FIRST clear (above) really did clear a preedit and correctly marked
-        // dirty. This second one has nothing left to clear, so it must not.
-        // Previously asserted the opposite, in as many words: "clear_preedit
-        // marks dirty even when nothing changed".
-        assert!(
-            !m.display_list_dirty,
-            "a no-op clear_preedit must not request a repaint"
-        );
     }
 
     #[test]
@@ -2530,7 +2280,7 @@ mod autotest_generated {
         assert_eq!(m.get_editing_dom_id(), Some(DOM0));
         assert_eq!(m.get_primary_cursor(), Some(cursor(0, 2)));
         assert_eq!(
-            m.preedit_text.as_deref(),
+            m.preedit_text(),
             Some("ok"),
             "a surviving node keeps its in-flight composition"
         );
@@ -2556,9 +2306,7 @@ mod autotest_generated {
 
         assert!(!m.has_active_editing());
         assert!(m.multi_cursor.is_none());
-        assert!(m.preedit_text.is_none());
-        assert_eq!(m.preedit_cursor_begin, -1);
-        assert_eq!(m.preedit_cursor_end, -1);
+        assert!(m.preedit().is_none());
         assert!(m.display_list_dirty);
         assert!(m.build_cursor_locations().is_empty());
     }
@@ -3057,7 +2805,7 @@ impl azul_core::events::EventProvider for TextEditManager {
     /// listener on either family receives it.
     ///
     /// `get_pending_events` takes `&self`, so the phase is read here and
-    /// cleared by the owner during the same pass (see `take_pending_composition`);
+    /// cleared by the owner during the same pass (see `take_composition_steps`);
     /// re-emitting a stale phase would fire `CompositionStart` on every frame
     /// for the life of the composition.
     fn get_pending_events(&self, timestamp: Instant) -> Vec<SyntheticEvent> {
@@ -3070,42 +2818,23 @@ impl azul_core::events::EventProvider for TextEditManager {
             CompositionPhase::Update => EventType::CompositionUpdate,
             CompositionPhase::End => EventType::CompositionEnd,
         };
-        let mut out = Vec::new();
-        if let Some(phase) = self.pending_composition {
-            let begin = usize::try_from(self.preedit_cursor_begin).unwrap_or(0);
-            let end = usize::try_from(self.preedit_cursor_end).unwrap_or(begin);
-            out.push(SyntheticEvent::new(
-                event_type_of(phase),
+        // Each says whose it is: the Focus filter takes it to the element that keyboard writes in.
+        let told = self.composition_steps.iter().map(|(seat_id, step)| {
+            let (cursor_begin, cursor_end) = step.composition.cursor().unwrap_or((0, 0));
+            SyntheticEvent::new(
+                event_type_of(step.phase),
                 EventSource::User,
                 DomNodeId::ROOT,
                 timestamp.clone(),
                 EventData::Composition(CompositionEventData {
-                    data: self.composition_text.clone(),
-                    cursor_begin: begin,
-                    cursor_end: end,
-                    seat_id: azul_core::window::PRIMARY_POINTER_SEAT,
-                }),
-            ));
-        }
-        // The other seats' phases (9b-ii-a-i-d-ii-c-i), stamped with the seat:
-        // the Focus filter routes each to that seat's focused node.
-        for (seat_id, pending) in &self.seat_pending_compositions {
-            let begin = usize::try_from(pending.cursor_begin).unwrap_or(0);
-            let end = usize::try_from(pending.cursor_end).unwrap_or(begin);
-            out.push(SyntheticEvent::new(
-                event_type_of(pending.phase),
-                EventSource::User,
-                DomNodeId::ROOT,
-                timestamp.clone(),
-                EventData::Composition(CompositionEventData {
-                    data: pending.text.clone(),
-                    cursor_begin: begin,
-                    cursor_end: end,
+                    data: step.composition.text.clone(),
+                    cursor_begin,
+                    cursor_end,
                     seat_id: *seat_id,
                 }),
-            ));
-        }
-        out
+            )
+        });
+        told.collect()
     }
 }
 
@@ -3271,54 +3000,5 @@ mod ime_range_rebase_tests {
 }
 
 #[cfg(test)]
-mod composition_end_tests {
-    use super::{CompositionPhase, TextEditManager};
-
-    /// A COMMIT and a CANCEL both end the composition, and the difference an
-    /// app reads is the TEXT.
-    ///
-    /// X11 was the only backend that never called `commit_composition` — it
-    /// has no separate commit event, since `Xutf8LookupString` returns the
-    /// committed string directly and the preedit merely goes empty. So every
-    /// X11 commit arrived as `CompositionEnd` with an empty payload, which is
-    /// what a cancel means, and an app had to recover the text from the
-    /// ordinary text input that followed.
-    #[test]
-    fn a_commit_carries_its_text_and_a_cancel_does_not() {
-        // COMMIT.
-        let mut m = TextEditManager::default();
-        m.set_preedit("にほん".to_string(), 0, 0);
-        assert_eq!(
-            m.take_pending_composition(),
-            Some((CompositionPhase::Start, "にほん".to_string())),
-        );
-        m.commit_composition("日本".to_string());
-        assert_eq!(
-            m.take_pending_composition(),
-            Some((CompositionPhase::End, "日本".to_string())),
-            "a commit must report WHAT was committed",
-        );
-
-        // CANCEL: the composition ends with nothing.
-        let mut m = TextEditManager::default();
-        m.set_preedit("にほん".to_string(), 0, 0);
-        let _ = m.take_pending_composition();
-        m.clear_preedit();
-        assert_eq!(
-            m.take_pending_composition(),
-            Some((CompositionPhase::End, String::new())),
-            "a cancel ends the composition with no text",
-        );
-    }
-
-    /// Clearing an already-clear preedit is not an end.
-    ///
-    /// Otherwise every focus change would report a `CompositionEnd` for a
-    /// composition that never started.
-    #[test]
-    fn clearing_nothing_reports_nothing() {
-        let mut m = TextEditManager::default();
-        m.clear_preedit();
-        assert_eq!(m.take_pending_composition(), None);
-    }
-}
+#[path = "composition_test.rs"]
+mod composition_test;

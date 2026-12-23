@@ -908,7 +908,7 @@ pub(super) fn tell_keyboard(window: &mut IOSWindow) {
         lw.document_text_revision(),
         window.common.regen_epoch(),
         te.multi_cursor.as_ref().and_then(|session| session.get_primary()).map(|primary| primary.selection),
-        te.preedit_text.clone(),
+        te.preedit_text().map(String::from),
     );
     if window.ime.wrote.is_none() && window.ime.looked.as_ref() == Some(&look) {
         return;
