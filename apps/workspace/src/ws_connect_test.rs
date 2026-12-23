@@ -297,10 +297,35 @@ fn records_in_the_way_go_after_replace() {
     assert_eq!(stop.fix, ConnectFix::ReplaceRecords);
     assert!(stop.words.get("records").unwrap_or_default().contains("203.0.113.80"));
     let (_, dom) = show(&ws, &open_sheet(&ws));
-    assert!(has_id(&dom, "workspace-connect-replace") && has_id(&dom, "workspace-connect-fix-records"));
+    assert!(has_id(&dom, "workspace-connect-replace") && has_id(&dom, "workspace-connect-fix-records") && has_id(&dom, "workspace-connect-replace-deletes"));
     go(&mut ws, ConnectAct::Replace);
     assert_eq!(rows(&ws), ["done"; 5]);
     assert!(!cf.sim.records(&cf.zone).iter().any(|(_, _, content, ..)| content == "203.0.113.80"));
+}
+
+/// "Replace" is about the records that its row showed: neither one that came later nor the ones of the next flow go with it.
+#[test]
+fn a_yes_to_replace_is_used_once_and_for_what_was_shown() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, cf, _) = shop();
+    let there = |cf: &Cf, address: &str| cf.sim.records(&cf.zone).iter().any(|(_, _, content, ..)| content == address);
+    cf.sim.put_record(&cf.zone, "A", CASE_SHOP_HOST, "203.0.113.80", None, None);
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    cf.sim.put_record(&cf.zone, "A", CASE_SHOP_HOST, "203.0.113.81", None, None);
+    go(&mut ws, ConnectAct::Replace);
+    let stop = stop_at(&ws, Step::Records);
+    assert!(stop.words.get("records").unwrap_or_default().contains("203.0.113.81"), "{stop:?}");
+    assert!(there(&cf, "203.0.113.80") && there(&cf, "203.0.113.81"));
+    go(&mut ws, ConnectAct::Replace);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    // the same record is back, and "Connect" starts anew
+    cf.sim.put_record(&cf.zone, "A", CASE_SHOP_HOST, "203.0.113.80", None, None);
+    go(&mut ws, ConnectAct::NewToken);
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Token), TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(stop_at(&ws, Step::Records).fix, ConnectFix::ReplaceRecords);
+    assert!(there(&cf, "203.0.113.80"));
 }
 
 #[test]
@@ -411,6 +436,40 @@ fn update_servers_updates_them_and_the_flow_goes_on() {
     assert_eq!((lacks(&ws.connect_ui, &ws.workspace), fake.calls().len()), (Some(Lacks::Token), 0));
 }
 
+/// A network has one version on all its servers. Servers in no network have nothing to do with each other: only the one of the page is updated.
+#[test]
+fn a_server_in_no_network_is_updated_alone() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    let network = Target::Network(ws.workspace.networks.list[0].id.clone());
+    let group = group_of(&ws.workspace, &network);
+    assert_eq!(updated_with(&ws.workspace, &network, &group), proxies(&ws));
+    let (first, all) = (ws.workspace.networks.list[0].members[0].clone(), proxies(&ws));
+    ws.workspace.networks.list.clear();
+    let fleet = FakeFleet::new();
+    ws.services.backends.fleet = Arc::new(fleet.clone());
+    fill(&mut ws, &page, "");
+    go(&mut ws, ConnectAct::Target(Target::Server(first)));
+    assert!(ws_fleet::proxies_of(&ws.workspace, ALONE).len() > 1);
+    go(&mut ws, ConnectAct::UpdateServers);
+    assert_eq!(fleet.calls(), [format!("update {}", all[0])]);
+}
+
+/// "Stop renewal" failed while something else was opened: a server still holds the token, and that is said.
+#[test]
+fn what_the_page_card_asked_for_is_told_after_the_sheet_changed() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, _) = shop();
+    let flow = ws.connect_ui.flow;
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    ws.connect_ui.doing = Doing::Finding;
+    crate::ws_host_connect::apply(&mut ws, flow, Answer::Looked { page: page.clone(), result: Err(Words::new("azworkspace-connect-cert-not-said")) });
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-connect-cert-not-said"));
+    crate::ws_host_connect::apply(&mut ws, flow, Answer::Looked { page: page.clone(), result: Ok(vec![("main".to_string(), CertKind::SelfSigned)]) });
+    assert_eq!(ws.connect_ui.kinds[&page][0].1, CertKind::SelfSigned);
+    assert_eq!(ws.connect_ui.doing, Doing::Finding, "what the sheet waits for is still awaited");
+}
+
 #[test]
 fn an_update_that_fails_starts_nothing_and_says_why() {
     let _words = crate::l10n::in_english();
@@ -488,7 +547,7 @@ fn a_hand_made_certificate_is_never_done_and_goes_only_when_the_person_says_so()
     go(&mut ws, ConnectAct::ReplaceCertificate);
     assert_eq!(rows(&ws), ["done"; 5]);
     assert_eq!(fake.calls().last().map(String::as_str), Some("certificate shop.example.com http replace"));
-    assert_eq!(ws.connect_ui.replaced, [("main".to_string(), CertKind::SelfSigned)], "the row says what went");
+    assert_eq!(ws.connect_ui.yes.replace, [("main".to_string(), CertKind::SelfSigned)], "the row says what went");
 }
 
 #[test]
@@ -612,6 +671,23 @@ fn the_keychain_is_untouched_until_connect_is_pressed_and_a_good_token_is_kept_f
     go(&mut ws, ConnectAct::Start);
     assert_eq!(rows(&ws), ["done"; 5]);
     assert_eq!((counting.counts(), &ws.connect_ui.kept), ((4, 1, 0), &Kept::AsBefore));
+}
+
+/// The sheet shows no field when the keychain has a token: what was typed for another host must not be used in its place.
+#[test]
+fn a_typed_token_that_is_no_longer_shown_is_gone() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, counting) = closed_shop();
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    ws.close_sheet();
+    go(&mut ws, ConnectAct::Open { page });
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Token), "token-of-another-zone");
+    go(&mut ws, ConnectAct::Find);
+    assert!(ws.connect_ui.drafts.token.is_empty() && matches!(ws.connect_ui.access, Access::Token(_)));
+    ws.keep_draft(&crate::ws::Field::PageConnect(ConnectField::Source), "~/Sites/shop");
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!((rows(&ws), counting.names()), (vec!["done"; 5], vec![zone_token_entry(CASE_SHOP_ZONE)]));
 }
 
 #[test]
@@ -911,5 +987,5 @@ fn a_key_that_was_not_kept_is_told_after_the_sheet_was_closed() {
     let _nothing = crate::ws_host_connect::apply(&mut ws, flow, Answer::KeySaved(Err(why.clone())));
     assert_eq!(ws.notice.take(), Some(why));
     let _nothing = crate::ws_host_connect::apply(&mut ws, flow, Answer::KeySaved(Ok(())));
-    assert_eq!((ws.notice.take(), ws.connect_ui.key_saved), (None, false));
+    assert!(ws.notice.take().is_none() && matches!(ws.connect_ui.access, Access::NotLooked));
 }

@@ -46,8 +46,8 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         }
         Out::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
         // the updates of the servers are the ones of the page Updates: one at a time, with their way back, wherever they were started
-        Out::Update(group) => {
-            crate::ws_host_fleet::reduce(ws, FleetAct::Update(Some(group.clone())), out);
+        Out::Update { group, proxies } => {
+            crate::ws_host_fleet::reduce(ws, FleetAct::UpdateThese { group: group.clone(), proxies }, out);
             // when nothing runs now, it said itself why not
             if let Some(run) = ws.fleet_ui.run.as_ref().filter(|run| run.running) {
                 if run.network == group {
@@ -85,11 +85,18 @@ pub(crate) fn reduce(ws: &mut Ws, act: ConnectAct, out: &mut Vec<Effect>) {
 }
 
 /// Puts an answer into the window and starts the next step. Nothing follows the answer of a flow that was closed or started again: only
-/// what was not done is told.
+/// what was not done is told, and what a page card asked for is kept.
 pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
     if flow != ws.connect_ui.flow {
-        if let Some(words) = answer.not_done() {
-            ws.tell_apart(words);
+        match answer {
+            Answer::Looked { page, result: Ok(kinds) } => {
+                ws.connect_ui.kinds.insert(page, kinds);
+            }
+            other => {
+                if let Some(words) = other.not_done() {
+                    ws.tell_apart(words);
+                }
+            }
         }
         return Next::nothing();
     }
