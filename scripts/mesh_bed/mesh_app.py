@@ -301,7 +301,36 @@ def t_jobs(rows):
     runner(owner)
 
 
-TESTS = {"balance": t_balance, "runner": t_runner, "kill": t_kill, "stall": t_stall, "files": t_files, "secret": t_secret, "jobs": t_jobs}
+def t_pause(rows):
+    """The owner pauses the site: every server says so, the timed job waits, and a server that was off hears of the end from the others."""
+    fresh()
+
+    def seen(path="/work?id=0&n=1"):
+        return {n: ask(n, path)[0] for n in NODES}
+
+    def jobs():
+        return sum(len(must(n, f"grep ^job {RUNS} || true").splitlines()) for n in NODES)
+    code, out = proxy.az("site", "pause", HOST, "--network", "bed", may_fail=True)
+    took = until(lambda: set(seen().values()) == {503}, 60, 1)
+    files = seen("/static/version.txt")
+    rows.add("the site is paused with one command", "503 for the app and for its files on all three servers", f"exit {code}, after {took} s {seen()}, files {files}", code == 0 and took is not None and set(files.values()) == {503})
+    time.sleep(20)
+    before = jobs()
+    time.sleep(50)
+    rows.add("the job of every 15 s while the site is paused, 50 s", "none runs", f"{jobs() - before} runs", jobs() == before)
+    on("n2", f"systemctl --user stop {proxy.UNIT}")
+    code, out = proxy.az("site", "go-on", HOST, "--network", "bed", may_fail=True)
+    took = until(lambda: ask("n1", "/work?id=0&n=1")[0] == 200 and ask("n3", "/work?id=0&n=1")[0] == 200, 60, 1)
+    rows.add("the site goes on while n2 is off", "n1 and n3 answer 200, and the command says that a server was missed", f"exit {code}, after {took} s", code != 0 and took is not None)
+    must("n2", f"systemctl --user start {proxy.UNIT}")
+    took = until(lambda: ask("n2", "/work?id=0&n=1")[0] == 200, 120, 1)
+    rows.add("n2 comes back", "it hears from the others that the site goes on", f"after {took} s {seen()}", took is not None)
+    after = jobs()
+    took = until(lambda: jobs() > after, 60, 2)
+    rows.add("the job after that", "it runs again", f"after {took} s", took is not None)
+
+
+TESTS = {"balance": t_balance, "runner": t_runner, "kill": t_kill, "stall": t_stall, "files": t_files, "secret": t_secret, "jobs": t_jobs, "pause": t_pause}
 
 if __name__ == "__main__":
     os.makedirs(proxy.SITES, exist_ok=True)

@@ -968,7 +968,7 @@ mod cert_acme {
     fn the_command_for_a_certificate_names_the_staging_service_when_the_only_account_is_there() {
         let dir = TempDir::new("azproxy-cli");
         let home = crate::home::Home::new(dir.path().join("home"));
-        let command = || super::cert_command(&home, "main", "a.test").unwrap().join(" ");
+        let command = || super::bring_words(&home, "main", "a.test").unwrap().join(" ");
         assert_eq!(command(), "a.test --acme --network main --accept-terms");
         let account = |directory: &str| {
             let file = acme::account_file(&home, "main", directory).unwrap();
