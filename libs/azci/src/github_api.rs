@@ -60,6 +60,8 @@ pub struct Local {
     pub store: Store,
     /// The checkout on this machine.
     pub root: PathBuf,
+    /// The folder where git is asked for its history: the checkout, or the folder of its repository.
+    pub clone: PathBuf,
     /// `owner/name`
     pub repository: String,
     pub facts: Facts,
@@ -279,7 +281,7 @@ impl Local {
         }
         let (name, most) = crate::github_git::LARGEST_IN_MEMORY;
         command.env(name, most);
-        command.arg("-C").arg(&self.root);
+        crate::own_lane::starts_little(&mut command, &self.clone);
         command
     }
 

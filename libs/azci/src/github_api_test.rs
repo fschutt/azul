@@ -36,7 +36,7 @@ pub fn bed(name: &str) -> Bed {
     facts.set("sha", git(&work, &["rev-parse", "HEAD"]));
     let (base, head) = (git(&work, &["rev-parse", "main"]), git(&work, &["rev-parse", "change"]));
     facts.event = Some(json!({"pull_request": {"number": 7, "title": "A change", "labels": [{"name": "old"}], "base": {"sha": base, "ref": "main"}, "head": {"sha": head, "ref": "change"}}}));
-    let local = Local { store, root: work, repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|file, reference, inputs| Ok(format!("{file}|{reference}|{inputs:?}"))) };
+    let local = Local { store, clone: work.clone(), root: work, repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|file, reference, inputs| Ok(format!("{file}|{reference}|{inputs:?}"))) };
     Bed { root, local }
 }
 
@@ -44,7 +44,7 @@ pub fn bed(name: &str) -> Bed {
 pub fn again(root: &Path) -> Bed {
     let mut facts = Facts::default();
     facts.set("sha", git(&root.join("work"), &["rev-parse", "HEAD"]));
-    let local = Local { store: Store::open_at(root.join("store")).unwrap(), root: root.join("work"), repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|_, _, _| Err("no".to_string())) };
+    let local = Local { store: Store::open_at(root.join("store")).unwrap(), root: root.join("work"), clone: root.join("work"), repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|_, _, _| Err("no".to_string())) };
     Bed { root: Scratch::new(root.join("again")), local }
 }
 
