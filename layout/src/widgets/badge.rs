@@ -333,6 +333,18 @@ impl Badge {
     }
 }
 
+/// The sign of a pill whose colour says something (a success, a warning, a danger), after its text (`alert::kind_sign`).
+pub(crate) fn sign_of(kind: BadgeKind) -> Option<Dom> {
+    use crate::widgets::alert::AlertKind;
+    let kind = match kind {
+        BadgeKind::Success => AlertKind::Success,
+        BadgeKind::Warning => AlertKind::Warning,
+        BadgeKind::Danger => AlertKind::Danger,
+        BadgeKind::Default | BadgeKind::Primary | BadgeKind::Info => return None,
+    };
+    crate::widgets::alert::kind_sign_in(kind, "font-size: 12px; margin-left: 3px;")
+}
+
 impl Default for Badge {
     fn default() -> Self {
         Self::create(AzString::from_const_str(""))
@@ -521,7 +533,7 @@ mod autotest_generated {
         match node.root.get_node_type() {
             NodeType::Text(s) => Some(s.as_ref().as_str()),
             NodeType::P => match node.children.as_ref() {
-                [only] => match only.root.get_node_type() {
+                [text] | [text, _] => match text.root.get_node_type() {
                     NodeType::Text(s) => Some(s.as_ref().as_str()),
                     _ => None,
                 },
@@ -1207,10 +1219,11 @@ mod autotest_generated {
                 matches!(dom.root.get_node_type(), NodeType::P),
                 "{kind:?}: the pill box must be the <p>, not a rect-less text node"
             );
+            let has_sign = matches!(kind, BadgeKind::Success | BadgeKind::Warning | BadgeKind::Danger);
             assert_eq!(
                 dom.children.as_ref().len(),
-                1,
-                "{kind:?}: a badge is one <p> wrapping one text node"
+                1 + usize::from(has_sign),
+                "{kind:?}: a badge is one <p> with its text, and with a sign where its colour says something"
             );
             assert_eq!(
                 inline_properties(&dom),

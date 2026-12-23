@@ -53,7 +53,7 @@ use azul_css::{
 };
 
 use super::{
-    inner_theme, look_for, part, root_classes, stack_state, text, ShellLook, CHROME_ROW_BASE,
+    inner_theme, look_for, part, root_classes, stack_selected, text, ShellLook, CHROME_ROW_BASE,
     GROW_COLUMN_BASE, GROW_LABEL_BASE, ITEM_BASE, LABEL_BASE, ROW_BASE, SCROLL_COLUMN_BASE,
 };
 use crate::{
@@ -726,7 +726,7 @@ fn module_node(
         },
     );
     let css = if active {
-        stack_state(&base, &look.nav_module_active)
+        stack_selected(&base, &look.nav_module_active)
     } else {
         base
     };
