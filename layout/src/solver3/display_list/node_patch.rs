@@ -28,6 +28,9 @@
 //! ([`DisplayList::uniform_text_bgs`]): a run that had one gets the proof a build gives it
 //! now, as a copied run does (`try_copy_cached_run`); a run without one keeps none, which
 //! every renderer paints correctly (the proof is only a faster path).
+//!
+//! A restyle that changes the colour of texts (a link under the pointer) paints those texts and what else is drawn in
+//! their colour: [`painted_in_the_colour_of`] names them, [`plan_texts`] paints them as it does for an edit.
 
 // A part of the module above, split out of it: it takes the names of that module, and its tests take more of them.
 #[allow(clippy::wildcard_imports)]
@@ -37,6 +40,130 @@ use super::*;
 /// background the node's own background can change. A node with more is built again
 /// with its list.
 const MAX_SUBTREE: usize = 256;
+
+/// What of a box's own run of the list a restyle changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoxPaint {
+    /// Its background and nothing else: one colour that is bound to the node's key changes by the key's value.
+    Background,
+    /// The colour of its border or its shadows, with the background or without: the run is painted.
+    Decorations,
+}
+
+/// What a restyle paints in another way, by the piece of a list that holds it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct RestylePaint {
+    /// The nodes whose own background, border or shadow is another.
+    pub(crate) boxes: BTreeMap<NodeId, BoxPaint>,
+    /// The nodes whose text colour is another.
+    pub(crate) inks: Vec<NodeId>,
+}
+
+impl RestylePaint {
+    /// `None` for a restyle with a property a list shows in more places than these.
+    pub(crate) fn of(changed: &azul_core::events::RestyleNodes) -> Option<Self> {
+        use azul_css::props::property::CssPropertyType as Ty;
+
+        let mut paint = Self::default();
+        for (node, changes) in changed {
+            for change in changes {
+                let (now, before) = (change.current_prop.get_type(), change.previous_prop.get_type());
+                for ty in [now, before] {
+                    let what = match ty {
+                        ty if azul_core::diff::paints_nothing(ty) => continue,
+                        Ty::TextColor => {
+                            if paint.inks.last() != Some(node) {
+                                paint.inks.push(*node);
+                            }
+                            continue;
+                        }
+                        Ty::BackgroundContent | Ty::BackgroundColor => BoxPaint::Background,
+                        Ty::BackgroundPosition
+                        | Ty::BackgroundSize
+                        | Ty::BackgroundRepeat
+                        | Ty::BorderTopColor
+                        | Ty::BorderRightColor
+                        | Ty::BorderBottomColor
+                        | Ty::BorderLeftColor
+                        | Ty::BoxShadowTop
+                        | Ty::BoxShadowRight
+                        | Ty::BoxShadowBottom
+                        | Ty::BoxShadowLeft => BoxPaint::Decorations,
+                        _ => return None,
+                    };
+                    match (paint.boxes.get(node).copied(), what) {
+                        (Some(BoxPaint::Decorations), BoxPaint::Background) => {}
+                        (_, what) => {
+                            paint.boxes.insert(*node, what);
+                        }
+                    }
+                }
+            }
+        }
+        Some(paint)
+    }
+}
+
+/// What of a page is painted in the text colour of some nodes.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReachOfInk {
+    /// The boxes with the lines their text is on.
+    pub(crate) texts: std::collections::BTreeSet<usize>,
+    /// The nodes with a border or a background in the colour of their text.
+    pub(crate) boxes: Vec<NodeId>,
+}
+
+/// What is painted in the text colour of `nodes`: of each of them and of everything inside it, which inherits it.
+/// (What has a colour of its own is painted again as it is.) `None` when that is more than a few boxes, or something no
+/// piece of a list holds alone (an icon drawn in the text colour, a shape): the caller builds the list.
+pub(crate) fn painted_in_the_colour_of(
+    styled_dom: &StyledDom,
+    tree: &LayoutTree,
+    nodes: &[NodeId],
+) -> Option<ReachOfInk> {
+    use crate::solver3::getters::{what_is_in_the_text_colour, InTheTextColour};
+
+    let mut reach = ReachOfInk::default();
+    let mut seen: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut open: Vec<usize> = Vec::new();
+    let hierarchy = styled_dom.node_hierarchy.as_container();
+    let states = styled_dom.styled_nodes.as_container();
+    for node in nodes {
+        if let Some(boxes) = tree.dom_to_layout.get(node) {
+            open.extend(boxes.iter().map(|at| at.index()));
+            continue;
+        }
+        // A node without a box: a text on the lines of a box around it, or nothing that is shown.
+        let mut around = hierarchy.get(*node).and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
+        while let Some(at) = around {
+            if let Some(boxes) = tree.dom_to_layout.get(&at) {
+                reach.texts.extend(boxes.iter().filter_map(|at| tree.owning_ifc_root(at.index())));
+                break;
+            }
+            around = hierarchy.get(at).and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
+        }
+    }
+    while let Some(at) = open.pop() {
+        if !seen.insert(at) {
+            continue;
+        }
+        if seen.len() > MAX_SUBTREE {
+            return None;
+        }
+        reach.texts.extend(tree.owning_ifc_root(at));
+        open.extend_from_slice(tree.children(at));
+        let Some(node) = tree.get(LayoutNodeId::new(at)).and_then(|hot| hot.dom_node_id) else {
+            continue;
+        };
+        let state = states.get(node)?.styled_node_state;
+        match what_is_in_the_text_colour(styled_dom, node, &state) {
+            InTheTextColour::ItsText => {}
+            InTheTextColour::ItsBoxToo => reach.boxes.push(node),
+            InTheTextColour::WhatIsInsideToo => return None,
+        }
+    }
+    Some(reach)
+}
 
 /// One node's background-and-border run as a build paints it now, and what [`locate`]
 /// needs to put it into a list.

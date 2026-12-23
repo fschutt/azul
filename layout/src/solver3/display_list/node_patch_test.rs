@@ -226,8 +226,15 @@ fn what_is_painted_anew_is_bound_as_a_build_binds_it() {
     let (edit, line) = (nodes(&lw, "edit")[0], nodes(&lw, "line")[0]);
     place_the_caret(&mut lw, edit, line);
     let before = lw.frame_report.dl_node_patches;
-    for _ in 0..3 {
+    for step in 0..3 {
+        // The pointer comes and goes between the letters: a colour changes by its key, and the list stays the one a
+        // letter is painted into.
+        let (entered_nodes, left_nodes) = if step % 2 == 0 { (vec![line], Vec::new()) } else { (Vec::new(), vec![line]) };
+        let change = azul_core::styled_dom::HoverChange { left_nodes, entered_nodes };
+        let built = lw.frame_report.dl_rebuilds;
+        let _ = lw.restyle_hovered([(DomId::ROOT_ID, change)].into());
         types(&mut lw, "x");
+        assert_eq!(lw.frame_report.dl_rebuilds, built, "step {step}: a letter after the pointer moved builds no list");
         let _ = lay_out_if_owed(&mut lw);
         let _ = lw.apply_selection_op(dom_node(edit), &SelectionOp::new(Go::Forward, Step::Character, Mode::Move));
     }

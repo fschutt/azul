@@ -652,6 +652,9 @@ pub mod control_sounds;
 /// What a node still hears when it leaves its page: that it goes, and that it lost the focus.
 #[cfg(feature = "text_layout")]
 pub mod leaving_nodes;
+/// The looks a state of the pointer gives a page: `:hover`, `:active`.
+#[cfg(feature = "text_layout")]
+pub mod state_looks;
 /// The caret and the selection of an editor the focus went away from.
 #[cfg(feature = "text_layout")]
 pub mod left_editing;
