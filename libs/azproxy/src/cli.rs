@@ -1754,14 +1754,17 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             (_, Ok(()), Err(failure)) => Err(failure),
             (Step::Have { host, version, .. }, Ok(()), Ok(())) => Ok(format!("{host}: version {version} is live on {new} already")),
             (Step::Skip { host, why }, Ok(()), Ok(())) => Ok(format!("{host}: not brought to {new}: {why}")),
-            (Step::Follow { host, link, from }, Ok(()), Ok(())) => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err)
-                .and_then(|_| connect::link_bundle(link))
+            (Step::Follow { host, link, from }, Ok(()), Ok(())) => bring_settings(home, ssh, env, from, new, host, err)
+                .and_then(|end| {
+                    whole = whole.and(end);
+                    connect::link_bundle(link)
+                })
                 .and_then(|bundle| follow_proxy(new, Some(host), &bundle, env, &mut quiet, err))
                 .map(|()| format!("{host}: {new} follows the link that {from} follows")),
             (Step::Push { host, file, version, from, staged, shares, .. }, Ok(()), Ok(())) => {
-                let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
+                let given = bring_settings(home, ssh, env, from, new, host, err).map(|end| whole = whole.and(end));
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
-                let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
+                let pushed = given.and_then(|()| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
                         // The site is there either way: what is left is a line of its own.
                         let answers = stage_site(env, home, &aims, host, err)?;
@@ -1772,9 +1775,17 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                     Ok(false)
                 });
                 if pushed.is_ok() {
-                    if let Err(failure) = crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
-                        let _ = writeln!(err, "azproxy: {host}: {new} did not get the deploy keys: {}", failure.message);
-                    }
+                    whole = whole.and(match crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+                        Ok(crate::deploykey::owner::Given::NoKeys) => End::Done,
+                        Ok(crate::deploykey::owner::Given::Told(answers)) => {
+                            outcome::say_troubles(&answers, err);
+                            answers.end()
+                        }
+                        Err(failure) => {
+                            say(out, &format!("{host}: {new} did not get the deploy keys, so no version comes to it by one: {}\n", failure.message))?;
+                            outcome::failed::<()>(&failure).end()
+                        }
+                    });
                 }
                 pushed.map(|held_back| {
                     let shared = shares.as_ref().map_or_else(String::new, |with| format!("; its certificate comes with the one of {with}"));
@@ -1814,6 +1825,18 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     }
     let ordered = bring_certificates(&orders, new, &|host, from, quiet, err| bring_certificate(home, env, network, host, from, quiet, err), out, err)?;
     Ok(whole.and(ordered).code())
+}
+
+/// The sign-in settings of the site go to `new` before anything of it does; the end says whether `from` knows of the new one.
+#[cfg(feature = "install")]
+fn bring_settings(home: &Home, ssh: &CliSsh, env: &Env, from: &str, new: &str, host: &str, err: &mut dyn Write) -> Result<End, Failure> {
+    match crate::visitor::owner::give(ssh, home, &[from.to_string()], new, host, env.now, &mut azul_crypto::rng::OsRng, err)? {
+        crate::visitor::owner::Given::NoSettings => Ok(End::Done),
+        crate::visitor::owner::Given::Has { others, .. } => {
+            outcome::say_troubles(&others, err);
+            Ok(others.end())
+        }
+    }
 }
 
 /// The first row that is not done, as the failure of a command that has one server.
@@ -2611,10 +2634,14 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     #[cfg(feature = "install")]
     if parsed.value("out").is_none() && aims.iter().all(|aim| aim.root.is_none()) {
         let from: Vec<String> = aims.iter().map(|aim| aim.fingerprint.clone()).collect();
-        if let Err(failure) = crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
-            let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
-            whole = whole.and(outcome::failed::<()>(&failure).end());
-        }
+        whole = whole.and(match crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+            Ok(end) => end,
+            Err(failure) => {
+                // drop: a reader that went away ends no command that is under way, and the status says it too
+                let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
+                outcome::failed::<()>(&failure).end()
+            }
+        });
     }
     Ok(whole.code())
 }
