@@ -189,13 +189,19 @@ fn chosen(tree: &Tree, shown: &str, found: Recognised, wanted: &Wanted<'_>) -> R
     }
 }
 
+/// Whether the finished pages lie in the folder `place` of the project.
+#[must_use]
+pub fn is_finished(folder: &Path, place: &str) -> bool {
+    folder.join(place).join(START).is_file()
+}
+
 /// The folder of the finished pages, which are there.
 fn finished(folder: &Path, shown: &str, project: &Project, wanted: &Wanted<'_>) -> Result<String, Failure> {
     let name = project.text();
     let Some(place) = wanted.output.clone().or_else(|| project.output.folder().map(str::to_string)) else {
         return Err(refused("project-output", format!("{shown} is {name}, and its files do not say where the finished pages lie. Name the folder: --output DIR")));
     };
-    if folder.join(&place).join(START).is_file() {
+    if is_finished(folder, &place) {
         return Ok(place);
     }
     let build = match project.framework.build_line(project.script) {

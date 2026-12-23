@@ -99,6 +99,11 @@ impl AzproxyConnect {
         AzproxyConnect { home: self.home.clone(), ssh_dir: self.ssh_dir.clone(), exe_dir: self.exe_dir.clone(), keyring: self.keyring.clone(), https_port: self.https_port, ssh: Some(Arc::new(WatchedSsh { inner, proxies, say: Mutex::new(say) })) }
     }
 
+    /// Whether `folder` is the home folder of the person or lies over it. It is no site, and a walk through it asks the system for its documents.
+    pub(crate) fn holds_the_home(&self, folder: &Path) -> bool {
+        self.ssh_dir.as_ref().is_some_and(|dir| dir.starts_with(folder))
+    }
+
     /// The keychain azproxy gets for one command: the keyring, never a file.
     pub(crate) fn keychain(&self) -> Result<Keychain, Words> {
         self.keyring.clone().map(Keychain::in_keyring).ok_or_else(|| Words::new("azworkspace-connect-no-keychain"))

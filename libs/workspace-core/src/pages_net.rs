@@ -17,6 +17,7 @@
 //! A rollout leaves a history (the version, the share, the day), the oldest first: what a later watcher of a release
 //! reads. The versions are numbers the machines know (`7`); the page's label is `v7` ([`version_label`]).
 
+use azlin_sdt::framework::Framework;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -236,6 +237,8 @@ impl SitePlan {
 pub enum DeploySource {
     /// A folder of the computer: it is packed.
     Folder(String),
+    /// The folder of a project whose pages a framework makes, with the folder of the finished pages in it (empty: the usual one).
+    Project { folder: String, framework: Framework, output: String },
     /// A `.sdt` file that is there already.
     Sdt(String),
 }
@@ -245,9 +248,33 @@ impl DeploySource {
     #[must_use]
     pub fn path(&self) -> &str {
         match self {
-            DeploySource::Folder(path) | DeploySource::Sdt(path) => path,
+            DeploySource::Folder(path) | DeploySource::Project { folder: path, .. } | DeploySource::Sdt(path) => path,
         }
     }
+}
+
+/// What the folder of a site holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum FolderLook {
+    /// An `azproxy.json`: it says what is served.
+    HasSiteFile,
+    /// A PHP site without one; its name.
+    Php(String),
+    /// The sites that are known, one or several.
+    Sites(Vec<FolderSite>),
+    /// None that is known.
+    NoneKnown,
+}
+
+/// A site in a folder: what makes its pages and where they lie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderSite {
+    pub framework: Framework,
+    /// The name with the version, as far as the project says one: `Astro 5.1.0`.
+    pub name: String,
+    /// The folder of the finished pages, from the folder that was looked at. Empty when only the person knows it.
+    pub output: String,
 }
 
 /// A deploy the machines are to take. Whether the new version waits or goes live is the mode of the site on the machines.
@@ -275,11 +302,15 @@ impl DeployPlan {
     }
 
     fn line(&self, source: &DeploySource) -> Line {
+        let line = Line::new("azproxy").word("deploy").arg(source.path()).flag("--network", &self.site.network).flag("--site", &self.site.host);
         match source {
-            DeploySource::Folder(folder) => {
-                Line::new("azproxy").word("deploy").arg(folder).flag("--network", &self.site.network).flag("--site", &self.site.host).number("--version", self.version)
+            DeploySource::Folder(_) => line.number("--version", self.version),
+            DeploySource::Project { framework, output, .. } => {
+                let line = line.flag("--framework", framework.id());
+                let line = if output.is_empty() { line } else { line.flag("--output", output) };
+                line.number("--version", self.version)
             }
-            DeploySource::Sdt(file) => Line::new("azproxy").word("deploy").arg(file).flag("--network", &self.site.network).flag("--site", &self.site.host),
+            DeploySource::Sdt(_) => line,
         }
     }
 }

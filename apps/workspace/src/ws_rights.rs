@@ -104,7 +104,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Site(SiteAct::Refresh) => servers(PAGES),
         Act::Site(SiteAct::Keys(KeysAct::Look | KeysAct::CopyShown)) => Need::Person,
         Act::Site(SiteAct::Keys(_)) => servers(PAGES),
-        Act::Deploy(DeployAct::Look | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,
+        Act::Deploy(DeployAct::Look | DeployAct::LookFolder | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,
         Act::Deploy(_) => servers(PAGES),
         Act::Mesh(MeshAct::Look | MeshAct::Check | MeshAct::OpenRequest(_) | MeshAct::Find | MeshAct::Close) => Need::Person,
         Act::Mesh(_) => servers(RUNNERS),

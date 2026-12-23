@@ -73,6 +73,7 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
         // A key that is made has to come to its place.
         WsJob::Site(job) => job.is_change(),
         WsJob::Access(job) => job.takes(),
+        WsJob::Pages(job) if job.reads_a_folder() => false,
         _ => !words.is_some_and(|words| LOOKS.contains(&words)),
     }
 }

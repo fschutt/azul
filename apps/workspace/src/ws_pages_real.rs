@@ -11,14 +11,20 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use azproxy::outcome::{Answer, Cause, Left, Sent};
+use azproxy::{
+    outcome::{Answer, Cause, Left, Sent},
+    package::{
+        project::{self, Look},
+        recognise::{Project, Recognised},
+    },
+};
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     page_file::{PageFile, PushPlan, PushStep},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -359,9 +365,28 @@ impl PagesBackend for AzproxyPages {
         }
     }
 
+    fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
+        let site = |project: &Project| FolderSite { framework: project.framework, name: project.text(), output: project.output.folder().unwrap_or_default().to_string() };
+        // the form looks while a path is typed: `/Users/ada` stands there before `/Users/ada/site` does
+        if self.azproxy.holds_the_home(Path::new(folder)) {
+            return Err(PagesError::Failed(format!("{folder}: not the folder of a site")));
+        }
+        match project::look(Path::new(folder)) {
+            Ok(Look::HasSiteFile) => Ok(FolderLook::HasSiteFile),
+            Ok(Look::Php(name)) => Ok(FolderLook::Php(name)),
+            Ok(Look::Web(Recognised::Known(found))) => Ok(FolderLook::Sites(vec![site(&found)])),
+            Ok(Look::Web(Recognised::Several(found))) => Ok(FolderLook::Sites(found.iter().map(site).collect())),
+            Ok(Look::Web(Recognised::None(_))) => Ok(FolderLook::NoneKnown),
+            Err(failure) => Err(PagesError::Failed(failure.message)),
+        }
+    }
+
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let keychain = match source {
-            DeploySource::Folder(_) => self.keychain_with_key()?,
+            DeploySource::Project { folder, output, .. } if !output.is_empty() && !project::is_finished(Path::new(folder), output) => {
+                return Err(PagesError::Refused(Words::new("azworkspace-pages-deploy-not-built").arg("folder", output)));
+            }
+            DeploySource::Folder(_) | DeploySource::Project { .. } => self.keychain_with_key()?,
             DeploySource::Sdt(_) => self.keychain()?,
         };
         self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, _)| delivery)
