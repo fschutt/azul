@@ -185,7 +185,7 @@ fn an_unknown_tool_and_a_line_that_is_too_long_are_errors_and_the_next_message_i
 
 /// A proxy of this computer in `lib` that takes the records of the control key of the home beside it, and the folder of a site.
 fn proxy_here(dir: &TempDir) -> (Env, std::path::PathBuf, std::path::PathBuf) {
-    let env = Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, cloudflare_api: None };
+    let env = Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: None, ssh_dir: None, #[cfg(feature = "install")] ssh: None, host_name: None, vars: Vars::default(), resolve: None, now: NOW, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None };
     let root = dir.path().join("lib");
     let run = |line: &[&str]| {
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -208,6 +208,7 @@ fn proxy_here(dir: &TempDir) -> (Env, std::path::PathBuf, std::path::PathBuf) {
 fn the_tools_deploy_roll_out_and_roll_back_on_a_proxy_of_this_computer_and_print_no_secret() {
     let dir = TempDir::new("azproxy-mcp");
     let (env, root, site) = proxy_here(&dir);
+    let _visitors = crate::fixtures::visited(&root);
     let here = Here { env: &env };
     let server = Server { program: &here, root: Some(root.display().to_string()) };
     let mut said = String::new();
@@ -232,8 +233,6 @@ fn the_tools_deploy_roll_out_and_roll_back_on_a_proxy_of_this_computer_and_print
     go("azproxy_status", json!({}));
     assert!(go("azproxy_rollout", json!({ "site": "pages.test", "percent": 100, "confirm": true })).contains("live for everybody"));
     assert_eq!(share(), Some(100));
-    // A running proxy makes the version of a share of 100 the live one; none runs in this test, so it is done here.
-    store.set_current(&store.versions().pop().unwrap()).unwrap();
     assert!(one(&server, "azproxy_rollback", json!({ "site": "pages.test" })).0.starts_with("Nothing was changed."));
     assert_eq!(share(), Some(100));
     go("azproxy_rollback", json!({ "site": "pages.test", "confirm": true }));

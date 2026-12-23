@@ -75,7 +75,9 @@ impl Facts {
     /// Reads the checkout and the variables of this process. Inside a run on GitHub its variables know better than the checkout.
     pub fn of(checkout: &Path) -> Facts {
         let git = |args: &[&str]| -> Option<String> {
-            let out = Command::new("git").arg("-C").arg(checkout).args(args).output().ok()?;
+            let mut command = Command::new("git");
+            crate::own_lane::starts_little(&mut command, checkout);
+            let out = command.args(args).output().ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
         };
         Facts::read(&git, &|name| std::env::var(name).ok())
@@ -85,7 +87,9 @@ impl Facts {
     /// (`azci job --forge`) has an event and a branch of its own, which say nothing of the file.
     pub fn of_job(checkout: &Path) -> Facts {
         let git = |args: &[&str]| -> Option<String> {
-            let out = Command::new("git").arg("-C").arg(checkout).args(args).output().ok()?;
+            let mut command = Command::new("git");
+            crate::own_lane::starts_little(&mut command, checkout);
+            let out = command.args(args).output().ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
         };
         Facts::read(&git, &|name| of_a_run(name, &|name| std::env::var(name).ok()))

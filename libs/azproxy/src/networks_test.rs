@@ -156,35 +156,32 @@ fn what_is_missing_or_not_a_verb_is_a_usage_failure() {
     }
 }
 
-#[test]
-fn the_loop_goes_on_after_a_proxy_that_fails_and_answers_with_the_first_failure() {
-    let network = Network { name: "main".to_string(), epoch: 0, members: vec!["a".to_string(), "b".to_string(), "c".to_string(), "d".to_string()] };
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut seen = Vec::new();
-    let status = for_each(&network, "proxies took the file", &mut out, &mut err, &mut |name, out, _err| {
-        seen.push(name.to_string());
-        let _ = writeln!(out, "{name}: done");
-        match name {
-            "b" => Err(Failure::new(exit::TRY_LATER, "no-answer", "nothing answers")),
-            "c" => Ok(exit::REFUSED),
-            _ => Ok(exit::OK),
-        }
-    });
-    assert_eq!(status, exit::TRY_LATER, "the status of the first failure");
-    assert_eq!(seen, ["a", "b", "c", "d"], "the proxy after a failure is tried");
-    let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
-    assert!(out.ends_with("network main: 2 of 4 proxies took the file; it did not work for b, c\n"), "{out}");
-    assert_eq!(err, "azproxy: b: nothing answers\n");
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+fn silent() -> Failure {
+    Failure::new(exit::TRY_LATER, outcome::SSH_LOST, "nothing answers")
 }
 
 #[test]
-fn the_loop_says_so_when_every_proxy_did_it() {
-    let network = Network { name: "main".to_string(), epoch: 0, members: vec!["a".to_string(), "b".to_string()] };
+fn the_loop_goes_on_after_a_proxy_that_fails_and_has_a_row_for_each() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let status = for_each(&network, "proxies followed the link", &mut out, &mut err, &mut |_, _, _| Ok(exit::OK));
-    assert_eq!(status, exit::OK);
-    assert_eq!(String::from_utf8(out).unwrap(), "network main: 2 of 2 proxies followed the link\n");
-    assert!(err.is_empty());
+    let mut seen = Vec::new();
+    let answers = for_each(&names(&["a", "b", "c", "d"]), &mut out, &mut err, &mut |name, out, _err| {
+        seen.push(name.to_string());
+        let _ = writeln!(out, "{name}: asked");
+        match name {
+            "b" => outcome::failed(&silent()),
+            "c" => outcome::failed(&Failure::new(exit::REFUSED, "pin-budget-exceeded", "no room")),
+            _ => Answer::Done(()),
+        }
+    });
+    assert_eq!(seen, ["a", "b", "c", "d"], "the proxy after a failure is tried");
+    assert_eq!(answers.end().code(), 75, "what is not known wins over what was refused");
+    assert_eq!(answers.split().others, ["b", "c"]);
+    outcome::say_troubles(&answers, &mut err);
+    assert_eq!(String::from_utf8(err).unwrap(), "azproxy: b: no answer, it may be done: nothing answers\nazproxy: c: refused: no room\n");
 }
 
 #[test]
@@ -199,27 +196,15 @@ fn a_network_with_no_proxy_is_refused_where_a_proxy_is_needed() {
 
 #[test]
 fn at_once_the_servers_run_together_and_their_lines_come_in_the_order_of_the_network() {
-    let network = Network { name: "main".to_string(), epoch: 0, members: vec!["a".to_string(), "b".to_string(), "c".to_string()] };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let begun = std::time::Instant::now();
-    let status = for_each_at_once(&network, "proxies took the file", &mut out, &mut err, &|name, out, _err| {
+    let answers = for_each_at_once(&names(&["a", "b", "c"]), &mut out, &mut err, &|name, out, _err| {
         // a is the slowest: at once, the three take as long as a; one after the other they would take three times as long.
         std::thread::sleep(std::time::Duration::from_millis(if name == "a" { 600 } else { 300 }));
         let _ = writeln!(out, "{name}: done");
-        if name == "b" {
-            return Err(Failure::new(exit::TRY_LATER, "no-answer", "nothing answers"));
-        }
-        Ok(exit::OK)
+        if name == "b" { outcome::failed(&silent()) } else { Answer::Done(()) }
     });
     assert!(begun.elapsed() < std::time::Duration::from_millis(1100), "{:?}", begun.elapsed());
-    assert_eq!(status, exit::TRY_LATER);
-    assert_eq!(String::from_utf8(out).unwrap(), "a: done\nb: done\nc: done\nnetwork main: 2 of 3 proxies took the file; it did not work for b\n");
-    assert_eq!(String::from_utf8(err).unwrap(), "azproxy: b: nothing answers\n");
-}
-
-#[test]
-fn the_proxies_that_did_not_do_it_are_read_back_from_the_summary_lines() {
-    let text = format!("== web1 ==\nnetwork main: 1 of 3 proxies took the file{}\n1 of 2 proxies took the records{}\n", not_done(&["web2", "web3"]), not_done(&["web3"]));
-    assert_eq!(missed_in(&text), ["web2", "web3"]);
-    assert_eq!(missed_in(&format!("network main: 2 of 2 proxies took the file{}\n", not_done(&[]))), Vec::<String>::new());
+    assert_eq!(answers.split().others, ["b"]);
+    assert_eq!(String::from_utf8(out).unwrap(), "a: done\nb: done\nc: done\n");
 }

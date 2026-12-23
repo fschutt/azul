@@ -39,6 +39,8 @@ pub(crate) enum Act {
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
+    /// Shows or hides the text typed into the field of a secret.
+    Reveal(Field),
     /// "Browse" of a path field: the dialog of the system fills it.
     Browse(Field, PathKind),
     /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
@@ -185,7 +187,7 @@ pub(crate) enum Act {
     File(crate::ws_openfile::FileAct),
     /// The updates of the servers, and what is taken over.
     Fleet(crate::ws_fleet::FleetAct),
-    /// A button of the login screen: "Create Account", "Sign in".
+    /// A button of the login screen: "Create new account", "Log in".
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
@@ -274,6 +276,10 @@ pub(crate) enum Effect {
     PickSdt,
     /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
     Browse(PathKind),
+    /// The save dialog of the system for `text`, with `name` as the name of the file.
+    SaveAs { name: String, text: String },
+    /// The question of the system to the person at this computer (Touch ID, the password), with the reason it shows.
+    AskPerson(Words),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -496,6 +502,7 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
         Some(Pick::Advanced) => (None, Some(ConnectPath::Checklist)),
         None => (None, None),
     };
+    let before = crate::ws_cloudflare::company_of(ws, domain);
     if let Some(entry) = ws.workspace.domain_mut(domain) {
         if provider.is_some() {
             entry.provider = provider;
@@ -503,6 +510,9 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
         if let Some(path) = path {
             entry.path = path;
         }
+    }
+    if before != crate::ws_cloudflare::company_of(ws, domain) {
+        crate::ws_cloudflare::company_changed(ws, domain);
     }
 }
 
@@ -684,7 +694,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::Domain(name) => {
             ws.open_section(Section::Domains);
             ws.tab = 1;
-            ws.domain_open = Some(name.clone());
+            ws_cloudflare::open(ws, Some(name.clone()));
             if line.fix == Some(Fix::AddDnsRecords) {
                 look_at(ws, name, out);
             }
@@ -723,6 +733,7 @@ fn show_view(ws: &mut Ws, index: usize) {
     ws.tab = index.min(ws.views().len().saturating_sub(1));
     // A file belongs to the page it was made of.
     ws.monitor.export = None;
+    ws.readable = Field::None;
     match ws.view() {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,
@@ -800,6 +811,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
             }
         }
+        Act::Reveal(field) => ws.readable = if ws.readable == field { Field::None } else { field },
         Act::Browse(field, pick) => {
             ws.browsing = Some(field);
             out.push(Effect::Browse(pick));
@@ -850,7 +862,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             match ws.workspace.add_domain(&typed, &ws.limits) {
                 Ok(added) => {
                     ws.drafts.domain.clear();
-                    ws.domain_open = Some(added.id.clone());
+                    ws_cloudflare::open(ws, Some(added.id.clone()));
                     ws.domain_view(&added.id);
                     ws.tab = 1;
                     ws.notice = added.notes.into_iter().next();
@@ -866,7 +878,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::OpenDomain(name) => {
-            ws.domain_open = Some(name.clone());
+            ws_cloudflare::open(ws, Some(name.clone()));
             ws.tab = 1;
             let known = ws.domain_view_of(&name).is_some_and(|v| v.discovery.is_some());
             if !known {
@@ -875,7 +887,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::BackToDomains => {
-            ws.domain_open = None;
+            ws_cloudflare::open(ws, None);
             ws.tab = 0;
         }
         Act::Discover(name) => {
@@ -928,8 +940,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::SaveZone(name) => {
             let text = ws_dns::zone_file(&name, &lines_of(ws, &name));
-            let path = ws.dir.join(advanced::zone_file_name(&name));
-            work(ws, "azworkspace-busy-save", WsJob::SaveText { path, text }, &mut out);
+            out.push(Effect::SaveAs { name: advanced::zone_file_name(&name), text });
         }
         Act::LookNow(name) => look_at(ws, &name, &mut out),
         Act::CheckLines(name) => {
@@ -985,7 +996,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 crate::ws_vm_picker::reduce(ws, crate::ws_vm_picker::VmAct::Load, &mut out);
             }
         }
-        Act::DropKey => ws.pending_key = None,
+        Act::DropKey => {
+            ws.pending_key = None;
+            ws.workspace.onboarding.typed.key = None;
+        }
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),
         Act::Next => next_page(ws, &mut out),
@@ -1000,6 +1014,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Resume => {
             ws.workspace.onboarding.stopped = false;
             ws.onboarding_open = true;
+            ws.bring_typed_server();
             server_defaults(ws);
             // the key the server shows is asked for in memory only: after a restart it is read again
             if let Some(job) = ws.workspace.onboarding.server.clone().filter(|_| ws.workspace.onboarding.page == Page::Fingerprint).and_then(|id| crate::ws_jobs::check_job(ws, &id)) {
@@ -1008,32 +1023,40 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::StartAgain => {
             ws.workspace.onboarding.restart();
+            for draft in [&mut ws.drafts.server_name, &mut ws.drafts.server_host, &mut ws.drafts.server_port, &mut ws.drafts.server_user] {
+                draft.clear();
+            }
+            ws.pending_key = None;
             ws.onboard = crate::ws_onboard::Transient::default();
             ws.onboarding_open = true;
             out.push(Effect::Save);
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
         Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
-        Act::CfCheck(domain) => match ws_cloudflare::token(ws) {
-            Ok(token) => {
-                let services = ws.services.clone();
-                work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, token, services }, &mut out);
+        Act::CfCheck(domain) => {
+            match ws_cloudflare::token(ws, &domain) {
+                Ok((company, token)) => {
+                    let services = ws.services.clone();
+                    work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, company, token, services }, &mut out);
+                    ws_cloudflare::name_company(ws, company);
+                }
+                Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
-            Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
-        },
+        }
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
-            match ws_cloudflare::token(ws) {
+            match ws_cloudflare::token(ws, &domain) {
                 Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
-                Ok(token) => {
+                Ok((company, token)) => {
                     let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, token, records, replace, services }, &mut out);
+                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, company, token, records, replace, services }, &mut out);
+                    ws_cloudflare::name_company(ws, company);
                 }
                 Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
         }
         Act::CfForget(domain) => {
-            ws.drafts.cf_token.clear();
+            ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
             ws.domain_view(&domain).cf = Cf::Idle;
         }
         Act::QuickAddress => {
@@ -1191,7 +1214,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
-                ws.domain_open = None;
+                ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
+                ws_cloudflare::open(ws, None);
                 out.push(Effect::Save);
             }
             Err(words) => ws.notice = Some(words),
@@ -1325,11 +1349,13 @@ fn signed_out_by_time(ws: &mut Ws) -> bool {
     if away && ws.suspended() {
         return true;
     }
-    if ws.login.expire_if_due(&ws.dir, now()) {
-        ws.lock();
-        return true;
+    match ws.login.pass_time(&ws.dir, now(), ws.started.elapsed()) {
+        crate::ws_login::Session::Ended => {
+            ws.lock();
+            true
+        }
+        crate::ws_login::Session::Runs | crate::ws_login::Session::None => false,
     }
-    false
 }
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
@@ -1415,6 +1441,8 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let title = azul_appkit::l10n::label("azworkspace-fleet-import");
                 let _request = azul::dialog::FileDialog::open_directory(title, azul::option::OptionString::None, handle.clone(), crate::ws_host_fleet::on_folder);
             }
+            Effect::SaveAs { name, text } => crate::ws_save::ask(&handle, &name, text),
+            Effect::AskPerson(why) => crate::ws_person::ask(info, &why),
             Effect::Say(line) => println!("{line}"),
         }
     }
@@ -1503,7 +1531,7 @@ pub(crate) fn nobody_acts(ws: &Ws) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     let save = if let Some(mut guard) = app.downcast_mut::<Manager>() {
         let ws = &mut guard.ws;
-        if signed_out_by_time(ws) {
+        if signed_out_by_time(ws) || crate::ws_host_login::tick(ws, std::time::Instant::now()) {
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
         // what is not on the disk is tried again, whoever sits there

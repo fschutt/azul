@@ -22,6 +22,7 @@ use crate::{
     limits::Limits,
     memory::{measure_version_memory, PinnedList},
     plan::{Mode, Plan},
+    serving::{self, Gives},
     site::Site,
     status::{MemoryStatus, SiteMemory},
     store::Store,
@@ -207,13 +208,54 @@ pub struct SiteInfo {
     pub monitor: Monitor,
 }
 
-/// What the visitors of a site met on this proxy, as [`crate::traffic::Report::to_json`] and [`crate::autoback::Back::to_json`] write it, and whether they are offered
+/// What the running server gives the visitors of a site now, and what they met on it, as [`crate::traffic::Report::to_json`] and [`crate::autoback::Back::to_json`] write it, and whether they are offered
 /// HTTP/2. A list that names one site has the 288 steps of the day too. Nothing from a proxy of an earlier version.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Monitor {
+    /// What the running server gives the visitors. The files (`live`, `rollout`) say what is wanted.
+    pub gives: Runs,
     pub traffic: Option<Value>,
     pub rolled_back: Option<Value>,
     pub http2: crate::http2::Said,
+}
+
+/// Whether a server runs for a site, and what it gives the visitors then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Runs {
+    Gives(Gives),
+    /// No server runs for the site: nobody gets anything.
+    NoServer,
+    /// The azproxy there is of an earlier version and does not say it, or says it in words that this program does not know.
+    #[default]
+    NotSaid,
+}
+
+impl Runs {
+    /// What the visitors get, when that is known.
+    #[must_use]
+    pub const fn gives(&self) -> Option<&Gives> {
+        match self {
+            Runs::Gives(gives) => Some(gives),
+            Runs::NoServer | Runs::NotSaid => None,
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Runs::Gives(gives) => gives_json(gives),
+            Runs::NoServer => Value::Null,
+            Runs::NotSaid => json!("not-said"),
+        }
+    }
+
+    /// Reads what [`Runs::to_json`] wrote. Only `null` says that no server runs.
+    fn from_json(value: Option<&Value>) -> Runs {
+        match value {
+            Some(Value::Null) => Runs::NoServer,
+            Some(row) => gives_of(row).map_or(Runs::NotSaid, Runs::Gives),
+            None => Runs::NotSaid,
+        }
+    }
 }
 
 /// Live proxy-wide memory accounting reported alongside a proxy's site listing.
@@ -410,7 +452,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         memory_body_bytes,
         app_cache_bytes,
         services,
-        monitor: Monitor { traffic: None, rolled_back, http2: crate::http2::said(store) },
+        monitor: Monitor { gives: serving::given(store).map_or(Runs::NoServer, Runs::Gives), traffic: None, rolled_back, http2: crate::http2::said(store) },
     }
 }
 
@@ -423,6 +465,25 @@ fn previews_ends(previews: &Value) -> Vec<(u64, u64)> {
 
 fn version_json(version: &VersionRef) -> Value {
     json!({ "version": version.version, "root": version.root })
+}
+
+fn gives_json(gives: &Gives) -> Value {
+    let named = |one: &serving::Named| json!({ "version": one.0, "root": hex(&one.1) });
+    json!({ "live": gives.live.as_ref().map(named), "next": gives.next.as_ref().map(named), "share": gives.share.as_ref().map(|(percent, new, old)| json!({ "percent": percent, "new": hex(new), "old": hex(old) })) })
+}
+
+/// Reads what [`gives_json`] wrote. A part that does not read makes the whole nothing: half of it would be another state.
+fn gives_of(row: &Value) -> Option<Gives> {
+    let root = |row: &Value, name: &str| azlin_sdt::text::unhex::<32>(row.get(name)?.as_str()?);
+    let part = |name: &str| row.get(name).filter(|part| !part.is_null());
+    let named = |name: &str| part(name).map(|one| Some((one.get("version")?.as_u64()?, root(one, "root")?)));
+    let share = part("share").map(|one| Some((u8::try_from(one.get("percent")?.as_u64()?).ok()?, root(one, "new")?, root(one, "old")?)));
+    row.as_object()?;
+    Some(Gives {
+        live: named("live").map_or(Some(None), |one| one.map(Some))?,
+        next: named("next").map_or(Some(None), |one| one.map(Some))?,
+        share: share.map_or(Some(None), |one| one.map(Some))?,
+    })
 }
 
 impl SiteInfo {
@@ -457,6 +518,7 @@ impl SiteInfo {
             "memory_body_bytes": self.memory_body_bytes,
             "app_cache_bytes": self.app_cache_bytes,
             "services": self.services.to_json(),
+            "gives": self.monitor.gives.to_json(),
             "traffic": self.monitor.traffic,
             "rolled_back": self.monitor.rolled_back,
             "http2": self.monitor.http2.word(),
@@ -495,8 +557,16 @@ impl SiteInfo {
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
             services: crate::service_state::Services::from_json(value.get("services")),
-            monitor: Monitor { traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)) },
+            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)) },
         })
+    }
+
+    /// Whether this server holds the version with this root.
+    #[must_use]
+    pub fn holds(&self, root: &[u8; 32]) -> bool {
+        let root = hex(root);
+        let of_rollout = self.rollout.as_ref().is_some_and(|rollout| (rollout.new_version.is_some() && rollout.new_root == root) || (rollout.old_version.is_some() && rollout.old_root.as_ref() == Some(&root)));
+        of_rollout || self.live.iter().chain(&self.staged).chain(&self.older).any(|one| one.root == root)
     }
 
     /// The share that says more than the live version: one of 100 percent for the version that is live says the same as none.
@@ -625,10 +695,11 @@ fn named(number: Option<u64>) -> String {
 }
 
 impl WayBack {
-    /// What is true after it: `everybody is back on v3. v4 stays on the servers and nobody sees it.`
+    /// What is true after it: `everybody is back on v3. v4 stays on the servers and nobody sees it.` It takes the proof that every server was seen
+    /// to do it.
     #[must_use]
-    pub fn words(&self, host: &str) -> String {
-        format!("{host}: everybody is back on {}. {} stays on the servers and nobody sees it.", named(self.to_number), named(self.from_number))
+    pub fn words(&self, _proof: &crate::outcome::AllDone, lead: &str) -> String {
+        format!("{lead}everybody is back on {}. {} stays on the servers and nobody sees it.", named(self.to_number), named(self.from_number))
     }
 }
 
@@ -1270,7 +1341,7 @@ pub fn read_server_json(text: &str) -> Result<Vec<SiteInfo>, Failure> {
 }
 
 #[cfg(feature = "install")]
-pub use remote_list::{list_script, listing, scope_words, Scope};
+pub use remote_list::{list_script, listing, listing_of, scope_words, Scope};
 
 #[cfg(feature = "install")]
 mod remote_list {
@@ -1421,10 +1492,16 @@ mod remote_list {
                 all
             }
         };
+        Ok(listing_of(ssh, home, &names, site))
+    }
+
+    /// What the servers `names` say, one after the other. One that cannot be asked is a row with the reason.
+    #[must_use]
+    pub fn listing_of(ssh: &dyn SshTransport, home: &Home, names: &[String], site: Option<&str>) -> super::Listing {
         let proxies = names
-            .into_iter()
+            .iter()
             .map(|name| {
-                let (sites, memory, peers, disk) = match ask(ssh, home, &name, site) {
+                let (sites, memory, peers, disk) = match ask(ssh, home, name, site) {
                     Ok((mut rows, memory, peers, disk)) => {
                         // A server that has no such site is a row that says so, not a failure.
                         if let Some(host) = site {
@@ -1434,11 +1511,11 @@ mod remote_list {
                     }
                     Err(failure) => (Err(failure.message), None, None, None),
                 };
-                let address = home.record(&name).ok().and_then(|record| split_login(&record.login).ok().map(|(_, host)| host.to_string())).unwrap_or_default();
-                ProxySites { proxy: name, address, sites, memory, peers, disk }
+                let address = home.record(name).ok().and_then(|record| split_login(&record.login).ok().map(|(_, host)| host.to_string())).unwrap_or_default();
+                ProxySites { proxy: name.clone(), address, sites, memory, peers, disk }
             })
             .collect();
-        Ok(super::Listing { proxies })
+        super::Listing { proxies }
     }
 }
 

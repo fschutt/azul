@@ -51,6 +51,12 @@ mod ws_connect;
 mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]
+#[path = "ws_mac_test.rs"]
+mod ws_mac_test;
+#[cfg(test)]
+#[path = "ws_login_ways_test.rs"]
+mod ws_login_ways_test;
+#[cfg(test)]
 #[path = "ws_connect_signer_test.rs"]
 mod ws_connect_signer_test;
 #[cfg(test)]
@@ -120,6 +126,7 @@ mod ws_lines;
 mod ws_login;
 mod ws_accounts;
 mod ws_login_art;
+mod ws_login_log;
 mod ws_login_ui;
 mod ws_look;
 mod ws_mail;
@@ -134,6 +141,7 @@ mod ws_mail_work;
 mod ws_mesh;
 mod ws_mesh_ui;
 mod ws_monitor;
+mod ws_monitor_sources;
 mod ws_monitor_scenes;
 mod ws_move_dns;
 mod ws_move_dns_sheets;
@@ -190,6 +198,8 @@ mod ws_secret_sheets;
 mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;
+mod ws_person;
+mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
@@ -339,9 +349,25 @@ pub(crate) fn place_name(m: &Manager) -> &'static str {
     }
 }
 
-/// Whether this window may install apps: a phone has no folder to install them into.
-pub(crate) fn can_install(m: &Manager) -> bool {
-    !m.ws.phone && !azul_appkit::form::touch_platform()
+/// Whether this window can install apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallWay {
+    Open,
+    /// A phone has no folder to install them into.
+    NotHere,
+    /// Nothing can be fetched, and no package manager of this computer brings the apps: the key of the words that say why.
+    Blocked(&'static str),
+}
+
+/// Whether `m` can install apps. An install that would end at a grey button is not offered.
+pub(crate) fn install_way(m: &Manager) -> InstallWay {
+    if m.ws.phone || azul_appkit::form::touch_platform() {
+        return InstallWay::NotHere;
+    }
+    match model::fetch_blocker(m.keys, &m.updates) {
+        Some(why) if !m.wizard.has_manager() => InstallWay::Blocked(why),
+        Some(_) | None => InstallWay::Open,
+    }
 }
 
 /// Whether an app that is offered is installed. The runtime is no app, and a retired one is no reason to hide the way to the others.
@@ -582,12 +608,16 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let away = ws_suspend::MOST_AWAY.as_secs();
     if shows(m) == Shows::Login {
         // here too: a sign-in that was on its way when the screen was locked ends when it is unlocked
-        let root = ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key);
+        // and the answer to a question of the system that was open then: without it the next question would wait for this one for ever
+        let root = ws_frame::login_window(m, &app, &info)
+            .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
+            .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), app.clone(), ws_person::on_answer);
         return azul_appkit::suspend::after(root, away, app, on_away);
     }
     let root = ws_frame::window(m, &app, &info)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
-        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app.clone(), ws_host_openfile::on_dropped);
+        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app.clone(), ws_host_openfile::on_dropped)
+        .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), app.clone(), ws_person::on_answer);
     azul_appkit::suspend::after(root, away, app, on_away)
 }
 
@@ -831,6 +861,11 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         match key {
             Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
             Some(VirtualKeyCode::Escape) if m.about_open => m.about_open = false,
+            Some(VirtualKeyCode::Escape) if m.ws.login.is_busy() || m.ws.accounts_ui.removes() => {
+                drop(guard);
+                info.prevent_default();
+                return ws_actions::run(&mut data, &mut info, ws_actions::Act::Login(ws_login::LoginAct::Cancel));
+            }
             // the button that leads: a second press while it works is not taken
             Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter) if !m.about_open && info.get_focused_node().into_option().is_none() => {
                 let act = match m.ws.login.leads() {
@@ -1001,7 +1036,7 @@ pub fn start() {
             None,
         )
     } else {
-        ws::Ws::open(places.azlin_dir.clone(), ws::Services::real_for(&places.azlin_dir))
+        ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
     let package_manager = model::detect_package_manager(

@@ -67,7 +67,9 @@ fn the_words_say_what_happened() {
     let key = |did: &Did| said(did).key;
     assert_eq!(key(&did()), "azworkspace-requests-did-approve");
     assert_eq!(key(&Did { delivery: None, ..did() }), "azworkspace-requests-did-no-server");
-    assert_eq!(key(&Did { delivery: Some(Delivery { done: vec![], missed: vec!["b".to_string()] }), ..did() }), "azworkspace-requests-did-missed");
+    assert_eq!(key(&Did { delivery: Some(Delivery { missed: vec!["b".to_string()], ..Delivery::default() }), ..did() }), "azworkspace-requests-did-missed");
+    let both = said(&Did { delivery: Some(Delivery { missed: vec!["b".to_string()], unsure: vec!["c".to_string()], ..Delivery::default() }), ..did() });
+    assert_eq!((both.key.as_str(), both.get("missed"), both.get("unsure")), ("azworkspace-requests-did-missed-and-unsure", Some("b"), Some("c")));
     assert_eq!(key(&Did { approved: false, delivery: None, ..did() }), "azworkspace-requests-did-refuse");
     assert_eq!(key(&Did { unsaid: true, ..did() }), "azworkspace-requests-did-unsaid");
     assert_eq!(key(&Did { ended: true, ..did() }), "azworkspace-requests-did-ask-again");

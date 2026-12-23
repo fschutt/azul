@@ -5,7 +5,6 @@
 use azul::prelude::*;
 use azul_appkit::{
     l10n::t,
-    pieces,
     ui::{language_switch, Kit},
 };
 

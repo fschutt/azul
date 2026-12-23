@@ -148,6 +148,9 @@ pub enum Work<'a> {
 pub struct Opening<'a> {
     pub store: &'a Store,
     pub root: &'a Path,
+    /// The folder where git is asked for the repository of `root`: `root` itself, or the folder of the repository as it was found when a command was let
+    /// in. A job that runs beside the command can have changed what git says in `root`.
+    pub clone: &'a Path,
     pub facts: &'a Facts,
     /// The job in the words of the log: the workflow file and the name of the job.
     pub workflow: &'a str,
@@ -216,6 +219,19 @@ impl Provider for Away {
     }
 }
 
+/// A door for the packages of an image: it leads to `hosts` and nowhere else, knows no secret and answers for nobody. With the variables by which
+/// apt finds it.
+pub fn for_packages(hosts: &[&str], seconds: u64) -> Result<(Door, Vec<(String, String)>), String> {
+    let rules = crate::azci_json::Rules { derived: hosts.iter().map(|host| (*host).to_string()).collect(), ..Default::default() };
+    let (vault, _) = Vault::new(&Values::default(), &BTreeMap::new(), BTreeSet::new())?;
+    let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(Web::new(&[])?), log: None, token: door_secrets::word("ghs_")?, straight: true, public_only: true };
+    let door = Door::open("the image of the boxes", seconds, setup)?;
+    let pass = door.step(1, "packages", false, false)?;
+    let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
+    let variables = PROXIES[..2].iter().chain([&PLAIN_PROXY]).map(|name| ((*name).to_string(), proxy.clone())).collect();
+    Ok((door, variables))
+}
+
 impl Keeper {
     /// Takes the secrets of a job apart, and opens its door. The second part is what the job gets, with a token for GitHub that is worth
     /// something at this door only.
@@ -223,7 +239,7 @@ impl Keeper {
         let mut values = secrets::unpack(packed)?;
         let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
         let pull = crate::ci_run::is_pull(Some(ask.facts.event_name()), at.as_ref());
-        let mut loaded = azci_approve::load(&ask.store.root, ask.root, pull.then_some(at.as_ref()))?;
+        let mut loaded = azci_approve::load_of(&ask.store.root, ask.root, ask.clone, pull.then_some(at.as_ref()))?;
         if loaded.file.is_none() && ask.has_engine {
             // the run has read it for all of its jobs, and has said it
             let of_the_run = std::env::var_os("AZCI_CI_CODE_FILE").and_then(|file| azci_derive::kept(Path::new(&file).parent()?));
@@ -298,10 +314,11 @@ impl Keeper {
     }
 
     /// The door of a command of the native lane, which has no workflow and no secret.
-    pub fn for_a_command(store: &Store, folder: &Path, job: &crate::job::Job, seconds: u64) -> Result<Keeper, String> {
-        let facts = Facts::of_job(folder);
+    pub fn for_a_command(store: &Store, of: &crate::own_lane::Admitted, job: &crate::job::Job, seconds: u64) -> Result<Keeper, String> {
+        let mut facts = Facts::of_job(&of.top);
+        facts.set("repository", of.repo.clone());
         let (name, text) = (job.code.to_string(), job.spec().command);
-        let opening = Opening { store, root: folder, facts: &facts, workflow: "a command", job: &name, work: Work::Command(&text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
+        let opening = Opening { store, root: &of.top, clone: &of.common, facts: &facts, workflow: "a command", job: &name, work: Work::Command(&text), permissions: crate::github_rights::Rights::default(), has_engine: true, away: false, seconds, native: true, no_login: false };
         Keeper::open(&opening, &secrets::pack(&Values::default())).map(|(keeper, _, _)| keeper)
     }
 
@@ -407,8 +424,8 @@ fn words_of_the_repository(root: &Path, repository: &str, values: &Values) -> BT
 }
 
 fn stands_in_files(root: &Path, value: &str) -> bool {
-    use std::{io::Write, process::{Command, Stdio}};
-    let child = Command::new("git").arg("-C").arg(root).args(["grep", "-F", "-q", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    use std::{io::Write, process::Stdio};
+    let child = crate::own_lane::git_command(root).args(["grep", "-F", "-q", "-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     let Ok(mut child) = child else { return false };
     let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(format!("{value}\n").as_bytes()).is_ok());
     child.wait().is_ok_and(|status| status.success()) && sent
@@ -427,7 +444,9 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
     let depth = std::env::var(DEPTH).ok().and_then(|text| text.parse::<usize>().ok()).unwrap_or(0);
     let family = std::env::var(crate::ci_run::FAMILY).ok().filter(|name| !name.is_empty()).or_else(run_of_this);
     let dispatch = {
-        let (store, root) = (store.clone(), root.clone());
+        let store = store.clone();
+        // a run starts in the repository itself. One without files has none, and then in the checkout
+        let from = Some(crate::ci_run::main_worktree(ask.clone)).filter(|from| from != ask.clone).unwrap_or_else(|| root.clone());
         move |file: &str, reference: &str, inputs: &[(String, String)]| {
             if depth >= DEEPEST {
                 return Err(format!("a run that was started by a run that was started by a run starts no other ({DEEPEST} at most)"));
@@ -435,11 +454,11 @@ fn local(ask: &Opening<'_>, token: &str, pull: bool) -> Option<github_api::Local
             if started.fetch_add(1, Ordering::AcqRel) >= MOST_STARTS {
                 return Err(format!("a job starts at most {MOST_STARTS} runs"));
             }
-            crate::ci_run::start_dispatch(&store, &root, file, reference, inputs, depth + 1, family.as_deref())
+            crate::ci_run::start_dispatch(&store, &from, file, reference, inputs, depth + 1, family.as_deref())
         }
     };
-    let origin = crate::github::origin(ask.root);
-    Some(github_api::Local { store, root, repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
+    let origin = crate::github::origin(ask.clone);
+    Some(github_api::Local { store, root, clone: ask.clone.to_path_buf(), repository, origin, no_login: ask.no_login, run: run_of_this(), rights: ask.permissions.clone(), facts: ask.facts.clone(), token: token.to_string(), pull, dispatch: Box::new(dispatch) })
 }
 
 #[cfg(test)]

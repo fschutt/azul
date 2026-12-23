@@ -376,6 +376,34 @@ pub(crate) fn capped_goto(text: &str) -> (String, bool) {
     (kept, cut)
 }
 
+/// The first line of the Home band: the shown day as an address, year-month-day, in the form the line takes back.
+#[must_use]
+pub(crate) fn jump_text(day: NaiveDate) -> String {
+    day.format("%Y-%m-%d").to_string()
+}
+
+/// What a text typed into the pen or the first line of the band asks of the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Jump {
+    /// Go to this day.
+    To(NaiveDate),
+    /// The text is empty: the view stays where it is.
+    Stay,
+    /// The text is no day: the notice says so.
+    NotADate,
+}
+
+/// What `text` asks of the view, with `today` and the `shown` day as [`parse_goto`] takes them.
+#[must_use]
+pub(crate) fn jump_of(text: &str, today: NaiveDate, shown: NaiveDate) -> Jump {
+    let (typed, _) = capped_goto(text);
+    match parse_goto(&typed, today, shown) {
+        Some(day) => Jump::To(day),
+        None if typed.trim().is_empty() => Jump::Stay,
+        None => Jump::NotADate,
+    }
+}
+
 /// The day a typed text names, for the pen of the location ("2026-12-24", "24.12.2026",
 /// "24 Dec", "today", "tomorrow", "+3" days, "-1w"): `today` is what "today" means. `None` for a
 /// text that is no day. The year defaults to the shown day's.

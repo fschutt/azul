@@ -254,7 +254,7 @@ impl Runner<'_> {
         let mut serving = crate::serving::Holder::take(self.store);
         let mut tell = |shared: &Shared| {
             if let Some(holder) = serving.as_mut() {
-                holder.tell(shared.get().map(|site| site.version), shared.kept.next().map(|(next, _)| next.version));
+                holder.tell(crate::serving::Gives::of(shared));
             }
         };
         tell(self.shared);

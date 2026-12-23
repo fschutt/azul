@@ -42,7 +42,7 @@ pub(crate) struct AzproxyFleet {
 fn error_of(failure: &Failure) -> FleetError {
     let words = |key: &str| FleetError::Refused(Words::new(key));
     match failure.code.as_str() {
-        "ssh-unreachable" => FleetError::Unreachable,
+        azproxy::outcome::SSH_UNREACHABLE | azproxy::outcome::SSH_LOST => FleetError::Unreachable,
         "source-unreachable" => FleetError::NoRelease,
         "no-release-key" => FleetError::NoKey,
         "needs-newer" => FleetError::NeedsNewer,

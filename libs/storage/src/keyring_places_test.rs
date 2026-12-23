@@ -24,8 +24,6 @@ struct System {
     refused: Option<&'static str>,
     /// Android: the service does not count.
     one_place: bool,
-    /// A Mac: a mark without its entry is another build's.
-    other_builds: bool,
     /// It takes what it is given and keeps nothing.
     forgets: bool,
     questions: Arc<AtomicUsize>,
@@ -68,7 +66,7 @@ impl Services for System {
     fn get(&self, service: &str, entry: &str) -> Result<Option<String>, KeyringError> {
         self.call()?;
         let found = self.text(service, entry);
-        if found.is_some() && service == BEFORE {
+        if found.is_some() && service == OTHERS {
             self.questions.fetch_add(1, Ordering::SeqCst);
         }
         if found.is_some() && self.refused == Some(entry) {
@@ -83,10 +81,6 @@ impl Services for System {
             self.entries.lock().unwrap().insert(self.at(service, entry), (secret.to_string(), label.to_string()));
         }
         Ok(())
-    }
-
-    fn has_other_builds(&self) -> bool {
-        self.other_builds
     }
 
     fn delete(&self, service: &str, entry: &str) -> Result<(), KeyringError> {
@@ -110,6 +104,7 @@ fn every_entry_of_the_programs_has_a_place_and_a_name_a_person_understands() {
     let table = [
         (String::from(ACCOUNT), "io.azlin.workspace", "Azlin: account key"),
         (format!("{ACCOUNT}-{id}"), "io.azlin.workspace", "Azlin: account key 2f55"),
+        (format!("azworkspace.recovery.newest-{id}"), "io.azlin.workspace", "Azlin: date of the recovery code of account 2f55"),
         (format!("azlin-workspace-ssh-vps1-{id}"), "io.azlin.ssh", "Azlin: SSH key vps1"),
         (String::from("AzMail/anna@example.org/imap"), "io.azlin.mail", "Azlin: mailbox anna@example.org"),
         (String::from("azlin-dav/7"), "io.azlin.mail", "Azlin: password of a calendar and contacts account"),
@@ -134,40 +129,25 @@ fn every_entry_of_the_programs_has_a_place_and_a_name_a_person_understands() {
     let mut services: Vec<&str> = Purpose::ALL.iter().map(|purpose| purpose.service()).collect();
     services.dedup();
     assert_eq!(services.len(), Purpose::ALL.len());
-    assert!(!services.contains(&BEFORE));
+    assert!(!services.contains(&OTHERS));
 }
 
 #[test]
-fn an_entry_moves_at_its_first_need_and_is_asked_for_once() {
-    let system = System::new("moves");
-    system.put(BEFORE, DRIVE, "key");
-    let keyring = Placed::new(system.clone());
-    assert_eq!(keyring.get(DRIVE), Ok(Some(String::from("key"))));
-    assert_eq!(system.questions.load(Ordering::SeqCst), 1, "the old place is read once");
-    assert_eq!(system.text("io.azlin.storage", DRIVE).as_deref(), Some("key"));
-    assert_eq!(system.text(BEFORE, DRIVE).as_deref(), Some(MOVED), "an AzDrive of the time before makes no second key");
-    assert_eq!(system.label("io.azlin.storage", DRIVE).as_deref(), Some("Azlin: key of the drive d_1"));
-    assert_eq!(keyring.get(DRIVE), Ok(Some(String::from("key"))));
-    assert_eq!(system.questions.load(Ordering::SeqCst), 1);
-    // a password that is typed again leaves nothing behind
-    system.put(BEFORE, "AzMail/anna/imap", "password");
-    assert_eq!(keyring.get("AzMail/anna/imap"), Ok(Some(String::from("password"))));
-    assert_eq!(system.text(BEFORE, "AzMail/anna/imap"), None);
-}
-
-#[test]
-fn a_program_that_is_ended_at_any_moment_of_the_move_leaves_the_key() {
+fn an_entry_that_an_earlier_version_left_elsewhere_is_not_read_and_not_touched() {
+    let system = System::new("earlier");
     for entry in [ACCOUNT, DRIVE] {
-        for last in 0..14 {
-            let system = System::new("ended");
-            system.put(BEFORE, entry, "key");
-            let broken = Placed::new(System { fails_after: Some(last), ..system.clone() });
-            let answer = broken.get(entry);
-            assert_ne!(answer, Ok(None), "{entry}, ended after {last} calls: never said to be missing");
-            assert!(system.holds("key") >= 1, "{entry}, ended after {last} calls: it is somewhere");
-            assert_eq!(Placed::new(system.clone()).get(entry), Ok(Some(String::from("key"))), "{entry}, ended after {last} calls: the next start finds it");
-        }
+        system.put(OTHERS, entry, "old");
+        let keyring = Placed::new(system.clone());
+        assert_eq!(keyring.get(entry), Ok(None));
+        keyring.set(entry, "key").expect("kept");
+        assert_eq!(keyring.get(entry), Ok(Some(String::from("key"))));
+        keyring.delete(entry).expect("removed");
+        assert_eq!((keyring.get(entry), system.text(OTHERS, entry).as_deref()), (Ok(None), Some("old")));
     }
+    assert_eq!(system.questions.load(Ordering::SeqCst), 0, "nobody was asked about it");
+    // a name the list does not know is there
+    Placed::new(system.clone()).set("something/else", "text").expect("kept");
+    assert_eq!(system.text(OTHERS, "something/else").as_deref(), Some("text"));
 }
 
 #[test]
@@ -191,64 +171,16 @@ fn a_name_that_is_changed_and_ended_at_any_moment_leaves_the_key() {
 
 #[test]
 fn a_refusal_is_never_a_missing_key() {
-    for service in [BEFORE, "io.azlin.workspace"] {
-        let system = System { refused: Some(ACCOUNT), ..System::new("refused") };
-        system.put(service, ACCOUNT, "key");
-        assert_eq!(Placed::new(system.clone()).get(ACCOUNT), Err(KeyringError::Denied), "{service}");
-        assert_eq!(system.text(service, ACCOUNT).as_deref(), Some("key"), "{service}: and it stays");
-    }
-}
-
-#[test]
-fn a_program_of_an_earlier_version_finds_something_that_is_no_key() {
-    let system = System::new("earlier");
-    system.put(BEFORE, ACCOUNT, "3:c2VlZA==");
-    let keyring = Placed::new(system.clone());
-    assert_eq!(keyring.get(ACCOUNT), Ok(Some(String::from("3:c2VlZA=="))));
-    // it asks whether there is an entry before it makes one
-    assert_eq!(system.text(BEFORE, ACCOUNT).as_deref(), Some(MOVED));
-    // a mark alone is no key: it was moved, and then its new place was emptied
-    system.delete("io.azlin.workspace", ACCOUNT).expect("emptied");
-    assert_eq!(keyring.get(ACCOUNT), Ok(None));
-    // a new account leaves the mark too, and its removal takes it away
-    keyring.set(ACCOUNT, "3:bmV3").expect("kept");
-    assert_eq!(system.text(BEFORE, ACCOUNT).as_deref(), Some(MOVED));
-    keyring.delete(ACCOUNT).expect("removed");
-    assert_eq!((system.text(BEFORE, ACCOUNT), keyring.get(ACCOUNT)), (None, Ok(None)));
-}
-
-#[test]
-fn two_programs_that_move_at_once_end_with_one_key() {
-    for round in 0..50 {
-        let system = System::new(&format!("two-{round}"));
-        system.put(BEFORE, ACCOUNT, "key");
-        let answers: Vec<_> = std::thread::scope(|scope| {
-            let runs: Vec<_> = (0..4).map(|_| { let system = system.clone(); scope.spawn(move || Placed::new(system).get(ACCOUNT)) }).collect();
-            runs.into_iter().map(|run| run.join().expect("a program")).collect()
-        });
-        assert!(answers.iter().all(|answer| answer.as_ref().is_ok_and(|text| text.as_deref() == Some("key"))), "{answers:?}");
-        assert_eq!(system.holds("key"), 1);
-    }
-}
-
-#[test]
-fn a_new_value_that_another_program_writes_during_the_move_wins() {
-    for round in 0..50 {
-        let system = System::new(&format!("writes-{round}"));
-        system.put(BEFORE, DRIVE, "old");
-        std::thread::scope(|scope| {
-            let (one, two) = (system.clone(), system.clone());
-            scope.spawn(move || Placed::new(one).get(DRIVE).expect("an answer"));
-            scope.spawn(move || Placed::new(two).set(DRIVE, "new").expect("kept"));
-        });
-        assert_eq!(Placed::new(system).get(DRIVE), Ok(Some(String::from("new"))), "round {round}");
-    }
+    let system = System { refused: Some(ACCOUNT), ..System::new("refused") };
+    system.put("io.azlin.workspace", ACCOUNT, "key");
+    assert_eq!(Placed::new(system.clone()).get(ACCOUNT), Err(KeyringError::Denied));
+    assert_eq!(system.text("io.azlin.workspace", ACCOUNT).as_deref(), Some("key"), "and it stays");
 }
 
 #[test]
 fn what_was_removed_does_not_come_back_and_what_could_not_be_removed_is_still_there() {
     let system = System::new("removed");
-    system.put(BEFORE, DRIVE, "key");
+    system.put("io.azlin.storage", DRIVE, "key");
     let keyring = Placed::new(system.clone());
     keyring.delete(DRIVE).expect("removed");
     assert_eq!(keyring.get(DRIVE), Ok(None));
@@ -261,14 +193,14 @@ fn what_was_removed_does_not_come_back_and_what_could_not_be_removed_is_still_th
 #[test]
 fn a_system_that_ignores_the_service_keeps_its_entries() {
     let system = System { one_place: true, ..System::new("one-place") };
-    system.put(BEFORE, ACCOUNT, "key");
+    system.put(OTHERS, ACCOUNT, "key");
     let keyring = Placed::new(system.clone());
     assert_eq!(keyring.get(ACCOUNT), Ok(Some(String::from("key"))));
     keyring.set(ACCOUNT, "other").expect("kept");
     assert_eq!(keyring.get(ACCOUNT), Ok(Some(String::from("other"))));
     keyring.called(ACCOUNT, "Anna's work");
     keyring.remake(ACCOUNT, "other", false).expect("nothing to do");
-    assert_eq!(system.text(BEFORE, ACCOUNT).as_deref(), Some("other"), "no mark over the key");
+    assert_eq!(system.text(OTHERS, ACCOUNT).as_deref(), Some("other"));
     keyring.delete(ACCOUNT).expect("removed");
     assert_eq!(keyring.get(ACCOUNT), Ok(None));
 }
@@ -284,10 +216,6 @@ fn only_what_never_changes_is_remembered() {
 fn a_keyring_that_keeps_nothing_is_no_place_for_a_new_key() {
     let system = System { forgets: true, ..System::new("forgets") };
     assert!(Placed::new(system).set(ACCOUNT, "key").is_err(), "said at once, not at the next start");
-    let system = System { forgets: true, ..System::new("forgets-moved") };
-    system.put(BEFORE, DRIVE, "key");
-    assert_eq!(Placed::new(system.clone()).get(DRIVE), Ok(Some(String::from("key"))));
-    assert_eq!(system.text(BEFORE, DRIVE).as_deref(), Some("key"), "it stays where it can be read");
 }
 
 #[test]
@@ -300,26 +228,4 @@ fn an_entry_that_holds_another_key_now_is_not_made_anew() {
     keyring.delete(ACCOUNT).expect("removed");
     assert!(keyring.remake(ACCOUNT, "key", false).is_err(), "and one that was removed does not come back");
     assert_eq!(keyring.get(ACCOUNT), Ok(None));
-}
-
-#[test]
-fn a_look_moves_nothing() {
-    let system = System::new("look");
-    system.put(BEFORE, DRIVE, "key");
-    let keyring = Placed::new(system.clone());
-    assert_eq!(keyring.look(DRIVE), Ok(Some(String::from("key"))));
-    assert_eq!((system.text(BEFORE, DRIVE).as_deref(), system.holds("key")), (Some("key"), 1), "an earlier version of its program finds it");
-    assert_eq!(keyring.get(DRIVE), Ok(Some(String::from("key"))));
-    assert_eq!(keyring.look(DRIVE), Ok(Some(String::from("key"))), "and it is found in its place");
-}
-
-#[test]
-fn a_key_that_another_build_keeps_is_not_said_to_be_gone() {
-    let system = System { other_builds: true, ..System::new("builds") };
-    system.put(BEFORE, ACCOUNT, MOVED);
-    let keyring = Placed::new(system.clone());
-    assert_eq!(keyring.get(ACCOUNT), Err(KeyringError::Failed(ELSEWHERE.to_string())));
-    // the recovery code puts the key here all the same
-    keyring.set(ACCOUNT, "key").expect("kept");
-    assert_eq!(keyring.get(ACCOUNT), Ok(Some(String::from("key"))));
 }

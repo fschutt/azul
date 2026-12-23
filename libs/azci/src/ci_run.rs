@@ -1237,7 +1237,9 @@ impl Running for Child1 {
         let cache = ci_cache::cache_note(&log.about_caches, &doc);
         let own = job.zip(self.store.as_ref()).and_then(|(code, store)| store.job(code).ok());
         // a native job whose process was killed leaves its compilers running
-        own.as_ref().is_some_and(own_lane::stop);
+        if let Some(job) = &own {
+            own_lane::stop(job);
+        }
         // a job that passed ran steps: without its code their log cannot be found
         let whole = own.is_some() || end != Final::Passed;
         crate::ci_outputs::keep_log(&self.dir, &self.id, Some(&self.log), own.as_ref(), whole);
@@ -1558,7 +1560,7 @@ pub static FAMILY: &str = "AZCI_CI_FAMILY";
 const MOST_STARTS: usize = 20;
 
 /// The folder of the repository itself, for a checkout that is a worktree of it.
-fn main_worktree(root: &Path) -> PathBuf {
+pub fn main_worktree(root: &Path) -> PathBuf {
     let out = Command::new("git").arg("-C").arg(root).args(["worktree", "list", "--porcelain"]).output();
     let text = out.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
     // the first one is the repository; a bare one has no files
@@ -1636,6 +1638,11 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     let word = options.word.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
     // found in the repository that the run is started in: the checkout of a commit is on no branch
     let event = word.as_deref().map(ci_files::event_of).transpose()?;
+    // git starts programs that the settings of a repository name, when it looks at files, writes them or misses a commit: nothing of it before the
+    // repository is let in
+    if options.native {
+        own_lane::admitted(&store.root, &repo)?;
+    }
     let (at, line) = ref_of(&options, &repo, event.as_deref(), &variable)?;
     if let Some(line) = line {
         eprintln!("AzCI: {line}");

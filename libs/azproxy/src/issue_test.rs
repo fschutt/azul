@@ -257,8 +257,13 @@ mod remote {
     fn a_record_the_proxy_refused_and_another_failure_are_told_apart() {
         let (refused, _, out, _) = sent(vec![output(0, "AZ-RC=2\nAZ-LINE=refused: the signature does not verify (record-signature)\nAZ-LINE=0 applied, 1 refused\nAZ-STATE=changed\n", "")], false);
         let refused = refused.unwrap_err();
-        assert_eq!(refused.exit, 2);
+        // the code and the sentence of the server travel in the failure: the row of the server says them, not "the lines above"
+        assert_eq!((refused.exit, refused.code.as_str(), refused.message.as_str()), (2, "record-signature", "the signature does not verify"));
         assert!(out.contains("web: refused: the signature does not verify (record-signature)"), "{out}");
+        let full = "AZ-RC=2\nAZ-LINE=applied proxy seq 7: one\nAZ-LINE=refused: a.test needs 90 MB (12 are left) (pin-budget-exceeded)\nAZ-LINE=1 applied, 1 refused\n";
+        let full = sent(vec![output(0, full, "")], false).0.unwrap_err();
+        assert_eq!(full.message, "a.test needs 90 MB (12 are left)");
+        assert!(matches!(crate::outcome::failed::<()>(&full), crate::outcome::Answer::Refused(reason) if reason.why == crate::outcome::Cause::PinBudget));
         let (failed, _, out, _) = sent(vec![output(0, "AZ-RC=74\nAZ-LINE=azproxy: the disk is full\nAZ-STATE=changed\n", "")], false);
         let failed = failed.unwrap_err();
         assert_eq!(failed.exit, 1);
@@ -280,7 +285,9 @@ mod remote {
     #[test]
     fn a_proxy_that_trusts_nobody_says_so_in_the_lines() {
         let (result, _, out, _) = sent(vec![output(0, "AZ-RC=2\nAZ-LINE=azproxy: this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner\nAZ-STATE=changed\n", "")], false);
-        assert_eq!(result.unwrap_err().exit, 2);
+        let failure = result.unwrap_err();
+        assert_eq!(failure.exit, 2);
+        assert!(failure.message.contains("run azproxy trust"), "{}", failure.message);
         assert!(out.contains("run azproxy trust"), "{out}");
     }
 

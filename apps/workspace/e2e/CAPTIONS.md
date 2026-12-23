@@ -52,7 +52,7 @@ The Domains section on a desktop window (1280 x 800, flora) and the way each dom
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button
+3. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
 4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
 5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
 6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
@@ -395,7 +395,7 @@ The Domains section on the phone's layout (Pixel 8, 412 x 915, flora) and the wa
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button
+3. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
 4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
 5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
 6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
@@ -1130,25 +1130,47 @@ The groups file on the phone's layout (Pixel 8, 412 x 915, flora). The Groups ta
 
 ## workspace_desktop_login
 
-The login screen on a desktop window (1280 x 800, flora): the art and the name of the app on the left, Create Account and Sign in on the right. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode. The pictures are made from invented data, with a key made in the sample keyring.
+The login screen on a desktop window (1280 x 800, flora): the name of the app, Create new account and Log in on the left, a picture on the right half. The picture is the calendar miniature of the month from the Tres Riches Heures: April at the first start, November on a device that knows its account, which is named, with Log in beside it. Create new account signs in and the workspace opens. A screen that was locked for four seconds changes nothing, one that was locked for six asks for the sign-in. A refusal says its reason. Several accounts are a list. Cancel is there while something runs or waits; an account goes from this computer after its login. Light and dark mode. The pictures are made from invented data, with a key made in the sample keyring.
 
-1. The first start, on a day in April: Create Account leads, Sign in under it
-2. After Create Account: signed in, the workspace opens on its first page
-3. A device that knows its account, on a day in November: Sign in leads and the account is named
-4. The key on the device belongs to another account: the reason under the buttons
-5. The first start in dark mode
-6. The device that knows its account in dark mode
+1. The first start, on a day in April: Create new account leads, Log in under it
+2. After Create new account: signed in, the workspace opens on its first page
+3. The screen was locked for more than five seconds: the window asks for the sign-in
+4. A device that knows its account, on a day in November: the account is named, Log in stands beside it, and a new account can be made below
+5. The key on the device belongs to another account: the reason above the buttons
+6. The first start in dark mode
+7. The device that knows its account in dark mode
+8. Two accounts: the list, Log in beside it, Create new account below
+9. Logging in: Cancel is there from the first moment
+10. The system asks for the key, and the page says what comes
+11. No answer for 20 seconds: a sentence, Try again and Cancel
+12. The question was refused: the reason, Try again, the recovery code, a new account
+13. Details of an error, for whoever helps
+14. The key is not on this computer any more and there is no recovery code
+15. An account goes from this computer: the one question, after its login
+16. Its key could not be read: nothing goes
+17. The same question over the settings
 
 ## workspace_phone_login
 
-The login screen on the phone's layout (Pixel 8, 412 x 915, flora): the art and the name of the app at the top, Create Account and Sign in at the bottom. The art is a figure of the calendar of the Tres Riches Heures, picked by the date: April at the first start, November on a device that knows its account. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode.
+The login screen on the phone's layout (Pixel 8, 412 x 915, flora): a picture at the top, the name of the app, Create new account and Log in at the bottom. The picture is the calendar miniature of the month from the Tres Riches Heures: April at the first start, November on a device that knows its account, which is named, with Log in beside it. Create new account signs in and the workspace opens. A refusal says its reason. Several accounts are a list. Cancel is there while something runs or waits; an account goes from this computer after its login. Light and dark mode. The pictures are made from invented data, with a key made in the sample keyring.
 
-1. The first start, on a day in April: Create Account leads, Sign in under it
-2. After Create Account: signed in, the workspace opens on its first page
-3. A device that knows its account, on a day in November: Sign in leads and the account is named
-4. The key on the device belongs to another account: the reason under the buttons
+1. The first start, on a day in April: Create new account leads, Log in under it
+2. After Create new account: signed in, the workspace opens on its first page
+3. A device that knows its account, on a day in November: the account is named, Log in stands beside it, and a new account can be made below
+4. The key on the device belongs to another account: the reason above the buttons
 5. The first start in dark mode
 6. The device that knows its account in dark mode
+7. Two accounts: the list, Log in beside it, Create new account below
+8. Logging in: Cancel is there from the first moment
+9. The system asks for the key, and the page says what comes
+10. No answer for 20 seconds: a sentence, Try again and Cancel
+11. The question was refused: the reason, Try again, the recovery code, a new account
+12. Details of an error, for whoever helps
+13. The key is not on this computer any more and there is no recovery code
+14. An account goes from this computer: the one question, after its login
+15. Its key could not be read: nothing goes
+16. The same question over the settings
+
 ## workspace_desktop_page_connect
 
 Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.

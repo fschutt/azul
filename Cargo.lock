@@ -999,6 +999,7 @@ dependencies = [
  "azlin-idtoken",
  "azlin-keyfind",
  "azlin-lan",
+ "azlin-mesh",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-storage",
@@ -1915,6 +1916,18 @@ name = "azlin-merkle"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
+]
+
+[[package]]
+name = "azlin-mesh"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-tls",
+ "rustls",
+ "rustls-rustcrypto-azul",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

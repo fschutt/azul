@@ -103,6 +103,16 @@ fn make_folder(to: &Path, rel: &str, mask: u32) -> Result<(), String> {
 
 /// Unpacks the stream `reader` into the folder `to`. `mask` is the umask of the files and folders that come out.
 pub fn unpack(reader: impl Read, to: &Path, mask: u32, limits: Limits) -> Result<Unpacked, String> {
+    unpacked(reader, to, mask, limits, false)
+}
+
+/// The same for the files of a whole system that becomes the root of a box: its links may name a place from the root on (`/etc/alternatives/awk`). They
+/// are kept as they are, and nothing is written through one.
+pub fn unpack_system(reader: impl Read, to: &Path) -> Result<Unpacked, String> {
+    unpacked(reader, to, 0o022, Limits::default(), true)
+}
+
+fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, system: bool) -> Result<Unpacked, String> {
     let mut archive = Archive::new(reader);
     archive.set_preserve_permissions(false);
     archive.set_preserve_ownerships(false);
@@ -138,8 +148,9 @@ pub fn unpack(reader: impl Read, to: &Path, mask: u32, limits: Limits) -> Result
                 if kind == EntryType::Symlink || kind == EntryType::Link {
                     let target = entry.link_name().map_err(|e| format!("{name}: {e}"))?.ok_or_else(|| format!("{name}: the target of the link is missing"))?;
                     let text = target.to_str().ok_or_else(|| format!("{name}: the target of the link has bytes outside UTF-8"))?;
-                    let inside = if kind == EntryType::Link { plain_name(&target, &name).is_ok() } else { link_stays_inside(&name, text) };
-                    if text.is_empty() || text.len() > MAX_NAME_BYTES || text.starts_with('/') || text.contains('\0') || !inside {
+                    let from_the_root = system && kind == EntryType::Symlink && text.starts_with('/');
+                    let inside = if kind == EntryType::Link { plain_name(&target, &name).is_ok() } else { from_the_root || link_stays_inside(&name, text) };
+                    if text.is_empty() || text.len() > MAX_NAME_BYTES || (text.starts_with('/') && !from_the_root) || text.contains('\0') || !inside {
                         return Err(format!("{name}: the link points out of the folder"));
                     }
                 }

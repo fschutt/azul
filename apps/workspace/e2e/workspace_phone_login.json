@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_login",
-    "description": "The login screen on the phone's layout (Pixel 8, 412 x 915, flora): a picture at the top, the name of the app, Create Account and Sign in at the bottom. The picture is the calendar miniature of the month from the Tres Riches Heures: April at the first start, November on a device that knows its account, which is named and has the one button. Create Account signs in and the workspace opens. A refusal says its reason. Light and dark mode.",
+    "description": "The login screen on the phone's layout (Pixel 8, 412 x 915, flora): a picture at the top, the name of the app, Create new account and Log in at the bottom. The picture is the calendar miniature of the month from the Tres Riches Heures: April at the first start, November on a device that knows its account, which is named, with Log in beside it. Create new account signs in and the workspace opens. A refusal says its reason. Several accounts are a list. Cancel is there while something runs or waits; an account goes from this computer after its login. Light and dark mode.",
     "only_on": [
       "linux",
       "windows",
@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Create Account"
+        "text": "Create new account"
       },
       {
         "op": "assert_response",
@@ -123,7 +123,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Sign in"
+        "text": "Log in"
       },
       {
         "op": "assert_response",
@@ -139,7 +139,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The first start, on a day in April: Create Account leads, Sign in under it"
+        "text": "SHOT The first start, on a day in April: Create new account leads, Log in under it"
       },
       {
         "op": "take_screenshot"
@@ -191,7 +191,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT After Create Account: signed in, the workspace opens on its first page"
+        "text": "SHOT After Create new account: signed in, the workspace opens on its first page"
       },
       {
         "op": "take_screenshot"
@@ -234,7 +234,7 @@
         "selector": "#workspace-login-form"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": "#workspace-login-create"
       },
       {
@@ -267,7 +267,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A device that knows its account, on a day in November: Sign in leads and the account is named"
+        "text": "SHOT A device that knows its account, on a day in November: the account is named, Log in stands beside it, and a new account can be made below"
       },
       {
         "op": "take_screenshot"
@@ -310,7 +310,7 @@
         "selector": "#workspace-login-form"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": "#workspace-login-create"
       },
       {
@@ -347,7 +347,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The key on the device belongs to another account: the reason under the buttons"
+        "text": "SHOT The key on the device belongs to another account: the reason above the buttons"
       },
       {
         "op": "take_screenshot"
@@ -436,7 +436,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Create Account"
+        "text": "Create new account"
       },
       {
         "op": "assert_response",
@@ -444,7 +444,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Sign in"
+        "text": "Log in"
       },
       {
         "op": "assert_response",
@@ -499,7 +499,7 @@
         "selector": "#workspace-login-form"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": "#workspace-login-create"
       },
       {
@@ -533,6 +533,406 @@
       {
         "op": "print",
         "text": "SHOT The device that knows its account in dark mode"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-several"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-accounts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-log-in"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-create"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-account"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Two accounts: the list, Log in beside it, Create new account below"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-works"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-account"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-works"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-log-in"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Logging in: Cancel is there from the first moment"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-asks"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-asks"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-late"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The system asks for the key, and the page says what comes"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-late"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-late"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-again"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT No answer for 20 seconds: a sentence, Try again and Cancel"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-not-read"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-problem"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-details"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-code"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-log-in"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-create"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-letters"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The question was refused: the reason, Try again, the recovery code, a new account"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-details"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-letters"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-details-copy"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Details of an error, for whoever helps"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-gone"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-problem"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-no-code"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-create"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-code"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The key is not on this computer any more and there is no recovery code"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-forget"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-forget-what"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-forget-no-code"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-forget-yes"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-forget-code-first"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login-log-in"
+      },
+      {
+        "op": "print",
+        "text": "SHOT An account goes from this computer: the one question, after its login"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "login-forget-refused"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-forget-needs-login"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-again"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-login-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-forget-yes"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Its key could not be read: nothing goes"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "account-forget"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-forget-what"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-forget-yes"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-login"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same question over the settings"
       },
       {
         "op": "take_screenshot"

@@ -4,10 +4,13 @@
 //! A network is a list of the proxy records of this computer ([`azlin_sdt::network`]). A deploy to it puts the one file on
 //! each proxy. Taking a proxy out raises the epoch of the network, and the proxy gets no further file.
 //!
-//! What is done for a network is done for each proxy in turn, one at a time. A proxy that fails does not stop the others:
-//! each failure is a line on `err`, the summary says how many did it, and the exit status is the one of the first failure.
+//! What is done for a network is done for each proxy, and one that fails does not stop the others. What came of it is a row for each of them
+//! ([`crate::outcome`]): the lines, the summary, the exit status and what AzWorkspace shows are made from these rows.
 
-use std::io::Write;
+use std::{
+    io::Write,
+    sync::{Mutex, PoisonError},
+};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::network::{Network, MAX_MEMBERS};
@@ -15,6 +18,7 @@ use azlin_sdt::network::{Network, MAX_MEMBERS};
 use crate::{
     args::Parsed,
     home::{proxy_failure, Home},
+    outcome::{self, Answer, Answers},
 };
 
 fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
@@ -181,35 +185,6 @@ fn show(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure>
     Ok(exit::OK)
 }
 
-/// What ends the summary line of a command for several proxies when some did not do it: `; it did not work for a, b`.
-pub const NOT_DONE: &str = "; it did not work for ";
-
-/// The end of a summary line: [`NOT_DONE`] and the names of the proxies that did not do it, or nothing when all did.
-#[must_use]
-pub fn not_done(failed: &[&str]) -> String {
-    if failed.is_empty() {
-        String::new()
-    } else {
-        format!("{NOT_DONE}{}", failed.join(", "))
-    }
-}
-
-/// The proxies that the summary lines of `text` (what a command for several proxies wrote) name as not done, each once, in the order
-/// they come. A program that calls the commands in its own process reads which machines took a call from it.
-#[must_use]
-pub fn missed_in(text: &str) -> Vec<String> {
-    let mut missed: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let Some((_, names)) = line.split_once(NOT_DONE) else { continue };
-        for name in names.split(", ").map(str::trim).filter(|name| !name.is_empty()) {
-            if !missed.iter().any(|have| have == name) {
-                missed.push(name.to_string());
-            }
-        }
-    }
-    missed
-}
-
 /// The network `name`, which must have at least one proxy.
 ///
 /// # Errors
@@ -223,73 +198,33 @@ pub fn members_of(home: &Home, name: &str) -> Result<Network, Failure> {
     Ok(network)
 }
 
-/// Does `action` for each proxy of the network, one after the other, and says what came of it. A proxy whose action fails is
-/// a line on `err` and the others go on. The last line on `out` says how many did it, and the result is the exit status of
-/// the first failure, or 0 when none failed.
-///
-/// `done` completes the sentence "network NAME: N of M ...", for example "proxies took the file".
-pub fn for_each(network: &Network, done: &str, out: &mut dyn Write, err: &mut dyn Write, action: &mut dyn FnMut(&str, &mut dyn Write, &mut dyn Write) -> Result<i32, Failure>) -> i32 {
-    let mut first_failure = exit::OK;
-    let mut failed: Vec<&str> = Vec::new();
-    for member in &network.members {
-        let status = match action(member, out, err) {
-            Ok(status) => status,
-            Err(failure) => {
-                let _ = writeln!(err, "azproxy: {member}: {}", failure.message);
-                failure.exit
-            }
-        };
-        if status != exit::OK {
-            failed.push(member);
-            if first_failure == exit::OK {
-                first_failure = status;
-            }
-        }
-    }
-    let total = network.members.len();
-    let _ = writeln!(out, "network {}: {} of {total} {done}{}", network.name, total - failed.len(), not_done(&failed));
-    first_failure
+/// Does `action` for each of `servers`, one after the other. One that fails does not stop the others: its row says what
+/// came of it, and the caller prints the rows ([`outcome::say_troubles`], [`outcome::summary`]).
+pub fn for_each<T>(servers: &[String], out: &mut dyn Write, err: &mut dyn Write, action: &mut dyn FnMut(&str, &mut dyn Write, &mut dyn Write) -> Answer<T>) -> Answers<T> {
+    Answers::ask(servers, |server| action(server, out, err))
 }
 
-/// [`for_each`] for all proxies at once, each in a thread of its own: a deploy to a network takes as long as its slowest server, not
+/// [`for_each`] for all servers at once, each in a thread of its own: a deploy to a network takes as long as its slowest server, not
 /// as long as all of them together. What each one writes is kept and written after the others, in the order of the network, so the
 /// lines of two servers never mix.
-pub fn for_each_at_once(network: &Network, done: &str, out: &mut dyn Write, err: &mut dyn Write, action: &(dyn Fn(&str, &mut dyn Write, &mut dyn Write) -> Result<i32, Failure> + Sync)) -> i32 {
-    let results: Vec<(Vec<u8>, Vec<u8>, i32)> = std::thread::scope(|scope| {
-        let running: Vec<_> = network
-            .members
-            .iter()
-            .map(|member| {
-                scope.spawn(move || {
-                    let (mut said, mut warned) = (Vec::new(), Vec::new());
-                    let status = match action(member, &mut said, &mut warned) {
-                        Ok(status) => status,
-                        Err(failure) => {
-                            let _ = writeln!(warned, "azproxy: {member}: {}", failure.message);
-                            failure.exit
-                        }
-                    };
-                    (said, warned, status)
-                })
-            })
-            .collect();
-        running.into_iter().map(|thread| thread.join().unwrap_or_else(|_| (Vec::new(), b"azproxy: the thread of a server ended early\n".to_vec(), exit::FAILED))).collect()
+pub fn for_each_at_once<T: Send>(servers: &[String], out: &mut dyn Write, err: &mut dyn Write, action: &(dyn Fn(&str, &mut dyn Write, &mut dyn Write) -> Answer<T> + Sync)) -> Answers<T> {
+    let written: Mutex<Vec<(String, Vec<u8>, Vec<u8>)>> = Mutex::new(Vec::new());
+    let answers = Answers::ask_at_once(servers, |server| {
+        let (mut said, mut warned) = (Vec::new(), Vec::new());
+        let answer = action(server, &mut said, &mut warned);
+        written.lock().unwrap_or_else(PoisonError::into_inner).push((server.to_string(), said, warned));
+        answer
     });
-    let mut first_failure = exit::OK;
-    let mut failed: Vec<&str> = Vec::new();
-    for (member, (said, warned, status)) in network.members.iter().zip(results) {
-        let _ = err.write_all(&warned);
-        let _ = out.write_all(&said);
-        if status != exit::OK {
-            failed.push(member);
-            if first_failure == exit::OK {
-                first_failure = status;
-            }
+    let written = written.into_inner().unwrap_or_else(PoisonError::into_inner);
+    for server in servers {
+        for (_, said, warned) in written.iter().filter(|(name, _, _)| name == server) {
+            // drop: a reader that went away ends no command that is under way, and the rows say what came of it
+            let _ = err.write_all(warned);
+            // drop: a reader that went away ends no command, as with the line before
+            let _ = out.write_all(said);
         }
     }
-    let total = network.members.len();
-    let _ = writeln!(out, "network {}: {} of {total} {done}{}", network.name, total - failed.len(), not_done(&failed));
-    first_failure
+    answers
 }
 
 #[cfg(test)]

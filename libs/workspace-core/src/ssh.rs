@@ -229,6 +229,9 @@ pub fn classify_ssh_failure(stderr: &str, target: &Target) -> Words {
         "azworkspace-ssh-host-key-changed"
     } else if text.contains("connection refused") {
         "azworkspace-ssh-refused"
+    } else if text.contains("not responding") {
+        // the connection was there and the server fell silent (`Timeout, server HOST not responding.`): what was asked may be done
+        "azworkspace-ssh-timeout"
     } else if text.contains("timed out") || text.contains("timeout") {
         "azworkspace-ssh-unreachable"
     } else if text.contains("could not resolve") || text.contains("name or service not known") || text.contains("nodename nor servname") {

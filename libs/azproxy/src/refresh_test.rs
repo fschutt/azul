@@ -11,7 +11,7 @@ use crate::{
 
 fn go(line: &str) -> Result<String, String> {
     let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
-    let env = Env { home: None, keychain: Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, cloudflare_api: None, #[cfg(feature = "install")] ssh: None };
+    let env = Env { home: None, keychain: Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, #[cfg(feature = "install")] ssh: None };
     let mut out = Vec::new();
     let done = crate::args::parse(crate::help::find("refresh").unwrap(), &words).and_then(|parsed| run(&parsed, &env, &mut out));
     done.map(|_| String::from_utf8(out).unwrap()).map_err(|failure| failure.message)

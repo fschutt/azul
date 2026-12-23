@@ -74,7 +74,7 @@ cat "$base/update1.log"
 has 'unchanged: it was as wanted' "$base/update1.log"
 "$azproxy" update --binary "$server" > "$base/update2.log" 2>&1 || { cat "$base/update2.log"; exit 1; }
 cat "$base/update2.log"
-has 'updated 2 of 2' "$base/update2.log"
+has '2 of 2 servers have the new version' "$base/update2.log"
 "$azproxy" update --json --binary "$server" > "$base/update.json" 2> "$base/update.err" || { cat "$base/update.json" "$base/update.err"; exit 1; }
 cat "$base/update.json"
 has '"ok": true' "$base/update.json"

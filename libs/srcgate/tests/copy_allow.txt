@@ -8,6 +8,7 @@
 # A name that someone else gave, and a verb.
 apps/workspace/resources/en.ftl | azworkspace-preset-godaddy-where | phrase | "Add New Record" is the name of GoDaddy's own button, which the person looks for
 apps/drive/resources/de.ftl | azdrive-add-consent | phrase | "Ich bitte Azlin" ("I ask Azlin") is the verb of the consent the person gives, no filler
+apps/workspace/resources/en.ftl | azworkspace-login-create | phrase | the owner's own words for the button: it stands beside "Log in" of an account that is there, and makes another one
 
 # A sentence whose key ends in the word it is about.
 apps/calendar/resources/en.ftl | azcalendar-give-a-title | label-stop | a message that asks for a title, a sentence; the key names what is missing

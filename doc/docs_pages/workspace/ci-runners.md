@@ -22,7 +22,7 @@ Each runner shows its state, what it does, and how many secrets and agents it ha
 
 Sub-page Compute: Confidential compute lets a participating runner accept encrypted external jobs while idle. Such a job is sealed: its content is hidden from you, and your files and secrets are hidden from it. Press Turn on, tick "I understand what this means" and press Turn on again. The runner can work only while idle. The app records the choice; no runner takes a sealed job yet.
 
-Rename or Remove a secret name on the sub-page Secrets. Removing takes the name away from every runner; the secret itself stays in its store. On the sub-page Stores, New secret keeps a value, Edit replaces it, New value makes a random one, and Delete removes it. [Secrets](/ci/docs/secrets) explains how a job gets one.
+Rename or Remove a secret name on the sub-page Secrets. Removing takes the name away from every runner; the secret itself stays in its store. On the sub-page Stores, New secret keeps a value, Show asks for Touch ID or the password of the computer and shows it, Edit replaces it, New value makes a random one, and Delete removes it. [Secrets](/ci/docs/secrets) explains how a job gets one.
 
 The sub-page Runs lists the runs `azci` started from this computer, here or on a runner. Open a run to see its jobs, the steps of a job and the log. Stop ends a run that goes.
 

@@ -35,6 +35,7 @@ members = [
     "libs/dns", # azlin-dns: a question to the DNS of this computer (TXT, MX, SRV), by the system's own means and never at a public service: the key of a sender's domain, a recipient's mail server, the servers of a new account
     "libs/lookalike", # azlin-lookalike: does a domain only look like one the person knows (Public Suffix List, Unicode TR39, typing errors, a list of often imitated companies), and where does a link really go; no dependencies, no network; AzMail and AzCI
     "libs/lan", # azlin-lan: "who is there?" on the local network (UDP 47317), asked and answered by azproxy, azci and AzWorkspace; the standard library only
+    "libs/mesh", # azlin-mesh: the network between the servers of one owner (the signed list, the link between two of them, what came of a command that several got), for azproxy, AzCI and the storage server
     "libs/mesh-requests", # azlin-mesh-requests: the folder of the requests to join the AzCI mesh (open requests, decisions, answers), shared by AzCI and AzWorkspace
     "libs/page-approval", # azlin-page-approval: "Send to admin": the signed request and decision, the folder on the drive, the review from the verified .sdt; shared by AzDrive and AzWorkspace
     "libs/azci", # azlin-azci: shell commands as CI jobs inside Wasmer/WASIX, window and command line, a splitter for parallel steps

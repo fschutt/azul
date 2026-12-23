@@ -339,11 +339,15 @@ impl Instance {
         *self.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Asks for the process to be ended and started again.
+    /// Asks for the process to be ended and started again. From this moment on no request goes to the old process: it may hang, and what it was
+    /// given then would be lost with it.
     pub fn restart(&self, why: &str) {
         let mut live = self.lock();
         if live.restart_wanted.is_none() {
             live.restart_wanted = Some(why.to_string());
+        }
+        if live.state == State::Ready {
+            live.state = State::Starting;
         }
         drop(live);
         self.changed.notify_all();
@@ -671,6 +675,8 @@ impl Instance {
                 match self.site.gate.acquire(1, 1000, Duration::from_secs(2)) {
                     // drop: a busy app is a live app, and the next look asks again
                     Err(_) => {}
+                    // Somebody asked for a new process while the probe waited for its place: the old one, which may hang, is not asked first.
+                    Ok(_) if self.lock().restart_wanted.is_some() => continue,
                     Ok(permit) => {
                         let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
                         drop(permit);
