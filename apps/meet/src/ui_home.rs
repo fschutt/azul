@@ -462,7 +462,7 @@ fn short(name: &str) -> String {
     format!("{}\u{2026}", cut.trim_end())
 }
 
-/// The microphone, the speaker and the camera in use, each a chip that opens the list to choose from.
+/// The microphone, the speaker and the camera in use, each a chip that opens its menu.
 fn chips(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let s = &view.settings;
     let name = |names: &[String], chosen: usize| names.get(chosen).or_else(|| names.first()).cloned().unwrap_or_default();
@@ -504,11 +504,11 @@ fn chips(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     };
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px;")
-        .with_child(chip(ids::MIC_MENU, "mic", name(&s.mics, s.mic_choice), "azmeet-microphone", Popup::Mic, call_ui::on_mic_menu, ui_call::microphones))
+        .with_child(chip(ids::MIC_MENU, "mic", t("azmeet-system-default"), "azmeet-microphone", Popup::Mic, call_ui::on_mic_menu, ui_call::microphones))
         .with_child(chip(
             ids::SPEAKER_MENU,
             "volume_up",
-            name(&s.speakers, s.speaker_choice),
+            t("azmeet-system-default"),
             "azmeet-speaker",
             Popup::Speaker,
             call_ui::on_speaker_menu,

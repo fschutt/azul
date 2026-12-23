@@ -542,8 +542,8 @@ pub(crate) struct About<T> {
 /// Which list a device is picked from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Device {
-    Microphone(usize),
-    Speaker(usize),
+    /// The microphone or the speaker of the system.
+    System,
     Camera(usize),
 }
 
@@ -554,8 +554,7 @@ pub(crate) extern "C" fn on_device(mut data: RefAny, info: CallbackInfo) -> Upda
     };
     with(&mut app, |s| s.call.popup = None);
     match device {
-        Device::Microphone(index) => on_mic_choice(app, info, index),
-        Device::Speaker(index) => on_speaker_choice(app, info, index),
+        Device::System => Update::RefreshDom,
         Device::Camera(index) => on_camera_choice(app, info, index),
     }
 }
