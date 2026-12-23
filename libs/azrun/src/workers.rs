@@ -542,6 +542,17 @@ impl Instance {
         Why::Ended(how)
     }
 
+    /// Why a worker ended that was told to for the reason `why`: the system may have ended it before, because of the memory.
+    fn or_for_memory(&self, why: Why, spawned: &Spawned, status: Option<ExitStatus>) -> Why {
+        // That one is counted already.
+        if matches!(why, Why::Ended(_)) {
+            return why;
+        }
+        let how = spawned.place().how(status);
+        self.count_end(how);
+        if how.is_for_memory() { Why::Ended(how) } else { why }
+    }
+
     /// The life of one worker, and why it ended.
     fn work(self: &Arc<Instance>, id: u64, port: u16) -> Why {
         let (plan, limits) = (&self.plan, &self.ctx.limits);
@@ -593,8 +604,8 @@ impl Instance {
             self.workers.nap(LOOK);
         };
         if let Some(why) = never {
-            spawned.end(Duration::from_secs(limits.kill_after_seconds));
-            return why;
+            let status = spawned.end(Duration::from_secs(limits.kill_after_seconds));
+            return self.or_for_memory(why, &spawned, status);
         }
         self.workers.comes_up(id);
         self.site.gate.add_place();
@@ -651,8 +662,8 @@ impl Instance {
         // It takes no request from here on: the word that it leaves stands in the list, or the process is gone.
         self.workers.with(id, |worker| worker.ready = false);
         self.site.gate.take_place();
-        spawned.end(Duration::from_secs(limits.kill_after_seconds));
-        why
+        let status = spawned.end(Duration::from_secs(limits.kill_after_seconds));
+        self.or_for_memory(why, &spawned, status)
     }
 }
 

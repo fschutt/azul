@@ -350,7 +350,10 @@ impl Instance {
     /// made it longer.
     #[must_use]
     pub fn port(&self) -> Option<u16> {
-        let live = self.lock();
+        self.port_of(&self.lock())
+    }
+
+    fn port_of(&self, live: &Live) -> Option<u16> {
         let answers = match live.state {
             State::Ready => true,
             State::Draining => self.many,
@@ -383,9 +386,13 @@ impl Instance {
         let why = crate::workers::Why::NoConnection;
         match reached {
             Reached::Worker(hold) if !hold.is_first() => self.workers.end_now(hold, why),
-            // Another request may have found it before, and the next process may be there already.
-            Reached::Worker(_) | Reached::Only(_) if self.port() == Some(reached.port()) => self.restart(&why.to_string()),
-            Reached::Worker(_) | Reached::Only(_) => {}
+            Reached::Worker(_) | Reached::Only(_) => {
+                let live = self.lock();
+                // Another request may have found it before, and the next process may be there already.
+                if self.port_of(&live) == Some(reached.port()) {
+                    self.restart_as(live, &why.to_string());
+                }
+            }
         }
     }
 
@@ -443,7 +450,6 @@ impl Instance {
                 State::Ready if !live.stopping => return Ok(()),
                 State::Starting if !live.stopping => {}
                 State::Starting | State::Ready | State::Stopped | State::Draining => return Err("the version was stopped".to_string()),
-                State::Starting => {}
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
                 return Err(format!("the app was not healthy after {} seconds", timeout.as_secs()));
@@ -497,7 +503,10 @@ impl Instance {
     /// Asks for the process to be ended and started again. From this moment on no request goes to the old process: it may hang, and what it was
     /// given then would be lost with it.
     pub fn restart(&self, why: &str) {
-        let mut live = self.lock();
+        self.restart_as(self.lock(), why);
+    }
+
+    fn restart_as(&self, mut live: std::sync::MutexGuard<'_, Live>, why: &str) {
         if live.restart_wanted.is_none() {
             live.restart_wanted = Some(why.to_string());
         }
@@ -770,7 +779,12 @@ impl Instance {
                                 End::Status(_) | End::NotKnown | End::CauseNotRead(_) => format!("{text} ({how})"),
                             }
                         }
-                        Outcome::Restart(text) => text,
+                        // It may have been ended by the system before anybody saw more than that it answers no more.
+                        Outcome::Restart(text) => {
+                            let how = spawned.place().how(status);
+                            self.count_end(how);
+                            if how.is_for_memory() { how.to_string() } else { text }
+                        }
                     }
                 }
                 Err(error) => format!("the engine cannot be started: {error}"),
@@ -821,6 +835,10 @@ impl Instance {
                 if self.pause(Duration::from_millis(100)) {
                     self.finish(State::Stopped);
                     return;
+                }
+                // The word of somebody who wants a new process ends a pause at once, and it stays until there is one.
+                if self.lock().restart_wanted.is_some() {
+                    thread::sleep(Duration::from_millis(100));
                 }
             }
         }

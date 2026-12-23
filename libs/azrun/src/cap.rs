@@ -452,14 +452,14 @@ impl Caps {
         let (Some(held), Some(free)) = (held_in(home), (self.free_mib)()) else { return Standing::NotMeasured };
         for (dir, entry) in there {
             let cap = entry.cap_mib.load(Ordering::SeqCst);
-            // What the process holds, what its app holds, and what the app would hold with the process at its cap.
-            let read = || -> Option<(u64, u64, u64)> {
+            // What the app holds, and what it would hold with the process at its cap.
+            let read = || -> Option<(u64, u64)> {
                 let own = held_in(&dir)?;
-                let Some((above, above_cap)) = &entry.all else { return Some((own, own, cap)) };
+                let Some((above, above_cap)) = &entry.all else { return Some((own, cap)) };
                 let app = held_in(above)?;
-                Some((own, app, (app.saturating_sub(own) + cap).min(*above_cap)))
+                Some((app, (app.saturating_sub(own) + cap).min(*above_cap)))
             };
-            let Some((own, app, then)) = read() else {
+            let Some((app, then)) = read() else {
                 if dir.exists() {
                     return Standing::NotMeasured;
                 }
@@ -467,7 +467,7 @@ impl Caps {
                 continue;
             };
             // Above the first limit of the service the system slows every app, and ends none for its own cap.
-            if self.slows_mib.is_some_and(|slows| held.saturating_sub(app) + then > slows) || cap.saturating_sub(own) > free {
+            if self.slows_mib.is_some_and(|slows| held.saturating_sub(app) + then > slows) || then.saturating_sub(app) > free {
                 return Standing::LittleRoom;
             }
         }
