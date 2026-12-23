@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::{
     dns_records::Expected,
-    providers::{common_message, number_of, parts_of, safe_segment, whole_name, zone_plain, zone_value, Link, ProviderApi, ProviderId, ProviderRecord, Rules, SavedKey},
+    providers::{common_message, id_in_set, number_of, parts_of, safe_segment, set_of_id, whole_name, zone_plain, zone_value, Link, ProviderApi, ProviderId, ProviderRecord, Rules, SavedKey},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
@@ -117,9 +117,9 @@ impl ProviderApi for Hetzner<'_> {
             for set in value.get("rrsets").and_then(Value::as_array).into_iter().flatten() {
                 let (Some(name), Some(kind)) = (set.get("name").and_then(Value::as_str), set.get("type").and_then(Value::as_str)) else { continue };
                 let ttl = set.get("ttl").and_then(number_of).and_then(|t| u32::try_from(t).ok()).unwrap_or(0);
-                for text in set.get("records").and_then(Value::as_array).into_iter().flatten().filter_map(|r| r.get("value")).filter_map(Value::as_str) {
+                for (index, text) in set.get("records").and_then(Value::as_array).into_iter().flatten().filter_map(|r| r.get("value")).filter_map(Value::as_str).enumerate() {
                     let (content, priority) = zone_plain(kind, text);
-                    out.push(ProviderRecord { id: format!("{name}/{kind}"), kind: kind.to_ascii_uppercase(), name: whole_name(name, zone), content, ttl, priority });
+                    out.push(ProviderRecord { id: id_in_set(name, kind, index), kind: kind.to_ascii_uppercase(), name: whole_name(name, zone), content, ttl, priority });
                 }
             }
             let next = value.get("meta").and_then(|m| m.get("pagination")).and_then(|p| p.get("next_page")).and_then(number_of);
@@ -144,7 +144,7 @@ impl ProviderApi for Hetzner<'_> {
     }
 
     fn remove(&self, zone: &str, record: &ProviderRecord) -> Outcome<()> {
-        let name = record.id.rsplit_once('/').map_or(record.name.as_str(), |(name, _)| name);
+        let name = set_of_id(record);
         // the value as the set holds it: read it back, so that the spelling is the provider's own
         let path = format!("/zones/{}/rrsets/{}/{}", safe_segment(zone)?, safe_segment(name)?, safe_segment(&record.kind)?);
         let reply = self.send(Method::Get, &path, &[], None)?;
