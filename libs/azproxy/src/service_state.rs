@@ -123,12 +123,14 @@ pub struct Services {
     pub access: Option<ServiceState>,
     /// The server functions.
     pub functions: Option<ServiceState>,
+    /// What the site does with its database, as its own file says it. The list of the sites fills it in: it is no state of a service.
+    pub database: crate::app_database::Need,
 }
 
 impl Services {
     #[must_use]
     pub fn load(store: &Store) -> Services {
-        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()) }
+        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), ..Services::default() }
     }
 
     /// Each service that failed, as a sentence for the problem of the site.
@@ -140,14 +142,14 @@ impl Services {
 
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json) })
+        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json), "database": self.database.word() })
     }
 
     /// Reads what [`Services::to_json`] wrote; nothing from a proxy of an earlier version.
     #[must_use]
     pub fn from_json(value: Option<&Value>) -> Services {
         let one = |name: &str| value.and_then(|value| value.get(name)).and_then(ServiceState::from_json);
-        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions") }
+        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions"), database: crate::app_database::Need::of_word(value.and_then(|value| value.get("database")).and_then(Value::as_str)) }
     }
 }
 
