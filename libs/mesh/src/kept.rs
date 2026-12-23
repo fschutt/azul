@@ -169,7 +169,8 @@ pub(crate) fn news_of_both(first: News, second: Result<Compared, Arc<NotCompared
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     Nothing,
-    /// Put this question to it as well, and give the answer to [`Kept::take`]. It gives what is known here to a server that does not know all of it, where whoever
+    /// Put this question to it as well, once in a turn, and give the answer to [`Kept::take`]; what that one says next waits for the next turn, since two lists with
+    /// one number never become the same. It gives what is known here to a server that does not know all of it, where whoever
     /// was taken out may still be let in; or it says that the list of that server was taken.
     Ask(Vec<u8>),
 }
@@ -264,6 +265,24 @@ pub enum Held {
     Before(Arc<Known>, Arc<Trouble>),
     /// The file cannot be read, and there is no good list from before: nobody knows who is a member.
     NotRead(Arc<Trouble>),
+    /// The file holds a list of the owner for a network of this name that was founded another time than the one this program knows. Nothing says which of the two is
+    /// the later one, so nobody is let in until a person acts: he starts the program again to go with the file, or takes the file away and joins again. To be said
+    /// in the log and in the status.
+    FoundedAgain,
+}
+
+/// One sentence for the log and the status.
+impl fmt::Display for Held {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Held::NoFile => out.write_str("this server is in no network"),
+            Held::List(known) => write!(out, "the list of servers has the number {}", known.stand().serial),
+            Held::NotStored(known, why) => write!(out, "the list of servers with the number {} holds, and its file is not as it has to be: {why}", known.stand().serial),
+            Held::Before(known, why) => write!(out, "the list of servers with the number {} holds, and its file cannot be read now: {why}", known.stand().serial),
+            Held::NotRead(why) => write!(out, "no server is let in, because nobody knows who is in the network: {why}"),
+            Held::FoundedAgain => out.write_str("no server is let in: the network was founded again while this program ran. Start it again, or join the network again"),
+        }
+    }
 }
 
 impl Held {
@@ -271,7 +290,7 @@ impl Held {
     pub const fn known(&self) -> Option<&Arc<Known>> {
         match self {
             Held::List(known) | Held::NotStored(known, _) | Held::Before(known, _) => Some(known),
-            Held::NoFile | Held::NotRead(_) => None,
+            Held::NoFile | Held::NotRead(_) | Held::FoundedAgain => None,
         }
     }
 
@@ -286,7 +305,7 @@ impl Held {
                 }
             }
             Held::NoFile => Member::No,
-            Held::NotRead(_) => Member::NotKnown,
+            Held::NotRead(_) | Held::FoundedAgain => Member::NotKnown,
         }
     }
 
@@ -300,6 +319,7 @@ impl Held {
         match self {
             Held::List(known) | Held::NotStored(known, _) | Held::Before(known, _) => Held::Before(Arc::clone(known), trouble),
             Held::NoFile | Held::NotRead(_) => Held::NotRead(trouble),
+            Held::FoundedAgain => Held::FoundedAgain,
         }
     }
 }
@@ -322,11 +342,28 @@ impl Stamp {
     }
 }
 
+/// Whether the file was there while this program ran. When it was and is gone, somebody took it away, and this server is in the network no more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Seen {
+    #[default]
+    Never,
+    Once,
+}
+
+/// Who gives a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Owner,
+    /// Another server, or this program itself, which tries again to store what it knows.
+    Server,
+}
+
 /// What was read last.
 #[derive(Debug, Default)]
 struct Last {
     /// Of which file; none when it has to be read again.
     stamp: Option<Stamp>,
+    file: Seen,
     held: Held,
     /// What this program has checked: what holds never goes back behind it.
     newest: Option<Arc<Known>>,
@@ -392,7 +429,7 @@ pub struct Kept {
 
 impl Kept {
     /// The list of `network` in the file `path`, in a folder that is there and that only the user of the service can write to and others cannot open (0700 or 0750).
-    /// `owner` is whom this machine trusts.
+    /// `owner` is whom this machine trusts. Whoever takes the file away takes this server out of the network, also while a program runs.
     #[must_use]
     pub fn new(path: &Path, network: &str, owner: VerifyKeys) -> Kept {
         Kept { path: path.to_path_buf(), network: network.to_string(), owner, last: Mutex::default(), others: Mutex::default() }
@@ -453,11 +490,17 @@ impl Kept {
     pub fn held(&self) -> Held {
         let mut last = lock(&self.last);
         let stamp = match fs::metadata(&self.path) {
-            Ok(about) => Some(Stamp::of(&about)),
-            // A list that was never stored is not gone with its file.
-            Err(error) if error.kind() == io::ErrorKind::NotFound && matches!(last.held, Held::NotStored(..)) => return last.held.clone(),
+            Ok(about) => {
+                last.file = Seen::Once;
+                Some(Stamp::of(&about))
+            }
+            // A list that could not be stored yet is not gone with its file.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && last.file == Seen::Never && matches!(last.held, Held::NotStored(..)) => return last.held.clone(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                (last.stamp, last.held) = (None, Held::NoFile);
+                if !matches!(last.held, Held::NoFile) {
+                    *lock(&self.others) = Others::default();
+                }
+                (last.stamp, last.file, last.held) = (None, Seen::Never, Held::NoFile);
                 return Held::NoFile;
             }
             Err(error) => {
@@ -480,6 +523,10 @@ impl Kept {
                 }
                 Ok(None) => (None, Held::NoFile),
                 // The same bytes are no better the next time.
+                Err(Trouble::Refused(Refused::OtherOrigin)) => {
+                    *lock(&self.others) = Others::default();
+                    (stamp, Held::FoundedAgain)
+                }
                 Err(Trouble::Refused(Refused::Older { .. })) => (stamp, last.newest.clone().map_or(Held::NoFile, |newest| self.with_file(newest, Err(self.old_file()), &last.held))),
                 Err(trouble @ (Trouble::Refused(_) | Trouble::OpenFolder(_) | Trouble::OldFile(_) | Trouble::OtherFile(_) | Trouble::NotSafe(..))) => (stamp, last.held.but(trouble)),
                 // The disk may give them the next time.
@@ -507,7 +554,7 @@ impl Kept {
         match (lacks, before) {
             // The first reason stays the one to say.
             (Err(_), Held::NotStored(_, why)) => Held::NotStored(known, Arc::clone(why)),
-            (Err(lacks), Held::NoFile | Held::List(_) | Held::Before(..) | Held::NotRead(_)) => Held::NotStored(known, Arc::new(lacks)),
+            (Err(lacks), Held::NoFile | Held::List(_) | Held::Before(..) | Held::NotRead(_) | Held::FoundedAgain) => Held::NotStored(known, Arc::new(lacks)),
             // Until it was tried again.
             (Ok(()), Held::NotStored(_, why)) if matches!(**why, Trouble::NotSafe(..)) => Held::NotStored(known, Arc::clone(why)),
             (Ok(()), _) => match self.look_at_folder() {
@@ -609,21 +656,31 @@ impl Kept {
     /// Puts what holds into the file, and returns what is in there then: more, when another program has stored a newer one.
     fn store(&self, held: &Known) -> Result<Known, Trouble> {
         let _lock = self.lock()?;
-        let known = match self.read_stamped(Some(held)) {
-            Ok(None) | Err(Trouble::Refused(Refused::Older { .. })) => held.clone(),
-            Ok(Some((file, _))) => match self.lacks(&file) {
-                Ok(()) => {
-                    self.sync()?;
-                    return Ok(file.held);
-                }
-                // Nobody's change is written over: both programs say it until the owner signs the next.
-                Err(other @ Trouble::OtherFile(_)) => return Err(other),
-                Err(_) => file.held,
-            },
-            Err(trouble) => return Err(trouble),
+        let file = match self.read_stamped(None)? {
+            Some((file, _)) => file.held,
+            None if lock(&self.last).file == Seen::Once => return Err(Refused::NoNetwork.into()),
+            None => {
+                self.write(held)?;
+                return Ok(held.clone());
+            }
         };
-        self.write(&known)?;
-        Ok(known)
+        let both = match judge(Some(&file), &held.text(), &self.network, &self.owner) {
+            Ok(taken) => taken.held,
+            // The file has all of it, and a newer list.
+            Err(Refused::Older { .. }) => file.clone(),
+            Err(refused) => return Err(refused.into()),
+        };
+        if both == file {
+            self.sync()?;
+        } else {
+            self.write(&both)?;
+        }
+        // Another list with the same number stays the newest one in the file: nobody's change is written over, and both programs say it until the owner signs the next.
+        // Whoever is taken out by the one that is known here is out in the file as well.
+        if both.stand().serial == held.stand().serial && both.newest().list() != held.newest().list() {
+            return Err(Trouble::OtherFile(self.path.clone()));
+        }
+        Ok(both)
     }
 
     /// Takes the list `text` that another server or the owner offers, when it is newer than the one that holds or takes out somebody whom that one does not. It
@@ -631,21 +688,41 @@ impl Kept {
     ///
     /// # Errors
     ///
-    /// Why it is not taken ([`judge`]).
+    /// Why it is not taken ([`judge`]); [`Refused::OtherOrigin`] for every list while [`Held::FoundedAgain`].
     pub fn offer(&self, text: &str) -> Result<Offered, Refused> {
+        self.offered(text, By::Owner)
+    }
+
+    fn offered(&self, text: &str, by: By) -> Result<Offered, Refused> {
         let held = self.held();
+        match &held {
+            Held::FoundedAgain => return Err(Refused::OtherOrigin),
+            // An answer that was still on its way when the file was taken away does not bring this server back.
+            Held::NoFile if by == By::Server && lock(&self.last).newest.is_some() => return Err(Refused::NoNetwork),
+            Held::NoFile | Held::List(_) | Held::NotStored(..) | Held::Before(..) | Held::NotRead(_) => {}
+        }
         let mut taken = judge(held.as_known(), text, &self.network, &self.owner)?;
         if matches!(taken.news, News::Same | News::Conflict { .. }) && matches!(held, Held::List(_)) {
             return Ok(Offered { taken, stored: Stored::Safe });
         }
         let (known, stored) = match self.store(&taken.held) {
             Ok(known) => (known, Stored::Safe),
+            // The file was replaced or taken away meanwhile: nothing of this list counts, and `held` says what does.
+            Err(Trouble::Refused(refused @ (Refused::OtherOrigin | Refused::NoNetwork))) => return Err(refused),
             Err(trouble) => (taken.held.clone(), Stored::Not(Arc::new(trouble))),
         };
         let mut last = lock(&self.last);
+        // Another thread has seen that meanwhile.
+        match &last.held {
+            Held::FoundedAgain => return Err(Refused::OtherOrigin),
+            Held::NoFile if held.known().is_some() => return Err(Refused::NoNetwork),
+            Held::NoFile | Held::List(_) | Held::NotStored(..) | Held::Before(..) | Held::NotRead(_) => {}
+        }
         // Another thread may have got a newer one meanwhile.
         let (known, news) = match judge(last.newest.as_deref(), &known.text(), &self.network, &self.owner) {
             Ok(now) => (Arc::new(now.held), now.news),
+            // There was no list here any more, and this is one of the network that was founded again.
+            Err(Refused::OtherOrigin) if matches!(held, Held::NoFile) => (Arc::new(known), News::Newer),
             Err(_) => (last.newest.clone().unwrap_or_else(|| Arc::new(known)), News::Same),
         };
         last.note(&known, news);
@@ -667,11 +744,11 @@ impl Kept {
         match self.held() {
             Held::NotStored(known, _) | Held::Before(known, _) => {
                 // drop: what came of it is in `held`
-                drop(self.offer(&known.text()));
+                drop(self.offered(&known.text(), By::Server));
             }
             // Somebody may have opened the folder since: it is read again, and that is said.
             Held::List(_) if self.look_at_folder().is_err() => lock(&self.last).stamp = None,
-            Held::List(_) | Held::NoFile | Held::NotRead(_) => {}
+            Held::List(_) | Held::NoFile | Held::NotRead(_) | Held::FoundedAgain => {}
         }
         Kept::ask(Stand::of(self.held().as_known()))
     }
@@ -715,7 +792,7 @@ impl Kept {
         let Some(said) = Stand::parse(said) else { return Some(("odd", Vec::new())) };
         if let Some(text) = text {
             // drop: when it is not taken, the answer and the row of that server say how the two stand
-            drop(self.offer(text));
+            drop(self.offered(text, By::Server));
         }
         self.note(from, Said::Stand(said));
         let held = self.held();
@@ -723,7 +800,7 @@ impl Kept {
             (Told::List(text), _) => ("list", text.into_bytes()),
             (Told::Same, _) => ("same", said.text().into_bytes()),
             (Told::Older(own), _) => ("older", own.text().into_bytes()),
-            (Told::HasNone, Held::NotRead(_)) => ("unread", Vec::new()),
+            (Told::HasNone, Held::NotRead(_) | Held::FoundedAgain) => ("unread", Vec::new()),
             (Told::HasNone, _) => ("none", Vec::new()),
         })
     }
@@ -738,7 +815,7 @@ impl Kept {
             let stand = || std::str::from_utf8(&answer.body).ok().and_then(Stand::parse).map(|theirs| (News::Same, theirs)).ok_or(NotCompared::Odd);
             match answer.first.as_slice() {
                 b"list" => {
-                    let taken = self.offer(text_of(&answer.body)?)?.taken;
+                    let taken = self.offered(text_of(&answer.body)?, By::Server)?.taken;
                     Ok((taken.news, taken.theirs))
                 }
                 b"same" | b"older" => stand(),
@@ -834,7 +911,7 @@ impl Kept {
         let _lock = self.lock()?;
         let (newest, is_unstored) = {
             let last = lock(&self.last);
-            (last.newest.as_deref().cloned(), matches!(last.held, Held::NotStored(..)))
+            (last.newest.as_deref().cloned(), last.file == Seen::Never && matches!(last.held, Held::NotStored(..)))
         };
         // The next one is made from the newest, also when that one could not be stored.
         let held = match self.read_stamped(newest.as_ref()) {
@@ -870,7 +947,7 @@ impl Kept {
                 Stored::Safe => Held::List(Arc::clone(&known)),
                 Stored::Not(why) => Held::NotStored(Arc::clone(&known), Arc::clone(why)),
             };
-            *last = Last { stamp: None, held: now, newest: Some(Arc::clone(&known)), made: Made::FromTheLast };
+            *last = Last { stamp: None, file: Seen::Once, held: now, newest: Some(Arc::clone(&known)), made: Made::FromTheLast };
         }
         Ok(Changed { known, stored })
     }

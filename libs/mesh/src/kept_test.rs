@@ -212,13 +212,53 @@ fn a_network_that_is_founded_again_knows_nothing_of_the_one_before() {
     assert!(matches!(service.held(), Held::List(known) if *known == *new), "a service that runs goes with it");
     assert_eq!(service.offer(&old.text()).unwrap_err(), Refused::OtherOrigin);
     assert_eq!([service.held().member(&id(6)), service.held().member(&id(2))], [Member::No, Member::Yes]);
-    // One that did not look while the file was gone says that this is another network, and leaves the new list where it is.
-    assert!(matches!(asleep.held(), Held::Before(known, why) if *known == *old && matches!(*why, Trouble::Refused(Refused::OtherOrigin))));
-    drop(asleep.question());
+    // One that did not look while the file was gone lets nobody in, takes no list and writes none, whoever gives it.
+    assert!(matches!(asleep.held(), Held::FoundedAgain));
+    assert_eq!([6, 2].map(|number| asleep.held().member(&id(number))), [Member::NotKnown, Member::NotKnown]);
+    for list in [&old, &new] {
+        assert_eq!(asleep.offer(&list.text()).unwrap_err(), Refused::OtherOrigin);
+        assert!(matches!(asleep.take(&id(2), reply(("list", list.text().into_bytes()))), Err(why) if matches!(*why, NotCompared::Refused(Refused::OtherOrigin))));
+    }
+    assert_eq!(asleep.answer(&id(2), &asleep.question()).unwrap().0, "unread");
     assert_eq!(owner.read().unwrap().as_ref(), Some(&*new));
-    // Another file with other servers, and nobody said that the network is gone: the service stays with its own.
+    // A person acts: the file is taken away and the new list given, and then it goes with it.
+    fs::remove_file(&path).unwrap();
+    drop(asleep.question());
+    assert!(!path.exists() && matches!(asleep.held(), Held::NoFile));
+    assert_eq!(asleep.offer(&new.text()).unwrap().taken.held, *new);
+    assert!(matches!(asleep.held(), Held::List(known) if *known == *new));
+    // The other way round it is the same: the old file under a service that has the new list. When the right one is back, all is well.
+    assert!(matches!(service.held(), Held::List(_)));
     fs::write(&path, old.text()).unwrap();
-    assert!(matches!(service.held(), Held::Before(known, why) if *known == *new && matches!(*why, Trouble::Refused(Refused::OtherOrigin))));
+    assert!(matches!(service.held(), Held::FoundedAgain));
+    fs::write(&path, new.text()).unwrap();
+    assert!(matches!(service.held(), Held::List(known) if *known == *new));
+}
+
+/// The owner takes the file away while the service cannot store what it knows, and an answer is still on its way.
+#[cfg(unix)]
+#[test]
+fn a_file_that_was_taken_away_does_not_come_back_by_itself() {
+    let folder = Folder::new("left");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let kept = Kept::new(&path, "main", public);
+    let one = kept.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap().known;
+    rights(folder.path(), 0o755);
+    drop(kept.question());
+    assert!(matches!(kept.held(), Held::NotStored(..)));
+    fs::remove_file(&path).unwrap();
+    rights(folder.path(), 0o700);
+    assert!(matches!(kept.held(), Held::NoFile));
+    assert_eq!(kept.held().member(&id(1)), Member::No);
+    drop(kept.question());
+    let came = kept.take(&id(1), reply(("list", one.text().into_bytes())));
+    assert!(matches!(came, Err(why) if matches!(*why, NotCompared::Refused(Refused::NoNetwork))));
+    drop(kept.answer(&id(1), &Kept::give(&one)));
+    assert!(!path.exists() && matches!(kept.held(), Held::NoFile));
+    // The owner himself brings it back.
+    drop(kept.offer(&one.text()).unwrap());
+    assert!(matches!(kept.held(), Held::List(known) if *known == *one));
 }
 
 /// A command of the owner signs number 3 while the service knows of another number 3 that it could not store.
@@ -245,7 +285,13 @@ fn a_file_with_another_list_of_the_same_number_is_said_and_not_written_over() {
     assert!(matches!(service.held(), Held::NotStored(..)));
     assert_eq!([1, 2, 3].map(|number| service.held().member(&id(number))), [Member::No, Member::No, Member::Yes], "both removals count");
     drop(service.question());
-    assert_eq!(command.read().unwrap().as_ref(), Some(&*two), "the change of the command is still there");
+    assert!(matches!(service.held(), Held::NotStored(_, why) if matches!(*why, Trouble::OldFile(_) | Trouble::OtherFile(_))));
+    let file = command.read().unwrap().unwrap();
+    assert_eq!(file.newest(), two.newest(), "the change of the command is still there");
+    assert_eq!([1, 2, 3].map(|number| file.list().server(&id(number)).is_some()), [false, false, true], "and whoever was taken out by the other one is out in the file");
+    // So a program that starts now knows both removals, though nobody can be asked.
+    let fresh = Kept::new(&path, "main", service.owner.clone());
+    assert_eq!([1, 2, 3].map(|number| fresh.held().member(&id(number))), [Member::No, Member::No, Member::Yes]);
     let three = service.change(&secret, NOW, &mut OsRng, nothing).unwrap().known;
     assert_eq!((three.list().serial, three.list().servers.len(), three.list().removed.len()), (3, 1, 2));
     assert_eq!(command.read().unwrap().as_ref(), Some(&*three));
