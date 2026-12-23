@@ -1,8 +1,12 @@
 //! `git clone azlin::folder://...` with the real git and the real helper (feature
-//! `encryption`; skipped where git cannot hold the `sha256` object format, before 2.29).
+//! `encryption`; it needs a git that holds the `sha256` object format, 2.29).
 
 #![cfg(feature = "encryption")]
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{env, path::PathBuf, process::Command};
 
 use azul_storage::{
@@ -28,7 +32,7 @@ fn hex(bytes: &[u8]) -> String {
 #[test]
 fn git_clones_a_drive_index_with_the_same_commits() {
     if !git_supports_sha256() {
-        eprintln!("skipped: no git that holds the sha256 object format");
+        leave_out(Needs::GitSha256, "git is missing or older than 2.29");
         return;
     }
     let root = env::temp_dir().join(format!("azul-git-remote-azlin-{}", std::process::id()));
@@ -176,7 +180,7 @@ fn a_drive_is_added_as_a_remote_and_fetched_into_a_repository_that_is_there() {
     use std::os::unix::fs::PermissionsExt;
 
     if !git_supports_sha256() {
-        eprintln!("skipped: no git that holds the sha256 object format");
+        leave_out(Needs::GitSha256, "git is missing or older than 2.29");
         return;
     }
     let root = env::temp_dir().join(format!("azul-git-remote-add-{}", std::process::id()));

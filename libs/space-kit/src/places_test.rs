@@ -1,6 +1,8 @@
 use azlin_seams::Hash32;
+use azul_storage::{testing::TempDir, Drive};
 
-use super::{choose, weigh, Act, Choice, Heavy, Settles, Side, Weighed};
+use super::{choose, put_back, weigh, Act, Choice, Heavy, Kept, Settles, Side, Weighed};
+use crate::ServiceFolder;
 
 /// Two devices that know the same two histories, each the other one as its own, come to the same: else they would write over each other's files for
 /// ever.
@@ -56,4 +58,41 @@ fn a_third_one_does_not_decide_between_two_who_have_put_each_other_out() {
     let (mine, theirs) = (weigh(&two, &ben), weigh(&ben, &two));
     assert!(!mine.is_disputed && !theirs.is_disputed && mine.heavy == Heavy::In && theirs.heavy == Heavy::Out, "{mine:?} {theirs:?}");
     assert!(theirs.is_tainted && !mine.is_tainted);
+}
+
+/// Whoever relies on a copy, or on what was put back, hears when it is not there.
+#[test]
+fn a_copy_that_cannot_be_written_is_an_error() {
+    let dir = TempDir::new("space-kit-copies");
+    let kept = Kept::at(dir.path().join("kept"));
+    kept.put("a/1", b"one").unwrap();
+    kept.put_tag("a/1", "tag");
+    kept.put("a/1", b"one").unwrap();
+    assert_eq!((kept.get("a/1"), kept.tag("a/1")), (Some(b"one".to_vec()), Some(String::from("tag"))), "the same bytes again change nothing");
+    kept.put("a/1", b"two").unwrap();
+    assert_eq!((kept.get("a/1"), kept.tag("a/1")), (Some(b"two".to_vec()), None));
+    kept.forget("a/1").unwrap();
+    kept.forget("a/1").unwrap();
+    // Something is in the way.
+    std::fs::create_dir_all(dir.path().join("kept/b/2/x")).unwrap();
+    assert!(kept.put("b/2", b"two").is_err() && kept.forget("b/2").is_err());
+    // A log that is read for the first time and cannot be kept whole is one without copies.
+    let first = kept.for_the_first_time();
+    for key in ["b/1", "b/2", "b/3"] {
+        first.put(key, b"x").unwrap();
+    }
+    assert!(kept.take_over(&first).is_err());
+    assert_eq!(kept.get("b/1"), None);
+}
+
+#[test]
+fn what_is_put_back_is_there_or_it_is_an_error() {
+    let dir = TempDir::new("space-kit-put-back");
+    let drive = ServiceFolder::new(dir.path());
+    put_back(&drive, "a/1", b"one").unwrap();
+    drive.put("a/1", b"rubbish").unwrap();
+    put_back(&drive, "a/1", b"one").unwrap();
+    assert_eq!(drive.get("a/1").unwrap(), b"one");
+    std::fs::create_dir_all(dir.path().join("a/2/x")).unwrap();
+    assert!(put_back(&drive, "a/2", b"two").is_err());
 }

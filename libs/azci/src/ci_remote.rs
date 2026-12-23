@@ -24,11 +24,12 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    ci_ask::{self, Answer, Ask, Need},
+    ci_ask::{self, Answer, Ask, Ended, Need},
     ci_cache,
     ci_ref::{self, RunRef},
-    ci_run::{art_of, not_cancelled, outcome_of, read_log, slug, Done, Entry, Fault, Final, Launcher, NotHere, Running, Silent},
+    ci_run::{art_of, not_cancelled, outcome_of, read_log, slug, Done, Entry, Fault, Final, Launcher, NotHere, Running},
     ci_secrets,
+    end::{Basis, HadBegun, Judged, Silent},
     fsio::io_error,
     job::{Job, Spec, State, Status, Store},
     remote::{self, Record},
@@ -228,8 +229,9 @@ pub fn note_fault(job: &Job, fault: &Fault) {
     let text = match fault {
         Fault::TurnedAway(why) => format!("turned-away {why}"),
         Fault::Lost(why) => format!("lost {why}"),
-        Fault::MaybeBegun(why) => format!("maybe-begun {why}"),
-        Fault::StoppedAnswering(silent) => format!("stopped-answering {} {}", silent.last_ms, silent.machine),
+        Fault::StoppedAnswering(silent) => {
+            format!("stopped-answering {} {} {}\n{}", silent.last_ms.map_or("-".to_string(), |ms| ms.to_string()), silent.began.word(), silent.machine, silent.why)
+        }
     };
     let _ = crate::fsio::write_whole(&job.dir.join("fault"), text);
 }
@@ -243,19 +245,32 @@ pub fn forget_fault(job: &Job) {
 
 fn fault_of(job: &Job) -> Option<Fault> {
     let text = fs::read_to_string(job.dir.join("fault")).ok()?;
-    let (kind, why) = text.split_once(' ').unwrap_or((text.as_str(), ""));
-    let why = crate::textfmt::one_line(why, 400);
-    if kind == "stopped-answering" {
-        if let Some((Ok(last_ms), machine)) = why.split_once(' ').map(|(ms, machine)| (ms.parse(), machine)) {
-            return Some(Fault::StoppedAnswering(Silent::new(machine, last_ms)));
-        }
-    }
+    let (kind, rest) = text.split_once(' ').unwrap_or((text.as_str(), ""));
+    let why = || crate::textfmt::one_line(rest, 400);
     Some(match kind {
-        "turned-away" => Fault::TurnedAway(why),
-        "lost" => Fault::Lost(why),
+        "turned-away" => Fault::TurnedAway(why()),
+        "lost" => Fault::Lost(why()),
+        "stopped-answering" => Fault::StoppedAnswering(silent_of(job, rest)),
         // the word of another version too: what is not known is not started again
-        _ => Fault::MaybeBegun(why),
+        _ => Fault::StoppedAnswering(Silent { machine: machine_of(job), last_ms: None, began: HadBegun::NotKnown, why: why() }),
     })
+}
+
+/// The words behind `stopped-answering`: when, whether the job had begun, which machine, and on the next line why.
+fn silent_of(job: &Job, rest: &str) -> Silent {
+    let (first, why) = rest.split_once('\n').unwrap_or((rest, ""));
+    let mut words = first.splitn(3, ' ');
+    let (last, began, machine) = (words.next(), words.next(), words.next());
+    Silent {
+        machine: machine.filter(|name| !name.trim().is_empty()).map_or_else(|| machine_of(job), |name| crate::textfmt::one_line(name, 100)),
+        last_ms: last.and_then(|ms| ms.parse().ok()),
+        began: began.map_or(HadBegun::NotKnown, HadBegun::of_word),
+        why: crate::textfmt::one_line(why, 400),
+    }
+}
+
+fn machine_of(job: &Job) -> String {
+    remote::node_of(job).unwrap_or_else(|| "the other machine".to_string())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -411,15 +426,16 @@ pub struct AwayRun {
 
 impl AwayRun {
     fn blank(&self, state: &State) -> Done {
-        Done { seconds: state.duration_ms() / 1000, job: Some(self.job.code), ..Done::without_running(Final::Failed("it has no result".to_string())) }
+        Done { seconds: state.duration_ms() / 1000, job: Some(self.job.code), ..Done::without_running(Final::Lost("it has no result".to_string())) }
     }
 
     /// The end of a job whose answer counts, with the artifacts where the jobs after it look.
     fn settle(&self, state: &State, answer: &Answer) -> Done {
         let mut done = self.blank(state);
-        let (mut end, mut note) = match answer.exit {
-            Some(_) => outcome_of(answer.exit, &answer.report.to_string()),
-            None => (Final::Failed(if answer.stopped.is_empty() { "the job ended without an exit code".to_string() } else { crate::terminal::plain(&answer.stopped) }), String::new()),
+        let said = read_log(&self.job.log_path());
+        let Judged { mut end, without, basis } = match &answer.end {
+            Ended::Code(code) => outcome_of(Some(*code), &if answer.report.is_null() { String::new() } else { answer.report.to_string() }, &said.last),
+            Ended::Halted(halt) => Judged { end: halt.end(), without: Vec::new(), basis: Basis::default() },
         };
         let from = self.job.work().join(ci_ask::ART);
         if !answer.artifacts.is_empty() {
@@ -439,17 +455,16 @@ impl AwayRun {
         }
         let log = self.job.log_bytes();
         if log != answer.log_bytes {
-            note = format!("{note} (the log has {log} of {} bytes)", answer.log_bytes).trim_start().to_string();
+            done.note = format!("(the log has {log} of {} bytes)", answer.log_bytes);
         }
-        done.cache = ci_cache::cache_note(&read_log(&self.job.log_path()).about_caches, &answer.report);
+        done.cache = ci_cache::cache_note(&said.about_caches, &answer.report);
         let _ = self.job.remove_work("its files are in the folder of the run");
         crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
         // `azci wait CODE` reads the state of the job alone
-        if state.status == Status::Passed && end != Final::Passed {
+        if matches!(state.status, Status::Passed | Status::Partly) && !end.starts_the_next() {
             let _ = self.job.write_state(&State { status: Status::Failed, exit: Some(1), ..state.clone() });
         }
-        done.end = end;
-        done.note = note;
+        (done.end, done.without, done.basis) = (end, without, basis);
         done
     }
 
@@ -458,7 +473,7 @@ impl AwayRun {
         // a follower that still talks to the machine stops the job there, and without one the machine stops it after its lease
         let _ = self.job.request_cancel();
         // nor does a job without a usable result read as passed for `azci wait CODE`
-        if state.status == Status::Passed {
+        if matches!(state.status, Status::Passed | Status::Partly) {
             let _ = self.job.write_state(&State { status: Status::Lost, exit: None, ..state.clone() });
         }
         crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
@@ -476,11 +491,6 @@ impl Running for AwayRun {
         if let Some(fault) = fault_of(&self.job) {
             return match fault {
                 Fault::Lost(why) => self.lost(&state, why),
-                Fault::MaybeBegun(why) => {
-                    self.fault = Some(Fault::MaybeBegun(format!("{why} (job {})", self.job.code)));
-                    crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
-                    Some(self.blank(&state))
-                }
                 // its follower goes on asking: what the machine says later stands in the record as late
                 silent @ Fault::StoppedAnswering(_) => {
                     self.fault = Some(silent);
@@ -505,17 +515,17 @@ impl Running for AwayRun {
                 remote::revive(&self.store, &self.job);
                 None
             }
-            Status::Passed | Status::Failed => match ci_ask::judge(&self.ask, state.status.name(), state.exit, &self.job.work()) {
+            Status::Passed | Status::Partly | Status::Failed => match ci_ask::judge(&self.ask, state.status.name(), state.exit, &self.job.work()) {
                 Ok(answer) => Some(self.settle(&state, &answer)),
                 Err(why) => self.lost(&state, why),
             },
             Status::Cancelled if self.job.cancel_requested() => {
                 let mut done = self.blank(&state);
-                done.end = Final::Failed("it was cancelled".to_string());
+                done.end = Final::Cancelled;
                 Some(done)
             }
             Status::Cancelled => self.lost(&state, "the machine stopped the job".to_string()),
-            _ => self.lost(&state, "the job stopped reporting".to_string()),
+            Status::Lost | Status::Preparing | Status::Running => self.lost(&state, "the job stopped reporting".to_string()),
         }
     }
 

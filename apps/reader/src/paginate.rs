@@ -11,6 +11,10 @@
 //! READING POLICY ([`reading_policy`]: whole lines, widows and orphans, pictures and table rows
 //! kept whole), not the default plain slicing.
 
+#[cfg(test)]
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
 use std::sync::Arc;
 
 use azul::{
@@ -240,7 +244,10 @@ pub fn take_ready(msg: &mut RefAny) -> Option<ChapterReady> {
 mod tests {
     use azul::dom::Dom;
 
-    use super::*;
+    use super::{
+        leave_out::{leave_out, Needs},
+        *,
+    };
 
     #[test]
     fn a_page_of_text_never_ends_inside_a_line() {
@@ -266,15 +273,9 @@ mod tests {
             FontCacheSnapshot::empty(),
             ImageCacheSnapshot::empty(),
         );
-        // The lines need a font: a machine without one lays the text out as nothing. Like the
-        // layout tests, skip there, and fail where the CI says it has the fonts
-        // (`AZ_REQUIRE_TEST_FONTS=1`).
-        if pages.page_count() < 3 && std::env::var_os("AZ_REQUIRE_TEST_FONTS").is_none() {
-            eprintln!(
-                "skipped: the text made {} page(s): no system font on this machine \
-                 (AZ_REQUIRE_TEST_FONTS=1 makes this a failure)",
-                pages.page_count()
-            );
+        // The lines need a font: a machine without one lays the text out as nothing.
+        if pages.page_count() < 3 {
+            leave_out(Needs::Fonts, &format!("the text made {} page(s)", pages.page_count()));
             return;
         }
         assert!(pages.page_count() >= 3, "{} pages", pages.page_count());

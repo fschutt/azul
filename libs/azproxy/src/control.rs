@@ -30,6 +30,7 @@ use crate::{
     limits::Limits,
     plan::{Grant, Mode, Plan, Rollout},
     records::{self, Body, Entry, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
+    released::Database,
     store::Store,
 };
 
@@ -450,9 +451,14 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
 /// Sets the share of the visitors that gets a new version. Only a site in the mode staged takes one.
 fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
-    if let Some(dir) = site.version_dir(&rollout.new).filter(|_| rollout.percent > 0) {
-        may_go_live(&site, &dir).map_err(refusal_of)?;
+    let dir = site.version_dir(&rollout.new);
+    if let Some(dir) = dir.as_ref().filter(|_| rollout.percent > 0) {
+        may_go_live(&site, dir).map_err(refusal_of)?;
     }
+    let database = match dir.map(|dir| crate::app_database::database_of(&site, &dir)) {
+        Some(Database::OnAFile) => format!(" {}", crate::app_database::ON_A_FILE),
+        Some(Database::NotOnAFile) | None => String::new(),
+    };
     Plan::update(&site, |plan| {
         if plan.mode != Mode::Staged {
             return Err(Failure::new(exit::REFUSED, "record-mode", format!("{host} takes new versions at once (mode auto). Set the mode staged first: azproxy site mode {host} staged")));
@@ -464,8 +470,8 @@ fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, R
     })
     .map_err(refusal_of)?;
     Ok(match (rollout.percent, rollout.old) {
-        (100, _) => format!("site {host}: everyone gets the new version (100%)"),
-        (percent, _) => format!("site {host}: {percent}% of the visitors get the new version"),
+        (100, _) => format!("site {host}: everyone gets the new version (100%){database}"),
+        (percent, _) => format!("site {host}: {percent}% of the visitors get the new version{database}"),
     })
 }
 

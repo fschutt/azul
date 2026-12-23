@@ -74,7 +74,8 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, put: Put) -
 
 /// [`accept`] for a file that a peer sent ([`crate::catchup`]), which may take minutes. `publisher` is the one the site was pinned to when the
 /// file was asked for. When the site was taken away meanwhile, or made again for somebody else, the file is refused and no folder is made:
-/// a site with no pin takes the publisher of the first file it sees, and that would be whoever the peer lets speak.
+/// a site with no pin takes the publisher of the first file it sees, and that would be whoever the peer lets speak. That the peer has the version live
+/// does not say how its app keeps the database: only the release of the owner does ([`crate::released::Database`]).
 ///
 /// # Errors
 ///
@@ -83,7 +84,7 @@ pub fn accept_from_peer(store: &Store, limits: &Limits, now: u64, file: &Path, p
     if !store.root().is_dir() || crate::status::load_publisher(store)? != Some(publisher) {
         return Err(Failure::new(exit::REFUSED, "site-gone", "the site was taken away, or made again, while the file was on its way"));
     }
-    take_in(store, limits, now, file, Some(publisher), Put::Known)
+    take_in(store, limits, now, file, Some(publisher), Put::AsSet)
 }
 
 /// The root of the version in a signed file; `None` for one that does not open.
@@ -306,6 +307,11 @@ pub(crate) mod remote_push {
         say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
         remote.copy(file, &format!("{stage}/push.sdt"))?;
         say(err, "[3/3] the proxy checks the file and switches to it".to_string());
+        // Before the answer: it may be there although nobody hears it. Only the site that it goes to: the other hosts of the file are at no
+        // server yet, and a deploy brings them one by one.
+        for host in hosts.iter().filter(|host| site.is_none_or(|site| site == host.as_str())) {
+            crate::visitor::known::went_out(home, host)?;
+        }
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "push")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let note = pick(&output, "AZ-NOTE").unwrap_or_default();

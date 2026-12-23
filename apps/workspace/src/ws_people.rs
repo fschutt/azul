@@ -134,6 +134,7 @@ fn people(m: &Manager, app: &RefAny) -> Dom {
     if ws.workspace.people.is_empty() {
         children.push(muted(&t("azworkspace-people-empty")));
     }
+    children.push(crate::ws_team_ui::card_of(ws, app));
     children.extend(crate::ws_access_ui::cards(ws, app));
     let open = open_person(ws);
     let rows: Vec<Dom> = ws
@@ -214,6 +215,7 @@ pub(crate) fn person_card(ws: &Ws, app: &RefAny, address: &str) -> Dom {
     if let Some(to) = ws.groups_ui.role_ask {
         rows.push(role_question(ws, app, person, to));
     }
+    rows.extend(crate::ws_team_ui::of_person(ws, app, person));
     rows.push(muted(&t("azworkspace-people-groups")));
     let mut pills = Vec::new();
     for g in ws.workspace.groups_of(address, Closure::Effective, ws.today()) {

@@ -52,8 +52,10 @@ pub const MAX_STRANGERS: usize = 4;
 pub const STRANGER_IDLE_S: u64 = 30;
 /// How long (seconds) a submitter waits for the first answer of a box.
 pub const FRAME_WAIT_S: u64 = 120;
-/// How long (seconds) a submitter waits between two frames of a box that took the job and pulls its files.
-pub const START_WAIT_S: u64 = 3600;
+/// How long (seconds) a submitter waits between two words of a box that took the job and pulls its files. As long as the box works on it, it says so every
+/// `SAY_EVERY`: one that is silent for this long has stopped, and the job ends with "not known whether it began".
+pub const START_WAIT_S: u64 = 180;
+pub const SAY_EVERY: Duration = Duration::from_secs(30);
 /// The longest text a machine may say about itself (its system, its architecture, its version).
 pub const MAX_ABOUT: usize = 32;
 /// A job is valid for this long when it is signed.

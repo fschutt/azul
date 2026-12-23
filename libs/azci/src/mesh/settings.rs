@@ -399,7 +399,36 @@ fn words_of(value: &toml::Value, most: usize, good: &dyn Fn(&str) -> bool) -> Op
     (words.len() == items.len() && words.len() <= most).then_some(words)
 }
 
+/// The text of the `ci.toml` in `root`, for everything that reads this file; `None` when there is none. A file that is there and cannot be read,
+/// or is no TOML, is an error: somebody has set something in it, and nobody can say what.
+pub fn text_in(root: &Path) -> Result<Option<String>, String> {
+    let path = root.join("ci.toml");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        // a link to a file that is gone is there
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(&path).is_err() => return Ok(None),
+        Err(why) => return Err(format!("{}: {why}", path.display())),
+    };
+    match text.parse::<toml::Table>() {
+        Ok(_) => Ok(Some(text)),
+        Err(why) => Err(format!("{}: {why}", path.display())),
+    }
+}
+
 impl Settings {
+    /// What counts while the `ci.toml` cannot be read: nothing that the person may have asked to keep goes, and the keys stay where they are.
+    fn unread() -> Settings {
+        Settings {
+            keys: Some(KeysIn::File),
+            storage_when_full: Some(WhenFull::Fail),
+            jobs_keep_failed: Some(100),
+            jobs_runs_days: Some(3650),
+            logs_passed_minutes: Some(crate::log_keep::MOST_PASSED_MINUTES),
+            logs_failed_days: Some(crate::log_keep::MOST_FAILED_DAYS),
+            ..Settings::default()
+        }
+    }
+
     /// Whether the window posts a notification when a machine wants to join (on unless the file says false).
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn notifications_on(&self) -> bool {
@@ -427,23 +456,25 @@ impl Settings {
     }
 }
 
-/// The settings of this machine.
+/// The settings of this machine. A file that cannot be read is said, and then nothing of azci's is cleaned up ([`Settings::unread`]).
 pub fn load(store: &Store) -> Settings {
-    let path = file(store);
-    match fs::read_to_string(&path) {
-        Ok(text) => parse(&text, &path.display().to_string()),
-        Err(_) => Settings::default(),
+    match text_in(&store.root) {
+        Ok(Some(text)) => parse(&text, &file(store).display().to_string()),
+        Ok(None) => Settings::default(),
+        Err(why) => {
+            eprintln!("AzCI: {why}: no setting of this file counts, and nothing is cleaned up until it can be read");
+            Settings::unread()
+        }
     }
 }
 
 /// Where the person wants the keys of this machine. A `ci.toml` that is there and cannot be read may say `file`, so it does.
 #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub fn keys_choice(store: &Store) -> Option<KeysIn> {
-    let path = file(store);
-    match fs::read_to_string(&path) {
-        Ok(text) if text.parse::<toml::Table>().is_ok() => parse(&text, &path.display().to_string()).keys,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Ok(_) | Err(_) => Some(KeysIn::File),
+    match text_in(&store.root) {
+        Ok(Some(text)) => parse(&text, &file(store).display().to_string()).keys,
+        Ok(None) => None,
+        Err(_) => Settings::unread().keys,
     }
 }
 
@@ -558,17 +589,19 @@ pub fn with_value(text: &str, table: &str, key: &str, value: &str) -> String {
     out
 }
 
-/// Writes `key = value` into `[table]` of `ci.toml`. The file is written whole or not at all.
+/// Writes `key = value` into `[table]` of `ci.toml`. The file is written whole or not at all, one writer after the other, and a file that cannot be
+/// read stays as it is: whatever is in it would be lost.
 #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub fn set(store: &Store, table: &str, key: &str, value: &str) -> Result<(), String> {
     let path = file(store);
-    let before = fs::read_to_string(&path).unwrap_or_default();
-    let after = with_value(&before, table, key, value);
-    if after.parse::<toml::Table>().is_err() {
-        return Err(format!("{} would not be TOML after the change; nothing was written", path.display()));
-    }
-    fs::create_dir_all(&store.root).map_err(|e| format!("{}: {e}", store.root.display()))?;
-    crate::fsio::write_whole(&path, after)
+    crate::fsio::locked(&path, || {
+        let before = text_in(&store.root).map_err(|why| format!("{why}; nothing was written: mend this file or move it away first"))?.unwrap_or_default();
+        let after = with_value(&before, table, key, value);
+        if after.parse::<toml::Table>().is_err() {
+            return Err(format!("{} would not be TOML after the change; nothing was written", path.display()));
+        }
+        crate::fsio::write_whole(&path, after)
+    })
 }
 
 /// `20G`, `20480`, `512M`: a size in MiB. Whole numbers only; the unit is M (default) or G or T, also written MB, MiB, GB, GiB, TB, TiB.

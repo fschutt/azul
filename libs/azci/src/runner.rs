@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -17,7 +17,8 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    artifact_guard, compiled,
+    artifact_guard, cgroup, compiled,
+    end::Full,
     engine::Runtime,
     github, guest_ca,
     clock::now_ms,
@@ -27,7 +28,7 @@ use crate::{
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
     rights::{self, Asked, Origin},
-    secrets,
+    secrets::{self, Copied},
     tool_use::{self, Used},
 };
 
@@ -46,34 +47,132 @@ pub fn run_tool(command: &mut Command) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Why the engine is not ready for the steps of a job.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unready {
+    /// A compiler run took more than the job may have.
+    Full(Full, Preparing),
+    Failed(String),
+}
+
+/// The packages that were compiled for a job when it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preparing(pub String);
+
+impl Preparing {
+    /// The reason of the step that did not come to run.
+    pub fn text(&self, full: Full) -> String {
+        format!("{}, while preparing {}", full.text(), self.0)
+    }
+}
+
+/// For the commands that have no step to say it in.
+impl From<Unready> for String {
+    fn from(why: Unready) -> String {
+        match why {
+            Unready::Full(full, preparing) => preparing.text(full),
+            Unready::Failed(why) => why,
+        }
+    }
+}
+
 /// [`run_tool`] for a run of the engine: a new tag goes into the environment of the engine, its error output is passed on line by
-/// line, and the line of a host panic with that tag fails the run whatever the exit code.
-pub fn run_engine(command: &mut Command) -> Result<Vec<u8>, String> {
-    let name = command.get_program().to_string_lossy().into_owned();
-    let watch = host_panic::Watch::new()?;
-    watch.give(command);
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{name}: {e}"))?;
+/// line, and the line of a host panic with that tag fails the run whatever the exit code. It may hold as much memory as a step of the job
+/// (`limit_mb`), under the same limits of the kernel; `code` names their folder. `engine` makes the command, once for each try to start it.
+pub fn run_engine(engine: &dyn Fn() -> Command, code: &str, limit_mb: Option<u64>, preparing: &Preparing) -> Result<Vec<u8>, Unready> {
+    let name = engine().get_program().to_string_lossy().into_owned();
+    let failed = |why: String| Unready::Failed(format!("{name}: {why}"));
+    let watch = host_panic::Watch::new().map_err(Unready::Failed)?;
+    let started = in_a_group(code, limit_mb, &|group| {
+        let mut command = engine();
+        watch.give(&mut command);
+        crate::system::ends_with_us(&mut command);
+        if let Some(group) = group {
+            group.enter(&mut command)?;
+        }
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    });
+    let Started { mut child, group, said: _ } = started.map_err(|e| failed(e.to_string()))?;
     let errors = child.stderr.take().map(|err| {
         let watch = watch.clone();
         thread::spawn(move || watch.pass(err, std::io::stderr()))
     });
-    let mut out = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_end(&mut out);
+    let output = child.stdout.take().map(|mut stdout| {
+        thread::spawn(move || {
+            let mut out = Vec::new();
+            stdout.read_to_end(&mut out).map(|_| out)
+        })
+    });
+    let mut looked = Instant::now();
+    let mut full = None;
+    let status = loop {
+        if let Some(limit) = limit_mb.filter(|_| looked.elapsed() >= job_memory::LOOK_EVERY) {
+            looked = Instant::now();
+            if job_memory::used_mb(child.id()) > limit {
+                full = Some(Full::Memory(limit));
+                let _ = child.kill();
+                break child.wait();
+            }
+        }
+        match child.try_wait() {
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Ok(Some(status)) => break Ok(status),
+            Err(why) => break Err(why),
+        }
+    };
+    // the group ends first: a process that is left in it would hold the pipes open
+    let full = full.or(group.map(cgroup::Group::end).and_then(|end| end.full));
+    let out = output.map_or(Ok(Ok(Vec::new())), thread::JoinHandle::join);
+    // a line that does not come out on the screen is nothing that this depends on; one that was not read can be the one of a host panic
+    let errors = match errors.map_or(Copied::Whole, Copied::of) {
+        Copied::Whole | Copied::Unwritten(_) => None,
+        lost @ (Copied::Unread(_) | Copied::Ended) => lost.trouble(),
+    };
+    if let Some(full) = full {
+        return Err(Unready::Full(full, preparing.clone()));
     }
-    let status = child.wait().map_err(|e| format!("{name}: {e}"))?;
-    if let Some(errors) = errors {
-        let _ = errors.join();
+    if let Some(why) = errors {
+        return Err(failed(why));
     }
+    let status = status.map_err(|e| failed(e.to_string()))?;
     match watch.found() {
-        Some(reason) => Err(format!("{name}: {reason}")),
-        None if status.success() => Ok(out),
-        None => Err(format!("{name} failed ({status})")),
+        Some(reason) => Err(failed(reason)),
+        None if status.success() => match out {
+            Ok(out) => out.map_err(|e| failed(e.to_string())),
+            Err(_) => Err(failed("its output could not be read".to_string())),
+        },
+        None => Err(Unready::Failed(format!("{name} failed ({status})"))),
+    }
+}
+
+/// An engine that was started, and the limits of the kernel that it is in.
+struct Started {
+    child: Child,
+    group: Option<cgroup::Group>,
+    /// Lines for the log of the job: which limits hold, or why there are none.
+    said: Vec<String>,
+}
+
+/// Starts an engine inside a folder of its own in the cgroups of this machine, which it enters before it runs. Where there is none it starts
+/// without: the caller looks at its memory in both cases.
+fn in_a_group(code: &str, limit_mb: Option<u64>, start: &dyn Fn(Option<&cgroup::Group>) -> std::io::Result<Child>) -> std::io::Result<Started> {
+    let memory = limit_mb.map_or(cgroup::Memory::NoLimit, cgroup::Memory::Megabytes);
+    let made = match cgroup::Source::of_linux().map(|source| cgroup::make_with(&source, code, memory)) {
+        None => return Ok(Started { child: start(None)?, group: None, said: Vec::new() }),
+        Some(Err(why)) => return Ok(Started { child: start(None)?, group: None, said: vec![format!("azci: {}: {why}", cgroup::DIAGNOSTIC)] }),
+        Some(Ok(made)) => made,
+    };
+    match start(Some(&made)) {
+        Ok(child) => {
+            let said = made.lines();
+            Ok(Started { child, group: Some(made), said })
+        }
+        Err(e) => {
+            let mut said = vec![format!("azci: {}: the engine could not start inside {}: {e}; it runs on the node's own limits", cgroup::DIAGNOSTIC, made.dir.display())];
+            said.extend(made.end().notes);
+            Ok(Started { child: start(None)?, group: None, said })
+        }
     }
 }
 
@@ -201,17 +300,28 @@ pub(crate) fn shared_volumes(shared: &Path) -> Vec<String> {
     [folder("tmp", "/tmp"), folder("home", GUEST_HOME)].concat()
 }
 
+/// The memory that a job of this kind may use on this machine, in megabytes; `None` for no limit.
+fn memory_of(spec: &Spec) -> Result<Option<u64>, String> {
+    let asked = spec.variables.iter().rev().find(|(name, _)| name == job_memory::JOB_VARIABLE).map(|(_, value)| value.as_str());
+    job_memory::limit_mb(asked, std::env::var(job_memory::MACHINE_VARIABLE).ok().as_deref(), crate::plan::memory_mb())
+}
+
 /// Compiles bash and coreutils once, so that parallel jobs do not all do it
-/// (`true` is part of bash and would leave coreutils to them). From the registry, when the job does not run from the base.
-pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), String> {
+/// (`true` is part of bash and would leave coreutils to them). From the registry, when the job does not run from the base. The packages that the job
+/// names are compiled too: they are the code of others, so this run has the limits of a step.
+pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), Unready> {
     let spec = Spec {
         // over its input: the cat of the registry does not know what kind of file /dev/null is
         command: "cat < /dev/null".to_string(),
         trace: false,
         ..like.clone()
     };
-    let base = base_folder(store, &like.tools)?;
-    run_engine(&mut engine.command(&wasmer_args(None, &spec, base.as_ref()))).map(|_| ())
+    let base = base_folder(store, &like.tools).map_err(Unready::Failed)?;
+    let limit_mb = memory_of(like).map_err(Unready::Failed)?;
+    let names = like.packages.iter().map(|package| Path::new(package).file_name().filter(|_| !registry_name(package)).map_or(package.clone(), |name| name.to_string_lossy().into_owned()));
+    let preparing = Preparing(crate::terminal::plain(&["bash".to_string(), "coreutils".to_string()].into_iter().chain(names).collect::<Vec<_>>().join(", ")));
+    let args = wasmer_args(None, &spec, base.as_ref());
+    run_engine(&|| engine.command(&args), &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| ())
 }
 
 /// The top folder of the git checkout we are in.
@@ -576,12 +686,14 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let via = crate::door_guest::take(&job.work());
     // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
     if crate::native_linux::is_step(&job.spec().command) {
-        (state.status, state.exit, state.signal) = supervise_native(store, job, &hidden, channel.as_ref());
+        let ended = supervise_native(store, job, &hidden, channel.as_ref());
+        (state.status, state.exit, state.signal, state.full) = (ended.status, ended.exit, ended.signal, ended.full);
         return end_job(job, before, state, stream);
     }
     // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
     if crate::own_lane::is_command(job) {
-        (state.status, state.exit, state.signal) = crate::own_lane::supervise(store, job);
+        let ended = crate::own_lane::supervise(store, job);
+        (state.status, state.exit, state.signal, state.full) = (ended.status, ended.exit, ended.signal, ended.full);
         return end_job(job, before, state, stream);
     }
     // threads that copy the output into the log with the secrets blanked
@@ -590,12 +702,10 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let mut kept = Vec::new();
     // the tag of the engine run and the host panic its error output reports
     let mut watch: Option<host_panic::Watch> = None;
-    let memory = {
-        let spec = job.spec();
-        let asked = spec.variables.iter().rev().find(|(name, _)| name == job_memory::JOB_VARIABLE).map(|(_, value)| value.as_str());
-        job_memory::limit_mb(asked, std::env::var(job_memory::MACHINE_VARIABLE).ok().as_deref(), crate::plan::memory_mb())
-    };
+    let memory = memory_of(&job.spec());
     let limit_mb = memory.as_ref().ok().copied().flatten();
+    // the folder of the step in the cgroups of this machine, which the engine enters before it starts
+    let mut group: Option<cgroup::Group> = None;
     let child = engine.and_then(|engine| {
         memory?;
         let mut spec = job.spec();
@@ -655,36 +765,35 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         if let Some(via) = &via {
             crate::door_guest::lead(&mut args, via);
         }
-        let mut command = engine.command(&args);
-        if let Some(via) = &via {
-            let (name, word) = crate::door_guest::word(via);
-            command.env(name, word);
-        }
-        let errors = if spec.trace {
-            command
-                .env("RUST_LOG", crate::speculate::TRACE_FILTER)
-                .env("NO_COLOR", "1");
-            fs::File::create(job.trace_path())
-        } else {
-            log.try_clone()
-        };
+        let errors = if spec.trace { fs::File::create(job.trace_path()) } else { log.try_clone() };
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         // the tag of this run, in the environment of the engine only: the guest gets its variables as --env words
         let tagged = host_panic::Watch::new()?;
-        tagged.give(&mut command);
         watch = Some(tagged.clone());
-        crate::system::ends_with_us(&mut command);
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
         // which looks for the host panic of this run. The trace of a step can be gigabytes: its relay stops at a cap.
         let plain = hidden.is_empty() && !of_a_workflow && !spec.trace;
-        let out = if plain { Stdio::from(log.try_clone().map_err(|e| e.to_string())?) } else { Stdio::piped() };
-        let mut child = command
-            .stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() })
-            .stdout(out)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(failed)?;
+        let start = |group: Option<&cgroup::Group>| -> std::io::Result<Child> {
+            let mut command = engine.command(&args);
+            if let Some(via) = &via {
+                let (name, word) = crate::door_guest::word(via);
+                command.env(name, word);
+            }
+            if spec.trace {
+                command.env("RUST_LOG", crate::speculate::TRACE_FILTER).env("NO_COLOR", "1");
+            }
+            tagged.give(&mut command);
+            crate::system::ends_with_us(&mut command);
+            if let Some(group) = group {
+                group.enter(&mut command)?;
+            }
+            let out = if plain { Stdio::from(log.try_clone()?) } else { Stdio::piped() };
+            command.stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(out).stderr(Stdio::piped()).spawn()
+        };
+        let Started { mut child, group: entered, said } = in_a_group(&job.code.text(), limit_mb, &start).map_err(failed)?;
+        said.iter().for_each(|line| eprintln!("{line}"));
+        group = entered;
         let cap = spec.trace.then_some((crate::speculate::most_trace_bytes(), crate::speculate::TRACE_CUT));
         if let Some(out) = child.stdout.take() {
             relays.push(secrets::relay(out, log, blanks.clone(), None, None));
@@ -699,7 +808,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         }
         Ok(child)
     });
-    let mut over = None;
+    let mut full = None;
     (state.status, state.exit) = match child {
         Err(why) => {
             eprintln!("AzCI: {why}");
@@ -717,6 +826,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                     eprintln!("AzCI: {why}");
                     let _ = child.kill();
                     let _ = child.wait();
+                    full = Some(Full::Disk);
                     break (Status::Failed, None);
                 }
                 if job.cancel_requested() {
@@ -727,10 +837,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 if let Some(limit) = limit_mb.filter(|_| looked.elapsed() >= job_memory::LOOK_EVERY) {
                     looked = Instant::now();
                     if job_memory::used_mb(child.id()) > limit {
+                        // drop: a process that is gone by now needs no kill, and the wait after it takes its end
                         let _ = child.kill();
                         let _ = child.wait();
-                        over = Some(limit);
-                        break (Status::Failed, Some(137));
+                        full = Some(Full::Memory(limit));
+                        break (Status::Failed, None);
                     }
                 }
                 match child.try_wait() {
@@ -754,17 +865,28 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         }
     };
     // the whole error output is read before the job is judged: the line of a host panic may come last
-    for relay in relays {
-        let _ = relay.join();
+    let missing: Vec<String> = relays.into_iter().filter_map(|relay| Copied::of(relay).trouble()).collect();
+    let group = group.map(cgroup::Group::end);
+    for note in group.iter().flat_map(|end| &end.notes) {
+        eprintln!("{note}");
     }
-    if let Some(limit) = over {
-        eprintln!("{}", job_memory::sentence(limit));
+    let full = full.or(group.and_then(|end| end.full)).filter(|_| state.status != Status::Cancelled);
+    if let Some(full) = full {
+        if full != Full::Disk {
+            eprintln!("{}", job_memory::line(full));
+        }
+        // the engine can have ended with any code, also with 0 when the kernel ended another process of the step
+        (state.status, state.exit, state.signal, state.full) = (Status::Failed, None, None, Some(full));
     }
     let panic = watch.as_ref().and_then(host_panic::Watch::found);
     if let Some(reason) = &panic {
         eprintln!("AzCI: {}", String::from_utf8_lossy(&secrets::mask(reason.as_bytes(), &hidden)));
     }
     (state.status, state.exit) = host_panic::judge((state.status, state.exit), panic.as_deref());
+    if !missing.is_empty() && state.status != Status::Cancelled {
+        missing.iter().for_each(|why| eprintln!("AzCI: {why}"));
+        (state.status, state.exit, state.signal) = (Status::Failed, None, None);
+    }
     if let Some(channel) = &channel {
         channel.event(Kind::End, 0);
         channel.event(Kind::Exit, state.exit.map_or(-1, i64::from));
@@ -777,7 +899,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
 
 /// A native step: the program of the node's list runs in place of Wasmer. The ring gets `Start` with the name of the program, `End` and
 /// `Exit` as a step in Wasmer does, so the report shows the wall time and the exit of the step.
-fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option<&Channel>) -> (Status, Option<i32>, Option<i32>) {
+fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option<&Channel>) -> crate::native_linux::Done {
     let program = crate::native_linux::Step::parse(&job.spec().command).map(|step| step.program).unwrap_or_default();
     if let Some(channel) = channel {
         channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: metrics::program_name(&program, hidden) });
@@ -785,7 +907,7 @@ fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option
     let ended = crate::native_linux::supervise(store, job, hidden);
     if let Some(channel) = channel {
         channel.event(Kind::End, 0);
-        channel.event(Kind::Exit, ended.1.map_or(-1, i64::from));
+        channel.event(Kind::Exit, ended.exit.map_or(-1, i64::from));
     }
     ended
 }

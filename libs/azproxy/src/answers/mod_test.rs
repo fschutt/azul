@@ -303,9 +303,26 @@ fn a_write_to_one_row_leaves_the_answers_about_other_rows_alone() {
 #[test]
 fn a_database_that_only_we_write_to_is_not_asked_whether_somebody_else_did() {
     let answers = answers(1 << 20);
-    answers.set_watched(Watched::Ours);
+    answers.set_word(OwnersWord::OnlyOurs);
     assert!(answers.is_only_ours());
-    assert_eq!(answers.watched().longest(), Duration::from_secs(86_400));
+    assert_eq!(answers.oldest(OwnersWord::OnlyOurs), Duration::from_secs(86_400));
+    for text in ["the post", "the menu"] {
+        keep(&answers, text, 10, 1);
+        assert!(is_kept(&answers, text));
+    }
+    assert!(answers.take_old(10).is_empty());
+    // One in a minute is compared, so that a wrong word of the owner is found.
+    let ago = Instant::now().checked_sub(Duration::from_secs(3_600)).unwrap();
+    answers.lock().entries.values_mut().for_each(|entry| entry.at = ago);
+    let taken = answers.take_old(10);
+    let [(asked, _)] = &taken[..] else { panic!("one answer, not {}", taken.len()) };
+    assert!(answers.take_old(10).is_empty(), "the next one after a minute");
+    answers.came_again(asked, answers.written.now(), Again::Said(said(10)));
+    assert!(!answers.is_foreign_after(Duration::ZERO) && answers.is_only_ours());
+    answers.came_again(asked, answers.written.now(), Again::Said(said(11)));
+    assert!(answers.is_foreign_after(Duration::ZERO) && !answers.is_only_ours());
+    assert_eq!(answers.counts().word, OwnersWord::Disproved);
+    assert!(answers.counts().words((0, 0)).unwrap().contains("somebody else wrote"));
 }
 
 /// The count of all rows is asked for each time an answer is asked again, also when the page never wanted it.

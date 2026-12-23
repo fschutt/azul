@@ -48,9 +48,12 @@ fn state_of(standing: Standing) -> RunState {
         Standing::Running => RunState::Running,
         Standing::Passed => RunState::Passed,
         Standing::Unchanged => RunState::Unchanged,
+        Standing::Partly => RunState::Partly,
         Standing::Failed => RunState::Failed,
+        Standing::TimedOut => RunState::TimedOut,
         Standing::Cancelled => RunState::Cancelled,
         Standing::Skipped => RunState::Skipped,
+        Standing::LeftOut => RunState::LeftOut,
         Standing::Blocked => RunState::Blocked,
         Standing::Lost => RunState::Lost,
     }
@@ -70,6 +73,7 @@ fn run_of(run: RunRow) -> Run {
         started_at: run.started_ms / 1000,
         seconds: run.seconds,
         jobs: run.jobs.into_iter().map(job_of).collect(),
+        notes: run.notes,
     }
 }
 
@@ -81,7 +85,7 @@ impl RunsBackend for AzciRuns {
 
     fn steps(&self, code: &str) -> Result<Vec<RunStep>, RunsError> {
         let steps = runs_view::steps(&self.need()?, code);
-        Ok(steps.into_iter().map(|s| RunStep { label: s.label, state: state_of(s.standing), seconds: s.ms / 1000, code: s.code }).collect())
+        Ok(steps.into_iter().map(|s| RunStep { label: s.label, state: state_of(s.standing), seconds: s.ms / 1000, code: s.code, reason: s.reason }).collect())
     }
 
     fn log(&self, code: &str, most: u64) -> Result<String, RunsError> {

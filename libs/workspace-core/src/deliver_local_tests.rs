@@ -2,6 +2,10 @@
 //! its entry, copied to a stage folder on the server, installed from there, and the folder is
 //! removed at the end, also when the step fails. Nothing is sent when the file differs.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
 
 use azul_crypto::hash::{hash, HashAlg};
@@ -299,8 +303,9 @@ fn a_look_copies_nothing_and_reads_the_state_the_server_prints() {
 #[test]
 fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_checksum_error() {
     use std::process::Command;
-    // the script uses the tools of a Linux server; a computer without them (macOS) skips this test
+    // the script uses the tools of a Linux server
     if Command::new("sha256sum").arg("--version").output().map_or(true, |o| !o.status.success()) {
+        leave_out(Needs::ServerTools, "sha256sum");
         return;
     }
     let dir = TempDir::new("deliver-local-shell");

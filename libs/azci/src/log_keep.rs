@@ -156,7 +156,7 @@ pub fn ended_at(job: &Job, at: u64) -> Option<(bool, u64)> {
     let end = if state.ended_ms > 0 { state.ended_ms } else { last };
     match state.status {
         Status::Passed => Some((false, end)),
-        Status::Failed | Status::Cancelled => Some((true, end)),
+        Status::Failed | Status::Partly | Status::Cancelled => Some((true, end)),
         Status::Preparing | Status::Running | Status::Lost => (at.saturating_sub(last) > crate::retention::LOST_FOR_MS).then_some((true, last)),
     }
 }
@@ -407,7 +407,7 @@ pub fn keep_step(store: &Store, command: &str, log: &Path, exit: Option<i32>, si
     let _ = fs::remove_dir(job.work());
     let _ = crate::private::write(&job.dir.join("work-removed"), "a step of the native lane: its files are in the checkout\n");
     crate::private::create(&job.log_path()).and_then(|mut to| io::copy(&mut from, &mut to)).map_err(|e| format!("the log of the step: {e}"))?;
-    let state = State { status: Status::Failed, exit, signal, started_ms, ended_ms: now_ms() };
+    let state = State { status: Status::Failed, exit, signal, full: None, started_ms, ended_ms: now_ms() };
     job.write_state(&state).map_err(|e| format!("the state of the log of the step: {e}"))?;
     let policy = Policy::load(store).0;
     if let Some(Err(why)) = put_final(store, &job, &policy, true) {

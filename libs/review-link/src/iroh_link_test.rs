@@ -1,8 +1,12 @@
 //! The iroh link. What the engine's events become is plain data and is checked wherever libazul is linked. The transport itself needs the
 //! engine in the library: two endpoints on this machine (no relay) connect by ticket, exchange both kinds of frames, and
-//! the Mac's host and the phone's client pair and talk over them. A library without the engine (a stubbed one binds nothing) skips
-//! those tests and says so, unless AZ_REQUIRE_IROH_ENGINE is set, as it is on the runner: then a missing engine is a failure.
+//! the Mac's host and the phone's client pair and talk over them. With a library without the engine (a stubbed one binds nothing)
+//! those tests are red, unless the run lets them out by name (scripts/ci/leave_out.rs).
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::time::{Duration, Instant};
 
 use azul::iroh::{IrohEvent, IrohEventKind, IrohNearbyPeer, IrohPeerStats, IrohRelayMode};
@@ -110,7 +114,7 @@ fn a_neighbour_the_engine_lists_is_read_the_same_way() {
 
 #[test]
 fn an_advertised_text_is_part_of_what_is_bound_and_a_link_without_neighbours_has_none() {
-    let Ok(link) = IrohLink::bind(&IrohOptions { advertised: Some(advert_text()), ..IrohOptions::default() }) else {
+    let Some(link) = bind(&IrohOptions { advertised: Some(advert_text()), ..IrohOptions::default() }) else {
         return;
     };
     let mut discovery = link.discovery();
@@ -124,7 +128,7 @@ fn an_advertised_text_is_part_of_what_is_bound_and_a_link_without_neighbours_has
 fn an_app_can_extend_the_config_and_bind_it() {
     // the same key through `config` and `bind_config` is the same endpoint as through `bind`
     let key = [9u8; 32];
-    let Ok(first) = IrohLink::bind(&IrohOptions { secret_key: Some(key), ..IrohOptions::default() }) else {
+    let Some(first) = bind(&IrohOptions { secret_key: Some(key), ..IrohOptions::default() }) else {
         return;
     };
     let id = first.local_id();
@@ -170,13 +174,12 @@ fn quiet() -> IrohOptions {
     IrohOptions { local_discovery: false, ..IrohOptions::default() }
 }
 
-/// A bound link, or `None` when this libazul has no iroh engine (the test is skipped, or fails when the run says the engine must be there).
+/// A bound link, or `None` when this libazul has no iroh engine and the run lets such tests out.
 fn bind(options: &IrohOptions) -> Option<IrohLink> {
     match IrohLink::bind(options) {
         Ok(link) => Some(link),
         Err(why) => {
-            assert!(std::env::var_os("AZ_REQUIRE_IROH_ENGINE").is_none(), "this library has no iroh engine and the run says it must have: {why}");
-            eprintln!("iroh_link_test: no iroh engine in this libazul ({why}): the transport test is skipped");
+            leave_out(Needs::Iroh, &format!("this libazul has none ({why})"));
             None
         }
     }

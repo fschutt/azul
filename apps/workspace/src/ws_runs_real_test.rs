@@ -28,3 +28,13 @@ fn a_job_of_azci_is_a_run_with_its_log() {
     assert_eq!(real.log(&runs[0].code, 4).unwrap(), "two\n");
     assert_eq!(real.steps(&runs[0].code).unwrap(), Vec::new());
 }
+
+#[test]
+fn every_end_of_azci_has_a_state_of_its_own_and_only_a_pass_is_green() {
+    let states: Vec<RunState> = Standing::ALL.into_iter().map(state_of).collect();
+    assert!(RunState::ALL.iter().all(|state| states.iter().filter(|one| *one == state).count() == 1), "{states:?}");
+    for standing in Standing::ALL {
+        let green = matches!(standing, Standing::Passed | Standing::Unchanged);
+        assert_eq!(state_of(standing).level() == Some(azworkspace_core::checks::Level::Ok), green, "{standing:?}");
+    }
+}

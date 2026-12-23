@@ -448,7 +448,14 @@ fn refusal(rights: &dyn Rights, dir: &Path, runner: &str, name: &str) -> Option<
         Ok(true) => return outside(),
         Err(why) => return unread(why),
     }
-    match azworkspace_core::admin_model::look(dir, &azworkspace_core::limits::Limits::default()) {
+    let limits = azworkspace_core::limits::Limits::default();
+    // In a workspace that several people have the signed list decides, not what somebody wrote into the file of this computer.
+    let decides = |workspace| match azworkspace_core::team_file::load(dir) {
+        Ok(None) => Ok(workspace),
+        Ok(Some(file)) => crate::ws_team_work::signed_now(dir, file, &workspace),
+        Err(words) => Err(words),
+    };
+    match azworkspace_core::admin_model::look(dir, &limits).and_then(decides) {
         Ok(workspace) => workspace.lists_secret(name).then(outside).flatten(),
         Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
     }

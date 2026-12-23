@@ -1,3 +1,7 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use azul_storage::testing::TempDir;
 
 use super::*;
@@ -81,14 +85,15 @@ fn the_author_keys_are_taken_out_and_every_other_line_stays() {
     assert_eq!(strip_author_keys(plain), plain);
 }
 
-/// The script in Node (`AZL_TEST_NODE`, the pinned Node 22 of the lane) against a stub page: a new browser sees nothing, an old
+/// The script in Node (`node`, or the one that `AZL_TEST_NODE` names) against a stub page: a new browser sees nothing, an old
 /// one the bar in its language, a closed bar stays closed, and the WebAssembly probes are modules that a real engine accepts.
 #[test]
 fn the_script_runs_in_node_against_a_stub_page_and_a_closed_bar_stays_closed() {
-    let Some(node) = std::env::var_os("AZL_TEST_NODE") else {
-        eprintln!("AZL_TEST_NODE is not set: the Node run of the browser check is left out");
+    let node = std::env::var_os("AZL_TEST_NODE").unwrap_or_else(|| "node".into());
+    if std::process::Command::new(&node).arg("--version").output().is_err() {
+        leave_out(Needs::Node, "it does not start; AZL_TEST_NODE names another one");
         return;
-    };
+    }
     let dir = TempDir::new("sdt-browser-check");
     let server = dir.path().join("server.js");
     let client = dir.path().join("client.js");

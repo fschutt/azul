@@ -1,6 +1,10 @@
 //! The step cache against a fixture project in a folder of the test run: two jobs, a changed file, the scopes, the trust rules,
 //! the refusals of a save and the command.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 use crate::scratch::Scratch;
 
@@ -951,7 +955,7 @@ fn a_step_entry_is_signed_by_the_signer_process_and_believed_for_its_public_keys
     let base = folder("step-signer");
     let socket = base.join("run").join("signer.sock");
     if socket.as_os_str().len() > 100 {
-        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
         return;
     }
     let signing = Signing::generate().unwrap();

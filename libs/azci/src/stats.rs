@@ -24,6 +24,7 @@ use azul_crypto::{rng::OsRng, Rng};
 
 use crate::{
     clock::{now_ms, now_s},
+    end::Verdict,
     follow, fsio,
     job::{Job, Store},
     job_run::Report,
@@ -249,7 +250,11 @@ impl Counting {
         let hits = report.caches.iter().filter(|cache| cache.what.starts_with("hit") || cache.what.starts_with("restored")).count();
         let misses = report.caches.iter().filter(|cache| cache.what.starts_with("miss")).count();
         self.ended(&Ended {
-            end: if report.exit_code() == 0 { End::Passed } else { End::Failed },
+            end: match report.verdict() {
+                Verdict::Passed { .. } => End::Passed,
+                // the sums know two ends, and a job that ran in part is not one that passed
+                Verdict::Partly(_) | Verdict::Failed | Verdict::TimedOut | Verdict::NotRun | Verdict::Cancelled | Verdict::Lost => End::Failed,
+            },
             run_ms: self.run_ms(),
             wait_ms: self.wait_ms,
             cpu_ms: self.usage.0,

@@ -185,19 +185,15 @@ fn domains_are_unique_and_ascii_without_nul() {
     assert_eq!(LOG_RECORD_V1.as_str(), "azlin-log-record-v1");
 
     // The same three strings are in the contract's registry (S5's `signed.rs`), where the units
-    // propose them (DRIFT W1S15A-2). Skipped when that file is not next to this crate.
+    // propose them (DRIFT W1S15A-2).
     let signed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contract/src/signed.rs");
-    match fs::read_to_string(&signed) {
-        Ok(text) => {
-            for d in ALL_DOMAINS {
-                assert!(
-                    text.contains(&format!("\"{}\"", d.as_str())),
-                    "azlin-contract's signed.rs does not list {}",
-                    d.as_str()
-                );
-            }
-        }
-        Err(_) => eprintln!("SKIPPED: azlin-contract/src/signed.rs is not next to this crate"),
+    let text = fs::read_to_string(&signed).expect("azlin-contract/src/signed.rs lies next to this crate");
+    for d in ALL_DOMAINS {
+        assert!(
+            text.contains(&format!("\"{}\"", d.as_str())),
+            "azlin-contract's signed.rs does not list {}",
+            d.as_str()
+        );
     }
 }
 

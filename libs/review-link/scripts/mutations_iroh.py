@@ -2,13 +2,13 @@
 that a test over the real engine must notice.
 
 (file, old text, new text, what the change does). Run by mutate.py on a machine that has libazul (AZ_LINK_PATH, and the library
-path of the system) and the bindings; AZ_REQUIRE_IROH_ENGINE=1 makes a missing engine a failure, not a skipped test."""
+path of the system) and the bindings; a missing engine is a failure."""
 
 F = 'libs/review-link/src/iroh_link.rs'
 
 # the tests that must notice
 TEST = ["cargo", "test", "-p", "azlin-review-link", "--lib", "--features", "link-dynamic", "iroh_link"]
-ENV = {"AZ_REQUIRE_IROH_ENGINE": "1"}
+ENV = {}
 
 M = [
  (F,"delivery: Delivery::Latest(u8::try_from(event.track).unwrap_or(u8::MAX)),","delivery: Delivery::Latest(event.track as u8),","a track over 255 wraps round"),

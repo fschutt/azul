@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 use crate::scratch::Held;
 use crate::{
     clock::now_s,
+    end::Cause,
     job::{Job, Spec, Status, Store},
     mesh::listener::LetsIn,
     remote::{self, Late, Record},
@@ -1148,13 +1149,15 @@ async fn a_job_whose_answer_is_lost_may_have_begun_and_is_not_sent_again() {
     let (store, plain, _kept) = local_job("lost-answer-a", "other", "echo deploy", "x");
     follow_in(&setup(), &store, &plain).await.unwrap();
     assert_eq!(plain.state().status, Status::Lost, "{}", plain.log_tail(9));
-    assert!(plain.log_tail(9).contains("may have begun on other"), "{}", plain.log_tail(9));
+    assert!(plain.log_tail(9).contains("not known whether the job began there"), "{}", plain.log_tail(9));
     assert!(remote::ended(&plain) && !remote::needs_follower(&plain), "no later command sends it again");
 
     let (store, step, _kept) = workflow_job("lost-answer-b", "other", "echo deploy");
     follow_in(&setup(), &store, &step).await.unwrap();
     assert_eq!(step.state().status, Status::Lost);
-    assert!(fault_file(&step).starts_with("maybe-begun "), "{}", fault_file(&step));
+    let fault = fault_file(&step);
+    let words: Vec<&str> = fault.lines().next().unwrap().splitn(4, ' ').collect();
+    assert_eq!((words[0], words[2], words[3]), ("stopped-answering", "not-known", "other"), "{fault}");
     assert_eq!(asked.load(Ordering::SeqCst), 2, "one question for each job");
 }
 
@@ -1166,8 +1169,9 @@ async fn a_job_whose_files_are_too_many_has_not_passed_here() {
     let (store, job, _kept) = local_job("many-files-a", "other", "make all", "x");
     follow_in(&setup_of(home.clone(), keys::load_or_create(&home).unwrap(), Duration::from_secs(5)), &store, &job).await.unwrap();
     let state = job.state();
-    assert_eq!((state.status, state.exit), (Status::Failed, Some(3)), "{}", job.log_tail(9));
+    assert_eq!((state.status, state.exit), (Status::Partly, Some(3)), "{}", job.log_tail(9));
     assert!(job.log_tail(9).contains("none were taken"), "{}", job.log_tail(9));
+    assert!(job.left_out().unwrap().iter().all(|left| left.cause == Cause::FilesNotHere && left.what.contains("none were taken")), "{:?}", job.left_out());
 }
 
 #[cfg(unix)]
@@ -1183,8 +1187,9 @@ async fn a_file_that_cannot_be_written_to_the_folder_of_out_is_named_and_the_job
     remote::write(&job, &Record { node: name_of(&box_node), out: Some(copy_to.display().to_string()), ..Record::default() }).unwrap();
     follow_in(&setup_of(home, lap, Duration::from_secs(60)), &store, &job).await.unwrap();
     let state = job.state();
-    assert_eq!((state.status, state.exit), (Status::Failed, Some(3)), "{}", job.log_tail(9));
+    assert_eq!((state.status, state.exit), (Status::Partly, Some(3)), "{}", job.log_tail(9));
     assert!(job.log_tail(9).contains("result.txt"), "{}", job.log_tail(9));
+    assert_eq!(job.left_out().unwrap().len(), 1, "{:?}", job.left_out());
 }
 
 /// Two programs of the machine with the owner key change the list at the same moment: a machine that is taken out and one that comes in.
@@ -1568,8 +1573,8 @@ async fn a_workflow_job_gets_the_files_of_the_run_and_a_box_that_is_gone_is_told
     ended.unwrap();
     assert_eq!(orphan.state().status, Status::Lost);
     let fault = fault_file(&orphan);
-    let words: Vec<&str> = fault.splitn(3, ' ').collect();
-    assert_eq!((words[0], words[2]), ("stopped-answering", name_of(&box_node).as_str()), "{fault}");
+    let words: Vec<&str> = fault.lines().next().unwrap().splitn(4, ' ').collect();
+    assert_eq!((words[0], words[2], words[3]), ("stopped-answering", "yes", name_of(&box_node).as_str()), "{fault}");
     let last: u64 = words[1].parse().unwrap();
     assert!(crate::clock::now_ms().saturating_sub(last) < 120_000, "its last contact was during this test: {fault}");
 }

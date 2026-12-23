@@ -1,3 +1,7 @@
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{path::Path, process::Command};
 
 use super::*;
@@ -32,12 +36,11 @@ fn the_text_on_the_button_can_be_read_on_every_colour() {
     assert!(style(Some("#äää")).starts_with(":root{--accent:#1f5fbf"));
 }
 
-/// Runs `azl_harness.js` under node, with the database client of the relay when `client` names it. `None` when this computer has no node;
-/// `AZ_REQUIRE_NODE=1` makes that a failure, as in the tests of the site.
+/// Runs `azl_harness.js` under node, with the database client of the relay when `client` names it. `None` when this computer has no node
+/// and the run lets such tests out.
 fn harness(client: Option<&Path>) -> Option<String> {
     if Command::new("node").arg("--version").output().is_err() {
-        assert!(std::env::var_os("AZ_REQUIRE_NODE").is_none(), "AZ_REQUIRE_NODE is set and node does not start");
-        eprintln!("SKIPPED: node is not on this computer");
+        leave_out(Needs::Node, "node does not start");
         return None;
     }
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/visitor");

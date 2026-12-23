@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::{
     clock::seconds,
-    job::{Spec, Store},
+    job::{Spec, Status, Store},
     runner, secrets,
     shell::Shell,
     speculate::{conflict, most_trace_bytes, Change, Reads},
@@ -647,7 +647,7 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     steps.iter().try_for_each(|step| crate::rights::admit(crate::rights::Asked::By(crate::rights::Origin::Here), step))?;
     let work = stepwise::Workspace::new(store, &checkout, &like, "trace record")?;
     let records = record_steps(store, &work, &steps, &like, overhead)?;
-    work.finish(records.iter().all(|s| s.passed));
+    work.finish(if records.iter().all(|s| s.passed) { Status::Passed } else { Status::Failed });
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let path = out.join(FILE);
     let text = serde_json::to_string(&record_json(&records)).map_err(|e| e.to_string())?;

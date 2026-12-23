@@ -2,6 +2,10 @@
 //! against it: the script that runs on the server is run here with `sh`, `bash` and `timeout`, as
 //! the server runs it. The simulator speaks no TLS, so the look runs in its plain mode.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 
 use std::process::{Command, Stdio};
@@ -16,7 +20,11 @@ const USER: &str = "relay-user";
 const PASS: &str = "very-s3cret-pw";
 
 fn tools() -> bool {
-    ["bash", "timeout", "base64"].iter().all(|t| Command::new("sh").arg("-c").arg(format!("command -v {t} >/dev/null")).status().is_ok_and(|s| s.success()))
+    let missing: Vec<&str> = ["bash", "timeout", "base64"].into_iter().filter(|t| !Command::new("sh").arg("-c").arg(format!("command -v {t} >/dev/null")).status().is_ok_and(|s| s.success())).collect();
+    if !missing.is_empty() {
+        leave_out(Needs::ServerTools, &missing.join(" "));
+    }
+    missing.is_empty()
 }
 
 fn run_script(script: &str) -> String {

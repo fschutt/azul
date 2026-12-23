@@ -14,12 +14,21 @@ fn folder(name: &str) -> Scratch {
 
 const OWN: &str = "/system.slice/azci-node.service";
 
+/// The folder of all steps in `base`, as the kernel makes it: with the file that hands `controllers` down.
+fn all_in(base: &Path, controllers: &str) -> PathBuf {
+    let all = base.join(ALL_STEPS);
+    fs::create_dir_all(&all).unwrap();
+    fs::write(all.join("cgroup.subtree_control"), controllers).unwrap();
+    all
+}
+
 /// A node with these controllers handed down by the cgroup of azci, 16 GiB of memory and 8 cores.
 fn node(name: &str, controllers: &str) -> Held<Source> {
     let mount = folder(name);
     let base = mount.join(OWN.trim_start_matches('/'));
     fs::create_dir_all(&base).unwrap();
     fs::write(base.join("cgroup.subtree_control"), controllers).unwrap();
+    all_in(&base, controllers);
     let own = mount.join("proc-self-cgroup");
     fs::write(&own, format!("1:name=systemd:/x\n0::{OWN}\n")).unwrap();
     Held::new(Source { mount: mount.to_path_buf(), own, memory_mb: 16384, cores: 8 }, mount)
@@ -27,6 +36,10 @@ fn node(name: &str, controllers: &str) -> Held<Source> {
 
 fn base_of(source: &Source) -> PathBuf {
     source.mount.join(OWN.trim_start_matches('/'))
+}
+
+fn all_of(source: &Source) -> PathBuf {
+    base_of(source).join(ALL_STEPS)
 }
 
 fn read(dir: &Path, file: &str) -> String {
@@ -61,12 +74,13 @@ fn the_limits_of_a_node_are_three_quarters_of_its_memory_and_all_its_cores_but_o
 fn a_step_gets_a_folder_with_its_three_limits_and_enters_it_before_its_program_runs() {
     let source = node("three", "cpu memory pids\n");
     let group = make(&source, "abc-defg-hij").unwrap();
-    assert_eq!(group.dir, base_of(&source).join("azci-step-abc-defg-hij"));
+    assert_eq!(group.dir, all_of(&source).join("azci-step-abc-defg-hij"));
     assert_eq!(read(&group.dir, "memory.max"), (12288u64 << 20).to_string());
     assert_eq!(read(&group.dir, "pids.max"), "4096");
     assert_eq!(read(&group.dir, "cpu.max"), "700000 100000");
     assert!(group.lost.is_empty(), "{:?}", group.lost);
-    assert_eq!(group.lines(), [format!("azci: cgroup limits of the step: memory.max 12288 MiB, pids.max 4096, cpu.max 700 percent ({})", group.dir.display())]);
+    assert_eq!(group.lines(), [format!("azci: cgroup limits of the step: memory.max 12288 MiB, pids.max 4096, cpu.max 700 percent, memory.max 13926 MiB for all steps together ({})", group.dir.display())]);
+    assert_eq!(read(&all_of(&source), "memory.max"), (13926u64 << 20).to_string());
     // the program of the command writes its own number into the file of the folder before it starts
     let mut command = Command::new("true");
     group.enter(&mut command).unwrap();
@@ -78,9 +92,10 @@ fn a_step_gets_a_folder_with_its_three_limits_and_enters_it_before_its_program_r
 fn a_controller_that_the_cgroup_keeps_is_handed_down_and_the_folder_of_an_earlier_start_is_used_again() {
     let source = node("handed", "memory pids\n");
     // the earlier start with the same code left its folder
-    fs::create_dir_all(base_of(&source).join("azci-step-again")).unwrap();
+    fs::create_dir_all(all_of(&source).join("azci-step-again")).unwrap();
     let group = make(&source, "again").unwrap();
     assert_eq!(read(&base_of(&source), "cgroup.subtree_control"), "+cpu");
+    assert_eq!(read(&all_of(&source), "cgroup.subtree_control"), "+cpu");
     assert!(group.lost.is_empty(), "{:?}", group.lost);
     assert_eq!(read(&group.dir, "cpu.max"), "700000 100000");
 }
@@ -89,20 +104,20 @@ fn a_controller_that_the_cgroup_keeps_is_handed_down_and_the_folder_of_an_earlie
 fn a_limit_that_fails_to_write_is_named_with_its_reason_and_the_others_are_set() {
     let source = node("partly", "cpu memory pids\n");
     // a folder in place of the file: the write fails for every account
-    fs::create_dir_all(base_of(&source).join("azci-step-partly/memory.max")).unwrap();
+    fs::create_dir_all(all_of(&source).join("azci-step-partly/memory.max")).unwrap();
     let group = make(&source, "partly").unwrap();
     assert_eq!(group.set, ["pids.max 4096", "cpu.max 700 percent"]);
     assert_eq!(group.lost.len(), 1, "{:?}", group.lost);
     assert!(group.lost[0].starts_with("memory.max: "), "{:?}", group.lost);
     let lines = group.lines();
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].contains("pids.max 4096, cpu.max 700 percent"), "{lines:?}");
+    assert!(lines[0].contains("pids.max 4096, cpu.max 700 percent, memory.max 13926 MiB for all steps together"), "{lines:?}");
     assert!(lines[1].starts_with("azci: no cgroup limit: memory.max: "), "{lines:?}");
     // a node that fails to tell its memory says so, and sets the rest
     let mut unknown = node("unknown-memory", "cpu memory pids\n");
     unknown.memory_mb = 0;
     let group = make(&unknown, "x").unwrap();
-    assert_eq!(group.lost, ["memory: the memory of this node is unknown"]);
+    assert_eq!(group.lost, ["memory of all steps together: the memory of this node is unknown", "memory: the memory of this node is unknown"]);
     assert!(!group.dir.join("memory.max").exists());
 }
 
@@ -134,8 +149,7 @@ fn the_diagnostic_names_the_reason_for_each_way_that_leaves_every_limit_unset() 
     assert!(!base_of(&closed).parent().unwrap().join("cgroup.subtree_control").exists());
     // a file stands where the folder of the step goes
     let sealed = node("sealed", "cpu memory pids\n");
-    let base = base_of(&sealed);
-    fs::write(base.join("azci-step-sealed"), "a file stands where the folder goes").unwrap();
+    fs::write(all_of(&sealed).join("azci-step-sealed"), "a file stands where the folder goes").unwrap();
     let why = make(&sealed, "sealed").unwrap_err();
     assert!(why.contains("azci-step-sealed") && why.contains("Delegate=yes"), "{why}");
 }
@@ -147,7 +161,7 @@ fn the_name_of_the_folder_holds_the_letters_digits_and_dashes_of_the_code_only()
     assert_eq!(clean(&"a".repeat(200)).len(), MOST_NAME);
     let source = node("name", "cpu memory pids\n");
     let group = make(&source, "../escape").unwrap();
-    assert_eq!(group.dir, base_of(&source).join("azci-step-escape"));
+    assert_eq!(group.dir, all_of(&source).join("azci-step-escape"));
 }
 
 #[test]
@@ -155,14 +169,58 @@ fn the_end_of_a_step_tells_what_the_kernel_did_and_asks_the_kernel_to_end_what_i
     let source = node("end", "cpu memory pids\n");
     let group = make(&source, "end").unwrap();
     let dir = group.dir.clone();
-    fs::write(dir.join("memory.events"), "low 0\nhigh 0\nmax 4\noom 2\noom_kill 2\n").unwrap();
+    fs::write(dir.join("memory.events.local"), "low 0\nhigh 0\nmax 4\noom 2\noom_kill 2\n").unwrap();
     fs::write(dir.join("memory.peak"), "3221225472\n").unwrap();
     // the folder of a fake cgroup keeps its files, so it stays, and the line says why
-    let notes = group.end();
-    assert_eq!(notes[0], "azci: the kernel ended 2 process(es) of the step at its memory limit");
+    let GroupEnd { full, notes } = group.end();
+    assert_eq!(full, Some(Full::Memory(12288)));
+    assert_eq!(notes[0], "azci: it used more than 12 GB of memory and was ended");
     assert_eq!(notes[1], "azci: the step held at most 3072 MiB of memory");
     assert!(notes[2].starts_with(&format!("azci: the folder {} stays: ", dir.display())), "{notes:?}");
     assert_eq!(read(&dir, "cgroup.kill"), "1");
+}
+
+#[test]
+fn the_memory_of_the_step_of_all_steps_and_of_the_machine_are_three_reasons() {
+    let ended = |name: &str, memory: Memory, step: &str, before: &str, after: &str| {
+        let source = node(name, "cpu memory pids\n");
+        fs::write(all_of(&source).join("memory.events.local"), before).unwrap();
+        let group = make_with(&source, "why", memory).unwrap();
+        fs::write(group.dir.join("memory.events.local"), step).unwrap();
+        fs::write(all_of(&source).join("memory.events.local"), after).unwrap();
+        group.end().full
+    };
+    let own = Memory::Megabytes(4096);
+    assert_eq!(ended("full-none", own, "oom 0\noom_kill 0\n", "oom 0\n", "oom 0\n"), None);
+    assert_eq!(ended("full-own", own, "oom 1\noom_kill 1\n", "oom 0\n", "oom 0\n"), Some(Full::Memory(4096)));
+    assert_eq!(ended("full-all", own, "oom 0\noom_kill 1\n", "oom 2\n", "oom 3\n"), Some(Full::MemoryTogether(13926)));
+    // what all steps used up before this one began is not its reason
+    assert_eq!(ended("full-machine", own, "oom 0\noom_kill 1\n", "oom 2\n", "oom 2\n"), Some(Full::MemoryOfMachine));
+    // a step without a limit of its own cannot have reached it
+    assert_eq!(ended("full-free", Memory::NoLimit, "oom 0\noom_kill 1\n", "oom 0\n", "oom 1\n"), Some(Full::MemoryTogether(13926)));
+}
+
+#[test]
+fn a_step_in_wasmer_gets_the_memory_of_its_job_and_one_without_a_limit_has_that_of_all_steps_only() {
+    let source = node("wasm", "cpu memory pids\n");
+    let group = make_with(&source, "engine", Memory::Megabytes(4096)).unwrap();
+    assert_eq!(read(&group.dir, "memory.max"), (4096u64 << 20).to_string());
+    assert_eq!(group.set, ["memory.max 4096 MiB", "pids.max 4096", "cpu.max 700 percent"]);
+    let free = make_with(&source, "free", Memory::NoLimit).unwrap();
+    assert!(!free.dir.join("memory.max").exists());
+    assert_eq!((free.set.clone(), free.lost.clone()), (vec!["pids.max 4096".to_string(), "cpu.max 700 percent".to_string()], Vec::new()));
+    // both are in the folder that holds all steps, and azci is not
+    assert_eq!((group.dir.parent(), free.dir.parent()), (Some(all_of(&source).as_path()), Some(all_of(&source).as_path())));
+}
+
+#[test]
+fn a_node_whose_steps_cannot_share_a_limit_says_so_and_each_step_keeps_its_own() {
+    let source = node("alone", "cpu memory pids\n");
+    fs::remove_file(all_of(&source).join("cgroup.subtree_control")).unwrap();
+    let group = make(&source, "x").unwrap();
+    assert_eq!(group.dir, base_of(&source).join("azci-step-x"));
+    assert_eq!(read(&group.dir, "memory.max"), (12288u64 << 20).to_string());
+    assert!(group.lost.len() == 1 && group.lost[0].starts_with("memory of all steps together: "), "{:?}", group.lost);
 }
 
 #[test]
@@ -183,22 +241,27 @@ fn a_unit_with_a_subgroup_for_azci_gives_the_folders_of_the_steps_the_cgroup_abo
     let leaf = above.join("azci");
     fs::create_dir_all(&leaf).unwrap();
     fs::write(above.join("cgroup.subtree_control"), "cpu memory pids\n").unwrap();
+    all_in(&above, "cpu memory pids\n");
     // azci runs in the subgroup: its processes are there, and a request for controllers is refused (a folder stands in place of the file)
     fs::create_dir(leaf.join("cgroup.subtree_control")).unwrap();
     let own = mount.join("proc-self-cgroup");
     fs::write(&own, "0::/azci.service/azci\n").unwrap();
     let source = Source { mount: mount.clone(), own, memory_mb: 16384, cores: 8 };
     let group = make(&source, "above").unwrap();
-    assert_eq!(group.dir, above.join("azci-step-above"));
+    assert_eq!(group.dir, above.join(ALL_STEPS).join("azci-step-above"));
     assert!(group.lost.is_empty(), "{:?}", group.lost);
     assert_eq!(read(&group.dir, "pids.max"), "4096");
     assert_eq!(look(&source).unwrap(), format!("{} hands down cpu memory pids and takes folders from this user", above.display()));
+    // the systemd of Ubuntu 22.04 gives a user no cpu: the cgroup above is still the better one, and the text names what it lacks
+    fs::write(above.join("cgroup.subtree_control"), "memory pids\n").unwrap();
+    let why = look(&source).unwrap_err();
+    assert!(why.starts_with(&format!("{} hands down memory pids, and cpu are missing", above.display())), "{why}");
     // the cgroup above refuses too: the folders go to the cgroup of azci, and the diagnostic names what it lacks
     fs::remove_file(above.join("cgroup.subtree_control")).unwrap();
     fs::create_dir(above.join("cgroup.subtree_control")).unwrap();
     let why = make(&source, "refused").unwrap_err();
     assert!(why.contains(&leaf.display().to_string()) && why.contains("does not hand it to its children"), "{why}");
-    assert!(!above.join("azci-step-refused").exists());
+    assert!(!above.join("azci-step-refused").exists() && !above.join(ALL_STEPS).join("azci-step-refused").exists());
     // a cgroup directly below the mount is the top of the tree: the cgroup above it is the mount itself, and the folders stay with the cgroup of azci
     let own = mount.join("proc-root");
     fs::write(&own, "0::/azci.service\n").unwrap();

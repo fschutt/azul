@@ -281,10 +281,13 @@ fn read_all_histories(data: &mut RefAny, info: &mut CallbackInfo) {
 /// The answer to the leave request; nothing waits on it.
 pub(crate) extern "C" fn on_left(data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
     let name = match reply_parts(data) {
-        Some((mut app, _)) => {
-            let name = app.downcast_ref::<MeetState>().map(|s| s.name.clone());
-            name.unwrap_or_default()
-        }
+        Some((mut app, _)) => match app.downcast_mut::<MeetState>() {
+            Some(mut s) => {
+                closing::told(&mut s);
+                s.name.clone()
+            }
+            None => String::new(),
+        },
         None => String::new(),
     };
     match http_answer(result) {

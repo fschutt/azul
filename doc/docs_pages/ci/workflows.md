@@ -14,7 +14,11 @@ A job that passed on the node with the same workflow, the same files, tools and 
 
 A job goes to the node that holds a directory cache for it, else to the node that ran it last, else to the node with the most room. The job with the longest chain of jobs behind it starts first. A job that a machine turned away goes to another one. A job that had begun on a machine that stops answering for three minutes has failed, and so has the run: it does not start again by itself. When the machine comes back, `azci status CODE` shows what it says of the job as late, and the end of the job stays as it is.
 
-A job is skipped, and the summary at the end says why, when it publishes, reads what only GitHub has, needs a tool the store lacks, or needs a machine of another system.
+A step that sends something out (a release, a package, a signature) is left out, and the other steps of its job run. The job ends as `partly`, the run names what it left out, and the exit code is 3. A step that belongs to GitHub alone gets a line in [azci.json](/ci/docs/azci-json) (`pass_without`), and the job passes without it.
+
+A job is left out, and the run names it with its reason, when it reads what only GitHub has, needs a tool the store lacks, or needs a machine of another system.
+
+A step that uses more memory than the job may have ends red as `out of memory`. On Linux all steps of a machine together get 85 percent of its memory.
 
 ## Set up
 
@@ -48,7 +52,7 @@ Judge a file for a manual run with an input:
 azci check .github/workflows/ci.yml --event workflow_dispatch --input run_mode=deploy
 ```
 
-A job or step whose `if` is false for that run is left out, and the report says how many.
+A job or step whose `if` is false for that run is skipped, and the report says how many.
 
 Show where each job would go, and why:
 
@@ -136,7 +140,7 @@ azci job .github/workflows/ci.yml test
 azci job .github/workflows/ci.yml test --assume build=./build-out
 ```
 
-The jobs it waits for are assumed done, and a step that publishes is skipped. `--keep-going` runs the later steps after a failure.
+The jobs it waits for are assumed done, and a step that publishes is left out: the job ends with 3 and the word `partly`. `--keep-going` runs the later steps after a failure.
 
 See what a workflow uses, or write its jobs as scripts:
 
@@ -156,7 +160,7 @@ azci export .github/workflows/ci.yml --dir scripts --job test
 - `azci inventory FILE.yml`: jobs, longest chain, programs, actions.
 - `azci export FILE.yml --dir D --job ID`: scripts of the Linux cells, and `D/steps.txt` with a line for each job.
 
-Exit codes of `azci run ci:push` and of `azci watch RUN`: 0 when every job passed, 1 when a job failed, a result was lost or a file you asked for did not arrive, 3 when a job is left unrun, 130 when the run was cancelled.
+Exit codes of `azci job`, `azci run ci:push` and `azci watch RUN`: 0 when everything passed, 1 when something failed, ran out of its time or was lost, or a file you asked for did not arrive, 3 when a step or a job was left out or could not run here, 130 when it was cancelled.
 
 ## Limits
 

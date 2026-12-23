@@ -16,8 +16,9 @@ use std::{
 
 use crate::{
     ci_remote::{self, Parts},
-    ci_run::{Fault, Silent},
+    ci_run::Fault,
     clock::{now_ms, now_s},
+    end::{self, Agreed, Cause, HadBegun, Left, Silent},
     job::{Job, State, Status, Store},
     refusal::{self, Refusal},
     remote::{self, Late, Record},
@@ -38,8 +39,8 @@ use super::{
     util::Home,
 };
 
-/// The exit code of a job that passed on the box and whose files are not all here.
-const FILES_NOT_HERE_EXIT: i32 = 3;
+/// The most files that did not come and that the list of the job names one by one; the log names all of them.
+const MOST_NAMED: usize = 1000;
 
 /// What the follower takes from the machine: the folder of the mesh files, the key, and how it looks for the box.
 pub struct Setup {
@@ -140,7 +141,7 @@ fn end(job: &Job, status: Status, exit: Option<i32>, line: Option<&str>) {
 /// The end of a job that says nothing about the job: a workflow run reads the fault, and only a job that never began goes elsewhere.
 fn end_fault(job: &Job, fault: &Fault, status: Status, exit: Option<i32>) {
     ci_remote::note_fault(job, fault);
-    end(job, status, exit, Some(fault.text()));
+    end(job, status, exit, Some(&fault.text()));
 }
 
 fn note(job: &Job, record: &mut Record, text: &str) {
@@ -205,7 +206,9 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
         }
     };
     let tools: Vec<(String, PathBuf)> = spec.tools.iter().map(|used| (used.digest.clone(), crate::tool_use::blob(store, used))).collect();
-    let asked = std::cell::Cell::new(false);
+    // when the box was asked to start the job: from then on it may have begun
+    let asked = std::cell::Cell::new(None);
+    let not_known = |why: String| Fault::StoppedAnswering(Silent { machine: target.name.clone(), last_ms: asked.get(), began: HadBegun::NotKnown, why });
     let sending = async {
         let never = |why: String| (Begun::No, format!("{}: {why}", target.name));
         // a machine that was taken out of the network meanwhile gets no file: the call below looks at the list again
@@ -220,9 +223,9 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
             let key = seal::ask_key(&link, &setup.identity.id_text(), &box_keys).await.map_err(never)?;
             Some(Secrets { key, pack: &setup.secrets })
         };
-        asked.set(true);
+        asked.set(Some(now_ms()));
         // should this program end before the answer is here, whoever looks at the job reads that it may have begun
-        ci_remote::note_fault(job, &Fault::MaybeBegun("the program that sent it ended before the machine answered".to_string()));
+        ci_remote::note_fault(job, &not_known("the program that sent it ended before the machine answered".to_string()));
         let started = client::start_sealed(&link, &setup.identity, blob_store, Files { manifest, paths, tools }, &spec, now_s(), secrets).await;
         link.close();
         started.map(|code| (code, keeper)).map_err(|SubmitError { why, begun }| (begun, why))
@@ -232,7 +235,7 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
         () = cancel_asked(job) => {
             ci_remote::forget_fault(job);
             let line = format!("cancelled while it was sent to {}, where it may have begun", target.name);
-            end(job, Status::Cancelled, None, asked.get().then_some(line.as_str()));
+            end(job, Status::Cancelled, None, asked.get().map(|_| line.as_str()));
             return Start::Ended;
         }
     };
@@ -253,8 +256,7 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
         }
         // nobody knows how it ends there, and nobody starts it a second time by himself
         Err((Begun::Maybe | Begun::NotKnown, why)) => {
-            let line = format!("{why}. The job may have begun on {} and is not started again by itself", target.name);
-            end_fault(job, &Fault::MaybeBegun(line), Status::Lost, None);
+            end_fault(job, &not_known(why), Status::Lost, None);
             Start::Ended
         }
     }
@@ -301,15 +303,15 @@ async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, calle
             }
             Err(Follow::Broken(why)) => {
                 if last_answer.elapsed() > setup.give_up {
-                    let silent = format!("{} did not answer for {} s ({why})", target.name, setup.give_up.as_secs());
+                    let text = format!("{} did not answer for {} s ({why})", target.name, setup.give_up.as_secs());
                     if !ci_remote::is_one(job) {
-                        note(job, record, &format!("{silent}; `azci status {}` asks it again", job.code));
+                        note(job, record, &format!("{text}; `azci status {}` asks it again", job.code));
                         return;
                     }
-                    note(job, record, &silent);
+                    note(job, record, &text);
                     // the run ends the job now: a written end keeps every later command from following it again
                     let last_ms = now_ms().saturating_sub(u64::try_from(last_answer.elapsed().as_millis()).unwrap_or(u64::MAX));
-                    end_fault(job, &Fault::StoppedAnswering(Silent::new(&target.name, last_ms)), Status::Lost, None);
+                    end_fault(job, &Fault::StoppedAnswering(Silent { machine: target.name.clone(), last_ms: Some(last_ms), began: HadBegun::Yes, why }), Status::Lost, None);
                     hear_late(setup, job, record, caller, target, &code).await;
                     return;
                 }
@@ -356,7 +358,8 @@ pub(super) async fn late_word(setup: &Setup, caller: &Caller, target: &Target, c
     Ok(match state.status {
         JobStatus::Running | JobStatus::Cancelled => Late::Stopped { at_ms },
         JobStatus::Passed => Late::Ended { status: Status::Passed, exit, at_ms },
-        JobStatus::Partly | JobStatus::Failed => Late::Ended { status: Status::Failed, exit, at_ms },
+        JobStatus::Partly => Late::Ended { status: Status::Partly, exit, at_ms },
+        JobStatus::Failed => Late::Ended { status: Status::Failed, exit, at_ms },
         JobStatus::Lost => Late::Ended { status: Status::Lost, exit, at_ms },
         JobStatus::NotKnown => Late::NotKnown { at_ms },
     })
@@ -414,7 +417,7 @@ fn end_of(status: JobStatus, exit: Option<i32>, missing: &[String]) -> (Status, 
     let bad = exit.filter(|code| *code != 0);
     match status {
         JobStatus::Passed if missing.is_empty() => (Status::Passed, exit),
-        JobStatus::Passed | JobStatus::Partly => (Status::Failed, bad.or(Some(FILES_NOT_HERE_EXIT))),
+        JobStatus::Passed | JobStatus::Partly => (Status::Partly, bad.or(Some(i32::from(end::LEFT_OUT_EXIT)))),
         JobStatus::Failed => (Status::Failed, bad),
         JobStatus::Cancelled => (Status::Cancelled, bad),
         JobStatus::Lost => (Status::Lost, bad),
@@ -425,6 +428,7 @@ fn end_of(status: JobStatus, exit: Option<i32>, missing: &[String]) -> (Status, 
 /// The job has ended on the box: the state says how, after the files it wrote are here.
 fn finish(job: &Job, record: &Record, outcome: &Outcome) {
     let mut missing = outcome.missing.clone();
+    let mut left = Vec::new();
     if let Some(dir) = &record.out {
         missing.extend(copy_out(job, Path::new(dir), &outcome.written));
     }
@@ -434,13 +438,41 @@ fn finish(job: &Job, record: &Record, outcome: &Outcome) {
     let exit = outcome.exit.and_then(|exit| i32::try_from(exit).ok());
     // the answer to a workflow job is judged before the job reads as passed for anybody
     if ci_remote::is_one(job) && matches!(outcome.status, JobStatus::Passed | JobStatus::Partly | JobStatus::Failed) {
-        if let Err(why) = crate::ci_ask::judge(&crate::ci_ask::digest_of(&job.spec().command), outcome.status.word(), exit, &job.work()) {
-            end_fault(job, &Fault::Lost(why), Status::Lost, None);
-            return;
+        match crate::ci_ask::judge(&crate::ci_ask::digest_of(&job.spec().command), outcome.status.word(), exit, &job.work()) {
+            // an answer whose report cannot be read is a failure (`Answer::status`) and has nothing to name here
+            Ok(answer) => left.extend(end::of_report(&answer.report).map_or_else(|_| Vec::new(), |verdict| verdict.left().to_vec())),
+            Err(why) => {
+                end_fault(job, &Fault::Lost(why), Status::Lost, None);
+                return;
+            }
         }
     }
     let (status, exit) = end_of(outcome.status, exit, &missing);
+    if status == Status::Partly {
+        left.extend(files_not_here(&missing));
+        if left.is_empty() {
+            left.push(files_left("the machine does not say what was left out".to_string()));
+        }
+        // before the state, as `azci job` does it: whoever sees the end finds the list
+        if let Err(why) = job.note_left_out(&left) {
+            end(job, Status::Failed, exit, Some(&format!("what is not here could not be written down: {why}")));
+            return;
+        }
+    }
     end(job, status, exit, None);
+}
+
+/// The files that did not come, for the list of what was left out.
+fn files_not_here(missing: &[String]) -> Vec<Left> {
+    let mut left: Vec<Left> = missing.iter().take(MOST_NAMED).cloned().map(files_left).collect();
+    if missing.len() > MOST_NAMED {
+        left.push(files_left(format!("{} more files, the log names them", missing.len() - MOST_NAMED)));
+    }
+    left
+}
+
+fn files_left(what: String) -> Left {
+    Left { number: None, step: String::new(), cause: Cause::FilesNotHere, what, agreed: Agreed::No }
 }
 
 /// The files the job wrote, copied to the folder `--out` named; a line for each file that could not be. A link is left in the work folder and named

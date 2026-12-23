@@ -1419,7 +1419,7 @@ impl Server {
         talk.say(&Said::Accepted).await.map_err(s)?;
         self.say(&format!("job from {}: {}", member.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));
         let not_begun = |why: String| Said::Failed { why, begun: Begun::No };
-        let files = match self.take_files(&session.link, &job.tree, &spec).await {
+        let files = match saying(talk, self.take_files(&session.link, &job.tree, &spec)).await {
             Ok(files) => files,
             Err(why) => {
                 self.say(&format!("the job's files did not come: {why}"));
@@ -1435,12 +1435,11 @@ impl Server {
         }
         let started = {
             let (blob_store, exec, sender) = (self.blobs.clone(), self.exec.clone(), sender.clone());
-            tokio::task::spawn_blocking(move || {
+            let starting = tokio::task::spawn_blocking(move || {
                 let mut fill = |work: &Path| blobs::materialize(&files, &blob_store, work);
                 exec.start_with(&spec, &secrets, &sender, &mut fill)
-            })
-            .await
-            .map_err(s)?
+            });
+            saying(talk, starting).await.map_err(s)?
         };
         let mut running = match started {
             Ok(running) => running,
@@ -1713,6 +1712,20 @@ struct Tail {
     ends_with_connection: bool,
     /// The log goes once a second and compressed.
     pack: bool,
+}
+
+/// Does `work` for a machine that waits, and says every `SAY_EVERY` that this one is still at it.
+async fn saying<T>(talk: &mut Talk, work: impl std::future::Future<Output = T>) -> T {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            () = tokio::time::sleep(SAY_EVERY) => {
+                // drop: what this machine does goes on; the next word of the job finds out whether the other one is still there
+                let _ = talk.say(&Said::Accepted).await;
+            }
+        }
+    }
 }
 
 /// What a box says of a job: that it runs, or how it ended.

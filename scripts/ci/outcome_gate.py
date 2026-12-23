@@ -5,7 +5,7 @@
   ... --exact                                                    REV itself is the base (the CI has no older commits to look for one)
   python3 scripts/ci/outcome_gate.py --all                       counts every place in HEAD, by folder and rule; judges nothing
 
-It needs git and Python, no build. Tests, benches and examples in Rust are not read. A place that moved to another file is not new.
+It needs git and Python, no build. Tests, benches and examples in Rust are read for one rule only (skipped-in-a-print). A place that moved to another file is not new.
 
 A place that is right says why, on its line or the line above:   // drop: the receiver is gone when the window is closed
 In shell, Python and workflow files:                             # drop: grep finds nothing when the list is empty
@@ -22,14 +22,22 @@ RULES = {
     "or-true": "`|| true` turns a failure into success: test for the one case that is allowed",
     "pipe-status": "without `set -o pipefail` the exit code is the one of the last program in the pipe",
     "except-pass": "an exception that is passed over: name the one that is allowed, show the others",
+    "text-for-outcome": "a decision on the text of a result (`== \"failed\"`, `.starts_with(\"passed\")`): make it an enum; the tag of another program is read once, into an enum whose last word is \"not known\"",
+    "outcome-wildcard": "`_ =>` in a match on an outcome: a new end would be taken for one of the old ones, so name them all",
+    "skipped-in-a-print": "a test that prints that it was skipped and returns is green: `leave_out(Needs::.., why)` (scripts/ci/leave_out.rs), or let it fail",
     "run-unchecked": "`subprocess.run(...)` whose exit code nobody reads: check=True, or keep the result and look at it",
 }
 REASON = re.compile(r"(?://|#) drop: \S+(?: \S+){2,}")
 READS = r"(?:read|read_to_string|read_dir|from_str|from_slice|from_reader|load|parse|output|metadata|get_text|json|text|bytes|recv|lock)"
 
+# The words of our own outcomes. Not here: error, success, failure, which other programs and services say all day.
+WORD = r"(?:passed|failed|skipped|cancelled|refused|ok|done|partly|left out|no answer|not known|never)"
+# An enum that is an outcome by its name or by one of its ends. Errors are not: `_ =>` there means "any other error".
+OUTCOME = re.compile(r"\b\w*(?:Outcome|Verdict|Ending|Ended|Fate|Refusal|Status)::[A-Z]|\b(?!\w*(?:Error|ErrorKind)::)[A-Z]\w*::(?:Failed|Refused|LeftOut|Skipped|NoAnswer|NotKnown|Partly|TimedOut|Cancelled|Lost)\b")
 
-def blank(text):
-    """Rust: comments, strings and test items become spaces; every line keeps its number and length."""
+
+def blank(text, tests=False):
+    """Rust: comments, strings and (without `tests`) test items become spaces; every line keeps its number and length."""
     out = list(text)
     n, i = len(text), 0
     def wipe(a, b):
@@ -57,6 +65,7 @@ def blank(text):
             wipe(i + 1, m.end() - 1); i = m.end()
         else: i += 1
     code = "".join(out)
+    if tests: return code
     for m in reversed(list(re.finditer(r"#\[(?:cfg\((?:test|all\(test\b[^\]]*)\)|test|bench)\]", code))):
         e = m.end()
         while e < n and code[e] not in "{;": e += 1
@@ -69,6 +78,31 @@ def blank(text):
     return code
 
 
+def arms(code, at):
+    """The patterns of the match whose value begins at `at`, each with its place."""
+    depth, n = 0, len(code)
+    while at < n and not (code[at] == "{" and not depth):
+        depth += (code[at] in "([{") - (code[at] in ")]}")
+        if depth < 0 or (code[at] == ";" and not depth): return
+        at += 1
+    at += 1; begin, depth = at, 0
+    while at < n:
+        if not depth and code.startswith("=>", at):
+            yield at, code[begin: at].strip()
+            at += 2
+            while at < n and code[at].isspace(): at += 1
+            block = code[at: at + 1] == "{"
+            while at < n:                                           # the arm: a block, or all up to the comma
+                if not depth and (code[at] == "," or code[at] in ")]}"): break
+                depth += (code[at] in "([{") - (code[at] in ")]}"); at += 1
+                if block and not depth: break
+            while at < n and (code[at].isspace() or code[at] == ","): at += 1
+            begin = at; continue
+        depth += (code[at] in "([{") - (code[at] in ")]}")
+        if depth < 0: return
+        at += 1
+
+
 def rust(text):
     code = blank(text)
     hit = lambda rule, pattern: [(rule, code.count("\n", 0, m.start("at")) + 1) for m in re.finditer(pattern, code)]
@@ -78,6 +112,12 @@ def rust(text):
     found += hit("ok-dropped", r"(?P<at>\.ok\(\))\s*;(?<!\?;)")
     found += hit("err-empty", r"(?P<at>\bErr\((?:_\w*|\.\.)\))\s*=>\s*(?:\{\s*\}|\(\))")
     found += hit("default-for-error", r"\b" + READS + r"(?:::<[^;{}()]*>)?\([^;{}]*?\)\s*(?:\.(?:ok|await|unwrap_or_else)\b[^;{}]*?)?(?P<at>\.unwrap_or_default\(\))")
+    word_at = lambda m: text[m.end(): text.find('"', m.end())]
+    found += [("text-for-outcome", code.count("\n", 0, m.start()) + 1) for m in re.finditer(r'[!=]=\s*(?:Some\(\s*)?b?"', code) if re.fullmatch(WORD + r"\W*", word_at(m))]
+    found += [("text-for-outcome", code.count("\n", 0, m.start()) + 1) for m in re.finditer(r'\.(?:starts_with|contains)\(\s*&?b?"', code) if re.fullmatch(r"\W*" + WORD + r"\W*", word_at(m))]
+    for m in re.finditer(r"\bmatch\b", code):
+        patterns = list(arms(code, m.end()))
+        if any(OUTCOME.search(re.split(r"\bif\b", p)[0]) for _, p in patterns): found += [("outcome-wildcard", code.count("\n", 0, at) + 1) for at, p in patterns if p == "_"]
     kept = {line for rule, line in found if rule == "ok-dropped"}  # `let x = y.ok();` keeps the answer
     for line in kept:
         start = max(code.rfind(c, 0, pos(code, line)) for c in ";{}") if line > 1 else -1
@@ -85,6 +125,13 @@ def rust(text):
         if re.search(r"(?:\blet\s+(?!_\b)[^=]+=|\breturn\b|[^=!<>]=[^=>])", code[start + 1: end]):
             found = [f for f in found if f != ("ok-dropped", line)]
     return found
+
+
+def rust_tests(text, whole=True):
+    """Tests: only whether one says "skipped" and returns. `whole`: the file is a test file; else only its test items."""
+    code, outside = blank(text, tests=True), "" if whole else blank(text)
+    return [("skipped-in-a-print", code.count("\n", 0, m.start()) + 1) for m in re.finditer(r'\be?println!\(\s*"([^"]*)"[^;]*\);\s*return\b', code)
+            if re.search(r"\b(?:skip(?:s|ped|ping)?|left out|not run)\b", text[m.start(1): m.end(1)], re.I) and (whole or not outside[m.start(): m.end()].strip())]
 
 
 def pos(text, line):
@@ -137,7 +184,7 @@ def python(text):
 
 def reader(path):
     if path.endswith(".rs"):
-        return None if re.search(r"(^|/)(tests?|benches|examples|fuzz|testdata)/|_tests?\.rs$|(^|/)tests?\.rs$|_tests?/", path) else rust
+        return rust_tests if re.search(r"(^|/)(tests?|benches|examples|fuzz|testdata)/|_tests?\.rs$|(^|/)tests?\.rs$|_tests?/", path) else lambda text: rust(text) + rust_tests(text, whole=False)
     if re.match(r"\.github/(workflows|actions)/.*\.ya?ml$", path): return workflow
     if path.endswith((".sh", ".bash")): return shell
     return python if path.endswith(".py") else None
@@ -172,6 +219,15 @@ CASES = [  # (file, text, the rules it must find): a rule that finds nothing mus
     ("a.rs", "#[cfg(test)]\nmod t { fn f() { let _ = g(); } }\nfn h() { k().ok(); }", ["ok-dropped"]),
     ("a.rs", "fn f() { say(\"let _ = g(); x.ok();\"); /* let _ = g(); */ let c = '\"'; let _ = g(); }", ["let-underscore"]),
     ("a_test.rs", "fn f() { let _ = g(); }", []),
+    ("a.rs", "fn f() { if state == \"failed\" || said.starts_with(\"passed: \") { g(); } }", ["text-for-outcome"] * 2),
+    ("a.rs", "fn f() { let a = name == \"failed-jobs\" || t.contains(\"failed to look up\") || kind != \"error\"; say(\"it is == failed\"); }", []),
+    ("a.rs", "fn f() {\n    // drop: systemd's own word, read here once\n    let up = word == \"failed\";\n}", []),
+    ("a.rs", "fn f() { match end { Outcome::Done(x) => { match x { _ => 1 } } Outcome::Failed => (2, 3), _ => 4 } }", ["outcome-wildcard"]),
+    ("a.rs", "fn f() { match row { Row::Ready => a(|x, y| z), Row::Skipped { why, .. } if why => b, _ => c } }", ["outcome-wildcard"]),
+    ("a.rs", "fn f() { match e { Error::Refused => 1, io::ErrorKind::TimedOut => 2, _ => 3 } match k { Key::Up if s == Status::Open => 1, _ => 2 } match o { Outcome::Done => 1, Outcome::Failed(_) => 2 } }", []),
+    ("tests/a.rs", "#[test]\nfn t() { if no { eprintln!(\"SKIPPED: no {x}\"); return; } }", ["skipped-in-a-print"]),
+    ("a.rs", "fn f() { println!(\"skipped\"); return; }\n#[test]\nfn t() { if no { println!(\"left out, no php\");\n return } }", ["skipped-in-a-print"]),
+    ("a_test.rs", "fn t() { println!(\"the rest\"); return; }", []),
     ("a.sh", "#!/bin/bash\nset -e\nmake it || true\n", ["or-true"]),
     ("a.sh", "set -e\ncargo test 2>&1 | tee out.txt\n", ["pipe-status"]),
     ("a.sh", "set -euo pipefail\ncargo test 2>&1 | tee out.txt\nls | sort\n", []),

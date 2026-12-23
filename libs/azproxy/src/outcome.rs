@@ -49,6 +49,8 @@ pub enum Cause {
     NotForIt,
     /// Another command works on this server.
     Busy,
+    /// This computer has no record of the server and cannot ask it.
+    Stranger,
     /// A failure that ends a command and that no reader of a row acts on. Its word goes to scripts as it is, and a program that finds it treats
     /// the row by its variant alone.
     Unlisted(String),
@@ -96,6 +98,7 @@ impl answer::Cause for Cause {
             Cause::NotHeldBack => "not-held-back",
             Cause::NotForIt => "not-for-it",
             Cause::Busy => "server-busy",
+            Cause::Stranger => "unknown-server",
             Cause::Unlisted(code) => code,
         }
     }
@@ -149,6 +152,29 @@ pub fn one<T>(answer: Answer<T>) -> Result<T, Failure> {
     }
 }
 
+/// Whether the server of a row has what was sent to it, or may have it: what this computer notes of the servers has to count it then.
+#[must_use]
+pub fn may_have<T>(answer: &Answer<T>) -> bool {
+    match answer {
+        Answer::Done(_) | Answer::Partly { .. } | Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => true,
+        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => false,
+    }
+}
+
+/// The rows again when at least one server has `what`, or may have it; else the failure of a command that changed nothing anywhere, with every row
+/// in its sentence and the status of the rows.
+///
+/// # Errors
+///
+/// `code`, when it is known of every server that it does not have it.
+pub fn somebody<T>(answers: Answers<T>, code: &str, what: &str) -> Result<Answers<T>, Failure> {
+    if answers.rows().iter().any(|(_, answer)| may_have(answer)) {
+        return Ok(answers);
+    }
+    let rows: Vec<String> = answers.rows().iter().map(|(server, answer)| format!("{server}: {}", answer.trouble().unwrap_or_default())).collect();
+    Err(Failure::new(answers.end().code(), code, format!("no server took {what}; {}", rows.join("; "))))
+}
+
 /// The words for a group of rows in the summary line.
 fn group_words<T>(answer: &Answer<T>) -> Option<&'static str> {
     match answer {
@@ -178,6 +204,33 @@ pub fn summary<T>(answers: &Answers<T>, done: &str) -> String {
     }
     let rest: String = groups.iter().map(|(words, names)| format!("; {words}: {}", names.join(", "))).collect();
     format!("{} of {} {done}{rest}", answers.split().done.len(), answers.rows().len())
+}
+
+/// `WHAT on a, b`, and the servers where it is not so by name, with `else_there`: what that means there. For a sentence that somebody trusts, such
+/// as that a key is stopped.
+#[must_use]
+pub fn sentence<T>(answers: &Answers<T>, what: &str, else_there: &str) -> String {
+    let split = answers.split();
+    let done: Vec<&str> = split.done.iter().map(|(server, _)| *server).collect();
+    match (done.is_empty(), split.others.is_empty()) {
+        (false, true) => format!("{what} on {}", done.join(", ")),
+        (false, false) => format!("{what} on {}, and NOT on {}: {else_there}", done.join(", "), split.others.join(", ")),
+        (true, _) => format!("no server said that {what}. Not sure of {}: {else_there}", split.others.join(", ")),
+    }
+}
+
+/// The rows as a JSON object ([`azlin_mesh::answer::Answers::to_json`]), for a command that has more to say in the same object. What a server did
+/// is `null`: the command says it for all of them.
+#[must_use]
+pub fn to_value<T>(answers: &Answers<T>) -> serde_json::Value {
+    to_value_with(answers, |_| serde_json::Value::Null)
+}
+
+/// [`to_value`] with what `did` makes of what each server did.
+#[must_use]
+pub fn to_value_with<T>(answers: &Answers<T>, mut did: impl FnMut(&T) -> serde_json::Value) -> serde_json::Value {
+    let text = answers.to_json(|one| did(one).to_string());
+    serde_json::from_str(&text).unwrap_or_else(|error| serde_json::json!({ "end": "not-known", "exit": End::NotKnown.code(), "servers": [], "text": format!("the rows cannot be shown: {error}") }))
 }
 
 /// Writes the reason of every row that is not done, one line for each.

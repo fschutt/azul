@@ -16,7 +16,7 @@ use std::{
 
 use azul_crypto::{rng::OsRng, Rng};
 
-use crate::job::Status;
+use crate::{job::Status, secrets::Copied};
 
 /// The variable of the engine process that holds the tag of the run.
 pub const TAG_ENV: &str = "WASMER_HOST_PANIC_TAG";
@@ -122,20 +122,24 @@ impl Watch {
 
     /// Copies a stream to `to` and looks at each of its lines. A line that runs on is read in pieces of 64 KiB, and only its first
     /// piece is looked at.
-    pub fn pass(&self, from: impl Read, mut to: impl Write) {
+    pub fn pass(&self, from: impl Read, mut to: impl Write) -> Copied {
+        let mut end = Copied::Whole;
         let mut from = BufReader::new(from);
         let (mut piece, mut fresh) = (Vec::new(), true);
         loop {
             piece.clear();
             match (&mut from).take(1 << 16).read_until(b'\n', &mut piece) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => return end,
+                Err(why) => return Copied::Unread(why),
                 Ok(_) => {}
             }
             if fresh {
                 self.look(&piece);
             }
             fresh = piece.ends_with(b"\n");
-            let _ = to.write_all(&piece);
+            if let (Err(why), Copied::Whole) = (to.write_all(&piece), &end) {
+                end = Copied::Unwritten(why);
+            }
         }
     }
 }

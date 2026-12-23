@@ -254,6 +254,8 @@ pub fn ref_name_is_fine(name: &str) -> bool {
 pub struct Files {
     /// Those that it starts, each with the name of the workflow.
     pub started: Vec<(String, String)>,
+    /// Those of which nobody knows here whether they are started, in the same way: the run leaves them out and says so.
+    pub open: Vec<(String, String)>,
     /// For each one that a filter keeps out, the line that says why.
     pub kept_out: Vec<String>,
 }
@@ -666,6 +668,10 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             }
             Err(why) => {
                 lines.push(format!("{reference}: {why}: not run"));
+                if let Some(telling) = state.telling {
+                    let line = [(String::new(), "workflows".to_string())];
+                    state.book.note(Open::new(sha, reference, Story::Unread(why), &line, &name, telling.comment, crate::clock::now_s()));
+                }
                 seen.insert(reference.clone(), sha.clone());
                 continue;
             }
@@ -674,8 +680,9 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
         let mut files = watch.git.workflows(&fetched, &name, &at).ok().flatten();
         if let Some(files) = &mut files {
             files.started.retain(|(file, _)| ci_run::named_by(watch.files, Path::new(file)));
+            files.open.retain(|(file, _)| ci_run::named_by(watch.files, Path::new(file)));
         }
-        if let Some(files) = files.as_ref().filter(|files| files.started.is_empty()) {
+        if let Some(files) = files.as_ref().filter(|files| files.started.is_empty() && files.open.is_empty()) {
             let why = if files.kept_out.is_empty() { String::new() } else { format!(": {}", files.kept_out.join("; ")) };
             lines.push(format!("{reference}: no workflow of {} is for it{why}", id8(&fetched)));
             seen.insert(reference.clone(), sha.clone());
@@ -687,7 +694,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
                 lines.push(format!("{reference}: {} is new, {} runs it as run {run}", id8(&fetched), watch.word));
                 if let Some(telling) = state.telling {
                     // without the names the run has one line, and no job of it is found under that name: it is told as an error
-                    let files = files.map_or_else(|| vec![("workflow files".to_string(), "workflow files".to_string())], |files| files.started);
+                    let files = files.map_or_else(|| vec![("workflow files".to_string(), "workflow files".to_string())], |files| files.started.into_iter().chain(files.open).collect());
                     state.book.note(Open::new(sha, reference, Story::Run(run), &files, &name, telling.comment, crate::clock::now_s()));
                 }
                 state.active.insert(reference.clone(), Active { sha: fetched, run });
@@ -954,7 +961,7 @@ impl Git for RealGit {
                 let short = file.file_name()?.to_str()?.to_string();
                 Some((short.clone(), ci_files::name_of(file).unwrap_or(short)))
             };
-            Files { started: selection.files.iter().filter_map(named).collect(), kept_out: selection.kept_out.into_iter().map(|(_, line)| line).collect() }
+            Files { started: selection.files.iter().filter_map(named).collect(), open: selection.open.iter().filter_map(|(file, _)| named(file)).collect(), kept_out: selection.kept_out.into_iter().map(|(_, line)| line).collect() }
         });
         let _ = fs::remove_dir_all(&folder);
         found.map(Some)
@@ -1490,7 +1497,7 @@ struct Server {
 impl Server {
     fn of(arguments: &Arguments, repo: &Path, store: &Store) -> Result<(Server, String), String> {
         let address = RealGit::new(repo.to_path_buf(), watch_folder(store)).git(&["remote", "get-url", "--", &arguments.remote])?;
-        let settings = fs::read_to_string(store.root.join("ci.toml")).unwrap_or_default();
+        let settings = crate::mesh::settings::text_in(&store.root)?.unwrap_or_default();
         let place = Place::of(&address, &settings)?;
         let token = own_secret(STATUS_TOKEN, Some(&place.path));
         let line = match &token {

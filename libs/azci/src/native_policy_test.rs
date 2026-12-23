@@ -72,6 +72,9 @@ fn a_node_takes_the_list_of_ci_toml_else_the_login_of_its_user() {
     assert_eq!(owners_of(&root, &login), owners(&["lab"]));
     std::fs::write(root.join("ci.toml"), "[sched]\non = false\n").unwrap();
     assert_eq!(owners_of(&root, &login), owners(&["octocat"]));
+    // a list that cannot be read is not the login
+    std::fs::write(root.join("ci.toml"), b"[native]\nowners = [\"lab\"] # \xfc\n").unwrap();
+    assert!(owners_of(&root, &login).is_empty());
 }
 
 #[test]
