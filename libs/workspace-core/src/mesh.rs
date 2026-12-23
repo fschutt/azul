@@ -19,6 +19,7 @@ use std::{collections::BTreeSet, fmt};
 use crate::{
     cli_line::Line,
     limits::Limits,
+    runner_rules::{Rules, RunnerList},
     words::Words,
 };
 
@@ -297,6 +298,29 @@ pub trait MeshBackend: Send + Sync {
     ///
     /// [`MeshError::Gone`] when the request ended or was answered; [`MeshError::CodeDiffers`] when another machine asks under the same name now.
     fn ask(&self, id: &str, code: &str) -> Result<(), MeshError>;
+
+    /// What each machine of the network may do and what it follows, asked now. `None`: this computer is in no network.
+    ///
+    /// # Errors
+    ///
+    /// [`MeshError::Refused`] when the settings on this computer cannot be read.
+    fn rules(&self) -> Result<Option<RunnerList>, MeshError>;
+
+    /// Signs the rules of the machine with this id and hands them out. `was`: the rules that the change was made from. What each machine
+    /// follows afterwards.
+    ///
+    /// # Errors
+    ///
+    /// [`MeshError::Refused`] with words when this computer does not hold the key of the owner, there is no such machine, or its rules
+    /// are not `was` any more.
+    fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError>;
+
+    /// Makes a member an agent, or an agent a member again. An agent sends runs and takes none.
+    ///
+    /// # Errors
+    ///
+    /// As [`MeshBackend::save_rules`].
+    fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError>;
 
     /// Looks for machines on the local network for this many seconds.
     ///

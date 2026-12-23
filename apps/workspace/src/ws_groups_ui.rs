@@ -211,6 +211,15 @@ pub(crate) fn gbutton(app: &RefAny, label: &str, id: &str, act: Act, on: bool, r
     }
 }
 
+/// The button that opens and closes the advanced settings of a page or a card, and how many of them differ from the defaults.
+pub(crate) fn advanced_toggle(app: &RefAny, id: &str, open: bool, changed: usize, act: Act) -> Dom {
+    let mut cells = vec![button(app, if open { "azworkspace-advanced-close" } else { "azworkspace-advanced-open" }, id, act)];
+    if changed > 0 {
+        cells.push(muted(&t_args("azworkspace-advanced-changed", &[("count", Arg::from(changed))])).with_id(format!("{id}-changed").as_str()));
+    }
+    controls(cells)
+}
+
 /// Why a group takes no new person or group.
 fn why_not_now(group: &Group) -> &'static str {
     if group.state == GroupState::Archived {

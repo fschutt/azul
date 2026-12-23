@@ -22,6 +22,7 @@ use azworkspace_core::{
     installs::Program,
     mesh::{clean_text, machine_list, notify_due, prune_notified, request_list, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, NAME_CHARS},
     networks::NetworkKind,
+    runner_rules::{Rules, RunnerList},
     words::Words,
 };
 
@@ -79,6 +80,10 @@ pub(crate) enum MeshAct {
     /// Opens the question before a machine is taken out.
     AskRemove(Named, MachineKind),
     Remove(Named, MachineKind),
+    /// Signs what a machine may do, and hands it out.
+    SaveRules(Box<Draft>),
+    /// Makes a member an agent, or an agent a member again.
+    SetAgent(String, bool),
     /// Looks for servers on the local network, for the form that adds one.
     Find,
     /// Puts the server at this place of the list into the form.
@@ -101,6 +106,13 @@ pub(crate) struct MeshUi {
     pub(crate) error: Option<Words>,
     /// The requests that were told to the system.
     pub(crate) notified: BTreeSet<String>,
+    /// What each machine of the network may do and follows; none while nobody asked and in no network.
+    pub(crate) rules: Option<RunnerList>,
+    /// When the look that runs by itself asked for them last, and when the work that brought them began.
+    pub(crate) rules_asked: u64,
+    pub(crate) rules_at: u64,
+    /// Why the last question about them had no answer.
+    pub(crate) rules_error: Option<Words>,
     /// The servers of the local network that answered; none while nobody looked.
     pub(crate) found: Option<Vec<Found>>,
     /// The name that the last of them put into the form: the next one takes its place, a name the person typed stays.
@@ -113,6 +125,9 @@ const FIND_SECS: u32 = 3;
 /// How often the mesh is looked at while the app runs, in seconds: a request lives five minutes.
 pub(crate) const LOOK_EVERY_SECS: u64 = 15;
 
+/// How often the machines are asked which settings they follow while the Runners tab is on show, in seconds.
+const RULES_EVERY_SECS: u64 = 60;
+
 // ---- the work ----
 
 /// One piece of work on a worker: a call to the mesh, and a look after it.
@@ -120,6 +135,18 @@ pub(crate) const LOOK_EVERY_SECS: u64 = 15;
 pub(crate) struct Job {
     backend: Arc<dyn MeshBackend>,
     call: Call,
+    /// The machines are asked what they follow after the call.
+    rules: bool,
+}
+
+/// A change of what a machine may do that is not saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Draft {
+    /// The id of the machine.
+    pub(crate) id: String,
+    /// What azci held when the first switch was pressed: a change that somebody else saved since is not written over.
+    pub(crate) was: Rules,
+    pub(crate) rules: Rules,
 }
 
 impl Job {
@@ -127,6 +154,7 @@ impl Job {
     pub(crate) const fn left(&self) -> Left {
         match &self.call {
             Call::Update { .. } => Left::Update,
+            Call::SaveRules { .. } | Call::SetAgent { .. } => Left::Settings,
             Call::Look | Call::Check | Call::Find | Call::Accept { .. } | Call::Refuse { .. } | Call::Ask { .. } | Call::Trust { .. } | Call::Remove { .. } => Left::Servers,
         }
     }
@@ -135,7 +163,7 @@ impl Job {
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
             Call::Look | Call::Check | Call::Find => Kind::Looks,
-            Call::Accept { .. } | Call::Refuse { .. } | Call::Ask { .. } | Call::Update { .. } | Call::Trust { .. } | Call::Remove { .. } => Kind::Changes,
+            Call::Accept { .. } | Call::Refuse { .. } | Call::Ask { .. } | Call::Update { .. } | Call::Trust { .. } | Call::Remove { .. } | Call::SaveRules { .. } | Call::SetAgent { .. } => Kind::Changes,
         }
     }
 }
@@ -151,6 +179,8 @@ enum Call {
     Update { machine: Named, host_key: Option<String> },
     Trust { machine: Named, host_key: Option<String> },
     Remove { machine: Named, kind: MachineKind },
+    SaveRules { name: String, draft: Box<Draft> },
+    SetAgent { id: String, name: String, on: bool },
 }
 
 /// What a call was.
@@ -166,6 +196,10 @@ pub(crate) enum What {
     Removed(String),
     /// Taken out, and these machines still have the old list.
     RemovedNotYetAt(String, Vec<String>),
+    /// The name of the machine, and the change that was sent.
+    RulesSaved(String, Box<Draft>),
+    /// The name, and whether it is an agent now.
+    AgentSet(String, bool),
 }
 
 /// What the work found.
@@ -180,6 +214,8 @@ pub(crate) struct Answer {
     pub(crate) found: Option<Vec<Found>>,
     pub(crate) machines: Result<Machines, Words>,
     pub(crate) requests: Result<Vec<JoinRequest>, Words>,
+    /// What each machine of the network follows, when it was asked.
+    pub(crate) rules: Option<Result<Option<RunnerList>, Words>>,
     pub(crate) at: u64,
 }
 
@@ -187,7 +223,8 @@ pub(crate) struct Answer {
 pub(crate) fn run(job: Job) -> Answer {
     let backend = job.backend.as_ref();
     let at = azul_appkit::update::unix_now();
-    let (mut question, mut found) = (None, None);
+    let (mut question, mut found, mut rules) = (None, None, None);
+    let asks_rules = job.rules;
     // a machine whose key was just confirmed can be asked now
     let asks = matches!(job.call, Call::Check | Call::Trust { host_key: Some(_), .. });
     let (what, result) = match job.call {
@@ -225,7 +262,7 @@ pub(crate) fn run(job: Job) -> Answer {
                 // the question is what was asked for: the sheet says it, no notice
                 Err(MeshError::HostKey { host, fingerprint }) => {
                     question = Some(MeshSheet::HostKey { machine: machine.clone(), host: clean_text(&host, NAME_CHARS), fingerprint, update: false });
-                    return look_after(What::Look, Ok(()), question, None, backend, false, at);
+                    return look_after(What::Look, Ok(()), question, None, None, backend, false, at);
                 }
                 other => other.map_err(|e| e.words()),
             };
@@ -238,15 +275,27 @@ pub(crate) fn run(job: Job) -> Answer {
                 Err(e) => (What::Removed(machine.name), Err(e.words())),
             }
         }
+        Call::SaveRules { name, draft } => {
+            let result = backend.save_rules(&draft.id, &draft.was, &draft.rules).map(|list| rules = Some(Ok(Some(list)))).map_err(|e| e.words());
+            (What::RulesSaved(name, draft), result)
+        }
+        Call::SetAgent { id, name, on } => {
+            let result = backend.set_agent(&id, on).map(|list| rules = Some(Ok(Some(list)))).map_err(|e| e.words());
+            (What::AgentSet(name, on), result)
+        }
     };
-    look_after(what, result, question, found, backend, asks, at)
+    if asks_rules && rules.is_none() {
+        rules = Some(backend.rules().map_err(|e| e.words()));
+    }
+    look_after(what, result, question, found, rules, backend, asks, at)
 }
 
 /// The look after a call. With `asks` the machines that were added over SSH are asked too.
-fn look_after(what: What, result: Result<(), Words>, question: Option<MeshSheet>, found: Option<Vec<Found>>, backend: &dyn MeshBackend, asks: bool, at: u64) -> Answer {
+#[allow(clippy::too_many_arguments)]
+fn look_after(what: What, result: Result<(), Words>, question: Option<MeshSheet>, found: Option<Vec<Found>>, rules: Option<Result<Option<RunnerList>, Words>>, backend: &dyn MeshBackend, asks: bool, at: u64) -> Answer {
     let machines = if asks { backend.ask_machines() } else { backend.machines() }.map_err(|e| e.words());
     let requests = backend.requests(at).map_err(|e| e.words());
-    Answer { what, result, question, found, machines, requests, at }
+    Answer { what, result, question, found, machines, requests, rules, at }
 }
 
 /// What only this screen asks of its host.
@@ -259,13 +308,15 @@ pub(crate) enum Out {
 /// What the screen asks of its host.
 pub(crate) type Cmd = screen::Cmd<MeshSheet, Out>;
 
-fn job(f: &Facts<'_>, call: Call) -> Job {
-    Job { backend: f.backends.mesh.clone(), call }
+fn job(f: &Facts<'_>, call: Call, rules: bool) -> Job {
+    Job { backend: f.backends.mesh.clone(), call, rules }
 }
 
 /// The command that starts a call on a worker.
 fn work(f: &Facts<'_>, busy: &'static str, call: Call) -> Cmd {
-    Cmd::Out(Out::Job { busy, job: job(f, call) })
+    // what changes the network, or was asked for, is followed by the question what each machine follows
+    let rules = !matches!(call, Call::Look | Call::Find);
+    Cmd::Out(Out::Job { busy, job: job(f, call, rules) })
 }
 
 // ---- the timer ----
@@ -277,13 +328,18 @@ fn watching(model: &Workspace) -> bool {
         || !model.networks_of_kind(NetworkKind::Runners).is_empty()
 }
 
+/// Whether the page that shows what each machine follows is on show and its answers are a minute old, or not there yet.
+fn asks_rules(st: &MeshUi, f: &Facts<'_>) -> bool {
+    f.shown && f.now.saturating_sub(st.rules_asked) >= RULES_EVERY_SECS
+}
+
 /// The look that runs by itself: every quarter of a minute while the app runs, so that a request to join is seen in time.
 /// Nothing looks by itself while the host says it is not calm (a sample run, a job that runs, the first setup).
 pub(crate) fn due(st: &MeshUi, model: &Workspace, f: &Facts<'_>) -> Option<MeshAct> {
     if !f.calm || !watching(model) {
         return None;
     }
-    (f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS).then_some(MeshAct::Look)
+    (f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS || asks_rules(st, f)).then_some(MeshAct::Look)
 }
 
 /// The lines of the mesh: a request that waits, a machine that does not answer.
@@ -327,6 +383,11 @@ pub(crate) fn request<'a>(st: &'a MeshUi, id: &str) -> Option<&'a JoinRequest> {
     st.requests.iter().find(|r| r.id == id)
 }
 
+/// The name of a machine of the network, or what stands for one that is gone.
+fn runner_name(st: &MeshUi, id: &str) -> String {
+    st.rules.as_ref().and_then(|rules| rules.get(id)).map_or_else(|| id.to_string(), |runner| clean_text(&runner.name, NAME_CHARS))
+}
+
 /// The code and the name of the request as the screen shows them: what the person who presses a button beside them decided about.
 fn shown(st: &MeshUi, id: &str) -> Option<(String, String)> {
     request(st, id).map(|r| (r.code.clone(), r.name.clone()))
@@ -347,7 +408,11 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
     match msg {
         MeshAct::Look => {
             st.looked_at = f.now;
-            cmds.push(work(f, "azworkspace-busy-mesh-look", Call::Look));
+            let rules = asks_rules(st, f);
+            if rules {
+                st.rules_asked = f.now;
+            }
+            cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-mesh-look", job: job(f, Call::Look, rules) }));
         }
         MeshAct::Check => {
             st.looked_at = f.now;
@@ -431,6 +496,20 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
                 cmds.push(work(f, "azworkspace-busy-mesh", Call::Remove { machine, kind }));
             }
         }
+        MeshAct::SaveRules(draft) => {
+            if allowed(model, f, &mut cmds) {
+                let name = runner_name(st, &draft.id);
+                cmds.push(Cmd::Notice(None));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::SaveRules { name, draft }));
+            }
+        }
+        MeshAct::SetAgent(id, on) => {
+            if allowed(model, f, &mut cmds) {
+                let name = runner_name(st, &id);
+                cmds.push(Cmd::Notice(None));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::SetAgent { id, name, on }));
+            }
+        }
         MeshAct::Find => cmds.push(work(f, "azworkspace-busy-server-find", Call::Find)),
         // the form is the window's: `ws_host_mesh` fills it
         MeshAct::Take(_) => {}
@@ -456,6 +535,8 @@ fn done_words(what: &What) -> Option<Words> {
         What::Trusted(name) => Some(Words::new("azworkspace-mesh-done-trusted").arg("name", name)),
         What::Removed(name) => Some(Words::new("azworkspace-mesh-done-removed").arg("name", name)),
         What::RemovedNotYetAt(name, others) => Some(Words::new("azworkspace-mesh-done-removed-not-yet").arg("name", name).arg("machines", others.join(", "))),
+        What::RulesSaved(name, _) => Some(Words::new("azworkspace-runner-saved").arg("name", name)),
+        What::AgentSet(name, on) => Some(Words::new(if *on { "azworkspace-runner-agent-on" } else { "azworkspace-runner-agent-off" }).arg("name", name)),
     }
 }
 
@@ -476,6 +557,15 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
     }
     st.looked_at = answer.at;
     st.error = None;
+    // an older question may be answered after a newer one
+    if let Some(rules) = answer.rules.filter(|_| answer.at >= st.rules_at) {
+        st.rules_at = answer.at;
+        st.rules_error = None;
+        match rules {
+            Ok(rules) => st.rules = rules,
+            Err(words) => st.rules_error = Some(words),
+        }
+    }
     match answer.machines {
         Ok(found) => {
             let (list, note) = machine_list(found.list, f.limits);

@@ -113,7 +113,6 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::TestMail { .. } => Dropped(Left::TestMail),
         WsJob::Discover { .. } | WsJob::Identify { .. } | WsJob::Available { .. } | WsJob::CfCheck { .. } | WsJob::CfWrite { .. } | WsJob::ApplyLink { .. } => Dropped(Left::Names),
         WsJob::ImportKey { .. } | WsJob::MakeKey { .. } | WsJob::KeepShare { .. } => Dropped(Left::Keys),
-        WsJob::Publish(_) => Dropped(Left::Settings),
         WsJob::PageConnect(_) | WsJob::NewSite(_) => Dropped(Left::Page),
         WsJob::Programs(_) => Dropped(Left::Install),
         WsJob::Mail(job) => next(job.kind(), Left::MailServer),
@@ -208,7 +207,6 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::KeepShare { .. }
         | WsJob::Mail(_)
         | WsJob::Drive(_)
-        | WsJob::Publish(_)
         | WsJob::GroupsFile(_)
         | WsJob::Vm(_)
         | WsJob::Upgrade(_)

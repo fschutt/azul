@@ -9,7 +9,7 @@
 //! number in the stored text and nothing here.
 //!
 //! The private half is kept as the text of the workspace's other signing key
-//! (`runner_publish`: the suite, a colon, the seeds in base64). The public half is the file
+//! (`signed_doc`: the suite, a colon, the seeds in base64). The public half is the file
 //! [`ACCOUNT_FILE`] in the folder of the workspace: it holds no secret, and it is how the window knows
 //! at its start that an account exists without asking the key store anything.
 //!
@@ -42,7 +42,7 @@ use crate::{
     key_store::KeyStore,
     limits::Limits,
     record::{Header, Kind, SUITE_PLAIN},
-    runner_publish::{keys_of_text, keys_text, PublicKeyFile},
+    signed_doc::{keys_of_text, keys_text, PublicKeyFile},
     words::{Outcome, Words},
 };
 

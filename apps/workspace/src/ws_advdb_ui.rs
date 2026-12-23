@@ -9,7 +9,7 @@ use crate::{
     ws::Field,
     ws_actions::Act,
     ws_advdb::{AdvAct, AdvField, AdvUi, Held},
-    ws_groups_ui::{chip, gbutton},
+    ws_groups_ui::{advanced_toggle, chip, gbutton},
     ws_look::{button, card, controls, field, heading, muted, plain},
     ws_runners_ui::switch,
     ws_site::{sites, SiteAct, SiteUi},
@@ -61,7 +61,7 @@ pub(crate) fn part(ui: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) 
     let st = if ui.adv.host.as_deref() == Some(shown.host.as_str()) { &ui.adv } else { &blank };
     // A change that runs has to end first, and so has the right to make one.
     let may = f.may_manage_servers(model) && !ui.running.contains(&shown.host);
-    let toggle = button(app, if st.open { "azworkspace-advdb-close" } else { "azworkspace-advdb-open" }, "workspace-advdb-toggle", act(AdvAct::Toggle));
+    let toggle = advanced_toggle(app, "workspace-advdb-toggle", st.open, 0, act(AdvAct::Toggle));
     if !st.open {
         return Some(controls(vec![toggle]).with_id("workspace-advdb"));
     }

@@ -20,10 +20,13 @@ use azci::{
     install_ask::{self, Asked},
     mesh::net::{
         relay::{self, RelayState},
+        rights_net,
         util::Home,
     },
     node::{self, Node},
     program_source::{self, Source},
+    refusal::Fault,
+    rights::{Compute, HeavyRuns, Rule},
     update::{self, Outcome as UpdateOutcome, Program},
 };
 use azlin_mesh_requests::{digits_of, text_of, Requests};
@@ -31,6 +34,7 @@ use azproxy::lan::{self, DiscoverSettings};
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     mesh::{clean_text, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, UpdateState, NAME_CHARS},
+    runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList, Stop},
     ssh::{check_host_key, HostTrust, OpenSsh, PolicySsh, SshTransport},
     words::Words,
 };
@@ -217,6 +221,12 @@ impl AzciMesh {
         Ok((store_root, home))
     }
 
+    /// The store and the mesh folder, with the keyring that asks nobody.
+    fn store_and_quiet_home(&self) -> Result<(azci::job::Store, Home), MeshError> {
+        let (store_root, home) = self.store_and_home()?;
+        Ok((azci::job::Store { root: store_root.to_path_buf() }, Self::mesh_home(home, self.quiet.as_ref())))
+    }
+
     /// The mesh folder with the keyring `keys`: the key of this machine and the owner key of its network are there.
     fn mesh_home(dir: &Path, keys: Option<&Arc<dyn KeyringStore>>) -> Home {
         match keys {
@@ -350,6 +360,64 @@ impl AzciMesh {
     }
 }
 
+/// What a machine may do, as azci writes it.
+fn rule_of(rules: &Rules) -> Rule {
+    let Rules { builds, tests, heavy, compute, compute_idle, names, senders } = rules.clone();
+    Rule { builds, tests, heavy, compute, compute_idle, secrets: names, senders }
+}
+
+/// Why a machine takes no job, for the words of the window.
+fn stop_of(fault: &Fault) -> Stop {
+    match fault {
+        Fault::NoNetwork => Stop::NoNetwork,
+        Fault::Gone { .. } => Stop::Gone,
+        Fault::Older { .. } => Stop::Older,
+        Fault::Signature(_) => Stop::Signature,
+        Fault::OtherNetwork => Stop::OtherNetwork,
+        Fault::Later(_) => Stop::Update,
+        Fault::Twice { .. } | Fault::Damaged(_) => Stop::Damaged,
+        Fault::System(_) => Stop::System,
+        Fault::Unknown => Stop::Unknown,
+    }
+}
+
+/// The settings of the machines as the window shows them. The names come from other machines: they are made safe.
+pub(crate) fn runner_list(overview: rights_net::Overview) -> RunnerList {
+    let list = overview.rows.into_iter().map(|row| {
+        let Rule { builds, tests, heavy, compute, compute_idle, secrets, senders } = row.rule;
+        Runner {
+            id: row.id,
+            name: clean_text(&row.name, NAME_CHARS),
+            this: row.this,
+            keeper: row.keeper,
+            agent: row.agent,
+            rules: Rules { builds, tests, heavy, compute, compute_idle, names: secrets, senders },
+            follows: match row.follows {
+                rights_net::Follows::Version { epoch, since } => Follows::Version { version: epoch, since },
+                rights_net::Follows::Stopped(why) => Follows::Stopped(stop_of(&why)),
+                rights_net::Follows::Silent(_) => Follows::Silent,
+            },
+            heavy: match row.heavy {
+                Some(HeavyRuns::Taken) => Heavy::Taken,
+                Some(HeavyRuns::Off) => Heavy::Off,
+                Some(HeavyRuns::Small) => Heavy::Small,
+                None => Heavy::NotSaid,
+            },
+            compute: match row.compute {
+                Some(Compute::Possible) => Hardware::Possible,
+                Some(Compute::Missing) => Hardware::Missing,
+                None => Hardware::NotSaid,
+            },
+        }
+    });
+    RunnerList { version: overview.epoch, may_sign: overview.owner_here, list: list.collect() }
+}
+
+/// Why a question about the settings had no answer, in words.
+fn rules_error(why: String) -> MeshError {
+    MeshError::Refused(Words::new("azworkspace-runner-rules-failed").arg("why", clean_text(&why, WHY_CHARS)))
+}
+
 /// Whether an id can be the one of an SSH machine: the name of a file, never a path.
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.starts_with(['.', '-']) && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
@@ -453,6 +521,21 @@ impl MeshBackend for AzciMesh {
 
     fn ask(&self, id: &str, code: &str) -> Result<(), MeshError> {
         self.decide(id, "ask", code)
+    }
+
+    fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
+        let (store, home) = self.store_and_quiet_home()?;
+        rights_net::look(&store, &home).map(|found| found.map(runner_list)).map_err(rules_error)
+    }
+
+    fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
+        let (store, home) = self.store_and_quiet_home()?;
+        rights_net::save(&store, &home, id, &rule_of(was), rule_of(rules)).map(runner_list).map_err(rules_error)
+    }
+
+    fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {
+        let (store, home) = self.store_and_quiet_home()?;
+        rights_net::set_agent(&store, &home, id, on).map(runner_list).map_err(rules_error)
     }
 
     fn discover(&self, wait_seconds: u32) -> Result<Vec<Found>, MeshError> {

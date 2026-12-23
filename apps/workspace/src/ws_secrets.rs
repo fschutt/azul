@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+use azci::{refusal::Refusal, rights::Standing};
 use azul_storage::keyring::KeyringStore;
 use azul_storage_azul::azul_keyring::AppKeyrings;
 use azworkspace_core::{
@@ -24,7 +25,7 @@ use azworkspace_core::{
     secret_stores::{Access, Caps, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
     secret_stores_fake::{FakeCheck, FakeStores, NoCheck, NoStores},
     secret_stores_library::{LibraryStores, StorageKeyring},
-    secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown, Unseen},
+    secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown},
     words::{Outcome, Words},
 };
 
@@ -420,28 +421,22 @@ fn read_test_switches() {
     }
 }
 
-/// Why a job on `runner` does not get the secret `name`, from the workspace in `dir`; `None`: it does. The file is only read: a file
-/// that cannot be read stays where it is for the window to find, and no other machine gets a secret until it can be read. A job on
-/// this computer asks the workspace nothing.
-fn refusal(dir: &Path, runner: &str, name: &str) -> Option<String> {
+/// Why a job on `runner` does not get the secret `name`; `None`: it does. `rights` is what azci knows of the machines. In a network its
+/// signed settings decide, and a machine outside it gets nothing. In no network nobody can say so for a machine: then no other one gets a
+/// secret of a computer that has a workspace in `dir`. What cannot be read refuses, and the file stays where it is for the window to
+/// find. A job on this computer is asked by azci itself.
+fn refusal(rights: &dyn Fn(&str) -> Result<Standing, Refusal>, dir: &Path, runner: &str, name: &str) -> Option<String> {
     if runner == secrets_flow::LOCAL_RUNNER {
         return None;
     }
-    let limits = azworkspace_core::limits::Limits::default();
-    // In a workspace that several people have the signed list decides, not what somebody wrote into the file of this computer.
-    let decides = |workspace| match azworkspace_core::team_file::load(dir) {
-        Ok(None) => Ok(workspace),
-        Ok(Some(file)) => crate::ws_team_work::signed_now(dir, file, &workspace),
-        Err(words) => Err(words),
-    };
-    match azworkspace_core::admin_model::look(dir, &limits).and_then(decides) {
-        Ok(workspace) => workspace
-            .runner_refused(runner, name)
-            .map(|why| match why {
-                Unseen::NotTicked(server) => format!("{server} may not see the secret {name}. Allow it in AzWorkspace: open Runners, the runner, Secrets it may see"),
-                Unseen::NoRunner => format!("{runner} is no runner in AzWorkspace, so it may not see the secret {name}. Add it there under Runners"),
-            }),
-        Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
+    match rights(runner) {
+        Ok(standing @ (Standing::Member(_) | Standing::Stranger)) => standing.may_see(name).err().map(|why| format!("{runner}: {why}")),
+        Ok(Standing::NoNetwork) => match azworkspace_core::admin_model::look(dir, &azworkspace_core::limits::Limits::default()) {
+            Ok(workspace) if workspace == azworkspace_core::admin_model::Workspace::default() && matches!(azworkspace_core::team_file::load(dir), Ok(None)) => None,
+            Ok(_) => Some(format!("this computer is in no network of runners, so {runner} does not get the secret {name}")),
+            Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
+        },
+        Err(why) => Some(format!("the settings of the machines cannot be read, so {runner} gets no secret: {why}")),
     }
 }
 
@@ -451,9 +446,9 @@ pub(crate) fn answer_azci() -> i32 {
     read_test_switches();
     let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
     let answered = azci::nodehome::node_dir().and_then(|root| {
-        // the workspace is in the folder above the node folder (`Ws::open`): it says which runner may see which secret
+        // the workspace is in the folder above the node folder (`Ws::open`)
         let dir = root.parent().ok_or("the node folder of azci has no folder above it")?.to_path_buf();
-        let refused = |runner: &str, name: &str| refusal(&dir, runner, name);
+        let refused = |runner: &str, name: &str| refusal(&azci::rights::of_machine, &dir, runner, name);
         azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, std::io::stdin().lock(), std::io::stdout().lock())
     });
     match answered {
@@ -571,7 +566,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
         }
         SecretsAct::AskDelete(key) => {
             if allowed(ws) {
-                let plan = secrets_flow::plan_delete(&ws.workspace, &ws.secrets_ui.view.secrets, &key);
+                let plan = secrets_flow::plan_delete(&ws.secrets_ui.view.secrets, &key);
                 open_sheet(ws, SecretSheet::DeleteSecret(plan));
             }
         }
@@ -710,8 +705,8 @@ fn delete_secret(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.secrets_ui.ticket.is_some() {
         return;
     }
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
+    let actor = ws.actor();
+    let c = RunnersCtx { actor: &actor, limits: &ws.limits };
     match secrets_flow::begin_delete(&mut ws.workspace, &c, &plan) {
         Ok(ticket) => {
             ws.secrets_ui.ticket = Some(ticket);
@@ -839,8 +834,8 @@ fn saved(ws: &mut Ws, result: Outcome<Saved>) -> Next {
         }
     };
     ws.close_sheet();
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
+    let actor = ws.actor();
+    let c = RunnersCtx { actor: &actor, limits: &ws.limits };
     let linked = ws.workspace.link_secret_name(&c, &saved.key.name);
     ws.notice = Some(Words::new("azworkspace-kept-saved").arg("name", &saved.key.name).arg("version", saved.version));
     match linked {
@@ -857,9 +852,9 @@ fn saved(ws: &mut Ws, result: Outcome<Saved>) -> Next {
 fn deleted(ws: &mut Ws, result: Result<u64, StoreError>) -> Next {
     let Some(ticket) = ws.secrets_ui.ticket.take() else { return Next::default() };
     match secrets_flow::finish_delete(&mut ws.workspace, ticket, result) {
-        Ok(Deleted { key, versions, runners }) => {
+        Ok(Deleted { key, versions }) => {
             ws.close_sheet();
-            ws.notice = Some(Words::new("azworkspace-kept-deleted").arg("name", key.name).arg("versions", versions).arg("runners", runners));
+            ws.notice = Some(Words::new("azworkspace-kept-deleted").arg("name", key.name).arg("versions", versions));
             Next { save: true, ..Next::default() }
         }
         Err(words) => {

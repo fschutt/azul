@@ -3,7 +3,6 @@ use std::sync::Arc;
 use azul::biometric::BiometricResult;
 use azworkspace_core::{
     limits::Limits,
-    runners::RunnersCtx,
     runners_sample::sample_with_runners,
     secret_stores::{Access, CheckError, Scope, ScopeKind, SecretKey, StoreError, StoreKind},
     secret_stores_fake::{account_token, database_token, rejected_token, FakeCheck, FakeStores, NoCheck},
@@ -683,33 +682,27 @@ fn a_new_value_for_a_secret_that_is_not_there_makes_it_as_the_library_does() {
 
 // ---- delete ----
 
-/// A secret that the first runner may see: saved through the form, its name linked, then given to the runner.
-fn shared_secret(b: &mut Bench, name: &str) {
+/// A secret saved through the form, its name in the list.
+fn listed_secret(b: &mut Bench, name: &str) {
     open_new(&mut b.ws, name, "shared-value");
     go(&mut b.ws, SecretsAct::Save).expect("a job");
     assert_eq!(notice(&b.ws), Some("azworkspace-kept-saved"));
-    let actor = b.ws.actor();
-    let today = b.ws.today();
-    let runner = b.ws.workspace.runner_servers().first().map(|s| s.id.clone()).expect("a runner");
-    let id = b.ws.workspace.runners.secrets.iter().find(|s| s.name == name).map(|s| s.id.clone()).expect("the linked name");
-    let c = RunnersCtx { actor: &actor, today, limits: &b.ws.limits };
-    b.ws.workspace.set_secret_access(&c, &runner, &id, true).expect("access");
+    assert!(b.ws.workspace.lists_secret(name));
 }
 
 #[test]
 fn a_secret_is_deleted_with_its_versions_and_its_name_leaves_the_lists_of_the_runners() {
     let mut b = looked();
-    shared_secret(&mut b, "OLD_KEY");
+    listed_secret(&mut b, "OLD_KEY");
     press(&mut b.ws, secrets(SecretsAct::Rotate(local("OLD_KEY"))));
     press(&mut b.ws, secrets(SecretsAct::AskDelete(local("OLD_KEY"))));
     let Sheet::Secrets(SecretSheet::DeleteSecret(plan)) = b.ws.sheet.clone() else { panic!("the question: {:?}", b.ws.sheet) };
     assert!(plan.last_of_name);
-    assert_eq!(plan.runners, vec!["Build runner 1".to_string()]);
     assert_eq!(b.fake.count("delete_secret"), 0, "the question deletes nothing");
     let next = go(&mut b.ws, SecretsAct::DeleteSecret).expect("a job");
     assert!(next.save);
     assert_eq!(notice(&b.ws), Some("azworkspace-kept-deleted"));
-    assert_eq!((arg(&b.ws, "versions").as_str(), arg(&b.ws, "runners").as_str()), ("2", "1"));
+    assert_eq!(arg(&b.ws, "versions"), "2");
     assert_eq!(b.ws.sheet, Sheet::None);
     assert!(b.ws.secrets_ui.ticket.is_none());
     assert!(!names(&b.ws).contains(&"OLD_KEY".to_string()));
@@ -720,14 +713,13 @@ fn a_secret_is_deleted_with_its_versions_and_its_name_leaves_the_lists_of_the_ru
 #[test]
 fn when_the_library_does_not_delete_the_lists_of_the_runners_come_back() {
     let mut b = looked();
-    shared_secret(&mut b, "KEPT_KEY");
-    assert_eq!(b.ws.workspace.runners_seeing_secret("KEPT_KEY"), vec!["Build runner 1".to_string()]);
+    listed_secret(&mut b, "KEPT_KEY");
     press(&mut b.ws, secrets(SecretsAct::AskDelete(local("KEPT_KEY"))));
     b.fake.fail_once("delete_secret", StoreError::Unreachable);
     let next = go(&mut b.ws, SecretsAct::DeleteSecret).expect("a job");
     assert!(!next.save);
     assert_eq!(notice(&b.ws), Some("azworkspace-store-err-unreachable"));
-    assert_eq!(b.ws.workspace.runners_seeing_secret("KEPT_KEY"), vec!["Build runner 1".to_string()], "the runner sees it still");
+    assert!(b.ws.workspace.lists_secret("KEPT_KEY"), "the name is back");
     assert!(b.ws.secrets_ui.ticket.is_none());
     assert!(matches!(b.ws.sheet, Sheet::Secrets(SecretSheet::DeleteSecret(_))), "the question stays");
     assert!(b.fake.value_of(&local("KEPT_KEY")).is_some());
@@ -749,10 +741,8 @@ fn a_secret_of_the_same_name_in_another_scope_keeps_the_name_in_the_lists_of_the
     press(&mut b.ws, secrets(SecretsAct::AskDelete(production.clone())));
     let Sheet::Secrets(SecretSheet::DeleteSecret(plan)) = b.ws.sheet.clone() else { panic!("the question") };
     assert!(!plan.last_of_name);
-    assert!(plan.runners.is_empty());
     go(&mut b.ws, SecretsAct::DeleteSecret).expect("a job");
     assert_eq!(notice(&b.ws), Some("azworkspace-kept-deleted"));
-    assert_eq!(arg(&b.ws, "runners"), "0");
     assert!(b.ws.workspace.runners.secrets.iter().any(|s| s.name == "SIGNING_KEY"), "the other one still serves the runners");
     assert_eq!(b.fake.value_of(&production), None);
     assert_eq!(b.fake.value_of(&local("SIGNING_KEY")).as_deref(), Some("org-wide"));
@@ -854,7 +844,7 @@ fn the_state_op_shows_the_stores_the_kept_secrets_and_what_is_open() {
 
 #[test]
 fn every_sheet_has_a_name_for_the_state_op() {
-    let plan = azworkspace_core::secrets_flow::DeletePlan { key: local("X"), last_of_name: true, runners: Vec::new() };
+    let plan = azworkspace_core::secrets_flow::DeletePlan { key: local("X"), last_of_name: true };
     let sheets = [
         (SecretSheet::Connect, "store-connect"),
         (SecretSheet::New, "kept-new"),
@@ -869,32 +859,62 @@ fn every_sheet_has_a_name_for_the_state_op() {
     }
 }
 
+/// What azci says of a machine in a test.
+type Said = Result<Standing, Refusal>;
+
+fn member(secrets: Option<&[&str]>) -> Said {
+    let secrets = secrets.map(|names| names.iter().map(ToString::to_string).collect());
+    Ok(Standing::Member(azci::rights::Applied { rule: azci::rights::Rule { secrets, ..azci::rights::Rule::default() }, version: 3, me: "a".to_string(), keeper: String::new(), agent: false }))
+}
+
+fn refused(said: &Said, dir: &std::path::Path, runner: &str, name: &str) -> Option<String> {
+    refusal(&|_| said.clone(), dir, runner, name)
+}
+
 #[test]
-fn a_workspace_that_cannot_be_read_gives_no_runner_a_secret_and_stays_where_it_is() {
+fn a_machine_of_the_network_gets_what_its_settings_name() {
+    let dir = azul_storage::testing::TempDir::new("secrets-member");
+    let asked = |said: &Said, name: &str| refused(said, dir.path(), "build-server", name);
+    assert_eq!(asked(&member(None), "GH_TOKEN"), None, "azci.json and the approval on the machine decide");
+    assert_eq!(asked(&member(Some(&["GH_TOKEN"])), "GH_TOKEN"), None);
+    for (said, name) in [(member(Some(&["GH_TOKEN"])), "gh_token"), (member(Some(&["GH_TOKEN"])), "OTHER"), (member(Some(&[])), "GH_TOKEN"), (Err(Refusal::Unreadable(azci::refusal::Fault::Unknown)), "GH_TOKEN")] {
+        assert!(asked(&said, name).is_some(), "{name}");
+    }
+    assert_eq!(refused(&member(Some(&[])), dir.path(), "local", "GH_TOKEN"), None, "azci asks for this computer itself");
+}
+
+#[test]
+fn a_machine_outside_the_network_gets_no_secret_of_a_computer_with_a_workspace() {
     use azworkspace_core::admin_model;
     let dir = azul_storage::testing::TempDir::new("secrets-refusal");
     let (dir, limits) = (dir.path(), Limits::default());
-    assert_eq!(refusal(dir, "build-runner-1", "GH_TOKEN"), None, "no workspace yet: there is no runner to refuse");
+    let alone: Said = Ok(Standing::NoNetwork);
+    assert_eq!(refused(&alone, dir, "box", "PAGES_DEPLOY_KEY"), None, "no workspace yet");
+    assert!(refused(&Ok(Standing::Stranger), dir, "box", "PAGES_DEPLOY_KEY").is_some_and(|why| why.contains("not in the network")));
 
-    let workspace = sample_with_runners();
-    let (_, runner) = workspace.runner_targets().remove(0);
-    admin_model::save(dir, &workspace, &limits).expect("saved");
-    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see the secret GH_TOKEN")));
-    assert!(refusal(dir, "another-machine", "GH_TOKEN").is_some_and(|why| why.contains("no runner") && why.contains("GH_TOKEN")));
+    // the file of the workspace is gone, and the one of the list that it is shared by is there
+    let shared = dir.join(azworkspace_core::team_file::FILE);
+    std::fs::write(&shared, "{}").expect("a file");
+    assert!(refused(&alone, dir, "box", "PAGES_DEPLOY_KEY").is_some());
+    std::fs::remove_file(&shared).expect("gone");
+
+    let mut workspace = sample_with_runners();
+    for names in [workspace.runners.secrets.clone(), Vec::new()] {
+        workspace.runners.secrets = names;
+        admin_model::save(dir, &workspace, &limits).expect("saved");
+        for name in ["PAGES_DEPLOY_KEY", "NOT_LISTED"] {
+            assert!(refused(&alone, dir, "box", name).is_some_and(|why| why.contains("in no network")), "a name that is taken out of the list opens nothing");
+        }
+    }
 
     // a damaged file: refused each time, and the window still finds it
     let file = admin_model::path_in(dir);
     std::fs::write(&file, "{ damaged").expect("a damaged file");
     for call in 0..3 {
-        assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("cannot be read")), "call {call}");
+        assert!(refused(&alone, dir, "box", "NOT_LISTED").is_some_and(|why| why.contains("cannot be read")), "call {call}");
         assert_eq!(std::fs::read_to_string(&file).expect("still there"), "{ damaged");
     }
-    assert_eq!(refusal(dir, "local", "GH_TOKEN"), None, "this computer is asked for no tick");
-
-    // the window put it aside and nothing was saved since: still nobody knows the ticks
+    // the window put it aside and nothing was saved since: still nobody knows the names
     assert!(admin_model::load(dir, &limits).expect("an empty one").notice.is_some());
-    assert!(!file.exists());
-    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("cannot be read")));
-    admin_model::save(dir, &workspace, &limits).expect("saved again");
-    assert!(refusal(dir, &runner, "GH_TOKEN").is_some_and(|why| why.contains("may not see")));
+    assert!(refused(&alone, dir, "box", "NOT_LISTED").is_some_and(|why| why.contains("cannot be read")));
 }

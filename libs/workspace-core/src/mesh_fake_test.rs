@@ -7,7 +7,7 @@ fn the_sample_has_three_machines_one_request_and_one_machine_on_the_network() {
     let mesh = FakeMesh::sample(NOW);
     assert!(mesh.is_sample());
     let machines = mesh.machines().expect("machines").list;
-    assert_eq!(machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["box1", "studio-mac", "old-nuc"]);
+    assert_eq!(machines.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["box1", "studio-mac", "old-nuc", "build-server", "release-agent"]);
     assert_eq!(machines[1].state, MachineState::Running(1));
     assert_eq!(machines[2].state, MachineState::Silent(8));
     assert_eq!(machines[2].update, UpdateState::Available(NEWEST.to_string()));
@@ -33,7 +33,7 @@ fn accepting_needs_the_code_the_person_compared() {
     mesh.accept("req-1", "481927").expect("accepted");
     assert!(mesh.requests(NOW).expect("requests").is_empty());
     let machines = mesh.machines().expect("machines").list;
-    assert_eq!(machines.len(), 4);
+    assert_eq!(machines.len(), 6);
     assert_eq!(machines.last().map(|m| (m.name.as_str(), m.login.as_str(), m.update.clone())), Some(("studio-laptop", "192.0.2.77", UpdateState::Current)));
     assert_eq!(mesh.accept("req-1", "481 927"), Err(MeshError::Gone), "answered once");
 }
@@ -95,4 +95,22 @@ fn the_calls_name_the_verb_and_the_request_never_the_code() {
     let calls = mesh.calls();
     assert_eq!(calls, vec!["accept req-1".to_string(), "accept req-1".to_string(), "update box1".to_string()]);
     assert!(calls.iter().all(|c| !c.contains("481")));
+}
+
+#[test]
+fn the_settings_of_a_machine_are_saved_and_get_the_next_number() {
+    use crate::runner_rules::{Follows, Rules};
+    let mesh = FakeMesh::sample(1_000_000);
+    let before = mesh.rules().expect("asked").expect("a network");
+    let wanted = Rules { builds: false, ..Rules::default() };
+    let was = before.get("build-server").expect("there").rules.clone();
+    let after = mesh.save_rules("build-server", &was, &wanted).expect("saved");
+    assert_eq!(after.version, before.version + 1);
+    let runner = after.get("build-server").expect("there");
+    assert_eq!(runner.rules, wanted);
+    assert!(matches!(runner.follows, Follows::Version { version, .. } if version == after.version));
+    assert!(mesh.set_agent("build-server", true).expect("an agent").get("build-server").is_some_and(|r| r.agent));
+    assert!(mesh.save_rules("build-server", &was, &was).is_err(), "made from settings that do not hold any more");
+    assert!(mesh.save_rules("nobody", &was, &wanted).is_err());
+    assert!(FakeMesh::new().save_rules("build-server", &was, &wanted).is_err(), "no network");
 }

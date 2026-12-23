@@ -60,19 +60,19 @@
 //! | [`groups_settings`] | the groups as a signed file in the folder of the drive: written by one computer, read and checked by another, imported by an admin after a look at the key |
 //! | [`group_policy`] | the rules a group may make stricter, and what holds for a group in the end |
 //! | [`groups_directory`] | the people and groups as the company directory the other apps read |
-//! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
+//! | [`runners`] | the servers that are runners, and the names of the secrets of the company |
+//! | [`runner_rules`] | what each runner of the network may do, as azci keeps it signed, and what each one says that it follows |
 //! | [`secret_stores`] | the seam to the shared library of secrets: stores, scopes, the secrets in a store, the library's refusals as words, and the question to the person before a value is shown |
 //! | [`secret_stores_library`] | the one adapter from that seam to the library `azlin-secrets`: the keyring of the app as bytes, one lock around the library, a late start, and the library's refusals as the seam's kinds; it holds no rule |
 //! | [`secret_stores_fake`] | the stores in memory for the tests and the sample run, with the same kinds of refusal as the library, and the stand-ins of a build without it |
-//! | [`secrets_flow`] | what the window does with them: connect with the checks of what was typed, the user check before a value, Edit with its conflict, Rotate, and the delete that takes a name away from the runners and puts it back when the library does not delete |
+//! | [`secrets_flow`] | what the window does with them: connect with the checks of what was typed, the user check before a value, Edit with its conflict, Rotate, and the delete that takes a name out of the list and puts it back when the library does not delete |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
 //! | [`rep_dmarc`] | the DMARC aggregate reports: one report read from its XML, the sum by sending address, the findings |
 //! | [`rep_dmarc_server`] | the DMARC reports that the mail server has read itself: the script that asks for them and the reader of what the tool prints |
 //! | [`rep_dnsbl`] | the block lists (Spamhaus ZEN and DBL, SpamCop, Barracuda) asked by DNS with each list's test entry first, and what the return codes mean |
 //! | [`rep_look`] | one look at the reputation of a mail server: the reverse name from here, the block lists, the delivery counts and the DMARC reports from the server in one call |
 //! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
-//! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
-//! | [`runner_publish`] | the signed settings written to the folder of the drive: the signing key kept in the key store only, the public key beside the file, and where the published file stands against the workspace |
+//! | [`signed_doc`] | a document signed by the key of the workspace, as a file: the shape, the signature, and the key that lives in the key store only |
 //! | [`vm`] | "Get a server": order a server at the user's own provider account, billed-action safety, the guided path for BuyVM |
 //! | [`pages`] | the pages: Link or Proxy, address, Pages VMs, versions, rolling back, pausing, the DNS lines of a Proxy page |
 //! | [`page_link`] | a pasted share link read into what the workspace keeps and the part that opens the page, which it does not |
@@ -184,8 +184,7 @@ pub mod rep_dmarc_server;
 pub mod rep_dnsbl;
 pub mod rep_look;
 pub mod reputation;
-pub mod runner_publish;
-pub mod runner_settings;
+pub mod runner_rules;
 pub mod runners;
 pub mod runners_sample;
 pub mod runs;
@@ -194,6 +193,7 @@ pub mod secret_stores;
 pub mod secret_stores_fake;
 pub mod secret_stores_library;
 pub mod secrets_flow;
+pub mod signed_doc;
 pub mod server_files;
 pub mod server_key;
 pub mod signer_client;

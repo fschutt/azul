@@ -91,25 +91,16 @@ fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
         "azworkspace-groups-pick-place",
         "azworkspace-runners-looks-like-value",
         "azworkspace-runners-secret-name-empty",
-        "azworkspace-runners-agent-name-empty",
-        "azworkspace-runners-agent-unconfirmed",
-        "azworkspace-runners-compute-confirm",
-        "azworkspace-runners-compute-check-failed",
-        "azworkspace-runners-settings-changed",
         "azworkspace-runners-empty",
-        "azworkspace-runners-offload",
+        "azworkspace-runner-no-owner-key",
         "azworkspace-secrets-name-note",
-        "azworkspace-agents-waiting",
-        "azworkspace-compute-info",
-        "azworkspace-compute-note",
-        "azworkspace-compute-empty",
     ];
     for key in converted {
         let entry = german_entry(key);
         assert!(informal_words(&entry).is_empty(), "{key} speaks in the informal address: {entry}");
     }
     // the words of the drive, the publish, the group delete and the guest switch too
-    for prefix in ["azworkspace-drive-", "azworkspace-publish-", "azworkspace-groups-delete", "azworkspace-groups-guests", "azworkspace-runners-publish"] {
+    for prefix in ["azworkspace-drive-", "azworkspace-runner-", "azworkspace-publish-", "azworkspace-groups-delete", "azworkspace-groups-guests", "azworkspace-runners-publish"] {
         let keys: Vec<&str> = DE.lines().filter_map(|line| line.split_once(" = ")).map(|(key, _)| key).filter(|key| key.starts_with(prefix)).collect();
         assert!(!keys.is_empty(), "no key starts with {prefix}: the check would pass on nothing");
         for key in keys {

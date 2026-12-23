@@ -1,51 +1,57 @@
-//! Publishing the signed settings of the runners: the file in the folder of the drive, and the key
-//! that signs it.
+//! A document that the signing key of the workspace signs, as a file: the shape, the signature and the key. The settings of the groups
+//! (`groups_settings`) are one, the account of the login (`account`) keeps its key in the same text.
 //!
-//! The signing key of the workspace is made once and lives in the key store only. The files that
-//! are written hold the signed document (names, never values) and the public half of the key, so
-//! that a runner can check the signature. Nothing secret is written to a file.
+//! The signature is made and checked by `azlin-crypto`, by role: this module takes a domain, the policy and the keys from its caller. The
+//! suite is the one of the keys; the policy decides which suites are written and accepted. An unknown suite is a refusal with its number,
+//! never skipped.
 //!
-//! The key is kept in the key store as text: the number of the suite, a colon and the seeds in
-//! base64. The suite is the one the policy writes first ([`sig::default_suite`]); a stronger suite
-//! later gets a second key and a second signature next to the first, and the first stays.
+//! The file is a [`SignedSettings`]: a plain header (kind `File`, no secret in it), the document as base64 (so that the signed bytes are
+//! exactly the bytes in the file), and the signature sets, each in the binary form of `azlin-crypto`. A stronger set later goes beside the
+//! first.
+//!
+//! The signing key of the workspace is made once and lives in the key store only, as text: the number of the suite, a colon and the seeds
+//! in base64. What is written to a file is the signed document and the public half of the key.
 
-use std::{
-    fmt::Write as _,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fmt::Write as _, fs, path::Path};
 
 use azul_crypto::{
-    hash::sha384,
     ids::{AlgId, SuiteId},
     policy::Policy,
-    rng::{OsRng, Rng},
-    sig::{self, SigningKeys, VerifyKey, VerifyKeys},
+    rng::Rng,
+    sig::{self, KeyDirectory, Reason, SigSet, SigningKeys, Verdict, VerifyKey, VerifyKeys},
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admin_model::Workspace,
     key_store::KeyStore,
     record::{Header, Kind},
-    runner_settings::{doc_bytes, settings_doc, sign_settings},
-    runners::PublishedMark,
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };
 
+/// The most bytes of a document that is read: 1 MiB. A workspace at its caps stays far below.
+pub const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
+
 /// The name of the signing key in the key store.
 pub const SIGNING_KEY_NAME: &str = "azlin-workspace-runner-settings-signing";
 
-/// The signed settings, in the folder of the drive.
-pub const SIGNED_FILE: &str = "runner-settings.json";
-
-/// The public key a runner checks the signature with, next to the signed file.
+/// The public key that a signature is checked with, next to the signed file.
 pub const KEY_FILE: &str = "runner-settings.key.json";
 
 /// The layout version of the public key file.
 pub const KEY_FILE_FMT: u8 = 1;
+
+/// A signed document as a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedSettings {
+    /// The header every record starts with.
+    pub header: Header,
+    /// The document, in base64.
+    pub document: String,
+    /// The signature sets over the document, each in base64.
+    pub signatures: Vec<String>,
+}
 
 /// The public half of the signing key as it is written to the folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,7 +87,7 @@ impl PublicKeyFile {
         }
     }
 
-    /// The keys a runner checks with.
+    /// The keys a signature is checked with.
     ///
     /// # Errors
     ///
@@ -105,52 +111,67 @@ impl PublicKeyFile {
     }
 }
 
-/// What a publish wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Published {
-    /// The signed settings file.
-    pub file: PathBuf,
-    /// The revision the document carries.
-    pub rev: u64,
-    /// How many runners the document lists.
-    pub runners: usize,
-    /// The id of the public key bundle that signed it.
-    pub key_id: String,
-    /// The key was made by this publish (the first one of the workspace).
-    pub made_key: bool,
-    /// What to remember of this publish.
-    pub mark: PublishedMark,
+fn crypto_words(error: &azul_crypto::CryptoError) -> Words {
+    Words::new("azworkspace-runners-sign-failed").arg("why", error.code())
 }
 
-/// Where the published settings stand against the workspace.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PublishState {
-    /// Nothing was published yet.
-    Never,
-    /// The folder has what the workspace says now (revision).
-    Current(u64),
-    /// The workspace changed since the revision that was published.
-    Changed(u64),
+/// Signs `bytes` under `domain` and returns the file: the bytes as base64 and the signature set.
+/// The one place that makes a [`SignedSettings`].
+///
+/// # Errors
+///
+/// The document is over its cap (`azworkspace-runners-settings-too-big`), the policy refuses to
+/// write under the suite of the keys, or the random source failed (`azworkspace-runners-sign-failed`).
+pub(crate) fn sign_document(bytes: &[u8], fmt_ver: u8, domain: &str, policy: &Policy, keys: &SigningKeys, rng: &mut dyn Rng) -> Outcome<SignedSettings> {
+    if bytes.len() > MAX_SETTINGS_BYTES {
+        return Err(Words::new("azworkspace-runners-settings-too-big").arg("max", MAX_SETTINGS_BYTES));
+    }
+    let set = sig::sign(policy, keys, domain, bytes, rng).map_err(|e| crypto_words(&e))?;
+    Ok(SignedSettings { header: Header::plain(Kind::File, fmt_ver), document: STANDARD.encode(bytes), signatures: vec![STANDARD.encode(set.to_bytes())] })
+}
+
+fn reason_code(reason: Reason) -> &'static str {
+    match reason {
+        Reason::NoSignature => "no-signature",
+        Reason::UnknownSuite => "unknown-suite",
+        Reason::NotAccepted => "not-accepted",
+        Reason::MissingComponent => "missing-component",
+        Reason::NoVerifier => "no-verifier",
+        Reason::TooLarge => "too-large",
+        Reason::UnknownKey => "unknown-key",
+        Reason::BadSignature => "bad-signature",
+    }
+}
+
+/// The bytes of a signed file whose signature set verifies under `domain`, and only those. The one
+/// place that reads a [`SignedSettings`]: the signature is checked before the document is parsed.
+///
+/// # Errors
+///
+/// The file is not what it says (`azworkspace-runners-settings-bad`), too big
+/// (`-settings-too-big`), or no signature set verifies (`-settings-unverified`, with the reason).
+pub(crate) fn open_document(signed: &SignedSettings, domain: &str, policy: &Policy, directory: &dyn KeyDirectory) -> Outcome<Vec<u8>> {
+    let bad = || Words::new("azworkspace-runners-settings-bad");
+    if signed.header.kind()? != Kind::File {
+        return Err(bad());
+    }
+    if signed.document.len() / 4 * 3 > MAX_SETTINGS_BYTES + 3 {
+        return Err(Words::new("azworkspace-runners-settings-too-big").arg("max", MAX_SETTINGS_BYTES));
+    }
+    let bytes = STANDARD.decode(&signed.document).map_err(|_| bad())?;
+    let mut sets = Vec::new();
+    for text in &signed.signatures {
+        let raw = STANDARD.decode(text).map_err(|_| bad())?;
+        sets.push(SigSet::from_bytes(&raw, &policy.limits).map_err(|_| bad())?);
+    }
+    match sig::verify_any(policy, directory, domain, &bytes, &sets) {
+        Verdict::Verified(_) => Ok(bytes),
+        Verdict::Unverified(failure) => Err(Words::new("azworkspace-runners-settings-unverified").arg("why", reason_code(failure.reason))),
+    }
 }
 
 fn key_failed(why: &str) -> Words {
     Words::new("azworkspace-runners-sign-failed").arg("why", why)
-}
-
-/// The short digest of the document of `ws` as it stands now.
-#[must_use]
-pub fn digest_of(ws: &Workspace) -> String {
-    sha384(&doc_bytes(&settings_doc(ws)))[..16].iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Where the published settings stand: never, current, or changed since.
-#[must_use]
-pub fn state_of(ws: &Workspace) -> PublishState {
-    match &ws.runners.published {
-        None => PublishState::Never,
-        Some(mark) if mark.digest == digest_of(ws) => PublishState::Current(mark.rev),
-        Some(mark) => PublishState::Changed(mark.rev),
-    }
 }
 
 /// The key as the text the key store keeps: suite, colon, seeds in base64. No other copy is made.
@@ -203,7 +224,7 @@ pub fn signing_keys(store: &dyn KeyStore, rng: &mut dyn Rng) -> Outcome<(Signing
     Ok((keys, true))
 }
 
-/// Writes `bytes` to `path` through a file of the same folder, so that a runner never reads half a file.
+/// Writes `bytes` to `path` through a file of the same folder, so that nobody reads half a file.
 pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Outcome<()> {
     let folder = path.parent().unwrap_or(Path::new("."));
     let failed = |why: &std::io::Error| Words::new("azworkspace-runners-publish-failed").arg("folder", folder.display()).arg("why", why.kind().to_string());
@@ -213,38 +234,6 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Outcome<()> {
     fs::rename(&temporary, path).map_err(|e| failed(&e))
 }
 
-/// Signs the settings of `ws` and writes the signed file and the public key into `folder`.
-///
-/// # Errors
-///
-/// `azworkspace-runners-publish-folder-missing` when `folder` is no folder (nothing is made then,
-/// not even the key); the refusals of [`signing_keys`] and of [`sign_settings`]; and
-/// `azworkspace-runners-publish-failed` when a file cannot be written.
-pub fn publish(ws: &Workspace, folder: &Path, store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng) -> Outcome<Published> {
-    if !folder.is_dir() {
-        return Err(Words::new("azworkspace-runners-publish-folder-missing").arg("folder", folder.display()));
-    }
-    let (keys, made_key) = signing_keys(store, rng)?;
-    let signed = sign_settings(ws, policy, &keys, rng)?;
-    let public = PublicKeyFile::of(&keys.verify_keys());
-    let doc = settings_doc(ws);
-    let encode = |bytes: Result<Vec<u8>, serde_json::Error>| bytes.map_err(|_| Words::new("azworkspace-runners-settings-bad"));
-    // the key goes first: a runner that finds the signed file can already check it
-    write_whole(&folder.join(KEY_FILE), &encode(serde_json::to_vec_pretty(&public))?)?;
-    let file = folder.join(SIGNED_FILE);
-    write_whole(&file, &encode(serde_json::to_vec_pretty(&signed))?)?;
-    Ok(Published { file, rev: doc.rev, runners: doc.runners.len(), key_id: public.key_id.clone(), made_key, mark: PublishedMark { rev: doc.rev, digest: digest_of(ws) } })
-}
-
-/// [`publish`] under the default policy and with the random source of the system: what the window calls.
-///
-/// # Errors
-///
-/// As [`publish`].
-pub fn publish_now(ws: &Workspace, folder: &Path, store: &dyn KeyStore) -> Outcome<Published> {
-    publish(ws, folder, store, &Policy::default(), &mut OsRng)
-}
-
 #[cfg(test)]
-#[path = "runner_publish_test.rs"]
-mod runner_publish_test;
+#[path = "signed_doc_test.rs"]
+mod signed_doc_test;
