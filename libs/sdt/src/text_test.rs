@@ -77,7 +77,7 @@ fn the_words_are_cut_between_two_words_at_the_most_bytes() {
 
 #[test]
 fn the_accept_header_names_a_kind_only_when_it_says_the_kind_itself() {
-    for (accept, named) in [("image/avif", true), ("IMAGE/AVIF , a/b", true), ("image/avif;q=0.1", true), ("image/avif; q=0", false), ("image/avif;q=0.0", false), ("image/avif;q=x", false), ("image/*", false), ("*/*", false), ("image/avif2", false), ("", false)] {
+    for (accept, named) in [("image/avif", true), ("IMAGE/AVIF , a/b", true), ("image/avif;q=0.1", true), ("image/avif; q=0", false), ("image/avif;q=0.0", false), ("image/avif;q=x", false), ("image/*", false), ("*/*", false), ("image/avif2", false), ("text/html,application/xhtml+xml,image/avif,image/webp,*/*;q=0.8", false), ("", false)] {
         assert_eq!(accepts(accept, "image/avif"), named, "{accept}");
     }
 }

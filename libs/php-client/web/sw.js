@@ -98,7 +98,7 @@ function pathOf(url) {
 /** The file at a path, [hash, size]; of a picture the first form that `accept` names, [hash, size, kind]. */
 function fileOf({ files, forms = {} }, path, accept) {
   const named = (accept || "").split(/\s*,\s*/).filter((kind) => !/;\s*q=0(\.0*)?$/.test(kind)).map((kind) => kind.split(";")[0]);
-  return forms[path]?.find((form) => named.includes(form[2])) || files[path];
+  return (!named.includes("text/html") && forms[path]?.find((form) => named.includes(form[2]))) || files[path];
 }
 
 /** A file from the cache, by its hash. */
