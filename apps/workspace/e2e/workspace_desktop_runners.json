@@ -164,10 +164,6 @@
         "selector": "#workspace-runner-agent-2"
       },
       {
-        "op": "assert_exists",
-        "selector": "#workspace-runner-compute"
-      },
-      {
         "op": "find_node_by_text",
         "text": "Permissions"
       },

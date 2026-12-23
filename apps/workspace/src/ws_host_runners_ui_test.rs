@@ -76,7 +76,7 @@ fn a_workspace_with_no_runner_says_so_and_still_offers_the_button() {
 }
 
 #[test]
-fn the_card_of_a_runner_has_a_switch_for_each_duty_secret_and_agent_and_the_compute_line() {
+fn the_card_of_a_runner_has_a_switch_for_each_duty_secret_and_agent() {
     let _words = crate::l10n::in_english();
     let m = manager(0);
     let card = runner_card(&m.ws, &app(), &first_runner(&m));
@@ -89,7 +89,6 @@ fn the_card_of_a_runner_has_a_switch_for_each_duty_secret_and_agent_and_the_comp
         "workspace-runner-secret-3",
         "workspace-runner-agent-0",
         "workspace-runner-agent-2",
-        "workspace-runner-compute",
     ] {
         assert!(has_id(&card, id), "{id}");
     }
@@ -133,18 +132,6 @@ fn the_card_lists_the_agent_that_waits_for_somebody_too() {
     let m = manager(0);
     let card = runner_card(&m.ws, &app(), &first_runner(&m));
     assert!(has_id(&card, "workspace-runner-agent-2"), "the nightly agent is listed");
-}
-
-#[test]
-fn the_compute_line_says_off_idle_or_always() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager(0);
-    let (first, second) = (m.ws.workspace.runner_servers()[0].id.clone(), m.ws.workspace.runner_servers()[1].id.clone());
-    assert_eq!(ws_runners_ui::compute_line(&m.ws.workspace, &first), "Confidential compute is off for this runner.");
-    assert_eq!(ws_runners_ui::compute_line(&m.ws.workspace, &second), "Confidential compute enabled when runner is idle.");
-    let mut out = Vec::new();
-    crate::ws_host_runners::reduce(&mut m.ws, RunnersAct::ComputeIdle { runner: second.clone(), idle_only: false }, &mut out);
-    assert_eq!(ws_runners_ui::compute_line(&m.ws.workspace, &second), "Confidential compute is on for this runner, also while it works.");
 }
 
 // ---- the secrets ----
@@ -201,34 +188,12 @@ fn no_agent_in_the_list_says_so() {
     assert!(has_id(&page(&m, &app()), "workspace-agents-empty"));
 }
 
-// ---- compute ----
-
-#[test]
-fn the_compute_page_says_what_it_means_and_has_a_row_for_each_runner() {
-    let _words = crate::l10n::in_english();
-    let m = manager(4);
-    let dom = page(&m, &app());
-    for id in ["workspace-page-compute", "workspace-compute-note", "workspace-compute-row-0", "workspace-compute-row-2", "workspace-compute-on-0", "workspace-compute-off-1", "workspace-compute-idle-1"] {
-        assert!(has_id(&dom, id), "{id}");
-    }
-    assert!(!has_id(&dom, "workspace-compute-off-0"), "a runner that is off is offered to turn on");
-    assert!(!has_id(&dom, "workspace-compute-idle-0"), "the idle choice is there only for a runner that takes part");
-}
-
-#[test]
-fn with_no_runner_the_compute_page_points_to_the_runners_tab() {
-    let _words = crate::l10n::in_english();
-    let mut m = manager(4);
-    m.ws.workspace.servers.clear();
-    assert!(has_id(&page(&m, &app()), "workspace-compute-empty"));
-}
-
 // ---- the pieces ----
 
 #[test]
 fn a_switch_has_the_id_it_was_given_whether_it_may_be_pressed_or_not() {
     for enabled in [true, false] {
-        let dom = ws_runners_ui::switch(&app(), "workspace-test-switch", "Builds the programs", true, ws_runners_ui::act(RunnersAct::Understood(true)), enabled);
+        let dom = ws_runners_ui::switch(&app(), "workspace-test-switch", "Builds the programs", true, ws_runners_ui::act(RunnersAct::AddRunner), enabled);
         assert!(has_id(&dom, "workspace-test-switch"));
     }
 }

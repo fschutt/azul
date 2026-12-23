@@ -131,7 +131,6 @@ fn a_member_presses_a_switch_and_it_does_nothing_but_say_why() {
     for act in [
         RunnersAct::Duty { runner: first.clone(), duty: Duty::Test, on: false },
         RunnersAct::Offload { runner: first.clone(), on: false },
-        RunnersAct::ComputeOff(first.clone()),
     ] {
         let out = go(&mut ws, act);
         assert!(out.is_empty());
@@ -295,51 +294,6 @@ fn removing_an_agent_takes_it_from_every_runner() {
     assert!(ws.workspace.runners.agent(&id).is_none());
     assert!(ws.workspace.runners.settings.iter().all(|s| !s.agents.contains(&id)));
     assert_eq!(ws.sheet, Sheet::None);
-}
-
-// ---- compute ----
-
-#[test]
-fn compute_is_not_turned_on_until_the_person_says_they_understand() {
-    let mut ws = window();
-    let first = runner(&ws, "Build runner 1");
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Compute { runner: first.clone() }));
-    let out = go(&mut ws, RunnersAct::ComputeOn(first.clone()));
-    assert!(out.is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-runners-compute-confirm"));
-    assert!(!ws.workspace.runners.setting(&first).compute.on);
-    go(&mut ws, RunnersAct::Understood(true));
-    let out = go(&mut ws, RunnersAct::ComputeOn(first.clone()));
-    assert_eq!(out, vec![Effect::Save]);
-    let compute = ws.workspace.runners.setting(&first).compute;
-    assert!(compute.on && compute.idle_only);
-    assert_eq!(compute.since, Some(day_of(1_800_000_000)));
-    assert_eq!(ws.sheet, Sheet::None);
-    assert!(!ws.runners_ui.understood, "the next sheet asks again");
-}
-
-#[test]
-fn a_sheet_that_opens_asks_again_even_when_the_last_one_was_ticked() {
-    let mut ws = window();
-    let first = runner(&ws, "Build runner 1");
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Compute { runner: first.clone() }));
-    go(&mut ws, RunnersAct::Understood(true));
-    assert!(ws.runners_ui.understood);
-    go(&mut ws, RunnersAct::Back(None));
-    go(&mut ws, RunnersAct::Sheet(RunnerSheet::Compute { runner: first }));
-    assert!(!ws.runners_ui.understood);
-}
-
-#[test]
-fn compute_is_turned_off_with_one_press_and_the_idle_choice_is_kept_apart() {
-    let mut ws = window();
-    let second = runner(&ws, "Build runner 2");
-    go(&mut ws, RunnersAct::ComputeIdle { runner: second.clone(), idle_only: false });
-    assert!(!ws.workspace.runners.setting(&second).compute.idle_only);
-    go(&mut ws, RunnersAct::ComputeOff(second.clone()));
-    let compute = ws.workspace.runners.setting(&second).compute;
-    assert!(!compute.on);
-    assert_eq!(compute.since, None);
 }
 
 // ---- adding a runner ----

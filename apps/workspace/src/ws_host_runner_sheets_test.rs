@@ -25,13 +25,12 @@ fn first_runner(ws: &Ws) -> String {
 fn every_sheet(ws: &Ws) -> Vec<RunnerSheet> {
     let (runner, secret, agent) = (first_runner(ws), ws.workspace.runners.secrets[0].id.clone(), ws.workspace.runners.agents[0].id.clone());
     vec![
-        RunnerSheet::Runner { id: runner.clone() },
+        RunnerSheet::Runner { id: runner },
         RunnerSheet::Secret { rename: None },
         RunnerSheet::Secret { rename: Some(secret.clone()) },
         RunnerSheet::RemoveSecret { id: secret },
         RunnerSheet::Agent,
         RunnerSheet::RemoveAgent { id: agent },
-        RunnerSheet::Compute { runner },
     ]
 }
 
@@ -89,16 +88,3 @@ fn the_questions_before_a_removal_have_a_red_button_and_a_cancel() {
     assert!(has_id(&dom, "workspace-agent-remove-go") && has_id(&dom, "workspace-sheet-cancel"));
 }
 
-#[test]
-fn the_compute_sheet_has_the_sentence_to_tick_and_the_button_before_and_after() {
-    let _words = crate::l10n::in_english();
-    let mut ws = window();
-    let runner = first_runner(&ws);
-    for understood in [false, true] {
-        ws.runners_ui.understood = understood;
-        let (_, dom) = sheet(&ws, &app(), &RunnerSheet::Compute { runner: runner.clone() });
-        for id in ["workspace-compute-understood", "workspace-compute-go", "workspace-sheet-cancel"] {
-            assert!(has_id(&dom, id), "{id} ({understood})");
-        }
-    }
-}
