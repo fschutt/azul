@@ -126,6 +126,13 @@ review = "audited"
 reason = "probes rustc version and trial-compiles src/nightly.rs in OUT_DIR to detect unstable Error APIs"
 reviewed = ["1.0.105:f9c1c73d31cfb9e0cde53cbd412e382191a6f789cf609a9f1226ced0ce466903"]
 
+[crate."arg_enum_proc_macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc macro of rav1e: lists the names of an enum for its FromStr; read in full: tokens in, tokens out, no file, no process, no environment"
+reviewed = ["0.3.4:70a6fed19e38920ca571df80b2363b1862872134db807a83d0740abd9c74dac4"]
+
 [crate."aristo-macros"]  # proc-macro
 allow = true
 risk = "low"
@@ -188,6 +195,13 @@ risk = "low"
 review = "audited"
 reason = "helper of build scripts: runs $RUSTC, behind RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER when set, on small probes and leaves or removes their output in OUT_DIR; reads TARGET, HOST, CARGO_TARGET_DIR, RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS; no network; read in full, 1.5.1 and 1.5.2 have the same sources"
 reviewed = ["1.5.1:764383bb693153f49f5bb28828d145bcc88737d92890b85507c423a61e6f75eb", "1.5.2:764383bb693153f49f5bb28828d145bcc88737d92890b85507c423a61e6f75eb"]
+
+[crate."av-scenechange"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build script of the scene detector that rav1e links; read in full: the assembler parts (nasm, cc, strip) are behind the feature asm, which is off here; else it passes PROFILE, CARGO_CFG_TARGET_FEATURE and CARGO_ENCODED_RUSTFLAGS of cargo on as rustc-env"
+reviewed = ["0.14.1:a3a2e819fe32e17d6190457c1d3aa599277e8c16e3d02c90c7005c90d5d932f4"]
 
 [crate."aws-lc-rs"]  # build-script
 allow = true
@@ -356,6 +370,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["1.14.0:fbe284fd010d74248162bb30cf902a9584fa70c6770d323497a23be1cedb2210"]
+
+[crate."built"]  # build-dependency
+allow = true
+risk = "high"
+review = "audited"
+reason = "library of the build script of rav1e; the parts in use read: it reads the environment, runs $RUSTC -V and $RUSTDOC -V, and writes the named variables of cargo and the two versions into OUT_DIR/built.rs; its parts for git, the lock file and the time are features that are off here"
+reviewed = ["0.8.1:7256dc73f9dfeb80e292fa136fb8bf61f2afcd8a2a228a61f86c78b71ab12dbc"]
 
 [crate."bumpalo"]  # build-dependency
 allow = true
@@ -959,6 +980,13 @@ review = "audited"
 reason = "derives EnumSetType with darling, syn and quote; read in full: no file, process, network or environment access of its own; with its proc-macro-crate feature (off in our build) that crate would run cargo locate-project and read Cargo.toml"
 reviewed = ["0.15.1:0b40d28fba795558ad835c36000208d9e2b465bf1d41a99e705e2a44428ef73c"]
 
+[crate."equator-macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc macro of the assertions of aligned-vec; read in full: tokens in, tokens out, no file, no process, no environment"
+reviewed = ["0.4.2:1ef9b26bdc08bf19c2d6173f467b5697ca8bcb893a60df40afa8b79e2acf076a"]
+
 [crate."equivalent"]  # build-dependency
 allow = true
 risk = "low"
@@ -1505,6 +1533,13 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.1.4:d98857de0cff6d6001346ba80bb2b0475f84d4f6926d635e773dc3be31cabbef", "0.2.6:41ae8eceaea4081650444b783df509b3bd714218722e48ce0b555f0b1bed4fce"]
 
+[crate."interpolate_name"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc macro that puts a name into the name of a test of rav1e; read in full: tokens in, tokens out"
+reviewed = ["0.2.4:6b1797441847667fe00faa0e65bd3de488b75432330c081cdeca989df5c8e045"]
+
 [crate."ipconfig"]  # build-script
 allow = true
 risk = "low"
@@ -1679,6 +1714,13 @@ risk = "low"
 review = "audited"
 reason = "probes rustc/emcc/freebsd versions and target env to emit platform cfg flags"
 reviewed = ["0.2.191:a94a89ede0aae5629e485a50b38a47ef80a6d1c6c4bad3c756e899f0dae8cb97"]
+
+[crate."libfuzzer-sys"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "a target of rav1e under cfg(fuzzing) and in the lock only: never compiled here; build script read in full: with its feature it compiles the C++ of libFuzzer that lies in the crate, or links CUSTOM_LIBFUZZER_PATH"
+reviewed = ["0.4.13:8e7e5b5cf87a90d990ad2c7fa9a5da5ec9b976e4cdd856f128c6a4be743ee827"]
 
 [crate."libloading"]  # build-dependency
 allow = true
@@ -1953,6 +1995,13 @@ review = "audited"
 reason = "5.1.3: build.rs asks version_check whether rustc is 1.28 or newer and emits the cfg stable_i128; 7.1.3 and 8.0.0 have no build script and are pinned as libraries, not read"
 reviewed = ["5.1.3:9797a52d5328c05d947b465f5b4f7e9ba43e5c48d695b07fe5a35db7bd980202", "7.1.3:3caa1d424d4d4c63cf9c614781062694aa51ff4512508461cb799ec595d9a05c", "8.0.0:729ded7cf3157fee4007170a551945dfd3479abd6f7071ae7cbb8c0a2129d17c"]
 
+[crate."noop_proc_macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc macro of rav1e that gives its input back; read in full"
+reviewed = ["0.3.0:0bd8357d5614c48d83a584a5bb5e587a68182d9d862bcf5fe7c6d9a42c7853ca"]
+
 [crate."noq"]  # build-script
 allow = true
 risk = "low"
@@ -2119,7 +2168,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "proc-macro only, no build.rs: concatenates identifier fragments for paste!; resolves only env vars named as literals in the call site"
-reviewed = ["0.2.3:41695d08bf6e828b6e021608cc308999f331b5c23d22651f5b39a669f7c0d929"]
+reviewed = ["0.1.1:3b65a83ca5eb884b3988b90609e9cfc6e542b385fd370b875a41ad2b55c9765b", "0.2.3:41695d08bf6e828b6e021608cc308999f331b5c23d22651f5b39a669f7c0d929"]
 
 [crate."pathfinder_simd"]  # build-script
 allow = true
@@ -2303,6 +2352,13 @@ review = "audited"
 reason = "probes rustc channel via version_check to cfg-gate the nightly Diagnostic API"
 reviewed = ["0.10.1:8e96e3d2fc4d607a28e3958e0c1bc43a6dc2c468d595289f784b6931d82bbabc"]
 
+[crate."profiling-procmacros"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc macro of profiling: wraps a function in a scope, which is empty without a profiler feature; read in full: tokens in, tokens out"
+reviewed = ["1.0.18:aa5af56485753083f0de7b00f19e5374525297a7b99ce1f350a6b07fd074b47f"]
+
 [crate."prost-derive"]  # proc-macro
 allow = true
 risk = "low"
@@ -2407,6 +2463,13 @@ risk = "low"
 review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.10.1:95d8db372c93b21d50c45c642debd6d66f78b5b61c9a194015b2549c25157c7b", "0.6.4:6ed6564d42f25469379779b2a1dc2437092376b54adab63b91d9de0fdb557869", "0.9.5:c0921d0d1b33dbdff18ee76c624b9a3d830cba5e0c02aae524ed2160903f7b8c"]
+
+[crate."rav1e"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build script of the AV1 encoder; read in full: writes built.rs (version, target, profile) into OUT_DIR through the crate built, reads TARGET, PROFILE and CARGO_* of cargo; the assembler parts are behind the feature asm, which is off here"
+reviewed = ["0.8.1:d6b64d8585aefba34278c9e6076da489052dd858efdc6d2fce041e6407e7aef2"]
 
 [crate."rayon-core"]  # build-script
 allow = true
@@ -2681,6 +2744,13 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.3.10:aa78c8181d961527798b08f573e9936270a58f7ef75972f5df4645ba6b3bfdfa"]
 
+[crate."simd_helpers"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "proc macro of rav1e for its assembler tables; read in full: tokens in, tokens out"
+reviewed = ["0.1.1:66ea80fee24147a00d01e6aedca6f4bcd4c9b12a2397ba9a8167adaac29ecac9"]
+
 [crate."simsimd"]  # build-script
 allow = true
 risk = "low"
@@ -2757,6 +2827,13 @@ risk = "medium"
 review = "audited"
 reason = "proc-macro: with this tree's features (mysql, postgres, sqlite; no macros, derive or migrate) it exports no macro and runs nothing. Under sqlx's macros feature query!() reads DATABASE_URL (env or .env) and CONNECTS to that database at compile time unless SQLX_OFFLINE: keep macros off, or build with SQLX_OFFLINE=true"
 reviewed = ["0.8.6:fb162de19adfe6ae3abeb8491975275daf0c45c64323b8adcd8953139fbac610"]
+
+[crate."ssimulacra2"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build script of the picture score; read in full: writes one file of filter constants, computed in place, into OUT_DIR"
+reviewed = ["0.5.1:54cffd9f5342c6c8f03730c4146ec0308f5917e1043888f703e23cbdb1f5ea24"]
 
 [crate."stable_deref_trait"]  # build-dependency
 allow = true
@@ -3464,6 +3541,13 @@ risk = "low"
 review = "audited"
 reason = "derives ICU4X's Yokeable impl by lifetime-folding the type with syn; pure token rewriting"
 reviewed = ["0.8.4:51848004352012323da6fe04aa4f234579404f426f4f1d23366e285e1f7fddef"]
+
+[crate."yuvxyb-math"]  # build-dependency
+allow = true
+risk = "low"
+review = "digest-only"
+reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
+reviewed = ["0.1.1:34212b86cf1392346f6173f38ef977164e982dafafebf01e923aa123a4eae6b6"]
 
 [crate."zbus-lockstep-macros"]  # proc-macro
 allow = true
