@@ -24,6 +24,7 @@ pub mod custody;
 pub mod error;
 pub mod filelock;
 pub mod folder;
+pub mod framework;
 pub mod hashed;
 pub mod json;
 pub mod jsontree;
