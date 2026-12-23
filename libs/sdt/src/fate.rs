@@ -88,6 +88,18 @@ impl Step {
     }
 }
 
+impl Fate {
+    fn words(self) -> &'static str {
+        match self {
+            Fate::Smaller => "smaller",
+            Fate::AlreadySmall => "already small",
+            Fate::Left(why) => why.words(),
+            Fate::NotUnderstood => "not understood",
+            Fate::Failed(what) => what.words(),
+        }
+    }
+}
+
 impl Why {
     fn words(self) -> &'static str {
         match self {
@@ -130,12 +142,14 @@ pub struct Fates {
     counts: BTreeMap<(Step, Fate), usize>,
     /// The files that somebody has to look at: not understood, or failed.
     named: BTreeMap<Step, Vec<(String, Fate)>>,
+    files: BTreeMap<String, Vec<(Step, Fate)>>,
 }
 
 impl Fates {
     /// Writes down what `step` did with the file at `path`.
     pub fn add(&mut self, step: Step, path: &str, fate: Fate) {
         *self.counts.entry((step, fate)).or_default() += 1;
+        self.files.entry(path.to_string()).or_default().push((step, fate));
         match fate {
             Fate::NotUnderstood | Fate::Failed(_) => self.named.entry(step).or_default().push((path.to_string(), fate)),
             Fate::Smaller | Fate::AlreadySmall | Fate::Left(_) => {}
@@ -150,6 +164,17 @@ impl Fates {
         for (step, files) in other.named {
             self.named.entry(step).or_default().extend(files);
         }
+        for (path, fates) in other.files {
+            self.files.entry(path).or_default().extend(fates);
+        }
+    }
+
+    /// What became of the file at `path`, one part for each step that looked at it: `pictures: smaller; compressed copies: nothing to do for the kind`.
+    #[must_use]
+    pub fn of_file(&self, path: &str) -> String {
+        let mut fates = self.files.get(path).cloned().unwrap_or_default();
+        fates.sort_unstable();
+        fates.iter().map(|(step, fate)| format!("{}: {}", step.words(), fate.words())).collect::<Vec<_>>().join("; ")
     }
 
     /// How many files had this fate.
