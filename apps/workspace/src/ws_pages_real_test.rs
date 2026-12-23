@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use azproxy::{
     home::{Home, ProxyRecord},
-    networks::not_done,
+    outcome::{Answer, Cause, Left, Net, Reason, Sent},
     sitelist::{Listing, PreviewInfo, ProxySites, RolloutInfo, SiteInfo, VersionRef},
 };
 use azul_storage::{
@@ -65,8 +65,12 @@ fn sync(name: &str, members: &[&str]) -> NetworkSync {
     NetworkSync { name: name.to_string(), kind: NetworkKind::Pages, members: members.iter().map(ToString::to_string).collect() }
 }
 
-fn ran(status: i32, out: &str) -> Ran {
-    Ran { status, out: Zeroizing::new(out.as_bytes().to_vec()), why: "what azproxy said".to_string() }
+fn ran(status: i32, rows: &[(&str, Answer<()>)]) -> Ran {
+    Ran { status, rows: rows.iter().map(|(name, answer)| ((*name).to_string(), answer.clone())).collect(), out: Zeroizing::new(Vec::new()), why: "what azproxy said".to_string() }
+}
+
+fn silent(sent: Sent) -> Answer<()> {
+    Answer::NoAnswer { sent, reason: Reason::new(Cause::Net(Net::LinkLost), "nothing answers") }
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -112,16 +116,20 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
 }
 
 #[test]
-fn which_machines_took_a_call_is_read_from_the_summary_of_azproxy() {
+fn which_machines_took_a_call_is_a_row_for_each_and_one_that_may_have_it_is_not_missed() {
     let members = names(&["web1", "web2", "web3"]);
-    let all = delivery_of(&ran(0, "network main: 3 of 3 proxies took the file\n"), &members).unwrap();
-    assert_eq!((all.done.len(), all.missed.len()), (3, 0));
-    let some = delivery_of(&ran(75, &format!("network main: 1 of 3 proxies took the file{}\n", not_done(&["web1", "web3"]))), &members).unwrap();
-    assert_eq!((some.done, some.missed), (names(&["web2"]), names(&["web1", "web3"])));
-    let none = format!("network main: 0 of 3 proxies took the file{}\n", not_done(&["web1", "web2", "web3"]));
+    let done = || Answer::Done(());
+    let all = delivery_of(&ran(0, &[("web1", done()), ("web2", done()), ("web3", done())]), &members).unwrap();
+    assert!(all.complete() && all.done.len() == 3);
+    let some = delivery_of(&ran(75, &[("web1", silent(Sent::No)), ("web2", done()), ("web3", silent(Sent::Maybe))]), &members).unwrap();
+    assert_eq!((some.done, some.missed, some.unsure), (names(&["web2"]), names(&["web1"]), names(&["web3"])));
+    let left = |part: fn(Reason) -> Left| Answer::Partly { did: (), left: vec![part(Reason::new(Cause::NotYet, "it still gives v4"))] };
+    let part = delivery_of(&ran(75, &[("web1", done()), ("web2", left(Left::Undone)), ("web3", left(Left::Open))]), &members).unwrap();
+    assert_eq!((part.done, part.missed, part.unsure), (names(&["web1"]), names(&["web2"]), names(&["web3"])));
+    let none: Vec<(&str, Answer<()>)> = ["web1", "web2", "web3"].map(|name| (name, silent(Sent::No))).to_vec();
     assert_eq!(delivery_of(&ran(75, &none), &members), Err(PagesError::Unreachable));
-    assert_eq!(delivery_of(&ran(75, ""), &members), Err(PagesError::Unreachable), "one server, not asked");
-    assert_eq!(delivery_of(&ran(64, ""), &members), Err(PagesError::Failed("what azproxy said".to_string())));
+    assert_eq!(delivery_of(&ran(75, &[]), &members), Err(PagesError::Unreachable), "one server, not asked");
+    assert_eq!(delivery_of(&ran(64, &[]), &members), Err(PagesError::Failed("what azproxy said".to_string())));
 }
 
 fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
@@ -187,9 +195,9 @@ fn the_link_of_a_preview_is_the_line_of_its_version() {
 #[test]
 fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     let members = names(&["web1"]);
-    let pin_err = delivery_of(&ran(2, "refused: pin-budget-exceeded\n"), &members).unwrap_err();
+    let pin_err = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::PinBudget, "no room")))]), &members).unwrap_err();
     assert_eq!(pin_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-pin-budget")));
-    let full_err = delivery_of(&ran(2, "refused: memory-full\n"), &members).unwrap_err();
+    let full_err = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::MemoryFull, "no room")))]), &members).unwrap_err();
     assert_eq!(full_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-memory-full")));
     let mut pinned = site("shop.example.org", 3, &[]);
     pinned.pinned = true;
@@ -212,7 +220,8 @@ fn the_file_goes_only_to_servers_that_took_the_approval() {
         let result = approve_with(&plan, &members, &mut |args| {
             made.push(args.join(" "));
             let away = args[..3] == ["site", "approve", "www.example.org"] && !missed.is_empty();
-            Ok(if away { ran(75, &format!("network main: {} of 2 proxies took the record{}\n", 2 - missed.len(), not_done(missed))) } else { ran(0, "") })
+            let row = |name: &'static str| (name, if away && missed.contains(&name) { silent(Sent::No) } else { Answer::Done(()) });
+            Ok(ran(if away { 75 } else { 0 }, &[row("web1"), row("web2")]))
         });
         (result, made)
     };

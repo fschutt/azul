@@ -282,7 +282,7 @@ impl RealSystems {
             PagesError::Unreachable | PagesError::Failed(_) => Off::unreachable(e.words()),
             PagesError::Refused(_) | PagesError::NotBuilt(_) => Off::refused(e.words()),
         })?;
-        Ok(Taken { gone: vec![Ref::new(RefKind::PreviewLinks, "", "")], missed: delivery.missed, ..Taken::default() })
+        Ok(Taken { gone: vec![Ref::new(RefKind::PreviewLinks, "", "")], missed: delivery.unconfirmed(), ..Taken::default() })
     }
 }
 

@@ -268,6 +268,9 @@ pub(crate) fn apply(st: &mut FileUi, model: &mut Workspace, f: &Facts<'_>, answe
                     for name in &delivery.missed {
                         st.steps.insert(name.clone(), PushStep::Failed);
                     }
+                    for name in &delivery.unsure {
+                        st.steps.insert(name.clone(), PushStep::Unsure);
+                    }
                     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
                     match model.note_pushed(&c, &file, &host, &network) {
                         Ok(id) => {
@@ -276,10 +279,10 @@ pub(crate) fn apply(st: &mut FileUi, model: &mut Workspace, f: &Facts<'_>, answe
                         }
                         Err(words) => cmds.push(Cmd::Notice(Some(words))),
                     }
-                    let words = if delivery.missed.is_empty() {
-                        Words::new("azworkspace-file-pushed").arg("host", &host).arg("version", file.version)
-                    } else {
-                        Words::new("azworkspace-file-missed").arg("servers", delivery.missed.join(", "))
+                    let words = match (delivery.missed.is_empty(), delivery.unsure.is_empty()) {
+                        (true, true) => Words::new("azworkspace-file-pushed").arg("host", &host).arg("version", file.version),
+                        (false, _) => Words::new("azworkspace-file-missed").arg("servers", delivery.missed.join(", ")),
+                        (true, false) => Words::new("azworkspace-file-may-have").arg("servers", delivery.unsure.join(", ")),
                     };
                     cmds.push(Cmd::Log(at, words.clone()));
                     cmds.push(Cmd::Notice(Some(words)));

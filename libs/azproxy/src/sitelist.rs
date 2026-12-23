@@ -642,9 +642,10 @@ fn named(number: Option<u64>) -> String {
 }
 
 impl WayBack {
-    /// What is true after it: `everybody is back on v3. v4 stays on the servers and nobody sees it.`
+    /// What is true after it: `everybody is back on v3. v4 stays on the servers and nobody sees it.` It takes the proof that every server was seen
+    /// to do it.
     #[must_use]
-    pub fn words(&self, host: &str) -> String {
+    pub fn words(&self, _proof: &crate::outcome::AllDone, host: &str) -> String {
         format!("{host}: everybody is back on {}. {} stays on the servers and nobody sees it.", named(self.to_number), named(self.from_number))
     }
 }
@@ -1438,10 +1439,16 @@ mod remote_list {
                 all
             }
         };
+        Ok(listing_of(ssh, home, &names, site))
+    }
+
+    /// What the servers `names` say, one after the other. One that cannot be asked is a row with the reason.
+    #[must_use]
+    pub fn listing_of(ssh: &dyn SshTransport, home: &Home, names: &[String], site: Option<&str>) -> super::Listing {
         let proxies = names
-            .into_iter()
+            .iter()
             .map(|name| {
-                let (sites, memory, peers, disk) = match ask(ssh, home, &name, site) {
+                let (sites, memory, peers, disk) = match ask(ssh, home, name, site) {
                     Ok((mut rows, memory, peers, disk)) => {
                         // A server that has no such site is a row that says so, not a failure.
                         if let Some(host) = site {
@@ -1451,11 +1458,11 @@ mod remote_list {
                     }
                     Err(failure) => (Err(failure.message), None, None, None),
                 };
-                let address = home.record(&name).ok().and_then(|record| split_login(&record.login).ok().map(|(_, host)| host.to_string())).unwrap_or_default();
-                ProxySites { proxy: name, address, sites, memory, peers, disk }
+                let address = home.record(name).ok().and_then(|record| split_login(&record.login).ok().map(|(_, host)| host.to_string())).unwrap_or_default();
+                ProxySites { proxy: name.clone(), address, sites, memory, peers, disk }
             })
             .collect();
-        Ok(super::Listing { proxies })
+        super::Listing { proxies }
     }
 }
 

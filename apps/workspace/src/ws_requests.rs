@@ -459,10 +459,11 @@ pub(crate) fn said(did: &Did) -> Words {
         (_, _, true) => "azworkspace-requests-did-unsaid",
         (false, _, _) => "azworkspace-requests-did-refuse",
         (true, None, _) => "azworkspace-requests-did-no-server",
-        (true, Some(delivery), _) if !delivery.complete() => "azworkspace-requests-did-missed",
+        (true, Some(delivery), _) if !delivery.missed.is_empty() => "azworkspace-requests-did-missed",
+        (true, Some(delivery), _) if !delivery.unsure.is_empty() => "azworkspace-requests-did-unsure",
         (true, Some(_), _) => "azworkspace-requests-did-approve",
     };
-    let missed = did.delivery.as_ref().map(|delivery| delivery.missed.join(", ")).unwrap_or_default();
+    let missed = did.delivery.as_ref().map(|delivery| delivery.unconfirmed().join(", ")).unwrap_or_default();
     Words::new(key).arg("host", &did.host).arg("version", did.version).arg("missed", missed)
 }
 

@@ -37,7 +37,7 @@ impl Proxy {
 
 impl Azproxy for Proxy {
     fn run(&self, args: &[String], stdin: Option<&Secret>) -> Result<Ran, Words> {
-        let ran = |status, out: String, why: &str| Ok(Ran { status, out: Zeroizing::new(out.into_bytes()), why: why.to_string() });
+        let ran = |status, out: String, why: &str| Ok(Ran { status, rows: Vec::new(), out: Zeroizing::new(out.into_bytes()), why: why.to_string() });
         if !self.known {
             return ran(64, String::new(), "azproxy: there is no command \"access\". Run: azproxy help");
         }

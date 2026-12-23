@@ -55,6 +55,8 @@ fn main() {
         now: clock::now(),
         stdin: Some(cli::Input::new(read_stdin)),
         allow_classical_kex: false,
+        heard: azproxy::outcome::Heard::default(),
+        patience: azproxy::shows::Patience::default(),
         cloudflare_api: None,
         #[cfg(feature = "install")]
         ssh: None,
