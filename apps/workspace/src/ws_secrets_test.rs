@@ -1,3 +1,4 @@
+use azul::biometric::BiometricResult;
 use std::sync::Arc;
 
 use azworkspace_core::{
@@ -22,7 +23,7 @@ fn bench() -> Bench {
     let fake = Arc::new(FakeStores::sample());
     let check = Arc::new(FakeCheck::allow());
     let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone(), keeper: None };
+    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone(), system: None, keeper: None };
     Bench { ws, fake, check }
 }
 
@@ -579,6 +580,52 @@ fn where_the_check_cannot_be_asked_show_says_so_and_a_blind_edit_of_an_unknown_s
     press(&mut b.ws, secrets(SecretsAct::EditOpen(local("NOT_LISTED"))));
     assert_eq!(notice(&b.ws), Some("azworkspace-store-err-not-found"));
     assert_eq!(b.ws.sheet, Sheet::None);
+}
+
+/// A bench whose question is the one of the system.
+fn with_system() -> (Bench, Arc<SystemCheck>) {
+    let mut b = looked();
+    let system = Arc::new(SystemCheck::default());
+    b.ws.services.secrets.check = system.clone();
+    b.ws.services.secrets.system = Some(system.clone());
+    (b, system)
+}
+
+/// Presses, answers the dialog of the system as the window does, and runs the work that waited for it.
+fn press_and_answer(b: &mut Bench, system: &SystemCheck, act: SecretsAct, answer: BiometricResult) {
+    let mut out = Vec::new();
+    reduce(&mut b.ws, act, &mut out);
+    assert!(matches!(out.first(), Some(Effect::AskPerson(why)) if why.get("name") == Some("NPM_TOKEN")), "the dialog comes first: {out:?}");
+    system.answered(answer);
+    for effect in out {
+        if let Effect::Job(job) = effect {
+            let answer = crate::ws_jobs::run(*job, &b.ws.limits);
+            b.ws.running = b.ws.running.saturating_sub(1);
+            crate::ws_jobs::apply(&mut b.ws, answer);
+        }
+    }
+}
+
+#[test]
+fn show_opens_the_dialog_of_the_system_and_only_a_yes_brings_the_value() {
+    let (mut b, system) = with_system();
+    press_and_answer(&mut b, &system, SecretsAct::Show(local("NPM_TOKEN")), BiometricResult::Cancelled);
+    assert_eq!(notice(&b.ws), Some("azworkspace-kept-check-cancelled"));
+    assert!(b.ws.secrets_ui.shown.is_none());
+    press_and_answer(&mut b, &system, SecretsAct::Show(local("NPM_TOKEN")), BiometricResult::Authenticated);
+    assert_eq!(b.ws.sheet, Sheet::Secrets(SecretSheet::Shown));
+    assert_eq!(b.ws.secrets_ui.shown.as_ref().map(|s| s.value.as_str()), Some("sample-value-of-NPM_TOKEN"));
+}
+
+#[test]
+fn an_edit_on_a_computer_that_turns_out_to_have_no_question_goes_on_without_the_old_value() {
+    let (mut b, system) = with_system();
+    press_and_answer(&mut b, &system, SecretsAct::EditOpen(local("NPM_TOKEN")), BiometricResult::Unavailable);
+    assert_eq!(b.ws.sheet, Sheet::Secrets(SecretSheet::Edit));
+    assert_eq!(b.ws.secrets_ui.shown.as_ref().map(|s| (s.version, s.value.as_str())), Some((1, "")));
+    let mut out = Vec::new();
+    reduce(&mut b.ws, SecretsAct::EditOpen(local("NPM_TOKEN")), &mut out);
+    assert!(out.is_empty(), "the next edit does not ask again");
 }
 
 // ---- new value ----
