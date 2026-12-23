@@ -324,7 +324,7 @@ pub struct Whose {
 }
 
 /// The addresses that a /48 counts as.
-const NETWORK: usize = 4;
+pub(crate) const NETWORK: usize = 4;
 
 impl Whose {
     #[must_use]

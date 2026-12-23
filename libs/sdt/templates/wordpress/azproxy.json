@@ -113,10 +113,10 @@
     { "match": "/wp-login.php", "set": { "X-Robots-Tag": "noindex" } }
   ],
   "limits": [
-    { "match": "/wp-login.php", "method": "POST", "per_address": "5/min", "per_site": "60/min" },
+    { "match": "/wp-login.php", "method": "POST", "per_address": "5/min", "per_site": "600/min" },
     { "match": "/wp-comments-post.php", "method": "POST", "per_address": "6/min" },
     { "match": "/wp-json/*", "method": "POST", "per_address": "30/min" },
-    { "match": "/*", "scope": "app", "per_address": "60/min" }
+    { "match": "/*", "scope": "app", "per_address": "600/min" }
   ],
   "cache": [
     { "match": "/wp-includes/*", "ttl": "7d" },

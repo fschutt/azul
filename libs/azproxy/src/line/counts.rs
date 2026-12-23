@@ -159,6 +159,14 @@ struct State {
     cleaned_ms: u64,
 }
 
+/// The first limit that is full, and the seconds after which it makes sense to try again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Full {
+    /// Its place in the list that was asked about.
+    pub at: usize,
+    pub wait_s: u64,
+}
+
 /// The counts of one site.
 #[derive(Debug, Default)]
 pub struct Counts {
@@ -209,13 +217,22 @@ impl Counts {
     ///
     /// As [`Counts::spend`].
     pub fn spend_all(&self, things: &[(&str, u64, Who, Rate)], now_ms: u64) -> Result<(), u64> {
+        self.spend_or_full(things, now_ms).map_err(|full| full.wait_s)
+    }
+
+    /// [`Counts::spend_all`], for whoever has to know which limit it was.
+    ///
+    /// # Errors
+    ///
+    /// The first limit that is full.
+    pub fn spend_or_full(&self, things: &[(&str, u64, Who, Rate)], now_ms: u64) -> Result<(), Full> {
         let mut state = self.state();
         if state.windows.len() >= MOST_KEYS && now_ms.saturating_sub(state.cleaned_ms) >= 1_000 {
             state.cleaned_ms = now_ms;
             state.windows.retain(|_, window| now_ms / window.per_ms <= window.number + 1);
         }
         let mut next = Vec::with_capacity(things.len());
-        for (what, amount, who, rate) in things {
+        for (at, (what, amount, who, rate)) in things.iter().enumerate() {
             let per_ms = rate.per_s.max(1).saturating_mul(1_000);
             let mut key = ((*what).to_string(), who.clone());
             if !state.windows.contains_key(&key) && state.windows.len() + next.len() >= MOST_KEYS && *who != Who::Site {
@@ -224,13 +241,30 @@ impl Counts {
             let mut window = state.windows.get(&key).copied().unwrap_or_default().at(per_ms, now_ms);
             let wait = window.wait_s(*amount, rate.most, now_ms);
             if wait > 0 {
-                return Err(wait);
+                return Err(Full { at, wait_s: wait });
             }
             window.now = window.now.saturating_add(*amount);
             next.push((key, window));
         }
         state.windows.extend(next);
         Ok(())
+    }
+
+    /// Takes one of each of `things` back that was counted a moment ago: it cost nothing.
+    pub fn give_back(&self, things: &[(&str, Who, Rate)], now_ms: u64) {
+        let mut state = self.state();
+        for (what, who, rate) in things {
+            let mut key = ((*what).to_string(), who.clone());
+            if !state.windows.contains_key(&key) {
+                key.1 = Who::Rest;
+            }
+            let Some(kept) = state.windows.get_mut(&key) else { continue };
+            let mut window = kept.at(rate.per_s.max(1).saturating_mul(1_000), now_ms);
+            // The window may have ended since.
+            let count = if window.now > 0 { &mut window.now } else { &mut window.before };
+            *count = count.saturating_sub(1);
+            *kept = window;
+        }
     }
 
     /// Counts what was done already, whatever the limit says: [`Counts::is_over`] looks at it afterwards.

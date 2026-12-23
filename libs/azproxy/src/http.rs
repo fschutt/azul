@@ -239,6 +239,8 @@ pub struct Extras {
     pub service_worker: bool,
     /// The version that the tab of a kept site shows (`Azl-Version`, [`crate::webclient`]).
     pub azl_version: Option<String>,
+    /// The languages of the visitor, for a page of the proxy itself.
+    pub accept_language: Option<String>,
 }
 
 /// The headers of a request that [`Extras`] names. A byte that is no text is read as the reader of the app reads it, so the two do not
@@ -262,6 +264,8 @@ pub fn extras(head: &[u8]) -> Extras {
             extras.page |= value.contains("text/html");
         } else if name.eq_ignore_ascii_case("referer") && extras.referrer.is_none() {
             extras.referrer = Some(value.trim().chars().take(MAX_USER_AGENT_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("accept-language") && extras.accept_language.is_none() {
+            extras.accept_language = Some(value.trim().chars().take(MAX_ENCODING_CHARS).collect());
         } else if name.eq_ignore_ascii_case("service-worker") {
             extras.service_worker = true;
         } else if name.eq_ignore_ascii_case("azl-version") {
