@@ -675,6 +675,7 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     assert!(site.meta.as_ref().unwrap().app_cache.is_some());
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
+    let root = site.root;
     let shared = Arc::new(Shared::new(Some(site)));
     let sites = Arc::new(Sites::with_runner(socket));
     sites.add(HOST, Arc::clone(&shared));
@@ -686,6 +687,8 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
     let get = |target: &str, extra: &str| talk(addr, &format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n{extra}Connection: close\r\n\r\n"));
+    // A page of the site links to it, and so it is a page of its own.
+    shared.kept.learn_links(&root, &[(crate::kept::pick::By::Link, "/page/a?x=1".to_string())]);
 
     let first = get("/page/a?x=1", "User-Agent: me\r\nX-Original-URL: /other\r\n");
     assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("page 1") && first.contains("\r\nAge: 0\r\n") && first.contains("\r\nETag: \""), "{first}");
