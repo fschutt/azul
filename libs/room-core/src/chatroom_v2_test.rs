@@ -1044,6 +1044,8 @@ fn a_copied_id() -> (Service, Device, Device, Device, RoomMessage) {
     cleo.room.peer_records(&cleo.me);
     let real = ada.room.send(&ada.me, "the real one", service.now).unwrap();
     assert!(cleo.room.requeue(&real.id, Entry::message("a copy", None, service.now)));
+    // An app that does not ask the service first, as it should.
+    cleo.room.maybe_there.clear();
     (service, ada, ben, cleo, real)
 }
 

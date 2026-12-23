@@ -556,8 +556,14 @@ fn a_device_the_service_does_not_list_says_so_and_does_not_ask_without_end() {
     }
     assert!(asked <= 1, "{asked} questions in five seconds");
     assert_eq!(ada.room.standing(&sent.id), Standing::OnItsWay);
+    // Listed again with the record of before, which is older than the moment it was gone: a new one is the way out.
     service.rows.insert(ada.me.device().to_string(), row);
     service.rev += 1;
+    settle(&mut ada, &mut service);
+    assert_eq!(ada.room.own_record(), OwnRecord::NotAccepted(NotAccepted::OldRecord));
+    ada.room.take(WayOut::RegisterAgain);
+    service.now += 1000;
+    settle(&mut ada, &mut service);
     settle(&mut ada, &mut service);
     assert_eq!((ada.room.own_record(), ada.room.standing(&sent.id)), (OwnRecord::Fine, Standing::Sent));
 }
@@ -570,8 +576,8 @@ fn a_message_whose_key_the_service_does_not_keep_stands_with_that_reason() {
     ada.room.send(&ada.me, "a key first", service.now);
     settle(&mut ada, &mut service);
     let sent = ada.room.send(&ada.me, "again and again", service.now).unwrap();
-    for _ in 0..200 {
-        service.now += 10_000;
+    for _ in 0..1000 {
+        service.now += 500;
         let Some(call) = ada.room.next_call(&ada.me, service.now, 0) else {
             continue;
         };
