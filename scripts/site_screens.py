@@ -25,6 +25,8 @@ A scene may name `open` (a file the system hands to the app), `args` (more switc
 whose files are copied into the fresh data folder of the run, in the layout the app keeps its data in). A scene with an
 `app_state` table (or an `app_state_file`, a JSON file of the repository) instead restores that JSON object through setup.app_state /
 set_app_state and takes only its picture. The display preset of a phone scene is still set before it.
+A scene with `own_shot` is a scene of the program's own list: a simulator of a phone (companion_sim) puts itself into it and takes the
+picture. An app for phones only is shown that way.
 An app that shows the desktop only says `platforms = ["desktop"]`. An app that no page of /apps shows says `platforms = []`: it has
 hero scenes only. It may name its binary (`bin`) and the features of its package that the binary needs (`features`).
 A `[[app.hero_scene]]` is a scene for a hero picture only. It is run like a scene and leaves no picture in the folder of the app, so
@@ -108,7 +110,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "documents", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "documents", "own_shot", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
 APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
 # The name of a binary of a package: `bin` of an app.
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
@@ -300,6 +302,12 @@ def load(path=SCENES):
             if scene.get("mode", look.get("mode")) not in ("light", "dark"):
                 errors.append("%s: mode is light or dark" % at)
             spec = platforms.get(platform, {})
+            if "own_shot" in scene:
+                # the program puts itself into the scene of that name and takes the picture (companion_sim, a simulator of a phone)
+                if not (isinstance(scene["own_shot"], str) and SLUG.match(scene["own_shot"])):
+                    errors.append("%s: own_shot is the name of a scene of the program" % at)
+                if scene.get("steps") or any(k in scene for k in ("open", "data", "app_state")):
+                    errors.append("%s: an own_shot scene is set by the program; it has no steps and no content of its own" % at)
             if not isinstance(scene.get("documents", False), bool):
                 errors.append("%s: documents is true or false" % at)
             if "env" in scene and not (isinstance(scene["env"], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in scene["env"].items())):
@@ -454,7 +462,8 @@ def check_data(m):
         entry = listed.get(app["package"])
         if entry is None:
             errors.append("%s is not in scripts/demo_apps.toml" % app["package"])
-        elif "linux" not in entry.get("platforms", []):
+        elif "linux" not in entry.get("platforms", []) and not all("own_shot" in s for s in app["scene"] + app.get("hero_scene", [])):
+            # (an app for phones only is photographed through its simulator, which runs here)
             errors.append("%s is not built for linux, where the pictures are taken" % app["package"])
         elif "mobile" in app.get("platforms", PLATFORMS) and not any(p in entry.get("platforms", []) for p in ("android", "ios")):
             errors.append("%s has no phone build, and the scenes show a phone" % app["package"])
@@ -745,11 +754,13 @@ def cmd_scenarios(m, out, only=None, dump=None):
             "slug": app["slug"],
             "scene": scene["id"],
             "scenario": str(path.relative_to(out)),
-            "args": app_args(m, app, scene),
+            "args": list(scene.get("args", [])) if "own_shot" in scene else app_args(m, app, scene),
             "data_switch": data_switch(app["package"]),
             "data": scene.get("data"),
             "env": scene.get("env", {}),
             "documents": scene.get("documents", False),
+            "own_shot": scene.get("own_shot"),
+            "lang": m.get("lang", "en"),
         })
     (out / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     print("%d scenarios in %s" % (len(plan), out))
@@ -910,6 +921,9 @@ def run_once(item, bins, out, shots):
             # the content the scene starts from: files in the layout the app keeps its data in
             shutil.copytree(ROOT / item["data"], data, dirs_exist_ok=True)
         cmd = [str(binary.resolve()), item.get("data_switch", "--data-dir"), data] + with_data(item["args"], data)
+        if item.get("own_shot"):
+            env.pop("AZ_E2E")
+            cmd = [str(binary.resolve())] + item["args"] + ["--lang", item["lang"], "--scenes", item["own_shot"], "--shots", str(folder.resolve())]
         try:
             done = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=SCENE_TIMEOUT, check=False)
             code, text = done.returncode, done.stdout.decode("utf-8", "replace")
