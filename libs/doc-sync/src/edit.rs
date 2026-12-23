@@ -13,7 +13,7 @@ use crate::{
         VALUE_MAX,
     },
     seq::byte_at,
-    state::{Field, Role, State, COMMENTS, DAY, ITEMS_ALL, LIST_STEP, LIVE, NOTES, REACH_MAX},
+    state::{Field, Role, State, COMMENTS, DAY, ITEMS_ALL, KEPT, LIST_STEP, LIVE, NOTES, REACH_MAX},
     wire::{MAX_N, NAME_MAX},
 };
 
@@ -729,6 +729,17 @@ impl Edit<'_> {
             self.node(Owner::Item(*id), was(ix), &rest, false)?;
         }
         Ok(())
+    }
+
+    /// Drops one of the texts that found no place ([`crate::Replica::kept`]).
+    ///
+    /// # Errors
+    ///
+    /// It is not there any more, or the person may not write.
+    pub fn drop_kept(&mut self, id: Id) -> Result<(), Refused> {
+        let place = Place::new(Owner::Root, Kind::List, KEPT);
+        let index = self.index_of_item(&place, id).ok_or(Refused::NotThere)?;
+        self.delete(&place, index, 1)
     }
 
     pub(crate) fn index_of_item(&self, place: &Place, item: Id) -> Option<u64> {

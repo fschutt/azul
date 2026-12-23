@@ -99,6 +99,17 @@ pub struct Replica {
     pub(crate) counts: [u64; 2],
 }
 
+/// What a copy of the document holds that the document has not ([`Replica::unsent`]).
+#[must_use]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unsent {
+    Nothing,
+    /// The document without it and with it.
+    Some { others: Node, mine: Node },
+    /// Steps that fit nowhere in this copy: lines of the log that they were made on are missing in it.
+    Unfit,
+}
+
 /// What reading a line did, for the session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Heard {
@@ -249,10 +260,38 @@ impl Replica {
         read(&self.screen, Owner::Root)
     }
 
-    /// The document as the log has it, and as this person has it, when some of their steps are not in the log.
-    #[must_use]
-    pub fn unsent(&self) -> Option<(Node, Node)> {
-        (!self.is_saved()).then(|| (read(&self.settled, Owner::Root), self.read()))
+    /// What this copy, which somebody left on the device, holds that `now` has not: the same document, read to its end.
+    ///
+    /// A step whose answer never came may be in the log all the same, and what colleagues had typed a moment before stands on this
+    /// screen, too: neither is this person's to add.
+    pub fn unsent(&self, now: &Replica) -> Unsent {
+        let is_there = |change: &Change| now.is_in(&now.settled, change);
+        if self.pending.changes.iter().chain(&self.held).all(is_there) {
+            return Unsent::Nothing;
+        }
+        if !self.held.is_empty() {
+            return Unsent::Unfit;
+        }
+        let mut others = self.settled.clone();
+        let own = self.pending.changes.iter().filter(|change| is_there(change));
+        let mut left: Vec<&Change> = self.live.iter().map(|live| &live.change).chain(own).collect();
+        // They can build on each other in turn. (What builds on a step that is not there is not there either.)
+        loop {
+            let before = left.len();
+            left.retain(|change| {
+                let next = others.next.get(&change.actor).copied().unwrap_or(0);
+                let Some(change) = change.rest(next) else { return false };
+                let fits = others.check(&change, change.actor.person, Role::Manage).is_ok();
+                if fits {
+                    others.apply(&change, LIVE);
+                }
+                !fits
+            });
+            if left.is_empty() || left.len() == before {
+                break;
+            }
+        }
+        Unsent::Some { others: read(&others, Owner::Root), mine: self.read() }
     }
 
     /// Who this copy writes as.
@@ -342,7 +381,7 @@ impl Replica {
     ///
     /// # Errors
     ///
-    /// The person may not write, or what `f` returns; the steps `f` made before it failed stay.
+    /// The person may not write, or what `f` returns; the document is as it was then.
     pub fn edit<T>(
         &mut self,
         now: u64,
@@ -357,6 +396,10 @@ impl Replica {
         }
         let from = self.next();
         let out = f(&mut Edit { state: &mut self.screen, pending: &mut self.pending, me: self.me, now, role: self.role, attributes: None });
+        if out.is_err() {
+            self.take_off(from);
+            return out;
+        }
         let to = self.next();
         if from < to {
             self.undone.clear();
@@ -374,6 +417,18 @@ impl Replica {
 
     fn next(&self) -> u64 {
         self.screen.next.get(&self.me).copied().unwrap_or(0)
+    }
+
+    /// The own steps from the id `from` on never were: nobody was told of them.
+    fn take_off(&mut self, from: u64) {
+        if self.next() <= from {
+            return;
+        }
+        let before = self.settled.clone();
+        self.pending.changes = std::mem::take(&mut self.pending.changes).into_iter().filter_map(|c| c.until(from)).collect();
+        // The next step begins a change of its own: whether this one would have taken it was asked of what is gone.
+        self.pending.open = false;
+        self.rebase(&before, |_| true);
     }
 
     /// Takes the person's last step back. What others did since stays. `false`: there is none.
@@ -438,11 +493,7 @@ impl Replica {
     ///
     /// The person may not write.
     pub fn drop_kept(&mut self, now: u64, id: Id) -> Result<(), Refused> {
-        let place = Place::new(Owner::Root, Kind::List, KEPT);
-        self.edit(now, false, |e| {
-            let index = e.index_of_item(&place, id).ok_or(Refused::NotThere)?;
-            e.delete(&place, index, 1)
-        })
+        self.edit(now, false, |e| e.drop_kept(id))
     }
 
     #[cfg(test)]

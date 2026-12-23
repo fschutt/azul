@@ -4,12 +4,11 @@ use azul::{
     callbacks::{CallbackInfo, RefAny},
     widgets::{RichTextDoc, RichTextEditorState},
 };
-use azlin_together_ui::program::{Program, WithOthers};
+use azlin_together_ui::program::{Program, Show, WithOthers};
 
 use crate::{
     app::{AppState, Screen},
-    commands,
-    model::DocumentModel,
+    commands, storage,
 };
 
 impl Program for AppState {
@@ -42,14 +41,18 @@ impl Program for AppState {
         }
     }
 
-    fn show(&mut self, id: &str, _info: &mut CallbackInfo, _app: &RefAny) -> bool {
+    fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> Show {
         match self.index_of(id) {
             Some(at) => {
                 self.active = at;
                 self.screen = Screen::Editor;
-                true
+                Show::Here
             }
-            None => commands::show_document(self, DocumentModel::untitled(id.to_string())),
+            // (What this device had of it is in its file. When there is none, `on_files_done` shows an empty one.)
+            None => {
+                commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
+                Show::Coming
+            }
         }
     }
 

@@ -453,11 +453,13 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     }
                 }
             }
-            FileOutcome::Changed { key, .. } => {
+            FileOutcome::Changed { key, theirs } => {
                 let id = storage::id_of_key(&key).unwrap_or_default().to_string();
                 if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
                     let (_, markdown) = st.pending_saves.remove(at);
-                    commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);
+                    if !commands::changed_with_others(st, &mut info, &handle, &id, &theirs) {
+                        commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);
+                    }
                 }
             }
             FileOutcome::GotAll { files, errors, .. } => {
@@ -497,7 +499,12 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     }
                     commands::show_document(st, doc);
                 }
-                Ok(None) => st.notice = azul_appkit::l10n::t("azwriter-doc-gone"),
+                Ok(None) => match storage::id_of_key(&key).filter(|id| st.shared.is_awaited(id)) {
+                    Some(id) => {
+                        commands::show_document(st, DocumentModel::untitled(id.to_string()));
+                    }
+                    None => st.notice = azul_appkit::l10n::t("azwriter-doc-gone"),
+                },
                 Err(e) => {
                     st.notice = azul_appkit::l10n::t_args(
                         "azwriter-doc-unread",

@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use azlin_together::Right;
+use azlin_together::{invite::Invite, Right};
 use azul::{
     callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update},
     dom::Dom,
@@ -30,6 +30,20 @@ use crate::{
 const LOOK_MS: u64 = 80;
 const PREFIX: &str = "shared-";
 
+/// What became of the wish to show a document that came by a link.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// The window shows it.
+    Here,
+    /// Its file is being read, and the window shows it then.
+    Coming,
+    /// Nothing can be read yet: ask again.
+    Later,
+    /// There is no room for it.
+    No,
+}
+
 /// What a program is for its documents that are open with others.
 pub trait Program: Sized + 'static {
     /// The name of its folder in the system's data folder.
@@ -44,8 +58,9 @@ pub trait Program: Sized + 'static {
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R>;
     /// Others changed `id`, or the person did: it is to be saved, its pages are old.
     fn changed(&mut self, id: &str);
-    /// Shows the document `id` that came by a link; one that is not there yet is an empty one. `false`: there is no room.
-    fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> bool;
+    /// Shows the document `id` that came by a link: with the text of its file, if this device had it before ([`WithOthers::is_awaited`]), else an
+    /// empty one.
+    fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> Show;
     fn say(&mut self, words: String);
     /// What was typed and not reported yet goes into the document.
     fn sync(&mut self, info: &mut CallbackInfo);
@@ -69,6 +84,14 @@ pub struct WithOthers {
     followed: String,
     /// Links that are wanted, until their document is open.
     wants: Vec<(String, Right)>,
+    /// The documents that came by a link, until the window has their text.
+    joins: Vec<Join>,
+}
+
+struct Join {
+    id: String,
+    invite: Invite,
+    show: Show,
 }
 
 impl std::fmt::Debug for WithOthers {
@@ -104,19 +127,42 @@ impl WithOthers {
         matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over)
     }
 
-    /// The program is about to write its file of `id` with this Markdown. To be said each time: a file with another text was changed by
-    /// somebody else.
-    pub fn saving(&self, id: &str, markdown: &str) {
-        if let Some(live) = self.of(id) {
-            live.saving(markdown);
+    /// The program is about to write its file of `id`. To be said each time: what the file has beside what was noted then was changed by
+    /// somebody else, or did not reach the others.
+    pub fn saving(&mut self, id: &str) {
+        if let Some(live) = self.of_mut(id) {
+            live.saving(now());
         }
     }
 
-    /// The program found `file` in the place of its own file of `id`, which is open with others: the text to show then. `None`: the one it
-    /// shows, because nobody changed anything.
+    /// The program found `file` in the place of its own file of `id`, which is open with others and has the text `mine` in the window: the
+    /// text to show then.
     #[must_use]
-    pub fn with_file(&self, id: &str, file: &RichTextDoc) -> Option<RichTextDoc> {
-        self.of(id).map_or_else(|| Some(file.clone()), |live| live.with_file(file))
+    pub fn with_file(&self, id: &str, file: &RichTextDoc, mine: Option<&RichTextDoc>) -> Option<RichTextDoc> {
+        let live = self.of(id).filter(|live| live.is_open())?;
+        live.with_file(file, mine).or_else(|| mine.cloned()).or_else(|| live.shown_doc())
+    }
+
+    /// Whether `id` came by a link and waits for the text of its file. When there is no such file, it is an empty document.
+    #[must_use]
+    pub fn is_awaited(&self, id: &str) -> bool {
+        self.joins.iter().any(|join| join.id == id)
+    }
+
+    /// The program found `file` in the place of its own file of `id`: what was changed there goes into its editor, and with the next look to
+    /// the others. `None`: `id` is not open with others.
+    #[must_use]
+    pub fn take_file(&mut self, id: &str, editor: &mut RichTextEditorState, info: CallbackInfo, file: &RichTextDoc) -> Option<Update> {
+        let both = self.with_file(id, file, Some(&editor.doc))?;
+        self.replaced(id);
+        Some(editor.take_in(info, both, crate::editor::everybody(self.of(id)?.people())))
+    }
+
+    /// The program gave the editor of `id` another text: it goes to the others like one that was typed.
+    pub fn replaced(&mut self, id: &str) {
+        if let Some(live) = self.of_mut(id) {
+            live.unsaid = true;
+        }
     }
 
     /// The sentence for the status bar: the state of `id`, else who has it open.
@@ -157,9 +203,13 @@ fn login_name() -> Option<String> {
     ["AZSHARE_NAME", "USER", "USERNAME"].iter().filter_map(|key| std::env::var(key).ok()).find(|name| !name.trim().is_empty())
 }
 
-/// Opens document `id` with others. (Once: a second wish for the same document changes nothing.)
+/// Opens document `id` with others. (Once: a second wish for the same document changes nothing, but for a new link to one that is over.)
 fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
-    let all = app.with_others();
+    let all = app.with_others_mut();
+    if how.is_some() && all.of(id).is_some_and(|live| live.says() == Says::Over) {
+        // (What the person wrote since is in the program's text, and what it was made from is noted.)
+        all.live.retain(|(doc, _)| doc != id);
+    }
     if all.of(id).is_some() || all.starting.iter().any(|(doc, _)| doc == id) {
         return;
     }
@@ -185,6 +235,9 @@ fn begin<P: Program>(app: &mut P, id: &str, how: Option<How>) {
 /// them again. (The timer that goes between the others and the editor is made here and not by the button that shares: the sheet is a
 /// window of its own, and a timer goes with its window.)
 pub fn follow<P: Program>(app: &mut P, info: &mut CallbackInfo, data: &RefAny) {
+    for join in std::mem::take(&mut app.with_others_mut().joins) {
+        go_on(app, join, info, data);
+    }
     let all = app.with_others_mut();
     if !all.ticking && !(all.starting.is_empty() && all.live.is_empty()) {
         all.ticking = true;
@@ -204,13 +257,32 @@ pub fn follow<P: Program>(app: &mut P, info: &mut CallbackInfo, data: &RefAny) {
 
 /// Opens the document a link leads to. `false`: it is no such link.
 pub fn join<P: Program>(app: &mut P, link: &str, info: &mut CallbackInfo, data: &RefAny) -> bool {
-    let Some(invite) = azlin_together::invite::Invite::read(link) else { return false };
+    let Some(invite) = Invite::read(link) else { return false };
     let Some(number) = crate::start::id_of(&invite) else { return false };
     let id = format!("{PREFIX}{number}");
-    if app.show(&id, info, data) {
-        begin(app, &id, Some(How::Link(invite)));
-    }
+    app.with_others_mut().joins.retain(|join| join.id != id);
+    go_on(app, Join { id, invite, show: Show::Later }, info, data);
     true
+}
+
+/// A document that came by a link is open to others once the window has the text this device had of it.
+fn go_on<P: Program>(app: &mut P, mut join: Join, info: &mut CallbackInfo, data: &RefAny) {
+    if join.show == Show::Later {
+        // (While it is asked it counts as awaited.)
+        let id = join.id.clone();
+        app.with_others_mut().joins.push(join);
+        let show = app.show(&id, info, data);
+        let joins = &mut app.with_others_mut().joins;
+        let Some(at) = joins.iter().position(|join| join.id == id) else { return };
+        join = joins.remove(at);
+        join.show = show;
+    }
+    match join.show {
+        Show::No => {}
+        Show::Here => begin(app, &join.id, Some(How::Link(join.invite))),
+        Show::Coming if app.text(&join.id).is_some() => begin(app, &join.id, Some(How::Link(join.invite))),
+        Show::Coming | Show::Later => app.with_others_mut().joins.push(join),
+    }
 }
 
 /// Document `id` is deleted: with it goes what this device kept to open it to others.
@@ -334,6 +406,7 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
         }
         // (A document that is not open any more is open to nobody, until it is shown again.)
         let Some(looked) = looked else {
+            live.saving(now);
             app.with_others_mut().followed.clear();
             continue;
         };

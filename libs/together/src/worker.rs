@@ -9,7 +9,7 @@ use std::{
 
 use azlin_doc_sync::Line;
 use azlin_space_kit::{
-    documents::{Document, DocumentLine, FrameKeys, Here, Right, State, Writer},
+    documents::{Document, DocumentLine, FrameKeys, Here, Lists, Right, State, Writer},
     Answer, Desk, Question,
 };
 use azul_storage::DriveError;
@@ -71,6 +71,9 @@ pub(crate) struct Table {
     pub writers: BTreeMap<Writer, ([u8; 16], Right)>,
     /// The names of members, for members.
     pub names: BTreeMap<[u8; 16], String>,
+    pub lists: Option<Lists>,
+    /// Another number than before: the lists have another history, and what was read by the old one is to be read again.
+    pub history: u64,
 }
 
 pub(crate) enum News {
@@ -100,6 +103,18 @@ pub(crate) struct Worker {
     pub checks: Bucket,
     /// This device gets nothing of the document any more.
     pub over: bool,
+    /// The lists this device's own copy of the document was read with.
+    pub known: Option<Lists>,
+}
+
+/// What the last table was made of.
+#[derive(PartialEq)]
+struct Told {
+    state: State,
+    key: u32,
+    guests: usize,
+    over: bool,
+    history: u64,
 }
 
 /// The way to the thread of the folder.
@@ -148,6 +163,10 @@ impl Worker {
         self.tell(News::Opened { me: doc.writer(), person: doc.person() });
         // A guest is in no list of devices: who they are themselves is known from here.
         self.know(doc.writer(), doc.person());
+        // (While nobody looked the lists may have been exchanged: then there is nothing left to go on from.)
+        if self.known.is_some_and(|known| doc.goes_on_from(&known)) {
+            self.known = None;
+        }
         let mut desk = Desk::new(doc);
         self.tell_table(desk.document(), None);
         let mut trouble = false;
@@ -229,18 +248,18 @@ impl Worker {
         }
     }
 
-    /// What the last table was made of.
-    fn said(&self, doc: &Document) -> (State, u32, usize, bool) {
-        (doc.state(), doc.newest_key(), self.guests.len(), self.over)
+    fn said(&self, doc: &Document) -> Told {
+        let history = doc.histories() + u64::from(self.known.is_some());
+        Told { state: doc.state(), key: doc.newest_key(), guests: self.guests.len(), over: self.over, history }
     }
 
     /// Tells who may do what, when that is not what was told.
-    fn tell_table(&self, doc: &Document, before: Option<(State, u32, usize, bool)>) {
+    fn tell_table(&self, doc: &Document, before: Option<Told>) {
         let now = self.said(doc);
-        if before.is_none_or(|b| b.1 != now.1) {
+        if before.as_ref().is_none_or(|b| (b.key, b.history) != (now.key, now.history)) {
             self.tell(News::Keys(doc.frame_keys()));
         }
-        if before.is_none_or(|b| b != now) {
+        if before.as_ref() != Some(&now) {
             let mut writers: BTreeMap<Writer, ([u8; 16], Right)> = BTreeMap::new();
             let mut names = BTreeMap::new();
             for (by, person, right) in doc.devices() {
@@ -257,7 +276,7 @@ impl Worker {
             if self.over {
                 writers.remove(&doc.writer());
             }
-            self.tell(News::Table(Table { state: Some(doc.state()), writers, names }));
+            self.tell(News::Table(Table { state: Some(now.state), writers, names, lists: doc.lists(), history: now.history }));
         }
     }
 

@@ -113,7 +113,7 @@ pub use model::{Block, Grid, Item, Node, Piece, CELLS, NAME, SHEETS, SHEET_COLS,
 pub use op::{Attrs, Change, Kind, Line, Name, Op, Owner, Part, Place, Side, Value, What, LEVEL, LINE_MAX, VALUE_MAX};
 pub use outside::{merge3, Merged};
 pub use presence::{Cursor, Message, Roster, Spot};
-pub use replica::{Conflict, Kept, Replica};
+pub use replica::{Conflict, Kept, Replica, Unsent};
 pub use session::{Device, Journal, LinkError, Links, Log, Pace, Peers, Report, Session, Standing, Store};
 pub use state::{Field, Role, Why};
 pub use wire::Bad;

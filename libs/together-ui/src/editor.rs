@@ -35,7 +35,7 @@ pub fn color(p: &PersonHere) -> azul::css::ColorU {
     person(&anywhere).map_or(azul::css::ColorU { r: 128, g: 128, b: 128, a: 255 }, |p| p.color)
 }
 
-fn everybody(people: &[PersonHere]) -> RichPersonVec {
+pub(crate) fn everybody(people: &[PersonHere]) -> RichPersonVec {
     RichPersonVec::from_vec(people.iter().filter_map(person).collect())
 }
 
@@ -67,7 +67,7 @@ impl LiveDoc {
         let mut looked = Looked { update: Update::DoNothing, changed: typed, people: false };
         if said == Says::Over {
             // The text belongs to the person now: nothing is put into it or taken out.
-            self.part();
+            self.part(now);
             self.revision = editor.revision;
             self.no_caret();
             // drop: the text belongs to the person now, and what the others do is none of it
@@ -78,18 +78,18 @@ impl LiveDoc {
             }
             return looked;
         }
-        // (It is open to them again: what they wrote since goes in with what the others did.)
-        let again = self.meet(&editor.doc);
+        // (It is open to them again: what they wrote since goes in with what the others did, once that is here.)
+        let was_apart = self.is_apart();
         // A page nobody looks at has no number of its own: its text says whether it was changed.
         let is_other = if is_shown { editor.revision != self.revision } else { self.is_not_shown(&editor.doc) };
-        let is_mine = again.is_none() && (is_other || self.unsaid);
+        let is_mine = !was_apart && (is_other || self.unsaid);
         if is_mine {
             self.not_open_yet(&editor.doc);
         }
         // What this person wrote goes in first, so that the others' document that comes back has it.
         let taken = if is_mine && self.is_open() { self.mine(&editor.doc, now) } else { Taken::Yes };
         let refused = taken == Taken::No;
-        self.unsaid = taken == Taken::Later || again.is_some();
+        self.unsaid = taken == Taken::Later;
         // What could not be taken now stays in the editor, whatever the others write meanwhile.
         let base = (taken == Taken::Later).then(|| self.shown_doc()).flatten();
         self.revision = editor.revision;
@@ -106,17 +106,16 @@ impl LiveDoc {
             self.no_caret();
         }
         let mut news = self.pump(now);
-        if let (Some(again), None) = (again, &news.doc) {
-            news.doc = Some(again);
+        if was_apart {
+            news.doc = self.meet(&editor.doc);
+            self.unsaid = !self.is_apart();
         }
         if refused && news.doc.is_none() {
             // They may only read: the document is what the others have.
             news.doc = self.shown_doc();
         }
-        if let (Some(base), Some(doc)) = (base, news.doc.as_mut()) {
-            if let Some(both) = LiveDoc::merged(&base, &editor.doc, doc) {
-                *doc = both;
-            }
+        if let Some(base) = base {
+            news.doc = news.doc.take().map(|doc| self.both_or_beside(&base, &editor.doc, doc));
         }
         looked.people = news.people.is_some() || self.says() != said;
         let people = everybody(self.people());

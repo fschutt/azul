@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use azlin_together::{invite::Invite, Document, Folder, Setup, Unsent};
+use azlin_together::{invite::Invite, Document, Folder, LeftCopy, Setup};
 use azul::widgets::RichTextDoc;
 use azul_storage::keyring::KeyringStore;
 
@@ -17,7 +17,6 @@ use crate::{
     doc::{Left, LiveDoc},
     home::{device, Home},
     live::{Live, Relay},
-    rich::from_node,
 };
 
 /// How the document is opened.
@@ -105,7 +104,7 @@ impl Starting {
             let live = Live::open(setup, &wish.name, Box::new(files), key, wish.relay)?;
             // (Now: a damaged copy was put aside when it was opened.)
             let left = left_by_others(&wish.own, &name).map_err(|e| format!("{}: {e}", wish.own.display()))?;
-            LiveDoc::new(live, wish.doc, &wish.own.join("file"), left).map_err(|e| e.to_string())
+            LiveDoc::new(live, wish.doc, &wish.own, left).map_err(|e| e.to_string())
         }))
     }
 }
@@ -121,10 +120,10 @@ fn left_by_others(folder: &Path, name: &str) -> std::io::Result<Vec<Left>> {
         all.iter().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("own-") && n != name)).map(|e| e.path()).collect();
     folders.sort_by_key(|at| std::fs::metadata(at.join("steps")).and_then(|m| m.modified()).ok());
     let left = folders.into_iter().map(|folder| {
-        Ok(match azlin_together::unsent(&mut Folder::new(&folder)?) {
-            Unsent::Nothing => Left::Nothing { folder },
-            Unsent::Some { others, mine } => Left::Text { others: from_node(&others).doc, mine: from_node(&mine).doc, folder },
-            Unsent::Unreadable(_) => Left::Unreadable { folder },
+        Ok(match azlin_together::left_copy(&mut Folder::new(&folder)?) {
+            LeftCopy::Nothing => Left::Nothing { folder },
+            LeftCopy::Steps(copy) => Left::Steps { copy, folder },
+            LeftCopy::Unreadable(_) => Left::Unreadable { folder },
         })
     });
     left.collect()

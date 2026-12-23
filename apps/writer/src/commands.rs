@@ -78,7 +78,7 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     if st.queue_save(&id, &markdown, tag) {
         return;
     }
-    st.shared.saving(&id, &markdown);
+    st.shared.saving(&id);
     let text = storage::file_text(&markdown, st.is_from_word(&id), st.own_mark(&id));
     st.sent.insert(id.clone(), Mark::of(text.as_bytes()));
     let job = storage::save_job(&id, text, st.known(&id));
@@ -106,6 +106,29 @@ pub(crate) fn keep_origin(st: &mut AppState, info: &mut CallbackInfo, app: &RefA
     let jobs = storage::keep_jobs(id, &origin.bytes, origin.doc.as_ref().map(|was| was.to_markdown().as_str().to_string()));
     st.keeping += jobs.len();
     spawn(st, info, app, jobs, storage::tag::KEEP);
+}
+
+/// The file of document `id`, which others write in, is another one than the app knows: what was changed in it goes into the document, and the
+/// document is written again. `false`: it is open to nobody.
+pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, theirs: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(theirs);
+    let file = azul::widgets::RichTextDoc::create_from_markdown(storage::from_file_text(&text).markdown);
+    let Some(index) = st.index_of(id) else { return false };
+    let taken = st.open.get_mut(index).and_then(|doc| {
+        let update = st.shared.take_file(id, &mut doc.editor, *info, &file)?;
+        doc.touch();
+        // It is not in the file yet, whatever the text is.
+        doc.saved.clear();
+        Some(update)
+    });
+    if taken.is_none() {
+        return false;
+    }
+    st.on_disk.insert(id.to_string(), Mark::of(theirs));
+    // drop: the one that waited is older than the text that is written now
+    let _ = st.take_queued(id);
+    save_at(st, info, app, index, storage::tag::SAVE);
+    true
 }
 
 /// The file of document `id` is another one than the app knows: `markdown` was not written. The text of this device goes on as a document of

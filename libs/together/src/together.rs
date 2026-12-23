@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    io::ErrorKind,
     sync::{
         mpsc::{channel, Receiver, RecvTimeoutError},
         Arc,
@@ -10,11 +11,11 @@ use std::{
 };
 
 use azlin_doc_sync::{
-    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Node, Pace, Peers, Person, Replica, Rights, Role,
+    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Rights, Role,
     Session, Spot, Standing, Store,
 };
 use azlin_space_kit::{
-    documents::{Document, DocumentLine, FrameKeys, Right, State, Writer},
+    documents::{Document, DocumentLine, FrameKeys, Lists, Right, State, Writer},
     Answer, FarFolder,
 };
 use azul_room_core::find::{plan_dials, Dialed, Finder, Place, Verified};
@@ -183,8 +184,11 @@ impl Rights for Roles {
 }
 
 impl Roles {
-    fn encode(&self, me: Person) -> Vec<u8> {
+    /// `lists`: those the document was read with.
+    fn encode(&self, me: Person, lists: Option<&Lists>) -> Vec<u8> {
         let mut out = Vec::from(me.0);
+        out.push(u8::from(lists.is_some()));
+        out.extend(lists.map(Lists::encode).unwrap_or_default());
         out.extend_from_slice(&self.number.to_le_bytes());
         let all = self.now.iter().map(|(who, role)| (who, u64::MAX, role));
         for (who, at, role) in all.chain(self.then.iter().map(|((who, at), role)| (who, *at, role))) {
@@ -201,8 +205,15 @@ impl Roles {
         out
     }
 
-    fn decode(bytes: &[u8]) -> Option<(Person, Roles)> {
+    fn decode(bytes: &[u8]) -> Option<(Person, Option<Lists>, Roles)> {
         let (me, rest) = bytes.split_first_chunk::<16>()?;
+        let (lists, rest) = match rest.split_first()? {
+            (0, rest) => (None, rest),
+            (_, rest) => {
+                let (lists, rest) = rest.split_at_checked(Lists::LEN)?;
+                (Some(Lists::decode(lists)?), rest)
+            }
+        };
         let (number, mut rest) = rest.split_first_chunk::<8>()?;
         let mut roles = Roles { number: u64::from_le_bytes(*number), ..Roles::default() };
         while let Some((who, tail)) = rest.split_first_chunk::<16>() {
@@ -215,7 +226,7 @@ impl Roles {
             };
             rest = tail;
         }
-        Some((Person(*me), roles))
+        Some((Person(*me), lists, roles))
     }
 }
 
@@ -395,31 +406,30 @@ impl Peers for Mouth {
     }
 }
 
-/// What lies in a device's own copy and never went to the others.
+/// A copy of the document that this device left behind: under another link, or a damaged one.
 #[must_use]
 #[derive(Debug)]
-pub enum Unsent {
-    /// There is no copy, or the others have everything.
+pub enum LeftCopy {
+    /// There is none, or everything in it was in the log.
     Nothing,
-    /// The document as the others had it, and as this person had it.
-    Some { others: Node, mine: Node },
+    /// It has steps that this device never saw in the log: [`Replica::unsent`] says what the document has not.
+    Steps(Box<Replica>),
     /// There is a copy, and it cannot be read.
     Unreadable(String),
 }
 
-/// What the copy in `files` holds that nobody else has.
-pub fn unsent(files: &mut dyn Files) -> Unsent {
-    let read = |files: &mut dyn Files| -> Result<Option<(Node, Node)>, String> {
+/// What the copy in `files` is.
+pub fn left_copy(files: &mut dyn Files) -> LeftCopy {
+    let read = |files: &mut dyn Files| -> Result<Option<Replica>, String> {
         let Some(who) = files.load(FILE_WHO).map_err(|e| e.to_string())? else { return Ok(None) };
-        let (person, roles) = Roles::decode(&who).ok_or("it does not say whose it is")?;
+        let (person, _, roles) = Roles::decode(&who).ok_or("it does not say whose it is")?;
         let (state, steps) = JournalSide(files).load().map_err(|e| e.0)?;
-        let replica = Replica::open(person, 0, state.as_deref(), steps.as_deref(), &roles).map_err(|e| format!("{e:?}"))?;
-        Ok(replica.unsent())
+        Replica::open(person, 0, state.as_deref(), steps.as_deref(), &roles).map(Some).map_err(|e| format!("{e:?}"))
     };
     match read(files) {
-        Ok(None) => Unsent::Nothing,
-        Ok(Some((others, mine))) => Unsent::Some { others, mine },
-        Err(why) => Unsent::Unreadable(why),
+        Ok(Some(copy)) if !copy.is_saved() => LeftCopy::Steps(Box::new(copy)),
+        Ok(_) => LeftCopy::Nothing,
+        Err(why) => LeftCopy::Unreadable(why),
     }
 }
 
@@ -570,6 +580,9 @@ pub struct Together {
     over_at: Vec<(u64, u64)>,
     counts: Counts,
     who_saved: Vec<u8>,
+    /// The lists that the lines in this device's copy were judged by.
+    lists: Option<Lists>,
+    is_put_aside: bool,
 }
 
 impl std::fmt::Debug for Together {
@@ -596,7 +609,14 @@ impl Together {
     /// # Errors
     ///
     /// The invitation is none, or the device's own copy cannot be read and cannot be put aside.
-    pub fn open(setup: Setup, name: &str, files: Box<dyn Files>) -> Result<Together, String> {
+    pub fn open(setup: Setup, name: &str, mut files: Box<dyn Files>) -> Result<Together, String> {
+        // The person's own copy: what they wrote last may be in it and nowhere else.
+        let who = match files.load(FILE_WHO) {
+            Ok(who) => who.as_deref().and_then(Roles::decode),
+            Err(e) if e.kind() == ErrorKind::InvalidData => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        let (person, known, roles) = who.map_or((None, None, Roles::default()), |(person, lists, roles)| (Some(person), lists, roles));
         let (jobs, inbox) = channel();
         let jobs = Jobs(jobs);
         let (news, from_worker) = channel();
@@ -624,7 +644,7 @@ impl Together {
             }
         };
         let worker =
-            Worker { jobs: inbox, news, open, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()), over: false };
+            Worker { jobs: inbox, news, open, guests: BTreeMap::new(), checks: Bucket::new((10.0, 1.0), wall_ms()), over: false, known };
         std::thread::Builder::new()
             .name(String::from("together"))
             .spawn(move || worker.run())
@@ -640,9 +660,11 @@ impl Together {
             doc,
             session: None,
             me: None,
-            person: None,
+            person,
+            lists: known,
+            is_put_aside: false,
             name: name.trim().chars().filter(|c| !c.is_control()).take(limits::NAME_MAX).collect(),
-            roles: Roles::default(),
+            roles,
             table: Table::default(),
             keys: FrameKeys::default(),
             window: Window { first: 1, next: 1, all: true, ..Window::default() },
@@ -671,24 +693,40 @@ impl Together {
             files,
             who_saved: Vec::new(),
         };
-        // The person's own copy: what they wrote last may be in it and nowhere else.
-        if let Some(bytes) = out.files.load(FILE_WHO).map_err(|e| e.to_string())? {
-            if let Some((person, roles)) = Roles::decode(&bytes) {
-                (out.roles, out.person) = (roles, Some(person));
-            }
-        }
         if let Some(person) = out.person {
-            if let Err(why) = out.begin(person) {
-                // The document is in its folder, only the last steps of this person may be in the copy: it is kept, and nobody
-                // is shut out of the document by it.
-                out.files.put_aside().map_err(|e| format!("{why}; {e}"))?;
-                out.begin(person)?;
-            }
+            out.begin(person)?;
         }
         Ok(out)
     }
 
+    /// Whether this device's own copy was damaged when the document was opened: what was only in it lies beside.
+    #[must_use]
+    pub fn is_put_aside(&self) -> bool {
+        self.is_put_aside
+    }
+
+    /// What this person wrote is on the disk after this, also when the computer loses its power.
+    ///
+    /// # Errors
+    ///
+    /// It is not.
+    pub fn keep(&mut self) -> Result<(), String> {
+        if let Some(session) = &mut self.session {
+            session.keep(&mut JournalSide(self.files.as_mut())).map_err(|e| e.0)?;
+        }
+        self.files.sync().map_err(|e| e.to_string())
+    }
+
     fn begin(&mut self, person: Person) -> Result<(), String> {
+        let Err(why) = self.begin_from_copy(person) else { return Ok(()) };
+        // The document is in its folder, only the last steps of this person may be in the copy: it is kept, and nobody is shut out of the
+        // document by it.
+        self.files.put_aside().map_err(|e| format!("{why}; {e}"))?;
+        (self.is_put_aside, self.who_saved, self.lists) = (true, Vec::new(), None);
+        self.begin_from_copy(person)
+    }
+
+    fn begin_from_copy(&mut self, person: Person) -> Result<(), String> {
         let mut links = Links {
             log: &mut Nothing,
             rights: &self.roles,
@@ -1091,7 +1129,10 @@ impl Together {
     }
 
     fn tick_session(&mut self, changed: &mut bool) -> Standing {
-        let who = self.person.map(|me| self.roles.encode(me));
+        if self.session.as_ref().is_some_and(|s| !s.is_to_read_anew()) {
+            self.lists = self.table.lists.or(self.lists);
+        }
+        let who = self.person.map(|me| self.roles.encode(me, self.lists.as_ref()));
         if let Some(who) = who.filter(|who| *who != self.who_saved) {
             if let Err(e) = self.files.save(FILE_WHO, &who) {
                 return Standing::NotSaved(e.to_string());
@@ -1284,6 +1325,15 @@ impl Together {
 
     /// The signed lists say something else: whoever may nothing any more is put out, here and now.
     fn take_table(&mut self, table: Table) {
+        if table.history != self.table.history {
+            // The numbers of the lists that the lines name mean something else now: every line is judged and read again.
+            self.roles.then.clear();
+            self.window.lines.clear();
+            (self.window.first, self.window.next, self.window.whole, self.window.look_at) = (1, 1, false, 0);
+            if let Some(session) = &mut self.session {
+                session.read_anew();
+            }
+        }
         self.roles.number = table.state.map_or(0, |s| s.chain);
         let before = std::mem::take(&mut self.roles.now);
         self.roles.now = table.writers.values().map(|(person, right)| (Person(*person), role_of(*right))).collect();

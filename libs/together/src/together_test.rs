@@ -415,9 +415,15 @@ fn a_damaged_copy_is_kept_beside_and_shuts_nobody_out_of_the_document() {
     for handle in w.wires.iter().map(|x| x.0).collect::<Vec<_>>() {
         w.cut(handle);
     }
-    let steps = w.own("b").join(FILE_STEPS);
-    let whole = std::fs::read(&steps).unwrap();
-    std::fs::write(&steps, &whole[..whole.len() / 2]).unwrap();
+    // (One of the two places may be damaged without harm: files_test.rs.)
+    let places = [FILE_STEPS.to_string(), format!("{FILE_STEPS}.live")];
+    let mut halves = Vec::new();
+    for place in places.iter().map(|name| w.own("b").join(name)).filter(|place| place.exists()) {
+        let whole = std::fs::read(&place).unwrap();
+        std::fs::write(&place, &whole[..whole.len() / 2]).unwrap();
+        halves.push((place.file_name().unwrap().to_owned(), whole.len() / 2));
+    }
+    assert!(!halves.is_empty());
     let files = Folder::new(&w.own("b")).unwrap();
     let again = Together::open(on_drive(&ben), "b", Box::new(files)).unwrap();
     w.sites[b] = Site { it: Some(again), up: true, ..w.sites[b] };
@@ -429,5 +435,29 @@ fn a_damaged_copy_is_kept_beside_and_shuts_nobody_out_of_the_document() {
     let beside = std::fs::read_dir(w.own.path()).unwrap().map(|e| e.unwrap().path());
     let beside: Vec<PathBuf> = beside.filter(|p| p.to_string_lossy().contains("b-damaged-")).collect();
     assert_eq!(beside.len(), 1);
-    assert_eq!(std::fs::read(beside[0].join(FILE_STEPS)).unwrap().len(), whole.len() / 2, "it is kept as it was");
+    for (name, length) in halves {
+        assert_eq!(std::fs::read(beside[0].join(name)).unwrap().len(), length, "it is kept as it was");
+    }
+}
+
+#[test]
+fn when_the_lists_have_another_history_the_log_is_read_anew_and_no_word_is_lost() {
+    let mut w = World::new();
+    let (anna, ben) = members(&w, SpaceRole::Editor);
+    let (a, b) = (w.add(on_drive(&anna), "a"), w.add(on_drive(&ben), "b"));
+    w.until("both are there", |w| !w.it(a).others().is_empty() && !w.it(b).others().is_empty());
+    w.type_in(a, 0, "one ").unwrap();
+    w.all_have("one ", &[a, b]);
+    w.until("it is in the log", |w| w.it(a).document().unwrap().is_saved());
+    w.type_in(b, 4, "two ").unwrap();
+    let mut table = w.it(b).table.clone();
+    table.history += 1;
+    w.it(b).take_table(table);
+    let anew = |w: &mut World| w.it(b).session.as_ref().unwrap().is_to_read_anew();
+    assert!(anew(&mut w));
+    w.type_in(a, 0, "zero ").unwrap();
+    w.all_have("zero one two ", &[a, b]);
+    w.until("it was read, and his words are in the log", |w| !anew(w) && w.it(b).document().unwrap().is_saved());
+    w.type_in(b, 0, "minus ").unwrap();
+    w.all_have("minus zero one two ", &[a, b]);
 }

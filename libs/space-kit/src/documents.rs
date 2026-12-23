@@ -166,6 +166,34 @@ pub struct State {
     pub chain: u64,
 }
 
+/// The two signed lists as somebody read them: how many entries, and the newest one of each. A device keeps it beside what it made of
+/// the document's lines, to see the next time whether the lists are still those.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lists {
+    state: State,
+    people: Hash32,
+    chain: Hash32,
+}
+
+impl Lists {
+    pub const LEN: usize = 80;
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let numbers = [self.state.people.to_le_bytes(), self.state.chain.to_le_bytes()];
+        [numbers.as_flattened(), self.people.as_bytes(), self.chain.as_bytes()].concat()
+    }
+
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Lists> {
+        let (people, rest) = bytes.split_first_chunk::<8>()?;
+        let (chain, rest) = rest.split_first_chunk::<8>()?;
+        let (people_head, rest) = rest.split_first_chunk::<32>()?;
+        let state = State { people: u64::from_le_bytes(*people), chain: u64::from_le_bytes(*chain) };
+        Some(Lists { state, people: Hash32::from_bytes(*people_head), chain: Hash32::from_bytes(<[u8; 32]>::try_from(rest).ok()?) })
+    }
+}
+
 /// A line, as it counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentLine {
@@ -421,6 +449,8 @@ pub struct Document {
     reached: Option<(u64, State)>,
     /// The two logs have another history than when the keys were read.
     other_history: bool,
+    /// How often that was so.
+    histories: u64,
     /// The hashes of the last files of lines that were read.
     files: BTreeMap<u64, Hash32>,
     /// The line of this device that the drive gave no answer to, and its number. It may be there, or come while the request is
@@ -560,6 +590,7 @@ impl Document {
             ends: BTreeMap::new(),
             reached: None,
             other_history: false,
+            histories: 0,
             files: BTreeMap::new(),
             unclear: None,
         })
@@ -600,6 +631,26 @@ impl Document {
     }
 
     // ==== who may ====
+
+    /// The two lists as they are now.
+    #[must_use]
+    pub fn lists(&self) -> Option<Lists> {
+        let state = self.state();
+        Some(Lists { state, people: self.people.head_as_of(state.people)?, chain: self.chain.head_as_of(state.chain)? })
+    }
+
+    /// Whether the lists are those of `lists`, with what was added since. `false`: one of them was exchanged for another history, and the
+    /// numbers in what was read then mean something else.
+    #[must_use]
+    pub fn goes_on_from(&self, lists: &Lists) -> bool {
+        self.people.head_as_of(lists.state.people) == Some(lists.people) && self.chain.head_as_of(lists.state.chain) == Some(lists.chain)
+    }
+
+    /// How often one of the lists was exchanged for another history while the document was open.
+    #[must_use]
+    pub fn histories(&self) -> u64 {
+        self.histories
+    }
 
     /// How many entries the two logs have, as far as they were read.
     #[must_use]
@@ -778,6 +829,7 @@ impl Document {
             self.ends.clear();
             self.reached = None;
             self.other_history = true;
+            self.histories += 1;
         }
         done
     }

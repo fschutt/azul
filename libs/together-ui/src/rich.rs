@@ -23,6 +23,37 @@ const CELL: &str = "text";
 /// The attributes this version writes; one of a newer version stays as it is.
 pub static ATTRIBUTES: [&str; 10] = ["bold", "italic", "underline", "strike", "code", "link", "font", "size", "color", "mark"];
 
+/// The longest address of a link, name of a font, and value of a block (the address of a picture, its description) that a step can hold.
+const LINK_MAX: usize = 1_500;
+const FONT_MAX: usize = 200;
+const FIELD_MAX: usize = 32_000;
+
+/// A text that is a value, and not one whose letters are merged; what a step cannot hold is left out ([`has_too_long`]).
+fn words(text: &str, most: usize) -> Value {
+    if text.len() > most { Value::Null } else { Value::text(text) }
+}
+
+/// Whether something in the document is longer than others can get it: it is not in what they see.
+#[must_use]
+pub fn has_too_long(doc: &RichTextDoc) -> bool {
+    let is_long = |text: &OptionString, most: usize| matches!(text, OptionString::Some(text) if text.as_str().len() > most);
+    doc.blocks.as_ref().iter().any(|b| {
+        let field = match &b.kind {
+            RichBlockKind::Image(i) => i.src.as_str().len().max(i.alt.as_str().len()),
+            RichBlockKind::Code(language) => language.as_str().len(),
+            RichBlockKind::Table(t) => 11 * t.column_widths.as_ref().len().max(t.row_heights.as_ref().len()),
+            RichBlockKind::Paragraph
+            | RichBlockKind::Heading(_)
+            | RichBlockKind::Bullet(_)
+            | RichBlockKind::Numbered(_)
+            | RichBlockKind::Check(_)
+            | RichBlockKind::Rule
+            | RichBlockKind::PageBreak => 0,
+        };
+        field > FIELD_MAX || b.runs.as_ref().iter().any(|r| is_long(&r.link, LINK_MAX) || is_long(&r.font.family, FONT_MAX))
+    })
+}
+
 /// The place of the text.
 #[must_use]
 pub fn body() -> Place {
@@ -56,12 +87,12 @@ fn attrs(run: &RichRun) -> Attrs {
             out.insert(Arc::from(name), value);
         }
     };
-    let text = |value: &OptionString| match value {
-        OptionString::Some(text) => Value::text(text.as_str()),
+    let text = |value: &OptionString, most: usize| match value {
+        OptionString::Some(text) => words(text.as_str(), most),
         OptionString::None => Value::Null,
     };
-    put("link", text(&run.link));
-    put("font", text(&run.font.family));
+    put("link", text(&run.link, LINK_MAX));
+    put("font", text(&run.font.family, FONT_MAX));
     put("size", if run.font.half_points == 0 { Value::Null } else { Value::Int(i64::from(run.font.half_points)) });
     put("color", color(&run.font.color));
     put("mark", color(&run.font.highlight));
@@ -102,7 +133,7 @@ fn run(piece: &Piece) -> RichRun {
 
 fn numbers(list: &U32Vec) -> Value {
     let list: Vec<String> = list.as_ref().iter().map(u32::to_string).collect();
-    if list.is_empty() { Value::Null } else { Value::text(&list.join(",")) }
+    if list.is_empty() { Value::Null } else { words(&list.join(","), FIELD_MAX) }
 }
 
 fn numbers_back(value: Option<&Value>) -> U32Vec {
@@ -135,13 +166,13 @@ fn block(b: &RichBlock) -> Block {
             Value::text("check")
         }
         RichBlockKind::Code(l) => {
-            language = if l.as_str().is_empty() { Value::Null } else { Value::text(l.as_str()) };
+            language = if l.as_str().is_empty() { Value::Null } else { words(l.as_str(), FIELD_MAX) };
             Value::text("code")
         }
         RichBlockKind::Rule => Value::text("rule"),
         RichBlockKind::PageBreak => Value::text("page"),
         RichBlockKind::Image(i) => {
-            (language, alt) = (Value::text(i.src.as_str()), Value::text(i.alt.as_str()));
+            (language, alt) = (words(i.src.as_str(), FIELD_MAX), words(i.alt.as_str(), FIELD_MAX));
             Value::text("image")
         }
         RichBlockKind::Table(t) => {

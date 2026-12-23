@@ -63,4 +63,4 @@ pub use azlin_doc_sync as doc_sync;
 pub use azlin_space_kit::documents::{Document, Right, Writer};
 pub use files::{Files, Folder};
 pub use frame::View;
-pub use together::{unsent, Other, Report, Send, Setup, Together, Unsent};
+pub use together::{left_copy, LeftCopy, Other, Report, Send, Setup, Together};

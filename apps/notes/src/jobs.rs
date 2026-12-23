@@ -301,7 +301,7 @@ pub fn save_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
         note.dirty = false;
         return false;
     }
-    state.shared.saving(id, note.doc.to_markdown().as_str());
+    state.shared.saving(id);
     let keep_version = version || now.saturating_sub(last) >= every;
     let move_assets = note.moved_from.as_deref().and_then(model::parse_note_key).map(|(old_notebook, id)| {
         (model::assets_prefix(&old_notebook, &id), note.assets_prefix())
@@ -663,7 +663,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     keep_version(info, app, state, &key, modified, text);
                 }
                 match state.library.get(&note.id) {
-                    Some(mine) if mine.dirty => {
+                    Some(mine) if mine.dirty && state.shared.of(&note.id).is_none() => {
                         state.notice = azul_appkit::l10n::t_args(
                             "aznotes-changed-on-disk",
                             &[("title", azul_appkit::l10n::Arg::from(mine.shown_title()))],
@@ -673,17 +673,24 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     _ => {
                         // Others write in it, too: what the file has goes in beside what they did.
                         let mut note = note;
-                        if let Some(doc) = state.shared.of(&note.id).and_then(|live| live.with_file(&note.doc).or_else(|| live.shown_doc())) {
+                        let mine = state.library.get(&note.id).map(|mine| (mine.key(), mine.file_modified, mine.saved.clone(), mine.doc.clone()));
+                        if let Some(doc) = state.shared.with_file(&note.id, &note.doc, mine.as_ref().map(|mine| &mine.3)) {
                             note.doc = doc;
                             note.adopt_text();
                             note.dirty = true;
                             state.last_edit = state.last_edit.or_else(|| Some(Instant::now()));
+                            // What it was before two files became one can be had back.
+                            if let Some((key, modified, text, _)) = mine {
+                                keep_version(info, app, state, &key, modified, text);
+                            }
                         }
+                        let id = note.id.clone();
                         if open {
                             state.editor = editor::state_for(&note.doc);
                             azul_appkit::spelling::opened(&state.spelling, info, 0, &state.editor);
                         }
                         state.library.upsert(note);
+                        state.shared.replaced(&id);
                         any = true;
                     }
                 }

@@ -205,6 +205,8 @@ pub struct Session {
     named: Vec<(u64, Digest)>,
     /// The snapshot this copy goes back to was rejected.
     start_over: bool,
+    /// How far the log is read again, and the snapshot that began with: it may take many ticks until all lines are here.
+    anew: Option<(State, Option<Digest>)>,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
     barred: Option<u64>,
     rejects: Vec<Digest>,
@@ -262,6 +264,7 @@ impl Session {
             vain: BTreeSet::new(),
             named: Vec::new(),
             start_over: false,
+            anew: None,
             barred: None,
             rejects: Vec::new(),
             hurry: false,
@@ -276,6 +279,37 @@ impl Session {
         self.leaving.insert(person);
     }
 
+    /// The members' list is another one than the lines were read with: the log is read again from its beginning.
+    pub fn read_anew(&mut self) {
+        (self.start_over, self.anew) = (true, None);
+        self.vain.clear();
+        self.barred = None;
+    }
+
+    /// Whether the log is still to be read again.
+    #[must_use]
+    pub fn is_to_read_anew(&self) -> bool {
+        self.start_over
+    }
+
+    /// Saves what the device's own copy does not have yet.
+    ///
+    /// # Errors
+    ///
+    /// The journal takes it not.
+    pub fn keep(&mut self, journal: &mut dyn Journal) -> Result<(), LinkError> {
+        if self.replica.wants_state_saved() {
+            journal.save_state(&self.replica.saved_state())?;
+            self.replica.state_saved();
+        }
+        let steps = self.replica.saved_steps();
+        if steps != self.saved_steps {
+            journal.save_steps(&steps)?;
+            self.saved_steps = steps;
+        }
+        Ok(())
+    }
+
     /// Reads, saves and sends what there is.
     pub fn tick(&mut self, links: &mut Links<'_>) -> Report {
         let now = links.device.now();
@@ -288,7 +322,8 @@ impl Session {
         };
         self.replica.set_role(role);
 
-        let mut read = self.read_log(links, &mut changed);
+        // (Not the end of the log first when it is to be read again: a log that comes in pieces is asked for one place at a time.)
+        let mut read = if self.start_over { Ok(()) } else { self.read_log(links, &mut changed) };
         if self.start_over && read.is_ok() {
             read = self.read_again(links);
             changed = true;
@@ -316,7 +351,7 @@ impl Session {
                 }
             }
         }
-        let standing = match self.save(links) {
+        let standing = match self.keep(&mut *links.journal) {
             Err(why) => Standing::NotSaved(why.0),
             Ok(()) => {
                 self.tell(links, now, role);
@@ -395,17 +430,30 @@ impl Session {
     /// The snapshot this copy goes back to is not what the log says: the lines are read again, from another
     /// one or from the first. The own steps are done again on what comes out.
     fn read_again(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
-        let (mut state, origin) = match self.snapshot_after(links, 0)? {
-            Some((state, digest)) => (state, Some(digest)),
-            None => (State::new(), None),
+        let (mut state, origin) = match self.anew.take() {
+            Some(begun) => begun,
+            None => match self.snapshot_after(links, 0)? {
+                Some((state, digest)) => (state, Some(digest)),
+                None => (State::new(), None),
+            },
         };
         loop {
-            let page = links.log.read(state.line + 1, self.pace.page)?;
+            let page = match links.log.read(state.line + 1, self.pace.page) {
+                Ok(page) => page,
+                Err(why) => {
+                    self.anew = Some((state, origin));
+                    return Err(why);
+                }
+            };
             for entry in &page {
                 match state.fold(entry, links.rights) {
                     Ok(_) => {}
                     Err(Stop::Order) => return Err(LinkError("the log left a line out".to_string())),
-                    Err(_) => return Ok(()),
+                    // It goes on from here when the list of members or the program is a newer one.
+                    Err(Stop::Newer(_) | Stop::Members(_)) => {
+                        self.anew = Some((state, origin));
+                        return Ok(());
+                    }
                 }
             }
             if page.len() < self.pace.page {
@@ -490,19 +538,6 @@ impl Session {
             }
         }
         changed
-    }
-
-    fn save(&mut self, links: &mut Links<'_>) -> Result<(), LinkError> {
-        if self.replica.wants_state_saved() {
-            links.journal.save_state(&self.replica.saved_state())?;
-            self.replica.state_saved();
-        }
-        let steps = self.replica.saved_steps();
-        if steps != self.saved_steps {
-            links.journal.save_steps(&steps)?;
-            self.saved_steps = steps;
-        }
-        Ok(())
     }
 
     fn tell(&mut self, links: &mut Links<'_>, now: u64, role: Role) {

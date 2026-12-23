@@ -4,7 +4,7 @@ use azul::{
     callbacks::{CallbackInfo, RefAny},
     widgets::{RichTextDoc, RichTextEditorState},
 };
-use azlin_together_ui::program::{Program, WithOthers};
+use azlin_together_ui::program::{Program, Show, WithOthers};
 
 use crate::{editor, jobs, model::{self, Note}, AppState};
 
@@ -59,12 +59,16 @@ impl Program for AppState {
         self.last_edit = self.last_edit.or_else(|| Some(std::time::Instant::now() + SAVED_WITHIN));
     }
 
-    fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> bool {
+    fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> Show {
+        if !self.loaded {
+            // The page may be among those that are being read.
+            return Show::Later;
+        }
         if self.library.get(id).is_none() {
             self.library.upsert(Note::new(id, model::DEFAULT_NOTEBOOK, azul_storage::time::now_unix()));
         }
         jobs::open_note(info, app, self, id);
-        true
+        Show::Here
     }
 
     fn say(&mut self, words: String) {
