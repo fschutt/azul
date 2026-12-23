@@ -53,7 +53,7 @@ use azul_crypto::{
     hash::blake3_256,
     kdf::{blake3_derive_key, blake3_keyed},
 };
-use azul_storage::{crypto::DriveKey, ops::list_all, Drive, DriveError, Limit};
+use azul_storage::{crypto::DriveKey, meta::Certainty, ops::list_all, Drive, DriveError, Limit};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -1426,10 +1426,12 @@ impl Document {
     /// appear after its author read the log, found it missing, and wrote the same words into another one.
     fn clear_up(&mut self) -> Result<()> {
         let Some((number, bytes)) = &self.unclear else { return Ok(()) };
-        match create(self.drive.as_ref(), &self.line_at(*number), bytes) {
-            Err(e @ DriveError::Transport(_)) => return Err(e),
-            // (Whoever is not allowed to write it now was not a moment ago, either.)
-            Ok(_) | Err(_) => {}
+        if let Err(e) = create(self.drive.as_ref(), &self.line_at(*number), bytes) {
+            match e.certainty() {
+                Certainty::Unknown | Certainty::NotAttempted => return Err(e),
+                // (Whoever is not allowed to write it now was not a moment ago, either.)
+                Certainty::Refused => {}
+            }
         }
         self.unclear = None;
         Ok(())
@@ -1468,7 +1470,7 @@ impl Document {
                 let more = files.len() == 2;
                 for bytes in files {
                     // A line that waits is settled first: what stands behind it must not depend on what it turns out to be.
-                    let _ = self.judge_for_good(known + 1, prev, &bytes)?;
+                    self.judge_for_good(known + 1, prev, &bytes)?;
                     prev = self.note_file(known + 1, &bytes);
                     known += 1;
                 }
@@ -1483,10 +1485,17 @@ impl Document {
                     self.note_file(number, &Ok(bytes));
                     return Ok(number);
                 }
-                Ok(false) => {}
+                Ok(false) => {
+                    // (The request may have been sent twice on its way, and the first one was heard: then it is this very line.)
+                    if read_or_big(self.drive.as_ref(), &self.line_at(number), LINE_LIMIT)?.is_some_and(|there| there.as_ref() == Ok(&bytes)) {
+                        self.note_file(number, &Ok(bytes));
+                        return Ok(number);
+                    }
+                }
                 Err(e) => {
-                    if matches!(e, DriveError::Transport(_)) {
-                        self.unclear = Some((number, bytes));
+                    match e.certainty() {
+                        Certainty::Unknown => self.unclear = Some((number, bytes)),
+                        Certainty::Refused | Certainty::NotAttempted => {}
                     }
                     return Err(e);
                 }
@@ -1653,8 +1662,9 @@ impl Document {
         let mut words: Vec<(u64, &str)> = all.iter().filter_map(|o| Some((o.modified.unwrap_or(0), o.key.strip_prefix(&folder)?))).collect();
         words.sort_unstable_by(|a, b| b.cmp(a));
         let cleans = matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit);
-        for (at, name) in words.iter().filter(|(at, _)| cleans && *at > 0 && at.saturating_add(WORD_OVER_SECS) < now()).take(TOGETHER as usize) {
-            let _ = (at, self.drive.delete(&format!("{folder}{name}")));
+        for (_, name) in words.iter().filter(|(at, _)| cleans && *at > 0 && at.saturating_add(WORD_OVER_SECS) < now()).take(TOGETHER as usize) {
+            // drop: an old word counts for nobody, and whoever looks next takes it away
+            let _ = self.drive.delete(&format!("{folder}{name}"));
         }
         let names: Vec<&str> = words.into_iter().map(|w| w.1).filter(|n| *n != own).take(NOTES_MAX).collect();
         let mut out = Vec::new();

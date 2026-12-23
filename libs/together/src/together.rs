@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{
-        mpsc::{channel, Receiver, Sender},
+        mpsc::{channel, Receiver, RecvTimeoutError},
         Arc,
     },
     time::{Duration, Instant},
@@ -25,7 +25,7 @@ use crate::{
     frame::{decode, Frame, Inner, Moment, View},
     limits::{self, Bucket},
     phone::Phone,
-    worker::{Job, News, Open, Prove, Table, Worker, HERE_SECS},
+    worker::{Job, Jobs, News, Open, Prove, Table, Worker, HERE_SECS},
 };
 
 /// How often the folder is looked at when nobody says that there is something new (ms): with others, and alone.
@@ -285,7 +285,7 @@ impl Window {
 
 struct LogSide<'a> {
     window: &'a mut Window,
-    jobs: &'a Sender<Job>,
+    jobs: &'a Jobs,
 }
 
 impl Log for LogSide<'_> {
@@ -318,7 +318,7 @@ impl Log for LogSide<'_> {
         }
         if !self.window.adding {
             self.window.adding = true;
-            let _ = self.jobs.send(Job::Add { known: self.window.next.saturating_sub(1), text: line.to_vec() });
+            self.jobs.give(Job::Add { known: self.window.next.saturating_sub(1), text: line.to_vec() });
         }
         // It is on its way. The steps count as saved when the line is read.
         Ok(())
@@ -333,7 +333,7 @@ impl Log for LogSide<'_> {
 
 struct StoreSide<'a> {
     shelf: &'a mut Shelf,
-    jobs: &'a Sender<Job>,
+    jobs: &'a Jobs,
 }
 
 impl Store for StoreSide<'_> {
@@ -346,14 +346,14 @@ impl Store for StoreSide<'_> {
             return Ok(there.clone());
         }
         if self.shelf.fetching.insert(name.to_string()) {
-            let _ = self.jobs.send(Job::Snapshot(name.to_string()));
+            self.jobs.give(Job::Snapshot(name.to_string()));
         }
         Err(LinkError(String::from("the document is on its way")))
     }
 
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), LinkError> {
         // Before the line that names it: the jobs are done in order.
-        let _ = self.jobs.send(Job::PutSnapshot(name.to_string(), bytes.to_vec()));
+        self.jobs.give(Job::PutSnapshot(name.to_string(), bytes.to_vec()));
         if let Some(names) = &mut self.shelf.names {
             names.push(name.to_string());
         }
@@ -361,7 +361,7 @@ impl Store for StoreSide<'_> {
     }
 
     fn remove(&mut self, name: &str) -> Result<(), LinkError> {
-        let _ = self.jobs.send(Job::RemoveSnapshot(name.to_string()));
+        self.jobs.give(Job::RemoveSnapshot(name.to_string()));
         if let Some(names) = &mut self.shelf.names {
             names.retain(|n| n != name);
         }
@@ -395,14 +395,32 @@ impl Peers for Mouth {
     }
 }
 
-/// What lies in a device's own copy and never went to the others: the document as they had it, and as this person had it.
-/// `None`: there is no copy, or nothing is left to send.
+/// What lies in a device's own copy and never went to the others.
 #[must_use]
-pub fn unsent(files: &mut dyn Files) -> Option<(Node, Node)> {
-    let (person, roles) = Roles::decode(&files.load(FILE_WHO).ok()??)?;
-    let (state, steps) = JournalSide(files).load().ok()?;
-    let replica = Replica::open(person, 0, state.as_deref(), steps.as_deref(), &roles).ok()?;
-    replica.unsent()
+#[derive(Debug)]
+pub enum Unsent {
+    /// There is no copy, or the others have everything.
+    Nothing,
+    /// The document as the others had it, and as this person had it.
+    Some { others: Node, mine: Node },
+    /// There is a copy, and it cannot be read.
+    Unreadable(String),
+}
+
+/// What the copy in `files` holds that nobody else has.
+pub fn unsent(files: &mut dyn Files) -> Unsent {
+    let read = |files: &mut dyn Files| -> Result<Option<(Node, Node)>, String> {
+        let Some(who) = files.load(FILE_WHO).map_err(|e| e.to_string())? else { return Ok(None) };
+        let (person, roles) = Roles::decode(&who).ok_or("it does not say whose it is")?;
+        let (state, steps) = JournalSide(files).load().map_err(|e| e.0)?;
+        let replica = Replica::open(person, 0, state.as_deref(), steps.as_deref(), &roles).map_err(|e| format!("{e:?}"))?;
+        Ok(replica.unsent())
+    };
+    match read(files) {
+        Ok(None) => Unsent::Nothing,
+        Ok(Some((others, mine))) => Unsent::Some { others, mine },
+        Err(why) => Unsent::Unreadable(why),
+    }
 }
 
 struct JournalSide<'a>(&'a mut dyn Files);
@@ -479,7 +497,7 @@ impl Device for Clock {
 
 /// The words of the devices beside the document's log, or the places of an invitation.
 struct Beside {
-    jobs: Sender<Job>,
+    jobs: Jobs,
     me: [u8; 32],
     said_at: Option<u64>,
     /// The places of an invitation come first and stay.
@@ -491,7 +509,7 @@ impl Finder for Beside {
     fn announce(&mut self, place: &Place, now: u64) {
         if self.said_at.is_none_or(|at| now.saturating_sub(at) >= HERE_SECS * 1000 / 2) {
             self.said_at = Some(now);
-            let _ = self.jobs.send(Job::Here { me: self.me, word: place.word() });
+            self.jobs.give(Job::Here { me: self.me, word: place.word() });
         }
     }
 
@@ -509,7 +527,7 @@ fn hex(bytes: &[u8; 32]) -> String {
 
 /// A document that is open, with the others.
 pub struct Together {
-    jobs: Sender<Job>,
+    jobs: Jobs,
     prove: Option<Prove>,
     news: Receiver<News>,
     files: Box<dyn Files>,
@@ -580,6 +598,7 @@ impl Together {
     /// The invitation is none, or the device's own copy cannot be read.
     pub fn open(setup: Setup, name: &str, files: Box<dyn Files>) -> Result<Together, String> {
         let (jobs, inbox) = channel();
+        let jobs = Jobs(jobs);
         let (news, from_worker) = channel();
         let mut doc = [0u8; 16];
         let mut phone = None;
@@ -610,7 +629,7 @@ impl Together {
             .name(String::from("together"))
             .spawn(move || worker.run())
             .map_err(|e| format!("no thread: {e}"))?;
-        let _ = jobs.send(Job::Snapshots);
+        jobs.give(Job::Snapshots);
         let mut out = Together {
             beside: Beside { jobs: jobs.clone(), me: [0; 32], said_at: None, first, listed: Vec::new() },
             jobs,
@@ -774,7 +793,7 @@ impl Together {
     /// Does something with the rights, on the thread of the folder: `Document::make_link`, `Document::stop_link`. The
     /// others hear of it at once.
     pub fn change_rights(&self, change: impl FnOnce(&mut Document) -> Result<(), DriveError> + std::marker::Send + 'static) {
-        let _ = self.jobs.send(Job::Change(Box::new(change)));
+        self.jobs.give(Job::Change(Box::new(change)));
     }
 
     // ==== the endpoint ====
@@ -839,7 +858,7 @@ impl Together {
                 }
             }
             None => {
-                let _ = self.jobs.send(Job::Prove { handle, me: self.beside.me, to: node });
+                self.jobs.give(Job::Prove { handle, me: self.beside.me, to: node });
             }
         }
     }
@@ -891,7 +910,7 @@ impl Together {
                 peer.asked = true;
                 let _ = doc;
                 let job = Job::Check { handle, me: self.beside.me, from: peer.node, bytes: proof.to_vec() };
-                let _ = self.jobs.send(job);
+                self.jobs.give(job);
             }
             (Frame::Sealed(sealed), Some((_, person, right))) => match self.keys.open(&peer.node, sealed) {
                 Ok(plain) => match self.inner_of(at, &plain) {
@@ -941,7 +960,7 @@ impl Together {
                 }
                 peer.questions.insert(id);
                 let job = Job::Question { handle, by, device: peer.node, id, bytes: question.to_vec(), now };
-                let _ = self.jobs.send(job);
+                self.jobs.give(job);
             }
             // The question came with the first word, which is still looked at. (A line that is to be added is asked again.)
             (Frame::Question(id, question), None) => {
@@ -954,7 +973,7 @@ impl Together {
             }
             // Only the device the document lies on says that for all.
             (Frame::Over, _) if from_host => {
-                let _ = self.jobs.send(Job::Over);
+                self.jobs.give(Job::Over);
             }
             (Frame::Over, _) => {}
             (Frame::Answer(id, answer), _) if from_host => match (&self.phone, Answer::decode(answer)) {
@@ -1125,7 +1144,16 @@ impl Together {
         // What a guest asked just now is answered with this tick, if the disk is quick.
         let asked = self.peers.iter().any(|p| !p.questions.is_empty() || (p.asked && p.who.is_none()));
         let until = Instant::now() + if asked { ANSWER_WAIT } else { Duration::ZERO };
-        while let Ok(news) = self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        loop {
+            let news = match self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(news) => news,
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    // It ends with the document and not before: something broke. What is written stays on this device.
+                    self.window.trouble = Some(String::from("the part of the program that reads and writes the document has stopped"));
+                    break;
+                }
+            };
             match news {
                 News::Opened { me, person } => {
                     self.me = Some(me);
@@ -1184,7 +1212,7 @@ impl Together {
                             peer.who = Some((by, Person(person), right));
                             for (id, bytes) in std::mem::take(&mut peer.early) {
                                 peer.questions.insert(id);
-                                let _ = self.jobs.send(Job::Question { handle, by, device: peer.node, id, bytes, now });
+                                self.jobs.give(Job::Question { handle, by, device: peer.node, id, bytes, now });
                             }
                             self.dialed.remove(&hex(&peer.node));
                             // The newcomer hears at once who is here.
@@ -1215,7 +1243,7 @@ impl Together {
                     }
                     if why.is_none() && self.window.trouble.is_some() {
                         // The device was away: there may be a newer snapshot.
-                        let _ = self.jobs.send(Job::Snapshots);
+                        self.jobs.give(Job::Snapshots);
                     }
                     self.window.trouble = why;
                 }
@@ -1305,11 +1333,11 @@ impl Together {
             let alone = !self.peers.iter().any(|p| p.who.is_some());
             if self.window.trouble.is_none() && now.saturating_sub(self.others_at) >= if alone { OTHERS_EVERY_MS / 4 } else { OTHERS_EVERY_MS } {
                 self.others_at = now;
-                let _ = self.jobs.send(Job::Others);
+                self.jobs.give(Job::Others);
                 self.rounds += 1;
                 if self.rounds % 60 == 0 {
                     // Which snapshots there are, so that old ones of others are let go, too.
-                    let _ = self.jobs.send(Job::Snapshots);
+                    self.jobs.give(Job::Snapshots);
                 }
             }
         }
@@ -1345,7 +1373,7 @@ impl Together {
             if all {
                 w.lists_at = now;
             }
-            let _ = self.jobs.send(Job::Look { from: w.next, all });
+            self.jobs.give(Job::Look { from: w.next, all });
             w.look_at = now + if alone { LOOK_ALONE_MS } else { LOOK_WITH_MS };
         }
     }
@@ -1414,9 +1442,9 @@ impl Drop for Together {
             phone.close();
         }
         if self.place.is_some() {
-            let _ = self.jobs.send(Job::Gone(self.beside.me));
+            self.jobs.give(Job::Gone(self.beside.me));
         }
-        let _ = self.jobs.send(Job::Stop);
+        self.jobs.give(Job::Stop);
     }
 }
 

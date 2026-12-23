@@ -237,7 +237,6 @@ fn offline_and_killed_loses_nothing_and_a_reader_and_whoever_is_put_out_change_n
     assert_eq!(w.type_in(b, 0, "no"), Err(Refused::NotAllowed));
     space.revoke("Ben").unwrap();
     w.it(a).change_rights(|_| Ok(()));
-    eprintln!("TRACE carets gone {} connected {}", w.it(a).others().is_empty(), w.it(a).connected_to().len());
     // (That his caret is gone says nothing: it went with the right to write.)
     w.until("he is put out", |w| w.it(a).connected_to().is_empty());
     w.type_in(a, 0, "minus ").unwrap();

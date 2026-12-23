@@ -49,15 +49,11 @@ pub(crate) enum Job {
 }
 
 impl Job {
-    fn kind(&self) -> String {
-        match self {
-            Job::Look { from, all } => format!("look {from} {all}"),
-            Job::Add { known, .. } => format!("add {known}"),
-            Job::Question { bytes, .. } => format!("question {:?}", Question::decode(bytes).map(|(q, from)| (format!("{q:?}").chars().take(24).collect::<String>(), from))),
-            Job::Others => "others".into(), Job::Snapshots => "snapshots".into(), Job::Here { .. } => "here".into(), Job::Prove { .. } => "prove".into(), Job::Check { .. } => "check".into(),
-            _ => "other".into(),
-        }
+    /// Whether nobody asks for it again when it is not done.
+    fn is_asked_once(&self) -> bool {
+        matches!(self, Job::Change(_) | Job::Add { .. } | Job::PutSnapshot(..) | Job::Gone(_))
     }
+
     /// Whether `other`, which was asked before, need not be done when this is.
     fn is_enough_for(&self, other: &Job) -> bool {
         match (self, other) {
@@ -106,11 +102,27 @@ pub(crate) struct Worker {
     pub over: bool,
 }
 
+/// The way to the thread of the folder.
+#[derive(Clone)]
+pub(crate) struct Jobs(pub Sender<Job>);
+
+impl Jobs {
+    pub fn give(&self, job: Job) {
+        // drop: the thread is gone then, and whoever hears its news is told so (`Together::hear_worker`)
+        let _ = self.0.send(job);
+    }
+}
+
 fn why(e: &DriveError) -> String {
     e.to_string()
 }
 
 impl Worker {
+    fn tell(&self, news: News) {
+        // drop: the document was closed, and nobody is left who wants to know
+        let _ = self.news.send(news);
+    }
+
     /// Runs until the program stops it or is gone.
     pub(crate) fn run(mut self) {
         let mut waiting: VecDeque<Job> = VecDeque::new();
@@ -119,21 +131,21 @@ impl Worker {
             match (self.open)() {
                 Ok(doc) => break doc,
                 Err(e) => {
-                    let _ = self.news.send(News::Trouble(Some(why(&e))));
+                    self.tell(News::Trouble(Some(why(&e))));
                 }
             }
             let until = std::time::Instant::now() + pause;
             while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
                 match self.jobs.recv_timeout(left) {
                     Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-                    Ok(job) if waiting.len() < 1_000 => waiting.push_back(job),
+                    Ok(job) if waiting.len() < 1_000 || job.is_asked_once() => waiting.push_back(job),
                     Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                 }
             }
             pause = (pause * 2).min(Duration::from_secs(8));
         };
-        let _ = self.news.send(News::Trouble(None));
-        let _ = self.news.send(News::Opened { me: doc.writer(), person: doc.person() });
+        self.tell(News::Trouble(None));
+        self.tell(News::Opened { me: doc.writer(), person: doc.person() });
         // A guest is in no list of devices: who they are themselves is known from here.
         self.know(doc.writer(), doc.person());
         let mut desk = Desk::new(doc);
@@ -167,7 +179,7 @@ impl Worker {
             if waiting.iter().any(|j| matches!(j, Job::Stop)) {
                 // The document is closed: what was asked for is done, a link that was stopped before all. Nobody waits
                 // for what would have been read.
-                waiting.retain(|j| matches!(j, Job::Change(_) | Job::Add { .. } | Job::PutSnapshot(..) | Job::Gone(_) | Job::Stop));
+                waiting.retain(|j| j.is_asked_once() || matches!(j, Job::Stop));
                 asked.clear();
             }
             // Of its own, who is there comes first: others wait for the answer.
@@ -194,19 +206,15 @@ impl Worker {
                 let before = self.said(desk.document());
                 let is_look = matches!(job, Job::Look { .. });
                 let is_question = matches!(job, Job::Question { .. });
-                let trace = std::env::var_os("TOGETHER_TRACE").map(|_| (job.kind(), std::time::Instant::now()));
                 let done = self.do_job(&mut desk, job);
-                if let Some((kind, at)) = trace {
-                    eprintln!("TRACE {} {kind} {} ms {:?} waiting {} asked {}", crate::together::wall_ms(), at.elapsed().as_millis(), done.as_ref().err().map(why), waiting.len(), asked.values().map(VecDeque::len).sum::<usize>());
-                }
                 if is_look {
                     // Nothing is given to this device any more: the link is over, or the person was put out.
                     // (That it cannot be reached says nothing about it.)
-                    match &done {
-                        Ok(()) => self.over = false,
-                        Err(DriveError::Denied { .. }) => self.over = true,
-                        Err(_) => {}
-                    }
+                    self.over = match &done {
+                        Ok(()) => false,
+                        Err(DriveError::Denied { .. }) => true,
+                        Err(_) => self.over,
+                    };
                 }
                 self.tell_table(desk.document(), Some(before));
                 if is_question {
@@ -214,7 +222,7 @@ impl Worker {
                 }
                 let failed = done.is_err();
                 if failed || trouble {
-                    let _ = self.news.send(News::Trouble(done.err().map(|e| why(&e))));
+                    self.tell(News::Trouble(done.err().map(|e| why(&e))));
                 }
                 trouble = failed;
             }
@@ -230,7 +238,7 @@ impl Worker {
     fn tell_table(&self, doc: &Document, before: Option<(State, u32, usize, bool)>) {
         let now = self.said(doc);
         if before.is_none_or(|b| b.1 != now.1) {
-            let _ = self.news.send(News::Keys(doc.frame_keys()));
+            self.tell(News::Keys(doc.frame_keys()));
         }
         if before.is_none_or(|b| b != now) {
             let mut writers: BTreeMap<Writer, ([u8; 16], Right)> = BTreeMap::new();
@@ -249,7 +257,7 @@ impl Worker {
             if self.over {
                 writers.remove(&doc.writer());
             }
-            let _ = self.news.send(News::Table(Table { state: Some(doc.state()), writers, names }));
+            self.tell(News::Table(Table { state: Some(doc.state()), writers, names }));
         }
     }
 
@@ -273,26 +281,26 @@ impl Worker {
                 // Who may do what comes before the lines that name it.
                 self.tell_table(desk.document(), None);
                 let (more, waits) = (lines.len() >= PAGE, desk.document().is_cut_short());
-                let _ = self.news.send(News::Lines { from, lines, more, waits });
+                self.tell(News::Lines { from, lines, more, waits });
             }
             Job::Others => {
                 // (Its own word is among them; the program knows its own place.)
                 let others = doc.here(&[0; 32])?;
-                let _ = self.news.send(News::Others(others));
+                self.tell(News::Others(others));
             }
             Job::Add { known, text } => {
                 let added = doc.add(known, &text);
                 let said = added.as_ref().map(|n| *n).map_err(why);
-                let _ = self.news.send(News::Added(said));
+                self.tell(News::Added(said));
                 added?;
             }
             Job::Snapshots => {
                 let names = doc.snapshots()?;
-                let _ = self.news.send(News::Snapshots(names));
+                self.tell(News::Snapshots(names));
             }
             Job::Snapshot(name) => {
                 let bytes = doc.snapshot(&name)?;
-                let _ = self.news.send(News::Snapshot(name, bytes));
+                self.tell(News::Snapshot(name, bytes));
             }
             Job::PutSnapshot(name, bytes) => doc.put_snapshot(&name, &bytes)?,
             Job::RemoveSnapshot(name) => doc.remove_snapshot(&name)?,
@@ -300,7 +308,7 @@ impl Worker {
             Job::Gone(me) => doc.say_gone(&me)?,
             Job::Prove { handle, me, to } => {
                 let bytes = doc.prove(&me, &to)?;
-                let _ = self.news.send(News::Proof { handle, bytes });
+                self.tell(News::Proof { handle, bytes });
             }
             Job::Check { handle, me, from, bytes } => {
                 let mut who = doc.check_proof(&bytes, &from, &me);
@@ -313,14 +321,14 @@ impl Worker {
                     self.know(by, person);
                 }
                 self.tell_table(desk.document(), None);
-                let _ = self.news.send(News::Checked { handle, who });
+                self.tell(News::Checked { handle, who });
             }
             Job::Question { handle, by, device, id, bytes, now } => {
                 let answer = match Question::decode(&bytes) {
                     Some((question, from)) => desk.answer(&by, &device, &question, from, now),
                     None => Answer::Refused,
                 };
-                let _ = self.news.send(News::Answer { handle, id, answer });
+                self.tell(News::Answer { handle, id, answer });
             }
             Job::Change(change) => {
                 let before = doc.state();

@@ -15,11 +15,11 @@ use azul::{
     time::{Duration, SystemTimeDiff},
     widgets::{RichTextDoc, RichTextEditorState},
 };
-use azul_appkit::l10n::t;
+use azul_appkit::l10n::{t, t_args, Arg};
 use azul_storage_azul::azul_keyring::AppKeyrings;
 
 use crate::{
-    doc::{LiveDoc, Says},
+    doc::{LiveDoc, Says, Trouble},
     home::Home,
     live::Relay,
     share::{self, Act, Share, ShareHost},
@@ -50,9 +50,7 @@ pub trait Program: Sized + 'static {
     /// What was typed and not reported yet goes into the document.
     fn sync(&mut self, info: &mut CallbackInfo);
     /// `id` is open with others now, or not any more.
-    fn mark(&mut self, id: &str, is_with_others: bool) {
-        let _ = (id, is_with_others);
-    }
+    fn mark(&mut self, _id: &str, _is_with_others: bool) {}
 }
 
 /// What a program knows of the documents that are open with others.
@@ -219,7 +217,9 @@ pub fn join<P: Program>(app: &mut P, link: &str, info: &mut CallbackInfo, data: 
 pub fn forget<P: Program>(app: &mut P, id: &str) {
     app.with_others_mut().closed(id);
     if let Some(folder) = folder::<P>(id).filter(|f| f.is_dir()) {
-        let _ = std::fs::remove_dir_all(folder);
+        if let Err(e) = std::fs::remove_dir_all(&folder) {
+            app.say(format!("{}: {e}", folder.display()));
+        }
     }
 }
 
@@ -321,6 +321,13 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
         }
         let looked = app.on_editor(&id, |editor| live.look(editor, &mut info.callback_info, shown.as_ref() == Some(&id), now));
         let link = live.link();
+        for trouble in live.take_troubles() {
+            refresh = true;
+            match trouble {
+                Trouble::NoLink => app.share().said = Some("azshare-not-made"),
+                Trouble::LeftBehind(folder) => app.say(t_args("azshare-left-behind", &[("folder", Arg::from(folder.display().to_string().as_str()))])),
+            }
+        }
         if script && now.saturating_sub(app.with_others().told) >= 1_000 {
             app.with_others_mut().told = now;
             tell(&live, now);
@@ -336,7 +343,9 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
         }
         if let (Some(file), Some(doc)) = (text_file.as_ref().filter(|_| shown.as_ref() == Some(&id)), app.text(&id)) {
             let new = format!("{file}.new");
-            let _ = std::fs::write(&new, doc.plain_text().as_str()).and_then(|()| std::fs::rename(&new, file));
+            if let Err(e) = std::fs::write(&new, doc.plain_text().as_str()).and_then(|()| std::fs::rename(&new, file)) {
+                eprintln!("AZSHARE_TEXT_FILE {file}: {e}");
+            }
         }
         if let Some(link) = link {
             info.callback_info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(&link, false));

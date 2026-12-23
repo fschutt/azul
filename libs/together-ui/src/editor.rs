@@ -35,50 +35,19 @@ pub fn color(p: &PersonHere) -> azul::css::ColorU {
     person(&anywhere).map_or(azul::css::ColorU { r: 128, g: 128, b: 128, a: 255 }, |p| p.color)
 }
 
-/// TRACE: what is different in the second of two documents, with the text around it.
-fn trace(what: &str, a: &azul::widgets::RichTextDoc, b: &azul::widgets::RichTextDoc, caret: (usize, usize)) {
-    if std::env::var_os("TOGETHER_TRACE").is_none() {
-        return;
-    }
-    let flat = |d: &azul::widgets::RichTextDoc| -> Vec<char> {
-        let all: Vec<String> =
-            d.blocks.as_ref().iter().map(|b| b.runs.as_ref().iter().map(|r| r.text.as_str().to_string()).collect::<String>()).collect();
-        all.join("\n").chars().collect()
-    };
-    let (a, b) = (flat(a), flat(b));
-    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
-    let text = |c: &[char]| c.iter().collect::<String>();
-    let (out, new) = (text(&a[head..a.len() - tail]), text(&b[head..b.len() - tail]));
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let line = a[..head].iter().filter(|c| **c == '\n').count();
-    println!("TRACE {ms} {what} block {line} behind {:?} -{out:?} +{new:?} len {}>{} caret {caret:?}", text(&a[head.saturating_sub(12)..head]), a.len(), b.len());
-}
-
 fn everybody(people: &[PersonHere]) -> RichPersonVec {
     RichPersonVec::from_vec(people.iter().filter_map(person).collect())
 }
 
 impl LiveDoc {
-    /// TRACE
-    fn trace_behind(&self, state: &RichTextEditorState) {
-        if let Some(base) = self.behind.borrow().as_ref() {
-            trace("behind", base, &state.doc, (state.caret_block, state.caret_byte));
-        }
-    }
-
     /// The editor hands out `state` after a change of the person; the app has `ours`. Between a change of the others and the
     /// next build of the window the editor's own copy is behind: then both changes are in what comes back, and the
     /// window is to be built again.
     #[must_use]
     pub fn adopt(&self, ours: &RichTextEditorState, state: RichTextEditorState, info: &CallbackInfo) -> (RichTextEditorState, Update) {
-        self.trace_behind(&state);
-        let Some(both) = self.both(&state.doc, &ours.doc) else {
-            trace("adopt", &ours.doc, &state.doc, (state.caret_block, state.caret_byte));
-            return (state, Update::DoNothing);
-        };
-        trace("both", &ours.doc, &both, (state.caret_block, state.caret_byte));
+        let Some(both) = self.both(&state.doc, &ours.doc) else { return (state, Update::DoNothing) };
         let mut state = state;
+        // drop: the window is built again whatever the editor asks for
         let _ = state.take_in(*info, both, everybody(self.people()));
         state.revision = state.revision.max(ours.revision + 1);
         (state, Update::RefreshDom)
@@ -101,6 +70,7 @@ impl LiveDoc {
             self.part();
             self.revision = editor.revision;
             self.no_caret();
+            // drop: the text belongs to the person now, and what the others do is none of it
             let _ = self.pump(now);
             looked.people = std::mem::take(&mut self.is_news);
             if looked.people && is_shown {
@@ -122,12 +92,6 @@ impl LiveDoc {
         self.unsaid = taken == Taken::Later || again.is_some();
         // What could not be taken now stays in the editor, whatever the others write meanwhile.
         let base = (taken == Taken::Later).then(|| self.shown_doc()).flatten();
-        if let (true, Some(before)) = (typed, &before) {
-            trace("typed", before, &editor.doc, (editor.caret_block, editor.caret_byte));
-        }
-        if taken != Taken::Yes {
-            trace(if refused { "REFUSED" } else { "LATER" }, &editor.doc, &editor.doc, (0, 0));
-        }
         self.revision = editor.revision;
         if is_shown {
             let places = editor.get_places(*info);
@@ -159,10 +123,8 @@ impl LiveDoc {
         match news.doc {
             Some(doc) if is_shown => {
                 let (before, revision) = (editor.doc.clone(), editor.revision);
-                trace("take in", &before, &doc, (editor.caret_block, editor.caret_byte));
                 let update = editor.take_in(*info, doc, people);
                 if editor.revision != revision {
-                    trace("shown", &before, &editor.doc, (editor.caret_block, editor.caret_byte));
                     self.fell_behind(&before);
                     looked.changed = true;
                 }

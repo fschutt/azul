@@ -21,3 +21,5 @@ azshare-state-offline = Changes can't be sent right now.
 azshare-state-over = This document is not shared with you any more. You have a copy.
 azshare-state-not-kept = This device can't keep the changes.
 azshare-state-read-only = View only
+azshare-not-made = The link could not be made.
+azshare-left-behind = Text you wrote here earlier could not be put into this document. It is kept in { $folder }.

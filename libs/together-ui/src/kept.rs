@@ -33,6 +33,16 @@ pub(crate) struct Kept {
     /// The last one is the newest.
     texts: Vec<String>,
     pub stops: Vec<Right>,
+    pub stops_are: OnDisk,
+}
+
+/// Whether what is known here lies on the disk, too.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OnDisk {
+    Yes,
+    /// It could not be written: a program that starts again does not know it.
+    No,
 }
 
 fn doc_of(markdown: &str) -> RichTextDoc {
@@ -50,16 +60,18 @@ impl Kept {
     /// The folder cannot be made or read.
     pub fn open(at: &Path) -> std::io::Result<Kept> {
         let mut at = Folder::new(at)?;
-        let mut load = |name: &str| at.load(name).map(|b| String::from_utf8(b.unwrap_or_default()).unwrap_or_default());
+        // (A damaged place in it makes the text another one: then the program's file is one that nobody knows.)
+        let mut load = |name: &str| at.load(name).map(|b| b.map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned()));
         let (texts, stops) = (load(FILE)?, load(STOPS)?);
         let texts = texts.split(NEXT).filter(|t| !t.is_empty()).map(str::to_string).collect();
-        let stops = stops.lines().filter_map(|word| match word {
-            "read" => Some(Right::Read),
-            "comment" => Some(Right::Comment),
-            "edit" => Some(Right::Edit),
-            _ => None,
+        // A word that cannot be read was some link that is to end: so all of them do.
+        let stops = stops.lines().flat_map(|word| match word {
+            "read" => vec![Right::Read],
+            "comment" => vec![Right::Comment],
+            "edit" => vec![Right::Edit],
+            _ => vec![Right::Read, Right::Comment, Right::Edit],
         });
-        Ok(Kept { at, texts, stops: stops.collect() })
+        Ok(Kept { at, texts, stops: stops.collect(), stops_are: OnDisk::Yes })
     }
 
     /// The program's file is about to be written with this text.
@@ -72,7 +84,7 @@ impl Kept {
         self.texts.push(text);
         let old = self.texts.len().saturating_sub(TEXTS);
         self.texts.drain(..old);
-        // (When it cannot be kept, the file is one nobody knows the next time: then nothing of either is removed.)
+        // drop: the file is one that nobody knows the next time, and then nothing of either text is removed
         let _ = self.at.save(FILE, self.texts.join(NEXT).as_bytes());
     }
 
@@ -93,7 +105,8 @@ impl Kept {
             Right::Comment => "comment",
             _ => "edit",
         };
-        let _ = self.at.save(STOPS, self.stops.iter().map(word).collect::<Vec<_>>().join("\n").as_bytes());
+        let words = self.stops.iter().map(word).collect::<Vec<_>>().join("\n");
+        self.stops_are = if self.at.save(STOPS, words.as_bytes()).is_ok() { OnDisk::Yes } else { OnDisk::No };
     }
 }
 
@@ -118,6 +131,8 @@ mod tests {
         (0..9).for_each(|n| kept.saving(&format!("{n}")));
         assert!(matches!(kept.file_is(&doc_of("one")), FileIs::ChangedFrom(_)));
         kept.set_stops(vec![Right::Read, Right::Edit]);
-        assert_eq!(Kept::open(dir.path()).unwrap().stops, [Right::Read, Right::Edit]);
+        assert_eq!((Kept::open(dir.path()).unwrap().stops, kept.stops_are), (vec![Right::Read, Right::Edit], OnDisk::Yes));
+        std::fs::write(dir.path().join(STOPS), b"re\xffd").unwrap();
+        assert_eq!(Kept::open(dir.path()).unwrap().stops.len(), 3, "a link that was to end does not go on because of a damaged file");
     }
 }

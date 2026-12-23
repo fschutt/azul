@@ -108,6 +108,7 @@ impl Phone {
 
     /// Waits until somebody is at the other end, or the document is closed.
     pub(crate) fn wait(&self, most: Duration) {
+        // drop: somebody came, the document was closed or the time is over, and the next question finds out which
         let _ = self.0 .1.wait_timeout_while(self.lock(), most, |l| !l.up && !l.closed);
     }
 

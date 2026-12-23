@@ -677,7 +677,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                             note.doc = doc;
                             note.adopt_text();
                             note.dirty = true;
-                            let _ = state.last_edit.get_or_insert_with(Instant::now);
+                            state.last_edit = state.last_edit.or_else(|| Some(Instant::now()));
                         }
                         if open {
                             state.editor = editor::state_for(&note.doc);

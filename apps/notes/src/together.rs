@@ -56,7 +56,7 @@ impl Program for AppState {
             note.touch(azul_storage::time::now_unix());
             note.adopt_text();
         }
-        let _ = self.last_edit.get_or_insert_with(|| std::time::Instant::now() + SAVED_WITHIN);
+        self.last_edit = self.last_edit.or_else(|| Some(std::time::Instant::now() + SAVED_WITHIN));
     }
 
     fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> bool {
@@ -72,6 +72,7 @@ impl Program for AppState {
     }
 
     fn sync(&mut self, info: &mut CallbackInfo) {
+        // drop: whether something was typed is asked by whoever saves
         let _ = editor::sync(self, info);
     }
 }

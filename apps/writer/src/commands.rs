@@ -156,8 +156,9 @@ pub fn save_on_pause(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
 
 /// The Share sheet of open document `index`, which is shown for it.
 fn share_document(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
-    let _ = switch_to(st, info, app, index);
-    program::toggle_sheet(st)
+    let shown = switch_to(st, info, app, index);
+    let sheet = program::toggle_sheet(st);
+    if sheet == Update::DoNothing { shown } else { sheet }
 }
 
 /// The shown document saved first when it has changes (switching documents

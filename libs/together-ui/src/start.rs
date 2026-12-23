@@ -4,12 +4,12 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        mpsc::{channel, Receiver},
+        mpsc::{channel, Receiver, TryRecvError},
         Arc,
     },
 };
 
-use azlin_together::{invite::Invite, Document, Folder, Setup};
+use azlin_together::{invite::Invite, Document, Folder, Setup, Unsent};
 use azul::widgets::RichTextDoc;
 use azul_storage::keyring::KeyringStore;
 
@@ -72,9 +72,11 @@ impl Starting {
         let id = wish.id.clone();
         let failed = tell.clone();
         let thread = std::thread::Builder::new().name(String::from("together-keys")).spawn(move || {
+            // drop: the document was closed before the keys came
             let _ = tell.send(device(keyring.as_ref(), &id));
         });
         if let Err(e) = thread {
+            // drop: the other end is in the value that is made here
             let _ = failed.send(Err(e.to_string()));
         }
         Starting { wish: Some(wish), keys }
@@ -82,7 +84,12 @@ impl Starting {
 
     /// The document, when the keys are there; `None`: not yet.
     pub fn look(&mut self) -> Option<Result<LiveDoc, String>> {
-        let keys = self.keys.try_recv().ok()?;
+        let keys = match self.keys.try_recv() {
+            Ok(keys) => keys,
+            Err(TryRecvError::Empty) => return None,
+            // (The thread broke: with its word nobody comes any more.)
+            Err(TryRecvError::Disconnected) => Err(String::from("the part of the program that reads the keys has stopped")),
+        };
         let wish = self.wish.take()?;
         Some(keys.and_then(|(key, guest)| {
             // Each link is another person to the others, with steps of their own.
@@ -90,7 +97,7 @@ impl Starting {
                 How::Home(_) => String::from("own"),
                 How::Link(invite) => format!("own-{}", hex(&Document::number_of_link(&invite.secret).map_err(|e| e.to_string())?)),
             };
-            let left = left_by_others(&wish.own, &name);
+            let left = left_by_others(&wish.own, &name).map_err(|e| format!("{}: {e}", wish.own.display()))?;
             let files = Folder::new(&wish.own.join(&name)).map_err(|e| e.to_string())?;
             let setup = match wish.how {
                 How::Home(home) => home.setup(),
@@ -102,14 +109,22 @@ impl Starting {
     }
 }
 
-/// What this person wrote under earlier links to the document and nobody else has.
-fn left_by_others(folder: &Path, name: &str) -> Option<Left> {
-    let all = std::fs::read_dir(folder).ok()?.filter_map(Result::ok);
+/// What this person wrote under earlier links to the document and nobody else has, the oldest first.
+fn left_by_others(folder: &Path, name: &str) -> std::io::Result<Vec<Left>> {
+    let all = match std::fs::read_dir(folder) {
+        Ok(all) => all.collect::<std::io::Result<Vec<_>>>()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
     let mut folders: Vec<PathBuf> =
-        all.filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("own-") && n != name)).map(|e| e.path()).collect();
-    // The newest: a page of today came out of it.
+        all.iter().filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("own-") && n != name)).map(|e| e.path()).collect();
     folders.sort_by_key(|at| std::fs::metadata(at.join("steps")).and_then(|m| m.modified()).ok());
-    let mut of = |at: &PathBuf| azlin_together::unsent(&mut Folder::new(at).ok()?);
-    let (others, mine) = folders.last().and_then(&mut of)?;
-    Some(Left { others: from_node(&others).doc, mine: from_node(&mine).doc, folders })
+    let left = folders.into_iter().map(|folder| {
+        Ok(match azlin_together::unsent(&mut Folder::new(&folder)?) {
+            Unsent::Nothing => Left::Nothing { folder },
+            Unsent::Some { others, mine } => Left::Text { others: from_node(&others).doc, mine: from_node(&mine).doc, folder },
+            Unsent::Unreadable(_) => Left::Unreadable { folder },
+        })
+    });
+    left.collect()
 }
