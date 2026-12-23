@@ -123,6 +123,7 @@ t-f580e0cfe2 = Tasks releases - { -azlin }
 t-f78f862ca6 = Writer releases
 t-f7eeef8b4d = Apps
 t-fac6bb2176 = AzDrive manages both local folders and encrypted cloud drives in one tabbed window. Large directories open immediately without waiting for background indexing.
+t-fb52685c95 = The first page of the wizard that installs the apps, with two fields for a storage server and a team drive ID of your own.
 t-fc52b049a0 = AzChat provides end-to-end encrypted channels, direct messages, and group chats with threads, reactions, and mentions across desktop and mobile. After an introduction via a meeting server, participants exchange messages directly peer-to-peer.
 t-fc53e352af = Review
 t-75cd5f8ca1 = Download the file for your computer. Both files run on any Linux and need no other install. Put the file on your path and look at its help:
