@@ -72,7 +72,7 @@ pub struct Platform {
     /// The pages where people sign in or administer: `[[header]]` rows ask search engines not to list them (the proxy adds a header to its
     /// own answers; one of the app has it only when the app sets it).
     pub admin: &'static [&'static str],
-    /// The paths that take a password, by POST: `[[limit]]` rows are written for them (the proxy does not count them yet).
+    /// The paths that take a password, by POST: `[[limit]]` rows are written for them ([`crate::rates`]).
     pub login: &'static [&'static str],
     pub deny: &'static [&'static str],
     pub writable: &'static [Writable],
@@ -226,7 +226,7 @@ pub static JOOMLA: Platform = Platform {
     install: &["/installation/*"],
     install_files: &["installation/*"],
     admin: &["/administrator/*"],
-    login: &["/administrator/index.php"],
+    login: &["/administrator/*"],
     deny: &["/configuration.php", "/cli/*", "/includes/*", "/libraries/*", "/logs/*", "/tmp/*", "/cache/*", "/administrator/cache/*", "/administrator/logs/*", "/administrator/manifests/*", "/htaccess.txt", "/web.config.txt", "/web.config", "/LICENSE.txt", "/README.txt"],
     writable: &[
         Writable { path: "images", in_app: false, name: "images", quota_mb: 4096, moved: false },

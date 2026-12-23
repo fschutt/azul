@@ -145,7 +145,7 @@ fn joomla_5_with_its_three_front_controllers() {
     assert_eq!(outcome.rules.fronts.iter().map(|front| (front.dir.as_str(), front.script.as_str())).collect::<Vec<_>>(), [("/api/", "/api/index.php"), ("/", "/index.php"), ("/administrator/", "/administrator/index.php"), ("/installation/", "/installation/index.php")]);
     assert!(is_denied(&meta, "/configuration.php") && is_denied(&meta, "/installation/index.php") && is_denied(&meta, "/libraries/src/Version.php"));
     assert!(meta.package.exclude.contains(&"installation/*".to_string()), "the installer is left out: Joomla would open it");
-    assert!(meta.limits.iter().any(|rule| rule.pattern == "/administrator/index.php"));
+    assert!(meta.limits.iter().any(|rule| rule.pattern == "/administrator/*"));
     assert!(meta.routes.preview_only.is_empty());
 }
 

@@ -136,7 +136,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
             text.push_str(&format!("\n[[header]]\nmatch = {}\nset = {{ X-Robots-Tag = \"noindex\" }}\n", toml_string(pattern)));
         }
         for pattern in platform.login {
-            text.push_str(&format!("\n[[limit]]\nmatch = {}\nmethod = \"POST\"\nper_address = \"10/min\"\nper_site = \"120/min\"\n", toml_string(pattern)));
+            text.push_str(&format!("\n[[limit]]\nmatch = {}\nmethod = \"POST\"\nper_address = \"60/min\"\nper_site = \"600/min\"\n", toml_string(pattern)));
         }
     }
     for (pattern, seconds) in &spec.rules.cache {
