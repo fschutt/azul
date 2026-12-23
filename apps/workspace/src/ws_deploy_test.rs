@@ -434,7 +434,8 @@ fn a_project_that_is_not_built_can_get_its_workflow_and_no_machine_is_asked() {
     looked(&mut st, &mut model, &stage, "/work/source");
     assert!(st.can_have_a_workflow());
     let (_, job) = job_of(update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Workflow)).expect("a job");
-    assert!(matches!(&job.call, Call::Workflow { plan, .. } if plan.framework.is_none() && plan.output == OutputFolder::NotSaid), "{:?}", job.call);
+    let Call::Workflow { plan, .. } = &job.call else { panic!("another call") };
+    assert!(plan.framework.is_none() && plan.output == OutputFolder::NotSaid, "{plan:?}");
     // azci has no Hugo, and finished pages need no build
     for framework in [Framework::Hugo, Framework::StaticHtml] {
         looked(&mut st, &mut model, &stage, "/work/other");
