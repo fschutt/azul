@@ -189,9 +189,8 @@ fn a_page_that_begins_to_set_a_cookie_is_everybodys_no_more() {
 fn a_post_that_is_gone_leaves_the_front_page_and_the_other_posts_in_memory() {
     let dir = dir();
     let site = app_version(&dir, 1);
-    let mut any = rules(Again::Every(100));
-    (any.names, any.most_variants) = (rules::Names::Any, 8);
-    let kept = kept(&site, any);
+    let kept = kept(&site, rules(Again::Every(100)));
+    kept.learn_links(&site.root, &[(pick::By::Link, "/?p=1".to_string())]);
     let (front, post, gone) = (id(&site, "/"), id(&site, "/?p=1"), id(&site, "/?p=999"));
     make(&kept, &told(|_, _| html("the page")), &front, T);
     make(&kept, &told(|_, _| html("the post")), &post, T);
@@ -379,8 +378,9 @@ fn one_path_has_so_many_pages_with_other_queries_and_a_page_is_no_larger_than_al
     let dir = dir();
     let site = app_version(&dir, 1);
     let mut few = rules(Again::Every(100));
-    (few.most_variants, few.names, few.most_entry) = (3, rules::Names::Any, 2_000);
+    (few.most_variants, few.most_entry) = (3, 2_000);
     let kept = kept(&site, few);
+    kept.learn_links(&site.root, &[(pick::By::Link, "/a?v=1".to_string())]);
     let app = told(|request, _| html(if request.target == "/large" { "0123456789".repeat(300) } else { String::from("x") }.as_str()));
     for n in 0..5 {
         make(&kept, &app, &id(&site, &format!("/a?v={n}")), T + n);
@@ -533,17 +533,22 @@ fn while_a_share_is_on_the_pages_of_both_versions_are_made_again() {
 fn pages_that_a_visitor_makes_up_leave_nothing_behind() {
     let dir = dir();
     let site = app_version(&dir, 1);
-    let mut any = rules(Again::Every(100));
-    (any.names, any.most_variants) = (rules::Names::Any, 8);
-    let kept = kept(&site, any);
-    let app = told(|_, _| html("x"));
+    let mut few = rules(Again::Every(100));
+    few.most_variants = 8;
+    let kept = kept(&site, few);
+    // The site links to `p` as to a page, and to `x` for people only.
+    let app = told(|_, _| html("<a href='/?p=1'>one</a> <a rel='nofollow' href='/?x=1'>onto the list</a>"));
+    make(&kept, &app, &id(&site, "/"), T);
+    let asked = app.count();
     for n in 0..200 {
         make(&kept, &app, &id(&site, &format!("/?x={n}")), T);
     }
-    make(&kept, &app, &id(&site, "/"), T);
+    assert_eq!(app.count(), asked, "the app is not asked for everybody what the site does not call a page");
+    for n in 0..200 {
+        make(&kept, &app, &id(&site, &format!("/?p={n}")), T);
+    }
     let inner = kept.lock();
     assert!(inner.sets[0].states.len() <= 9, "{} states of 9 pages", inner.sets[0].states.len());
-    assert_eq!(inner.to_disk.len(), 1, "only the page itself is worth a file");
 }
 
 #[test]

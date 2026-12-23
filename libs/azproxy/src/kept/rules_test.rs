@@ -56,8 +56,11 @@ fn an_older_package_keeps_its_rules() {
         warm: vec!["/".to_string(), "/?p=2".to_string(), "/".to_string()],
     };
     let rules = Rules::of_app_cache(&cache);
-    assert_eq!(rules.keeps("/a", "x=1&y=2", &none), Some(Plan { again: Again::Every(60), on_write: true }));
-    for (path, query) in [("/wp-admin/edit.php", ""), ("/wp-login.php", ""), ("/", "s=hello"), ("/", "p=1&preview_id=3")] {
+    let linked = |name: &str| ["x", "y", "add-to-cart"].contains(&name);
+    let kept = Some(Plan { again: Again::Every(60), on_write: true });
+    assert_eq!((rules.keeps("/a", "x=1&y=2", &linked), rules.keeps("/a", "", &none), rules.keeps("/", "p=2", &none)), (kept, kept, kept));
+    assert_eq!((rules.keeps("/a", "x=1&vote=2", &linked), rules.keeps("/", "add-to-cart=20", &linked)), (None, None), "no page has a link to it, or it does something");
+    for (path, query) in [("/wp-admin/edit.php", ""), ("/wp-login.php", ""), ("/", "s=hello"), ("/", "p=1&preview_id=3"), ("/", "add-to-cart=20"), ("/", "_wpnonce=1"), ("/cart/", "remove_item=x")] {
         assert_eq!(rules.keeps(path, query, &none), None, "{path}?{query}");
     }
     assert_eq!(rules.listed, ["/", "/?p=2"]);

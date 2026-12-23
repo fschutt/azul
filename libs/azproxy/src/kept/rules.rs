@@ -2,8 +2,10 @@
 //! for a version ([`Rules::of`]).
 //!
 //! A query makes a page of its own only when somebody says so: the publisher, or the site itself by a link on one of its pages
-//! (`/product.php?id=5` on the front page says that `id` makes pages of `/product.php`, see [`Names::Linked`]). Everything else a visitor puts
-//! behind the `?` goes to the app and is not kept, so nobody fills the memory with pages that he made up names for.
+//! (`/product.php?id=5` on the front page says that `id` makes pages of `/product.php`, see [`super::Kept::learn_links`]). A link that crawlers are
+//! told to leave alone (`rel="nofollow"`: into the cart, onto a wish list) says no such thing. Everything else a visitor puts behind the `?` goes to
+//! the app with his cookies and is not kept. So nobody fills the memory with pages that he made up names for, and an address that does something is
+//! asked for once, by the visitor, and not before that for everybody.
 
 use azlin_sdt::{
     pattern::Pattern,
@@ -30,15 +32,6 @@ pub struct Plan {
     pub again: Again,
     /// Whether the page is made again when a table it reads was written.
     pub on_write: bool,
-}
-
-/// The names of a query that make a page of their own.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Names {
-    /// Every name but the ones of `bypass_names` (`[app_cache]`).
-    Any,
-    /// The names that links on the pages of the site have for the same path.
-    Linked,
 }
 
 /// Where the plan of a path comes from.
@@ -86,7 +79,6 @@ pub fn is_harmless(name: &str, allowed: &[String]) -> bool {
 #[derive(Clone, Debug)]
 pub struct Rules {
     plans: Plans,
-    pub names: Names,
     /// Paths that are never kept, whatever the plans say.
     pub bypass: Vec<Pattern>,
     /// Names of a query whose request goes to the app.
@@ -120,7 +112,6 @@ impl Rules {
     fn new(plans: Plans, listed: Vec<String>, pick: usize) -> Rules {
         Rules {
             plans,
-            names: Names::Linked,
             bypass: Vec::new(),
             bypass_names: texts(&NEVER_A_PAGE),
             ignored: texts(&ADVERTISING),
@@ -152,9 +143,9 @@ impl Rules {
             }
         }
         Rules {
-            names: Names::Any,
             bypass: cache.bypass.iter().filter_map(|text| Pattern::parse(text).ok()).collect(),
-            bypass_names: cache.bypass_query.clone(),
+            // What is done by asking is never a page, also where the package does not say so and a page has a plain link to it.
+            bypass_names: cache.bypass_query.iter().cloned().chain(texts(&NEVER_A_PAGE)).collect(),
             ignored: cache.ignore_query.clone(),
             cookies: cache.allow_cookies.clone(),
             stale: Some(cache.stale_while_revalidate),
@@ -199,10 +190,7 @@ impl Rules {
         let fine = query.split('&').all(|pair| {
             let name = name_of(pair);
             let twice = before.replace(name) == Some(name);
-            self.may_make_a_page(name) && match self.names {
-                Names::Any => true,
-                Names::Linked => !twice && linked(name),
-            }
+            self.may_make_a_page(name) && !twice && linked(name)
         });
         fine.then_some(plan)
     }

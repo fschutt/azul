@@ -77,7 +77,7 @@ impl Rig {
         // The compiled program is kept between the tests, as a runner keeps it.
         let cache = std::env::temp_dir().join("azrun-engine-test-cache");
         std::fs::create_dir_all(&cache).unwrap();
-        let sandboxes = Sandboxes::new(&dir.path().join("home"), PathBuf::from(from_env("AZRUN_TEST_PROGRAM")), PathBuf::from(from_env("AZRUN_TEST_TOOLS")), cache).unwrap();
+        let sandboxes = Sandboxes::new(&dir.path().join("home"), PathBuf::from(from_env("AZRUN_TEST_PROGRAM")), PathBuf::from(from_env("AZRUN_TEST_TOOLS")), cache, Arc::default()).unwrap();
         let methods = ["echo", "leave", "seen", "loop", "eat", "eat_files", "connect", "hold", "prints", "throws", "refuses", "ends", "price", "hook"];
         let functions = methods
             .iter()

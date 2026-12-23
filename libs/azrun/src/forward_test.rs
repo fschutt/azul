@@ -370,6 +370,29 @@ fn the_next_visitor_after_a_request_that_hangs_gets_the_new_process() {
 }
 
 #[test]
+fn who_comes_when_the_process_has_ended_and_nobody_has_looked_yet_gets_the_next_one() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64");
+    let instance = runner.lookup("blog.test", None).unwrap();
+    let port = instance.port().unwrap();
+    crate::sys::signal_group(u32::try_from(instance.view()["pid"].as_u64().unwrap()).unwrap(), true);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::scope(|scope| {
+        let visitors: Vec<_> = (0..5).map(|_| scope.spawn(|| visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b""))).collect();
+        for visitor in visitors {
+            let (head, _, _) = visitor.join().unwrap();
+            assert_eq!(status_of(&head), 200, "{head}");
+        }
+    });
+    assert_eq!(instance.view()["restarts"].as_u64(), Some(1));
+    instance.stop();
+    assert!(instance.port().is_none() && instance.wait_ready(Duration::from_secs(30)).is_err(), "nobody is sent to a process that is told to stop");
+    runner.shutdown();
+}
+
+#[test]
 fn a_request_that_cannot_be_served_gets_a_status_and_a_sentence() {
     let rig = rig(test_limits());
     let runner = live(&rig, "memory_mb = 64");

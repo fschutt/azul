@@ -399,10 +399,16 @@
           "type": "object",
           "properties": {
             "memory_mb": {
-              "description": "The memory of the whole engine process. Default: 512.",
+              "description": "The memory of each process of the app, the engine included. Default: 512.",
               "type": "integer",
               "minimum": 16,
               "maximum": 65536
+            },
+            "site_memory_mb": {
+              "description": "The memory of all processes of the app together. Without it the share of the server for all apps counts.",
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 1048576
             },
             "request_seconds": { "description": "Default: 60.", "type": "integer", "minimum": 1, "maximum": 3600 },
             "body_mb": {
