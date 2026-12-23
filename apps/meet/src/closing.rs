@@ -1,9 +1,9 @@
 //! Closing the window during a call leaves the call, as the button does: the others are told, and the service takes this device off its list.
-//! The window waits for that, [`AT_MOST_MS`] at most.
+//! The window waits for that and for the end of a recording's file, [`AT_MOST_MS`] at most.
 
 use super::*;
 
-/// How long the window waits for the service, ms.
+/// How long the window waits for the service and for the disk, ms.
 const AT_MOST_MS: u64 = 2_000;
 /// How long the connections have to say that this person is gone when no service is asked, ms.
 const GOODBYE_MS: u64 = 300;
@@ -16,20 +16,20 @@ pub(crate) enum Closing {
     /// It is not being closed.
     #[default]
     No,
-    /// The others and the service are being told, until `until_ms` of the app's clock.
+    /// The service is being told, until `until_ms` of the app's clock.
     Telling { until_ms: u64 },
-    /// The service has answered: the window goes.
-    Told,
+    /// No answer is waited for: the window goes from `from_ms` on when the recording is saved, or at `until_ms`.
+    Told { from_ms: u64, until_ms: u64 },
 }
 
 impl Closing {
-    /// The window may go at `now_ms`.
+    /// The window may go at `now_ms`; `saving`: a recording is still being written.
     #[must_use]
-    const fn may_go(self, now_ms: u64) -> bool {
+    const fn may_go(self, now_ms: u64, saving: bool) -> bool {
         match self {
             Self::No => false,
             Self::Telling { until_ms } => now_ms >= until_ms,
-            Self::Told => true,
+            Self::Told { from_ms, until_ms } => now_ms >= if saving { until_ms } else { from_ms },
         }
     }
 }
@@ -45,19 +45,22 @@ pub(crate) enum OnClose {
 
 /// The window is asked to close, at `now_ms` of the app's clock. Asked a second time it goes at once.
 pub(crate) fn ask(s: &mut MeetState, now_ms: u64) -> OnClose {
-    if s.closing != Closing::No || !accepts_peers(s) {
+    let in_a_call = accepts_peers(s);
+    // (a recording can still be written when the call was left a moment ago)
+    if s.closing != Closing::No || !in_a_call && s.writing.is_none() {
         return OnClose::Go;
     }
-    let job = leave_meeting(s);
-    let at_most = if job.is_some() { AT_MOST_MS } else { GOODBYE_MS };
-    s.closing = Closing::Telling { until_ms: now_ms + at_most };
+    let job = if in_a_call { leave_meeting(s) } else { None };
+    let until_ms = now_ms + AT_MOST_MS;
+    let goodbye = if in_a_call { GOODBYE_MS } else { 0 };
+    s.closing = if job.is_some() { Closing::Telling { until_ms } } else { Closing::Told { from_ms: now_ms + goodbye, until_ms } };
     OnClose::Wait(job)
 }
 
 /// The service answered the request to leave, whatever it said.
 pub(crate) fn told(s: &mut MeetState) {
-    if matches!(s.closing, Closing::Telling { .. }) {
-        s.closing = Closing::Told;
+    if let Closing::Telling { until_ms } = s.closing {
+        s.closing = Closing::Told { from_ms: 0, until_ms };
     }
 }
 
@@ -88,7 +91,7 @@ pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: Callback
 }
 
 extern "C" fn close_when_told(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let go = data.downcast_ref::<MeetState>().is_none_or(|s| s.closing.may_go(call_video::now_ms(&s)));
+    let go = data.downcast_ref::<MeetState>().is_none_or(|s| s.closing.may_go(call_video::now_ms(&s), s.writing.is_some()));
     if !go {
         return TimerCallbackReturn::continue_unchanged();
     }

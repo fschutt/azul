@@ -25,6 +25,10 @@ Phases (`--phases`, default all):
   mesh   Ada and Ben are in; Cleo joins late; Dan joins later: with each arrival every process
          sees all the others, hears each at its own pitch and decodes each one's pictures; the
          CPU and memory of each process at 2, 3 and 4 participants. Dan leaves; the rest go on.
+  record Ada records a call of three. Nobody is on the tape while somebody sounds who has not said yes
+         (their voice can come back through any microphone). Ben says yes, Cleo says no and mutes:
+         Ada and Ben are on it. Ben takes his word back and mutes: Ada alone. Every window shows the
+         mark while it runs, and none after it. The file is read by its pitches.
   relay  Like `two`, but through an iroh relay only (`--relay-only`; needs the iroh-relay binary,
          `scripts/iroh_relay_dev.py`), and the relay's byte counts show it carried the call.
 
@@ -33,8 +37,11 @@ exit code is 0 when every check passed.
 """
 
 import argparse
+import array
 import base64
+import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -43,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import azmeet_e2e as m  # noqa: E402
@@ -658,6 +666,107 @@ def phase_mesh(args, logs, out, worker, service, relay, procs):
     metric("%s.detail" % label, results)
 
 
+def loudness_at(samples, hz, rate=SAMPLE_RATE):
+    """How loud the tone `hz` is in `samples` (16 bit), as its amplitude from 0 to 1 (Goertzel). The mean of blocks of a tenth of a
+    second: over a longer one two computers' clocks and the gaps of a pulsed tone turn its phase, and a tone that is there cancels out."""
+    block, loud = rate // 10, []
+    turn = 2.0 * math.cos(2.0 * math.pi * hz / rate)
+    for start in range(0, len(samples) - block + 1, block):
+        one = two = 0.0
+        for sample in samples[start:start + block]:
+            one, two = sample / 32768.0 + turn * one - two, one
+        loud.append(2.0 * math.sqrt(max(one * one + two * two - turn * one * two, 0.0)) / block)
+    return sum(loud) / len(loud) if loud else 0.0
+
+
+def tape_so_far(path):
+    """The samples of a recording, also of one that is still being written: what the file holds after its header."""
+    with wave.open(path, "rb") as tape:
+        kind = (tape.getframerate(), tape.getnchannels(), tape.getsampwidth())
+        if kind != (SAMPLE_RATE, 1, 2):
+            raise Failure("the recording is %d Hz, %d channels, %d bytes" % kind)
+        samples = array.array("h", tape.readframes(tape.getnframes()))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples
+
+
+def on_tape(samples, names, floor=0.01):
+    """Which of `names` can be heard in `samples` by their pitch, and how loud each is."""
+    loud = {name: round(loudness_at(samples, PITCH[name]), 4) for name in names}
+    return [name for name in names if loud[name] >= floor], loud
+
+
+def phase_record(args, logs, out, worker, service, relay, procs):
+    label, names = "record", ["Ada", "Ben", "Cleo"]
+    deadline = deadline_in(args.timeout * 2)
+    peers, link = start_peers(args, logs, worker, relay, procs, ["Ada"], None, deadline)
+    peers.update(start_peers(args, logs, worker, relay, procs, ["Ben", "Cleo"], link, deadline)[0])
+    ada, ben, cleo = (peers[name] for name in names)
+    join_time([ada, ben, cleo], names, deadline, procs)
+
+    def shows(peer, short):
+        peer.app.frame()
+        return peer.app.has("#" + peer.app.id(short))
+
+    def shown_by(short, group, want=True):
+        try:
+            m.until("%s %s" % (short, "shown" if want else "gone"), lambda: all(bool(shows(p, short)) == want for p in group), deadline_in(30), procs, interval=0.5)
+            return True
+        except Failure as e:
+            log("%s: %s" % (label, e))
+            return False
+
+    def toggle():
+        ada.app.click(selector="#" + ada.app.id("more"))
+        ada.app.frame()
+        ada.app.click(selector="#" + ada.app.id("record"))
+        ada.app.frame()
+
+    check("record: no window shows a mark before anybody records", not any(shows(p, "record-mark") for p in peers.values()))
+    toggle()
+    check("record: every window shows that Ada records", shown_by("record-mark", [ada, ben, cleo]))
+    check("record: Ben and Cleo are asked, Ada is not", shown_by("record-ask", [ben, cleo]) and not shows(ada, "record-ask"))
+    tapes = m.until("the file of the recording", lambda: glob.glob(os.path.join(logs, "data-ada", "**", "recording", "1.wav"), recursive=True), deadline_in(30), procs)
+
+    def stretch(what, want):
+        """`args.window` seconds of the running recording, without its edges: exactly `want` are on them."""
+        time.sleep(3)
+        begin = len(tape_so_far(tapes[0]))
+        time.sleep(args.window)
+        part = tape_so_far(tapes[0])[begin:]
+        heard, loud = on_tape(part, names)
+        seconds = len(part) / float(SAMPLE_RATE)
+        check("record: %s: on the tape are %s" % (what, " and ".join(want) or "nobody"), heard == want and seconds >= args.window / 2.0, "%.1f s, %s" % (seconds, loud))
+
+    stretch("before anybody answered, while all sound", [])
+    time.sleep(1.5)  # a question stands for half a second before a yes to it counts
+    ben.app.click(selector="#" + ben.app.id("record-yes"))
+    cleo.app.click(selector="#" + cleo.app.id("record-no"))
+    check("record: nobody is asked twice", shown_by("record-ask", [ben, cleo], False))
+    stretch("Ben said yes, Cleo no, while all sound", [])
+    ada.app.screenshot(os.path.join(out, "record-ada.png"))
+    cleo.app.screenshot(os.path.join(out, "record-cleo.png"))
+    cleo.button("mic")
+    stretch("Cleo is muted", ["Ada", "Ben"])
+    ben.app.click(selector="#" + ben.app.id("record-out"))
+    stretch("Ben took his word back and sounds", [])
+    ben.app.screenshot(os.path.join(out, "record-ben.png"))
+    ben.button("mic")
+    stretch("Ben is muted too", ["Ada"])
+    toggle()
+    check("record: the mark is gone everywhere when it ends", shown_by("record-mark", [ada, ben, cleo], False))
+    beside = os.path.splitext(tapes[0])[0] + ".json"
+    m.until("the file beside the sound", lambda: os.path.exists(beside), deadline_in(30), procs)
+    with open(beside, encoding="utf-8") as f:
+        about = json.load(f)
+    voices = {v["name"]: len(v["in"]) for v in about["voices"]}
+    check("record: the file beside it says when Ben was in it, and that Cleo never was", voices.get("Ben") == 1 and not voices.get("Cleo") and bool(about["ended_unix_ms"]), json.dumps(about["voices"]))
+    others = [path for name in ("ben", "cleo") for path in glob.glob(os.path.join(logs, "data-" + name, "**", "*.wav"), recursive=True)]
+    check("record: only the one who records has a file", not others, " ".join(others))
+    stop(procs, ada, ben, cleo)
+
+
 def phase_relay(args, logs, out, worker, service, procs):
     """The two-person phase again through a local iroh relay only (`--relay-only`: no UDP socket, so no direct path can
     form), and the relay's own counters say it carried the call."""
@@ -740,6 +849,8 @@ def main():
                     phase_peerchat(args, logs, args.out, worker, service, local, procs)
                 elif phase == "mesh":
                     phase_mesh(args, logs, args.out, worker, service, local, procs)
+                elif phase == "record":
+                    phase_record(args, logs, args.out, worker, service, local, procs)
                 elif phase == "relay":
                     phase_relay(args, logs, args.out, worker, service, procs)
                 else:
