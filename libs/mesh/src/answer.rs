@@ -1,12 +1,13 @@
 //! What came of a command that several servers got: one row for each of them, and none can be left out.
 //!
 //! The class of fault this ends: a program says "done", or ends with 0, although a server refused, was never reached, did a part, or nobody
-//! knows. So an answer is one of five things ([`Answer`]), the rows are made only by the function that asks ([`Answers::ask`]), from the list of
-//! the servers, and there are two ways out: a complete `match` over [`Answers::rows`], or [`Answers::finish`], which prints every row and gives
-//! the exit status. There is no conversion into a `bool` or a `Result`, and none may be added. A sentence with "everybody" or "all" in it needs
-//! an [`AllDone`], and only [`Answers::all_done`] makes one.
+//! knows. So an answer is one of the variants of [`Answer`], one for each end that can really happen. The rows are made only by the function
+//! that asks ([`Answers::ask`]), from the list of the servers, and there are two ways out: a complete `match` over [`Answers::rows`], or
+//! [`Answers::finish`], which prints every row and gives the [`End`]. There is no conversion into a `bool` or a `Result`, and none may be added.
+//! A sentence with "everybody" or "all" in it needs an [`AllDone`], and only [`Answers::all_done`] makes one.
 //!
-//! What a program asks its servers, and what `Done` holds, is its own business. `Done` is for what the server did, not for what it noted down.
+//! What a program asks its servers is its own business: `T` is what a server did (not what it noted down), and `W` is the enum of the causes of
+//! that program ([`Cause`]), on which a reader matches. The text beside a cause is for people and is never read back.
 
 use std::{
     fmt::{self, Write as _},
@@ -15,58 +16,112 @@ use std::{
     thread,
 };
 
-/// Every server did all of it.
-pub const ALL_DONE: i32 = 0;
-/// At least one refused, failed, or did a part only, and of every one it is known.
-pub const NOT_DONE: i32 = 1;
-/// Of at least one server it is not known: it did not answer, or what it began has not ended yet. Ask again later.
-pub const NOT_KNOWN: i32 = 75;
+/// How a whole command ended.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// Every server did all of it.
+    Done,
+    /// At least one did not, and of every one it is known.
+    NotDone,
+    /// Of at least one server it is not known. Ask again later.
+    NotKnown,
+}
 
-/// Why something was not done: a stable word for programs and a sentence for people.
+impl End {
+    /// The exit status of the program.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            End::Done => 0,
+            End::NotDone => 1,
+            End::NotKnown => 75,
+        }
+    }
+
+    /// The end of two parts: what is not known wins, then what is not done.
+    pub const fn and(self, other: End) -> End {
+        match (self, other) {
+            (End::NotKnown, _) | (_, End::NotKnown) => End::NotKnown,
+            (End::NotDone, _) | (_, End::NotDone) => End::NotDone,
+            (End::Done, End::Done) => End::Done,
+        }
+    }
+}
+
+/// The causes that a connection brings with it. The causes of every program have a place for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Net {
+    /// Nobody listens there, or no way leads there.
+    Unreachable,
+    /// No connection for another reason: no place, no socket.
+    NoLink,
+    /// The time ran out after the question had left.
+    TimedOut,
+    /// The connection broke after the question had left.
+    LinkLost,
+    /// An answer came, and this program does not know a word of it.
+    Unreadable,
+    /// This program ended early while it asked.
+    AskingEnded,
+}
+
+/// Why something is not done: the enum of a program, one variant for each cause that a reader acts on.
+pub trait Cause: Clone + fmt::Debug + PartialEq + From<Net> {
+    /// The word of the cause in what the program prints for other programs. It never changes and is no sentence.
+    fn word(&self) -> &'static str;
+}
+
+impl Cause for Net {
+    fn word(&self) -> &'static str {
+        match self {
+            Net::Unreachable => "unreachable",
+            Net::NoLink => "no-link",
+            Net::TimedOut => "timeout",
+            Net::LinkLost => "link-lost",
+            Net::Unreadable => "unreadable",
+            Net::AskingEnded => "asking-ended",
+        }
+    }
+}
+
+/// A cause, and a sentence about it for people.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Why {
-    pub code: String,
+pub struct Reason<W> {
+    pub why: W,
     pub text: String,
 }
 
-impl Why {
+impl<W> Reason<W> {
     #[must_use]
-    pub fn new(code: &str, text: impl Into<String>) -> Why {
-        Why { code: code.to_string(), text: text.into() }
+    pub fn new(why: W, text: impl Into<String>) -> Reason<W> {
+        Reason { why, text: text.into() }
     }
 }
 
-impl fmt::Display for Why {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(&self.text)
-    }
-}
-
-/// A part that is not done while the rest is.
+/// A part that is not done while the rest is. The cause says which part.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Left {
-    pub what: String,
-    pub why: Why,
-    /// It is certain that this part is not done. `false`: it is still going on, or nobody could say.
-    pub sure: bool,
+pub enum Left<W> {
+    /// It is not done, and will not be without somebody.
+    Undone(Reason<W>),
+    /// It is still going on, or nobody could say how it stands.
+    Open(Reason<W>),
 }
 
-impl Left {
-    /// This part is not done, and will not be without somebody.
-    #[must_use]
-    pub fn undone(what: impl Into<String>, why: Why) -> Left {
-        Left { what: what.into(), why, sure: true }
+impl<W> Left<W> {
+    pub const fn end(&self) -> End {
+        match self {
+            Left::Undone(_) => End::NotDone,
+            Left::Open(_) => End::NotKnown,
+        }
     }
 
-    /// This part is still going on, or nobody could say how it stands.
     #[must_use]
-    pub fn unknown(what: impl Into<String>, why: Why) -> Left {
-        Left { what: what.into(), why, sure: false }
+    pub const fn reason(&self) -> &Reason<W> {
+        match self {
+            Left::Undone(reason) | Left::Open(reason) => reason,
+        }
     }
-}
-
-fn words_of(left: &[Left]) -> String {
-    left.iter().map(|part| format!("{}, {}: {}", if part.sure { "not done" } else { "not known yet" }, part.what, part.why)).collect::<Vec<_>>().join("; ")
 }
 
 /// Whether a server that gave no answer can have got the question.
@@ -81,22 +136,38 @@ pub enum Sent {
 /// What came of it on one server.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer<T> {
+pub enum Answer<T, W = Net> {
     /// The server said so after it did it.
     Done(T),
     /// The server did `did`, and `left` is not done. `left` is never empty: [`Answer::with_left`] makes this.
-    Partly { did: T, left: Vec<Left> },
-    /// It said no, or it failed: what it was asked for is not done.
-    Refused(Why),
-    /// No answer that this program can read.
-    NoAnswer { sent: Sent, why: Why },
-    /// This program did not ask it, and why.
-    NotAsked(Why),
+    Partly { did: T, left: Vec<Left<W>> },
+    /// It said no: nothing was changed.
+    Refused(Reason<W>),
+    /// It began, or this program did, and it did not work.
+    Failed(Reason<W>),
+    /// No answer came.
+    NoAnswer { sent: Sent, reason: Reason<W> },
+    /// Something came back, and what came of the command cannot be told from it.
+    NotKnown(Reason<W>),
+    /// This program left the server out.
+    NotAsked(Reason<W>),
 }
 
-impl<T> Answer<T> {
+fn words_of<W>(left: &[Left<W>]) -> String {
+    let one = |part: &Left<W>| match part {
+        Left::Undone(reason) => format!("not done: {}", reason.text),
+        Left::Open(reason) => format!("not known yet: {}", reason.text),
+    };
+    left.iter().map(one).collect::<Vec<_>>().join("; ")
+}
+
+fn end_of<W>(left: &[Left<W>]) -> End {
+    left.iter().fold(End::Done, |end, part| end.and(part.end()))
+}
+
+impl<T, W: Cause> Answer<T, W> {
     /// [`Answer::Done`], or [`Answer::Partly`] when something is left.
-    pub fn with_left(did: T, left: Vec<Left>) -> Answer<T> {
+    pub fn with_left(did: T, left: Vec<Left<W>>) -> Answer<T, W> {
         if left.is_empty() {
             Answer::Done(did)
         } else {
@@ -105,63 +176,70 @@ impl<T> Answer<T> {
     }
 
     /// Goes on with what the server did, for a command of two steps. A step that did not happen has no next one, and what the first step left
-    /// stays left, whatever the second says: when the second gives nothing to hold it, it stands in the words, and what was not known of the
-    /// first keeps the whole unknown. The server had the first step, so after it no row says that nothing was sent or that it was not asked.
-    pub fn then<U>(self, next: impl FnOnce(T) -> Answer<U>) -> Answer<U> {
+    /// stays left, whatever the second says: when the second gives nothing to hold it, it stands in the words, and what was open of the first
+    /// keeps the whole not known. The server had the first step, so after it no row says that nothing was sent or that it was left out.
+    pub fn then<U>(self, next: impl FnOnce(T) -> Answer<U, W>) -> Answer<U, W> {
         let (did, mut left) = match self {
             Answer::Done(did) => (did, Vec::new()),
             Answer::Partly { did, left } => (did, left),
-            Answer::Refused(why) => return Answer::Refused(why),
-            Answer::NoAnswer { sent, why } => return Answer::NoAnswer { sent, why },
-            Answer::NotAsked(why) => return Answer::NotAsked(why),
+            Answer::Refused(reason) => return Answer::Refused(reason),
+            Answer::Failed(reason) => return Answer::Failed(reason),
+            Answer::NoAnswer { sent, reason } => return Answer::NoAnswer { sent, reason },
+            Answer::NotKnown(reason) => return Answer::NotKnown(reason),
+            Answer::NotAsked(reason) => return Answer::NotAsked(reason),
         };
-        let sure = left.iter().all(|part| part.sure);
-        let with_left = |why: Why, left: &[Left]| if left.is_empty() { why } else { Why { text: format!("{}; from the step before: {}", why.text, words_of(left)), code: why.code } };
-        match next(did) {
-            Answer::Done(did) => Answer::with_left(did, left),
-            Answer::Partly { did, left: more } => {
+        let before = |reason: Reason<W>, left: &[Left<W>]| if left.is_empty() { reason } else { Reason { text: format!("{}; from the step before: {}", reason.text, words_of(left)), why: reason.why } };
+        match (next(did), end_of(&left)) {
+            (Answer::Done(did), _) => Answer::with_left(did, left),
+            (Answer::Partly { did, left: more }, _) => {
                 left.extend(more);
                 Answer::Partly { did, left }
             }
-            Answer::Refused(why) | Answer::NotAsked(why) if sure => Answer::Refused(with_left(why, &left)),
-            Answer::Refused(why) | Answer::NotAsked(why) | Answer::NoAnswer { why, .. } => Answer::NoAnswer { sent: Sent::Maybe, why: with_left(why, &left) },
+            (Answer::Refused(reason) | Answer::Failed(reason) | Answer::NotAsked(reason) | Answer::NotKnown(reason), End::NotKnown) => Answer::NotKnown(before(reason, &left)),
+            (Answer::NotKnown(reason), End::Done | End::NotDone) => Answer::NotKnown(before(reason, &left)),
+            // The first step is done and the second is not: the command as a whole began and did not work.
+            (Answer::Refused(reason) | Answer::Failed(reason) | Answer::NotAsked(reason), End::Done | End::NotDone) => Answer::Failed(before(reason, &left)),
+            (Answer::NoAnswer { reason, .. }, _) => Answer::NoAnswer { sent: Sent::Maybe, reason: before(reason, &left) },
         }
     }
 
-    /// The exit status of this row alone.
-    #[must_use]
-    pub fn status(&self) -> i32 {
+    /// How this row alone ended.
+    pub fn end(&self) -> End {
         match self {
-            Answer::Done(_) => ALL_DONE,
-            Answer::Partly { left, .. } if left.iter().any(|part| !part.sure) => NOT_KNOWN,
-            Answer::Partly { .. } | Answer::Refused(_) | Answer::NotAsked(_) => NOT_DONE,
-            Answer::NoAnswer { .. } => NOT_KNOWN,
+            Answer::Done(_) => End::Done,
+            Answer::Partly { left, .. } => End::NotDone.and(end_of(left)),
+            Answer::Refused(_) | Answer::Failed(_) | Answer::NotAsked(_) => End::NotDone,
+            Answer::NoAnswer { .. } | Answer::NotKnown(_) => End::NotKnown,
         }
     }
 
-    /// The word of this row for programs.
+    /// The word of this row in what the program prints for other programs.
     #[must_use]
-    pub const fn state(&self) -> &'static str {
+    pub const fn word(&self) -> &'static str {
         match self {
             Answer::Done(_) => "done",
             Answer::Partly { .. } => "partly",
             Answer::Refused(_) => "refused",
+            Answer::Failed(_) => "failed",
             Answer::NoAnswer { sent: Sent::No, .. } => "not-reached",
-            Answer::NoAnswer { sent: Sent::Maybe, .. } => "unknown",
-            Answer::NotAsked(_) => "not-asked",
+            Answer::NoAnswer { sent: Sent::Maybe, .. } => "no-answer",
+            Answer::NotKnown(_) => "not-known",
+            Answer::NotAsked(_) => "left-out",
         }
     }
 
-    /// What is wrong with this row, in words; `None` when all of it is done.
+    /// The sentence for people about what is wrong with this row; `None` when all of it is done.
     #[must_use]
     pub fn trouble(&self) -> Option<String> {
         match self {
             Answer::Done(_) => None,
             Answer::Partly { left, .. } => Some(words_of(left)),
-            Answer::Refused(why) => Some(format!("not done: {why}")),
-            Answer::NoAnswer { sent: Sent::No, why } => Some(format!("not reached, nothing was sent: {why}")),
-            Answer::NoAnswer { sent: Sent::Maybe, why } => Some(format!("no answer, it may be done: {why}")),
-            Answer::NotAsked(why) => Some(format!("not asked: {why}")),
+            Answer::Refused(reason) => Some(format!("refused: {}", reason.text)),
+            Answer::Failed(reason) => Some(format!("failed: {}", reason.text)),
+            Answer::NoAnswer { sent: Sent::No, reason } => Some(format!("not reached, nothing was sent: {}", reason.text)),
+            Answer::NoAnswer { sent: Sent::Maybe, reason } => Some(format!("no answer, it may be done: {}", reason.text)),
+            Answer::NotKnown(reason) => Some(format!("not known: {}", reason.text)),
+            Answer::NotAsked(reason) => Some(format!("left out: {}", reason.text)),
         }
     }
 }
@@ -180,53 +258,45 @@ pub struct Split<'a, T> {
 /// The answers to one command: exactly one row for each server that it was for.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Answers<T> {
-    rows: Vec<(String, Answer<T>)>,
+pub struct Answers<T, W = Net> {
+    rows: Vec<(String, Answer<T, W>)>,
 }
 
-/// A caller whose question panicked: the question may have been on its way.
-fn ended<T>() -> Answer<T> {
-    Answer::NoAnswer { sent: Sent::Maybe, why: Why::new("asking-ended", "this program ended early while it asked") }
-}
-
-impl<T> Answers<T> {
+impl<T, W: Cause> Answers<T, W> {
     /// Asks one server after the other. One that fails does not stop the others.
-    pub fn ask(servers: &[impl AsRef<str>], mut question: impl FnMut(&str) -> Answer<T>) -> Answers<T> {
+    pub fn ask(servers: &[impl AsRef<str>], mut question: impl FnMut(&str) -> Answer<T, W>) -> Answers<T, W> {
         Answers { rows: servers.iter().map(|server| (server.as_ref().to_string(), question(server.as_ref()))).collect() }
     }
 
     /// Asks all servers at once, each in a thread: this takes as long as the slowest one. The rows have the order of `servers`.
-    pub fn ask_at_once(servers: &[impl AsRef<str> + Sync], question: impl Fn(&str) -> Answer<T> + Sync) -> Answers<T>
+    pub fn ask_at_once(servers: &[impl AsRef<str> + Sync], question: impl Fn(&str) -> Answer<T, W> + Sync) -> Answers<T, W>
     where
         T: Send,
+        W: Send,
     {
-        let question = &question;
+        // The question may have been on its way when it panicked.
+        let guarded = |name: &str| catch_unwind(AssertUnwindSafe(|| question(name))).unwrap_or_else(|_| Answer::NotKnown(Reason::new(Net::AskingEnded.into(), "this program ended early while it asked")));
+        let guarded = &guarded;
         let rows = thread::scope(|scope| {
-            let asked: Vec<_> = servers
-                .iter()
-                .map(|server| {
-                    let name = server.as_ref();
-                    // Without a thread the question is put here: later than the others, and not left out.
-                    let running = thread::Builder::new().spawn_scoped(scope, move || catch_unwind(AssertUnwindSafe(|| question(name))));
-                    (name, running)
-                })
-                .collect();
-            asked.into_iter().map(|(name, running)| (name.to_string(), running.map_or_else(|_| question(name), |thread| thread.join().ok().and_then(Result::ok).unwrap_or_else(ended)))).collect()
+            let asked: Vec<_> = servers.iter().map(|server| (server.as_ref(), thread::Builder::new().spawn_scoped(scope, move || guarded(server.as_ref())))).collect();
+            // Without a thread the question is put here: later than the others, and not left out.
+            asked.into_iter().map(|(name, thread)| (name.to_string(), thread.map_or_else(|_| guarded(name), |thread| thread.join().unwrap_or_else(|_| Answer::NotKnown(Reason::new(Net::AskingEnded.into(), "this program ended early while it asked")))))).collect()
         });
         Answers { rows }
     }
 
     /// The next step of a command, for the servers that did the last one ([`Answer::then`]); the others keep their row.
-    pub fn then<U>(self, mut next: impl FnMut(&str, T) -> Answer<U>) -> Answers<U> {
-        Answers { rows: self.rows.into_iter().map(|(server, answer)| {
+    pub fn then<U>(self, mut next: impl FnMut(&str, T) -> Answer<U, W>) -> Answers<U, W> {
+        let step = |(server, answer): (String, Answer<T, W>)| {
             let answer = answer.then(|did| next(&server, did));
             (server, answer)
-        }).collect() }
+        };
+        Answers { rows: self.rows.into_iter().map(step).collect() }
     }
 
     /// Every row, for a complete `match`.
     #[must_use]
-    pub fn rows(&self) -> &[(String, Answer<T>)] {
+    pub fn rows(&self) -> &[(String, Answer<T, W>)] {
         &self.rows
     }
 
@@ -236,88 +306,80 @@ impl<T> Answers<T> {
         for (server, answer) in &self.rows {
             match answer {
                 Answer::Done(did) => split.done.push((server, did)),
-                Answer::Partly { .. } | Answer::Refused(_) | Answer::NoAnswer { .. } | Answer::NotAsked(_) => split.others.push(server),
+                Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => split.others.push(server),
             }
         }
         split
     }
 
-    /// The proof for a sentence with "everybody" in it. None when no server was asked at all.
+    /// The proof for a sentence with "everybody" in it.
     #[must_use]
     pub fn all_done(&self) -> Option<AllDone> {
-        (self.status() == ALL_DONE).then_some(AllDone(()))
+        match self.end() {
+            End::Done => Some(AllDone(())),
+            End::NotDone | End::NotKnown => None,
+        }
     }
 
-    /// The exit status: [`ALL_DONE`] only when every row is [`Answer::Done`] and there is one, [`NOT_KNOWN`] when of one server it is not known,
-    /// else [`NOT_DONE`].
-    #[must_use]
-    pub fn status(&self) -> i32 {
-        let worst = |all: i32, (_, answer): &(String, Answer<T>)| match (all, answer.status()) {
-            (NOT_KNOWN, _) | (_, NOT_KNOWN) => NOT_KNOWN,
-            (ALL_DONE, status) => status,
-            (all, _) => all,
-        };
-        if self.rows.is_empty() { NOT_DONE } else { self.rows.iter().fold(ALL_DONE, worst) }
+    /// How the command ended: [`End::Done`] only when every row is [`Answer::Done`] and there is one.
+    pub fn end(&self) -> End {
+        let nobody = if self.rows.is_empty() { End::NotDone } else { End::Done };
+        self.rows.iter().fold(nobody, |end, (_, answer)| end.and(answer.end()))
     }
 
-    /// Prints a line for each server and gives the exit status. `words` says what a server did.
+    /// Prints a line for each server. `words` says what a server did.
     ///
     /// # Errors
     ///
     /// The output cannot be written.
-    pub fn finish(&self, out: &mut dyn Write, mut words: impl FnMut(&T) -> String) -> io::Result<i32> {
+    pub fn finish(&self, out: &mut dyn Write, mut words: impl FnMut(&T) -> String) -> io::Result<End> {
         for (server, answer) in &self.rows {
             let did = match answer {
                 Answer::Done(did) | Answer::Partly { did, .. } => Some(words(did)),
-                Answer::Refused(_) | Answer::NoAnswer { .. } | Answer::NotAsked(_) => None,
+                Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => None,
             };
             let line: Vec<String> = did.into_iter().chain(answer.trouble()).collect();
             writeln!(out, "{server}: {}", line.join("; "))?;
         }
-        Ok(self.status())
+        Ok(self.end())
     }
 
-    /// Prints one JSON object with a row for each server and gives the exit status:
-    /// `{"ok":false,"exit":75,"servers":[{"server":"a","state":"done","did":...},{"server":"b","state":"unknown","code":"...","why":"..."}]}`.
-    /// The states are those of [`Answer::state`]; `did` is what `json` makes of what the server did, which has to be JSON already.
+    /// Prints the object of [`Answers::to_json`].
     ///
     /// # Errors
     ///
     /// The output cannot be written.
-    pub fn finish_json(&self, out: &mut dyn Write, json: impl FnMut(&T) -> String) -> io::Result<i32> {
+    pub fn finish_json(&self, out: &mut dyn Write, json: impl FnMut(&T) -> String) -> io::Result<End> {
         writeln!(out, "{}", self.to_json(json))?;
-        Ok(self.status())
+        Ok(self.end())
     }
 
-    /// The object of [`Answers::finish_json`].
+    /// One JSON object with a row for each server:
+    /// `{"end":"not-known","exit":75,"servers":[{"server":"a","state":"done","did":...},{"server":"b","state":"no-answer","why":"link-lost","text":"..."}]}`.
+    /// The states are those of [`Answer::word`], the causes those of [`Cause::word`]; `did` is what `json` makes of what the server did, which
+    /// has to be JSON already.
     #[must_use]
     pub fn to_json(&self, mut json: impl FnMut(&T) -> String) -> String {
-        let mut rows = Vec::with_capacity(self.rows.len());
-        for (server, answer) in &self.rows {
-            let mut row = format!("{{\"server\":{},\"state\":{}", quoted(server), quoted(answer.state()));
-            let mut add = |name: &str, value: &str| {
-                row.push_str(",\"");
-                row.push_str(name);
-                row.push_str("\":");
-                row.push_str(value);
+        let cause = |reason: &Reason<W>| format!("\"why\":{},\"text\":{}", quoted(reason.why.word()), quoted(&reason.text));
+        let part = |left: &Left<W>| match left {
+            Left::Undone(reason) => format!("{{\"state\":\"undone\",{}}}", cause(reason)),
+            Left::Open(reason) => format!("{{\"state\":\"open\",{}}}", cause(reason)),
+        };
+        let row = |(server, answer): &(String, Answer<T, W>)| {
+            let rest = match answer {
+                Answer::Done(did) => format!("\"did\":{}", json(did)),
+                Answer::Partly { did, left } => format!("\"did\":{},\"left\":[{}]", json(did), left.iter().map(part).collect::<Vec<_>>().join(",")),
+                Answer::Refused(reason) | Answer::Failed(reason) | Answer::NoAnswer { reason, .. } | Answer::NotKnown(reason) | Answer::NotAsked(reason) => cause(reason),
             };
-            match answer {
-                Answer::Done(did) => add("did", &json(did)),
-                Answer::Partly { did, left } => {
-                    add("did", &json(did));
-                    let left: Vec<String> = left.iter().map(|part| format!("{{\"what\":{},\"code\":{},\"why\":{},\"sure\":{}}}", quoted(&part.what), quoted(&part.why.code), quoted(&part.why.text), part.sure)).collect();
-                    add("left", &format!("[{}]", left.join(",")));
-                }
-                Answer::Refused(why) | Answer::NoAnswer { why, .. } | Answer::NotAsked(why) => {
-                    add("code", &quoted(&why.code));
-                    add("why", &quoted(&why.text));
-                }
-            }
-            row.push('}');
-            rows.push(row);
-        }
-        let status = self.status();
-        format!("{{\"ok\":{},\"exit\":{status},\"servers\":[{}]}}", status == ALL_DONE, rows.join(","))
+            format!("{{\"server\":{},\"state\":{},{rest}}}", quoted(server), quoted(answer.word()))
+        };
+        let rows: Vec<String> = self.rows.iter().map(row).collect();
+        let end = match self.end() {
+            End::Done => "done",
+            End::NotDone => "not-done",
+            End::NotKnown => "not-known",
+        };
+        format!("{{\"end\":\"{end}\",\"exit\":{},\"servers\":[{}]}}", self.end().code(), rows.join(","))
     }
 }
 
