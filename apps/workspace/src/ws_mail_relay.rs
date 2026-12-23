@@ -241,6 +241,21 @@ fn keep_job(ws: &Ws) -> Option<WsJob> {
     Some(job(Job::Keep { path: ws.dir.join(FILE), text: text_of(&ws.mail_ui.relay.settings) }))
 }
 
+/// Plans the SPF line of each domain for the relay it has, or for none. Answers whether a line changed. Settings that could not be read say
+/// nothing about a relay, so the lines stay.
+pub(crate) fn plan_spf(ws: &mut Ws) -> bool {
+    if ws.mail_ui.relay.unreadable.is_some() {
+        return false;
+    }
+    let names: Vec<String> = ws.workspace.domains.iter().map(|domain| domain.name.clone()).collect();
+    let mut changed = false;
+    for name in names {
+        let include = ws.mail_ui.relay.settings.for_domain(&name).and_then(RelayEntry::preset).and_then(|preset| preset.spf_include);
+        changed |= ws.workspace.set_spf_include(&name, include);
+    }
+    changed
+}
+
 /// Puts an answer into the state.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
@@ -276,6 +291,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                     (Ok(()), Ok(())) => Words::new("azworkspace-relay-on").arg("domain", &entry.domain),
                 });
                 next.jobs.extend(keep_job(ws));
+                next.save |= plan_spf(ws);
             }
             Ok(Switched::NotReady(verdict)) => {
                 if let Some(form) = ws.mail_ui.relay.form.as_mut().filter(|f| f.domain == entry.domain) {
@@ -300,6 +316,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                     let key = if forgot.is_some() { "azworkspace-relay-direct-again-keyring" } else { "azworkspace-relay-direct-again" };
                     ws.notice = Some(Words::new(key).arg("domain", &domain));
                     next.jobs.extend(keep_job(ws));
+                    next.save |= plan_spf(ws);
                 }
                 Err(words) => ws.notice = Some(words),
             }
