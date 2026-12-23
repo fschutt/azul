@@ -338,7 +338,11 @@ impl ModelStore {
             report(file.bytes);
             done_before += file.bytes;
         }
-        self.write_manifest(spec, &dir)
+        self.write_manifest(spec, &dir)?;
+        // The new files are checked and named: the older ones of this model go. Where the system holds one open they stay and count as
+        // stale; the model that was just fetched is good all the same.
+        drop(self.prune_stale(spec));
+        Ok(())
     }
 
     fn fetch_one(&self, file: &FileSpec, target: &Path, fetch: &dyn Fetch, report: &dyn Fn(u64), cancel: &dyn Fn() -> bool) -> Result<(), StoreError> {
