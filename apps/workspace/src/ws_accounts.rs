@@ -544,13 +544,14 @@ fn save_name(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 /// Puts the answer into the window.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // what went is gone, also when nobody waited for it any more, and when a file of it is left for the next start
+    let is_stopped = answer.is_stopped();
     if ws.services.is_real() {
         if answer.accounts.get(&answer.id).is_none() {
             return gone(ws, &answer.id, answer.result.err().filter(|words| words.key == "azworkspace-forget-files"));
         }
         ws.login.accounts = answer.accounts;
     }
-    if answer.is_stopped() {
+    if is_stopped {
         return Next::nothing();
     }
     let Some(removal) = ws.accounts_ui.removal.as_mut().filter(|removal| removal.id == answer.id && removal.stage.waits()) else {
