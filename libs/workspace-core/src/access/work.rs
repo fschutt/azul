@@ -24,6 +24,9 @@ const WAITS: [u64; 4] = [60, 300, 900, 3_600];
 const LONGEST_WAIT: u64 = 2 * 3_600;
 /// The most things that are remembered with a kept mailbox.
 const MAX_WITH: usize = 500;
+/// How many days may lie between two comparisons of the memberships. After more than that the clock may be wrong, and a
+/// person says whether it is right before access is taken away.
+pub const DAYS_UNASKED: u32 = 31;
 
 /// What only one step at a time may work on. Two at one server undo each other: both read a list, take
 /// something out and put the whole list back. The administration of a mail server restarts it.
@@ -619,6 +622,17 @@ impl Workspace {
             made += usize::from(self.access.add_job(Cause::Changed, &address, &name, false, None, by, plan.steps, now)?.is_some());
         }
         Ok(made)
+    }
+
+    /// How many people would lose access because the day is so much later than the last one that the clock of this computer
+    /// may be ahead ([`DAYS_UNASKED`]). None: [`Workspace::follow_days`] needs no question.
+    #[must_use]
+    pub fn jumped(&self, looks: &Looks, places: &[Place], today: u32) -> usize {
+        let day = self.access.day;
+        if day == 0 || today <= day.saturating_add(DAYS_UNASKED) {
+            return 0;
+        }
+        plan::plan_change((self, day), (self, today), looks, places).len()
     }
 
     /// Memberships that ended since the last day this was asked: their access goes, as it was decided

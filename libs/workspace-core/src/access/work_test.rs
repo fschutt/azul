@@ -703,3 +703,21 @@ fn pages_do_not_go_live_by_themselves_after_a_removal_a_lost_device_or_a_lost_ro
     world.settle();
     assert!(!world.systems.opens(&Place::Pages, "clara device") && world.systems.opens(&Place::Pages, "ben device"), "a guest sends no pages");
 }
+
+#[test]
+fn a_day_far_ahead_is_a_question_when_somebody_would_lose_access_and_none_when_nobody_does() {
+    let mut ws = sample_with_groups();
+    let emil = ws.people.iter().map(|p| p.address()).find(|a| a.starts_with("emil@")).unwrap();
+    let release = ws.groups.groups.iter().find(|g| g.name == "Release 2.0").unwrap().id.clone();
+    let end = ws.groups.membership(&release, &emil).unwrap().expires_on.unwrap();
+    let place = Place::Site { host: "r.example".into(), network: "n".into() };
+    ws.access.bindings.push(crate::access::model::Binding { place: place.clone(), group: release });
+    let places = [place];
+    ws.access.day = end - 1;
+    assert_eq!(ws.jumped(&Looks::new(), &places, end), 0, "the next day is no jump");
+    assert_eq!(ws.jumped(&Looks::new(), &places, end - 1 + DAYS_UNASKED), 0, "a month away is none either");
+    assert!(ws.jumped(&Looks::new(), &places, end + DAYS_UNASKED) > 0, "emil at least would lose the site");
+    assert_eq!(ws.jumped(&Looks::new(), &[], end + DAYS_UNASKED), 0, "nobody loses anything");
+    ws.access.day = 0;
+    assert_eq!(ws.jumped(&Looks::new(), &places, end + DAYS_UNASKED), 0, "the first comparison ever");
+}

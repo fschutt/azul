@@ -107,7 +107,7 @@ fn the_end_of_february_is_right_in_a_leap_year_and_in_a_year_that_is_none() {
 #[test]
 fn every_day_of_four_hundred_years_has_a_month_and_a_day_in_range() {
     for day in (0..146_097u32).step_by(7) {
-        let (month, d) = month_and_day(day);
+        let (_, month, d) = civil(day);
         assert!(month < 12, "{day}");
         assert!((1..=31).contains(&d), "{day}");
     }

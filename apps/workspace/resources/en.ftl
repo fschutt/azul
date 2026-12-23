@@ -4832,6 +4832,16 @@ azworkspace-access-line = { $count ->
    *[other] { $count } items still open
 }
 azworkspace-access-all-done = Nothing open any more
+azworkspace-access-day-title = Is today { $day }?
+azworkspace-access-day-text = { $count ->
+    [one] The memberships were last compared on { $before }. If the date is right, 1 person loses access. If not, set the clock of this computer.
+   *[other] The memberships were last compared on { $before }. If the date is right, { $count } people lose access. If not, set the clock of this computer.
+}
+azworkspace-access-day-yes = The date is right
+azworkspace-access-day-line = { $count ->
+    [one] Is this date right? 1 person would lose access
+   *[other] Is this date right? { $count } people would lose access
+}
 azworkspace-access-show = Show
 azworkspace-access-again = Try again
 azworkspace-access-confirm = Done
