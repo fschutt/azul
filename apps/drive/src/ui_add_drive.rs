@@ -318,7 +318,7 @@ pub(crate) fn dialog(
             (t("azdrive-add-buy-title"), buy(d, development, app))
         }
         AddPage::Operators => {
-            let page = column(vec![back(app), crate::ui_operators::page(&d.operators, app)]);
+            let page = column(vec![back(app), crate::ui_operators::page(&d.operators, d.busy(), app)]);
             (t("azdrive-operators-title"), page)
         }
         AddPage::Country => (t("azdrive-add-country-title"), country(d, app)),

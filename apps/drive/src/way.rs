@@ -229,13 +229,18 @@ impl KnownOperators {
     }
 }
 
-/// Where a recovery code's signature goes, for the dialog that asks for the code: the operator `id` with its name, when a
-/// worker read its card, and its fingerprint always.
-pub(crate) fn goes_to(id: &str, known: &KnownOperators) -> Text {
-    let mark = azcloud_kit::operators::fingerprint(id);
-    let named = match known.get(id) {
-        Some(operator) => format!("{} ({mark})", operator.name()),
-        None => mark,
+/// Where a recovery code's signature goes, for every dialog that asks for the code ([`WithoutToken::Told`]): Azlin, or the
+/// operator `id` with its fingerprint, and with its name when a worker read its card.
+pub(crate) fn goes_to(id: Option<&str>, known: &KnownOperators) -> Text {
+    let named = match id {
+        None => String::from("Azlin"),
+        Some(id) => {
+            let mark = azcloud_kit::operators::fingerprint(id);
+            match known.get(id) {
+                Some(operator) => format!("{} ({mark})", operator.name()),
+                None => mark,
+            }
+        }
     };
     Text::from(Phrase::new("azdrive-operators-goes-to").arg("operator", named))
 }

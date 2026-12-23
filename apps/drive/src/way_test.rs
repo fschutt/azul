@@ -117,3 +117,19 @@ fn the_drive_list_does_not_choose_who_gets_a_drives_issue_key() {
         assert!(to(&place_of(&"cd".repeat(32)), without).is_err());
     }
 }
+
+/// The dialogs that ask for a recovery code always say where its signature goes: to Azlin, or to whom else.
+#[test]
+fn the_dialog_names_where_a_code_goes() {
+    let dir = TempDir::new("azdrive-way-told");
+    let known = KnownOperators::default();
+    let card = test_cluster(THEIRS).unwrap();
+    let mark = azcloud_kit::operators::fingerprint(card.id());
+    assert!(t_text(&goes_to(None, &known)).contains("Azlin"));
+    assert!(t_text(&goes_to(Some(card.id()), &known)).contains(&mark));
+    let keyring = keyring(&dir);
+    keyring.operators().add(&card).unwrap();
+    known.read(card.id(), &keyring).unwrap();
+    let said = t_text(&goes_to(Some(card.id()), &known));
+    assert!(said.contains(&mark) && said.contains(card.trust().name()), "{said}");
+}

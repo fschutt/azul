@@ -2678,11 +2678,10 @@ pub(crate) fn unlock(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
     let name = s.slots[index].entry.name.clone();
     let reading = Phrase::new("azdrive-keyring-reading").arg("name", name.as_str());
     if s.slots[index].entry.operator().is_some() {
-        // The card of its storage operator is read too, and that is a worker's: one round at a time. While another runs
-        // the drive waits, with its Unlock button.
+        // The card of its storage operator is read too, and that is a worker's: one round at a time.
         s.unlocks.needs_user(&drive_id);
-        if !s.unlocks.is_running() {
-            s.info(reading);
+        s.info(reading);
+        if !s.unlocks.after_this_round() {
             unlock::unlock_waiting(info, app, s);
         }
         return;

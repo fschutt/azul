@@ -211,7 +211,14 @@ impl OperatorWork {
             Ok(OperatorDone::Offered(Box::new(operator), adding))
         };
         let fetch = |link: &OperatorLink| fetch_card(link, transport_of(&link_trust(link)?).as_ref());
-        let rows = || Ok::<Vec<Row>, CloudError>(store.list()?.iter().map(Row::of).collect());
+        let rows = || -> Result<Vec<Row>, CloudError> {
+            let listed = store.list()?;
+            for card in listed.iter().filter_map(|listed| listed.card.as_ref()) {
+                known.learn(card.trust());
+            }
+            Ok(listed.iter().map(Row::of).collect())
+        };
+        let unread = |why: CloudError| Text::from(Phrase::new("azdrive-operators-list-unread").arg("why", why.to_string()));
         match self {
             OperatorWork::List => Ok(OperatorDone::Listed(rows()?)),
             OperatorWork::Fetch(link) => offer(fetch(&link)?),
@@ -233,12 +240,12 @@ impl OperatorWork {
             OperatorWork::Add(operator) => {
                 store.add(&operator)?;
                 known.learn(operator.trust());
-                Ok(OperatorDone::Added { id: operator.id().to_string(), rows: rows().map_err(|why| failed(&why)) })
+                Ok(OperatorDone::Added { id: operator.id().to_string(), rows: rows().map_err(unread) })
             }
             OperatorWork::Remove(id) => {
                 store.remove(&id)?;
                 known.forget(&id);
-                Ok(OperatorDone::Removed { rows: rows().map_err(|why| failed(&why)), id })
+                Ok(OperatorDone::Removed { rows: rows().map_err(unread), id })
             }
         }
     }

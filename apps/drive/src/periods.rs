@@ -481,23 +481,25 @@ struct LockdownRef {
 /// F12 ("the recovery code always wins"): the cancel asks for the recovery code, whose key
 /// signs it ([`crate::encryption::ask_cancel_lockdown`]); this computer's drive token alone
 /// cancels nothing.
-extern "C" fn on_cancel_lockdown(mut data: RefAny, _info: CallbackInfo) -> Update {
+#[cfg_attr(not(feature = "encryption"), allow(unused_variables, unused_mut))]
+extern "C" fn on_cancel_lockdown(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, drive_id)) = data
         .downcast_ref::<LockdownRef>()
         .map(|r| (r.app.clone(), r.drive_id.clone()))
     else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut s) = app.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
     #[cfg(feature = "encryption")]
-    crate::encryption::ask_cancel_lockdown(&mut s, &drive_id);
-    #[cfg(not(feature = "encryption"))]
     {
-        let _ = drive_id;
-        s.error(Text::key("azdrive-lockdown-needs-encryption"));
+        crate::add_flow::read_cards(&mut info, &handle, &mut s, &drive_id);
+        crate::encryption::ask_cancel_lockdown(&mut s, &drive_id);
     }
+    #[cfg(not(feature = "encryption"))]
+    s.error(Text::key("azdrive-lockdown-needs-encryption"));
     Update::RefreshDom
 }
 

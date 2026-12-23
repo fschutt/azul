@@ -248,6 +248,13 @@ fn a_drive_goes_on_when_the_card_of_its_operator_is_back() {
     assert_eq!(unlocks.next_round(), Some(ids(&["d_a"])));
     unlocks.round_ended();
 
+    // Unlock pressed on a drive that has no card: it still goes on when the card is there.
+    unlocks.needs_user("d_c");
+    unlocks.card_is_gone("d_c");
+    assert!(unlocks.waits_for_card("d_c"));
+    unlocks.card_is_back("d_c");
+    assert!(!unlocks.waits_for_user("d_c"));
+
     unlocks.card_is_gone("d_b");
     unlocks.lock("d_b");
     unlocks.card_is_back("d_b");

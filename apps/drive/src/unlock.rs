@@ -79,6 +79,8 @@ pub(crate) struct Unlocks {
     gone: BTreeSet<String>,
     /// The drives that wait only because the card of their storage operator is not here.
     no_card: BTreeSet<String>,
+    /// The person pressed Unlock while a round ran.
+    pressed: bool,
 }
 
 impl Unlocks {
@@ -155,8 +157,14 @@ impl Unlocks {
         }
     }
 
-    /// Whether a round runs.
-    pub fn is_running(&self) -> bool {
+    /// Whether drive `drive_id` waits only for the card of its storage operator.
+    pub fn waits_for_card(&self, drive_id: &str) -> bool {
+        self.no_card.contains(drive_id)
+    }
+
+    /// The person pressed Unlock while a round runs: `true`, and an asking round follows it.
+    pub fn after_this_round(&mut self) -> bool {
+        self.pressed = self.running;
         self.running
     }
 
@@ -412,6 +420,9 @@ pub(crate) fn round_read(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         refused |= matches!(answer, Read::Refused);
         answered(info, app, s, &drive_id, answer, by_user);
     }
+    if std::mem::take(&mut s.unlocks.pressed) {
+        unlock_waiting(info, app, s);
+    }
     flush(info, app, s);
 }
 
@@ -449,6 +460,13 @@ pub(crate) fn answered(
             println!("AZDRIVE_KEYS_WAIT {drive_id}");
         }
         Read::NoOperator(why) => {
+            // Added while the round ran: the drive is read again.
+            let operator = s.slots[index].entry.operator();
+            if operator.is_some_and(|id| s.keyrings.operators().get(id).is_some()) {
+                s.unlocks.unlocked(drive_id);
+                s.unlocks.want(drive_id);
+                return;
+            }
             // The card is added on the page "Storage operators"; then the drive opens, or the person presses Unlock.
             s.unlocks.card_is_gone(drive_id);
             stopped(s, drive_id, is_current, false);

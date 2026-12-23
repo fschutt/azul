@@ -1099,11 +1099,12 @@ fn drive_name(s: &DriveState, drive_id: &str) -> String {
     s.drive_name(&browse::Place::folder(drive_id, ""))
 }
 
-/// Where the code of a drive of another operator than Azlin goes; nothing for Azlin's own.
-fn goes_to(s: &DriveState, drive_id: &str) -> Option<Dom> {
-    let index = s.slot_index(drive_id)?;
-    let operator = s.slots[index].entry.operator()?;
-    Some(line(&t_text(&crate::way::goes_to(operator, s.keyrings.operators()))))
+/// The line that says where the signature of the recovery code of the drive `drive_id` goes. Every dialog that ends in
+/// [`recovery_lockdown`] or [`cancel_lockdown`] shows it: a computer that lost the drive's keys has nothing but the list of
+/// drives to say whose the drive is, and the person sees it here. A drive that is not in the list is looked up at Azlin.
+pub(crate) fn goes_to(s: &DriveState, drive_id: &str) -> Dom {
+    let operator = s.slot_index(drive_id).and_then(|index| s.slots[index].entry.operator());
+    line(&t_text(&crate::way::goes_to(operator, s.keyrings.operators())))
 }
 
 /// A dialog's column of `children`.
@@ -1318,9 +1319,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
             drive_id, error, ..
         } => {
             let mut body = column(vec![line("azdrive-enc-from-computer-lost-drive")]);
-            if let Some(goes_to) = goes_to(s, drive_id) {
-                body.add_child(goes_to);
-            }
+            body.add_child(goes_to(s, drive_id));
             body.add_child(label("azdrive-drill-code"));
             body.add_child(code_field(app, on_recovery_lockdown));
             if !error.is_empty() {
@@ -1393,9 +1392,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
             drive_id, error, ..
         } => {
             let mut body = column(vec![line("azdrive-enc-lockdown-started-recovery-code")]);
-            if let Some(goes_to) = goes_to(s, drive_id) {
-                body.add_child(goes_to);
-            }
+            body.add_child(goes_to(s, drive_id));
             body.add_child(label("azdrive-drill-code"));
             body.add_child(code_field(app, on_cancel_lockdown_signed).with_id(crate::ids::LOCKDOWN_CANCEL_CODE));
             if !error.is_empty() {

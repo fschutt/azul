@@ -70,7 +70,7 @@ use crate::{
     go, ids,
     jobs::{BoughtDrive, Job, OptionsFailed, PayVia, StartFailed, Started, TiersFailed},
     keyring,
-    operators::{OperatorDone, OperatorEvent, Row},
+    operators::{OperatorDone, OperatorEvent, OperatorWork, Row},
     refresh_disks,
     renewals::{bought_text, month_due_at_once, Takes},
     sign_in::{self, PendingSignIn},
@@ -279,6 +279,18 @@ pub(crate) fn operators(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
     }
 }
 
+/// Reads the cards of this computer for a dialog that names the storage operator of the drive `drive_id`, unless it is
+/// known already ([`crate::way::goes_to`]): the dialog shows its fingerprint until they are read, its name from then on.
+pub(crate) fn read_cards(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) {
+    let unread = s
+        .slot_index(drive_id)
+        .and_then(|index| s.slots[index].entry.operator())
+        .is_some_and(|id| s.keyrings.operators().get(id).is_none());
+    if unread {
+        spawn(info, app, s, Job::Operators { serial: 0, work: OperatorWork::List });
+    }
+}
+
 /// The page's work is done. The drives here of an operator that was added open again, and those of one that was removed
 /// close: whether the page is still open or not.
 pub(crate) fn operators_done(
@@ -307,7 +319,7 @@ pub(crate) fn operators_done(
         OperatorDone::Removed { id, .. } => {
             for drive_id in drives_of(s, id) {
                 // One that waited before, because the person locked it, goes on waiting when the card is back.
-                let waited = s.unlocks.waits_for_user(&drive_id);
+                let waited = s.unlocks.waits_for_user(&drive_id) && !s.unlocks.waits_for_card(&drive_id);
                 crate::unlock::lock(s, &drive_id);
                 if !waited {
                     s.unlocks.card_is_gone(&drive_id);

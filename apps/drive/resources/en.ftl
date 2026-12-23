@@ -3068,3 +3068,4 @@ azdrive-operators-goes-to = Goes to storage operator { $operator }.
 azdrive-operators-mismatch = The drive list names another storage operator than the key of this drive. Nothing was sent.
 azdrive-operators-card-missing = The card of { $name } ({ $fingerprint }) is missing or was changed. Add it again.
 azdrive-operators-failed = That did not work: { $why }
+azdrive-operators-list-unread = Done, but the list of operators cannot be read: { $why }

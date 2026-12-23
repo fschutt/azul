@@ -390,11 +390,16 @@ impl AddDialog {
         // A voucher is one seller's, and so is the name a new drive gets.
         self.voucher_code.clear();
         if self.renew.is_none() {
-            self.buy_name = match &self.operator {
-                Some(operator) => operator.name.clone(),
-                None => DEFAULT_CLOUD_NAME.to_string(),
-            };
+            self.name_new_drive();
         }
+    }
+
+    /// The name a new drive gets when the person types none: its seller's.
+    fn name_new_drive(&mut self) {
+        self.buy_name = match &self.operator {
+            Some(operator) => operator.name.clone(),
+            None => DEFAULT_CLOUD_NAME.to_string(),
+        };
     }
 
     /// Whether `order` was made at the seller of this dialog.
@@ -421,8 +426,11 @@ impl AddDialog {
 
     /// "New drive" at the operator `operator`: Buy storage with its tiers. A new drive, whatever the dialog was opened for.
     pub(crate) fn buy_at(&mut self, operator: Row) {
-        self.renew = None;
+        let renewed = self.renew.take().is_some();
         self.set_operator(Some(operator));
+        if renewed {
+            self.name_new_drive();
+        }
         self.choose_buy();
     }
 

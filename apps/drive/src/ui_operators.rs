@@ -165,8 +165,9 @@ fn foot(children: Vec<Dom>) -> Dom {
 }
 
 /// The page, below the dialog's own Back.
-pub(crate) fn page(p: &OperatorsPage, app: &RefAny) -> Dom {
-    let busy = p.busy.then_some("azdrive-add-wait-step");
+/// `ordering`: an order of the dialog is under way, and the seller stays what it is until it ends.
+pub(crate) fn page(p: &OperatorsPage, ordering: bool, app: &RefAny) -> Dom {
+    let busy = (p.busy || ordering).then_some("azdrive-add-wait-step");
     if let Some(asking) = question(p, app, busy).or_else(|| farewell(p, app, busy)) {
         return asking.with_id(PAGE);
     }

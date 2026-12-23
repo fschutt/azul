@@ -3066,3 +3066,4 @@ azdrive-operators-goes-to = Geht an den Speicheranbieter { $operator }.
 azdrive-operators-mismatch = Die Laufwerksliste nennt einen anderen Speicheranbieter als der Schlüssel dieses Laufwerks. Es wurde nichts gesendet.
 azdrive-operators-card-missing = Die Karte von { $name } ({ $fingerprint }) fehlt oder wurde verändert. Fügen Sie sie erneut hinzu.
 azdrive-operators-failed = Das hat nicht geklappt: { $why }
+azdrive-operators-list-unread = Erledigt, aber die Liste der Anbieter lässt sich nicht lesen: { $why }

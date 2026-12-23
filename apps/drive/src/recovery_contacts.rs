@@ -921,8 +921,11 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                 Dom::create_span_with_text(AzString::from(safety.as_str()))
                     .with_css("font-family: monospace; font-size: 22px; margin-top: 10px;")
                     .with_id(ids::SAFETY_NUMBER),
-                label("azdrive-contacts-answers"),
             ]);
+            if !*test {
+                body.add_child(crate::encryption::goes_to(s, drive_id));
+            }
+            body.add_child(label("azdrive-contacts-answers"));
             for (i, share) in shares.iter().enumerate() {
                 body.add_child(input(
                     app,
