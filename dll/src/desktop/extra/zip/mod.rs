@@ -3,7 +3,8 @@
 //! Exposes primitive operations (paths and byte buffers) so C, Python, and Lua bindings can build
 //! and inspect archives without constructing `Vec<ZipFileEntry>`. The ABI surface is always
 //! compiled; without the `zip` feature, entries still accumulate in memory while compression,
-//! serialization, and parsing degrade to empty results.
+//! serialization, and parsing degrade to empty results. An archive that cannot be read is a handle
+//! without an archive, never an empty archive.
 
 use core::ffi::c_void;
 
@@ -39,7 +40,7 @@ impl Clone for Zip {
     /// Deep copy - an archive is data, not a connection. A shallow copy would
     /// leave one of the two handles dangling the moment the other is deleted.
     fn clone(&self) -> Self {
-        Self::from_archive(self.archive().cloned().unwrap_or_default())
+        self.archive().cloned().map_or_else(Self::none, Self::from_archive)
     }
 }
 
@@ -67,14 +68,23 @@ impl Zip {
         }
     }
 
-    /// The archive, or an empty one for an archive that cannot be read: the reason goes to the log.
+    /// No archive. An empty one in its place would look like what was read, and `to_file` would write
+    /// it over the file that could not be read.
+    const fn none() -> Self {
+        Self {
+            ptr: core::ptr::null_mut(),
+            run_destructor: false,
+        }
+    }
+
+    /// The archive, or none for one that cannot be read: the reason goes to the log.
     #[cfg(feature = "zip")]
     fn from_result(read: Result<ZipFile, azul_layout::zip::ZipReadError>) -> Self {
         match read {
             Ok(archive) => Self::from_archive(archive),
             Err(why) => {
                 eprintln!("[azul] Zip: the archive is not opened: {why}");
-                Self::new()
+                Self::none()
             }
         }
     }
@@ -97,7 +107,7 @@ impl Zip {
         Self::from_archive(ZipFile::new())
     }
 
-    /// Parses a ZIP archive from `bytes`, refusing one with a path that leaves the folder it is unpacked into (`..`, an absolute path). Returns an empty handle on malformed input or without the `zip` feature.
+    /// Parses a ZIP archive from `bytes`, refusing one with a path that leaves the folder it is unpacked into (`..`, an absolute path). Returns a handle without an archive (`is_valid` is false) for one that is refused or malformed, and without the `zip` feature: it takes no files and `to_file` writes nothing, so what could not be read is never replaced by an empty archive.
     ///
     /// An archive that unpacks to more than 1 GiB in one entry, to more than 2 GiB in all (a quarter of both on a 32-bit system), or has more than 100,000 entries is refused; `from_bytes_with_limits` asks for other limits.
     ///
@@ -121,11 +131,11 @@ impl Zip {
         {
             let _ = bytes;
             announce_zip_stub("Zip::from_bytes");
-            Self::new()
+            Self::none()
         }
     }
 
-    /// Parses a ZIP archive as `from_bytes` does, with limits of the program's own: an archive that goes over one of them is refused (an empty handle). `0` is no limit.
+    /// Parses a ZIP archive as `from_bytes` does, with limits of the program's own: an archive that goes over one of them is refused (`is_valid` is false). `0` is no limit.
     ///
     /// # Arguments
     ///
@@ -157,11 +167,11 @@ impl Zip {
             // drop: without the feature `zip` nothing is read.
             let _ = (bytes, max_file_size, max_total_size, max_entries);
             announce_zip_stub("Zip::from_bytes_with_limits");
-            Self::new()
+            Self::none()
         }
     }
 
-    /// Read and parse a `.zip` off disk. Empty handle if it cannot be read.
+    /// Read and parse a `.zip` off disk, as `from_bytes` does. A file that is not there or cannot be read gives a handle without an archive (`is_valid` is false).
     ///
     /// # Arguments
     ///
@@ -183,12 +193,12 @@ impl Zip {
         {
             let _ = path;
             announce_zip_stub("Zip::from_file");
-            Self::new()
+            Self::none()
         }
     }
 
-    /// `true` if this handle owns an archive. False only for a handle whose
-    /// memory could not be allocated, or one already deleted.
+    /// `true` if this handle owns an archive. False for an archive that could not be read,
+    /// or a handle already deleted.
     ///
     /// # Returns
     ///
@@ -431,6 +441,46 @@ mod tests {
         assert_eq!(back.file_count(), 2);
         assert_eq!(back.get_file("notes.json".into()).as_ref(), b"{\"n\":1}");
         assert_eq!(back.get_file("audio/clip0.wav".into()).as_ref().len(), 512);
+    }
+
+    /// A program that opens an archive, adds a file and writes it back would have replaced one it could
+    /// not read by one with only the new file in it.
+    #[test]
+    fn an_archive_that_cannot_be_read_is_never_written_over() {
+        let path = std::env::temp_dir().join(format!("azul-zip-refused-{}.zip", std::process::id()));
+        std::fs::write(&path, b"not an archive").unwrap();
+        let name = || AzString::from(path.to_str().unwrap().to_string());
+
+        let opened = Zip::from_file(name());
+        for mut zip in [opened.clone(), opened] {
+            assert!(!zip.is_valid());
+            zip.add_file("new.txt".into(), U8Vec::from_vec(b"new".to_vec()));
+            assert_eq!(zip.file_count(), 0);
+            assert!(zip.to_bytes().as_ref().is_empty());
+            assert!(!zip.to_file(name()), "nothing to write");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"not an archive");
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(!Zip::from_file(name()).is_valid(), "a file that is not there");
+        assert!(!Zip::from_bytes(U8Vec::from_vec(b"no".to_vec())).is_valid());
+        assert!(Zip::new().is_valid(), "an empty archive is one");
+        assert!(Zip::new().clone().is_valid());
+    }
+
+    #[cfg(feature = "zip")]
+    #[test]
+    fn an_archive_over_a_limit_is_no_archive() {
+        let mut z = Zip::new();
+        z.add_file("a".into(), U8Vec::from_vec(vec![0; 1000]));
+        z.add_file("b".into(), U8Vec::from_vec(vec![0; 1000]));
+        let read = |file, total, entries| Zip::from_bytes_with_limits(z.to_bytes(), file, total, entries);
+        assert_eq!(read(0, 0, 0).file_count(), 2);
+        assert_eq!(read(1000, 2000, 2).file_count(), 2);
+        for refused in [read(999, 0, 0), read(0, 1999, 0), read(0, 0, 1)] {
+            assert!(!refused.is_valid());
+            assert_eq!(refused.file_count(), 0);
+        }
     }
 
     #[test]
