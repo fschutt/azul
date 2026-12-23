@@ -404,6 +404,24 @@ fn a_preview_of_a_key_registers_no_service_worker() {
     assert!(!crate::rollout::holds_preview_of_key(&shared, Some("azp-preview=other"), NOW) && !crate::rollout::holds_preview_of_key(&shared, extras.cookie.as_deref(), NOW + 3_601));
 }
 
+/// The app of the version keeps its database in a file, and the site lived without one: the yes of the owner does not start it on an empty file.
+#[test]
+fn a_version_that_the_owner_lets_waits_for_the_address_of_its_database() {
+    let bed = Bed::new();
+    fs::write(bed.proxy.root().join("azrun.sock"), b"").unwrap();
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 16\nexclusive = true\n";
+    let secret = bed.key("GitHub", May::Ask);
+    let (path, signed) = bed.package_at(&secret, Do::Ask, 2, &authored(run).replace("kind = \"static\"", "kind = \"wasix\""), NOW);
+    assert_eq!(take_in(&bed.site, &Limits::default(), NOW, &path, &signed).map_err(|failure| failure.message), Ok(Done::Waits));
+    bed.change(&bed.yes(&signed), NOW + 1).unwrap();
+    let lines = settle(&bed.site, &Limits::default(), NOW + 1);
+    assert!(bed.live() == 1 && lines.iter().any(|line| line.contains("no database address")), "{lines:?}");
+    let config = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
+    crate::relay::store::save_config(&bed.site.relay_dir(), &config).unwrap();
+    settle(&bed.site, &Limits::default(), NOW + 2);
+    assert_eq!(bed.live(), 2);
+}
+
 #[test]
 fn a_preview_starts_no_program_for_a_key_that_may_not_go_live() {
     let bed = Bed::new();

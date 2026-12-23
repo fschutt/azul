@@ -178,6 +178,28 @@ mod remote {
         assert_eq!(ssh.scripts().len(), 6, "a refusal here asks no server");
     }
 
+    /// The site lives on `one` and is new on `two`, which has no database address.
+    #[test]
+    fn a_server_that_is_new_for_a_site_goes_on_with_it_when_the_site_lives_on_a_file() {
+        for (word, goes_on) in [(format!(" {}", crate::app_database::ON_A_FILE), true), (String::new(), false)] {
+            let bench = bench();
+            bench.home.control_keys(true).unwrap();
+            let out = bench.dir.path().join("pages.sdt");
+            pack(&bench.home, &request(&bench, &out, 1), &mut OsRng).unwrap();
+            let mut answers = vec![output(0, &format!("AZ-RC=0\nAZ-LINE=applied rollout seq 3: site pages.test: everyone gets the new version (100%){word}\nAZ-STATE=changed\n"), "")];
+            answers.push(output(0, "AZ-RC=2\nAZ-LINE=refused: it stays a preview, because its app keeps its database in a file on this server (site-needs-database)\nAZ-STATE=changed\n", ""));
+            answers.extend(applied());
+            answers.extend(applied());
+            let ssh = pinned(&bench, answers);
+            let report = rollout(&bench.home, &ssh, "main", "pages.test", 1, None, 100, 1_800_000_000, &mut OsRng).unwrap();
+            assert_eq!(report.proxies.iter().map(|proxy| proxy.ok).collect::<Vec<_>>(), [true, goes_on], "{report:?}");
+            assert_eq!(report.proxies[1].lines.last().unwrap().contains("follows the release"), goes_on);
+            let releases: Vec<String> = ssh.scripts().into_iter().filter(|script| script.contains("azproxy-release 1")).collect();
+            assert_eq!(releases.len(), if goes_on { 2 } else { 1 });
+            assert!(releases.iter().all(|script| script.contains("database file") == goes_on));
+        }
+    }
+
     #[test]
     fn a_computer_without_a_control_key_cannot_send_records_and_the_message_says_so() {
         let bench = bench();
