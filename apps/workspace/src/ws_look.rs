@@ -117,6 +117,13 @@ pub(crate) fn heading(text: &str) -> Dom {
     pieces::block("font-weight: bold; font-size: 15px;", pieces::text(text))
 }
 
+/// A heading with a small (?) after it that says `help`: what nobody needs to go on
+/// (`azul_appkit::help`).
+#[must_use]
+pub(crate) fn heading_help(text: &str, help: &str) -> Dom {
+    azul_appkit::help::with_help(heading(text), help)
+}
+
 /// What the world sees is asked of public DNS servers, and the page says of which.
 #[must_use]
 pub(crate) fn asked_dns() -> Dom {

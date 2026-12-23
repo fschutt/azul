@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 use crate::{
     account::{AccountFile, ACCOUNT_KEY_NAME},
     key_store::KeyStore,
-    signed_doc::{keys_of_text, PublicKeyFile},
+    runner_publish::{keys_of_text, PublicKeyFile},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };

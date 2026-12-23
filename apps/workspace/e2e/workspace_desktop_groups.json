@@ -173,7 +173,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Rules that hold here"
+        "text": "Rules that apply here"
       },
       {
         "op": "assert_response",

@@ -1,12 +1,12 @@
 //! How the servers of a site keep the same deploy keys and the same versions of them. A server gives what it holds to the servers that the
-//! signed list names, and to no other one: the list, and the tickets of the versions that are here. The way between them is the one of
-//! [`crate::catchup`], sealed to the server that asked.
+//! signed list names, and to no other one: the list, the keys on it that it saw stopped, and the tickets of the versions that are here. The way
+//! between them is the one of [`crate::catchup`], sealed to the server that asked.
 //!
-//! The list is signed by the owner and a ticket by its key, and the package names the ticket's build, so a server that was taken over can hold
-//! something back and never make something up. What it hands over is checked here as at the door, except for the age of the ticket.
+//! The list is signed by the owner and a ticket by its key, and the package names the ticket's build. So a server that was taken over can hold
+//! something back or say that a key is over, and never bring a key or a version. What it hands over is checked here as at the door, except for the age of the ticket.
 
 use azdrive_cli::tools::exit::{self, Failure};
-use azlin_sdt::text::hex;
+use azlin_sdt::text::{hex, unhex};
 use azul_crypto::hash::blake3_256;
 use serde_json::{json, Value};
 
@@ -24,7 +24,7 @@ const SHARED_ROOM: u64 = 100_000;
 /// How long after the end of a key its versions are still taken from another server: a week, for one that was off.
 const LATE_SECONDS: u64 = 7 * 86_400;
 /// The most bytes of what a server hands over.
-pub const MOST_BYTES: u64 = (list::MAX_BYTES + MOST_TICKETS * (ticket::MAX_BYTES + 64)) as u64 * 2;
+pub const MOST_BYTES: u64 = (list::MAX_BYTES + list::MAX_KEYS * 80 + MOST_TICKETS * (ticket::MAX_BYTES + 64)) as u64 * 2;
 
 /// What this server holds for the server with the fingerprint `asker`: the list and the tickets. `None` when there is no list that names it.
 #[must_use]
@@ -36,33 +36,45 @@ pub fn export(site: &Store, asker: &str, now: u64) -> Option<Vec<u8>> {
     let text = list::held_text(site).ok()??;
     let here = take::tickets(site).into_iter().filter(|signed| site.version_dir(&signed.ticket.build).is_some()).take(MOST_TICKETS);
     let tickets: Vec<String> = here.map(|signed| signed.text).collect();
-    Some(json!({"v": 1, "keys": text, "tickets": tickets}).to_string().into_bytes())
+    let over: Vec<String> = list::over(site, now).ok()?.iter().map(|id| hex(id)).collect();
+    Some(json!({"v": 1, "keys": text, "over": over, "tickets": tickets}).to_string().into_bytes())
 }
 
 /// A short digest of what [`export`] gives, so that a server asks only when there is something new. The signature of the list is left out: two
 /// of the same list differ.
 #[must_use]
 pub fn digest(bytes: &[u8]) -> String {
-    let Some((text, mut tickets)) = parts(bytes) else { return String::new() };
+    let Some(Parts { text, over, mut tickets }) = parts(bytes) else { return String::new() };
     tickets.sort();
     let mut all = list::unsigned(&text).as_bytes().to_vec();
+    all.extend(over.iter().flatten());
     for ticket in tickets {
         all.extend_from_slice(&blake3_256(ticket.as_bytes()));
     }
     hex(&blake3_256(&all)[..16])
 }
 
-fn parts(bytes: &[u8]) -> Option<(String, Vec<String>)> {
+/// What a server hands over.
+struct Parts {
+    /// The signed list.
+    text: String,
+    /// The keys of the list that the server saw stopped, in the order of the list.
+    over: Vec<[u8; 32]>,
+    tickets: Vec<String>,
+}
+
+fn parts(bytes: &[u8]) -> Option<Parts> {
     if bytes.len() as u64 > MOST_BYTES {
         return None;
     }
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let tickets = value.get("tickets")?.as_array().filter(|list| list.len() <= MOST_TICKETS)?.iter().filter_map(|text| text.as_str().map(str::to_string)).collect();
+    let over = value.get("over")?.as_array().filter(|list| list.len() <= list::MAX_KEYS)?.iter().map(|id| unhex::<32>(id.as_str()?)).collect::<Option<Vec<_>>>()?;
     (value.get("v")?.as_u64() == Some(1)).then_some(())?;
-    Some((value.get("keys")?.as_str()?.to_string(), tickets))
+    Some(Parts { text: value.get("keys")?.as_str()?.to_string(), over, tickets })
 }
 
-/// Takes the list of another server when it is newer, and gives the tickets that came with it: whether this server wants one is asked before its
+/// Takes the list of another server when it is newer, and the keys that it saw stopped, and gives the tickets that came with it: whether this server wants one is asked before its
 /// package is fetched ([`wants`]). The lines are for the log.
 ///
 /// # Errors
@@ -70,7 +82,7 @@ fn parts(bytes: &[u8]) -> Option<(String, Vec<String>)> {
 /// A failure for bytes that are not from [`export`], and a list that is refused and not only older.
 pub fn take(proxy: &Store, host: &str, bytes: &[u8], limits: &Limits, now: u64) -> Result<(Vec<String>, Vec<Signed>), Failure> {
     let bad = || Failure::config("deploy-share", "what the other server handed over is not readable");
-    let (text, tickets) = parts(bytes).ok_or_else(bad)?;
+    let Parts { text, over, tickets } = parts(bytes).ok_or_else(bad)?;
     let site = proxy.site(host)?;
     let mut lines = Vec::new();
     if list::held_text(&site)?.is_none_or(|ours| list::unsigned(&ours) != list::unsigned(&text)) {
@@ -89,6 +101,12 @@ pub fn take(proxy: &Store, host: &str, bytes: &[u8], limits: &Limits, now: u64) 
             Err(failure) if failure.code == "deploy-older" => {}
             Err(failure) => return Err(failure),
         }
+    }
+    // A list that was signed on a computer that did not know of a stop has the key again: the server that knows of it says so.
+    let stopped = list::stop_too(&site, &over, now)?;
+    if !stopped.is_empty() {
+        lines.push(format!("deploy keys of {host}: {} stopped, the other server says", stopped.join(", ")));
+        lines.extend(take::settle(&site, limits, now));
     }
     let mut tickets: Vec<Signed> = tickets.iter().filter_map(|text| ticket::read(text).ok()).filter(|signed| signed.ticket.site == host).collect();
     // The oldest first, as they came to the other server.

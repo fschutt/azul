@@ -225,7 +225,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "How it is served"
+        "text": "Hosting"
       },
       {
         "op": "assert_response",
@@ -309,7 +309,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The key ends in 1111"
+        "text": "Key ends in 1111"
       },
       {
         "op": "assert_response",
@@ -317,7 +317,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The page is kept at view.example.org"
+        "text": "Stored at view.example.org"
       },
       {
         "op": "assert_response",

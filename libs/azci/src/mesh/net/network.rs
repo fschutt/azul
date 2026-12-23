@@ -19,7 +19,10 @@ use crate::{
     textfmt::id12,
 };
 
-use azlin_mesh::answer::{Answer, Answers, End, Net, Reason};
+use azlin_mesh::{
+    answer::{Answer, Answers, End, Net, Reason},
+    kept::Left,
+};
 
 use super::{
     cli::{runtime, take_value},
@@ -512,11 +515,15 @@ pub fn defaults_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 pub(super) fn forget_files(home: &Home, name: &str, id: &str) -> Result<Gone, String> {
     // the keys go first: a machine that stops here is not in its own list, and does nothing for the network any more
     let gone = keys::forget(home)?;
-    for file in [home.rights_file(), home.rights_state_file(), home.member_keys_file(), home.members_file(), home.network_file()] {
-        if file.is_file() {
-            std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        }
+    let away = |file: std::path::PathBuf| if file.is_file() { std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display())) } else { Ok(()) };
+    for file in [home.rights_file(), home.rights_state_file(), home.member_keys_file()] {
+        away(file)?;
     }
+    match members::leave(home)? {
+        // a service that still has a list in its memory starts again after this
+        Left::Now | Left::Before => {}
+    }
+    away(home.network_file())?;
     let owner = home.owner_key_file();
     if owner.is_file() {
         let kept = home.dir.join(format!("owner-{name}-{id}.key"));

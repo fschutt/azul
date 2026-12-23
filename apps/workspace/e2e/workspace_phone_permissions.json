@@ -83,10 +83,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-permissions-notes"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-permissions-workspace-row-4"
       },
       {
@@ -108,14 +104,6 @@
       {
         "op": "find_node_by_text",
         "text": "Name owners"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "A guest never acts."
       },
       {
         "op": "assert_response",

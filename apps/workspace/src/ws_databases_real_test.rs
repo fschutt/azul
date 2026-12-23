@@ -135,6 +135,10 @@ fn a_change_that_may_have_arrived_is_neither_taken_nor_missed() {
     // It is off the database, and what may be left of it is said with the names, whatever the other servers did: a second try does not say it.
     let left = vec![Left::Undone(Reason::new(Cause::SecretsStay, "the password may be one of the secrets that stay: WP_SECRET"))];
     let stays = Answer::Partly { did: serde_json::json!({"ok": true, "secrets": ["WP_SECRET"]}), left };
+    match delivery_of(vec![("web1".to_string(), stays.clone()), answer("web2", "true")]) {
+        Err(DatabasesError::Refused(words)) => assert_eq!(words.key, "azworkspace-databases-password-may-stay", "one server that is done does not hide it"),
+        other => panic!("{other:?}"),
+    }
     match all_of(vec![("web1".to_string(), stays), lost("web2")]) {
         Err(DatabasesError::Refused(words)) => assert!(words.key == "azworkspace-databases-password-may-stay" && words.to_string().contains("web1") && words.to_string().contains("WP_SECRET"), "{words}"),
         other => panic!("{other:?}"),

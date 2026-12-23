@@ -165,6 +165,11 @@ fn first(said: &[Said]) -> Result<&Value, Words> {
 
 /// The servers that did not do all of a call, or of which nobody knows it, and why the first of them.
 pub(crate) fn missed(said: &[Said]) -> Option<Words> {
+    // Whoever may have it did not miss it: nobody knows it.
+    let open: Vec<&str> = said.iter().filter(|one| may_have(&one.answer) && one.answer.end() == azproxy::outcome::End::NotKnown).map(|one| one.server.as_str()).collect();
+    if !open.is_empty() {
+        return Some(Words::new("azworkspace-databases-unsure").arg("servers", open.join(", ")));
+    }
     let troubles: Vec<(&str, String)> = said.iter().filter_map(|one| Some((one.server.as_str(), one.answer.trouble()?))).collect();
     let (_, why) = troubles.first()?;
     let names: Vec<&str> = troubles.iter().map(|(server, _)| *server).collect();

@@ -362,7 +362,7 @@ pub(crate) fn details_pane(s: &DriveState) -> Dom {
                     }
                 }
             }
-            None => DetailsPane::create(label("azdrive-this-pc"))
+            None => DetailsPane::create(label(browse::THIS_COMPUTER_KEY))
                 .with_icon(AzString::from("computer"))
                 .with_subtitle(AzString::from(t_args(
                     "azdrive-status-drives",

@@ -8,7 +8,7 @@
 //!   made: a sealed one to copy and send by any channel, a printed one to print, save as PDF
 //!   or put on a USB stick (a page like the kit). A share handed over counts.
 //! - A CONTACT, Options > Drives > "Shares you hold for others": "Be someone's trusted contact"
-//!   makes a key for that person (kept in the keyring) and saves it as a file to send; "Take a share"
+//!   makes a key for that person (kept in the keyring) and saves it as a file to send; "Accept share"
 //!   keeps a sealed share that came (in the settings, sealed; the key opens it); "Help with a
 //!   recovery" takes a request, shows its SAFETY NUMBER to compare with the owner in person or
 //!   by phone - against scams that fake a friend - and only then answers with the share sealed

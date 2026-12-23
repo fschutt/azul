@@ -220,6 +220,11 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     let members = names(&["web1"]);
     let pin_err = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::PinBudget, "no room")))]), &members).unwrap_err();
     assert_eq!(pin_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-pin-budget")));
+    // The words of azproxy name commands: the window has sentences of its own.
+    for (cause, key) in [(Cause::AccessUnsure, "azworkspace-pages-backend-access-unsure"), (Cause::AccessMissing, "azworkspace-pages-backend-access-missing")] {
+        let row = Answer::Refused(Reason::new(cause, "run azproxy access set --replace"));
+        assert_eq!(delivery_of(&ran(1, &[("web1", row)]), &members).unwrap_err(), PagesError::Refused(azworkspace_core::words::Words::new(key)));
+    }
     let full_err = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::MemoryFull, "no room")))]), &members).unwrap_err();
     assert_eq!(full_err, PagesError::Refused(azworkspace_core::words::Words::new("azworkspace-pages-backend-memory-full")));
     let old = delivery_of(&ran(1, &[("web1", Answer::Refused(Reason::new(Cause::Unsupported, "an unknown kind of record")))]), &members).unwrap_err();

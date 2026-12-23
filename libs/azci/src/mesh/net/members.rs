@@ -23,7 +23,7 @@
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use azlin_mesh::{
-    kept::{Held, Kept, NotChanged, Stored},
+    kept::{Held, Kept, Left, NotChanged, Offered, Stored, Trouble},
     list::{judge, Known, List, News, Refused, Server, TakenOut, MOST_BYTES},
     Id, Member as Membership,
 };
@@ -386,10 +386,15 @@ impl Network {
     /// Takes a list that a machine handed over, when the owner signed it and it is newer or takes somebody out who is in here. What the news are is to be said to
     /// the person (`client::news_line`).
     ///
-    /// An older list than the one that is here changes nothing and is no error: the view is the one that holds.
+    /// An older list than the one that is here changes nothing and is no error: the view is the one that holds. A list that was on its way does not bring a
+    /// machine back into the network that it left.
     pub fn offer(&self, text: &str) -> Result<Took, String> {
         self.home.ensure()?;
-        match self.kept.offer(text) {
+        self.took(self.kept.offer_from_server(text))
+    }
+
+    fn took(&self, offered: Result<Offered, Refused>) -> Result<Took, String> {
+        match offered {
             Ok(offered) => Ok(Took { view: View::of(&offered.taken.held, &self.owner, offered.stored.into()), news: offered.taken.news }),
             Err(Refused::Older { .. }) => Ok(Took { view: self.now()?, news: News::Same }),
             Err(refused) => Err(refused.to_string()),
@@ -550,7 +555,8 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     let made = Network::at(home, network, owner.clone());
     // The list goes first: a machine that stops between the two is in no network, and joins again.
     home.ensure()?;
-    let Took { view, .. } = made.offer(text)?;
+    // a person said yes to this one
+    let Took { view, .. } = made.took(made.kept.offer(text))?;
     if let InFile::No(why) = &view.in_file {
         return Err(format!("the list of the members cannot be kept: {why}"));
     }
@@ -559,6 +565,24 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     }
     made.write()?;
     Ok((made, view))
+}
+
+/// Takes the list of the members away from this machine. Another program of it that is about to write a newer one does not bring it back.
+pub fn leave(home: &Home) -> Result<Left, String> {
+    // without the file that names the network no program of this machine writes a list for it
+    let Ok(Some(network)) = Network::open(home) else {
+        return match std::fs::remove_file(home.members_file()) {
+            Ok(()) => Ok(Left::Now),
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Left::Before),
+            Err(why) => Err(format!("{}: {why}", home.members_file().display())),
+        };
+    };
+    match network.kept.leave() {
+        Ok(left) => Ok(left),
+        // it is gone; a list that is there again after a power cut finds no key of this machine
+        Err(Trouble::NotSafe(..)) => Ok(Left::Now),
+        Err(why @ (Trouble::Io(..) | Trouble::Locked(_) | Trouble::OpenFolder(_) | Trouble::OldFile(_) | Trouble::OtherFile(_) | Trouble::Refused(_))) => Err(why.to_string()),
+    }
 }
 
 /// The network and its members now. `None`: this machine is in no network.

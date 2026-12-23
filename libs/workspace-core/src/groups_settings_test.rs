@@ -14,7 +14,9 @@ use crate::{
     groups_ops::sample_with_groups,
     key_store::MemoryKeyStore,
     limits::Limits,
-    signed_doc::SIGNING_KEY_NAME,
+    runner_publish::SIGNING_KEY_NAME,
+    runner_settings::{open_settings, sign_settings},
+    runners_sample::sample_with_runners,
 };
 
 const ANNA: &str = "anna@example.org";
@@ -101,27 +103,26 @@ fn a_signed_file_opens_with_the_public_key_and_gives_back_the_document() {
 }
 
 #[test]
-fn a_signature_under_another_domain_is_no_signature_of_the_groups_and_the_other_way_round() {
-    let ws = sample_with_groups();
+fn the_signature_of_the_runner_settings_is_no_signature_of_the_groups_and_the_other_way_round() {
+    let ws = sample_with_runners();
     let (verify, sign) = keys();
     let policy = Policy::default();
-    let other = sign_document(b"another document", 1, "azlin-another-document-v1", &policy, &sign, &mut rng()).expect("signed");
+    let settings = sign_settings(&ws, &policy, &sign, &mut rng()).expect("settings");
     let groups = sign_groups(&ws, &policy, &sign, &mut rng()).expect("groups");
     // the same key signed both; each file opens as itself only
-    let open_other = |file: &SignedSettings| open_document(file, "azlin-another-document-v1", &policy, &verify);
-    assert_eq!(open_other(&other).expect("the other as itself"), b"another document");
+    open_settings(&settings, &policy, &verify).expect("settings as settings");
     open_groups(&groups, &policy, &verify).expect("groups as groups");
     // put the bytes of one under the signature of the other: the domain differs, so it fails
     let mut crossed = groups.clone();
-    crossed.signatures = other.signatures.clone();
+    crossed.signatures = settings.signatures.clone();
     assert_eq!(
         error(open_groups(&crossed, &policy, &verify)).key,
         "azworkspace-runners-settings-unverified"
     );
-    let mut crossed = other.clone();
+    let mut crossed = settings.clone();
     crossed.signatures = groups.signatures.clone();
     assert_eq!(
-        error(open_other(&crossed)).key,
+        error(open_settings(&crossed, &policy, &verify)).key,
         "azworkspace-runners-settings-unverified"
     );
 }
@@ -227,7 +228,7 @@ fn the_first_write_makes_the_key_and_writes_the_groups_and_the_public_key() {
 }
 
 #[test]
-fn the_second_write_signs_with_the_same_key() {
+fn the_second_write_signs_with_the_same_key_as_the_runner_settings_do() {
     let ws = sample_with_groups();
     let dir = folder("second");
     let store = MemoryKeyStore::new();

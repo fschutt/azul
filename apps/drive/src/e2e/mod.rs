@@ -579,7 +579,7 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, name: &str, ra
         "drive_share_link" => c_links::share_link(args),
         "drive_open_link" => c_links::open_link(args),
         "drive_share_expire" => c_links::expire(args),
-        // AzDrive's "Send them again" for the files kept after the drive deleted them elsewhere.
+        // AzDrive's "Send again" for the files kept after the drive deleted them elsewhere.
         "drive_send_again" => waiting_change(args, |drive_id| {
             if sync_jobs::send_kept(info, app, s, drive_id) {
                 Ok(())

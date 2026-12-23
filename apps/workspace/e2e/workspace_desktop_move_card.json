@@ -77,7 +77,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Let Cloudflare look after the DNS"
+        "text": "Move DNS to Cloudflare"
       },
       {
         "op": "assert_response",
@@ -85,15 +85,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The domain stays at its seller."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Move the DNS"
+        "text": "Move DNS"
       },
       {
         "op": "assert_response",
@@ -177,7 +169,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Open the move"
+        "text": "Open move"
       },
       {
         "op": "assert_response",
@@ -285,7 +277,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "You need a key from Cloudflare."
+        "text": "Create a token at Cloudflare under My Profile, API Tokens."
       },
       {
         "op": "assert_response",
@@ -293,7 +285,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Make the zone"
+        "text": "Create zone"
       },
       {
         "op": "assert_response",
@@ -385,7 +377,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Make the zone"
+        "text": "Create zone"
       },
       {
         "op": "assert_response",

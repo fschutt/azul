@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 354] = [
+pub(crate) static SCENES: [&str; 360] = [
     "overview",
     "servers",
     "server-detail",
@@ -172,20 +172,26 @@ pub(crate) static SCENES: [&str; 354] = [
     "runners-empty",
     "runners-limited",
     "runner-detail",
-    "runner-advanced",
-    "runner-changed",
-    "runner-saved",
-    "runner-not-reached",
-    "runner-no-owner-key",
     "runs",
     "secrets",
     "agents",
+    "compute",
     "times",
     "times-quarter",
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
+    "sheet-agent-new",
+    "sheet-agent-remove",
+    "sheet-compute-on",
+    "sheet-compute-understood",
     "sheet-add-runner",
+    "runners-publish-folder",
+    "runners-publish",
+    "runners-published",
+    "runners-publish-changed",
+    "runners-publish-failed",
+    "runners-publish-limited",
     "pages",
     "pages-empty",
     "pages-limited",
@@ -1074,7 +1080,7 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
-        // "Look it up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
         press(ws, Act::QuickAddress);
     }
     if page == Page::FirstAddress {
@@ -1541,17 +1547,18 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "runners": ws.workspace.runner_servers().len(),
         "networks": ws.workspace.networks.list.len(),
         "mesh_requests": ws.mesh_ui.requests.len(),
-        "runner_open": ws.runners_ui.runner,
+        "runner_open": crate::ws_host_runners::open_runner(ws),
         "secrets": ws.workspace.runners.secrets.len(),
-        "runner_changes": ws.runners_ui.draft.as_ref().map(|(_, rules)| rules.changed()),
+        "agents": ws.workspace.runners.agents.len(),
         "pages": ws.workspace.pages.list.len(),
         "page_open": crate::ws_host_pages::open_page(ws),
         "pages_vms": ws.workspace.pages_vm_servers().len(),
         "test_mail": ws.mail_test.as_ref().map(|t| t.check.as_ref().map_or("running", |c| c.words.key.as_str())),
     });
-    // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
+    // the keys of "Order server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
+    crate::ws_publish::add_state(&mut state, ws);
     crate::ws_host_requests::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     let guide: Vec<&str> = crate::ws_guide::left(&crate::ws_guide::Has::of(&ws.workspace, ws.pending_key.is_some())).iter().map(|step| step.name()).collect();

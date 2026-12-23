@@ -22,9 +22,8 @@ use crate::{
     ws_cli,
     ws_group_sheets::said_words,
     ws_groups_ui::{gbutton, tag, YELLOW},
-    ws_look::{self, button, card, code, controls, danger, dot, grey_dot, heading, muted, plain, pressable},
+    ws_look::{self, button, card, code, controls, danger, dot, grey_dot, heading, muted, plain},
     ws_mesh::{request, MeshAct, MeshSheet, MeshUi, Named},
-    ws_runners::RunnersAct,
     ws_runners_ui::switch,
 };
 
@@ -100,7 +99,7 @@ pub(crate) fn update_words(update: &UpdateState) -> (String, bool) {
     }
 }
 
-fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine, index: usize, known: bool) -> Dom {
+fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine, index: usize) -> Dom {
     let mark = match machine.state {
         MachineState::Silent(_) => dot(Level::Fail),
         MachineState::Unasked => grey_dot(),
@@ -123,13 +122,9 @@ fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine
         muted(&format!("{} - {} {}", machine.login, machine.os, machine.arch)),
         muted(&format!("{}. {} {}", state_words(&machine.state), update, version)),
     ];
-    let mut facts = pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines);
-    if known {
-        facts = pressable(app, facts, &machine.name, Act::Runners(RunnersAct::OpenRunner(machine.id.clone()))).with_id(format!("workspace-mesh-open-{index}").as_str());
-    }
     pieces::flex_row(
         "gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px;",
-        vec![mark, facts, controls(buttons)],
+        vec![mark, pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines), controls(buttons)],
     )
     .with_id(format!("workspace-mesh-machine-{index}").as_str())
 }
@@ -147,9 +142,7 @@ pub(crate) fn machines_card(ui: &MeshUi, model: &Workspace, f: &Facts<'_>, app: 
         rows.push(muted(&ws_look::say(words)).with_id("workspace-mesh-error"));
     }
     for (i, machine) in ui.machines.iter().enumerate() {
-        // a machine of the network opens the card with its settings
-        let known = machine.kind == MachineKind::Member && ui.rules.as_ref().is_some_and(|rules| rules.get(&machine.id).is_some());
-        rows.push(machine_row(model, f, app, machine, i, known));
+        rows.push(machine_row(model, f, app, machine, i));
     }
     let look = if f.running > 0 { gbutton(app, "azworkspace-mesh-look", "workspace-mesh-look", act(MeshAct::Check), false, "azworkspace-busy") } else { button(app, "azworkspace-mesh-look", "workspace-mesh-look", act(MeshAct::Check)) };
     rows.push(controls(vec![look]));

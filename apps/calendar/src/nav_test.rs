@@ -10,7 +10,7 @@ fn input<'a>(calendars: &'a [(String, Colour, bool)], tasks: &'a [String]) -> Na
         tasks,
         calendars_title: String::from("Calendars"),
         tasks_title: String::from("To-Do"),
-        add_calendar: String::from("Add a calendar"),
+        add_calendar: String::from("Add calendar"),
     }
 }
 
@@ -42,7 +42,7 @@ fn the_calendars_are_check_rows_in_their_colours_with_add_a_calendar_last() {
     assert_eq!(rows.len(), 3);
     assert_eq!((rows[0].checked, rows[0].colour), (Some(true), Some(Colour::Blue)));
     assert_eq!((rows[1].checked, rows[1].colour), (Some(false), Some(Colour::Green)));
-    assert_eq!(rows[2].label, "Add a calendar");
+    assert_eq!(rows[2].label, "Add calendar");
     assert_eq!(rows[2].checked, None, "the add row has no box");
     assert_eq!(target_of(rows[2].tag), Some(NavTarget::AddCalendar));
     assert_eq!(target_of(rows[1].tag), Some(NavTarget::Calendar(1)));

@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 use crate::{
     admin_model::replace,
     record::{Header, Kind, SUITE_PLAIN},
-    signed_doc::{keys_of_text, PublicKeyFile},
+    runner_publish::{keys_of_text, PublicKeyFile},
     stalwart_plan::Secret,
     words::{Outcome, Words},
 };

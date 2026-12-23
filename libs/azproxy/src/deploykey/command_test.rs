@@ -221,5 +221,12 @@ mod on_servers {
         assert_eq!(bed.go(&list).0, 0);
         bed.ssh.off.lock().unwrap().push("b".to_string());
         assert_eq!(bed.go(&list).0, 75);
+        // b is back with the list of before: its key works there still.
+        assert_eq!(bed.go(&format!("deploy-key create GitHub --may live --site {HOST} --network main")).0, 75);
+        bed.ssh.off.lock().unwrap().clear();
+        assert_eq!(bed.go(&list).0, 75, "b has another list than a");
+        bed.later();
+        assert_eq!(bed.go(&format!("deploy-key create Forgejo --may live --site {HOST} --network main")).0, 0);
+        assert_eq!(bed.go(&list).0, 0);
     }
 }

@@ -10,7 +10,7 @@ use azworkspace_core::{
     groups_settings::GROUPS_FILE,
     key_store::KeyStore,
     limits::Limits,
-    signed_doc::{KEY_FILE, SIGNING_KEY_NAME},
+    runner_publish::{KEY_FILE, SIGNING_KEY_NAME},
 };
 
 use super::*;
@@ -204,7 +204,7 @@ fn a_file_changed_by_hand_is_refused_before_anything_is_shown() {
     press(&mut first, act(FileAct::Write));
     let dir = first.publish_folder().expect("a folder");
     let text = std::fs::read_to_string(dir.join(GROUPS_FILE)).expect("the file");
-    let mut signed: azworkspace_core::signed_doc::SignedSettings = serde_json::from_str(&text).expect("a signed file");
+    let mut signed: azworkspace_core::runner_settings::SignedSettings = serde_json::from_str(&text).expect("a signed file");
     // another document under the old signature
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let mut doc = STANDARD.decode(&signed.document).expect("base64");
@@ -226,7 +226,7 @@ fn the_card_is_on_the_groups_tab_with_its_buttons_and_the_key_note() {
     let mut m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
     m.ws = window("card");
     let page = crate::ws_groups_ui::page(&m, &app());
-    for id in ["workspace-groups-file", "workspace-groups-file-lead", "workspace-groups-file-folder", "workspace-groups-file-write", "workspace-groups-file-read"] {
+    for id in ["workspace-groups-file", "workspace-groups-file-title", "workspace-groups-file-folder", "workspace-groups-file-write", "workspace-groups-file-read"] {
         assert!(has_id(&page, id), "{id}");
     }
     assert!(!has_id(&page, "workspace-groups-file-no-folder") && !has_id(&page, "workspace-groups-file-not-allowed"));

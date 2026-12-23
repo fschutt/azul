@@ -172,7 +172,7 @@ pub fn add_choose(key: &str) -> AzString {
     AzString::from(format!("__azdrive_add_choose_{}", id_part(key)))
 }
 
-/// "Tell me when it is back" of a closed tier of Buy storage: `__azdrive_add_tier_wait_0`.
+/// "Notify me" of a closed tier of Buy storage: `__azdrive_add_tier_wait_0`.
 #[must_use]
 pub fn add_tier_wait(index: usize) -> AzString {
     AzString::from(format!("__azdrive_add_tier_wait_{index}"))
@@ -185,7 +185,7 @@ pub fn add_tier(index: usize) -> AzString {
 }
 
 /// Buy storage's payment: the country's "Change", the provider switch of a pill, the chosen
-/// pill's notes, the price line, the consent, "Check again" and "Open the page again"; a pill
+/// pill's notes, the price line, the consent, "Check again" and "Open page again"; a pill
 /// is `__azdrive_add_pill_<method>` (`card`, `sepa_debit`, ...), a payer's detail
 /// `__azdrive_add_payer_<field>` (`name`, `email`, `national_id`).
 pub const ADD_COUNTRY: AzString = AzString::from_const_str("__azdrive_add_country");
@@ -262,7 +262,7 @@ pub const RENEWAL_CANCEL_PLAN: AzString = AzString::from_const_str("__azdrive_re
 /// The bank wants a renewal confirmed: opens the provider's page.
 pub const RENEWAL_CONFIRM_PAYMENT: AzString = AzString::from_const_str("__azdrive_renewal_confirm_payment");
 pub const LOCKDOWN_CANCEL: AzString = AzString::from_const_str("__azdrive_lockdown_cancel");
-/// The cancel dialog's recovery code and its "Cancel the lockdown" (F12: the code signs).
+/// The cancel dialog's recovery code and its "Cancel lockdown" (F12: the code signs).
 pub const LOCKDOWN_CANCEL_CODE: AzString =
     AzString::from_const_str("__azdrive_lockdown_cancel_code");
 pub const LOCKDOWN_CANCEL_CONFIRM: AzString =
@@ -312,7 +312,7 @@ pub const VERSIONS_NONE: AzString = AzString::from_const_str("__azdrive_versions
 pub const VERSIONS_ERROR: AzString = AzString::from_const_str("__azdrive_versions_error");
 /// Options > Drives: the address of the page that opens links.
 pub const SETTING_LINK_PAGE: AzString = AzString::from_const_str("__azdrive_setting_link_page");
-/// Add drive > Buy storage's "I have a voucher", its code and Redeem.
+/// Add drive > Buy storage's "Redeem voucher", its code and Redeem.
 pub const ADD_VOUCHER: AzString = AzString::from_const_str("__azdrive_add_voucher");
 pub const ADD_VOUCHER_CODE: AzString = AzString::from_const_str("__azdrive_add_voucher_code");
 pub const ADD_VOUCHER_REDEEM: AzString =
@@ -386,7 +386,7 @@ pub fn sync_on_metered(drive_id: &str) -> AzString {
     AzString::from(format!("__azdrive_sync_metered_{}", id_part(drive_id)))
 }
 
-/// Options > Drives' "Redeem a voucher" of a drive: `__azdrive_voucher_<id>`.
+/// Options > Drives' "Redeem voucher" of a drive: `__azdrive_voucher_<id>`.
 #[must_use]
 pub fn voucher_button(drive_id: &str) -> AzString {
     AzString::from(format!("__azdrive_voucher_{}", id_part(drive_id)))
@@ -540,7 +540,7 @@ pub const fn layout_class(layout: ViewLayout) -> AzString {
 pub const KIT_PRINT: AzString = AzString::from_const_str("__azdrive_kit_print");
 pub const KIT_SAVE: AzString = AzString::from_const_str("__azdrive_kit_save");
 pub const KIT_USB: AzString = AzString::from_const_str("__azdrive_kit_usb");
-/// "Add a device": the join code's text and its Save button.
+/// "Add device": the join code's text and its Save button.
 pub const INVITE_CODE: AzString = AzString::from_const_str("__azdrive_invite_code");
 pub const INVITE_SAVE: AzString = AzString::from_const_str("__azdrive_invite_save");
 /// The line in place of the kit while the token server does not have the code yet.
@@ -553,9 +553,9 @@ pub fn sheet_group(slot: usize) -> AzString {
 }
 /// The recovery sheet's "I have written it down".
 pub const SHEET_DONE: AzString = AzString::from_const_str("__azdrive_sheet_done");
-/// The recovery sheet's "Hide the code and check it" (the first step's button).
+/// The recovery sheet's "Hide code and check" (the first step's button).
 pub const SHEET_NEXT: AzString = AzString::from_const_str("__azdrive_sheet_next");
-/// The check's "Show the code again" (the second step's button).
+/// The check's "Show code again" (the second step's button).
 pub const SHEET_BACK: AzString = AzString::from_const_str("__azdrive_sheet_back");
 /// The recovery sheet's code (selectable text) and its "Copy".
 pub const SHEET_CODE: AzString = AzString::from_const_str("__azdrive_sheet_code");

@@ -105,7 +105,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "A guest counts for the groups above its project"
+        "text": "Guests count for the groups above their project"
       },
       {
         "op": "assert_response",

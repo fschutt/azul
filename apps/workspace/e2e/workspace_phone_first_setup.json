@@ -847,7 +847,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The server makes the password."
+        "text": "The password is shown only once."
       },
       {
         "op": "assert_response",
@@ -939,7 +939,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Sign in with a mail app"
+        "text": "Sign in with mail app"
       },
       {
         "op": "assert_response",

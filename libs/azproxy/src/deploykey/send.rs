@@ -319,15 +319,19 @@ impl Answer {
 }
 
 /// The first address of each server: one server often has an IPv4 and an IPv6 address, has one vote, and takes a ticket once. It says the same at
-/// both. When two answers differ they count as two servers, whatever id they carry, so that nobody takes the vote of another one by its id.
+/// both. When two answers differ, or come from two addresses of the same kind, they count as two servers, whatever id they carry: one that was
+/// taken over and says what another one said takes neither its vote nor its upload.
 fn by_server(said: Vec<(At, Answer)>) -> Vec<(At, Answer)> {
-    let mut servers: Vec<(At, Answer)> = Vec::new();
+    let mut servers: Vec<(At, Answer, bool)> = Vec::new();
     for (at, answer) in said {
-        if !servers.iter().any(|(_, other)| *other == answer) {
-            servers.push((at, answer));
+        // Whether the address of the other kind was found is kept: a third address with the answer is another server.
+        let same = servers.iter_mut().find(|(first, other, both)| !*both && *other == answer && first.address.is_ipv4() != at.address.is_ipv4());
+        match same {
+            Some((_, _, both)) => *both = true,
+            None => servers.push((at, answer, false)),
         }
     }
-    servers
+    servers.into_iter().map(|(at, answer, _)| (at, answer)).collect()
 }
 
 /// What most of the servers say, and the ones that say something else.
@@ -541,7 +545,8 @@ impl Job<'_> {
             let words: Vec<String> = not.chain(round.asked.iter().filter_map(|(at, row)| Some(format!("{}: {}", at.address.ip(), no_of(row)?.text)))).collect();
             // The word of a server that said no counts more than one that said nothing.
             let (status, code) = refused().next().map(|no| no.why.word()).or_else(|| look.not.iter().find(|(_, no)| no.is_refusal()).map(|(_, no)| no.code())).map_or((exit::TRY_LATER, "deploy-connection"), |code| (exit::REFUSED, code));
-            return Err(Failure::new(status, code, format!("deploy: {} did not take the version. {}", self.site(), words.join("; "))));
+            let who = if maybe { format!("it is not known whether {} took version {}", self.site(), round.version) } else { format!("{} did not take the version", self.site()) };
+            return Err(Failure::new(status, code, format!("deploy: {who}. {}", words.join("; "))));
         }
     }
 
@@ -640,7 +645,16 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
     let commit = commit_of(parsed, env)?;
     let servers = match parsed.values("at").as_slice() {
         [] => addresses_of(&secret.site)?,
-        given => given.iter().map(|text| At::parse(text)).collect::<Result<_, _>>()?,
+        given => {
+            let mut all: Vec<At> = Vec::new();
+            for at in given.iter().map(|text| At::parse(text)) {
+                let at = at?;
+                if !all.contains(&at) {
+                    all.push(at);
+                }
+            }
+            all
+        }
     };
     let job = Job { secret, folder, what, minutes, commit, servers, roots: Arc::new(crate::certlook::browser_roots()), allow: &allow, secret_ok: &secret_ok, limits: &limits, now: env.now };
     let sent = job.send(&home_of(env)?, &mut azul_crypto::rng::OsRng)?;

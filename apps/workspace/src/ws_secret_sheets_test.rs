@@ -3,8 +3,6 @@ use std::{path::PathBuf, sync::Arc};
 use azul_appkit::l10n::set_locale;
 use azworkspace_core::{
     limits::Limits,
-    mesh::MeshBackend,
-    mesh_fake::FakeMesh,
     runners_sample::sample_with_runners,
     secret_stores::{Scope, ScopeKind, SecretKey, StoreKind, Zeroizing},
     secret_stores_fake::{FakeCheck, FakeStores},
@@ -30,8 +28,8 @@ fn key(name: &str) -> SecretKey {
     SecretKey { store: "local".to_string(), scope: Scope::org(), name: name.to_string() }
 }
 
-fn plan(last_of_name: bool) -> DeletePlan {
-    DeletePlan { key: key("NPM_TOKEN"), last_of_name }
+fn plan(last_of_name: bool, runners: &[&str]) -> DeletePlan {
+    DeletePlan { key: key("NPM_TOKEN"), last_of_name, runners: runners.iter().map(|r| (*r).to_string()).collect() }
 }
 
 fn shown(version: u64, value: &str) -> Shown {
@@ -71,8 +69,8 @@ fn every_sheet(ws: &mut Ws) -> Vec<SecretSheet> {
         SecretSheet::Shown,
         SecretSheet::Edit,
         SecretSheet::Rotate(key("NPM_TOKEN")),
-        SecretSheet::DeleteSecret(plan(true)),
-        SecretSheet::DeleteSecret(plan(false)),
+        SecretSheet::DeleteSecret(plan(true, &["Build runner 1", "Build runner 2"])),
+        SecretSheet::DeleteSecret(plan(false, &[])),
         SecretSheet::DeleteStore("team-turso".to_string()),
     ]
 }
@@ -265,26 +263,25 @@ fn the_question_before_a_new_value_names_the_secret_and_has_one_button_that_does
     let (_title, dom) = sheet(&ws, &app(), &SecretSheet::Rotate(key("NPM_TOKEN")));
     assert_ids(&dom, &["workspace-kept-rotate-go", "workspace-sheet-cancel"], &["workspace-kept-value-field"]);
     let said = said_on(&dom);
-    assert!(said.contains("Make a new value for NPM_TOKEN?") && said.contains("a random value"), "{said}");
+    assert!(said.contains("Create new value for NPM_TOKEN?") && said.contains("a random value"), "{said}");
 }
 
 #[test]
 fn the_question_before_a_delete_names_the_runners_that_lose_the_name_or_the_scope_that_keeps_it() {
     let _words = crate::l10n::in_english();
-    let mut ws = window();
-    let (_title, alone) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(true)));
-    let said = said_on(&alone);
-    assert!(!said.contains("Seen by") && !said.contains("another scope"), "{said}");
-    ws.mesh_ui.rules = FakeMesh::sample(1_700_000_000).rules().unwrap();
-    let (_title, last) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(true)));
+    let ws = window();
+    let (_title, last) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(true, &["Build runner 1", "Build runner 2"])));
     assert_ids(&last, &["workspace-kept-delete-go", "workspace-sheet-cancel"], &[]);
     let said = said_on(&last);
     assert!(said.contains("Delete NPM_TOKEN from local?") && said.contains("can't be undone"), "{said}");
-    assert!(said.contains("Seen by: build-server"), "{said}");
+    assert!(said.contains("Build runner 1, Build runner 2"), "{said}");
     assert!(!said.contains("another scope"), "{said}");
-    let (_title, other) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(false)));
+    let (_title, other) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(false, &[])));
     let said = said_on(&other);
-    assert!(said.contains("another scope stays") && !said.contains("Seen by"), "{said}");
+    assert!(said.contains("another scope stays") && !said.contains("may see it now"), "{said}");
+    let (_title, alone) = sheet(&ws, &app(), &SecretSheet::DeleteSecret(plan(true, &[])));
+    let said = said_on(&alone);
+    assert!(!said.contains("may see it now") && !said.contains("another scope"), "{said}");
 }
 
 #[test]

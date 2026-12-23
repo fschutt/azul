@@ -80,8 +80,8 @@ fn the_sheet_says_what_the_notice_says_when_the_price_changed() {
 #[test]
 fn what_is_charged_is_the_account_of_the_seller_in_words_of_its_own() {
     let _words = crate::l10n::in_english();
-    assert_eq!(charged(Seller::Cloudflare), "The payment method of your Cloudflare account");
-    assert_eq!(charged(Seller::Epik), "The balance of your Epik account");
+    assert_eq!(charged(Seller::Cloudflare), "Payment method of your Cloudflare account");
+    assert_eq!(charged(Seller::Epik), "Balance of your Epik account");
 }
 
 #[test]
