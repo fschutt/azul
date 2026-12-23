@@ -151,12 +151,12 @@ fn a_file_that_was_pushed_goes_live_without_a_place_and_the_next_one_replaces_it
         std::fs::write(&path, bytes).unwrap();
         path
     };
-    crate::push::accept(&setup.store, &setup.limits, 1, &write("one.sdt", 1), false).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 1, &write("one.sdt", 1), crate::push::Put::AsSet).unwrap();
     let pass = setup.runner().step(2);
     assert_eq!((pass.status.state, pass.status.version), (State::Serving, 1), "{:?}", pass.status);
     assert!(pass.status.note.contains("pushed"), "{}", pass.status.note);
     assert_eq!(setup.shared.get().unwrap().version, 1);
-    crate::push::accept(&setup.store, &setup.limits, 3, &write("two.sdt", 2), false).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 3, &write("two.sdt", 2), crate::push::Put::AsSet).unwrap();
     let _ = setup.runner().step(4);
     assert_eq!(setup.shared.get().unwrap().version, 2);
 }
@@ -172,7 +172,7 @@ fn a_version_that_is_held_back_and_that_nobody_names_any_more_is_let_go() {
         let (bytes, written) = container(&keys, SITE, version, &small_site());
         let path = setup.dir.path().join(format!("{version}.sdt"));
         std::fs::write(&path, bytes).unwrap();
-        crate::push::accept(&setup.store, &setup.limits, version, &path, false).unwrap();
+        crate::push::accept(&setup.store, &setup.limits, version, &path, crate::push::Put::AsSet).unwrap();
         written.root
     };
     let one = push(1);
@@ -213,7 +213,7 @@ fn run_takes_a_pushed_file_within_seconds_even_with_a_long_poll_interval() {
     thread::scope(|scope| {
         scope.spawn(|| setup.runner().run(&clock, &stop, &mut |_| {}));
         thread::sleep(Duration::from_millis(300));
-        crate::push::accept(&setup.store, &setup.limits, 1, &file, false).unwrap();
+        crate::push::accept(&setup.store, &setup.limits, 1, &file, crate::push::Put::AsSet).unwrap();
         for _ in 0..60 {
             if setup.shared.get().is_some() {
                 break;
@@ -234,7 +234,7 @@ fn a_folder_that_is_moved_away_while_the_site_runs_is_not_made_again() {
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     let file = setup.dir.path().join("one.sdt");
     std::fs::write(&file, bytes).unwrap();
-    crate::push::accept(&setup.store, &setup.limits, 1, &file, false).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 1, &file, crate::push::Put::AsSet).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let clock: Clock = Arc::new(|| 1);
     let away = setup.dir.path().join("moved-away");
@@ -266,7 +266,7 @@ fn a_live_version_whose_signed_end_has_passed_is_shown_as_expired_though_the_loo
     let (bytes, _) = container_ending(&keys, &authored(""), SITE, 1, &small_site(), 1_000, Some(4_000_000_000));
     let file = setup.dir.path().join("one.sdt");
     std::fs::write(&file, bytes).unwrap();
-    crate::push::accept(&setup.store, &setup.limits, 1, &file, false).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 1, &file, crate::push::Put::AsSet).unwrap();
     let before = setup.runner().step(3_999_999_000);
     assert_eq!((before.status.state, before.status.version), (State::Serving, 1), "{:?}", before.status);
     assert_eq!(setup.shared.get().unwrap().until(), Some(4_000_000_000));
@@ -289,7 +289,7 @@ fn a_version_with_no_signed_end_is_never_shown_as_expired() {
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     let file = setup.dir.path().join("one.sdt");
     std::fs::write(&file, bytes).unwrap();
-    crate::push::accept(&setup.store, &setup.limits, 1, &file, false).unwrap();
+    crate::push::accept(&setup.store, &setup.limits, 1, &file, crate::push::Put::AsSet).unwrap();
     let pass = setup.runner().step(9_000_000_000);
     assert_eq!(pass.status.state, State::Serving, "{:?}", pass.status);
     assert_eq!(setup.shared.get().unwrap().until(), None);

@@ -1,0 +1,128 @@
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{
+    fixtures::{container_with, keyset, small_site, Keyset, HOST, SITE},
+    limits::Limits,
+    plan::{Mode, Plan, Rollout},
+    push::{accept, Accepted, Put},
+    server::Shared,
+};
+
+const NOW: u64 = 1_800_000_000;
+/// An app that keeps its database in a file, as the templates of WordPress and Laravel do.
+const ON_A_FILE: &str = "[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 16\nexclusive = true\n";
+const NO_FILE: &str = "[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 16\n";
+
+struct Bench {
+    dir: TempDir,
+    proxy: Store,
+    site: Store,
+    keys: Keyset,
+}
+
+fn bench() -> Bench {
+    let dir = TempDir::new("azproxy-app-database");
+    let proxy = Store::new(dir.path().join("root"));
+    crate::commands::keygen(proxy.root(), &mut Vec::new()).unwrap();
+    std::fs::write(proxy.root().join("azrun.sock"), b"").unwrap();
+    let site = proxy.ensure_site(HOST).unwrap();
+    Bench { dir, proxy, site, keys: keyset() }
+}
+
+impl Bench {
+    fn put(&self, version: u64, more: &str, put: Put) -> Accepted {
+        let run = format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{more}", "f2".repeat(32));
+        let text = crate::fixtures::authored(&run).replace("kind = \"static\"", "kind = \"wasix\"");
+        let (bytes, _) = container_with(&self.keys, &text, SITE, version, &small_site());
+        let file = self.dir.path().join(format!("{version}.sdt"));
+        std::fs::write(&file, bytes).unwrap();
+        accept(&self.site, &Limits::default(), NOW, &file, put).unwrap()
+    }
+
+    fn root_of(&self, version: u64) -> [u8; 32] {
+        let name = self.site.versions().into_iter().find(|name| name.starts_with(&format!("{version:020}-"))).unwrap();
+        azlin_sdt::text::unhex(name.split_once('-').unwrap().1).unwrap()
+    }
+
+    /// Everybody is to get `version`.
+    fn plan(&self, version: u64) {
+        let new = self.root_of(version);
+        Plan::update(&self.site, |plan| {
+            plan.rollout = Some(Rollout { new, old: None, percent: 100, issued: NOW });
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn give_an_address(&self) {
+        let config = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
+        crate::relay::store::save_config(&self.site.relay_dir(), &config).unwrap();
+    }
+
+    fn is_live(&self) -> bool {
+        self.site.current().unwrap().is_some()
+    }
+}
+
+#[test]
+fn a_new_site_on_a_file_stays_a_preview_until_it_has_an_address() {
+    let bench = bench();
+    let Accepted::Staged { holds: holds @ Holds::NoAddress { .. }, .. } = bench.put(1, ON_A_FILE, Put::AsSet) else { panic!("it is live") };
+    let why = holds.to_string();
+    assert!(why.contains("no database address") && why.contains(&format!("relay bind --site {HOST}")), "{why}");
+    let status = crate::status::Status::load(&bench.site).unwrap().unwrap();
+    assert!(status.note.contains("no database address"), "{}", status.note);
+    // A rollout names it, whatever way the word came.
+    assert_eq!(Plan::load(&bench.site).unwrap().mode, Mode::Staged);
+    bench.plan(1);
+    let shared = Shared::new(None);
+    let held = crate::rollout::take(&bench.site, &Limits::default(), &shared).unwrap();
+    assert!(held.contains("no database address") && !bench.is_live() && shared.get().is_none(), "{held}");
+    bench.give_an_address();
+    let after = crate::rollout::take(&bench.site, &Limits::default(), &shared);
+    assert!(after.is_none() && bench.is_live() && shared.get().is_some(), "{after:?}");
+    assert_eq!(status_line(&bench.site), None);
+}
+
+#[test]
+fn a_site_that_lives_on_a_file_goes_on_and_its_status_says_so() {
+    let bench = bench();
+    // Another server of the network has it live, and this one joins.
+    assert!(matches!(bench.put(1, ON_A_FILE, Put::Known), Accepted::Live { version: 1, .. }));
+    assert!(status_line(&bench.site).unwrap().contains("for trying out"));
+    assert!(matches!(bench.put(2, ON_A_FILE, Put::AsSet), Accepted::Live { version: 2, .. }));
+    bench.give_an_address();
+    assert_eq!(status_line(&bench.site), None);
+}
+
+#[test]
+fn a_site_that_lived_without_a_file_does_not_start_with_one() {
+    let bench = bench();
+    assert!(matches!(bench.put(1, NO_FILE, Put::AsSet), Accepted::Live { version: 1, .. }));
+    assert!(matches!(bench.put(2, ON_A_FILE, Put::AsSet), Accepted::Staged { version: 2, holds: Holds::NoAddress { .. }, .. }));
+    assert!(bench.site.current().unwrap().unwrap().ends_with(format!("{:020}-{}", 1, azlin_sdt::text::hex(&bench.root_of(1)))));
+}
+
+#[test]
+fn what_the_owner_released_on_the_network_lives_there_already() {
+    let bench = bench();
+    bench.put(1, ON_A_FILE, Put::AsSet);
+    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: bench.root_of(1), old: None, percent: 100, issued: NOW };
+    std::fs::create_dir_all(released::dir(bench.proxy.root())).unwrap();
+    std::fs::write(released::dir(bench.proxy.root()).join(format!("{HOST}.txt")), format!("{}sig 00\n", release.body())).unwrap();
+    assert!(released::held(bench.proxy.root(), HOST).is_some());
+    bench.plan(1);
+    assert_eq!(crate::rollout::take(&bench.site, &Limits::default(), &Shared::new(None)), None);
+    assert!(bench.is_live());
+}
+
+#[test]
+fn the_templates_that_start_on_a_file_are_known_and_a_program_without_a_database_is_not() {
+    let of = |name: &str| {
+        let template = azlin_sdt::templates::find(name).unwrap();
+        let (_, text) = azlin_sdt::templates::render(template, "shop").into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
+        is_in_a_file(&azlin_sdt::sitefile::parse(&text, "0.3.0").unwrap().meta)
+    };
+    assert_eq!(["wordpress", "laravel", "php", "static"].map(of), [true, true, false, false]);
+}

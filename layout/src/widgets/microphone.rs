@@ -11,8 +11,9 @@
 //! `Capability::Microphone`.
 //!
 //! The worker reads the platform capture backend the dll registers
-//! (AVAudioEngine / ALSA / cpal / AAudio); without one, or when it fails to
-//! open, it feeds a 440 Hz **test tone**. A headless / e2e run never opens the
+//! (AVAudioEngine / ALSA / cpal / AAudio); a build without one feeds a 440 Hz
+//! **test tone**. A microphone that does not open, or that is unplugged, gives no sound and is looked for
+//! again every two seconds; one that is not allowed is not. A headless / e2e run never opens the
 //! real microphone: it gets the tone if it asked for a synthetic microphone,
 //! else nothing (`capture_common::mic_backend`, `request::mock::device`).
 
@@ -25,10 +26,10 @@ use azul_core::{
     refany::{OptionRefAny, RefAny},
     task::{ThreadId, ThreadReceiver},
 };
-use azul_css::F32Vec;
+use azul_css::{AzString, F32Vec};
 
 use super::capture_common::{
-    mic_backend, terminate_requested, test_tone_vtable, AudioCaptureVTable,
+    mic_backend, terminate_requested, test_tone_vtable, AudioCaptureVTable, AudioRead, MicClosed,
 };
 use crate::{
     callbacks::{Callback, CallbackInfo, CallbackType},
@@ -92,6 +93,7 @@ fn invoke_on_audio_frame(
 struct MicThreadInit {
     sample_rate: u32,
     channels: u16,
+    device: AzString,
 }
 
 /// Live state for one microphone widget, carried across relayout by
@@ -100,6 +102,8 @@ struct MicThreadInit {
 pub struct MicrophoneWidgetState {
     /// The requested capture configuration (rate + channels).
     pub config: AudioConfig,
+    /// The microphone that is captured, by name; empty: the system's own.
+    pub device: AzString,
     /// `true` once the capture thread has been started.
     pub started: bool,
     /// Optional user hook invoked with each captured frame (save / effects /
@@ -114,6 +118,8 @@ pub struct MicrophoneWidgetState {
 pub struct MicrophoneWidget {
     /// Requested capture config (sample rate, channels).
     pub config: AudioConfig,
+    /// Which microphone, by its name in `AudioDeviceList.inputs`; empty: the system's own. Read when the node is mounted.
+    pub device: AzString,
     /// Optional per-frame user hook (save / effects / send - azul-meet).
     pub on_frame: OptionOnAudioFrame,
 }
@@ -132,8 +138,35 @@ impl MicrophoneWidget {
     pub const fn create(config: AudioConfig) -> Self {
         Self {
             config,
+            device: AzString::from_const_str(""),
             on_frame: OptionOnAudioFrame::None,
         }
+    }
+
+    /// Sets which microphone is captured. One that is not there any more: the system's own is captured. A phone always uses the system's.
+    ///
+    /// The name is read when the node is mounted. To change the microphone of a node that is shown, give the node another key.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - A name out of `AudioDeviceList.inputs`; empty for the system's own microphone.
+    pub fn set_device<S: Into<AzString>>(&mut self, device: S) {
+        self.device = device.into();
+    }
+
+    /// Builder form of `set_device`.
+    ///
+    /// # Arguments
+    ///
+    /// * `device` - A name out of `AudioDeviceList.inputs`; empty for the system's own microphone.
+    ///
+    /// # Returns
+    ///
+    /// Updated `MicrophoneWidget` with `device` configured, allowing chained builder calls.
+    #[must_use]
+    pub fn with_device<S: Into<AzString>>(mut self, device: S) -> Self {
+        self.set_device(device);
+        self
     }
 
     /// Sets a callback invoked with each captured audio chunk.
@@ -179,6 +212,7 @@ impl MicrophoneWidget {
     pub fn dom(self) -> Dom {
         let state = MicrophoneWidgetState {
             config: self.config,
+            device: self.device,
             started: false,
             on_frame: self.on_frame,
         };
@@ -199,7 +233,7 @@ impl MicrophoneWidget {
 
 /// `AfterMount`: start the background capture thread exactly once.
 extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let (rate, channels) = {
+    let (rate, channels, device) = {
         let Some(mut s) = data.downcast_mut::<MicrophoneWidgetState>() else {
             return Update::DoNothing;
         };
@@ -213,7 +247,7 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
             48_000
         };
         let channels = s.config.channels.max(1);
-        (rate, channels)
+        (rate, channels, s.device.clone())
     };
 
     info.add_thread(
@@ -222,6 +256,7 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
             RefAny::new(MicThreadInit {
                 sample_rate: rate,
                 channels,
+                device,
             }),
             data.clone(),
             ThreadCallback::new(mic_worker),
@@ -231,25 +266,73 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
 }
 
 /// Background worker: reads the microphone backend (the platform's, or a
-/// headless run's stand-in - `capture_common::mic_backend`), else the 440 Hz
-/// test tone, in chunks until the widget unmounts or the source ends.
+/// headless run's stand-in - `capture_common::mic_backend`), in a build without
+/// one the 440 Hz test tone, in chunks until the widget unmounts. What does not open and what is gone is opened again: the
+/// chosen microphone when it is back, the system's own meanwhile.
 extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadReceiver) {
-    let (rate, channels) = init
+    let (rate, channels, device) = init
         .downcast_ref::<MicThreadInit>()
-        .map_or((48_000, 1), |i| (i.sample_rate, i.channels));
+        .map_or((48_000, 1, AzString::from_const_str("")), |i| (i.sample_rate, i.channels, i.device.clone()));
 
-    let (source, handle) = open_mic(rate, channels);
+    let mut told = None;
+    loop {
+        match open_mic(mic_backend(), rate, channels, device.as_str()) {
+            Ok((source, handle)) => {
+                told = None;
+                let end = capture(&source, handle, rate, channels, &mut sender, &mut recv);
+                (source.close)(handle);
+                match end {
+                    CaptureEnd::NotWanted => return,
+                    CaptureEnd::Gone => eprintln!("[azul][microphone] the microphone is gone: it is opened again when there is one"),
+                }
+            }
+            Err(why) => {
+                // (once for each reason, not at every look)
+                if told.as_ref() != Some(&why) {
+                    eprintln!("[azul][microphone] no sound is captured: {why}");
+                }
+                match why {
+                    MicClosed::NotAllowed | MicClosed::NotInThisRun => return,
+                    MicClosed::NoDevice | MicClosed::Refused(_) => told = Some(why),
+                }
+            }
+        }
+        for _ in 0..LOOK_AGAIN_STEPS {
+            if terminate_requested(&mut recv) {
+                return;
+            }
+            std::thread::sleep(LOOK_AGAIN_STEP);
+        }
+    }
+}
+
+/// How long after a microphone that is not there it is looked for again: 2 s, in steps in which the widget can go.
+const LOOK_AGAIN_STEPS: u32 = 20;
+const LOOK_AGAIN_STEP: core::time::Duration = core::time::Duration::from_millis(100);
+
+/// Why a capture ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureEnd {
+    /// The widget is gone, or nobody takes the frames.
+    NotWanted,
+    /// The device is gone.
+    Gone,
+}
+
+/// Hands on what the open microphone gives, until nobody wants it or nothing comes any more.
+fn capture(source: &AudioCaptureVTable, handle: u64, rate: u32, channels: u16, sender: &mut ThreadSender, recv: &mut ThreadReceiver) -> CaptureEnd {
     let mut buf: Vec<f32> = Vec::new();
     loop {
         // See `capture_common::terminate_requested`: a device read is not
         // interruptible from the terminate channel, so the check has to
         // happen between reads.
-        if terminate_requested(&mut recv) {
-            break;
+        if terminate_requested(recv) {
+            return CaptureEnd::NotWanted;
         }
-        let frames = (source.read)(handle, &mut buf);
-        if frames == 0 {
-            break;
+        match (source.read)(handle, &mut buf) {
+            AudioRead::Frames(_) => {}
+            AudioRead::NothingYet => continue,
+            AudioRead::Gone => return CaptureEnd::Gone,
         }
         let frame = AudioFrame {
             sample_rate: rate,
@@ -260,45 +343,31 @@ extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: T
             WriteBackCallback::new(mic_writeback),
             RefAny::new(frame),
         ))) {
-            break;
+            return CaptureEnd::NotWanted;
         }
     }
-    (source.close)(handle);
 }
 
-/// Opens the microphone backend; where none is registered, or it fails to
-/// open, the 440 Hz test tone (`capture_common::test_tone_vtable`), announced
-/// once.
-fn open_mic(rate: u32, channels: u16) -> (AudioCaptureVTable, u64) {
-    let backend = mic_backend();
-    if let Some(backend) = backend {
-        let handle = (backend.open)(rate, channels);
-        if handle != 0 {
-            return (backend, handle);
-        }
-    }
-
-    // Reaching here means a MicrophoneWidget is live and about to feed a
-    // synthetic 440 Hz TEST TONE instead of the microphone — the most
-    // misleading fallback in the tree if unannounced. Say why, once.
+/// Opens the microphone backend; where none is registered, the 440 Hz test tone (`capture_common::test_tone_vtable`), announced once.
+/// A microphone that does not open is an error: a tone in its place would go to everybody in a call.
+fn open_mic(
+    backend: Option<AudioCaptureVTable>,
+    rate: u32,
+    channels: u16,
+    device: &str,
+) -> Result<(AudioCaptureVTable, u64), MicClosed> {
     static TEST_TONE_ANNOUNCE: std::sync::Once = std::sync::Once::new();
-    let have_backend = backend.is_some();
+    if let Some(backend) = backend {
+        return (backend.open)(rate, channels, device).map(|handle| (backend, handle));
+    }
     TEST_TONE_ANNOUNCE.call_once(|| {
-        if have_backend {
-            eprintln!(
-                "[azul][microphone] the platform microphone backend failed to open (device \
-                 missing/busy or libasound unavailable — see lines above) — feeding a \
-                 synthetic 440 Hz TEST TONE instead of the microphone"
-            );
-        } else {
-            eprintln!(
-                "[azul][microphone] no microphone backend is registered in this build/OS — \
-                 feeding a synthetic 440 Hz TEST TONE instead of the microphone"
-            );
-        }
+        eprintln!(
+            "[azul][microphone] no microphone backend is registered in this build/OS — \
+             feeding a synthetic 440 Hz TEST TONE instead of the microphone"
+        );
     });
     let tone = test_tone_vtable();
-    (tone, (tone.open)(rate, channels))
+    (tone.open)(rate, channels, device).map(|handle| (tone, handle))
 }
 
 /// Writeback (main thread): hand the captured frame to the user's `on_frame`
@@ -402,6 +471,7 @@ mod autotest_generated {
     fn state(config: AudioConfig, started: bool) -> RefAny {
         RefAny::new(MicrophoneWidgetState {
             config,
+            device: AzString::from_const_str(""),
             started,
             on_frame: OptionOnAudioFrame::None,
         })
@@ -466,6 +536,7 @@ mod autotest_generated {
     fn state_with_hook(config: AudioConfig, started: bool, log: &RefAny) -> RefAny {
         RefAny::new(MicrophoneWidgetState {
             config,
+            device: AzString::from_const_str(""),
             started,
             on_frame: hook_into(log),
         })
@@ -977,6 +1048,7 @@ mod autotest_generated {
         let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 8_000,
             channels: 2,
+            device: AzString::from_const_str(""),
         }));
 
         // Path-independent: a rejected send stops the loop, and every frame carries
@@ -1011,6 +1083,49 @@ mod autotest_generated {
     }
 
     #[test]
+    fn a_microphone_that_does_not_open_gives_nothing_and_no_test_tone() {
+        fn asked() -> &'static std::sync::Mutex<String> {
+            static ASKED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            &ASKED
+        }
+        fn refuses(_: u32, _: u16, device: &str) -> Result<u64, MicClosed> {
+            *asked().lock().expect("no panic under it") = String::from(device);
+            Err(MicClosed::NoDevice)
+        }
+        let refusing = AudioCaptureVTable { open: refuses, ..test_tone_vtable() };
+        assert_eq!(open_mic(Some(refusing), 8_000, 1, "Desk microphone").err(), Some(MicClosed::NoDevice));
+        assert_eq!(*asked().lock().expect("no panic under it"), "Desk microphone", "the chosen name reaches the backend");
+
+        let (tone, handle) = open_mic(None, 8_000, 1, "").expect("a build without a backend has the tone");
+        assert_ne!(handle, 0);
+        (tone.close)(handle);
+    }
+
+    /// A headset that needs a moment is waited for, and one that is pulled out ends the capture, so that it is opened again.
+    #[test]
+    fn a_microphone_that_wakes_up_slowly_is_heard_and_one_that_is_gone_ends() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static READS: AtomicU32 = AtomicU32::new(0);
+        fn slow(_: u64, out: &mut Vec<f32>) -> AudioRead {
+            out.clear();
+            match READS.fetch_add(1, Ordering::SeqCst) {
+                0..=4 => AudioRead::NothingYet,
+                5 => {
+                    out.push(0.5);
+                    AudioRead::Frames(1)
+                }
+                _ => AudioRead::Gone,
+            }
+        }
+        let _gate = WORKER_GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let source = AudioCaptureVTable { read: slow, ..test_tone_vtable() };
+        let ((_rx, mut sender), (_tx, mut receiver)) = (stopped_sender(), silent_receiver());
+        assert_eq!(capture(&source, 1, 48_000, 1, &mut sender, &mut receiver), CaptureEnd::NotWanted, "its frame came, and nobody took it");
+        assert_eq!(READS.load(Ordering::SeqCst), 6, "five times nothing yet");
+        assert_eq!(capture(&source, 1, 48_000, 1, &mut sender, &mut receiver), CaptureEnd::Gone);
+    }
+
+    #[test]
     fn worker_with_a_foreign_init_falls_back_to_48khz_mono() {
         let (sent, tone_path) = run_worker(RefAny::new(0_u64));
 
@@ -1036,6 +1151,7 @@ mod autotest_generated {
         let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 0,
             channels: 1,
+            device: AzString::from_const_str(""),
         }));
 
         // Path-independent: whatever produced the frame, it carries the requested
@@ -1069,6 +1185,7 @@ mod autotest_generated {
         let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
             sample_rate: 48_000,
             channels: 0,
+            device: AzString::from_const_str(""),
         }));
 
         for f in &sent {
@@ -1101,6 +1218,7 @@ mod autotest_generated {
             let (sent, tone_path) = run_worker(RefAny::new(MicThreadInit {
                 sample_rate: rate,
                 channels,
+                device: AzString::from_const_str(""),
             }));
             if !tone_path {
                 return;
@@ -1363,6 +1481,7 @@ mod autotest_generated {
             RefAny::new(MicThreadInit {
                 sample_rate: 8_000,
                 channels: 1,
+                device: AzString::from_const_str(""),
             }),
             RefAny::new(0_usize),
             ThreadCallback::new(mic_worker),

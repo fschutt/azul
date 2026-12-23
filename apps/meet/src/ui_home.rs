@@ -441,9 +441,9 @@ fn preview(view: &CallView, data: &RefAny, actions: &Actions, r: Rect) -> Dom {
         .with_child(tile);
     let listening = view.mic || view.sound_check.records();
     if listening && !view.tone_mic {
-        column.add_child(ui::microphone(data));
+        column.add_child(ui::microphone(view, data));
     }
-    if listening || view.mic_denied {
+    if listening || view.microphone == crate::mic_state::MicState::NotAllowed {
         column.add_child(Dom::create_div().with_css("width: 100%; max-width: 360px;").with_child(ui::level_meter(view, data)));
     }
     column

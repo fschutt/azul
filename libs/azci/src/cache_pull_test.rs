@@ -62,6 +62,8 @@ struct Net {
     limit_at: Mutex<Option<usize>>,
     limited: AtomicBool,
     fail: AtomicBool,
+    /// The ecosystems the pull made a chain for, in the order it asked.
+    chains: Mutex<Vec<String>>,
 }
 
 struct Handle(Arc<Net>);
@@ -150,7 +152,18 @@ impl World {
         let entry = sign_entry(who, &key, &unsigned(name, &key, &data, compile_ms)).unwrap();
         self.net.blobs.lock().unwrap().insert(blob_id(&data), data);
         self.net.entries.lock().unwrap().entry(key.clone()).or_default().push(entry);
-        self.rows.push(IndexRow { key, signer: who.key_id().to_string(), crate_name: name.to_string(), version: "1.2.3".to_string(), bytes: 1 << 20, compile_ms, added: 1 });
+        self.rows.push(IndexRow { key, signer: who.key_id().to_string(), ecosystem: "rust".to_string(), crate_name: name.to_string(), version: "1.2.3".to_string(), bytes: 1 << 20, compile_ms, added: 1 });
+    }
+
+    /// An entry of the ecosystem `go`, signed by the writer.
+    fn add_go(&mut self, name: &str, compile_ms: u64) {
+        let (key, data) = (key_of(name), data_of(name));
+        let mut entry = unsigned(name, &key, &data, compile_ms);
+        entry.ecosystem = "go".to_string();
+        let entry = sign_entry(&self.writer, &key, &entry).unwrap();
+        self.net.blobs.lock().unwrap().insert(blob_id(&data), data);
+        self.net.entries.lock().unwrap().entry(key.clone()).or_default().push(entry);
+        self.rows.push(IndexRow { key, signer: self.writer_id(), ecosystem: "go".to_string(), crate_name: name.to_string(), version: "1.2.3".to_string(), bytes: 1 << 20, compile_ms, added: 1 });
     }
 
     fn index(&self, limit: usize) -> FakeIndex {
@@ -171,7 +184,8 @@ impl World {
         let say = |line: &str| lines.lock().unwrap().push(line.to_string());
         let machine = Machine { pool: self.pool_ids(), own: own.map(str::to_string), free_bytes: &free_bytes, limited: &self.net.limited, say: &say };
         let (net, dir, keys) = (self.net.clone(), self.dir.clone(), self.writer.verify_keys());
-        let make_chain = || -> Result<ChainStore, String> {
+        let make_chain = |ecosystem: &str| -> Result<ChainStore, String> {
+            net.chains.lock().unwrap().push(ecosystem.to_string());
             let local = LocalStore::open(&dir, 1 << 30)?;
             let peer: Box<dyn CacheStore> = Box::new(Handle(net.clone()));
             Ok(ChainStore::new(local, vec![peer], true).with_trust(Trust::new(1, None, Ok(Pool::new(1, 100, &[keys.clone()])))))
@@ -208,13 +222,19 @@ fn a_page_of_the_list_is_read_as_the_host_sends_it() {
     let good = key_of("a");
     let text = format!(
         r#"{{"format":1,"count":2,"next":"{good}:{signer}","entries":[
-            {{"key":"{good}","signer":"{signer}","crate":"serde","version":"1.0.1","bytes":5000,"compile_ms":900,"added":3}},
+            {{"key":"{good}","signer":"{signer}","ecosystem":"go","crate":"serde","version":"1.0.1","bytes":5000,"compile_ms":900,"added":3}},
+            {{"key":"{older}","signer":"{signer}","crate":"x","version":"1","bytes":1,"compile_ms":1,"added":1}},
+            {{"key":"{odd}","signer":"{signer}","ecosystem":"Go!","crate":"y","version":"1","bytes":1,"compile_ms":1,"added":1}},
             {{"key":"not a key","signer":"{signer}","crate":"x","version":"1","bytes":1,"compile_ms":1,"added":1}}]}}"#,
-        signer = "ab".repeat(16)
+        signer = "ab".repeat(16),
+        older = key_of("older"),
+        odd = key_of("odd")
     );
     let page = parse_page(text.as_bytes()).unwrap();
-    assert_eq!(page.rows.len(), 1, "a row whose key is no key is left out");
-    assert_eq!(page.rows[0], IndexRow { key: good.clone(), signer: "ab".repeat(16), crate_name: "serde".to_string(), version: "1.0.1".to_string(), bytes: 5000, compile_ms: 900, added: 3 });
+    assert_eq!(page.rows.len(), 3, "a row whose key is no key is left out");
+    assert_eq!(page.rows[0], IndexRow { key: good.clone(), signer: "ab".repeat(16), ecosystem: "go".to_string(), crate_name: "serde".to_string(), version: "1.0.1".to_string(), bytes: 5000, compile_ms: 900, added: 3 });
+    assert_eq!(page.rows[1].ecosystem, "rust", "a host that names no ecosystem lists rust entries");
+    assert_eq!(page.rows[2].ecosystem, "rust", "a name that is no ecosystem reads as rust");
     assert_eq!(page.next, Some(format!("{good}:{}", "ab".repeat(16))));
     assert!(parse_page(br#"{"format":2,"entries":[]}"#).unwrap_err().contains("format"));
     assert!(parse_page(b"<html>").unwrap_err().contains("no JSON"));
@@ -243,7 +263,7 @@ fn the_list_is_read_page_after_page_until_the_host_names_no_next_page() {
 #[test]
 fn the_plan_puts_the_longest_compile_first_and_counts_what_it_skips() {
     let (signer, outsider) = ("a".repeat(32), "b".repeat(32));
-    let row = |name: &str, signer: &str, compile_ms: u64| IndexRow { key: key_of(name), signer: signer.to_string(), crate_name: name.to_string(), version: "1.0.0".to_string(), bytes: 10, compile_ms, added: 1 };
+    let row = |name: &str, signer: &str, compile_ms: u64| IndexRow { key: key_of(name), signer: signer.to_string(), ecosystem: "rust".to_string(), crate_name: name.to_string(), version: "1.0.0".to_string(), bytes: 10, compile_ms, added: 1 };
     let rows = vec![row("fast", &signer, 100), row("slow", &signer, 9000), row("mid", &signer, 500), row("kept", &signer, 700), row("alien", &outsider, 800), row("both", &outsider, 50), row("both", &signer, 60)];
     let pool = BTreeSet::from([signer.clone()]);
     let kept = key_of("kept");
@@ -335,7 +355,7 @@ fn an_entry_of_another_target_or_rustc_is_left_alone_before_any_file_is_asked_fo
         let entry = sign_entry(&w.writer, &key, &entry).unwrap();
         w.net.blobs.lock().unwrap().insert(blob_id(&data), data);
         w.net.entries.lock().unwrap().entry(key.clone()).or_default().push(entry);
-        w.rows.push(IndexRow { key, signer: w.writer_id(), crate_name: name.to_string(), version: "1.2.3".to_string(), bytes: 1 << 20, compile_ms: 500, added: 1 });
+        w.rows.push(IndexRow { key, signer: w.writer_id(), ecosystem: "rust".to_string(), crate_name: name.to_string(), version: "1.2.3".to_string(), bytes: 1 << 20, compile_ms: 500, added: 1 });
     }
     let mut here = settings();
     here.only = Some(("x86_64-unknown-linux-gnu".to_string(), "rustc 1.100.1".to_string()));
@@ -352,6 +372,27 @@ fn an_entry_of_another_target_or_rustc_is_left_alone_before_any_file_is_asked_fo
 }
 
 #[test]
+fn an_entry_of_go_is_left_alone_for_its_machine_and_never_for_a_rustc() {
+    let mut w = world("other-go", 0);
+    for (name, target) in [("here", crate::cache_goprog::this_machine()), ("there", "plan9-mips".to_string())] {
+        let (key, data) = (key_of(name), data_of(name));
+        let mut entry = unsigned(name, &key, &data, 500);
+        entry.ecosystem = "go".to_string();
+        entry.target = target;
+        entry.producer.rustc = String::new();
+        let entry = sign_entry(&w.writer, &key, &entry).unwrap();
+        w.net.blobs.lock().unwrap().insert(blob_id(&data), data);
+        w.net.entries.lock().unwrap().entry(key.clone()).or_default().push(entry);
+        w.rows.push(IndexRow { key, signer: w.writer_id(), ecosystem: "go".to_string(), crate_name: name.to_string(), version: String::new(), bytes: 1 << 20, compile_ms: 500, added: 1 });
+    }
+    let mut here = settings();
+    here.only = Some(("x86_64-unknown-linux-gnu".to_string(), "rustc 1.100.1".to_string()));
+    let report = w.pull(&here, &w.index(10), None, u64::MAX);
+    assert_eq!((report.fetched, report.other_host, report.failed, report.missing), (1, 1, 0, 0));
+    assert!(w.local().holds(&key_of("here")) && !w.local().holds(&key_of("there")));
+}
+
+#[test]
 fn a_lock_file_and_a_dependency_graph_name_the_entries_that_are_wanted() {
     let w = world("lock", 4);
     let lock = "[[package]]\nname = \"crate1\"\nversion = \"1.2.3\"\n\n[[package]]\nname = \"crate-2\"\nversion = \"1.2.3\"\n\n[[package]]\nname = \"crate3\"\nversion = \"9.9.9\"\n";
@@ -363,6 +404,34 @@ fn a_lock_file_and_a_dependency_graph_name_the_entries_that_are_wanted() {
     let report = w.pull(&only, &w.index(10), None, u64::MAX);
     assert_eq!((report.fetched, report.not_wanted), (1, 3), "crate1 has the version that is named; crate3 has another version");
     assert!(w.local().holds(&key_of("crate1")));
+}
+
+#[test]
+fn a_target_takes_the_pairs_of_rust_and_the_whole_of_the_other_ecosystems_and_each_entry_goes_by_its_own_route() {
+    let mut w = world("ecosystems", 2);
+    w.add_go("github.com/google/uuid", 5000);
+    let (go_key, rust_key, other_key) = (key_of("github.com/google/uuid"), key_of("crate1"), key_of("crate0"));
+    let rust_pair = ("crate1".to_string(), "1.2.3".to_string());
+    // a pair of rust never names an entry of go, whatever the name and the version are
+    let rows = w.rows.clone();
+    let pool = w.pool_ids();
+    let only_pairs = Wanted::Pairs(BTreeSet::from([rust_pair.clone(), ("github.com/google/uuid".to_string(), "1.2.3".to_string())]));
+    assert_eq!(plan(&rows, &pool, &only_pairs, &|_| false).fetch.iter().map(|i| i.key.clone()).collect::<Vec<_>>(), [rust_key.clone()]);
+    let mut target = settings();
+    target.wanted = Wanted::Targets { pairs: BTreeSet::from([rust_pair]), whole: BTreeSet::from(["go".to_string()]) };
+    let planned = plan(&rows, &pool, &target.wanted, &|_| false);
+    assert_eq!(planned.fetch.iter().map(|i| (i.ecosystem.as_str(), i.key.clone())).collect::<Vec<_>>(), [("go", go_key.clone()), ("rust", rust_key.clone())]);
+    assert_eq!(planned.not_wanted, 1, "crate0 is in no lock file");
+    let report = w.pull(&target, &w.index(10), None, u64::MAX);
+    assert_eq!((report.fetched, report.not_wanted, report.refused, report.failed), (2, 1, 0, 0));
+    assert!(w.local().holds(&go_key) && w.local().holds(&rust_key) && !w.local().holds(&other_key));
+    let mut made = w.net.chains.lock().unwrap().clone();
+    made.sort();
+    assert_eq!(made, ["go", "rust"], "one chain for each ecosystem, made when its first entry is fetched");
+    // the rust entries alone make one chain
+    let w = world("ecosystems-rust", 2);
+    w.pull(&settings(), &w.index(10), None, u64::MAX);
+    assert_eq!(*w.net.chains.lock().unwrap(), ["rust"]);
 }
 
 #[test]
@@ -398,7 +467,7 @@ fn graph_asks_the_cargo_program_and_a_failure_of_it_is_named() {
         crate::scratch::write_exe(&path, &format!("#!/bin/sh\n{body}\n")).unwrap();
         path.display().to_string()
     };
-    let asked = Asked { all: false, locks: Vec::new(), graph: Some("app".to_string()), max_mb: None, keep_free_mb: 0, dry: false, workers: 4, all_hosts: false };
+    let asked = Asked { all: false, locks: Vec::new(), graph: Some("app".to_string()), target: None, manifests: Vec::new(), max_mb: None, keep_free_mb: 0, dry: false, workers: 4, all_hosts: false };
     let failing = script("failing", "echo 'error: failed to download `bit-set v0.11.1`' >&2; exit 101");
     let words = wanted_of(&asked, &failing).unwrap_err();
     assert!(words.contains("`bit-set v0.11.1`") && words.contains("failing could not download"), "{words}");
@@ -504,7 +573,7 @@ fn an_entry_the_judgement_refuses_is_counted_with_its_line_and_no_file_of_it_is_
     w.net.blobs.lock().unwrap().insert(blob_id(&data_of("forged")), data_of("forged"));
     w.net.entries.lock().unwrap().insert(key.clone(), vec![entry]);
     let writer = w.writer_id();
-    w.rows.push(IndexRow { key: key.clone(), signer: writer, crate_name: "forged".to_string(), version: "1.2.3".to_string(), bytes: 100, compile_ms: 99_999, added: 1 });
+    w.rows.push(IndexRow { key: key.clone(), signer: writer, ecosystem: "rust".to_string(), crate_name: "forged".to_string(), version: "1.2.3".to_string(), bytes: 100, compile_ms: 99_999, added: 1 });
     let report = w.pull(&settings(), &w.index(10), None, u64::MAX);
     assert_eq!((report.fetched, report.refused), (1, 1));
     assert!(report.refusals[0].starts_with("forged 1.2.3: ") && report.refusals[0].contains("entry refused"), "{:?}", report.refusals);
@@ -606,7 +675,7 @@ fn the_entry_requests_of_a_pull_carry_pull_1_and_the_list_is_asked_in_pages() {
 #[test]
 fn the_arguments_name_one_source_and_numbers_of_mebibytes() {
     let asked = parse_args(&args(&["--all"])).unwrap();
-    assert_eq!(asked, Asked { all: true, locks: Vec::new(), graph: None, max_mb: None, keep_free_mb: DEFAULT_KEEP_FREE_MB, dry: false, workers: WORKERS, all_hosts: false });
+    assert_eq!(asked, Asked { all: true, locks: Vec::new(), graph: None, target: None, manifests: Vec::new(), max_mb: None, keep_free_mb: DEFAULT_KEEP_FREE_MB, dry: false, workers: WORKERS, all_hosts: false });
     let asked = parse_args(&args(&["--lock", "a.lock", "--lock", "b.lock", "--max-mb", "2048", "--keep-free-mb", "100", "--dry"])).unwrap();
     assert_eq!((asked.locks.len(), asked.max_mb, asked.keep_free_mb, asked.dry, asked.all), (2, Some(2048), 100, true, false));
     assert_eq!(parse_args(&args(&["--graph", "azlin-azci"])).unwrap().graph.as_deref(), Some("azlin-azci"));
@@ -620,6 +689,16 @@ fn the_arguments_name_one_source_and_numbers_of_mebibytes() {
     assert!(parse_args(&args(&["--all", "--max-mb", "many"])).unwrap_err().contains("no number"));
     assert!(parse_args(&args(&["--all", "--now"])).unwrap_err().contains("--now"));
     assert!(parse_args(&args(&["--graph", "a", "--graph", "b"])).unwrap_err().contains("one --graph"));
+    // a target is the fourth way to say what to copy, and it takes the tool lists of --manifest
+    let asked = parse_args(&args(&["ci:push", "--dry"])).unwrap();
+    assert_eq!((asked.target.as_deref(), asked.dry, asked.all, asked.manifests.len()), (Some("ci:push"), true, false, 0));
+    let asked = parse_args(&args(&["--max-mb", "5", "ci", "--manifest", "a.json", "--manifest", "b.json"])).unwrap();
+    assert_eq!((asked.target.as_deref(), asked.manifests.as_slice(), asked.max_mb), (Some("ci"), ["a.json".to_string(), "b.json".to_string()].as_slice(), Some(5)));
+    assert_eq!(parse_args(&args(&["ci.yml"])).unwrap().target.as_deref(), Some("ci.yml"));
+    assert!(parse_args(&args(&["ci:push", "--all"])).unwrap_err().contains("one of --all"));
+    assert!(parse_args(&args(&["ci:push", "--lock", "x"])).unwrap_err().contains("one of --all"));
+    assert!(parse_args(&args(&["ci:push", "ci:pr"])).unwrap_err().contains("one target"));
+    assert!(parse_args(&args(&["--all", "--manifest", "m.json"])).unwrap_err().contains("--manifest names the tool list"));
 }
 
 #[test]
@@ -627,7 +706,8 @@ fn the_help_row_of_pull_accepts_its_forms_and_refuses_other_flags() {
     use crate::cache_help::validate;
     assert!(validate("pull", &args(&["--all", "--dry"])).is_ok());
     assert!(validate("pull", &args(&["--lock", "Cargo.lock", "--max-mb", "10", "--dir", "D"])).is_ok());
-    assert!(validate("pull", &args(&["--all", "extra"])).is_err());
+    assert!(validate("pull", &args(&["ci:push", "--dry", "--manifest", "tools.json"])).is_ok());
+    assert!(validate("pull", &args(&["ci:push", "ci:pr"])).is_err());
     assert!(validate("pull", &args(&["--url", "U"])).is_err());
 }
 

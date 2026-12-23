@@ -249,8 +249,32 @@ fn a_folder_of_before_gets_its_file_once_and_keeps_the_old_one() {
     let second = super::read(folder, NOW, &Limits::default()).unwrap();
     assert!(second.made.is_none() && second.old_beside);
     assert_eq!(second.signed, first.signed);
-    fs::write(folder.join(OLD_FILE), "broken").unwrap();
-    assert!(super::read(folder, NOW, &Limits::default()).is_ok(), "the old file is not read any more");
+    // an old file of before the new one is only named, whatever it says
+    let at = |name: &str, seconds: u64| {
+        let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + seconds);
+        fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(time).unwrap();
+    };
+    let write_old = |text: &str, seconds: u64| {
+        fs::write(folder.join(OLD_FILE), text).unwrap();
+        at(OLD_FILE, seconds);
+    };
+    at(FILE, 100);
+    write_old("broken", 50);
+    assert!(super::read(folder, NOW, &Limits::default()).unwrap().old_beside, "the old file is not read any more");
+    // one that was changed later and says the same is named too
+    write_old(&format!("{toml}# a comment\n"), 200);
+    assert!(super::read(folder, NOW, &Limits::default()).unwrap().old_beside);
+    // a rule that is written into it later is not lost without a word
+    write_old(&toml.replace("hosts = [\"t.test\"]", "hosts = [\"t.test\", \"www.t.test\"]"), 200);
+    let lost = super::read(folder, NOW, &Limits::default()).unwrap_err();
+    assert_eq!(lost.code, "sdt-two-files");
+    assert!(lost.detail.contains("only sdt.toml has `hosts = ") && lost.detail.contains("www.t.test") && lost.detail.ends_with("write the change there and remove sdt.toml"), "{lost}");
+    write_old("broken", 200);
+    let broken = super::read(folder, NOW, &Limits::default()).unwrap_err();
+    assert!(broken.code == "sdt-two-files" && broken.detail.contains("cannot be read"), "{broken}");
+    // the new file was changed after that: it is the file of the site
+    at(FILE, 300);
+    assert!(super::read(folder, NOW, &Limits::default()).is_ok());
 }
 
 #[test]

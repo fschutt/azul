@@ -235,7 +235,7 @@ pub(crate) fn tick(s: &mut MeetState) -> bool {
     // The clock of the start page and of the call shows the minute.
     let minute = wall_ms() / 60_000;
     let in_call = ui_screen(s) == ui::UiScreen::Call;
-    let mut changed = false;
+    let mut changed = mic_state::tick(s);
     let mut speaking = Vec::new();
     if in_call {
         if s.mic_level >= VOICE_LEVEL {
