@@ -154,6 +154,8 @@ pub enum Refused {
     OtherOrigin,
     /// It is the list of another network.
     OtherNetwork(String),
+    /// The file of the list was taken away here, so this server has left the network. Only the owner brings it back ([`crate::kept::Kept::offer`]).
+    NoNetwork,
     /// The one that is held is newer.
     Older { serial: u64, held: u64 },
     /// The owner signs with keys of suite 3, and these are others.
@@ -169,6 +171,7 @@ impl fmt::Display for Refused {
             Refused::NotSigned => out.write_str("the list of servers is not signed by the owner"),
             Refused::OtherOrigin => out.write_str("this is the list of another network with the same name: one from before, or it was founded twice"),
             Refused::OtherNetwork(name) => write!(out, "this is the list of the network {name}"),
+            Refused::NoNetwork => out.write_str("this server has left the network"),
             Refused::Older { serial, held } => write!(out, "the list of servers has the number {serial}, and number {held} is here already"),
             Refused::OtherSuite => out.write_str("the owner signs a list of servers with keys of suite 3"),
             Refused::NotMade(error) => write!(out, "the list of servers could not be signed: {error}"),

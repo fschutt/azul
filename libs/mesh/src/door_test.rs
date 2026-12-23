@@ -33,14 +33,14 @@ fn strangers_find_a_limit_for_each_address_and_in_all_and_servers_still_get_in()
         places.push(door.enter(at(&format!("192.0.2.{last}"))).unwrap());
     }
     assert!(matches!(door.enter(at("192.0.2.200")), Err(Full::Strangers)));
-    assert!(matches!(door.enter(Caller::NotKnown), Err(Full::Strangers)));
+    places.extend((0..MOST_NOT_KNOWN).map(|_| door.enter(Caller::NotKnown).unwrap()));
+    assert!(matches!(door.enter(Caller::NotKnown), Err(Full::Strangers)), "over relays there are other places, and an end as well");
     // The server a from its two addresses.
     places.extend((0..MOST_FROM_SERVER).map(|number| door.enter(at(if number % 2 == 0 { "203.0.113.10" } else { "203.0.113.11" })).unwrap()));
     assert!(matches!(door.enter(at("203.0.113.11")), Err(Full::ThisAddress)), "it counts as one server");
-    assert_eq!(door.count(), MOST_STRANGERS + MOST_FROM_SERVER);
-    // Three servers and the strangers take every place, and the fourth one gets in all the same, once.
-    places.extend((0..MOST_FROM_SERVER).map(|_| door.enter(at("203.0.113.12")).unwrap()));
-    places.extend((0..MOST - MOST_STRANGERS - 2 * MOST_FROM_SERVER).map(|_| door.enter(at("203.0.113.13")).unwrap()));
+    assert_eq!(door.count(), MOST_STRANGERS + MOST_NOT_KNOWN + MOST_FROM_SERVER);
+    // All others take every place, and the server that comes last gets in all the same, once.
+    places.extend((0..MOST - MOST_STRANGERS - MOST_NOT_KNOWN - MOST_FROM_SERVER).map(|_| door.enter(at("203.0.113.13")).unwrap()));
     assert_eq!(door.count(), MOST);
     assert!(matches!(door.enter(at("203.0.113.13")), Err(Full::All)));
     places.push(door.enter(at("203.0.113.14")).unwrap());
@@ -66,10 +66,19 @@ fn a_server_that_proved_itself_once_is_no_stranger_there() {
     let door = door(&kept);
     let at = |last: u8| Caller::At(IpAddr::from([198, 51, 100, last]));
     door.enter(at(1)).unwrap().proved("main", &id(1));
+    // It proves itself again and again, and is remembered from the last time on.
+    let first = lock(&door.0.proved).values().next().unwrap().2;
+    door.enter(at(1)).unwrap().proved("main", &id(1));
+    assert!(lock(&door.0.proved).values().next().unwrap().2 > first);
     door.enter(at(2)).unwrap().proved("main", &id(9));
     let _strangers: Vec<Place> = (0..MOST_STRANGERS as u8).map(|number| door.enter(at(100 + number)).unwrap()).collect();
     assert!(door.enter(at(1)).is_ok());
     assert!(matches!(door.enter(at(2)), Err(Full::Strangers)), "whoever is no member is not remembered as one");
+    // Somebody behind the same router takes all its places, and it still gets in from the address in the list.
+    let _others: Vec<Place> = (0..MOST_FROM_SERVER).map(|_| door.enter(at(1)).unwrap()).collect();
+    assert!(matches!(door.enter(at(1)), Err(Full::ThisAddress)));
+    let _listed = door.enter(Caller::At("203.0.113.10".parse().unwrap())).unwrap();
+    assert!(matches!(door.enter(Caller::At("203.0.113.10".parse().unwrap())), Err(Full::ThisAddress)));
     // It moves about, and only its last places count.
     drop(door);
     let door = help_door(&kept);
@@ -82,5 +91,5 @@ fn a_server_that_proved_itself_once_is_no_stranger_there() {
         Ok::<(), std::convert::Infallible>(())
     });
     drop(change.unwrap());
-    assert!(matches!(door.from(at(5)), Source::Stranger(_)), "taken out, it is a stranger there");
+    assert!(matches!(door.from(at(5)), (Source::Stranger(_), Some(_))), "taken out, it is a stranger there");
 }
