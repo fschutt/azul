@@ -219,7 +219,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Advanced is open: the runs it takes, the secrets, who may send runs, Back to the defaults and Save"
+        "text": "SHOT Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save"
       },
       {
         "op": "take_screenshot"

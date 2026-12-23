@@ -1906,9 +1906,9 @@ azworkspace-runner-secrets = Secrets its runs get
 azworkspace-runner-secrets-every = All that azci.json names and the machine approved
 azworkspace-runner-senders = Who may send runs
 azworkspace-runner-senders-every = Every machine of the network
-azworkspace-runner-defaults = Back to the defaults
+azworkspace-runner-defaults = Back to defaults
 azworkspace-runner-is-default = These are the defaults.
-azworkspace-runner-nothing-new = Nothing changed.
+azworkspace-runner-nothing-new = Nothing changed
 azworkspace-runner-follows-defaults = Follows the defaults
 azworkspace-runner-follows = Follows version { $version }
 azworkspace-runner-follows-since = Follows version { $version } since { $day }, { $clock }
@@ -4748,7 +4748,7 @@ azworkspace-outside-hosts-old-version = Old version
 azworkspace-outside-hosts-sign-in = No login
 azworkspace-outside-hosts-not-tls = Not HTTPS
 azworkspace-outside-hosts-other-name = HTTPS for another host
-azworkspace-ask-outside-title = Remove the mail server?
+azworkspace-ask-outside-title = Remove mail server?
 azworkspace-ask-outside = { $site } sends no mails any more.
 
 # ---- questions before something that cannot be taken back, and what was missing (21 December) ----
