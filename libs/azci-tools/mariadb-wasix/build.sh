@@ -27,15 +27,16 @@ tools)
   mkdir -p "$H/lib" "$L/lib" "$L/include"
   gcc -O2 -c "$HERE/compat/readline.c" -o "$H/readline.o"; ar rcs "$H/lib/libmariadbline.a" "$H/readline.o"
   wasixcc -O2 -pthread -c "$HERE/compat/readline.c" -o "$L/readline.o"; wasixar rcs "$L/lib/libmariadbline.a" "$L/readline.o"
+  O="$(folder openssl-)"; OFF_SSL=(no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console --libdir=lib --openssldir=/etc/ssl)
   # the programs that the build itself runs, for this machine
+  (mkdir -p "$O/host" && cd "$O/host" && run host-openssl ../config "${OFF_SSL[@]}" --prefix="$H" && run host-openssl-make make -j"$J" build_libs && run host-openssl-install make install_dev)
   P="$(folder pcre2-)"
   (cd "$P" && mkdir -p host wasm && cd host && run host-pcre2 ../configure --prefix="$H" --disable-shared --disable-pcre2-16 && run host-pcre2-make make -j"$J" install-libLTLIBRARIES install-nodist_includeHEADERS install-includeHEADERS)
-  run host-configure cmake -S "$SRC" -B "$H/build" "${COMMON[@]}" -DWITH_SSL=bundled -DWITH_PCRE=system -DPCRE_LIBRARY_DIRS="$H/lib" -DPCRE2_INCLUDE_DIR="$H/include" -DCMAKE_EXE_LINKER_FLAGS="-L$H/lib"
+  run host-configure cmake -S "$SRC" -B "$H/build" "${COMMON[@]}" -DWITH_SSL="$H" -DWITH_PCRE=system -DPCRE_LIBRARY_DIRS="$H/lib" -DPCRE2_INCLUDE_DIR="$H/include" -DCMAKE_EXE_LINKER_FLAGS="-L$H/lib"
   run host-programs make -C "$H/build" -j"$J" import_executables
   (cd "$P/wasm" && CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread" run pcre2 ../configure --host=wasm32-unknown-none --prefix="$L" --disable-shared --disable-jit && run pcre2-make make -j"$J" install-libLTLIBRARIES install-nodist_includeHEADERS install-includeHEADERS)
   # OpenSSL as for postgresql-wasix
-  cd "$(folder openssl-)" && run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-tests no-apps no-docs no-secure-memory no-afalgeng no-async \
-    no-dgram no-dtls no-quic no-ui-console --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
+  cd "$O" && run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm "${OFF_SSL[@]}" --prefix="$L" CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -g0 -pthread -ffile-prefix-map=$TOP=."
   run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
   ;;
 configure)
