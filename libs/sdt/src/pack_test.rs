@@ -1019,8 +1019,10 @@ fn an_entry_of_pages_that_never_counts_is_a_warning() {
 struct Runtime(&'static str);
 
 impl ForBrowser for Runtime {
-    fn add(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked], _: &Limits) -> Result<Added> {
+    fn add(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked], sizes: &BTreeMap<String, u64>, _: &Limits) -> Result<Added> {
         assert!(meta.web.php_in_browser() && files.iter().any(|file| file.path == "/index.php"));
+        let tagged = browser_check::insert(b"<head></head>", START_TAG, b"/_azl/start.js").unwrap().len() as u64;
+        assert!(sizes["/about.html"] >= tagged, "PHP in the browser reads the page as it goes out: {sizes:?}");
         let bytes = b"php".repeat(400);
         Ok(Added { files: vec![Extra { path: self.0.to_string(), br: Some(brotli_bytes(&bytes)?), bytes }], warnings: vec!["a word".to_string()], prepend: Some("/app/_azl/prepend.php".to_string()) })
     }
