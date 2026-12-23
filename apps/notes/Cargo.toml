@@ -26,6 +26,8 @@ azlin-storage = { path = "../../libs/storage" }
 azlin-pim = { path = "../../libs/pim" }
 # The skeleton the Azlin apps share: args, data root, settings file and page, About, shortcuts.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# Several people in one page: the merge, the connections, the Share sheet.
+azlin-together-ui = { path = "../../libs/together-ui" }
 # The import of other services' export files, with its window.
 azlin-importer = { path = "../../libs/importer", features = ["ui"] }
 # The same features azul-layout, AzDrive and AzMail build chrono with: the list's local dates.

@@ -20,6 +20,8 @@ azlin-together = { path = "../together" }
 azlin-space-kit = { path = "../space-kit" }
 azlin-room-core = { path = "../room-core" }
 azlin-storage = { path = "../storage" }
+# The system's keyring behind its gate, for the keys of this device in such a document.
+azlin-storage-azul = { path = "../storage-azul" }
 # A place (endpoint id and relay) as the ticket azul's endpoint dials.
 iroh-tickets = "1.0"
 iroh-base = "1"

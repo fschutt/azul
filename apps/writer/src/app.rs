@@ -243,7 +243,7 @@ pub struct AppState {
     /// The jobs that write Word files (`crate::exporting`), until their results arrive.
     pub exporting: Vec<JobId>,
     /// The documents that are open with others, and the Share sheet (`crate::together`).
-    pub shared: crate::together::Shared,
+    pub shared: azlin_together_ui::program::WithOthers,
     /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
     pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
 }
@@ -335,7 +335,7 @@ impl AppState {
             opening: Vec::new(),
             next_opening: 0,
             exporting: Vec::new(),
-            shared: crate::together::Shared::default(),
+            shared: azlin_together_ui::program::WithOthers::default(),
             password_ask: None,
         }
     }

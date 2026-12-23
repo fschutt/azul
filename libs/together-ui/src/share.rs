@@ -52,8 +52,6 @@ pub struct Share {
 /// A program with a Share sheet.
 pub trait ShareHost: Sized + 'static {
     fn share(&mut self) -> &mut Share;
-    /// The document the sheet is for, when it is open with others.
-    fn live(&mut self) -> Option<&mut LiveDoc>;
     fn act(&mut self, info: &mut CallbackInfo, app: &RefAny, act: Act) -> Update;
 }
 
@@ -215,12 +213,6 @@ pub fn sheet<S: ShareHost>(share: &Share, live: Option<&LiveDoc>, is_guest: bool
 /// The key of that sentence.
 pub fn typed_link(share: &Share) -> Result<Invite, &'static str> {
     Invite::read(&share.typed).ok_or("azshare-no-link")
-}
-
-/// A resource of an app with the sheet's words behind its own.
-#[must_use]
-pub fn with_words(tag: &str, own: &str) -> String {
-    format!("{own}\n{}", if tag == "de" { DE } else { EN })
 }
 
 /// The sheet's words in English.

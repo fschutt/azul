@@ -159,9 +159,9 @@ fn a_file_above_the_cap_is_refused_with_a_sentence_that_names_both_sizes() {
 fn the_command_collaboration_opens_the_share_sheet_and_closes_it() {
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
-    assert_eq!(crate::together::toggle_sheet(&mut st), Update::RefreshDom);
+    assert_eq!(azlin_together_ui::program::toggle_sheet(&mut st), Update::RefreshDom);
     assert!(st.shared.share.open);
-    assert_eq!(crate::together::toggle_sheet(&mut st), Update::RefreshDom);
+    assert_eq!(azlin_together_ui::program::toggle_sheet(&mut st), Update::RefreshDom);
     assert!(!st.shared.share.open);
     assert!(!st.open[0].collab, "a sheet that was looked at shares nothing");
 }

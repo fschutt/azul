@@ -142,6 +142,7 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
         return TimerCallbackReturn::continue_unchanged();
     };
     let state = &mut *guard;
+    azlin_together_ui::program::follow(state, &mut info.callback_info, &app);
     let pause = StdDuration::from_millis(state.settings.autosave_ms);
     let retry = state.retry_at.is_some_and(|at| Instant::now() >= at);
     let due = retry || state.last_edit.is_some_and(|t| t.elapsed() >= pause);
