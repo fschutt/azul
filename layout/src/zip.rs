@@ -308,25 +308,27 @@ pub struct ZipFile {
 pub(crate) enum PathRefusal {
     /// It has a NUL byte.
     Nul,
-    /// It starts at a root or a drive.
+    /// It starts at a root, or a component of it at a drive.
     Absolute,
     /// It has a component `..`.
     LeavesTheFolder,
 }
 
 /// The components of a path below a folder, whichever separator it is written with (empty ones and
-/// `.` are left out), or why it is no such path. `a..b.txt` is a name like any other.
+/// `.` are left out), or why it is no such path. `a..b.txt` is a name like any other. A drive counts
+/// in every component: on Windows `x:y` leaves the folder that it is pushed onto.
 pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
     if path.contains('\0') {
         return Err(PathRefusal::Nul);
     }
-    let bytes = path.as_bytes();
-    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    if drive || path.starts_with(['/', '\\']) {
+    if path.starts_with(['/', '\\']) {
         return Err(PathRefusal::Absolute);
     }
     let mut components = Vec::new();
     for part in path.split(['/', '\\']) {
+        if matches!(part.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+            return Err(PathRefusal::Absolute);
+        }
         match part {
             "" | "." => {}
             // Windows drops the spaces and dots a name ends with: `.. ` is `..` there.
@@ -342,12 +344,14 @@ pub(crate) fn components_below(path: &str) -> Result<Vec<&str>, PathRefusal> {
 /// Unpacks one entry, at most `room` bytes of it. The bytes are counted as they come: the size an
 /// archive states (`stated`) is its own word, and ten stated bytes may be ten gigabytes of zeros.
 /// Nothing is reserved on that word either, and what is handed out holds no more than its bytes.
+/// `unpacked` grows by what was unpacked, of an entry that fails too: the work is done all the same.
 #[cfg(feature = "zip")]
 fn unpack(
     entry: &mut impl std::io::Read,
     path: &str,
     stated: u64,
     room: u64,
+    unpacked: &mut u64,
 ) -> Result<Vec<u8>, ZipReadError> {
     use std::io::Read;
 
@@ -356,10 +360,10 @@ fn unpack(
         return Err(too_large(stated));
     }
     let mut contents = Vec::new();
-    let size = entry
-        .take(room.saturating_add(1))
-        .read_to_end(&mut contents)
-        .map_err(|e| ZipReadError::IoError(e.to_string()))? as u64;
+    let read = entry.take(room.saturating_add(1)).read_to_end(&mut contents);
+    let size = contents.len() as u64;
+    *unpacked = unpacked.saturating_add(size);
+    read.map_err(|e| ZipReadError::IoError(e.to_string()))?;
     if size > room {
         return Err(too_large(size));
     }
@@ -428,9 +432,7 @@ impl<R: std::io::Read + std::io::Seek> ZipReader<R> {
             return Ok(Vec::new());
         }
         let stated = file.size();
-        let contents = unpack(&mut file, path, stated, room)?;
-        self.unpacked = self.unpacked.saturating_add(contents.len() as u64);
-        Ok(contents)
+        unpack(&mut file, path, stated, room, &mut self.unpacked)
     }
 }
 
@@ -1793,6 +1795,7 @@ mod autotest_generated {
             ("..hidden/x", vec!["..hidden", "x"]),
             ("./a//b/", vec!["a", "b"]),
             ("a\\b.txt", vec!["a", "b.txt"]),
+            ("10:30 notes/ab:c", vec!["10:30 notes", "ab:c"]),
             ("", vec![]),
         ] {
             assert_eq!(components_below(path), Ok(components), "{path:?}");
@@ -1806,6 +1809,8 @@ mod autotest_generated {
             ("\\\\server\\share", PathRefusal::Absolute),
             ("C:\\Windows", PathRefusal::Absolute),
             ("c:x", PathRefusal::Absolute),
+            ("a/c:x", PathRefusal::Absolute),
+            ("a\\b/C:\\Windows", PathRefusal::Absolute),
             ("a\0b", PathRefusal::Nul),
         ] {
             assert_eq!(components_below(path), Err(why), "{path:?}");
@@ -2058,13 +2063,18 @@ mod autotest_generated {
             Err(ZipReadError::FileTooLarge { path: "zeros".to_string(), size, max_size: 1000 })
         };
         let mut zeros = std::io::repeat(0).take(10_000_000);
-        assert_eq!(unpack(&mut zeros, "zeros", 10, 1000), refused(1001));
+        let mut unpacked = 5;
+        assert_eq!(unpack(&mut zeros, "zeros", 10, 1000, &mut unpacked), refused(1001));
         assert_eq!(zeros.limit(), 10_000_000 - 1001, "one byte over the limit is read, and no more");
-        assert_eq!(unpack(&mut zeros, "zeros", 2000, 1000), refused(2000));
+        assert_eq!(unpack(&mut zeros, "zeros", 2000, 1000, &mut unpacked), refused(2000));
         assert_eq!(zeros.limit(), 10_000_000 - 1001, "nothing is read of an entry that says too much");
-        assert_eq!(unpack(&mut std::io::repeat(0).take(1000), "zeros", 10, 1000), Ok(vec![0; 1000]));
+        assert_eq!(unpacked, 5 + 1001, "what was unpacked of a refused entry counts");
+        let mut thousand = std::io::repeat(0).take(1000);
+        assert_eq!(unpack(&mut thousand, "zeros", 10, 1000, &mut unpacked), Ok(vec![0; 1000]));
         // No limit at all is no limit of zero.
-        assert_eq!(unpack(&mut std::io::repeat(0).take(1000), "zeros", 10, u64::MAX), Ok(vec![0; 1000]));
+        let mut thousand = std::io::repeat(0).take(1000);
+        assert_eq!(unpack(&mut thousand, "zeros", 10, u64::MAX, &mut unpacked), Ok(vec![0; 1000]));
+        assert_eq!(unpacked, 5 + 1001 + 2000);
     }
 
     /// Room that is not counted would be a hole in the limit of all entries together: an entry that says a
@@ -2072,7 +2082,29 @@ mod autotest_generated {
     #[cfg(feature = "zip")]
     #[test]
     fn an_entry_holds_no_more_room_than_its_bytes() {
-        assert_eq!(unpack(&mut std::io::empty(), "x", 1 << 20, u64::MAX).unwrap().capacity(), 0);
+        assert_eq!(unpack(&mut std::io::empty(), "x", 1 << 20, u64::MAX, &mut 0).unwrap().capacity(), 0);
+    }
+
+    /// Who leaves out a broken entry and goes on (an icon pack, a pack of translations) comes to the limit
+    /// of all entries too: an entry with a wrong checksum is unpacked like any other.
+    #[cfg(feature = "zip")]
+    #[test]
+    fn a_broken_entry_counts_toward_the_limit_of_all() {
+        let mut bytes = build((0..20).map(|i| ZipFileEntry::file(format!("{i}"), vec![0; 1000])).collect());
+        let records: Vec<usize> =
+            (0..bytes.len() - 4).filter(|at| bytes[*at..].starts_with(b"PK\x01\x02")).collect();
+        assert_eq!(records.len(), 20, "one record of the directory for each entry");
+        for at in records {
+            bytes[at + 16] ^= 0xff; // the checksum
+        }
+        let config = ZipReadConfig::new().with_max_total_size(5000);
+        let mut archive = ZipReader::open(std::io::Cursor::new(&bytes[..]), &config).unwrap();
+        for index in 0..20 {
+            let refusal = archive.contents(index, "x").expect_err("a wrong checksum");
+            let too_large = matches!(refusal, ZipReadError::FileTooLarge { .. });
+            assert_eq!(too_large, index >= 5, "entry {index}: {refusal}");
+        }
+        assert_eq!(archive.unpacked, 5000);
     }
 
     /// The entries of an archive have one limit together, and their number has one.
