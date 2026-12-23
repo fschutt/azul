@@ -1,0 +1,5 @@
+<h1><%= config.title %></h1>
+<% page.posts.each(function (post) { %>
+<h2><a href="<%- url_for(post.path) %>"><%= post.title %></a></h2>
+<%- post.content %>
+<% }) %>

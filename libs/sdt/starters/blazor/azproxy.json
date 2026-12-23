@@ -1,0 +1,9 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
+  "package": { "root": "output/wwwroot" },
+  "routes": { "index": ["index.html"] },
+  "rewrites": [{ "from": "/*", "to": "/index.html", "only_if_missing": true }],
+  "cache": [{ "match": "/index.html", "ttl": "0", "revalidate": true }],
+  "optimize": { "variants": ["br", "gzip"], "hashed_names": "detect" }
+}

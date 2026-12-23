@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "types": [], "rootDir": "./src" },
+  "files": ["src/main.ts", "src/main.server.ts"],
+  "include": ["src/app/pages/**/*.page.ts"]
+}

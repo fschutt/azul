@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>{{ config.title }}</h1>
+{% for page in section.pages %}
+<h2><a href="{{ page.path }}">{{ page.title }}</a></h2>
+{{ page.content | safe }}
+{% endfor %}
+{% endblock %}
