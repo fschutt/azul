@@ -18,8 +18,9 @@ use azworkspace_core::{
     dns_writer::{CloudflareWriter, DnsWriter, Wanted, WriteReport},
     limits::Limits,
     presets::{self, Api, DnsHost, Preset},
-    providers::{self, ProviderId, ProviderWriter, SavedKey, Site, SystemPace},
+    providers::{self, ProviderId, ProviderWriter, SavedKey, Site},
     stalwart_plan::Secret,
+    timing::SystemPace,
     words::Words,
 };
 

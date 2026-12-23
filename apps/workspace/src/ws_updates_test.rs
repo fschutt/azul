@@ -105,7 +105,7 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     assert_eq!(crate::install_way(&m), crate::InstallWay::Blocked("azworkspace-ready-no-key"));
     let overview = crate::ws_overview::page(&m, &RefAny::new(0u8), &[]);
     assert!(!has_id(&overview, "workspace-install-card"));
-    m.updates.allow_unsigned = true;
+    m.updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true}}"#).0.updates;
     assert_eq!(crate::install_way(&m), crate::InstallWay::Blocked("azworkspace-ready-no-source"));
     m.updates.manifest_url = Some("https://example.org/updates.json".to_string());
     assert_eq!(crate::install_way(&m), crate::InstallWay::Open);

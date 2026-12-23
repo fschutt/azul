@@ -1429,8 +1429,7 @@ pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
             m.apps.clear();
             m.ws.updates_ready = 0;
             // a computer that can fetch: a build without the update key offers no install
-            m.updates.allow_unsigned = true;
-            m.updates.manifest_url = Some("https://example.org/updates.json".to_string());
+            m.updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/updates.json"}}"#).0.updates;
             if name == "install-open" {
                 crate::wizard::open(m);
             }
