@@ -762,6 +762,9 @@ const DIFFICULT_TYPE_MODULES: &[(&str, &str)] = &[
     // `SystemSound` beside `SystemStyle` in css, and it is an audio vocabulary. Spelled in
     // full: a "System" prefix would capture `SystemStyle`, `SystemColors` and the rest.
     ("SystemSound", "audio"),
+    // Whether the controls ask for theirs by themselves (`CallbackInfo::set_widget_sounds`): "Widget" would file it with the
+    // widgets.
+    ("WidgetSounds", "audio"),
     // The display's own hardware as a phone reports it (`LayoutCallbackInfo::get_display_features`):
     // the cutouts, the rounded corners, the system bars and the fingerprint sensor, with the
     // window flags that hide a bar and the simulated phone that stands in for them. Window
@@ -2077,6 +2080,7 @@ mod tests {
         // the system sounds sit with the audio types, and the override does not capture the
         // style types whose name starts the same way
         assert_eq!(difficult_type_module("SystemSound"), Some("audio"));
+        assert_eq!(difficult_type_module("WidgetSounds"), Some("audio"));
         assert_eq!(difficult_type_module("SystemStyle"), None);
         assert_eq!(difficult_type_module("EchoCanceller"), Some("audio"));
         assert_eq!(difficult_type_module("MediaType"), None);

@@ -1190,10 +1190,16 @@ pub enum CallbackChange {
     /// the shell drains it at the end of the outermost pass.
     PlaySound {
         sound: azul_core::sound::SystemSound,
+        /// The app, or a widget that sounds by itself.
+        asked_by: azul_core::sound::SoundAskedBy,
     },
     /// Mute or unmute every sound the app asks for. APPENDED.
     SetSoundsMuted {
         muted: bool,
+    },
+    /// Whether the controls make sounds by themselves.
+    SetWidgetSounds {
+        sounds: azul_core::sound::WidgetSounds,
     },
     /// Replace the marks under an editing host's text ([`crate::text_marks`]). APPENDED.
     SetTextMarks {
@@ -7470,7 +7476,20 @@ impl CallbackInfo {
     ///
     /// * `sound` - Sound parameter (`SystemSound`, passed as `SystemSound`).
     pub fn play_system_sound(&mut self, sound: azul_core::sound::SystemSound) {
-        self.push_change(CallbackChange::PlaySound { sound });
+        self.push_change(CallbackChange::PlaySound {
+            sound,
+            asked_by: azul_core::sound::SoundAskedBy::App,
+        });
+    }
+
+    /// A widget's own sound, which no app asked for: the step of a slider, a message of its kind. It is heard where the
+    /// app's [`WidgetSounds`](azul_core::sound::WidgetSounds) says so. The click of a control needs no call
+    /// ([`crate::control_sounds`]).
+    pub(crate) fn play_control_sound(&mut self, sound: azul_core::sound::SystemSound) {
+        self.push_change(CallbackChange::PlaySound {
+            sound,
+            asked_by: azul_core::sound::SoundAskedBy::Control,
+        });
     }
 
     /// Mutes (`true`) or unmutes sounds queued via `play_system_sound` for kiosks, tests, and screen recordings.
@@ -7482,6 +7501,18 @@ impl CallbackInfo {
     /// * `muted` - Boolean flag controlling `muted` (`true` or `false`).
     pub fn set_sounds_muted(&mut self, muted: bool) {
         self.push_change(CallbackChange::SetSoundsMuted { muted });
+    }
+
+    /// Sets whether buttons, switches, sliders, menus and messages make their sounds by themselves, in every window of the app.
+    ///
+    /// - `Native` (the default) does what the platform's own toolkit does; `On` asks for every sound, `Off` for none.
+    /// - The system's own switches ("Touch sounds", ringer mode) still apply, and `play_system_sound` is not affected.
+    ///
+    /// # Arguments
+    ///
+    /// * `sounds` - Sounds parameter (`WidgetSounds`, passed as `WidgetSounds`).
+    pub fn set_widget_sounds(&mut self, sounds: azul_core::sound::WidgetSounds) {
+        self.push_change(CallbackChange::SetWidgetSounds { sounds });
     }
 
     /// Returns the active route for `play_system_sound` (e.g. `system:android:FX_KEY_CLICK`, `ringtone:android:notification`, `media-action:android:SHUTTER_CLICK`, `haptic:Selection`, or `none:<reason>` such as `none:no-system-route`, `none:app-muted`, or `none:os:input-feedback-sounds-off`).

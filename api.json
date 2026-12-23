@@ -32126,6 +32126,28 @@
                                 },
                                 "fn_body": "object.set_sounds_muted(muted)"
                             },
+                            "set_widget_sounds": {
+                                "doc": [
+                                    "Sets whether buttons, switches, sliders, menus and messages make their sounds by themselves, in every window of the app.",
+                                    "",
+                                    "- `Native` (the default) does what the platform's own toolkit does; `On` asks for every sound, `Off` for none.",
+                                    "- The system's own switches (\"Touch sounds\", ringer mode) still apply, and `play_system_sound` is not affected."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "sounds": "WidgetSounds"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "sounds": [
+                                        "Sounds parameter (`WidgetSounds`, passed as `WidgetSounds`)."
+                                    ]
+                                },
+                                "fn_body": "object.set_widget_sounds(sounds)"
+                            },
                             "get_sound_route": {
                                 "doc": [
                                     "Returns the active route for `play_system_sound` (e.g. `system:android:FX_KEY_CLICK`, `ringtone:android:notification`, `media-action:android:SHUTTER_CLICK`, `haptic:Selection`, or `none:<reason>` such as `none:no-system-route`, `none:app-muted`, or `none:os:input-feedback-sounds-off`)."
@@ -281640,6 +281662,47 @@
                                     "doc": [
                                         "An audio output opened: false in a headless run without the synthetic sink, and on a",
                                         "machine without an output device (`AudioPlayer::error_message` says why)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "WidgetSounds": {
+                        "doc": [
+                            "Whether widgets make sounds of their own accord (what a button does when it is clicked).",
+                            "",
+                            "It does not affect a sound the app asks for with `play_system_sound`: an explicit request is",
+                            "the app's own decision."
+                        ],
+                        "external": "azul_core::sound::WidgetSounds",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Native": {
+                                    "doc": [
+                                        "The platform's own toolkit's habit: Android clicks when \"Touch sounds\" is on, a switch and a",
+                                        "tab give a tap on iOS, a message box has its sound on Windows. Everything else is silent."
+                                    ]
+                                },
+                                "On": {
+                                    "doc": [
+                                        "Widgets always ask for their sounds; the OS switches still apply."
+                                    ]
+                                },
+                                "Off": {
+                                    "doc": [
+                                        "Widgets never make a sound."
                                     ]
                                 }
                             }

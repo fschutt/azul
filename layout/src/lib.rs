@@ -646,6 +646,9 @@ pub mod rich_blocks;
 /// blocks.
 #[cfg(feature = "text_layout")]
 pub mod paste_html;
+/// The sounds of a control that is pressed and of a menu that opens or closes.
+#[cfg(feature = "text_layout")]
+pub mod control_sounds;
 /// The caret and the selection of an editor the focus went away from.
 #[cfg(feature = "text_layout")]
 pub mod left_editing;

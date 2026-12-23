@@ -4118,6 +4118,7 @@ pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("WebViewStorage", "window"),
     ("WhiteSpaceInComponentNameError", "error"),
     ("WhiteSpaceInComponentTypeError", "error"),
+    ("WidgetSounds", "audio"),
     ("Widows", "css"),
     ("WidowsParseErrorOwned", "css"),
     ("WidowsValue", "css"),

@@ -7224,15 +7224,21 @@ pub trait PlatformWindow {
                 }
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::PlaySound { sound } => {
+            CallbackChange::PlaySound { sound, asked_by } => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    lw.sound_manager.play(*sound);
+                    lw.sound_manager.play_asked_by(*asked_by, *sound);
                 }
                 ProcessEventResult::DoNothing
             }
             CallbackChange::SetSoundsMuted { muted } => {
                 if let Some(lw) = self.get_layout_window_mut() {
                     lw.sound_manager.set_muted(*muted);
+                }
+                ProcessEventResult::DoNothing
+            }
+            CallbackChange::SetWidgetSounds { sounds } => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.sound_manager.set_widget_sounds(*sounds);
                 }
                 ProcessEventResult::DoNothing
             }
@@ -8191,6 +8197,10 @@ pub trait PlatformWindow {
             id::NodeId,
             styled_dom::NodeHierarchyItem,
         };
+
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.sound_the_press(events);
+        }
 
         // Handle `-azul-app-region: drag` (window drag on DragStart, maximize toggle on DoubleClick,
         // or transient tear-off drag inside `<transient-window>`).
@@ -9609,6 +9619,9 @@ pub trait PlatformWindow {
                 let _ = self.apply_user_change(change);
             }
         }
+
+        // A menu this layout opened, a message that appeared: no event pass follows a layout to play their sounds.
+        self.drain_system_sounds();
 
         any_refresh
     }
