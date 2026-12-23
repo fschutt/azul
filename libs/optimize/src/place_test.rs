@@ -204,9 +204,12 @@ fn a_tiff_whose_directory_stands_last_loses_the_numbers_too() {
             }
             other => panic!("{other:?}"),
         }
-        // A directory that is none: the picture stays.
+        // A directory that is none: the picture stays, and nothing points to it any more.
         for gps in [46, 60, 99] {
-            assert_eq!(take_out(&tiff(little, gps, 3, 0)), Place::Unclear(None), "{gps}");
+            match take_out(&tiff(little, gps, 3, 0)) {
+                Place::Unclear(Some(out)) => assert_eq!((&out[8..100], &out[100..102]), (&tiff(little, gps, 3, 0)[8..100], &[0, 0][..]), "{gps}"),
+                other => panic!("{gps}: {other:?}"),
+            }
         }
         // A value that is longer than any: the picture stays, and the owner hears of it.
         assert!(matches!(take_out(&[tiff(little, 32, 1000, 0), vec![9; 9000]].concat()), Place::Unclear(Some(out)) if out[46..100] == [9; 54]));
@@ -245,6 +248,8 @@ fn drones_and_other_programs_write_it_in_their_own_way() {
     let photo = |lat: &str| format!("\u{ff}<x drone-dji:GpsLatitude = \"{lat}\" drone-dji:RelativeAltitude='{lat}' tiff:Make=\"DJI\"><Camera:Longitude>{lat}</Camera:Longitude></x>").into_bytes();
     let of = |lat: &str| [b"GIF89a".to_vec(), photo(lat)].concat();
     assert_eq!(take_out(&of("+48.1")), Place::TakenOut(of("     ")));
+    let target = |lat: &str| format!("GIF89a<x drone-dji:LRFTargetLat=\"{lat}\" x:gps_lat='{lat}'>").into_bytes();
+    assert_eq!(take_out(&target("48.1")), Place::TakenOut(target("    ")));
     for text in ["a:latitude", "http://gps.test/a:gps=1", "</exif:GPSLatitude>48", "x:Latitude=48"] {
         assert_eq!(take_out(format!("GIF89a{text}").as_bytes()), Place::NotNamed, "{text}");
     }
