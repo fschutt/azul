@@ -16,7 +16,7 @@ fn shown_of(name: &str) -> (Ws, serde_json::Value) {
 
 #[test]
 fn every_scene_of_the_move_is_in_the_list_of_all_scenes_and_shows_the_names_of_the_shop() {
-    for name in SCENES {
+    for &name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
         let (ws, state) = shown_of(name);
         assert_eq!(ws.section, Section::Domains, "{name}");
@@ -31,7 +31,7 @@ fn every_scene_of_the_move_is_in_the_list_of_all_scenes_and_shows_the_names_of_t
 
 #[test]
 fn no_scene_name_is_in_the_list_of_all_scenes_twice() {
-    for name in SCENES {
+    for &name in SCENES {
         assert_eq!(crate::ws_e2e::SCENES.iter().filter(|known| **known == name).count(), 1, "{name}");
     }
 }

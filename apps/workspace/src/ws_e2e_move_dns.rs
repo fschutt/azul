@@ -40,7 +40,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-static SCENES: [&str; 17] = [
+static SCENES: &[&str] = &[
     "names-move",
     "names-move-waiting",
     "sheet-move-intro",
