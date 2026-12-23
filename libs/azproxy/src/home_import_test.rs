@@ -6,7 +6,7 @@ use super::*;
 use crate::{scripted::ed25519_line, unit::Mode};
 
 fn record(name: &str, public: u8) -> ProxyRecord {
-    ProxyRecord { name: name.to_string(), login: "root@203.0.113.7".to_string(), ssh_port: 22, key: "/home/me/.ssh/key".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![public; 32], version: "azproxy 0.2.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }
+    ProxyRecord { name: name.to_string(), login: "root@203.0.113.7".to_string(), ssh_port: 22, key: "/home/me/.ssh/key".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![public; 32], link: Some(crate::fixtures::link(public)), version: "azproxy 0.2.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }
 }
 
 /// A home as the command line leaves it on a computer without a keyring: two proxies in the network `mesh`, both key files.

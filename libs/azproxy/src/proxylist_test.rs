@@ -7,13 +7,14 @@ use super::*;
 use crate::{
     commands,
     control::{trust, Trusted},
+    fixtures::link,
     records::{fingerprint, generate_control_key, public_text},
 };
 
 const NOW: u64 = 1_800_000_000;
 
 fn member(name: &str, byte: u8) -> Member {
-    Member { name: name.to_string(), id: hex(&[byte; 16]), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None }
+    Member { name: name.to_string(), id: hex(&[byte; 16]), link: link(byte), addresses: vec![format!("203.0.113.{byte}").parse().unwrap()], place: None, port: None }
 }
 
 fn list(serial: u64, members: Vec<Member>) -> ProxyList {
@@ -35,7 +36,7 @@ fn a_list_is_written_and_read_the_one_way() {
     fra.place = Some(Position::parse("50.11,8.68", Some("Frankfurt am Main")).unwrap());
     let one = list(4, vec![fra, member("sfo1", 2)]);
     let body = one.body();
-    assert_eq!(body.lines().nth(4).unwrap(), format!("proxy fra1 id {} addr 203.0.113.1 addr 2001:db8::10 place 50.11,8.68 label Frankfurt am Main", hex(&[1; 16])));
+    assert_eq!(body.lines().nth(4).unwrap(), format!("proxy fra1 id {} link {} addr 203.0.113.1 addr 2001:db8::10 place 50.11,8.68 label Frankfurt am Main", hex(&[1; 16]), hex(&[1; 48])));
     assert_eq!(ProxyList::parse_body(&body).unwrap(), one);
 }
 
@@ -46,14 +47,17 @@ fn a_body_that_is_not_the_one_way_is_refused_with_the_part_named() {
         (good.replace("serial 1", "serial x"), "serial"),
         (good.replace("network main", "network a b"), "network"),
         (good.replace("proxy a id", "proxy a  id"), "name"),
-        (format!("{good}proxy c id {} label Somewhere\n", hex(&[3; 16])), "label and no place"),
-        (format!("{good}proxy c id {} addr 1.2.3.4 addr 1.2.3.4\n", hex(&[3; 16])), "twice"),
-        (format!("{good}proxy c id {} addr nowhere\n", hex(&[3; 16])), "no address"),
-        (format!("{good}proxy c id {}\n", hex(&[1; 16])), "another server"),
-        (format!("{good}proxy 0a id {}\n", hex(&[3; 16])).replace("proxy b", "proxy z"), "order"),
-        (good.replace(&hex(&[2; 16]), "ABCDEF"), "hexadecimal"),
+        (format!("{good}proxy c id {} link {} label Somewhere\n", hex(&[3; 16]), hex(&[3; 48])), "label and no place"),
+        (format!("{good}proxy c id {} link {} addr 1.2.3.4 addr 1.2.3.4\n", hex(&[3; 16]), hex(&[3; 48])), "twice"),
+        (format!("{good}proxy c id {} link {} addr nowhere\n", hex(&[3; 16]), hex(&[3; 48])), "no address"),
+        (format!("{good}proxy c id {} link {}\n", hex(&[1; 16]), hex(&[3; 48])), "another server"),
+        (format!("{good}proxy c id {} link {}\n", hex(&[3; 16]), hex(&[1; 48])), "another server"),
+        (format!("{good}proxy c id {}\n", hex(&[3; 16])), "link HEX"),
+        (format!("{good}proxy c id {} link {}\n", hex(&[3; 16]), "AB".repeat(48)), "link id"),
+        (format!("{good}proxy 0a id {} link {}\n", hex(&[3; 16]), hex(&[3; 48])).replace("proxy b", "proxy z"), "order"),
+        (good.replace(&format!("id {}", hex(&[2; 16])), "id ABCDEF"), "hexadecimal"),
         (good.trim_end().to_string(), "line break"),
-        (format!("{good}proxy c id {} place 99,0\n", hex(&[3; 16])), "range"),
+        (format!("{good}proxy c id {} link {} place 99,0\n", hex(&[3; 16]), hex(&[3; 48])), "range"),
     ];
     for (text, word) in cases {
         let refusal = ProxyList::parse_body(&text).unwrap_err();
@@ -71,7 +75,7 @@ fn a_list_over_the_caps_is_refused_before_it_is_read() {
     assert_eq!(ProxyList::parse_body(&huge).unwrap_err().code, "list-too-large");
     assert_eq!(split_signed(&huge).unwrap_err().code, "list-too-large");
     let five: Vec<String> = (1..=5).map(|at| format!("addr 203.0.113.{at}")).collect();
-    let line = format!("proxy a id {} {}", hex(&[1; 16]), five.join(" "));
+    let line = format!("proxy a id {} link {} {}", hex(&[1; 16]), hex(&[1; 48]), five.join(" "));
     assert!(Member::from_line(&line).unwrap_err().text.contains("at most 4 addresses"));
 }
 
@@ -85,7 +89,7 @@ fn a_signed_list_opens_with_the_owner_key_and_no_other() {
     // One byte of the body changed: the signature no longer covers it.
     assert_eq!(open(&public, &text.replacen("serial 3", "serial 9", 1), NOW).unwrap_err().code, "list-signature");
     assert_eq!(open(&public, &text, NOW - 2 * MAX_SKEW_SECONDS).unwrap_err().code, "list-future");
-    assert_eq!(open(&public, "azproxy-proxy-list 1\n", NOW).unwrap_err().code, "list-malformed");
+    assert_eq!(open(&public, "azproxy-proxy-list 2\n", NOW).unwrap_err().code, "list-malformed");
 }
 
 #[test]
@@ -145,7 +149,7 @@ fn a_peer_on_another_port_than_80_is_named_with_its_port() {
     assert_eq!(Member::from_line(&line).unwrap(), on_port);
     assert!(!member("a", 1).line().contains(" port "));
     for bad in ["port 80", "port 0", "port 70000", "port x", "port 8080 port 8081"] {
-        let text = format!("proxy a id {} addr 203.0.113.1 {bad}", hex(&[1; 16]));
+        let text = format!("proxy a id {} link {} addr 203.0.113.1 {bad}", hex(&[1; 16]), hex(&[1; 48]));
         assert_eq!(Member::from_line(&text).unwrap_err().code, "list-malformed", "{bad}");
     }
 }
@@ -174,7 +178,7 @@ fn a_server_takes_a_newer_list_from_a_peer_and_not_an_older_one() {
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let (a, b) = (server(&dir, "a", &public), server(&dir, "b", &public));
     let ids = [fingerprint(&a.bridge_public().unwrap()), fingerprint(&b.bridge_public().unwrap())];
-    let members = |serial| list(serial, vec![Member { name: "a".to_string(), id: ids[0].clone(), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }, Member { name: "b".to_string(), id: ids[1].clone(), addresses: vec!["203.0.113.2".parse().unwrap()], place: None, port: None }]);
+    let members = |serial| list(serial, vec![Member { name: "a".to_string(), id: ids[0].clone(), link: link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }, Member { name: "b".to_string(), id: ids[1].clone(), link: link(2), addresses: vec!["203.0.113.2".parse().unwrap()], place: None, port: None }]);
     accept(&a, &sign(&members(5), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     accept(&b, &sign(&members(4), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let peers = Peers { by_url: vec![("http://203.0.113.1/.well-known/azproxy-list/main".to_string(), a.root().to_path_buf()), ("http://203.0.113.2/.well-known/azproxy-list/main".to_string(), b.root().to_path_buf())], asked: Mutex::new(Vec::new()) };
@@ -196,7 +200,7 @@ fn a_peer_that_offers_a_higher_list_that_is_not_signed_is_named_and_refused() {
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
     let b = server(&temp, "b", &public);
     let id_b = fingerprint(&b.bridge_public().unwrap());
-    let both = |serial| list(serial, vec![member("a", 1), Member { name: "b".to_string(), id: id_b.clone(), addresses: Vec::new(), place: None, port: None }]);
+    let both = |serial| list(serial, vec![member("a", 1), Member { name: "b".to_string(), id: id_b.clone(), link: link(2), addresses: Vec::new(), place: None, port: None }]);
     accept(&b, &sign(&both(1), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     // The peer a holds a list that a stranger signed with serial 9: it is written there by hand.
     let fake = temp.path().join("fake");
@@ -223,7 +227,7 @@ fn a_list_travels_to_a_server_at_a_private_address() {
     let (port, stop) = (listener.addr().port(), listener.stop_handle());
     let running = std::thread::spawn(move || listener.run());
     let members = |serial| {
-        let one = |name: &str, store: &Store, port: u16| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec!["127.0.0.1".parse().unwrap()], place: None, port: Some(port) };
+        let one = |name: &str, store: &Store, port: u16| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec!["127.0.0.1".parse().unwrap()], place: None, port: Some(port) };
         list(serial, vec![one("a", &a, port), one("b", &b, 9)])
     };
     accept(&a, &sign(&members(2), &secret, NOW, &mut OsRng).unwrap(), NOW).unwrap();
@@ -249,7 +253,7 @@ fn a_server_that_leaves_is_told_and_the_last_ones_get_the_empty_list() {
     let dir = TempDir::new("azproxy-leave");
     let home = Home::new(dir.path().join("home"));
     for (name, key) in [("one", 1u8), ("two", 2)] {
-        home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![key; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+        home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![key; 32], link: Some(crate::fixtures::link(key)), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     }
     let taken = || output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", "");
     let resolve = |_: &str| vec!["203.0.113.5".parse().unwrap()];
