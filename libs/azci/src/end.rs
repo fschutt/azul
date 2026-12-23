@@ -242,7 +242,7 @@ impl Full {
     pub fn text(self) -> String {
         match self {
             Full::Memory(mb) => format!("it used more than {} of memory and was ended", crate::job_memory::shown(mb)),
-            Full::MemoryTogether(mb) => format!("the steps of this machine together used up its memory ({} for all of them), and this one was ended", crate::job_memory::shown(mb)),
+            Full::MemoryTogether(mb) => format!("the steps of this machine together used up its memory, {} for all of them, and this one was ended", crate::job_memory::shown(mb)),
             Full::MemoryOfMachine => "the memory of this machine was used up, and the kernel ended the step".to_string(),
             Full::Disk => "the disk of this machine is full, and the step was ended".to_string(),
         }

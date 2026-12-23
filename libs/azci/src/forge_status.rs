@@ -566,7 +566,7 @@ fn comment_of(open: &Open, seen: &Seen) -> Option<String> {
 pub fn link_of(pattern: Option<&str>, run: Code, folder: &Path) -> Option<String> {
     let pattern = pattern.filter(|pattern| pattern.starts_with("https://") && pattern.contains("{run}") && !pattern.contains(char::is_whitespace))?;
     let document: Value = serde_json::from_str(&crate::fsio::read_text_capped(&folder.join("run.json"), 64 << 20).ok()?).ok()?;
-    document["missing"].is_null().then(|| pattern.replace("{run}", &run.to_string()))
+    document["missing"].as_array().is_some_and(Vec::is_empty).then(|| pattern.replace("{run}", &run.to_string()))
 }
 
 #[cfg(test)]
