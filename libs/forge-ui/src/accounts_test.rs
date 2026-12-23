@@ -145,28 +145,28 @@ fn the_words_of_the_cards_in_the_picture() {
     assert_eq!(how_text(cli.how), "Signed in with the gh CLI. No token is kept here.");
     assert_eq!(health_text(cli.health), "Works");
     assert_eq!(groups_text(&cli), "Orgs: acme, platform-team");
-    assert_eq!(scopes_text(&cli), "Scopes managed by gh");
-    assert_eq!(reach_text(&cli), "Reaches the forge: gh CLI, then read-only");
+    assert_eq!(scopes_text(&cli), "Scopes: managed by gh");
+    assert_eq!(reach_text(&cli), "Connection: gh CLI, then read-only");
     let token = row("fschutt", How::Token, Health::ExpiresIn(23), Groups::Personal, &[], &[Door::Token, Door::ReadOnly]);
     assert_eq!(health_text(token.health), "Expires in 23 days");
     assert_eq!(groups_text(&token), "Owner: fschutt (personal)");
-    assert_eq!(scopes_text(&token), "Scopes: set by the token itself");
-    assert_eq!(reach_text(&token), "Reaches the forge: Token, then read-only");
+    assert_eq!(scopes_text(&token), "Scopes: set by the token");
+    assert_eq!(reach_text(&token), "Connection: Token, then read-only");
     let gitlab = row("felix", How::Browser, Health::WorksRenews, Groups::Groups(vec![String::from("payments")]), &["read_api", "read_repository"], &[Door::Token, Door::Glab, Door::ReadOnly]);
     assert_eq!(health_text(gitlab.health), "Works, renews itself");
     assert_eq!(groups_text(&gitlab), "Groups: payments");
     assert_eq!(scopes_text(&gitlab), "Scopes: read_api, read_repository");
-    assert_eq!(reach_text(&gitlab), "Reaches the forge: Token, then glab CLI, then read-only");
+    assert_eq!(reach_text(&gitlab), "Connection: Token, then glab CLI, then read-only");
 }
 
 #[test]
 fn the_words_for_one_day_a_rejection_and_the_phone() {
     let _words = in_english();
     assert_eq!(health_text(Health::ExpiresIn(1)), "Expires in 1 day");
-    assert_eq!(health_text(Health::Rejected), "Rejected: sign in again");
+    assert_eq!(health_text(Health::Rejected), "Rejected. Sign in again.");
     let phone = row("acme-dev", How::GhCli, Health::DesktopOnly, Groups::Personal, &[], &[Door::ReadOnly]);
     assert_eq!(health_text(phone.health), "Desktop sign-in only");
-    assert_eq!(reach_text(&phone), "Reaches the forge: sign in here to use it");
+    assert_eq!(reach_text(&phone), "Sign in to use this account");
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn the_german_words() {
     let _language = azul_appkit::l10n::set_locale("de-DE");
     let r = row("acme-dev", How::GhCli, Health::ExpiresIn(2), Groups::Personal, &[], &[Door::Gh, Door::ReadOnly]);
     assert_eq!(health_text(r.health), "Läuft in 2 Tagen ab");
-    assert_eq!(reach_text(&r), "Erreicht den Server über: gh-CLI, dann nur lesen");
+    assert_eq!(reach_text(&r), "Verbindung: gh-CLI, dann nur lesen");
     assert_eq!(health_text(Health::ExpiresIn(1)), "Läuft in 1 Tag ab");
 }
 
@@ -210,7 +210,7 @@ fn every_state_has_a_chip_colour_and_a_word() {
 fn the_helper_card_with_no_account_asks_for_one_and_names_no_host() {
     let _words = in_english();
     let (line, tone) = helper_line(&[], &[]);
-    assert_eq!(line, "No account yet. Add one, then set git up for its host.");
+    assert_eq!(line, "Add an account first.");
     assert_eq!(tone, HelperTone::Plain);
     let host = vec![String::from("github.com")];
     let (line, tone) = helper_line(&[], &host);
@@ -220,6 +220,6 @@ fn the_helper_card_with_no_account_asks_for_one_and_names_no_host() {
     let _language = azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(
         helper_line(&[], &[]).0,
-        "Noch kein Konto. Eines hinzufügen, dann lässt sich git für seinen Server einrichten."
+        "Fügen Sie zuerst ein Konto hinzu."
     );
 }

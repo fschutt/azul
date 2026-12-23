@@ -81,7 +81,7 @@ static KNOWN: &[Known] = &[
     known("apps/writer", 3, 0),
     known("libs/appkit", 11, 0),
     known("libs/dav-ui", 0, 0),
-    known("libs/forge-ui", 37, 12),
+    known("libs/forge-ui", 36, 0),
     known("libs/importer", 0, 0),
     known("libs/room-core", 0, 0),
     known("libs/together-ui", 0, 0),

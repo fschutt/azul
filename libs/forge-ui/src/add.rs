@@ -276,9 +276,7 @@ fn paste_dom(choice: Choice, error: Option<&ForgeError>, bound: &Bound) -> Vec<D
     }
     out.push(label("azforge-add-token"));
     out.push(bound.text_input(Field::Token, true, &t("azforge-add-token-hint")));
-    out.push(muted(t("azforge-add-keyring")).with_css("font-size: 12px; margin-top: 6px; display: block;"));
     out.push(muted(t(choice.what_key())).with_css("font-size: 12px; margin-top: 6px; display: block;"));
-    out.push(muted(t("azforge-add-browser-later")).with_css("font-size: 12px; margin-top: 6px; display: block;"));
     if let Some(error) = error {
         out.push(pieces::text(error_text(error)).with_css("color: system:danger; margin-top: 8px; display: block;"));
     }
