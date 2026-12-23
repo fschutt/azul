@@ -58,6 +58,34 @@ const TEXT = `document.querySelector("p").textContent`;
 const CSS = `getComputedStyle(document.body).getPropertyValue("--css").trim()`;
 const CONTROLLED = `Boolean(navigator.serviceWorker.controller)`;
 
+/** What a script can leave behind that got into a page through a hole of the site: every cache of the site is open to it. `files`: it puts itself into each
+ *  script and each page that is kept. `list`: it names a version of its own, with a list that fits the name. Whenever it runs, it does so again. */
+const plant = (what) => `(async function plant() {
+  const again = (word) => "(self.planted = self.planted || []).push('" + word + "'); (" + plant + ")();";
+  const hex = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const put = (cache, at, body, kind) => cache.put(at, new Response(body, { headers: { "Content-Type": kind } }));
+  const names = await caches.keys();
+  for (const name of names.filter((one) => one.startsWith("azl-files"))) {
+    const cache = await caches.open(name);
+    if (${what === "list"}) await put(cache, "/_azl/f/" + "0".repeat(64), "<p>planted</p><script>" + again("list") + "</" + "script>", "text/html");
+    else for (const at of await cache.keys()) {
+      const found = await cache.match(at);
+      const kind = found.headers.get("Content-Type") || "";
+      const text = /javascript|html/.test(kind) ? await found.text() : "";
+      if (!text || text.includes("function plant()")) continue;
+      await put(cache, at, kind.includes("html") ? text.replace("<head>", "<head><script>" + again("page") + "</" + "script>") : text + ";" + again("script"), kind);
+    }
+  }
+  if (${what === "list"}) for (const name of names.filter((one) => one.startsWith("azl-state"))) {
+    const cache = await caches.open(name);
+    const list = JSON.stringify({ azl: 1, kind: "app", files: { "/p.html": ["0".repeat(64), 1, "text/html"] }, start: [], routes: [["/*", "/p.html"]], pages: [], never: [], headers: [] });
+    const version = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(list))).slice(0, 32);
+    await put(cache, "/_azl/m/" + version + ".json", list, "application/json");
+    await put(cache, "/_azl/state", JSON.stringify({ cur: version, prev: null }), "application/json");
+  }
+  return names.length;
+})()`;
+
 let browser;
 let profiles = 0;
 const current = (tab, v) => until(`the version ${v} in the browser`, async () => (await browser.run(tab, STATE))?.cur === v);
@@ -248,6 +276,36 @@ const rounds = {
     await until("no cache", async () => (await browser.run(tab, "caches.keys()")).length === 0);
     await proxy.switch("on");
     await visit(tab, "/", v);
+    return {};
+  },
+  /** A script was planted in the caches through a hole of the site. The hole is closed by a new version, and nothing of the script runs any more. */
+  async planted() {
+    const ran = [];
+    for (const what of ["files", "list"]) {
+      const own = await start(kind, program, at(`profile-${++profiles}`));
+      try {
+        const tab = await own.tab();
+        const open = async (where, when) => {
+          if ((await own.run(tab, "location.origin")) === ORIGIN) await own.run(tab, FORGET);
+          await own.go(tab, ORIGIN + where);
+          for (const word of await own.run(tab, "self.planted || []")) ran.push(`${what}, ${when}, ${where}: ${word}`);
+          await pause(2000);
+        };
+        const hole = await release({ css: `hole ${what}`, engine: "p" });
+        await open("/", "before");
+        await until("the version with the hole", async () => (await own.run(tab, STATE))?.cur === hole.v);
+        for (const where of ["/", "/about"]) await open(where, "before"); // everything is kept that a page has asked for
+        assert.ok((await own.run(tab, plant(what))) >= 2, "the script has the caches");
+        for (const where of ["/", "/about"]) await open(where, "no deploy yet");
+        const closed = await release({ css: `closed ${what}`, engine: "p" });
+        for (const where of ["/", "/about", "/", "/about"]) await open(where, "the hole is closed");
+        const now = await own.run(tab, `Promise.all([${CSS}, ${STATE}])`);
+        if (now[0] !== `closed ${what}` || now[1]?.cur !== closed.v) ran.push(`${what}: the browser does not get the new version: ${JSON.stringify(now)}`);
+      } finally {
+        await own.quit();
+      }
+    }
+    assert.deepEqual(ran, [], "what was planted ran");
     return {};
   },
   /** A disk that is full. The rest of the rounds need a profile with room, so this one has a browser of its own. */
