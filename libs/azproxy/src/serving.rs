@@ -2,7 +2,7 @@
 //!
 //! `accept` names a new version in `state/current`; the server takes it at its next look (a tenth of a second apart) and loads it. So
 //! that "is live" is said only once the server answers with it, the server writes the version it answers with to `state/serving.txt`
-//! (`version N`) and holds the lock of the operating system on that file for as long as it runs. `accept` waits until the file names
+//! (`version N` and `root HEX`, and the share when a rollout gives one) and holds the lock of the operating system on that file for as long as it runs. `accept` waits until the file names
 //! its version, at most [`WAIT_SECONDS`]. When no process holds the lock, no server runs for the site, and nothing is waited for: the
 //! server takes the version when it starts.
 //!
@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_sdt::text::{hex, unhex};
+
 use crate::store::Store;
 
 /// The seconds `accept` waits for the running server to answer with the new version.
@@ -28,11 +30,41 @@ pub fn file_of(store: &Store) -> PathBuf {
     store.state_dir().join("serving.txt")
 }
 
+/// A version by its number and its root. Two computers can give one number to two contents, so what a server shows is compared by the root.
+pub type Named = (u64, [u8; 32]);
+
+/// What a server gives the visitors of a site.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gives {
+    /// The version of everybody, or of those that a share leaves over.
+    pub live: Option<Named>,
+    /// The version that is made ready beside it.
+    pub next: Option<Named>,
+    /// A share of the visitors gets another version: of every hundred, the new one and the old one.
+    pub share: Option<(u8, [u8; 32], [u8; 32])>,
+}
+
+impl Gives {
+    fn text(&self) -> String {
+        let mut text = String::new();
+        if let Some((version, root)) = &self.live {
+            text.push_str(&format!("version {version}\nroot {}\n", hex(root)));
+        }
+        if let Some((version, root)) = &self.next {
+            text.push_str(&format!("next {version}\nnext-root {}\n", hex(root)));
+        }
+        if let Some((percent, new, old)) = &self.share {
+            text.push_str(&format!("share {percent} {} {}\n", hex(new), hex(old)));
+        }
+        text
+    }
+}
+
 /// The server's end: the locked file, and what it says.
 #[derive(Debug)]
 pub struct Holder {
     file: File,
-    told: Option<(u64, Option<u64>)>,
+    told: Option<Gives>,
 }
 
 impl Holder {
@@ -50,18 +82,30 @@ impl Holder {
         Some(Holder { file, told: None })
     }
 
-    /// Writes the version the server answers with, and the one it makes ready, when they are not the ones written last.
-    pub fn tell(&mut self, live: Option<u64>, next: Option<u64>) {
-        let Some(version) = live else { return };
-        if self.told == Some((version, next)) {
+    /// Writes what the server gives its visitors when that is not what was written last. The words of a server that ran before are gone with
+    /// the first call, also when nothing is live yet.
+    pub fn tell(&mut self, gives: Gives) {
+        if self.told == Some(gives) {
             return;
         }
-        let text = format!("version {version}\n{}", next.map_or_else(String::new, |next| format!("next {next}\n")));
-        let written = self.file.set_len(0).and_then(|()| self.file.seek(SeekFrom::Start(0))).and_then(|_| self.file.write_all(text.as_bytes()));
+        let written = self.file.set_len(0).and_then(|()| self.file.seek(SeekFrom::Start(0))).and_then(|_| self.file.write_all(gives.text().as_bytes()));
         if written.is_ok() {
-            self.told = Some((version, next));
+            self.told = Some(gives);
         }
     }
+}
+
+/// What the running server of the site gives its visitors; `None` when no server runs for it.
+#[must_use]
+pub fn given(store: &Store) -> Option<Gives> {
+    let text = text_of(store).filter(|_| held(store))?;
+    let word = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
+    let named = |number: &str, root: &str| Some((word(number)?.parse().ok()?, unhex::<32>(word(root)?)?));
+    let share = word("share ").and_then(|rest| {
+        let mut parts = rest.split(' ');
+        Some((parts.next()?.parse().ok()?, unhex::<32>(parts.next()?)?, unhex::<32>(parts.next()?)?))
+    });
+    Some(Gives { live: named("version ", "root "), next: named("next ", "next-root "), share })
 }
 
 /// What `accept` found.
@@ -83,10 +127,14 @@ pub fn read(store: &Store) -> Option<u64> {
     line(store, "version ")
 }
 
-fn line(store: &Store, name: &str) -> Option<u64> {
+fn text_of(store: &Store) -> Option<String> {
     let mut text = String::new();
-    File::open(file_of(store)).ok()?.take(128).read_to_string(&mut text).ok()?;
-    text.lines().find_map(|line| line.strip_prefix(name))?.parse().ok()
+    File::open(file_of(store)).ok()?.take(1024).read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn line(store: &Store, name: &str) -> Option<u64> {
+    text_of(store)?.lines().find_map(|line| line.strip_prefix(name))?.parse().ok()
 }
 
 /// The version that visitors get and the one that is made ready beside it, while the server holds one back.
