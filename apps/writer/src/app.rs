@@ -197,6 +197,8 @@ pub struct AppState {
     pub closed_origins: std::collections::HashMap<String, Option<DocxOrigin>>,
     /// The same for where and when they became a version of their own (`DocumentModel::own`).
     pub closed_marks: std::collections::HashMap<String, String>,
+    /// What the files of the same documents have, as long as the write has not landed.
+    pub closed_files: std::collections::HashMap<String, ClosedFile>,
     /// Which text of several people the file of a document was written from (`crate::storage::with_text_mark`).
     pub text_marks: std::collections::HashMap<String, azlin_together_ui::TextMark>,
     /// The marks of the texts that are on their way to the files of documents.
@@ -318,6 +320,7 @@ impl AppState {
             queued_saves: Vec::new(),
             closed_origins: std::collections::HashMap::new(),
             closed_marks: std::collections::HashMap::new(),
+            closed_files: std::collections::HashMap::new(),
             text_marks: std::collections::HashMap::new(),
             sent: std::collections::HashMap::new(),
             on_disk: std::collections::HashMap::new(),
@@ -386,10 +389,19 @@ impl AppState {
 
     /// How document `id`, which nobody writes together on this device, meets the text `file` that another device wrote into its file.
     pub fn meets(&self, id: &str, file: &str) -> Meets {
-        match self.doc_by_id(id).filter(|doc| !doc.saved.is_empty() && !doc.is_read_only()) {
-            Some(doc) if doc.saved == file => Meets::SameText,
-            Some(doc) if !doc.is_dirty() => Meets::Follows,
-            _ => Meets::Parts,
+        let Some(doc) = self.doc_by_id(id) else {
+            // (It was closed while its text was on its way.)
+            let is_known = self.closed_files.get(id).is_some_and(|known| !known.text.is_empty() && known.text == file);
+            return if is_known { Meets::SameText } else { Meets::Parts };
+        };
+        if doc.saved.is_empty() || doc.is_read_only() {
+            Meets::Parts
+        } else if doc.saved == file {
+            Meets::SameText
+        } else if doc.is_dirty() {
+            Meets::Parts
+        } else {
+            Meets::Follows
         }
     }
 
@@ -461,8 +473,11 @@ impl AppState {
         self.doc_by_id(id).map_or_else(|| self.closed_marks.get(id).map(String::as_str), DocumentModel::own_mark)
     }
 
-    /// The document that was closed gets its Word file back, and the mark of an own version.
+    /// The document that was closed gets back what its file has, its Word file, and the mark of an own version.
     fn give_origin_back(&mut self, model: &mut DocumentModel) {
+        if let Some(known) = self.closed_files.remove(&model.id) {
+            model.saved = known.text;
+        }
         if let Some(origin) = self.closed_origins.remove(&model.id) {
             model.docx_missing = origin.is_none();
             model.docx_origin = origin;
@@ -472,19 +487,25 @@ impl AppState {
         }
     }
 
+    /// The text of document `id` that waits for the write on its way.
+    #[must_use]
+    pub fn queued_text(&self, id: &str) -> Option<&str> {
+        self.queued_saves.iter().find(|(i, ..)| i == id).map(|(_, text, _)| text.as_str())
+    }
+
     /// The newest text of document `id` that is on its way to its file: what is in the file now is older.
     #[must_use]
     pub fn text_on_its_way(&self, id: &str) -> Option<&str> {
-        let queued = self.queued_saves.iter().find(|(i, ..)| i == id).map(|(_, text, _)| text);
-        queued.or_else(|| self.pending_saves.iter().find(|(i, _)| i == id).map(|(_, text)| text)).map(String::as_str)
+        self.queued_text(id).or_else(|| self.pending_saves.iter().find(|(i, _)| i == id).map(|(_, text)| text.as_str()))
     }
 
-    /// Document `id` as it is on its way to its file, for a person who opens it again right after it was closed. It counts as saved with the
-    /// text it has: when the write does not land, it has changes again.
+    /// Document `id` as it is on its way to its file, for a person who opens it again right after it was closed. It has changes until the
+    /// write lands: the file may be another one by now.
     #[must_use]
     pub fn reopened(&mut self, id: &str) -> Option<DocumentModel> {
         let text = self.text_on_its_way(id)?.to_string();
-        let mut model = DocumentModel::from_markdown(id.to_string(), &text);
+        let doc = azul::widgets::RichTextDoc::create_from_markdown(text);
+        let mut model = DocumentModel::from_doc(id.to_string(), doc, String::new());
         self.give_origin_back(&mut model);
         Some(model)
     }
@@ -578,6 +599,25 @@ impl AppState {
             None => "AzWriter".to_string(),
         }
     }
+}
+
+/// The file of a document that was closed while its text was on its way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedFile {
+    /// The text that the file has.
+    pub text: String,
+    /// Who wrote the text that is on its way.
+    pub by: Writers,
+}
+
+/// Who writes in a document on this device.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writers {
+    /// The person here.
+    One,
+    /// Others, too (`crate::together`): the mark of the text that is written is that of their text.
+    Several,
 }
 
 /// What becomes of a document whose file another device wrote.

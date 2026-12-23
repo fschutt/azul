@@ -413,6 +413,10 @@ pub fn open_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
     state.history = None;
     println!("AZNOTES_OPEN {id}");
     request_images(info, app, state);
+    if state.shared.share.open {
+        // (As when the sheet opens: what others will get is what the file has now.)
+        rescan(info, app, state);
+    }
 }
 
 /// The notebook a new note goes into: the one shown, else the default.

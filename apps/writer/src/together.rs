@@ -80,11 +80,20 @@ impl Program for AppState {
                 self.screen = Screen::Editor;
                 Show::Here
             }
-            // (What this device had of it is in its file. When there is none, `on_files_done` shows an empty one.)
-            None => {
-                commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
-                Show::Coming
-            }
+            // (What this device had of it is in its file, or on its way there. When there is none, `on_files_done` shows an empty one.)
+            None => match self.reopened(id) {
+                Some(model) => {
+                    if commands::show_document(self, model) {
+                        Show::Here
+                    } else {
+                        Show::No
+                    }
+                }
+                None => {
+                    commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
+                    Show::Coming
+                }
+            },
         }
     }
 

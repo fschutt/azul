@@ -13,12 +13,13 @@ use azul::{
     option::{OptionFileTypeList, OptionString},
     pdf::Pdf,
     str::String as AzString,
+    widgets::RichEditGroup,
 };
 use azlin_together_ui::program::{self, Found};
 use azul_appkit::{docs, flow, safe_write::Mark, ui as kit, FileJob};
 
 use crate::{
-    app::{AppState, BackstagePage, Command, CommandRef, Export, Meets, Screen, ZOOM_MAX, ZOOM_MIN},
+    app::{AppState, BackstagePage, ClosedFile, Command, CommandRef, Export, Meets, Screen, Writers, ZOOM_MAX, ZOOM_MIN},
     model::{self, DocumentModel},
     jump, paginate, place, storage,
 };
@@ -151,45 +152,66 @@ pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, ap
     true
 }
 
-/// The file of document `id`, which nobody writes together on this device, is another one than the app knows, and the document can go on with it
-/// ([`AppState::meets`]). `false`: both were changed.
-pub(crate) fn go_on_with_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, theirs: &[u8]) -> bool {
+/// The file of document `id`, which nobody writes together on this device, is another one than the app knows: `markdown` was not written, and the
+/// document can go on with the file ([`AppState::meets`]). `false`: both were changed.
+pub(crate) fn go_on_with_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, markdown: &str, theirs: &[u8]) -> bool {
     let text = String::from_utf8_lossy(theirs);
     let read = storage::from_file_text(&text);
     let file = azul::widgets::RichTextDoc::create_from_markdown(&*read.markdown);
-    let markdown = file.to_markdown().as_str().to_string();
+    let file_text = file.to_markdown().as_str().to_string();
     sync_doc(st, info);
-    let meets = st.meets(id, &markdown);
-    let Some(index) = st.index_of(id) else { return false };
-    let is_shown = index == st.active;
-    let Some(doc) = st.open.get_mut(index) else { return false };
-    match meets {
-        Meets::Parts => return false,
-        Meets::SameText => {}
-        Meets::Follows => {
-            if is_shown {
-                // drop: the window is built again whatever the editor asks for
-                let _ = doc.editor.replace_doc(*info, file);
-            } else {
-                doc.editor.doc = file;
-                doc.editor.revision += 1;
+    let meets = st.meets(id, &file_text);
+    let is_shown = st.index_of(id) == Some(st.active);
+    let mut writers = Writers::One;
+    let mut newest = None;
+    if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
+        match meets {
+            Meets::Parts => return false,
+            Meets::SameText => {}
+            Meets::Follows => {
+                if is_shown {
+                    // drop: the window is built again whatever the editor asks for
+                    let _ = doc.editor.replace_doc(*info, file);
+                } else {
+                    let before = std::mem::replace(&mut doc.editor.doc, file);
+                    doc.editor.history.record(&before, RichEditGroup::None);
+                    doc.editor.revision += 1;
+                }
+                doc.touch();
+                // (A device that had not seen the newest text may have written over it: an undo has it.)
+                let title = doc.title();
+                st.notice = azul_appkit::l10n::t_args("azwriter-doc-follows", &[("title", azul_appkit::l10n::Arg::from(title.as_str()))]);
             }
-            doc.touch();
         }
+        doc.saved = file_text;
+        doc.save_failed = false;
+        if doc.is_dirty() {
+            newest = Some(doc.markdown());
+        }
+    } else {
+        // It was closed: the text that was on its way is written again.
+        if meets != Meets::SameText {
+            return false;
+        }
+        writers = st.closed_files.get(id).map_or(Writers::One, |known| known.by);
+        newest = Some(st.queued_text(id).unwrap_or(markdown).to_string());
     }
-    doc.saved = markdown;
-    doc.save_failed = false;
-    let is_old = doc.is_dirty();
-    // drop: the mark of the file as it was before
-    let _ = st.text_marks.remove(id);
-    if let Some(mark) = read.together {
-        st.text_marks.insert(id.to_string(), mark);
+    match writers {
+        Writers::One => {
+            // drop: the mark of the file as it was before
+            let _ = st.text_marks.remove(id);
+            if let Some(mark) = read.together {
+                st.text_marks.insert(id.to_string(), mark);
+            }
+        }
+        // (The text on its way has its own mark.)
+        Writers::Several => {}
     }
     st.on_disk.insert(id.to_string(), Mark::of(theirs));
     // drop: the one that waited is older than the text that is written now
     let _ = st.take_queued(id);
-    if is_old {
-        save_at(st, info, app, index, storage::tag::SAVE);
+    if let Some(newest) = newest {
+        write(st, info, app, id.to_string(), newest, storage::tag::SAVE);
     }
     true
 }
@@ -248,10 +270,15 @@ pub fn save_on_pause(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
 /// the write finds that ([`go_on_with_file`]).
 fn toggle_share(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) -> Update {
     let sheet = program::toggle_sheet(st);
+    look_at_file(st, info, app);
+    sheet
+}
+
+/// While the Share sheet is open, the shown document is written, so that a file that another device wrote is found.
+fn look_at_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if st.shared.share.open && st.doc().is_some_and(|doc| !doc.saved.is_empty()) {
         save(st, info, app, storage::tag::SAVE);
     }
-    sheet
 }
 
 /// The Share sheet of open document `index`, which is shown for it.
@@ -326,6 +353,7 @@ fn switch_to(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: us
     save_if_dirty(st, info, app);
     st.active = index;
     st.drop_drafts();
+    look_at_file(st, info, app);
     Update::RefreshDom
 }
 
@@ -900,6 +928,8 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     // the Word file waits with the text until it has landed
     let id = st.open[index].id.clone();
     if st.is_saving_doc(&id) {
+        let by = if st.shared.of(&id).is_some() { Writers::Several } else { Writers::One };
+        st.closed_files.insert(id.clone(), ClosedFile { text: st.open[index].saved.clone(), by });
         if st.open[index].is_from_word() {
             let origin = st.open[index].docx_origin.clone();
             st.closed_origins.insert(id.clone(), origin);
@@ -914,6 +944,7 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     st.drop_drafts();
     st.sheet_doc = None;
     st.screen = Screen::Editor;
+    look_at_file(st, info, app);
     Update::RefreshDom
 }
 

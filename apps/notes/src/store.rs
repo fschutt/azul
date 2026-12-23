@@ -615,7 +615,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
 }
 
 /// Another device opened the page to others, and its file, which has the text of `base`, says only that: what is written now was made from the
-/// same text, and says so, too.
+/// same text, and says so, too. (Unless it was written together here: it says from which text.)
 fn with_new_mark(drive: &dyn Drive, save: SaveJob) -> SaveJob {
     if save.old_key.as_ref().is_some_and(|old| *old != save.key) {
         return save;
@@ -623,7 +623,10 @@ fn with_new_mark(drive: &dyn Drive, save: SaveJob) -> SaveJob {
     // (A file that cannot be read is an error of the save itself.)
     let there = drive.get(&save.key).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
     match markdown::new_mark(&save.base, &there) {
-        Some(mark) => SaveJob { text: markdown::with_mark(&save.text, mark), base: there, ..save },
+        Some(mark) if markdown::mark_in(&save.text) == markdown::mark_in(&save.base) => {
+            SaveJob { text: markdown::with_mark(&save.text, mark), base: there, ..save }
+        }
+        Some(_) => SaveJob { base: there, ..save },
         None => save,
     }
 }

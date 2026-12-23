@@ -128,6 +128,7 @@ azwriter-sheet-export-word = Als Word exportieren
 azwriter-search-name = Im Dokument suchen
 azwriter-word-kept = Hier nicht angezeigt, in der Word-Datei aber weiterhin enthalten: { $list }.
 azwriter-doc-changed-elsewhere = „{ $title }“ wurde auf einem anderen Gerät geändert. Ihre Fassung ist jetzt ein eigenes Dokument.
+azwriter-doc-follows = „{ $title }“ wurde auf einem anderen Gerät geändert. Mit „Rückgängig“ erhalten Sie den Text von vorher zurück.
 azwriter-word-rewritten = Die Änderungen konnten nicht in der Word-Datei selbst vorgenommen werden: Der Text wurde neu geschrieben und kann anders aussehen.
 azwriter-word-missing = Die Word-Datei zu diesem Dokument ist nicht auf diesem Gerät: Exportiert wurde nur, was hier angezeigt wird.
 azwriter-word-not-kept = Die Word-Datei konnte nicht beim Dokument aufbewahrt werden: { $why }

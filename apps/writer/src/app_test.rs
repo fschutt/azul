@@ -252,10 +252,42 @@ fn a_document_opened_again_while_it_is_being_written_has_the_newest_text_and_its
     st.pending_saves.push((String::from("a"), String::from("first\n")));
     st.closed_origins.insert(String::from("a"), Some(DocxOrigin { bytes: std::sync::Arc::new(vec![1]), doc: None }));
     assert_eq!(st.text_on_its_way("b"), None);
+    st.closed_files.insert(String::from("a"), ClosedFile { text: String::from("zero\n"), by: Writers::One });
     assert!(st.queue_save("a", "second\n", 0));
     let model = st.reopened("a").expect("on its way");
-    assert!(model.markdown().contains("second") && !model.is_dirty());
+    assert!(model.markdown().contains("second"));
     assert!(model.docx_origin.is_some(), "changes are still made in the Word file");
+    // The file has not got the text yet: it has changes, and they need no second write.
+    assert_eq!((model.saved.as_str(), model.is_dirty()), ("zero\n", true));
+    st.open.push(model);
+    let newest = st.open[0].markdown();
+    st.queued_saves[0].1 = newest;
+    assert!(!st.has_unwritten_changes());
+}
+
+#[test]
+fn a_document_closed_while_it_is_being_written_goes_on_only_with_the_file_it_was_closed_with() {
+    let (file, other) = (saved("x", "one").saved, saved("x", "one from the phone").saved);
+    let closed = || {
+        let mut st = state();
+        st.pending_saves.push((String::from("a"), saved("x", "one and two").saved));
+        st.closed_files.insert(String::from("a"), ClosedFile { text: file.clone(), by: Writers::One });
+        st
+    };
+    let mut st = closed();
+    assert_eq!((st.meets("a", &file), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    // Opened again: "and two" is in no file, so the text from the phone does not take its place.
+    let model = st.reopened("a").expect("on its way");
+    st.open.push(model);
+    assert_eq!((st.meets("a", &file), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    // One that comes back because its write failed, and one that had no file.
+    let mut st = closed();
+    let (_, text) = st.pending_saves.remove(0);
+    st.keep_unwritten("a", &text);
+    assert_eq!((st.meets("a", &file), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    let mut st = closed();
+    st.closed_files.insert(String::from("a"), ClosedFile { text: String::new(), by: Writers::One });
+    assert_eq!((st.meets("a", ""), st.meets("a", &file)), (Meets::Parts, Meets::Parts));
 }
 
 #[test]

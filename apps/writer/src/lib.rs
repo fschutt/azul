@@ -471,7 +471,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
                     let (_, markdown) = st.pending_saves.remove(at);
                     if commands::changed_with_others(st, &mut info, &handle, &id, &theirs)
-                        || commands::go_on_with_file(st, &mut info, &handle, &id, &theirs)
+                        || commands::go_on_with_file(st, &mut info, &handle, &id, &markdown, &theirs)
                     {
                         close = true;
                     } else {
@@ -555,6 +555,8 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
                                 doc.saved = markdown;
                                 doc.save_failed = false;
+                            } else if let Some(known) = st.closed_files.get_mut(&id) {
+                                known.text = markdown;
                             }
                         }
                         println!("AZWRITER_SAVED {id}");
@@ -563,13 +565,14 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         if !st.is_saving_doc(&id) {
                             st.closed_origins.remove(&id);
                             st.closed_marks.remove(&id);
+                            st.closed_files.remove(&id);
                         }
                     }
                     (Some(id), Err(e)) => {
                         let unwritten = st.pending_saves.iter().position(|(i, _)| *i == id).map(|at| st.pending_saves.remove(at).1);
                         if let Some(markdown) = unwritten {
                             st.keep_unwritten(&id, &markdown);
-                            // opened again while the write was on its way: the file has not got this text
+                            // (Only its mark was new: it is tried again with the others that failed.)
                             if let Some(doc) = st.open.iter_mut().find(|d| d.id == id && d.saved == markdown) {
                                 doc.saved.clear();
                             }

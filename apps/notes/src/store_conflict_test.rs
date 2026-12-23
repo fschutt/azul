@@ -227,3 +227,18 @@ fn a_file_that_only_says_now_from_which_text_it_was_made_is_no_text_of_another_d
     assert_eq!((text, drive.get(KEY).expect("the page")), (&wanted, wanted.clone().into_bytes()));
     assert!(versions(&drive).is_empty());
 }
+
+/// The page is written together here, too: the file of the other laptop says from which text that one was made, and this one says its own.
+#[test]
+fn a_page_that_is_written_together_here_keeps_its_own_mark() {
+    let temp = Temp::new("both-marked");
+    let drive = LocalDrive::new(&temp.0);
+    let mark = |letter: &str| azlin_together_ui::TextMark::read(&letter.repeat(32)).expect("a mark");
+    let page = |text: &str| format!("---\ntitle: a\n---\n\n{text}\n");
+    drive.put(KEY, markdown::with_mark(&page("teh page"), mark("a")).as_bytes()).expect("the page");
+    let wanted = markdown::with_mark(&page("the page"), mark("b"));
+    let saved = run_job(&drive, save(&page("teh page"), &wanted));
+    assert!(matches!(&saved, Outcome::Saved { result: Ok(()), other_kept: false, text, .. } if *text == wanted), "{saved:?}");
+    assert_eq!(drive.get(KEY).expect("the page"), wanted.into_bytes());
+    assert!(versions(&drive).is_empty());
+}
