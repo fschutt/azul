@@ -39,7 +39,7 @@ fn only_the_place_of_a_file_in_the_build_is_taken() {
         assert_eq!(refused.code, "pkg-start-file");
         assert!(refused.text.starts_with(&format!(".htaccess:3: auto_prepend_file is {name}, ")), "{}", refused.text);
         match guess {
-            Some(inside) => assert_eq!(refused.fix, format!("if app/{inside} is that file, write /app/{inside} there; if not, put the right one into the repository first")),
+            Some(inside) => assert_eq!(refused.fix, format!("if app/{inside} is that file, write /app/{inside} {COPY}; if not, put the right one into the repository first")),
             None => assert!(refused.fix.starts_with("put the file into the repository"), "{name}: {}", refused.fix),
         }
     }
