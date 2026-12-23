@@ -152,7 +152,7 @@ fn what_the_runner_cannot_read_stays_as_php_reads_it() {
 /// The words of the file that WordPress reads and of the runner are the same.
 #[test]
 fn the_file_of_wordpress_answers_the_question_of_the_health_check() {
-    assert!(TEXT.contains(&format!("HTTP_{}", PROBE_HEADER.to_uppercase().replace('-', "_"))) && TEXT.contains(&format!("header('{FULL_HEADER}: full')")));
+    assert!(HEAD.contains(&format!("HTTP_{}", PROBE_HEADER.to_uppercase().replace('-', "_"))) && HEAD.contains(&format!("header('{FULL_HEADER}: full')")));
 }
 
 #[test]

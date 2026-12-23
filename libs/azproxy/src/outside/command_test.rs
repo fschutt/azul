@@ -24,7 +24,7 @@ fn rig() -> Rig {
 impl Rig {
     fn go(&self, line: &str, stdin: Option<&'static str>) -> (Result<i32, i32>, String) {
         let words: Vec<String> = line.split_whitespace().map(str::to_string).chain(["--root".to_string(), self.store.root().display().to_string()]).collect();
-        let env = Env { home: None, keychain: Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: stdin.map(|text| Input::new(move |most| Ok(text.as_bytes().iter().copied().take(most).collect()))), allow_classical_kex: false, cloudflare_api: None, #[cfg(feature = "install")] ssh: None };
+        let env = Env { home: None, keychain: Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: Vars::default(), resolve: None, now: 1_800_000_000, stdin: stdin.map(|text| Input::new(move |most| Ok(text.as_bytes().iter().copied().take(most).collect()))), allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None, #[cfg(feature = "install")] ssh: None };
         let mut out = Vec::new();
         let done = crate::args::parse(crate::help::find("mail").unwrap(), &words).and_then(|parsed| run(&parsed, &env, &mut out));
         (done.map_err(|failure| failure.exit), String::from_utf8(out).unwrap())
