@@ -12,7 +12,7 @@
 
 use super::{
     doc::{RichBlock, RichTextDoc, RichTextDocVec},
-    together::docs_with,
+    together::{docs_with, place_after},
 };
 
 /// Which kind of step the last recorded one was: consecutive steps of the
@@ -96,6 +96,13 @@ impl RichTextHistory {
         if steps(self) != were {
             self.break_group();
         }
+        // Whoever types on in a paragraph that has another number now goes on with the same step.
+        let is_now = |block: usize| place_after(before, after, (block, 0)).0;
+        self.group = match self.group {
+            RichEditGroup::None => RichEditGroup::None,
+            RichEditGroup::Typing(block) => RichEditGroup::Typing(is_now(block)),
+            RichEditGroup::Deleting(block) => RichEditGroup::Deleting(is_now(block)),
+        };
     }
 
     /// Ends the current group: the next step is a step of its own (the
@@ -175,6 +182,18 @@ mod tests {
         assert_eq!(again, doc("abc"));
         assert!(history.can_undo());
         assert!(!history.can_redo());
+    }
+
+    /// Somebody else puts a paragraph in above, in the middle of a word: the word is one step all the same.
+    #[test]
+    fn a_word_is_one_step_while_a_colleague_writes_above() {
+        let docs = |texts: &[&str]| RichTextDoc::from_blocks(texts.iter().map(|text| RichBlock::paragraph(*text)).collect());
+        let mut history = RichTextHistory::create();
+        history.record(&docs(&["one", ""]), RichEditGroup::Typing(1));
+        history.take_in(docs(&["one", "w"]).blocks(), docs(&["new", "one", "w"]).blocks());
+        history.record(&docs(&["new", "one", "w"]), RichEditGroup::Typing(2));
+        assert_eq!(history.undo(&docs(&["new", "one", "word"])), Some(docs(&["new", "one", ""])));
+        assert!(!history.can_undo());
     }
 
     /// A paragraph that is typed and then taken away again letter by letter is there after one undo.
