@@ -1,19 +1,17 @@
-//! Stand-ins for the three parts of the Workspace that have no model yet: the pages it serves, the
+//! Stand-ins for three parts the monitor of the Workspace looks at: the pages it serves, the
 //! runners that run its jobs, and the storage account. Each fills the seam the monitor reads
 //! ([`PagesApi`], [`RunnersApi`], [`StorageApi`]) with readings a test sets.
 //!
-//! There is no real service behind these in the Workspace today, so nothing here is written from a
-//! public document: they are scripted. A test sets the readings, takes a look, changes them, and takes
+//! They are scripted, and nothing here is written from a public document. A test sets the readings, takes a look, changes them, and takes
 //! another. A stand-in that is [`Scripted::unset`] answers like the app's own "not set up" stand-in:
 //! with the words of the reason.
 //!
-//! Where they differ from a real service: none exists yet. When the page proxy, the runners and the
-//! storage account get a reader, it fills the same seam, and these tests keep their meaning.
+//! The window reads the pages from azproxy and the runners from azci through the same seam. The storage account has no reader yet.
 
 use std::sync::{Arc, Mutex};
 
 use azworkspace_core::{
-    metrics::source_other::{PageReading, PagesApi, RunnerReading, RunnersApi, StorageApi, StorageReading},
+    metrics::source_other::{PageReading, PagesApi, Reach, RunnerReading, RunnersApi, StorageApi, StorageReading},
     words::{Outcome, Words},
 };
 
@@ -73,12 +71,12 @@ impl StorageApi for Scripted<StorageReading> {
 
 /// A page that is up.
 #[must_use]
-pub fn page(name: &str, cert_days: f64, response_ms: f64, served: u64) -> PageReading {
-    PageReading { name: name.to_string(), up: true, cert_days: Some(cert_days), response_ms: Some(response_ms), served: Some(served) }
+pub fn page(name: &str, cert_days: f64, response_ms: f64, per_minute: f64) -> PageReading {
+    PageReading { name: name.to_string(), up: true, cert_days: Some(cert_days), response_ms: Some(response_ms), per_minute: Some(per_minute) }
 }
 
-/// A runner that is online.
+/// A runner that answers.
 #[must_use]
 pub fn runner(name: &str, queue: u64, job_seconds: f64) -> RunnerReading {
-    RunnerReading { name: name.to_string(), online: true, queue, job_seconds: Some(job_seconds), failed_jobs: 0, secrets_used: 2 }
+    RunnerReading { name: name.to_string(), reach: Reach::Answers, queue, job_seconds: Some(job_seconds), failed_day: 0 }
 }

@@ -599,7 +599,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let away = ws_suspend::MOST_AWAY.as_secs();
     if shows(m) == Shows::Login {
         // here too: a sign-in that was on its way when the screen was locked ends when it is unlocked
-        let root = ws_frame::login_window(m, &app, &info).with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key);
+        // and the answer to a question of the system that was open then: without it the next question would wait for this one for ever
+        let root = ws_frame::login_window(m, &app, &info)
+            .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
+            .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), app.clone(), ws_person::on_answer);
         return azul_appkit::suspend::after(root, away, app, on_away);
     }
     let root = ws_frame::window(m, &app, &info)
