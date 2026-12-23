@@ -25,7 +25,7 @@ use azworkspace_core::{
     networks::{NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
     pages::{PageMode, PagesCtx},
     pages_backend::{Delivery, NetworkRead, PagesBackend},
-    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, PinPlan, RolloutPlan, SitePlan, PREVIEW_MINUTES},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -278,7 +278,8 @@ impl DeployUi {
     fn choose(&mut self, made: Made) {
         self.made = made;
         self.drafts.output = match (made, self.chosen_site()) {
-            (_, Some(at)) => self.sites().get(at).map(|site| site.output.clone()).unwrap_or_default(),
+            (_, Some(at)) => self.sites().get(at).map_or_else(String::new, |site| site.output.text().to_string()),
+            // drop: a framework without a usual folder leaves the field empty, and Deploy asks for the folder
             (Made::By(framework), None) => framework.row().outputs.first().copied().unwrap_or_default().to_string(),
             (Made::Unsaid | Made::Site(_), None) => String::new(),
         };
@@ -765,7 +766,7 @@ type Planned = Result<(Call, Vec<String>), Words>;
 /// Where the files come from, as the form says it. `path` is the path of the form, or the word that stands for it.
 fn source_of(st: &DeployUi, path: &str) -> DeploySource {
     match (st.source, st.framework()) {
-        (SourceKind::Folder, Some(framework)) => DeploySource::Project { folder: path.to_string(), framework, output: st.drafts.output.trim().to_string() },
+        (SourceKind::Folder, Some(framework)) => DeploySource::Project { folder: path.to_string(), framework, output: OutputFolder::typed(&st.drafts.output) },
         (SourceKind::Folder, None) => DeploySource::Folder(path.to_string()),
         (SourceKind::Sdt, _) => DeploySource::Sdt(path.to_string()),
     }

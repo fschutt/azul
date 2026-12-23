@@ -15,7 +15,7 @@ use azproxy::{
     outcome::{Answer, Cause, Left, Sent},
     package::{
         project::{self, Look},
-        recognise::{Project, Recognised},
+        recognise::{Output, Project, Recognised},
     },
 };
 use azworkspace_core::{
@@ -24,7 +24,7 @@ use azworkspace_core::{
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -366,7 +366,14 @@ impl PagesBackend for AzproxyPages {
     }
 
     fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
-        let site = |project: &Project| FolderSite { framework: project.framework, name: project.text(), output: project.output.folder().unwrap_or_default().to_string() };
+        let site = |project: &Project| FolderSite {
+            framework: project.framework,
+            name: project.text(),
+            output: match &project.output {
+                Output::Built(folder) | Output::Usual(folder) => OutputFolder::Named(folder.clone()),
+                Output::Unsaid => OutputFolder::NotSaid,
+            },
+        };
         // the form looks while a path is typed: `/Users/ada` stands there before `/Users/ada/site` does
         if self.azproxy.holds_the_home(Path::new(folder)) {
             return Err(PagesError::Failed(format!("{folder}: not the folder of a site")));
@@ -383,7 +390,7 @@ impl PagesBackend for AzproxyPages {
 
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let keychain = match source {
-            DeploySource::Project { folder, output, .. } if !output.is_empty() && !project::is_finished(Path::new(folder), output) => {
+            DeploySource::Project { folder, output: OutputFolder::Named(output), .. } if !project::is_finished(Path::new(folder), output) => {
                 return Err(PagesError::Refused(Words::new("azworkspace-pages-deploy-not-built").arg("folder", output)));
             }
             DeploySource::Folder(_) | DeploySource::Project { .. } => self.keychain_with_key()?,

@@ -237,8 +237,8 @@ impl SitePlan {
 pub enum DeploySource {
     /// A folder of the computer: it is packed.
     Folder(String),
-    /// The folder of a project whose pages a framework makes, with the folder of the finished pages in it (empty: the usual one).
-    Project { folder: String, framework: Framework, output: String },
+    /// The folder of a project whose pages a framework makes, with the folder of the finished pages in it.
+    Project { folder: String, framework: Framework, output: OutputFolder },
     /// A `.sdt` file that is there already.
     Sdt(String),
 }
@@ -273,8 +273,35 @@ pub struct FolderSite {
     pub framework: Framework,
     /// The name with the version, as far as the project says one: `Astro 5.1.0`.
     pub name: String,
-    /// The folder of the finished pages, from the folder that was looked at. Empty when only the person knows it.
-    pub output: String,
+    pub output: OutputFolder,
+}
+
+/// Where the finished pages of a project lie, from its own folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputFolder {
+    Named(String),
+    /// Nobody said it: only the person knows it, or azproxy takes the usual one.
+    NotSaid,
+}
+
+impl OutputFolder {
+    /// What stands in a field: an empty one says nothing.
+    #[must_use]
+    pub fn typed(text: &str) -> OutputFolder {
+        match text.trim() {
+            "" => OutputFolder::NotSaid,
+            folder => OutputFolder::Named(folder.to_string()),
+        }
+    }
+
+    /// The text for a field.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match self {
+            OutputFolder::Named(folder) => folder,
+            OutputFolder::NotSaid => "",
+        }
+    }
 }
 
 /// A deploy the machines are to take. Whether the new version waits or goes live is the mode of the site on the machines.
@@ -307,7 +334,10 @@ impl DeployPlan {
             DeploySource::Folder(_) => line.number("--version", self.version),
             DeploySource::Project { framework, output, .. } => {
                 let line = line.flag("--framework", framework.id());
-                let line = if output.is_empty() { line } else { line.flag("--output", output) };
+                let line = match output {
+                    OutputFolder::Named(output) => line.flag("--output", output),
+                    OutputFolder::NotSaid => line,
+                };
                 line.number("--version", self.version)
             }
             DeploySource::Sdt(_) => line,

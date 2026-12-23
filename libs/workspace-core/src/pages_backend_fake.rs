@@ -21,7 +21,7 @@ use crate::{
     pages::PageMode,
     pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -384,7 +384,7 @@ impl PagesBackend for FakePages {
 
     /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`; every other folder has its `azproxy.json`.
     fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
-        let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: output.to_string() };
+        let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()) };
         let has = |word: &str| folder.contains(word);
         if has("gone") {
             return Err(PagesError::Failed(format!("{folder}: not found")));

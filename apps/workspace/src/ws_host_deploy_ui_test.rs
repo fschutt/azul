@@ -8,7 +8,7 @@ use azworkspace_core::{
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_backend_fake::{FakePages, Health},
     pages::PageRow,
-    pages_net::{FolderLook, FolderSite, ProxyReport},
+    pages_net::{FolderLook, FolderSite, OutputFolder, ProxyReport},
 };
 
 use super::*;
@@ -277,7 +277,7 @@ fn the_form_shows_the_framework_of_the_folder_its_output_folder_and_every_other_
     let seen = |look: FolderLook| FolderState::Seen { path: "/work/blog".to_string(), look };
     let (_, dom) = shown(&ws, &form);
     assert_ids(&dom, &[], &["workspace-deploy-site-0", "workspace-deploy-output"]);
-    ws.deploy_ui.folder = seen(FolderLook::Sites(vec![FolderSite { framework: Framework::Astro, name: "Astro 5.1.0".to_string(), output: "dist".to_string() }]));
+    ws.deploy_ui.folder = seen(FolderLook::Sites(vec![FolderSite { framework: Framework::Astro, name: "Astro 5.1.0".to_string(), output: OutputFolder::Named("dist".to_string()) }]));
     let (_, dom) = shown(&ws, &form);
     assert_ids(&dom, &["workspace-deploy-site-0", "workspace-deploy-framework-all", "workspace-deploy-output"], &["workspace-deploy-framework-hugo"]);
     let said = said_on(&dom);
