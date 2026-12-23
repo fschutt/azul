@@ -73,7 +73,7 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     assert!(hear(&mut reader).ends_with("azl-mail=not-set-up\r\n"));
     let login = azlin_sdt::text::base64_std(format!("\0{}\0{}", way.user, way.password).as_bytes());
     assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("535 "), "the version is not on the site");
-    service.versions.write().unwrap().insert(4, Version::default());
+    service.versions.note(&[(4, Vec::new())], 1_800_000_000, &|_| Vec::new());
     assert!(ask(&mut stream, &mut reader, &format!("AUTH PLAIN {login}")).starts_with("235 "));
     assert!(ask(&mut stream, &mut reader, "MAIL FROM:<a@b.example>").starts_with("554 5.3.5 "));
     // The owner sets the server: the next mail goes out, on the same connection.
@@ -94,7 +94,30 @@ fn a_mail_goes_from_the_door_to_the_server_and_leaves_one_line_without_an_addres
     assert!(UnixStream::connect(&way.socket).is_err(), "the door is closed");
     // The hour goes on after a new start: one recipient got a mail.
     let at = last[0].ts;
-    assert_eq!((sent_lately(&store, at), sent_lately(&store, at + 3_600)), (1, 0));
+    assert_eq!((sent_lately(&store, at + 60), sent_lately(&store, at + 7_200)), (vec![(last[1].ts, 1)], Vec::new()));
+}
+
+/// A new version that does not start: the one before goes on answering, for days if nobody looks.
+#[test]
+fn the_version_that_answers_may_use_the_doors_for_as_long_as_it_answers() {
+    let versions = Versions::default();
+    // Of a version that is in no picture only its folder says which hosts it has.
+    let note = |version: u64, now: u64| versions.note(&[(version, vec![format!("h{version}.example.org")])], now, &|_| vec!["disk.example.org".to_string()]);
+    note(7, 1_000);
+    note(8, 1_000 + STAYS + 1);
+    assert_eq!([0, 7, 8].map(|version| versions.is_on(version)), [false, false, true]);
+    versions.answering.store(7, Ordering::Relaxed);
+    assert!(versions.is_on(7), "at once, also after a new start of the proxy");
+    note(8, 100_000);
+    versions.answering.store(8, Ordering::Relaxed);
+    note(8, 100_000 + STAYS);
+    assert!(versions.is_on(7), "its last requests end");
+    note(8, 100_001 + STAYS);
+    assert!(!versions.is_on(7) && versions.is_on(8));
+    assert!(matches!((versions.listed(8, "h8.example.org"), versions.listed(8, "h7.example.org"), versions.listed(7, "h7.example.org")), (Listed::Yes, Listed::No, Listed::OldVersion)));
+    versions.answering.store(7, Ordering::Relaxed);
+    note(8, 200_000);
+    assert!(matches!((versions.listed(7, "disk.example.org"), versions.listed(8, "disk.example.org")), (Listed::Yes, Listed::No)));
 }
 
 /// The app of a version reaches the hosts of its own list and no other, and the owner sees both.
@@ -108,7 +131,7 @@ fn a_version_reaches_its_own_hosts_and_a_refused_one_is_written_down_once() {
     assert_eq!((way.names.as_slice(), way.door.password == link(&store, HOST, 4, &names).unwrap().mail.password), (&names[..], false));
     let key = made_secret(store.proxy_root(), HOST, KEY).unwrap();
     let mut service = Service { host: HOST.to_string(), key, ..Service::default() };
-    service.versions.write().unwrap().extend([(4, Version { last: 1, hosts: names.to_vec() }), (5, Version::default())]);
+    service.versions.note(&[(4, names.to_vec()), (5, Vec::new())], 1, &|_| Vec::new());
     service.note(&store, &mut |line| panic!("{line}"));
     let _door = service.open_hosts(&store, None).unwrap();
     let ask = |version: u64, target: &str| {
@@ -145,7 +168,7 @@ fn an_app_that_asks_for_ever_new_hosts_fills_no_log() {
 #[test]
 fn a_mail_that_somebody_may_have_always_has_its_line() {
     let lines = Counts::default();
-    let written = |outcome: &Outcome, count: u64| (0..count).filter(|_| is_written(&lines, outcome, 1_800_000_000_000)).count() as u64;
+    let written = |outcome: &Outcome, count: u64| (0..count).filter(|_| is_written(HOST, &lines, outcome, 1_800_000_000_000)).count() as u64;
     assert_eq!(written(&Outcome::LimitReached(Limit::Size), LINES.most + 5), LINES.most);
     for outcome in [Outcome::Sent { answer: String::new() }, Outcome::Unknown { why: String::new() }] {
         assert_eq!(written(&outcome, 3), 3);
@@ -156,16 +179,15 @@ fn a_mail_that_somebody_may_have_always_has_its_line() {
 fn a_mail_server_that_is_away_is_not_waited_for_by_every_app() {
     let away = Mutex::new(None);
     let server = |port: u16| Mail { host: "mail.example.org".to_string(), port, implicit_tls: false, user: None, password: None, from: "blog@example.org".to_string() };
-    let calls = std::cell::Cell::new(0);
-    let gone = || {
-        calls.set(calls.get() + 1);
-        Err(Fault::Away { step: Step::Connect, why: "no route".to_string() })
-    };
     let now = Instant::now();
-    for (port, at, expected) in [(25, now, 1), (25, now, 1), (587, now, 2), (587, now + STAYS_AWAY + Duration::from_secs(5), 3)] {
-        assert!(matches!(open_or_away(&away, &server(port), at, &gone), Err(Fault::Away { step: Step::Connect, .. })));
-        assert_eq!(calls.get(), expected, "port {port}");
-    }
+    assert!(away_lately(&away, &server(25), now).is_none());
+    // A server that answers and refuses is there.
+    let refused = Fault::Refused { step: Step::Login, code: 535, words: String::new() };
+    assert!(noted::<()>(&away, &server(25), Err(refused)).is_err() && away_lately(&away, &server(25), now).is_none());
+    assert!(noted::<()>(&away, &server(25), Err(Fault::Away { step: Step::Connect, why: "no route".to_string() })).is_err());
+    assert!(matches!(away_lately(&away, &server(25), now), Some(Fault::Away { step: Step::Connect, why }) if why == "no route"));
+    assert!(away_lately(&away, &server(587), now).is_none(), "another one is asked");
+    assert!(away_lately(&away, &server(25), now + STAYS_AWAY + Duration::from_secs(5)).is_none(), "after a while it is asked again");
 }
 
 #[test]

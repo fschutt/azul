@@ -421,6 +421,51 @@ fn a_version_that_the_runner_gave_up_is_announced_again_after_a_while() {
     assert!(fake.seen().last().unwrap().starts_with("POST /v1/version"), "{:?}", fake.seen());
 }
 
+/// The app of version 6 does not start, and the runner goes on with version 5: its visitors still get their mails.
+#[test]
+fn the_version_that_goes_on_answering_keeps_its_way_to_the_mail() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 6)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":5,"versions":[{{"version":5,"state":"ready"}},{{"version":6,"state":"failed","seconds_in_state":10}}]}}}}}}"#));
+    let mut doors = crate::outside::Service::default();
+    doors.look(&store, &shared, None, 100, &mut |line| panic!("{line}"));
+    sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+    let sign_in = |version: u64| {
+        let way = crate::outside::link(&store, HOST, version, &[]).unwrap().mail;
+        let stream = std::os::unix::net::UnixStream::connect(&way.socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        let login = azlin_sdt::text::base64_std(format!("\0{}\0{}", way.user, way.password).as_bytes());
+        reader.get_mut().write_all(format!("AUTH PLAIN {login}\r\n").as_bytes()).unwrap();
+        line.clear();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        line.get(..3).unwrap_or("").to_string()
+    };
+    assert_eq!([5, 6, 4].map(sign_in), ["235", "235", "535"]);
+}
+
+/// The key of the doors could not be written at the first start (a full disk): the app has no mail until it starts again with it.
+#[test]
+fn an_app_that_was_started_without_its_ways_out_starts_again_when_there_are_some() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let state = |outside: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"{outside}}}]}}}}}}"#);
+    let now = crate::outside::link(&store, HOST, 1, &[]).unwrap().id();
+    // A runner of an earlier version does not say; it would never have them.
+    for (outside, again) in [(String::new(), false), (format!(r#","outside":"{now}""#), false), (r#","outside":null"#.to_string(), true), (r#","outside":"another""#.to_string(), true)] {
+        let before = fake.seen().len();
+        fake.says(200, &state(&outside));
+        sync(&store, &shared, 100, &mut String::new(), &mut |_| {});
+        assert_eq!(fake.seen()[before..].iter().any(|line| line.contains("stop")), again, "{outside}: {:?}", fake.seen());
+    }
+}
+
 /// A preview of a deploy key had the number of the version that the owner put live after it: its program never answers for the site.
 #[test]
 fn a_program_with_the_same_number_and_other_files_is_stopped_and_not_switched_to() {

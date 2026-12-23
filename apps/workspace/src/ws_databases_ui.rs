@@ -362,7 +362,7 @@ fn statement_row(app: &RefAny, host: &str, row: &StatementRow, index: usize, may
     let tint = match row.state {
         StatementState::Approved => GREEN,
         StatementState::Pending => YELLOW,
-        StatementState::Disabled => GREY,
+        StatementState::Disabled | StatementState::Refused => GREY,
     };
     let meta = pieces::column(
         "gap: 2px; flex-grow: 1; min-width: 120px;",
@@ -381,7 +381,14 @@ fn statement_row(app: &RefAny, host: &str, row: &StatementRow, index: usize, may
         ],
     );
     let mut actions = Vec::new();
-    if row.state != StatementState::Approved {
+    let (approve, disable) = match row.state {
+        StatementState::Pending => (true, true),
+        StatementState::Approved => (false, true),
+        StatementState::Disabled => (true, false),
+        // The server refuses both.
+        StatementState::Refused => (false, false),
+    };
+    if approve {
         actions.push(gbutton(
             app,
             "azworkspace-databases-stmt-approve",
@@ -391,7 +398,7 @@ fn statement_row(app: &RefAny, host: &str, row: &StatementRow, index: usize, may
             NOT_ALLOWED,
         ));
     }
-    if row.state != StatementState::Disabled {
+    if disable {
         actions.push(gbutton(
             app,
             "azworkspace-databases-stmt-disable",

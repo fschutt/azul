@@ -21,6 +21,7 @@ use azlin_sdt::{
 };
 
 use crate::{
+    app_database::Rolled,
     args::{self, Parsed},
     acme, acme_dns, acme_owner, builds, certs,
     changes::{self, Change},
@@ -34,7 +35,7 @@ use crate::{
     lan,
     limits::Limits,
     machines, networks,
-    outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason, Sent},
+    outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason},
     packager,
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
@@ -854,7 +855,14 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
                 (None, Some(proof)) => say(out, &live_for_everybody(&proof, door, host, &version, " (the site is in the mode auto: a new version goes live at once)"))?,
                 (None, None) => say(out, &shows::words_of(host, &seen))?,
             }
-            next_line(out, &format!("azproxy site list{scope}"))?;
+            // A server that is new for a site on a file keeps the version until a rollout names it, and only a site in the mode staged takes one.
+            let waits_for_a_share = |part: &Left| matches!(part, Left::Undone(reason) if reason.why == Cause::NotYet);
+            if job.on_a_file && seen.rows().iter().any(|(_, row)| matches!(row, Answer::Partly { left, .. } if left.iter().any(waits_for_a_share))) {
+                next_line(out, &format!("azproxy site mode {host} staged{scope}"))?;
+                next_line(out, &format!("azproxy deploy --percent 100 --site {host} --version {}{scope}", job.version))?;
+            } else {
+                next_line(out, &format!("azproxy site list{scope}"))?;
+            }
             seen
         }
         folders::Staging::Staged => {
@@ -1424,6 +1432,12 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         let forget = if how == machines::How::Forget { " --forget" } else { "" };
         return Err(Failure::new(first.exit, NO_DNS, format!("the servers that stay know that {name} is out, and the DNS host did not take the new records ({}). The name still leads visitors to {name}, so it was not stopped. Next: azproxy remove {name}{forget}{words}   (the same command again, until it ends with 0)", which.join("; "))));
     }
+    // What only this server knows of who may see a site is noted before nobody can ask it any more.
+    let asks = match how {
+        machines::How::Stop | machines::How::Uninstall => crate::visitor::owner::Asks::Sites,
+        machines::How::Forget => crate::visitor::owner::Asks::Nothing,
+    };
+    crate::visitor::owner::leaves(&ssh, &home, name, asks)?;
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
     note_leaving(&home, name, &[])?;
     if json {
@@ -1798,17 +1812,20 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 whole = whole.and(why.end());
                 Ok(format!("{host}: not brought to {new}: {}", why.words(host, network)))
             }
-            (Step::Follow { host, link, from }, Ok(()), Ok(())) => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err)
-                .and_then(|_| connect::link_bundle(link))
+            (Step::Follow { host, link, from }, Ok(()), Ok(())) => bring_settings(home, ssh, env, network, from, new, host, err)
+                .and_then(|end| {
+                    whole = whole.and(end);
+                    connect::link_bundle(link)
+                })
                 .and_then(|bundle| follow_proxy(new, Some(host), &bundle, env, &mut quiet, err))
                 .map(|()| format!("{host}: {new} follows the link that {from} follows")),
-            (Step::Push { host, file, version, from, staged, shares, .. }, Ok(()), Ok(())) => {
-                let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
+            (Step::Push { host, file, version, from, staged, shares, put, .. }, Ok(()), Ok(())) => {
+                let given = bring_settings(home, ssh, env, network, from, new, host, err).map(|end| whole = whole.and(end));
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
                 // A control key that cannot be read is said before the file goes over, not after it.
-                let keys = given.and_then(|_| if *staged { control_keys(home, err).map(Some) } else { Ok(None) });
+                let keys = given.and_then(|()| if *staged { control_keys(home, err).map(Some) } else { Ok(None) });
                 let pushed = keys.and_then(|keys| {
-                    push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], push::Put::Known, env, &mut quiet, err)?;
+                    push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], *put, env, &mut quiet, err)?;
                     let Some(keys) = keys else { return Ok(false) };
                     // The site is there either way: what is left is a line of its own.
                     let answers = stage_site(env, home, &keys, &aims, host, err);
@@ -1817,18 +1834,34 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                     Ok(answers.all_done().is_some())
                 });
                 if pushed.is_ok() {
-                    if let Err(failure) = crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
-                        let _ = writeln!(err, "azproxy: {host}: {new} did not get the deploy keys: {}", failure.message);
-                    }
+                    whole = whole.and(match crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+                        Ok(crate::deploykey::owner::Given::NoKeys) => End::Done,
+                        Ok(crate::deploykey::owner::Given::Told(answers)) => {
+                            outcome::say_troubles(&answers, err);
+                            answers.end()
+                        }
+                        Err(failure) => {
+                            say(out, &format!("{host}: {new} did not get the deploy keys, so no version comes to it by one: {}\n", failure.message))?;
+                            outcome::failed::<()>(&failure).end()
+                        }
+                    });
                 }
-                pushed.map(|held_back| {
+                let keeps_back = crate::app_database::keeps_back(&String::from_utf8_lossy(&quiet));
+                pushed.and_then(|held_back| {
+                    if keeps_back {
+                        let first = match crate::bring::address_in(&listing, new, host) {
+                            crate::bring::Address::There | crate::bring::Address::Nowhere => format!("{new} does not have the database address of the site: {}, and then", crate::app_database::advice(host, &format!(" --proxy {new}"))),
+                            crate::bring::Address::NotSaid => "not every server said whether it has a database address for the site: when all of them answer:".to_string(),
+                        };
+                        return Err(Failure::new(exit::REFUSED, crate::app_database::NEEDS_ONE, format!("version {version} is on {new} and stays a preview, because {first} azproxy deploy --percent 100 --site {host} --version {version} --network {network}")));
+                    }
                     let shared = shares.as_ref().map_or_else(String::new, |with| format!("; its certificate comes with the one of {with}"));
                     let mode = match (*staged, held_back) {
                         (true, true) => ", in the mode staged",
                         (true, false) => ", and it does not hold new versions back there: the line above says why",
                         (false, _) => "",
                     };
-                    format!("{host}: version {version} is on {new}, as on {from}{mode}{shared}")
+                    Ok(format!("{host}: version {version} is on {new}, as on {from}{mode}{shared}"))
                 })
             }
         };
@@ -1859,6 +1892,21 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     }
     let ordered = bring_certificates(&orders, new, &|host, from, quiet, err| bring_certificate(home, env, network, host, from, quiet, err), out, err)?;
     Ok(whole.and(ordered).code())
+}
+
+/// The sign-in settings of the site go to `new` before anything of it does; the end says whether `from` knows of the new one.
+#[cfg(feature = "install")]
+#[allow(clippy::too_many_arguments)]
+fn bring_settings(home: &Home, ssh: &CliSsh, env: &Env, network: &str, from: &str, new: &str, host: &str, err: &mut dyn Write) -> Result<End, Failure> {
+    match crate::visitor::owner::give(ssh, home, &[from.to_string()], new, host, env.now, &mut azul_crypto::rng::OsRng, err)? {
+        crate::visitor::owner::Given::NoSettings { silent } if silent.is_empty() => Ok(End::Done),
+        // It had the site a moment ago, and may have settings for it.
+        crate::visitor::owner::Given::NoSettings { silent } => Err(Failure { exit: exit::TRY_LATER, ..crate::visitor::known::unsure(host, &silent, &[], &format!("--network {network}")) }),
+        crate::visitor::owner::Given::Has { others, .. } => {
+            outcome::say_troubles(&others, err);
+            Ok(others.end())
+        }
+    }
 }
 
 /// The first row that is not done, as the failure of a command that has one server.
@@ -2212,7 +2260,8 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     if bundle.starts_with(crate::deploykey::list::HEADER) {
         let taken = crate::deploykey::list::accept(&store, &bundle, env.now)?;
         say(out, &format!("{}\n", taken.line()))?;
-        for line in crate::deploykey::take::settle(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now) {
+        let settled = crate::deploykey::take::settle_now(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now);
+        for line in settled.map_err(|failure| Failure { message: format!("the list of the deploy keys is taken, and the previews are not in line with it yet: {}", failure.message), ..failure })? {
             say(out, &format!("{line}\n"))?;
         }
         return Ok(exit::OK);
@@ -2366,14 +2415,6 @@ fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodie
     Ok(answers)
 }
 
-/// Whether the server of a row has the record, or may have it.
-fn may_have(answer: &Answer<()>) -> bool {
-    match answer {
-        Answer::Done(()) | Answer::Partly { .. } | Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => true,
-        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => false,
-    }
-}
-
 /// A server of the network holds the release, so that one that was not reached hears of it from there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Told {
@@ -2398,33 +2439,50 @@ struct Rollout {
 fn send_rollout(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, host: &str, new: [u8; 32], old: Option<[u8; 32]>, gone: Option<[u8; 32]>, percent: u8, out: &mut dyn Write, err: &mut dyn Write) -> Result<Rollout, Failure> {
     let bodies = [Body::Rollout { host: host.to_string(), new, old, percent }];
     let dated = dated_for(home, &bodies, env.now);
-    let sent = send_records_each(parsed, env, aims, home, &bodies, false, out, err);
-    let done: Vec<String> = sent.as_ref().map(|answers| answers.split().done.into_iter().map(|(server, ())| server.to_string()).collect()).unwrap_or_default();
-    let told = match parsed.value("network") {
-        Some(network) if parsed.value("out").is_none() && !done.is_empty() => tell_network(env, home, &crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, issued: dated }, &done, err),
-        _ => Told::Nobody,
+    let sent = send_records_said(parsed, env, aims, home, &bodies, false, out, err);
+    let mut servers: Vec<(String, Rolled)> = sent.iter().flat_map(Answers::rows).map(|(server, row)| (server.clone(), Rolled::of_row(row))).collect();
+    // One that did not take the file was not asked, and may have the database address of the site.
+    let members = parsed.value("network").and_then(|network| home.network(network).ok()).map(|network| network.members).unwrap_or_default();
+    let not_asked: Vec<String> = members.into_iter().filter(|name| !servers.iter().any(|(server, _)| server == name)).collect();
+    servers.extend(not_asked.into_iter().map(|name| (name, Rolled::NotDone)));
+    let (database, to_tell) = crate::app_database::release_for(&servers);
+    let (told, holders) = match parsed.value("network") {
+        Some(network) if parsed.value("out").is_none() && !to_tell.is_empty() => tell_network(env, home, &crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, database, issued: dated }, &to_tell, err),
+        _ => (Told::Nobody, Vec::new()),
     };
     note_dated(home, host, dated);
-    Ok(Rollout { answers: sent?, told })
+    let sent = sent?;
+    let mut rows = sent.rows().iter().zip(&servers);
+    let labels: Vec<&String> = sent.rows().iter().map(|(server, _)| server).collect();
+    let answers = Answers::ask(&labels, |_| match rows.next() {
+        // It refused the order for want of an address, and goes live by the release.
+        Some((_, (server, Rolled::NeedsAddress))) if holders.contains(server) => {
+            let _ = writeln!(out, "{server}: {}", crate::app_database::FOLLOWS);
+            Answer::Done(())
+        }
+        Some(((_, row), _)) => row.clone().then(|_said| Answer::Done(())),
+        None => Answer::NotAsked(Reason::new(Cause::NotForIt, "the record is not for this server")),
+    });
+    Ok(Rollout { answers, told })
 }
 
-/// Gives the release to the servers that took the rollout: a failure is a line and does not undo the rollout.
+/// Gives the release to `servers`: a failure is a line and does not undo the rollout. The servers that hold it are named.
 #[cfg(feature = "install")]
-fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, servers: &[String], err: &mut dyn Write) -> Told {
+fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, servers: &[String], err: &mut dyn Write) -> (Told, Vec<String>) {
     match crate::released::tell(&CliSsh::of(env), home, release, servers, env.now, &mut azul_crypto::rng::OsRng, err) {
-        Ok((_, told)) if told.is_empty() => Told::Nobody,
-        Ok((release, _)) if release.percent < 100 || release.old.is_some() => Told::WithTheOld,
-        Ok((_, _)) => Told::WithoutTheOld,
+        Ok((_, holders)) if holders.is_empty() => (Told::Nobody, holders),
+        Ok((release, holders)) if release.percent < 100 || release.old.is_some() => (Told::WithTheOld, holders),
+        Ok((_, holders)) => (Told::WithoutTheOld, holders),
         Err(failure) => {
             let _ = writeln!(err, "azproxy: a server that was off does not hear of this release: {}", failure.message);
-            Told::Nobody
+            (Told::Nobody, Vec::new())
         }
     }
 }
 
 #[cfg(not(feature = "install"))]
-fn tell_network(_env: &Env, _home: &Home, _release: &crate::released::Release, _servers: &[String], _err: &mut dyn Write) -> Told {
-    Told::Nobody
+fn tell_network(_env: &Env, _home: &Home, _release: &crate::released::Release, _servers: &[String], _err: &mut dyn Write) -> (Told, Vec<String>) {
+    (Told::Nobody, Vec::new())
 }
 
 /// Signs `bodies` for each proxy of `aims`, one after the other, and puts the bundles where the flags say: in a file (`--out`), in the proxy of
@@ -2436,13 +2494,23 @@ fn tell_network(_env: &Env, _home: &Home, _release: &crate::released::Release, _
 /// What is wrong before a server is asked, and every failure of a file or a folder of this computer.
 #[allow(clippy::too_many_arguments)]
 fn send_records_each(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<Answers<()>, Failure> {
+    send_records_said(parsed, env, aims, home, bodies, restart, out, err).map(|answers| answers.then(|_, _said| Answer::Done(())))
+}
+
+/// [`send_records_each`], with the lines that each server said.
+///
+/// # Errors
+///
+/// As [`send_records_each`].
+#[allow(clippy::too_many_arguments)]
+fn send_records_said(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<Answers<Vec<String>>, Failure> {
     let keys = control_keys(home, err)?;
     let labels: Vec<&str> = aims.iter().map(|aim| aim.label.as_str()).collect();
     if let [aim] = aims {
         let sent = send_records_to(&keys, parsed.value("out"), env, aim, home, bodies.to_vec(), restart, out, err);
         if parsed.has("out") || aim.root.is_some() {
-            sent?;
-            return Ok(Answers::ask(&labels, |_| Answer::Done(())));
+            let mut said = Some(sent?);
+            return Ok(Answers::ask(&labels, |_| Answer::Done(said.take().unwrap_or_default())));
         }
         let mut sent = Some(outcome::of(sent));
         let answers = Answers::ask(&labels, |_| sent.take().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "the record is not for this server"))));
@@ -2484,9 +2552,10 @@ fn note_dated(home: &Home, host: &str, dated: u64) {
 #[cfg(not(feature = "install"))]
 fn note_dated(_home: &Home, _host: &str, _dated: u64) {}
 
-/// Signs `bodies` for the proxy of `aim` and puts the bundle in the file `out_file`, in the folder of the proxy, or on its server.
+/// Signs `bodies` for the proxy of `aim` and puts the bundle in the file `out_file`, in the folder of the proxy, or on its server. It gives the lines
+/// that the server said.
 #[allow(clippy::too_many_arguments)]
-fn send_records_to(held: &crate::keychain::HeldControl, out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+fn send_records_to(held: &crate::keychain::HeldControl, out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<String>, Failure> {
     let count = bodies.len();
     let dated = dated_for(home, &bodies, env.now);
     let bundle = issue::issue_valid(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, dated, aim.valid_days, &mut azul_crypto::rng::OsRng)?;
@@ -2504,12 +2573,12 @@ fn send_records_to(held: &crate::keychain::HeldControl, out_file: Option<&str>, 
         };
         azdrive_cli::tools::perm::write_file(Path::new(file), text.as_bytes(), 0o644, true)?;
         say(out, &format!("signed {count} record{} for {}, and wrote them to {file} ({total} in the file now)\nNext: publish the file at the control link of the proxy, or on the server, as the user the proxy runs as: azproxy apply {file}\n", if count == 1 { "" } else { "s" }, aim.label))?;
-        return Ok(());
+        return Ok(Vec::new());
     }
     if let Some(store) = &aim.root {
         let report = control::apply(store, &bundle, env.now)?;
         return match print_report(&report, true, out)? {
-            exit::OK => Ok(()),
+            exit::OK => Ok(report.lines),
             status => Err(Failure::new(status, "refused", "the proxy refused: the lines above say what and why. A record of the bundle that passed its checks was applied")),
         };
     }
@@ -2521,13 +2590,13 @@ fn send_records_to(held: &crate::keychain::HeldControl, out_file: Option<&str>, 
 }
 
 #[cfg(feature = "install")]
-fn deliver_records(name: &str, bundle: &str, restart: bool, env: &Env, home: &Home, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+fn deliver_records(name: &str, bundle: &str, restart: bool, env: &Env, home: &Home, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<String>, Failure> {
     let ssh = CliSsh::of(env);
-    issue::deliver(&ssh, home, name, bundle, restart, &mut azul_crypto::rng::OsRng, out, err).map(|_lines| ())
+    issue::deliver(&ssh, home, name, bundle, restart, &mut azul_crypto::rng::OsRng, out, err).map(|delivered| delivered.lines)
 }
 
 #[cfg(not(feature = "install"))]
-fn deliver_records(_name: &str, _bundle: &str, _restart: bool, _env: &Env, _home: &Home, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<(), Failure> {
+fn deliver_records(_name: &str, _bundle: &str, _restart: bool, _env: &Env, _home: &Home, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<Vec<String>, Failure> {
     Err(no_ssh())
 }
 
@@ -2669,10 +2738,14 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     #[cfg(feature = "install")]
     if parsed.value("out").is_none() && aims.iter().all(|aim| aim.root.is_none()) {
         let from: Vec<String> = aims.iter().map(|aim| aim.fingerprint.clone()).collect();
-        if let Err(failure) = crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
-            let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
-            whole = whole.and(outcome::failed::<()>(&failure).end());
-        }
+        whole = whole.and(match crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+            Ok(end) => end,
+            Err(failure) => {
+                // drop: a reader that went away ends no command that is under way, and the status says it too
+                let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
+                outcome::failed::<()>(&failure).end()
+            }
+        });
     }
     Ok(whole.code())
 }
@@ -3132,7 +3205,7 @@ fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, 
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Approval { host: host.to_string(), build: build.clone() }], false, out, err)?;
     // A server that joins the network gets it before it gets a file, and AzWorkspace sees who the site was given to last. An approval that no
     // server took, and none can have taken, is not remembered.
-    if answers.rows().iter().any(|(_, answer)| may_have(answer)) {
+    if answers.rows().iter().any(|(_, answer)| outcome::may_have(answer)) {
         crate::approval::remember(&home, host, build.as_ref())?;
     }
     Ok(answers.end().code())
@@ -3601,8 +3674,14 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "hosts" => crate::outside::hosts_command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
         "refresh" => crate::refresh::run(&parsed, env, out),
-        "numbers" => crate::numbers::command::run(&parsed, env, out),
-        "changes" => changes::run(&parsed, env, out),
+        "numbers" => {
+            let done = crate::numbers::command::run(&parsed, env, out);
+            crate::relay::command::said(&parsed, out, done)
+        }
+        "changes" => {
+            let done = changes::run(&parsed, env, out);
+            crate::relay::command::said(&parsed, out, done)
+        }
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),

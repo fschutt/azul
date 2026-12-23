@@ -363,12 +363,13 @@ body.ui-landing {
     top: 12px;
     right: 12px;
     border: 1px solid rgba(232, 222, 198, 0.3);
-    background: rgba(20, 14, 4, 0.75);
+    /* opaque: on a phone the first line of the code runs under it */
+    background: var(--fl-code-bg, #211D16);
     color: rgba(232, 222, 198, 0.9);
-    opacity: 0.8;
+    opacity: 1;
     box-shadow: var(--fl-shadow-1);
 }
-.example-code > .copy-btn:hover { opacity: 1; background: rgba(232, 222, 198, 0.2); }
+.example-code > .copy-btn:hover { background: var(--fl-code-bd); }
 
 /* ---- The GUI builder: the last section of the page, below the examples ---- */
 .ui-builder {

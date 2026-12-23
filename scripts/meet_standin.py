@@ -189,6 +189,10 @@ class Refuse(Exception):
         self.body = dict(extra, error=error, message=error.replace("_", " "))
 
 
+# Why an app does not accept a listed device as a member.
+REFUSAL_REASONS = ("bad_signature", "old_record", "unreadable", "other_keys", "not_let_in", "other_version")
+
+
 class Room:
     def __init__(self, room_id, code, invite_key, kind, starts_at, ends_at, now):
         self.id = room_id
@@ -526,6 +530,9 @@ class Service:
             raise Refuse(401, "bad_key_signature")
         if len(members) > self.limits["members"]:
             raise Refuse(409, "room_full", limit=self.limits["members"])
+        # one sealed copy for each of the members, as the service wants it
+        if sorted(str(e.get("recipient", "")) for e in body.get("envelopes", [])) != sorted(str(m) for m in members):
+            raise Refuse(400, "invalid_key")
         for envelope in body.get("envelopes", []):
             if len(str(envelope.get("sealed", ""))) > MAX_SEALED_CHARS:
                 raise Refuse(400, "invalid_sealed", limit=MAX_SEALED_CHARS)
@@ -578,16 +585,41 @@ class Service:
             signed = verify(caller, sig, message_input(room.id, mid, key_id, text))
         if not signed:
             raise Refuse(401, "bad_message_signature")
-        if not any(k["key_id"] == key_id for k in room.keys):
+        refused = self.refused_devices(body.get("refused"), caller)
+        key = next((k for k in room.keys if k["key_id"] == key_id), None)
+        if key is None:
             raise Refuse(409, "unknown_key")
+        # A repeated post first: what is in the log stays there, whoever has joined since.
         existing = next((m for m in room.messages if m["id"] == mid), None)
         if existing and existing["sender"] != caller:
             raise Refuse(409, "id_taken")
         if existing:
-            return 200, {"ok": True, "room": room.id, "id": mid, "seq": existing["seq"], "duplicate": True}
+            return 200, {"ok": True, "room": room.id, "id": mid, "seq": existing["seq"], "key_id": existing["key_id"], "duplicate": True}
+        # Every member is either in the key or refused by the sender's app, never both, and nobody else is in either.
+        members = {device for device, row in room.members.items() if row["state"] == "member"}
+        has_key = set(key["members"])
+        if has_key & refused or has_key | refused != members:
+            raise Refuse(409, "members_changed")
         self.seq += 1
         room.messages.append({"seq": self.seq, "id": mid, "sender": caller, "key_id": key_id, "body": text, "sig": sig, "created": now})
-        return 201, {"ok": True, "room": room.id, "id": mid, "seq": self.seq}
+        return 201, {"ok": True, "room": room.id, "id": mid, "seq": self.seq, "key_id": key_id}
+
+    def refused_devices(self, value, sender):
+        """The devices of `refused` (`[{device, reason}]`): listed ones the sender's app does not accept, because their record does not pass
+        its check. The service checks only the Ed25519 part of a signature."""
+        if value is None:
+            return set()
+        if not isinstance(value, list) or len(value) > self.limits["members"]:
+            raise Refuse(400, "invalid_message")
+        devices = set()
+        for entry in value:
+            device = entry.get("device") if isinstance(entry, dict) else None
+            if not isinstance(device, str) or not HEX64_RE.match(device) or entry.get("reason") not in REFUSAL_REASONS:
+                raise Refuse(400, "invalid_message")
+            if device in devices or device == sender:
+                raise Refuse(400, "invalid_message")
+            devices.add(device)
+        return devices
 
     def messages_after(self, room, after, limit):
         found = [m for m in room.messages if m["seq"] > after][: limit + 1]
@@ -612,7 +644,7 @@ class Service:
         keys_after = int(query.get("keys_after", ["0"])[0] or 0)
         known = query.get("members_rev", [None])[0]
         out = {"room": room.json(origin, self.chat_over_peers), "now": now, "members_rev": room.members_rev,
-               "limits": dict(self.limits)}
+               "limits": dict(self.limits), "message_rule": "key_for_members"}
         if known is None or int(known) != room.members_rev:
             out["members"], out["left"] = self.members_of(room)
         keys = self.keys_for(room, device, keys_after)

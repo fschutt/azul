@@ -7,10 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azproxy::outside::{
-    hosts,
-    outcome::Kind,
-    settings::{Is, MOST_PER_HOUR},
+use azproxy::{
+    outcome::{may_have, Answer, Sent},
+    outside::{
+        hosts,
+        outcome::Kind,
+        settings::{Is, MOST_PER_HOUR},
+    },
 };
 use azworkspace_core::{stalwart_plan::Secret, words::Words};
 use serde_json::Value;
@@ -49,7 +52,7 @@ pub(crate) enum Stand {
     /// Its azproxy says it with a word that this program does not know.
     NotKnown,
     /// The server, or the network with this name, did not say.
-    Silent { why: String },
+    Silent { why: Trouble },
 }
 
 /// What became of a mail, as the word of a server says it.
@@ -193,13 +196,22 @@ pub(crate) enum Told {
     Tried(Vec<(String, Tried)>),
 }
 
+/// Why nothing is known of a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Trouble {
+    /// The words of its row.
+    Server(String),
+    /// Its whole network could not be asked.
+    Network(Words),
+}
+
 /// The test mail of one server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Tried {
     /// What became of it, with the words of the mail server.
     Became(Became, String),
     /// The server, or the network with this name, did not take the call.
-    NotAsked(String),
+    NotAsked(Trouble),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -392,7 +404,7 @@ fn stand_of(answer: &Value) -> Stand {
 
 /// The hosts of the app, from the answers of the servers.
 fn reach_of(said: &[Said]) -> Reach {
-    let answers: Vec<&Value> = said.iter().filter_map(|one| one.result.as_ref().ok()).collect();
+    let answers: Vec<&Value> = said.iter().filter_map(|one| self::said(&one.answer).ok()).collect();
     if answers.is_empty() {
         return Reach::NotKnown;
     }
@@ -409,24 +421,32 @@ fn reach_of(said: &[Said]) -> Reach {
     Reach::Known { names, refused }
 }
 
+/// What a server said, or why there is nothing.
+fn said(answer: &Answer<Value>) -> Result<&Value, Trouble> {
+    match answer {
+        Answer::Done(value) | Answer::Partly { did: value, .. } => Ok(value),
+        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => Err(Trouble::Server(answer.trouble().unwrap_or_default())),
+    }
+}
+
 fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<Held, Words> {
     let heard = ask(backend, networks, host, &["status"], None);
-    if heard.said.iter().all(|one| one.result.is_err()) {
+    if heard.said.iter().all(|one| said(&one.answer).is_err()) {
         return Err(heard.why().unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable")));
     }
     let mut held = Held::default();
     for one in &heard.said {
-        let answer = match &one.result {
+        let answer = match said(&one.answer) {
             Ok(answer) => answer,
             Err(why) => {
-                held.stands.push((one.server.clone(), Stand::Silent { why: why.clone() }));
+                held.stands.push((one.server.clone(), Stand::Silent { why }));
                 continue;
             }
         };
         held.stands.push((one.server.clone(), stand_of(answer)));
         held.last.extend(answer["last"].as_array().into_iter().flatten().take(64).map(|line| Line { at: line["at"].as_u64().unwrap_or(0), became: Became::of(&line["is"]), to: line["to"].as_str().unwrap_or("").chars().take(200).collect(), refused: line["refused"].as_u64().unwrap_or(0) }));
     }
-    held.stands.extend(heard.silent.into_iter().map(|(network, _)| (network, Stand::Silent { why: String::new() })));
+    held.stands.extend(heard.silent.into_iter().map(|(network, words)| (network, Stand::Silent { why: Trouble::Network(words) })));
     held.last.sort_by(|a, b| b.at.cmp(&a.at));
     held.last.truncate(LAST);
     held.reach = reach_of(&ask_each(networks, &|network| backend.hosts(network, host)).said);
@@ -434,7 +454,8 @@ fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<He
 }
 
 fn changed(heard: &Heard, done: &str) -> End {
-    let some = heard.said.iter().any(|one| one.result.is_ok());
+    // A server that did not answer may have it.
+    let some = heard.said.iter().any(|one| may_have(&one.answer));
     match (some, heard.why()) {
         (true, words) => End::Changed(words.unwrap_or_else(|| Words::new(done))),
         (false, words) => End::Refused(words.unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable"))),
@@ -442,9 +463,12 @@ fn changed(heard: &Heard, done: &str) -> End {
 }
 
 fn tried(one: Said) -> (String, Tried) {
-    let tried = match one.result {
-        Ok(answer) => Tried::Became(Became::of(&answer["outcome"]["is"]), answer["outcome"]["words"].as_str().unwrap_or("").chars().take(300).collect()),
-        Err(why) => Tried::NotAsked(why),
+    let short = |words: &str| words.chars().take(300).collect();
+    let tried = match &one.answer {
+        Answer::Done(did) | Answer::Partly { did, .. } => Tried::Became(Became::of(&did["outcome"]["is"]), short(did["outcome"]["words"].as_str().unwrap_or(""))),
+        // The server was asked for the mail, and its answer was lost: it may be sent.
+        Answer::NoAnswer { sent: Sent::Maybe, reason } | Answer::NotKnown(reason) => Tried::Became(Became::Known(Kind::Unknown), short(&reason.text)),
+        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => Tried::NotAsked(Trouble::Server(one.answer.trouble().unwrap_or_default())),
     };
     (one.server, tried)
 }
@@ -463,7 +487,7 @@ pub(crate) fn run(backend: &dyn SiteBackend, networks: &[String], host: &str, ca
             match (heard.said.is_empty(), heard.why()) {
                 (true, Some(why)) => End::Refused(why),
                 (true, None) | (false, _) => {
-                    let silent = heard.silent.into_iter().map(|(network, _)| (network, Tried::NotAsked(String::new())));
+                    let silent = heard.silent.into_iter().map(|(network, words)| (network, Tried::NotAsked(Trouble::Network(words))));
                     End::Tried(heard.said.into_iter().map(tried).chain(silent).collect())
                 }
             }

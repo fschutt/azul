@@ -277,6 +277,7 @@ fn test_node() -> Node {
         slot: 0,
         name: "n1".into(),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: String::new(),
         public_url: String::new(),

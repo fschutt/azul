@@ -21,7 +21,7 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     os::unix::fs::{chown, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
@@ -94,7 +94,26 @@ pub fn socket_for(root: &Path) -> PathBuf {
 /// database that the relay hands to the app ([`AppWay::Door`]; without it the app does not start). A database for the visitors alone
 /// ([`AppWay::Apart`]) says nothing about the file of the app.
 pub(crate) fn has_database_elsewhere(store: &Store, host: &str) -> bool {
-    load_config(&relay_dir_for(store.proxy_root(), host)).is_ok_and(|config| config.engine == BackendKind::MySql && config.mode == RelayMode::Text)
+    address_of(store, host) == Address::Known
+}
+
+/// The address of the database that the relay hands to the app of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Address {
+    Known,
+    /// The settings of the relay are there and cannot be read.
+    Unreadable,
+    Missing,
+}
+
+pub(crate) fn address_of(store: &Store, host: &str) -> Address {
+    let folder = relay_dir_for(store.proxy_root(), host);
+    match load_config(&folder) {
+        Ok(config) if config.engine == BackendKind::MySql && config.mode == RelayMode::Text => Address::Known,
+        Ok(_) => Address::Missing,
+        Err(_) if matches!(fs::symlink_metadata(folder.join("config.toml")), Err(error) if error.kind() == io::ErrorKind::NotFound) => Address::Missing,
+        Err(_) => Address::Unreadable,
+    }
 }
 
 /// Whether the runner of this proxy has a home on this server: then its apps may have files here, also while it does not run.
@@ -295,10 +314,37 @@ struct Known {
     own_folders: Option<bool>,
     /// The database it was started with ([`RelayLink::id`]).
     relay: Option<String>,
-    /// Its other ways out ([`azrun::outside::Outside::id`]).
-    outside: Option<String>,
+    outside: Ways,
     /// The folder of the version that it runs from; `None` from a runner of an earlier version.
     dir: Option<PathBuf>,
+}
+
+/// The other ways out that the runner started a version with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ways {
+    /// A runner of an earlier version, which passes none on.
+    NotSaid,
+    Without,
+    /// [`azrun::outside::Outside::id`].
+    With(String),
+}
+
+impl Ways {
+    fn read(entry: &serde_json::Value) -> Ways {
+        match entry.get("outside") {
+            None => Ways::NotSaid,
+            Some(id) => id.as_str().map_or(Ways::Without, |id| Ways::With(id.to_string())),
+        }
+    }
+
+    /// Whether an app in this state starts again for the ways out that there are now. One that is starting without any goes on first.
+    fn is_old(&self, state: &str, now: &azrun::outside::Outside) -> bool {
+        match self {
+            Ways::NotSaid => false,
+            Ways::Without => state == "ready",
+            Ways::With(had) => *had != now.id(),
+        }
+    }
 }
 
 /// Which runner this is: the file of its socket, which each start of a runner makes anew. `None` while there is none.
@@ -398,7 +444,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
             own_folders: entry["own_folders"].as_bool(),
             relay: entry["relay"].as_str().map(str::to_string),
-            outside: entry["outside"].as_str().map(str::to_string),
+            outside: Ways::read(entry),
             dir: entry["dir"].as_str().map(PathBuf::from),
         })
     };
@@ -478,6 +524,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     let relay = relay_for(store, shared)?;
     let wanted_relay = relay.as_ref().map(RelayLink::id);
     let Has { versions: running, live, next } = known(link, &host)?;
+    shared.answering.store(live.unwrap_or(0), Ordering::Relaxed);
     // Before a version is announced: one that is called live goes live by itself when it is ready, and its jobs after the start wait too.
     if shared.is_paused() {
         link.pause_jobs(&host, crate::peers::hub::PAUSE_SECONDS, Duration::from_secs(5)).map_err(|note| format!("app runner: {note}"))?;
@@ -501,7 +548,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         }
         // An app whose door has no key (the disk is full) runs without it.
         let outside = crate::outside::link(store, &host, version, crate::outside::hosts_of(site));
-        let other_ways = have.is_some_and(|known| known.outside.as_ref().is_some_and(|had| outside.as_ref().is_ok_and(|now| *had != now.id())));
+        let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
         let other = other_database || other_ways;
         if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
@@ -600,6 +647,7 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
     }
     let running = known(&Link::new(socket.clone()), &host)?.versions;
     stop_unshown(&Link::new(socket), &host, &running, &BTreeSet::new(), &mut done.lines)?;
+    shared.answering.store(0, Ordering::Relaxed);
     Ok(done)
 }
 

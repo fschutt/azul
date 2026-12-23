@@ -51,7 +51,7 @@ for app in $apps; do
     echo "=== $app $stem ==="
     AZ_E2E_SHOT_DIR="$out/$stem" python3 scripts/ci/e2e_matrix.py desktop --only "$stem" --bin "$app=$bin" --out "$out/$stem-result"
     code=$?
-    # the matrix always exits 0: the verdicts are in its JSON
+    # the matrix is red for no verdict and for a red test; the lines below say which
     python3 - "$out/$stem-result/e2e-desktop.json" <<'PY' || code=1
 import json
 import sys

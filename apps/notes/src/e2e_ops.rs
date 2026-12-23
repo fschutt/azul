@@ -286,7 +286,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         &app,
         state,
         Job::Seed {
-            files: crate::sample::sample_files(azul_storage::time::now_unix()),
+            files: crate::sample::sample_files(azul_storage::time::now_unix(), &azul_appkit::l10n::locale()),
         },
     );
     answer("{\"success\":true}")

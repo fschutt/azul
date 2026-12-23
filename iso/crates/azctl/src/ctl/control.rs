@@ -18,6 +18,7 @@ use azlin_proto::units::{ByteSize, Days};
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
 use super::operation::Operation;
+use azinit::s3d::cluster::net::id_of;
 use azinit::s3d::control::{row_block, row_bucket, row_node};
 use azinit::util::http::{control_client, ControlClient};
 use azinit::util::now;
@@ -76,6 +77,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("buckets", "read_only_holds", "text"),
     // the building a node stands in (as its provider names it): the failure domain of `block placement`
     ("nodes", "datacenter", "text"),
+    // the digest of the node's signing keys on the links between the servers (libs/mesh)
+    ("nodes", "mesh_id", "text not null default ''"),
     // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
     ("node_status", "token_until", "integer"),
     // the alerts: what the node reports about itself, and the pages' delivery and clear times
@@ -424,6 +427,31 @@ impl Ctl {
         r.first()
             .map(row_node)
             .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no node named {name}")))
+    }
+
+    /// The `nodes` row of `id`, for a step that signs what the row says once more (a map names the
+    /// server's keys): only a row that one of ours signed, or that is in a database from before
+    /// signatures.
+    ///
+    /// # Errors
+    ///
+    /// There is no such row, nobody of ours signed it, or the rows or the keys could not be read.
+    pub async fn signed_node(&self, id: i64) -> anyhow::Result<Node> {
+        let found = self
+            .client
+            .query("select * from nodes where id = ?", args![id])
+            .await?;
+        let row = found
+            .first()
+            .ok_or_else(|| super::out::err(super::out::NOT_FOUND, format!("no node {id}")))?;
+        let node = row_node(row);
+        if ours(self.row_signers().await?.as_deref(), &node, row) {
+            return Ok(node);
+        }
+        Err(super::out::err(
+            super::out::REFUSED,
+            format!("the row of node {id} carries no signature of this keychain's token master, so nothing is signed from it (`azctl secrets status`)"),
+        ))
     }
 
     /// The `nodes` row named `name`: none when there is no such row, and only then. A read that
@@ -839,8 +867,13 @@ impl Ctl {
     /// REVIEW27 R03: every server of a cluster fronts S3 for each of the cluster's buckets (design
     /// §8.3), so each holds the key of every block a server of the cluster stands in: its own
     /// block's from `node add`, the others' sealed here, to the box key of its signed `nodes`
-    /// row. `servers` are the cluster map's server ids; what is sealed already stays.
-    pub async fn seal_cluster_keys(&self, servers: &[i64]) -> anyhow::Result<ClusterKeys> {
+    /// row. `servers` are the ids of the cluster map's servers, whose blocks are the cluster's, and
+    /// `members` the ones that get the keys; what is sealed already stays.
+    pub async fn seal_cluster_keys(
+        &self,
+        servers: &[i64],
+        members: &[i64],
+    ) -> anyhow::Result<ClusterKeys> {
         let mut done = ClusterKeys::default();
         if servers.is_empty() {
             return Ok(done);
@@ -889,7 +922,7 @@ impl Ctl {
             }
             let lacking: Vec<&Node> = nodes
                 .iter()
-                .filter(|n| !have.contains(&(block.id, n.id)))
+                .filter(|n| members.contains(&n.id) && !have.contains(&(block.id, n.id)))
                 .collect();
             if lacking.is_empty() {
                 continue;
@@ -1656,8 +1689,8 @@ impl Ctl {
                 let (sign_pub, box_pub) = (seed.public_keys().0, box_public(&seed, box_secret));
                 self.client
                     .execute(
-                        "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?)",
-                        args![block.id, slot, name, sign_pub, box_pub, cluster_addr, public_url, ipv4, ipv6, now()],
+                        "insert into nodes(block_id, slot, name, sign_pubkey, mesh_id, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?,?)",
+                        args![block.id, slot, name, sign_pub, id_of(&seed).to_string(), box_pub, cluster_addr, public_url, ipv4, ipv6, now()],
                     )
                     .await?;
                 (seed, self.node_by_name(name).await?)
@@ -1678,6 +1711,7 @@ impl Ctl {
             n.slot = slot;
             n.name = name.to_string();
             n.sign_pubkey = seed.public_keys().0;
+            n.mesh_id = id_of(&seed).to_string();
             n.box_pubkey = box_pub.clone();
             n.cluster_addr = cluster_addr.to_string();
             n.public_url = public_url.to_string();

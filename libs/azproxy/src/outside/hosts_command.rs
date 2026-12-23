@@ -14,7 +14,7 @@ use crate::{
     cli::{say, Env},
     relay::{
         audit,
-        command::{root_of, site_of},
+        command::{answer_text, root_of, said, site_of},
     },
     store::Store,
 };
@@ -49,20 +49,21 @@ pub(super) fn note(store: &Store, lists: &BTreeMap<u64, Vec<String>>) -> Result<
 pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let host = site_of(parsed, "hosts")?;
     #[cfg(feature = "install")]
-    {
-        let words = ["hosts", "--site", host, "--json"].map(str::to_string);
-        if let Some(status) = super::command::on_servers(parsed, env, host, &words, None, &Err, out)? {
-            return Ok(status);
-        }
+    if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
+        return crate::relay::remote::run_on(env, &servers, &["hosts", "--site", host, "--json"], parsed.has("json"), out);
     }
     let _ = env;
+    let done = here(parsed, host, out);
+    said(parsed, out, done)
+}
+
+fn here(parsed: &Parsed, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let site = Store::new(&root_of(parsed, "hosts")?).site(host)?;
     if !site.root().is_dir() {
         return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
     }
     let answer = status(&site, host)?;
-    let text = if parsed.has("json") { answer.to_string() } else { answer["message"].as_str().unwrap_or("done").to_string() };
-    say(out, &format!("{text}\n"))?;
+    say(out, &if parsed.has("json") { format!("{answer}\n") } else { answer_text(&answer) })?;
     Ok(exit::OK)
 }
 

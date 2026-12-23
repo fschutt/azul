@@ -93,6 +93,7 @@ pub mod print;
 pub mod reminders;
 pub use azul_pim::rrule;
 pub mod sample;
+mod sample_de;
 pub mod settings;
 pub mod store;
 pub mod tasks;
@@ -1719,7 +1720,7 @@ pub fn start() {
     // data folder today, the user's bucket later.
     let drive = azul_storage::LocalDrive::new(&data_dir);
     if args.sample {
-        match sample::write(&drive, today) {
+        match sample::write(&drive, today, args.language.unwrap_or_default().tag()) {
             Ok(0) => eprintln!("[azcalendar] --sample: the calendar has events, nothing added"),
             Ok(n) => eprintln!("[azcalendar] --sample: {n} sample events written"),
             Err(e) => eprintln!("[azcalendar] --sample: {e}"),

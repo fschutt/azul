@@ -88,6 +88,12 @@ const SAMPLE_TRANSCRIPT: &str = concat!(
     "\n",
 );
 
+/// [`SAMPLE_TRANSCRIPT`] in `language`.
+fn sample_transcript(language: &str) -> String {
+    let german = if azul_appkit::sample::is_german(language) { crate::sample_de::GERMAN } else { &[] };
+    german.iter().fold(SAMPLE_TRANSCRIPT.to_string(), |text, (english, said)| text.replace(&format!("\"{english}\""), &format!("\"{said}\"")))
+}
+
 /// A sample room: its id (the op's name for it), code, kind, the people besides this device (device
 /// id, name), the lines (the member who wrote it: 0 is this device, 1.. the people), the unread count.
 /// The names and the talk are made up.
@@ -300,6 +306,7 @@ fn sample_of(id: &str) -> Option<&'static SampleRoom> {
 /// loaded (the rooms are this device's: its id is on every entry).
 fn load_sample(s: &mut MeetState) -> Option<usize> {
     let me = s.identity.as_ref()?.device().to_string();
+    let language = azul_appkit::l10n::locale();
     let mut added = 0;
     for (order, sample) in SAMPLE.iter().enumerate() {
         if s.chats.contains_key(sample.id) {
@@ -312,7 +319,10 @@ fn load_sample(s: &mut MeetState) -> Option<usize> {
             let starts = quarter + if order == 0 { 0 } else { 86_400 };
             (starts, starts + 2_700)
         });
-        let mut chat = chatroom::ChatRoom::sample(sample.id, sample.code, sample.kind, &me, &members, sample.lines, sample.unread);
+        let said: Vec<(usize, String)> =
+            sample.lines.iter().map(|(who, line)| (*who, azul_appkit::sample::content(&language, line, crate::sample_de::GERMAN))).collect();
+        let lines: Vec<(usize, &str)> = said.iter().map(|(who, line)| (*who, line.as_str())).collect();
+        let mut chat = chatroom::ChatRoom::sample(sample.id, sample.code, sample.kind, &me, &members, &lines, sample.unread);
         // the talk of the last hour: a message every four minutes, the newest a moment ago
         let (now, count) = (wall_ms(), sample.lines.len() as u64);
         chat.sample_times((0..count).map(|n| now.saturating_sub((count - n) * 240_000)));
@@ -631,7 +641,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             let which = if text("room").is_empty() { String::from("release-night") } else { text("room") };
             match s.chats.get(&which).map(|chat| store::chat_lines(chat.messages())) {
                 Some(chat) => {
-                    let inputs = write_notes::Inputs::Texts { transcript: SAMPLE_TRANSCRIPT.to_string(), chat: Some(chat) };
+                    let inputs = write_notes::Inputs::Texts { transcript: sample_transcript(&azul_appkit::l10n::locale()), chat: Some(chat) };
                     // A scenario sends nothing to anyone: the notes are written on this device.
                     write_notes::begin(&mut s, &mut info, app, &which, Some(inputs), None);
                     answer(&serde_json::json!({ "success": true, "room": which }))

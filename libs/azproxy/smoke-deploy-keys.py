@@ -191,7 +191,7 @@ def everything(bed):
     for may in ("preview", "ask", "live"):
         made = bed.owner("deploy-key", "create", f"job {may}", "--may", may, "--json", *net)
         keys[may] = said(made).get("key") or ""
-        bed.note(f"a key that may {may} is on both servers", made.returncode == 0 and sorted(said(made).get("given", [])) == ["one", "two"] and keys[may].startswith("azlin-deploy-1:"), words(made))
+        bed.note(f"a key that may {may} is on both servers", made.returncode == 0 and {one["server"]: one["state"] for one in said(made).get("servers", [])} == {"one": "done", "two": "done"} and keys[may].startswith("azlin-deploy-1:"), words(made))
 
     print("== the job", flush=True)
     bed.page("only a look")
@@ -303,7 +303,7 @@ def everything(bed):
     bed.service("stop", "two")
     bed.out_of_reach("two", True)
     stopped = bed.owner("deploy-key", "revoke", "job live", *net)
-    bed.note("the stop reaches one, and names two", stopped.returncode == 0 and "on one" in stopped.stdout and "two did not take it" in stopped.stderr, words(stopped))
+    bed.note("the stop reaches one, and names two", stopped.returncode == 75 and "is stopped on one, and NOT on two" in stopped.stdout and "previews are closed" not in stopped.stdout, words(stopped))
     bed.wait("the preview is closed on one", lambda: "look again" not in bed.get("one", token), 10)
     bed.page("job with a stopped key")
     old = bed.job(keys["live"])

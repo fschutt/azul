@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::{
     args::Parsed,
     cli::{say, Env},
-    relay::command::{root_of, site_of},
+    relay::command::{root_of, said, site_of},
     store::Store,
 };
 
@@ -41,10 +41,14 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     };
     #[cfg(feature = "install")]
     if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
-        let home = crate::cli::home_of(env)?;
-        return crate::relay::remote::run_on(&crate::cli::CliSsh::of(env), &home, &servers, host, &["line", word, "--site", host, "--json"], parsed.has("json"), out);
+        return crate::relay::remote::run_on(env, &servers, &["line", word, "--site", host, "--json"], parsed.has("json"), out);
     }
     let _ = env;
+    let done = here(parsed, word, host, out);
+    said(parsed, out, done)
+}
+
+fn here(parsed: &Parsed, word: &str, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let site = Store::new(&root_of(parsed, "line")?).site(host)?;
     if !site.root().is_dir() {
         return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));

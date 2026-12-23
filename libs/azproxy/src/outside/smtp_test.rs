@@ -5,7 +5,10 @@ use std::{
 };
 
 use super::*;
-use crate::{outside::settings::MailSettings, visitor::access::Mail};
+use crate::{
+    outside::settings::MailSettings,
+    visitor::{access::Mail, mail::Step},
+};
 
 /// How the mail server of a test behaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +110,7 @@ fn desk(stand: Stand) -> (Desk, Arc<Mutex<Vec<Over>>>) {
         site: "blog.example.org".to_string(),
         login: Arc::new(|user, password| (user == "v3" && password == "door").then_some(3)),
         stand: Arc::new(move || stand.clone()),
+        away: Arc::new(|_| None),
         open: Arc::new(|server| Handing::open(server, &|| Err("no TLS in this test".to_string()))),
         over: Arc::new(move |one| kept.lock().unwrap().push(one.clone())),
         counts: Arc::new(Counts::default()),
@@ -351,6 +355,20 @@ fn an_app_that_begins_without_an_end_is_kept_from_the_mail_server() {
 }
 
 #[test]
+fn a_mail_server_that_is_away_uses_up_no_hour() {
+    let server = Server::new(Mood::Good);
+    let (mut desk, _) = desk_of(&server);
+    let is_away = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let seen = Arc::clone(&is_away);
+    desk.away = Arc::new(move |_| seen.load(std::sync::atomic::Ordering::SeqCst).then(|| Fault::Away { step: Step::Connect, why: "no route".to_string() }));
+    let mut app = App::ready(&desk);
+    assert!((0..200).all(|_| app.ask("MAIL FROM:<a@b.example>").starts_with("451 ")));
+    is_away.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(app.ask("MAIL FROM:<a@b.example>").starts_with("250 "));
+    app.leave();
+}
+
+#[test]
 fn a_text_that_takes_too_long_has_no_end() {
     let mut from: &[u8] = b"Subject: x\r\n\r\nhello\r\n.\r\n";
     let mut lines = Lines { from: &mut from, whole: true, left: MOST_MAIL, until: Instant::now() - Duration::from_secs(1) };
@@ -363,6 +381,8 @@ fn the_words_of_the_mail_server_name_no_login_and_no_recipient() {
     assert_eq!(without("5.7.1 Sender rejected: not owned by user shop-7.", &hidden), "5.7.1 Sender rejected: not owned by user (hidden).");
     assert_eq!(without("5.1.1 <anna@example.net>: User unknown: ANNA", &hidden), "5.1.1 <(hidden)>: User unknown: (hidden)");
     assert_eq!(without("Joanna, größer als 5 MB", &hidden), "Joanna, größer als 5 MB");
+    assert_eq!(without("auth failed (user=shop-7) for SHOP\\shop-7", &hidden), "auth failed ((hidden)) for (hidden)");
+    assert_eq!(without("no such login SHOP\\seven", &["shop\\seven"]), "no such login (hidden)");
     assert_eq!(without("", &hidden), "");
 }
 

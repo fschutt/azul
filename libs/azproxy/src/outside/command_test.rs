@@ -31,9 +31,15 @@ impl Rig {
     }
 
     fn json(&self, line: &str) -> Value {
+        let (code, value) = self.tried(line);
+        assert_eq!(code, 0, "{line}: {value}");
+        value
+    }
+
+    /// The exit status and the JSON.
+    fn tried(&self, line: &str) -> (i32, Value) {
         let (code, text) = self.go(&format!("{line} --json"), None);
-        assert_eq!(code, Ok(0), "{line}: {text}");
-        serde_json::from_str(&text).unwrap()
+        (code.unwrap(), serde_json::from_str(&text).unwrap())
     }
 }
 
@@ -87,16 +93,19 @@ fn a_call_that_is_none_changes_nothing() {
 #[test]
 fn a_test_mail_says_what_the_mail_server_answered() {
     let rig = rig();
-    assert_eq!(rig.json("test --site blog.example.org --to me@example.net")["outcome"]["is"], "not-set-up");
-    for (mood, is, words) in [(Mood::Good, "sent", "queued as 4XYZ"), (Mood::Spam, "refused-by-server", "looks like spam"), (Mood::GoneAfterText, "unknown", ""), (Mood::WrongLogin, "refused-by-server", "535 5.7.8")] {
+    let (code, answer) = rig.tried("test --site blog.example.org --to me@example.net");
+    assert_eq!((code, &answer["outcome"]["is"]), (1, &json!("not-set-up")));
+    for (mood, is, words, status) in [(Mood::Good, "sent", "queued as 4XYZ", 0), (Mood::Spam, "refused-by-server", "looks like spam", 1), (Mood::GoneAfterText, "unknown", "", 75), (Mood::WrongLogin, "refused-by-server", "535 5.7.8", 1)] {
         let server = Server::new(mood);
         settings::keep(rig.store.proxy_root(), HOST, &server.settings()).unwrap();
-        let answer = rig.json("test --site blog.example.org --to me@example.net");
-        assert_eq!(answer["outcome"]["is"], is);
+        let (code, answer) = rig.tried("test --site blog.example.org --to me@example.net");
+        assert_eq!((code, answer["outcome"]["is"].as_str()), (status, Some(is)));
+        // The owner's computer reads the row from it: a mail that was not sent is not done, and one that nobody knows of is open.
+        assert_eq!(rows::of_value(answer.clone()).end().code(), status);
         assert!(answer["outcome"]["words"].as_str().unwrap().contains(words), "{answer}");
         assert!(!answer.to_string().contains("owner-password"));
-        let (code, _) = rig.go("test --site blog.example.org --to me@example.net", None);
-        assert_eq!(code == Ok(0), is == "sent");
+        let (code, text) = rig.go("test --site blog.example.org --to me@example.net", None);
+        assert_eq!((code, text.contains(is)), (Ok(status), true), "{text}");
         if mood == Mood::Good {
             let heard = server.heard(2).remove(0);
             assert!(heard.contains("\r\nFrom: <blog@example.org>\r\nTo: <me@example.net>\r\n"), "{heard}");

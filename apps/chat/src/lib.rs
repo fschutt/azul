@@ -19,6 +19,7 @@ mod attach;
 mod backup_run;
 mod clock;
 mod e2e_ops;
+mod sample_de;
 mod engine;
 mod face;
 mod field;

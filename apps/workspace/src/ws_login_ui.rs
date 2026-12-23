@@ -53,7 +53,13 @@ fn s(text: &str) -> AzString {
 pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
     let form = || match (ws.is_unowned(), ws.is_stranger()) {
         (true, _) => unowned(ws, app),
-        (false, true) => stranger(ws, app),
+        (false, true) => match crate::ws_team_ui::outside(ws, app) {
+            Some(mut rows) => {
+                rows.push(primary(app, "azworkspace-account-sign-out", "workspace-login-sign-out", Act::Login(LoginAct::SignOut)));
+                rows
+            }
+            None => stranger(ws, app),
+        },
         (false, false) => form(ws, app),
     };
     let picture = ws.login_art.as_ref().map(|image| picture(image, ws_login_art::of(ws.login.month)));

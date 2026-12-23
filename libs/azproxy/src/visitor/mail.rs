@@ -186,14 +186,15 @@ pub type Tls<'a> = &'a dyn Fn() -> Result<Arc<ClientConfig>, String>;
 /// A connection to the server at the first of its addresses that answers in this time.
 fn reached(mail: &Mail, time: Duration) -> Result<TcpStream, String> {
     let until = Instant::now() + time;
-    let all = (mail.host.as_str(), mail.port).to_socket_addrs().map_err(|_| format!("{} has no address", mail.host))?;
+    let all: Vec<_> = (mail.host.as_str(), mail.port).to_socket_addrs().map_err(|_| format!("{} has no address", mail.host))?.take(MOST_ADDRESSES).collect();
     let mut last = format!("{} has no address", mail.host);
-    for address in all.take(MOST_ADDRESSES) {
-        let left = until.saturating_duration_since(Instant::now());
+    for (address, others) in all.iter().zip((1..=all.len()).rev()) {
+        // An address that is silent leaves the others their part of the time.
+        let left = until.saturating_duration_since(Instant::now()) / u32::try_from(others).unwrap_or(u32::MAX);
         if left.is_zero() {
             break;
         }
-        match TcpStream::connect_timeout(&address, left) {
+        match TcpStream::connect_timeout(address, left) {
             Ok(stream) => return Ok(stream),
             Err(error) => last = format!("{}: {error}", mail.host),
         }

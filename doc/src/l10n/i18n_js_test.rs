@@ -7,12 +7,15 @@ const SCRIPT: &str = include_str!("../../templates/i18n.js");
 /// The number of checks of the harness. A check that is dropped by mistake is seen here.
 const CHECKS: usize = 85;
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+use leave_out::{leave_out, Needs};
+
 fn node() -> bool {
     if Command::new("node").arg("--version").output().is_ok() {
         return true;
     }
-    assert!(std::env::var_os("AZ_REQUIRE_NODE").is_none(), "AZ_REQUIRE_NODE is set and node does not start");
-    eprintln!("SKIPPED: node is not on this machine; the structure tests of i18n.js still ran");
+    leave_out(Needs::Node, "node is not on this machine; the structure tests of i18n.js still ran");
     false
 }
 

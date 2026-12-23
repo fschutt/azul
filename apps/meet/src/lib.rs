@@ -211,7 +211,11 @@ pub use azul_room_core::invite;
 // The sealed rooms AzMeet shares with AzChat (`azlin-room-core`): the device identity and the room
 // keys, the room state machine and the records the peers exchange, the message text limit and the
 // list of this device's rooms. The modules keep the names the rest of AzMeet reads them by.
-pub(crate) use azul_room_core::{chatroom, crypto, roomlist};
+pub(crate) use azul_room_core::{
+    chatroom, crypto,
+    posting::{Standing, WayOut},
+    roomlist,
+};
 mod keys;
 mod l10n;
 #[cfg(test)]
@@ -224,6 +228,7 @@ mod notes;
 mod rate;
 mod rooms;
 mod routes;
+mod sample_de;
 mod sample_picture;
 mod share;
 mod speaker;
@@ -1701,8 +1706,8 @@ fn room_page(s: &MeetState) -> Option<ui::RoomPage> {
         members: member_rows(s, chat),
         knocks: knock_rows(s, chat),
         can_call: chat.state == chatroom::Membership::Member,
-        unreadable: chat.unreadable(),
-        before_join: chat.before_join(),
+        not_accepted: chat.not_accepted().map(|r| (member_name(&r.name), t_text(&r.why.text()))).collect(),
+        unopened: chat.unopened().texts().iter().map(t_text).collect(),
         key_line,
         notes: write_notes::view(s, id),
     })
@@ -1732,7 +1737,7 @@ fn chat_lines(s: &MeetState, chat: Option<&chatroom::ChatRoom>) -> Vec<ui::ChatL
                 name: if m.mine { s.name.clone() } else { member_name(&m.name) },
                 text: m.text.clone(),
                 mine: m.mine,
-                sending: c.is_sending(m),
+                standing: if m.mine { c.standing(&m.id) } else { Standing::Sent },
                 at: m.ts,
                 when: when_written(m.ts),
             })
@@ -1789,18 +1794,8 @@ fn snapshot(s: &MeetState) -> ui::CallView {
     let call_chat = call_room_id(s).and_then(|id| s.chats.get(&id));
     let active_chat = active_room_id(s).and_then(|id| s.chats.get(&id));
     let knocks = call_chat.map(|c| knock_rows(s, c)).unwrap_or_default();
-    let chat_note = active_chat.map_or_else(String::new, |c| {
-        let mut note = t("azmeet-chat-encrypted");
-        if c.before_join() > 0 {
-            note.push_str(" · ");
-            note.push_str(&t_args("azmeet-chat-sealed-before", &[("count", Arg::from(c.before_join()))]));
-        }
-        if c.unreadable() > 0 {
-            note.push_str(" · ");
-            note.push_str(&t_args("azmeet-chat-unreadable", &[("count", Arg::from(c.unreadable()))]));
-        }
-        note
-    });
+    let chat_note = active_chat.map_or_else(String::new, |_| t("azmeet-chat-encrypted"));
+    let chat_lines_over = active_chat.map(|c| (c.room.clone(), c.lines())).unwrap_or_default();
     let identity = match (&s.identity, &s.identity_source) {
         (Some(me), Some(source)) => format!("{} ({})", me.safety_code(), source.describe()),
         _ => t("azmeet-identity-loading"),
@@ -1809,6 +1804,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         room_page: room_page(s),
         knocks,
         chat_note,
+        chat_lines_over,
         screen: ui_screen(s),
         notice: t_text(&s.notice),
         name: s.name.clone(),
@@ -2094,6 +2090,7 @@ const ACTIONS: ui::Actions = ui::Actions {
     room_copy: on_room_copy,
     admit: on_admit,
     verify: on_verify,
+    way_out: room_view::on_way_out,
     test_speakers: on_test_speakers,
     test_mic: on_test_mic,
     connection_settings: on_connection_settings,

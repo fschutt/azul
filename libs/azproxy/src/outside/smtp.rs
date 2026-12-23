@@ -90,6 +90,8 @@ pub struct Desk {
     pub site: String,
     pub login: Login,
     pub stand: Arc<dyn Fn() -> Stand + Send + Sync>,
+    /// What is known of a mail server that is not asked now, because it was not reached a moment ago.
+    pub away: Arc<dyn Fn(&Mail) -> Option<Fault> + Send + Sync>,
     pub open: Arc<dyn Fn(&Mail) -> Result<Handing, Fault> + Send + Sync>,
     pub over: Arc<dyn Fn(&Over) + Send + Sync>,
     pub counts: Arc<Counts>,
@@ -180,7 +182,7 @@ fn outcome_of(fault: Fault, settings: &MailSettings, to: Option<&str>) -> Outcom
 
 /// The words without the ones that are for nobody, whatever the size of their letters.
 fn without(words: &str, hidden: &[&str]) -> String {
-    let is_name = |letter: char| letter.is_alphanumeric() || matches!(letter, '@' | '.' | '-' | '_' | '+' | '=');
+    let is_name = |letter: char| letter.is_alphanumeric() || matches!(letter, '@' | '.' | '-' | '_' | '+' | '=' | '\\');
     let is_hidden = |word: &str| hidden.iter().any(|one| word.eq_ignore_ascii_case(one) || word.rsplit_once('@').is_some_and(|(name, _)| name.eq_ignore_ascii_case(one)));
     let mut out = String::with_capacity(words.len());
     let mut rest = words;
@@ -189,7 +191,9 @@ fn without(words: &str, hidden: &[&str]) -> String {
         let (word, more) = rest.split_at(end);
         // A point at the end belongs to the sentence.
         let bare = word.trim_end_matches('.');
-        if is_hidden(bare) || is_hidden(word) {
+        // `user=blog`, and `DOMAIN\blog` for the login `blog`.
+        let last = bare.rsplit(['=', '\\']).next().unwrap_or(bare);
+        if is_hidden(bare) || is_hidden(word) || is_hidden(last) {
             out.push_str("(hidden)");
             out.push_str(&word[bare.len()..]);
         } else {
@@ -384,7 +388,13 @@ impl Session<'_> {
         // A site whose hour is used up, and an app that begins one mail after the other, do not reach the mail server.
         let (hour, begins) = (hour_of(settings.per_hour), hour_of(settings.per_hour.saturating_add(MORE_BEGUN)));
         let now = (self.desk.now_ms)();
-        if self.desk.counts.is_full("mail", &Who::Site, hour, now) || self.desk.counts.spend("begun", 1, &[(Who::Site, begins)], now).is_err() {
+        if self.desk.counts.is_full("mail", &Who::Site, hour, now) {
+            return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
+        }
+        if let Some(fault) = (self.desk.away)(&settings.server) {
+            return self.no_mail(version, outcome_of(fault, &settings, None));
+        }
+        if self.desk.counts.spend("begun", 1, &[(Who::Site, begins)], now).is_err() {
             return self.no_mail(version, Outcome::LimitReached(Limit::Hour));
         }
         match (self.desk.open)(&settings.server) {

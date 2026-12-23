@@ -3,6 +3,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use azproxy::outcome::Answer;
 use azworkspace_core::{
     site_day::SiteDay,
     site_numbers::{self, tally::View},
@@ -13,15 +14,23 @@ use serde_json::{json, Value};
 
 use crate::{
     ws_changes::{self, Seen},
-    ws_connect_real::AzproxyConnect,
+    ws_connect_real::{AzproxyConnect, Ran},
     ws_site_keys::{self, Made, Wish, Yes},
 };
 
-/// What one server of the network said.
+/// What came of a call on one server of the network, with what it said.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Said {
     pub(crate) server: String,
-    pub(crate) result: Result<Value, String>,
+    pub(crate) answer: Answer<Value>,
+}
+
+/// The rows of a command of azproxy; its own reason when it ended before it asked a server.
+pub(crate) fn said_of(ran: &Ran) -> Result<Vec<Said>, Words> {
+    if ran.rows.is_empty() {
+        return Err(failed(&ran.why));
+    }
+    Ok(ran.said().into_iter().take(64).map(|(server, answer)| Said { server, answer }).collect())
 }
 
 /// The most bytes of the day of a site. A server has 288 steps of twelve numbers, each on a line of its own: some 90 KB.
@@ -84,30 +93,19 @@ fn failed(why: &str) -> Words {
 pub(crate) struct AzproxySite(pub(crate) AzproxyConnect);
 
 impl AzproxySite {
-    fn call(&self, words: &[&str]) -> Result<crate::ws_connect_real::Ran, Words> {
+    fn call(&self, words: &[&str]) -> Result<Ran, Words> {
         let line: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();
         Ok(self.0.run(self.0.keychain()?, &line, None))
     }
 }
 
-/// The answers of `azproxy refresh` and `azproxy mail`, with `--network NAME --json`.
-fn each_said(out: &[u8]) -> Option<Vec<Said>> {
-    let value: Value = serde_json::from_slice(out).ok()?;
-    let row = |row: &Value| Said {
-        server: row["proxy"].as_str().unwrap_or("").to_string(),
-        result: row["error"].as_str().map_or_else(|| Ok(row["answer"].clone()), |why| Err(why.chars().take(300).collect())),
+/// The servers that did not do all of it, or of which it is not known.
+pub(crate) fn missed_of(rows: &[(String, Answer<()>)]) -> Vec<String> {
+    let missed = |answer: &Answer<()>| match answer {
+        Answer::Done(()) => false,
+        Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => true,
     };
-    Some(value.as_array()?.iter().take(64).map(row).collect())
-}
-
-/// The answers of `azproxy relay ... --network NAME --json`.
-pub(crate) fn said_of(out: &[u8]) -> Option<Vec<Said>> {
-    let value: Value = serde_json::from_slice(out).ok()?;
-    let row = |row: &Value| Said {
-        server: row["proxy"].as_str().unwrap_or("").to_string(),
-        result: if row["ok"] == true { Ok(row["answer"].clone()) } else { Err(row["message"].as_str().unwrap_or("").chars().take(300).collect()) },
-    };
-    Some(value.get("proxies")?.as_array()?.iter().take(64).map(row).collect())
+    rows.iter().filter(|(_, answer)| missed(answer)).map(|(server, _)| server.clone()).take(64).collect()
 }
 
 impl SiteBackend for AzproxySite {
@@ -151,32 +149,40 @@ impl SiteBackend for AzproxySite {
             line.extend(["--site", host]);
         }
         let ran = self.call(&line)?;
-        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        let mut logs = value["servers"].as_array().and_then(|logs| logs.iter().take(64).map(azproxy::changes::Log::of_json).collect::<Option<Vec<_>>>()).ok_or_else(|| failed(&ran.why))?;
-        logs.iter_mut().for_each(|log| log.entries.truncate(ws_changes::ASKED));
-        Ok(Seen { logs, missed: value["missed"].as_array().into_iter().flatten().filter_map(Value::as_str).take(64).map(str::to_string).collect() })
+        let mut seen = Seen::default();
+        for Said { server, answer } in said_of(&ran)? {
+            match answer {
+                Answer::Done(log) | Answer::Partly { did: log, .. } => {
+                    let mut log = azproxy::changes::Log::of_json(&log).ok_or_else(|| failed(&ran.why))?;
+                    log.entries.truncate(ws_changes::ASKED);
+                    seen.logs.push(log);
+                }
+                Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => seen.missed.push(server),
+            }
+        }
+        Ok(seen)
     }
 
     fn relay(&self, network: &str, host: &str, words: &[&str]) -> Result<Vec<Said>, Words> {
         let line: Vec<&str> = std::iter::once("relay").chain(words.iter().copied()).chain(["--site", host, "--network", network, "--json"]).collect();
         let ran = self.call(&line)?;
-        said_of(&ran.out).ok_or_else(|| failed(&ran.why))
+        said_of(&ran)
     }
 
     fn mail(&self, network: &str, host: &str, words: &[&str], password: Option<&Secret>) -> Result<Vec<Said>, Words> {
         let line: Vec<String> = std::iter::once("mail").chain(words.iter().copied()).chain(["--site", host, "--network", network, "--json"]).map(str::to_string).collect();
         let ran = self.0.run(self.0.keychain()?, &line, password);
-        each_said(&ran.out).ok_or_else(|| failed(&ran.why))
+        said_of(&ran)
     }
 
     fn hosts(&self, network: &str, host: &str) -> Result<Vec<Said>, Words> {
         let ran = self.call(&["hosts", "--site", host, "--network", network, "--json"])?;
-        each_said(&ran.out).ok_or_else(|| failed(&ran.why))
+        said_of(&ran)
     }
 
     fn refresh(&self, network: &str, host: &str) -> Result<Vec<Said>, Words> {
         let ran = self.call(&["refresh", "--site", host, "--network", network, "--json"])?;
-        each_said(&ran.out).ok_or_else(|| failed(&ran.why))
+        said_of(&ran)
     }
 
     fn deploy_keys(&self, network: &str, host: &str) -> Result<ws_site_keys::Seen, Words> {
@@ -193,7 +199,7 @@ impl SiteBackend for AzproxySite {
         }
         let ran = self.call(&line)?;
         let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        Made::of_json(&value).ok_or_else(|| failed(&ran.why))
+        Made::of_json(&value, missed_of(&ran.rows)).ok_or_else(|| failed(&ran.why))
     }
 
     fn deploy_key_rotate(&self, network: &str, host: &str, id: &str, by: &str) -> Result<Made, Words> {
@@ -203,16 +209,16 @@ impl SiteBackend for AzproxySite {
         }
         let ran = self.call(&line)?;
         let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        Made::of_json(&value).ok_or_else(|| failed(&ran.why))
+        Made::of_json(&value, missed_of(&ran.rows)).ok_or_else(|| failed(&ran.why))
     }
 
     fn deploy_key_stop(&self, network: &str, host: &str, id: &str) -> Result<Vec<String>, Words> {
         let ran = self.call(&["deploy-key", "revoke", id, "--site", host, "--network", network, "--json"])?;
-        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        if ran.status != 0 {
+        // Without a row the command ended before any server had the stop.
+        if ran.rows.is_empty() {
             return Err(failed(&ran.why));
         }
-        Ok(value["failed"].as_array().into_iter().flatten().filter_map(|one| one["proxy"].as_str()).take(64).map(str::to_string).collect())
+        Ok(missed_of(&ran.rows))
     }
 
     fn deploy_key_let(&self, network: &str, host: &str, yes: &Yes) -> Result<(), Words> {
@@ -221,7 +227,12 @@ impl SiteBackend for AzproxySite {
             line.push("--yes");
         }
         let ran = self.call(&line)?;
-        if ran.status == 0 { Ok(()) } else { Err(failed(&ran.why)) }
+        let missed = missed_of(&ran.rows);
+        match (ran.status, missed.is_empty()) {
+            (0, _) => Ok(()),
+            (_, true) => Err(failed(&ran.why)),
+            (_, false) => Err(Words::new("azworkspace-site-keys-let-without").arg("version", yes.version).arg("servers", missed.join(", "))),
+        }
     }
 }
 
@@ -261,7 +272,7 @@ impl SiteBackend for SampleSite {
 
     fn relay(&self, _network: &str, _host: &str, _words: &[&str]) -> Result<Vec<Said>, Words> {
         let config = azproxy::relay::store::RelayConfig { address: Some("mysql://shop@db1.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
-        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(azproxy::relay::settings::to_json(&config)) }).to_vec())
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), answer: Answer::Done(azproxy::relay::settings::to_json(&config)) }).to_vec())
     }
 
     fn mail(&self, _network: &str, _host: &str, words: &[&str], _password: Option<&Secret>) -> Result<Vec<Said>, Words> {
@@ -281,16 +292,16 @@ impl SiteBackend for SampleSite {
             _ if set.is_null() => json!({ "is": "not-set-up", "last": [] }),
             _ => json!({ "is": "set", "settings": *set, "last": [{ "at": self.now.saturating_sub(180), "is": "sent", "to": "example.net", "recipients": 1, "words": "" }] }),
         };
-        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(answer.clone()) }).to_vec())
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), answer: Answer::Done(answer.clone()) }).to_vec())
     }
 
     fn hosts(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
         let answer = json!({ "ok": true, "versions": [{ "version": 7, "hosts": ["api.example.org", "pay.example.org"] }], "refused": [{ "at": self.now.saturating_sub(600), "host": "fonts.example.net", "is": "not-listed", "words": "" }] });
-        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(answer.clone()) }).to_vec())
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), answer: Answer::Done(answer.clone()) }).to_vec())
     }
 
     fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
-        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(Value::Null) }).to_vec())
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), answer: Answer::Done(Value::Null) }).to_vec())
     }
 
     fn deploy_keys(&self, _network: &str, _host: &str) -> Result<ws_site_keys::Seen, Words> {
@@ -325,3 +336,7 @@ impl SiteBackend for SampleSite {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "ws_site_backend_test.rs"]
+mod ws_site_backend_test;

@@ -3,9 +3,13 @@
 //! re-executes its own test binary as a child for each guard (`--exact mutation_child`, the guard in
 //! `AZLIN_MUTANT`, the killer in `AZLIN_SIM_CHILD`: the pattern of azlin-seams/tests/mutants.rs), parses
 //! the child's one result line and requires RED with an allowed invariant for every row, and a GREEN
-//! control (no `AZLIN_MUTANT`) of the same killer. Without `AZLIN_SIM_MUTATION=1` the round prints
-//! SKIPPED and passes.
+//! control (no `AZLIN_MUTANT`) of the same killer. Without `AZLIN_SIM_MUTATION=1` the round is
+//! left out by name (scripts/ci/leave_out.rs).
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::process::Command;
 
 use azlin_sim::{run_child, Killer, MUTANT_TABLE, WAIVERS};
@@ -75,7 +79,7 @@ fn mutation_on() -> bool {
 #[test]
 fn mutation_round() {
     if !mutation_on() {
-        println!("SKIPPED: set AZLIN_SIM_MUTATION=1 and build with --features azlin-seams/mutants");
+        leave_out(Needs::MutationRound, "set AZLIN_SIM_MUTATION=1 and build with --features azlin-seams/mutants");
         return;
     }
     let mut failures = Vec::new();

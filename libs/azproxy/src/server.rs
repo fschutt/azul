@@ -80,6 +80,8 @@ pub struct Shared {
     relay: RwLock<Option<Arc<crate::relay::service::SiteRelay>>>,
     /// The other servers, for the loop of the site.
     hub: OnceLock<Arc<Hub>>,
+    /// The version of the app that the runner has live, 0 for none: while a new version does not start, the one before goes on answering.
+    pub(crate) answering: Arc<AtomicU64>,
     /// Goes up when the loop of the site is to look at once.
     nudges: AtomicU64,
     functions: RwLock<Option<Arc<crate::functions::Functions>>>,
@@ -110,6 +112,7 @@ impl Shared {
             alone: AtomicBool::new(false),
             relay: RwLock::new(None),
             hub: OnceLock::new(),
+            answering: Arc::default(),
             nudges: AtomicU64::new(0),
             functions: RwLock::new(None),
             paused: AtomicBool::new(false),

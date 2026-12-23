@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use azproxy::outcome::{Cause, Reason};
+
 use super::*;
 use crate::ws_site_backend::SampleSite;
 
@@ -47,7 +49,8 @@ impl SiteBackend for Two {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
     }
     fn mail(&self, _: &str, _: &str, words: &[&str], _: Option<&Secret>) -> Result<Vec<Said>, Words> {
-        Ok((0..2).map(|at| Said { server: format!("pages-{}", at + 1), result: (self.0)(words, at) }).collect())
+        let answer = |at| (self.0)(words, at).map_or_else(|why| Answer::Failed(Reason::new(Cause::NoServer, why)), Answer::Done);
+        Ok((0..2).map(|at| Said { server: format!("pages-{}", at + 1), answer: answer(at) }).collect())
     }
 }
 
@@ -138,8 +141,8 @@ fn servers_that_differ_are_shown_one_by_one_and_the_one_that_missed_a_change_is_
 /// The hosts of all servers stand together, and a server that does not say is no server without hosts.
 #[test]
 fn the_hosts_of_the_app_are_the_ones_of_every_version_and_server() {
-    let said = |versions: Value, refused: Value| Said { server: "pages-1".to_string(), result: Ok(json!({ "ok": true, "versions": versions, "refused": refused })) };
-    let silent = Said { server: "pages-2".to_string(), result: Err("no route".to_string()) };
+    let said = |versions: Value, refused: Value| Said { server: "pages-1".to_string(), answer: Answer::Done(json!({ "ok": true, "versions": versions, "refused": refused })) };
+    let silent = Said { server: "pages-2".to_string(), answer: Answer::Failed(Reason::new(Cause::NoServer, "no route")) };
     assert_eq!(reach_of(std::slice::from_ref(&silent)), Reach::NotKnown);
     let one = said(json!([{ "version": 3, "hosts": ["api.example.org"] }, { "version": 4, "hosts": ["api.example.org", "pay.example.org"] }]), json!([{ "at": 5, "host": "a.example.org", "is": "not-listed" }]));
     let two = said(json!([]), json!([{ "at": 9, "host": "b.example.org", "is": "moved" }]));
@@ -159,12 +162,23 @@ fn a_server_that_does_not_answer_is_shown() {
     });
     let mut st = opened(&backend);
     let held = st.held.clone().unwrap();
-    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: "no route".to_string() }), 1));
+    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: Trouble::Server("failed: no route".to_string()) }), 1));
     st.set(OutField::To, "me@example.org");
     let call = update(&mut st, OutAct::Test, true).unwrap().unwrap();
     assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
     let Told::Tried(all) = &st.told[HOST] else { panic!() };
-    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked("no route".to_string())));
+    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked(Trouble::Server("failed: no route".to_string()))));
+}
+
+/// The connection broke after the server was asked for a mail: nobody says that it failed, or somebody sends it twice.
+#[test]
+fn a_test_mail_without_an_answer_may_be_sent() {
+    let row = |answer: Answer<Value>| tried(Said { server: "pages-1".to_string(), answer }).1;
+    let reason = || Reason::new(Cause::NoServer, "it broke");
+    assert_eq!(row(Answer::NoAnswer { sent: Sent::Maybe, reason: reason() }), Tried::Became(Became::Known(Kind::Unknown), "it broke".to_string()));
+    assert!(matches!(row(Answer::NoAnswer { sent: Sent::No, reason: reason() }), Tried::NotAsked(_)));
+    let left = vec![azproxy::outcome::Left::Undone(reason())];
+    assert_eq!(row(Answer::Partly { did: json!({ "outcome": { "is": "refused-by-server", "words": "535" } }), left }), Tried::Became(Became::Known(Kind::RefusedByServer), "535".to_string()));
 }
 
 #[test]

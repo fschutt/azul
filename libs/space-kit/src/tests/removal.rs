@@ -335,12 +335,18 @@ fn the_older_keys_stay_through_many_changes() {
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 5);
     assert_eq!((again.ready().unwrap().older.len(), again.links().unwrap().len()), (4, 1));
 
+    let last = again.log("web").unwrap().read(1, 10).unwrap()[4].number;
+
     // Without the box the files are read, and no new key is made: it would lose the older ones.
     let at = list_all(space.bucket.as_ref(), "o/").unwrap()[0].key.clone();
     let kept = space.bucket.get(&at).unwrap();
     space.bucket.delete(&at).unwrap();
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.drive().unwrap().get("a/x.txt").unwrap(), b"x");
+    // A line that nobody can read any more is not left out: whoever goes by the log would take a shorter one for all there is.
+    let log = again.log("web").unwrap();
+    assert!(matches!(log.read(1, 10), Err(DriveError::Corrupt { .. })));
+    assert_eq!(log.read(last, 10).unwrap()[0].text, "line of key 5");
     end_member_entry(&owner);
     let read_only = again.drive().unwrap();
     assert_eq!(read_only.get("a/x.txt").unwrap(), b"x");

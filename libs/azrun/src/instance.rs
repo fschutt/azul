@@ -464,9 +464,8 @@ impl Instance {
         if let Some(relay) = &self.plan.relay {
             value["relay"] = json!(relay.id());
         }
-        if let Some(outside) = &self.plan.outside {
-            value["outside"] = json!(outside.id());
-        }
+        // Null for an app without them: the proxy knows then that this runner passes them on.
+        value["outside"] = json!(self.plan.outside.as_ref().map(Outside::id));
         if let State::Failed(why) = &live.state {
             value["reason"] = json!(why);
         }
@@ -542,6 +541,7 @@ impl Instance {
             }
             let started = Instant::now();
             let spawned = line.and_then(|line| child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes).map_err(|error| format!("the engine cannot be started: {error}")));
+            let was_spawned = spawned.is_ok();
             let outcome = match spawned {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
@@ -582,7 +582,11 @@ impl Instance {
             };
             self.changed.notify_all();
             if anew {
-                // The app did nothing wrong, and somebody waits for it.
+                // The app did nothing wrong, and somebody waits for it. What cannot even be started (a full disk) is not tried without a pause.
+                if !was_spawned && self.pause(Duration::from_millis(500)) {
+                    self.finish(State::Stopped);
+                    return;
+                }
                 continue;
             }
             let now = Instant::now();

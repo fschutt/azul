@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use azworkspace_core::{admin_model::{NewServer, ServerRole, Workspace}, limits::Limits};
 
 use super::*;
-use crate::{ws::{Services, Sheet}, ws_actions::reduce};
+use crate::{ws::{Services, Sheet}, ws_actions::reduce, ws_team::TeamAct};
 
 fn window() -> (Ws, String) {
     let mut workspace = Workspace::default();
@@ -28,7 +28,7 @@ fn a_server_goes_only_after_the_answer_to_the_question() {
 #[test]
 fn every_question_has_its_own_words() {
     let (ws, id) = window();
-    let all = [Act::RemoveServer(id), Act::Pages(PagesAct::ClearLink("p".to_string())), Act::StartAgain];
+    let all = [Act::RemoveServer(id), Act::Pages(PagesAct::ClearLink("p".to_string())), Act::StartAgain, Act::Team(TeamAct::StartAnew)];
     let titles: std::collections::BTreeSet<&str> = all.iter().map(|act| words(&ws, act).0).collect();
     assert_eq!(titles.len(), all.len());
     assert!(!titles.contains("azworkspace-ask-title"));

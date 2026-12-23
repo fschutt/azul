@@ -44,6 +44,7 @@ use azul_crypto::{
 };
 
 use crate::{
+    app::Address,
     catchup::live_of,
     control,
     limits::Limits,
@@ -62,6 +63,29 @@ pub const MAX_RELEASE_BYTES: usize = 40 * 1024;
 /// The most releases that a server names to a peer, and that it reads from one.
 pub const MOST_RELEASES: usize = 256;
 
+/// Where the app of a site keeps its database, by the servers that took a rollout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Database {
+    /// In a file on a server, as it did before. A server that gets the site for the first time goes on with that.
+    OnAFile,
+    /// At an address, or the app has none. A server without the address keeps the version back ([`crate::app_database`]).
+    NotOnAFile,
+}
+
+impl Database {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Database::OnAFile => "file",
+            Database::NotOnAFile => "-",
+        }
+    }
+
+    fn of(word: &str) -> Option<Database> {
+        [Database::OnAFile, Database::NotOnAFile].into_iter().find(|database| database.word() == word)
+    }
+}
+
 /// What the visitors of a site get, for every server of a network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -72,6 +96,7 @@ pub struct Release {
     pub old: Option<[u8; 32]>,
     /// The share of the visitors that gets the new version.
     pub percent: u8,
+    pub database: Database,
     /// Seconds since 1970 when the owner signed it, or one second after the release before it, when the clock was ahead then.
     pub issued: u64,
 }
@@ -85,12 +110,13 @@ impl Release {
     #[must_use]
     pub fn body(&self) -> String {
         format!(
-            "{RELEASE_HEADER}\nnetwork {}\nsite {}\nnew {}\nold {}\npercent {}\nissued {}\n",
+            "{RELEASE_HEADER}\nnetwork {}\nsite {}\nnew {}\nold {}\npercent {}\ndatabase {}\nissued {}\n",
             self.network,
             self.host,
             hex(&self.new),
             self.old.as_ref().map_or_else(|| "-".to_string(), |old| hex(old)),
             self.percent,
+            self.database.word(),
             self.issued
         )
     }
@@ -115,6 +141,7 @@ impl Release {
             text => Some(root(text)?),
         };
         let percent = field("percent")?.parse::<u8>().ok().filter(|percent| *percent <= 100).ok_or_else(|| malformed("the share is a whole number from 0 to 100"))?;
+        let database = Database::of(field("database")?).ok_or_else(|| malformed("the database is \"file\" or \"-\""))?;
         let issued = field("issued")?.parse::<u64>().map_err(|_| malformed("the time of signing is a whole number"))?;
         if !crate::home::valid_name(&network) {
             return Err(malformed(format!("{network:?} cannot name a network")));
@@ -128,7 +155,7 @@ impl Release {
         if old.is_none() && percent != 100 {
             return Err(malformed("a release with no old version is at 100 percent"));
         }
-        let release = Release { network, host, new, old, percent, issued };
+        let release = Release { network, host, new, old, percent, database, issued };
         // The one way to write it: a number with a zero in front, a line more or a capital digit is refused.
         if release.body() != text {
             return Err(malformed("the release is not written the one way a release is written"));
@@ -218,6 +245,8 @@ pub struct Marks {
     pub follow: u64,
     /// A release that was issued before this is not even taken: the site was taken away after it.
     pub take: u64,
+    /// What the release of this time, or one before it, says about a database in a file does not count: a server of the network has an address.
+    pub address: u64,
 }
 
 /// In a folder of their own: a lock lies beside its file under the name without the ending, and [`forget`] holds the lock of the release while
@@ -231,7 +260,7 @@ fn marks_file(root: &Path, host: &str) -> PathBuf {
 pub fn marks(root: &Path, host: &str) -> Marks {
     let text = if valid_site_name(host) { perm::read_capped(&marks_file(root, host), 200).ok().and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_default() } else { String::new() };
     let number = |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse::<u64>().ok()).unwrap_or(0);
-    Marks { follow: number("follow"), take: number("take") }
+    Marks { follow: number("follow"), take: number("take"), address: number("address") }
 }
 
 /// Raises the marks of `host`: they never go down.
@@ -240,11 +269,11 @@ fn raise(store: &Store, host: &str, to: Marks) -> Result<(), Failure> {
     perm::make_private_dir(&dir(store.root()).join("marks"))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     let before = marks(store.root(), host);
-    let after = Marks { follow: before.follow.max(to.follow), take: before.take.max(to.take) };
+    let after = Marks { follow: before.follow.max(to.follow), take: before.take.max(to.take), address: before.address.max(to.address) };
     if after == before {
         return Ok(());
     }
-    perm::write_file(&path, format!("follow {}\ntake {}\n", after.follow, after.take).as_bytes(), 0o600, true)
+    perm::write_file(&path, format!("follow {}\ntake {}\naddress {}\n", after.follow, after.take, after.address).as_bytes(), 0o600, true)
 }
 
 /// The owner gave this server an order for `host` (a rollout record): no release from before counts after it. That is also one that is held
@@ -255,17 +284,54 @@ fn raise(store: &Store, host: &str, to: Marks) -> Result<(), Failure> {
 /// An IO failure (74).
 pub fn ordered(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
     let held = held(store.root(), host).map_or(0, |release| release.issued);
-    raise(store, host, Marks { follow: held.max(issued).saturating_add(1), take: 0 })
+    raise(store, host, Marks { follow: held.max(issued).saturating_add(1), ..Marks::default() })
 }
 
-/// `HOST ISSUED` for each site of this server with a release of `network`, one line each, at most [`MOST_RELEASES`].
+/// `HOST ISSUED DATABASE` for each site of this server with a release of `network`, one line each, at most [`MOST_RELEASES`]. The last word is
+/// [`Database`] as it is on this server now: the owner may have given it an address after the release.
 #[must_use]
 pub fn list_text(proxy: &Store, network: &str) -> String {
     let mut text = String::new();
     for release in proxy.site_names().iter().filter_map(|host| held(proxy.root(), host)).filter(|release| release.network == network).take(MOST_RELEASES) {
-        text.push_str(&format!("{} {}\n", release.host, release.issued));
+        // Also what another server said: it may be away when a new one asks.
+        let database = match crate::app::address_of(proxy, &release.host) {
+            Address::Missing => database_of(proxy.root(), &release.host),
+            Address::Known | Address::Unreadable => Database::NotOnAFile,
+        };
+        text.push_str(&format!("{} {} {}\n", release.host, release.issued, database.word()));
     }
     text
+}
+
+/// A line of [`list_text`].
+#[must_use]
+pub fn read_line(line: &str) -> Option<(&str, u64, Database)> {
+    let mut words = line.split(' ');
+    let (host, issued, database) = (words.next()?, words.next()?.parse().ok()?, Database::of(words.next()?)?);
+    words.next().is_none().then_some((host, issued, database))
+}
+
+/// What the release that is held for `host` says about the database of the site. [`Database::OnAFile`] only as long as no server of the network
+/// said that it has an address: this server would begin with an empty file then.
+#[must_use]
+pub fn database_of(root: &Path, host: &str) -> Database {
+    match held(root, host) {
+        Some(release) if release.issued > marks(root, host).address => release.database,
+        Some(_) | None => Database::NotOnAFile,
+    }
+}
+
+/// A server of the network has the database of `host` at an address, and it holds the release of the time `issued`. That counts for this very
+/// release alone, so what a member says stops no later one.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn note_address(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
+    match held(store.root(), host) {
+        Some(release) if release.issued == issued && release.database == Database::OnAFile => raise(store, host, Marks { address: issued, ..Marks::default() }),
+        Some(_) | None => Ok(()),
+    }
 }
 
 /// What a server did with a release it was given.
@@ -398,7 +464,7 @@ pub fn settle(store: &Store, host: &str) -> Result<Option<String>, Failure> {
         Ok(changed)
     })?;
     if changed {
-        raise(store, host, Marks { follow: release.issued.saturating_add(1), take: 0 })?;
+        raise(store, host, Marks { follow: release.issued.saturating_add(1), ..Marks::default() })?;
     }
     Ok(changed.then(|| format!("{host}: the release of the owner for the network {} is followed ({} of 100 visitors get the new version)", release.network, release.percent)))
 }
@@ -452,7 +518,7 @@ pub fn forget(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
     perm::make_private_dir(&dir(store.root()))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     let gone = held(store.root(), host).map_or(0, |release| release.issued).max(issued).saturating_add(1);
-    raise(store, host, Marks { follow: gone, take: gone })?;
+    raise(store, host, Marks { follow: gone, take: gone, ..Marks::default() })?;
     match fs::remove_file(&path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
         _ => Ok(()),
