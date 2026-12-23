@@ -5,8 +5,7 @@
 //! 1. `GET /.well-known/azproxy-peer/NETWORK/KEY/live`: which version of each site is live there.
 //! 2. `GET /.well-known/azproxy-peer/NETWORK/KEY/file/HOST/VERSION`: the signed file of that live version.
 //! 3. `GET .../releases` and `GET .../release/HOST`: what the owner released on the network ([`crate::released`]), so that a version that waits
-//!    here for a rollout (the mode staged) is live when the owner made it live for the network. An older azproxy answers 404, as to any path it
-//!    does not know, and is asked nothing more.
+//!    here for a rollout (the mode staged) is live when the owner made it live for the network.
 //! 4. `GET .../sites` and `GET .../site/HOST`: which sites the owner put on the network ([`crate::netsite`]). A server that does not have one of
 //!    them makes it and takes its live version.
 //! 5. `GET .../deploys/HOST` and `GET .../build/HOST/ROOT`: the deploy keys of a site and the versions that they brought
