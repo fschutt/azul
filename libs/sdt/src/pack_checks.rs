@@ -3,6 +3,7 @@
 //! the key and the way out, and each check that is only a warning goes into the list of warnings that `azproxy package` prints.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashSet},
     path::Path,
 };
@@ -138,6 +139,9 @@ fn check_pages(ctx: &Ctx<'_>) -> Result<()> {
         ("error_500", routes.error_500.as_ref()),
         ("error_503", routes.error_503.as_ref()),
     ];
+    if routes.in_folder(&routes.not_found) {
+        return Err(refuse("sdt-pack-file", format!("sdt.toml [routes] not_found: {} lies in the folder of the files for the browser, and an address without a file goes to the app: leave not_found out", ctx.shown(&routes.not_found))));
+    }
     for (key, path) in pages {
         if let Some(path) = path {
             if !ctx.tree.has_file(path) {
@@ -228,6 +232,11 @@ fn is_there(ctx: &Ctx<'_>, path: &str) -> bool {
     ctx.tree.has_file(path) || ctx.tree.dir_has_index(path, &ctx.meta.routes.index)
 }
 
+/// The addresses of the files of the site.
+fn addresses<'a>(ctx: &'a Ctx<'a>) -> impl Iterator<Item = Cow<'a, str>> + 'a {
+    ctx.tree.files().iter().map(|path| ctx.meta.routes.address_of(path))
+}
+
 /// Whether a request for `path` finds something: a file, the index of a folder, a redirect, or a rewrite whose target is there.
 fn resolves(ctx: &Ctx<'_>, path: &str) -> bool {
     let meta = ctx.meta;
@@ -258,6 +267,42 @@ fn tree_arg(guest: &str, workdir: &str, arg: &str, is_dir_arg: bool) -> Option<S
     full.strip_prefix(&format!("{guest}/")).map(|rest| format!("/{}", rest.trim_end_matches('/')))
 }
 
+/// The program of a site is no file of a folder that the proxy gives to everybody.
+fn code_outside(ctx: &Ctx<'_>, label: &str, path: &str) -> Result<()> {
+    if ctx.tree.has_file(path) && ctx.meta.routes.in_folder(path) {
+        return Err(refuse(
+            "sdt-pack-file",
+            format!("sdt.toml {label}: {} lies in a folder that [routes] static gives to everybody: name the folder with the files for the browser only (example: from = \"folder:build/client\")", ctx.shown(path)),
+        ));
+    }
+    Ok(())
+}
+
+/// The code that the word `path` of a command leads to: a script, a script without its ending, or the start of a folder of scripts. Of PHP nothing is
+/// asked, because the proxy never gives a file of it.
+fn code_at(ctx: &Ctx<'_>, path: &str) -> Option<String> {
+    static ENDINGS: [&str; 7] = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".py"];
+    static STARTS: [&str; 5] = ["/index.js", "/index.mjs", "/index.cjs", "/package.json", "/__main__.py"];
+    if ctx.tree.has_file(path) {
+        return ENDINGS.iter().any(|ending| path.ends_with(ending)).then(|| path.to_string());
+    }
+    ENDINGS.iter().chain(&STARTS).map(|rest| format!("{path}{rest}")).find(|path| ctx.tree.has_file(path))
+}
+
+/// The program that a command starts lies in no folder for everybody, nor does what a flag loads before it (`node --import ./trace.mjs build`). The
+/// words behind the program are its own, and data.
+fn check_program(ctx: &Ctx<'_>, guest: &str, workdir: &str, label: &str, command: &[String]) -> Result<()> {
+    static LOADS: [&str; 4] = ["-r", "--require", "--import", "--experimental-loader"];
+    for (at, word) in command.iter().enumerate().skip(1) {
+        let Some(code) = tree_arg(guest, workdir, word.trim_start_matches("./"), true).and_then(|inside| code_at(ctx, &inside)) else { continue };
+        code_outside(ctx, label, &code)?;
+        if !LOADS.contains(&command[at - 1].as_str()) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn check_wasix(ctx: &Ctx<'_>) -> Result<()> {
     let meta = ctx.meta;
     let Some(run) = &meta.run else {
@@ -265,6 +310,7 @@ fn check_wasix(ctx: &Ctx<'_>) -> Result<()> {
     };
     if let Program::Module(module) = &run.program {
         let path = module.strip_prefix("files").unwrap_or(module);
+        code_outside(ctx, "[run] module", path)?;
         if !ctx.tree.has_file(path) {
             return Err(refuse("sdt-pack-file", format!("sdt.toml [run] module: {module} is not in the folder (it would be {}): add the program, or change module", ctx.shown(path))));
         }
@@ -279,6 +325,7 @@ fn check_wasix(ctx: &Ctx<'_>) -> Result<()> {
         commands.extend(run.jobs.iter().map(|job| (format!("[[run.job]] {} command", job.name), &job.command)));
         commands.extend(run.setup.iter().map(|setup| ("[run.setup] command".to_string(), &setup.command)));
         for (label, command) in commands {
+            check_program(ctx, guest, &run.workdir, &label, command)?;
             for word in command.iter().skip(1) {
                 if let Some(inside) = tree_arg(guest, &run.workdir, word, false) {
                     if !inside.is_empty() && !ctx.tree.has_file(&inside) && !ctx.tree.has_dir(&inside) {
@@ -297,16 +344,27 @@ fn check_wasix(ctx: &Ctx<'_>) -> Result<()> {
         }
     }
     for route in &meta.routes.statics {
+        if let Source::Folder(folder) = &route.from {
+            let inside = format!("/{folder}");
+            if !ctx.tree.has_dir(&inside) {
+                return Err(refuse(
+                    "sdt-pack-file",
+                    format!("sdt.toml [routes] static {}: folder:{folder} is not in the folder (it would be {}): build the site first, or write the name of a folder that is there", route.prefix, ctx.shown(&inside)),
+                ));
+            }
+        }
         if let Source::Mount(name) = &route.from {
             let known = run.mounts.iter().any(|mount| matches!(&mount.source, MountSource::Persist { name: kept, .. } if kept == name));
             if !known {
                 return Err(refuse("sdt-pack-file", format!("sdt.toml [routes] static {}: mount:{name} names no persist mount: add [[run.mount]] with persist = \"{name}\"", route.prefix)));
             }
-            if let Some(file) = ctx.tree.files().iter().find(|path| path.starts_with(&route.prefix)) {
-                let dir = route.prefix.trim_end_matches('/');
+            if let Some(file) = ctx.tree.files().iter().find(|path| meta.routes.address_of(path).starts_with(&route.prefix)) {
+                // The folder of the prefix in the package: `/public/uploads/` for `/uploads/`, when the files of `public` stand at `/`.
+                let address = meta.routes.address_of(file);
+                let inside = file.strip_suffix(&address[route.prefix.len()..]).unwrap_or(file);
                 return Err(refuse(
                     "sdt-pack-tree",
-                    format!("{} lives in the mount {name}, and the folder holds {}: leave {} out with [package] exclude = [\"{}*\"]", dir, ctx.shown(file), ctx.shown(dir), route.prefix),
+                    format!("{} lives in the mount {name}, and the folder holds {}: leave {} out with [package] exclude = [\"{inside}*\"]", route.prefix.trim_end_matches('/'), ctx.shown(file), ctx.shown(inside.trim_end_matches('/'))),
                 ));
             }
         }
@@ -385,8 +443,8 @@ fn check_listed(ctx: &Ctx<'_>, warnings: &mut Vec<String>) -> Result<()> {
     let Hashed::Patterns(patterns) = &ctx.meta.optimize.hashed_names else { return Ok(()) };
     for text in patterns {
         let Ok(pattern) = Pattern::parse(text) else { continue };
-        let hits: Vec<&String> = ctx.tree.files().iter().filter(|path| pattern.matches(path).is_some()).collect();
-        let pages: Vec<&&String> = hits.iter().filter(|path| hashed::is_page(path)).collect();
+        let hits: Vec<Cow<'_, str>> = addresses(ctx).filter(|path| pattern.matches(path).is_some()).collect();
+        let pages: Vec<&Cow<'_, str>> = hits.iter().filter(|path| hashed::is_page(path)).collect();
         let Some(first) = pages.first() else { continue };
         if pages.len() == hits.len() {
             return Err(refuse(
@@ -411,7 +469,7 @@ pub fn check_cache(ctx: &Ctx<'_>) -> Result<Vec<String>> {
     check_listed(ctx, &mut warnings)?;
     for (at, rule) in meta.caches.iter().enumerate() {
         let Ok(pattern) = Pattern::parse(&rule.pattern) else { continue };
-        let hits: Vec<&String> = ctx.tree.files().iter().filter(|path| pattern.matches(path).is_some()).collect();
+        let hits: Vec<Cow<'_, str>> = addresses(ctx).filter(|path| pattern.matches(path).is_some()).collect();
         let label = format!("sdt.toml [[cache]] {}", at + 1);
         if hits.is_empty() {
             if meta.site.kind != Kind::Wasix {
@@ -419,7 +477,7 @@ pub fn check_cache(ctx: &Ctx<'_>) -> Result<Vec<String>> {
             }
             continue;
         }
-        let plain: Vec<&&String> = hits.iter().filter(|path| !keep(path, &meta.optimize.hashed_names).for_a_year()).collect();
+        let plain: Vec<&Cow<'_, str>> = hits.iter().filter(|path| !keep(path, &meta.optimize.hashed_names).for_a_year()).collect();
         if rule.immutable {
             if let Some(path) = plain.first() {
                 let kept = keep(path, &meta.optimize.hashed_names);
@@ -442,6 +500,27 @@ pub fn check_cache(ctx: &Ctx<'_>) -> Result<Vec<String>> {
         }
     }
     Ok(warnings)
+}
+
+/// The rules that name a file by its path in the package although a prefix gives its folder another address: they match nothing. One that is there to
+/// close an address is refused, for its owner believes that it is closed; the others are warnings.
+pub fn check_addresses(ctx: &Ctx<'_>) -> Result<Vec<String>> {
+    let meta = ctx.meta;
+    let sentence = |label: &str, rule: &str| format!("sdt.toml {label}: {rule} is a path of the package, and its files have the address {}: write that", meta.routes.address_of(rule));
+    let closing = meta.routes.deny.iter().map(|rule| ("[routes] deny", rule)).chain(meta.routes.preview_only.iter().map(|rule| ("[routes] preview_only", rule)));
+    for (label, rule) in closing {
+        if meta.routes.in_folder(rule) {
+            return Err(refuse("sdt-pack-file", sentence(label, rule)));
+        }
+    }
+    let mut rules: Vec<(&str, &str)> = Vec::new();
+    rules.extend(meta.rewrites.iter().map(|rule| ("[[rewrite]] to", rule.to.as_str())));
+    rules.extend(meta.headers.iter().map(|rule| ("[[header]] match", rule.pattern.as_str())));
+    rules.extend(meta.caches.iter().map(|rule| ("[[cache]] match", rule.pattern.as_str())));
+    if let Hashed::Patterns(patterns) = &meta.optimize.hashed_names {
+        rules.extend(patterns.iter().map(|pattern| ("[optimize] hashed_names", pattern.as_str())));
+    }
+    Ok(rules.into_iter().filter(|(_, rule)| meta.routes.in_folder(rule)).map(|(label, rule)| sentence(label, rule)).collect())
 }
 
 /// A length of time as `sdt.toml` writes it: `30d`, `12h`, `90s`.

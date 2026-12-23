@@ -375,8 +375,10 @@ pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
         list.push(Ask::new(Group::App, &["cache-mb"], Some(cache.max_mb)));
     }
     for route in statics {
-        if let Source::Mount(name) = &route.from {
-            list.push(Ask::new(Group::Exposed, &["stored-files", name, &route.prefix], None));
+        match &route.from {
+            Source::Mount(name) => list.push(Ask::new(Group::Exposed, &["stored-files", name, &route.prefix], None)),
+            // The files of the package itself, as a site of files only gives them.
+            Source::Tree | Source::Folder(_) => {}
         }
     }
     for redirect in redirects {

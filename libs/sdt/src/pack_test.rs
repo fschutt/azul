@@ -322,6 +322,57 @@ fn the_page_of_a_single_page_app_answers_no_link_to_a_file() {
     assert_eq!(made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).count(), 1, "{:?}", made.warnings);
 }
 
+/// The `azproxy.json` of a server of JavaScript whose files for the browser lie in the folder `public`, with `more` keys.
+fn node_site(dir: &Path, more: &str) {
+    let run = r#""run": { "runtime": { "tool": "node-quickjs", "version": "0.2.5", "sha256": "sha256-812c1d8078e47291e1f024588d818aed4fedeaa3b8db03e411b5ea3a540ab124" }, "command": ["node", "/app/server/index.mjs"], "workdir": "/app", "env": { "PORT": "${PORT}" }, "mounts": [{ "guest": "/app", "from": "tree" }] }"#;
+    put(dir, sitefile::FILE, &format!(r#"{{ "format": 3, "site": {{ "name": "N", "hosts": ["n.example.org"], "kind": "wasix" }}, {run}, "routes": {{ "static": [{{ "prefix": "/", "from": "folder:public" }}] }}{more} }}"#));
+}
+
+#[test]
+fn the_folder_that_a_prefix_reads_is_there_and_its_files_are_judged_by_their_addresses() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let out = out_dir.path().join("x.sdt");
+    let immutable = r#", "cache": [{ "match": "/_nuxt/*", "ttl": "1y", "immutable": true }]"#;
+    put(dir.path(), "server/index.mjs", "listen()");
+    node_site(dir.path(), "");
+    fails(run(dir.path(), &out), "sdt-pack-file", "folder:public is not in the folder (it would be public)");
+    put(dir.path(), "public/_nuxt/entry.js", "x");
+    node_site(dir.path(), immutable);
+    fails(run(dir.path(), &out), "sdt-pack-cache", "/_nuxt/entry.js is not one");
+    node_site(dir.path(), &format!(r#"{immutable}, "optimize": {{ "hashed_names": ["/_nuxt/*"] }}"#));
+    assert!(!run(dir.path(), &out).unwrap().warnings.iter().any(|warning| warning.contains("a path of the package")));
+    node_site(dir.path(), r#", "headers": [{ "match": "/public/_nuxt/*", "set": { "Referrer-Policy": "same-origin" } }]"#);
+    let warnings = run(dir.path(), &out).unwrap().warnings;
+    assert!(warnings.iter().any(|warning| warning.contains("/public/_nuxt/* is a path of the package") && warning.contains("the address /_nuxt/*")), "{warnings:?}");
+    put(dir.path(), "public/_azl/start.js", "x");
+    node_site(dir.path(), "");
+    fails(run(dir.path(), &out), "sdt-pack-statements", "belongs to the proxy");
+    fs::remove_file(dir.path().join("public/_azl/start.js")).unwrap();
+    let text = fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap();
+    put(dir.path(), sitefile::FILE, &text.replace("\"routes\": {", "\"routes\": { \"deny\": [\"/public/_nuxt/*\"],"));
+    fails(run(dir.path(), &out), "sdt-pack-file", "the address /_nuxt/*");
+}
+
+#[test]
+fn the_code_of_a_server_is_not_given_with_the_files_for_the_browser() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    for file in ["public/server.mjs", "public/index.js", "server/index.mjs"] {
+        put(dir.path(), file, "listen()");
+    }
+    node_site(dir.path(), "");
+    let text = fs::read_to_string(dir.path().join(sitefile::FILE)).unwrap();
+    let packed = |words: &str| {
+        put(dir.path(), sitefile::FILE, &text.replace("\"/app/server/index.mjs\"", words));
+        run(dir.path(), &out_dir.path().join("x.sdt"))
+    };
+    for words in [r#""/app/public/server.mjs""#, r#""public/server""#, r#""/app/public""#, r#""./public""#, r#""--import", "./public/server.mjs", "/app/server/index.mjs""#, r#""--trace-exit", "public""#] {
+        fails(packed(words), "sdt-pack-file", "gives to everybody");
+    }
+    packed(r#""/app/server/index.mjs", "/app/public/index.js""#).unwrap();
+}
+
 #[test]
 fn a_rewrite_whose_star_holds_the_first_slash_answers_a_link() {
     let dir = TempDir::new("sdt-pack");

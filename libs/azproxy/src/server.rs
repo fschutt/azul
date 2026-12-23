@@ -972,7 +972,7 @@ fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, res
         return None;
     }
     // Only the file of that very name: where the rules of the older version lead to may be closed today.
-    let has = |older: &Site| matches!(older.route(&request.path, None), crate::site::Route::File { file, status: 200 } if request.path.strip_prefix('/') == Some(file.path.as_str()));
+    let has = |older: &Site| matches!(older.route(&request.path, None), crate::site::Route::File { file, status: 200 } if older.address(file) == request.path);
     shared.older(site).into_iter().filter(|older| has(older)).find_map(|older| {
         let answer = http::respond(Some(&older), request, now);
         matches!(answer.status, 200 | 206 | 304).then_some((answer, older))

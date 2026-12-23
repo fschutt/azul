@@ -67,7 +67,7 @@ use crate::{
     runner_says::{names_of, socket_for},
     server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
-    site::{Route as FileRoute, Site},
+    site::{Route as FileRoute, Site, SiteFile},
     sites::{Route, Sites},
     store::Store,
     traffic::{Fault, Way},
@@ -1046,6 +1046,9 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     site.meta.as_ref()?.run.as_ref()?;
     let file_method = matches!(request.method.as_str(), "GET" | "HEAD");
     // The cookies are read as `choose` reads them: all headers together.
+    if file_method && in_an_older_version(&site, || shared.older(Some(&site)), &probe.path) {
+        return None;
+    }
     if !for_the_app(&site, &probe, file_method, || rollout::holds_preview(&shared, extras.cookie.as_deref(), now)) {
         return None;
     }
@@ -1054,6 +1057,19 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
     let stands = stands_now(&shared, &site, now);
     Some(Claim { shared, socket, request, probe, extras, site, stands, cookies, between, hub: sites.hub().cloned() })
+}
+
+/// Whether a page loads files of this kind by itself: scripts, styles, fonts, pictures.
+fn is_part_of_a_page(file: &SiteFile) -> bool {
+    ["text/javascript", "text/css", "application/wasm", "font/", "image/"].iter().any(|kind| file.content_type.starts_with(kind)) || file.path.ends_with(".map")
+}
+
+/// Whether `path` is a file of a hashed name that `live` does not have and the proxy gives from an older version: a page that is open since before a
+/// deploy loads its scripts by such names, and the new app knows nothing of them. Only what a page loads by itself: a document that was open to
+/// everybody may be behind the sign-in of the new app.
+fn in_an_older_version(live: &Site, older: impl FnOnce() -> Vec<Arc<Site>>, path: &str) -> bool {
+    crate::kept::fixed::outlives(live, path)
+        && older().iter().any(|site| matches!(site.route(path, None), FileRoute::File { file, status: 200 } if site.gives(path, file) && is_part_of_a_page(file)))
 }
 
 /// Whether `probe` goes to the app of `live`: no path that is denied or redirected, and for a `GET` or `HEAD` (`file_method`) no file that
@@ -1066,6 +1082,8 @@ fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: i
     match live.route(&probe.path, probe.query.as_deref()) {
         FileRoute::Denied(_) => live.preview_only(&probe.path) && preview(),
         FileRoute::Redirect { .. } => false,
+        // A browser comes back from a redirect with a GET: a form that is sent to `/contact` stays with the app.
+        FileRoute::Folder(_) => !file_method,
         FileRoute::File { file, .. } | FileRoute::MissingFile(Some(file)) if file_method && live.gives(&probe.path, file) => false,
         FileRoute::File { .. } | FileRoute::MissingFile(_) | FileRoute::Missing => true,
     }

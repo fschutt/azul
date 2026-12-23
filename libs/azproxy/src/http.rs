@@ -834,6 +834,13 @@ fn file_answer(site: &Site, request: &Request, file: &SiteFile, status: u16, now
     response
 }
 
+fn moved(site: &Site, to: String, status: u16, now: u64) -> Response {
+    let mut response = plain(status, "this address has moved", now);
+    response.headers.push(("Location", to));
+    response.extra.extend(site.always().iter().cloned());
+    response
+}
+
 /// The answer to a request, from the live version (`None` while there is none).
 #[must_use]
 pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
@@ -851,12 +858,8 @@ pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
     };
     let mut response = match site.route(&request.path, request.query.as_deref()) {
         Route::File { file, status } if site.gives(&request.path, file) => file_answer(site, request, file, status, now),
-        Route::Redirect { to, status } => {
-            let mut response = plain(status, "this address has moved", now);
-            response.headers.push(("Location", to));
-            response.extra.extend(site.always().iter().cloned());
-            response
-        }
+        Route::Redirect { to, status } => moved(site, to, status, now),
+        Route::Folder(to) => moved(site, to, 301, now),
         Route::Denied(page) => match page.filter(|file| !azrun::words::runs_as_code(&file.path)) {
             Some(file) => {
                 let mut response = file_answer(site, request, file, 404, now);

@@ -75,7 +75,7 @@ pub fn outlives(live: &Site, address: &str) -> bool {
         && match live.route(address, None) {
             Route::Missing | Route::MissingFile(_) => true,
             Route::File { file, status } => status == 404 || is_page(&file.path),
-            Route::Redirect { .. } | Route::Denied(_) => false,
+            Route::Redirect { .. } | Route::Folder(_) | Route::Denied(_) => false,
         }
 }
 
@@ -86,7 +86,7 @@ fn plain(path: &str) -> bool {
 
 /// The addresses at which `file` is answered with 200 as it is: its own, and its folder when it is the page of one.
 fn addresses(site: &Site, file: &SiteFile) -> Vec<String> {
-    let own = format!("/{}", file.path);
+    let own = site.address(file);
     if is_runtime(&file.path) {
         return if plain(&own) { vec![own] } else { Vec::new() };
     }
@@ -171,8 +171,8 @@ pub fn files_of(site: &Site, loads: &BTreeSet<String>, pins: &Pins) -> Files {
         }
     }
     if has_app {
-        for path in loads {
-            let Some(file) = site.get(path.trim_start_matches('/')).filter(|file| !is_runtime(&file.path) && !file.path.starts_with("_azl/") && file.size <= LOADED_FILE_BYTES) else { continue };
+        for path in loads.iter().filter(|path| !path.trim_start_matches('/').starts_with("_azl/")) {
+            let Some(file) = site.at(path.trim_start_matches('/')).filter(|file| !is_runtime(&file.path) && !file.path.starts_with("_azl/") && file.size <= LOADED_FILE_BYTES) else { continue };
             if loaded < LOADED_BYTES {
                 loaded += add(file, true, true);
             }

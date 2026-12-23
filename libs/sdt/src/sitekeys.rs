@@ -227,7 +227,7 @@ static RUN: [Key; 18] = [
 
 static STATIC: [Key; 2] = [
     key("prefix", "It starts and ends with /.", Shape::Text("/assets/")).needed(),
-    key("from", "tree (the files of the version) or mount:NAME (a folder that keeps its files). Default: tree.", Shape::Text("mount:uploads")),
+    key("from", "tree (the files of the version), folder:NAME (the files of that folder; what is not there goes to the app) or mount:NAME (a folder that keeps its files). Default: tree.", Shape::Text("folder:public")),
 ];
 
 static ROUTES: [Key; 8] = [

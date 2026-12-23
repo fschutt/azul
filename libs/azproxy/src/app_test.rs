@@ -43,8 +43,14 @@ fn version(dir: &TempDir, number: u64) -> Site {
 
 /// The same, with the `sdt.toml` `text`.
 fn version_of(dir: &TempDir, number: u64, text: &str) -> Site {
+    version_with(dir, number, text, &[])
+}
+
+/// The same, with `more` files.
+fn version_with(dir: &TempDir, number: u64, text: &str, more: &[(&str, &[u8])]) -> Site {
     let keys = keyset();
-    let files: [(&str, &[u8]); 3] = [("index.php", b"<?php echo 1;"), ("static/a.css", b"body{}"), ("wp-config.php", b"<?php")];
+    let mut files: Vec<(&str, &[u8])> = vec![("index.php", b"<?php echo 1;"), ("static/a.css", b"body{}"), ("wp-config.php", b"<?php")];
+    files.extend_from_slice(more);
     let (bytes, _) = container_with(&keys, text, SITE, number, &files);
     let folder = store_of(dir).versions_dir().join(format!("{number}-test"));
     crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
@@ -216,6 +222,22 @@ fn the_group_of_the_runner_walks_from_the_folder_of_the_proxy_down_to_the_versio
     fs::create_dir_all(flat.join("versions").join("1-test")).unwrap();
     open_the_way(&flat, &flat.join("versions").join("1-test"), group).unwrap();
     assert_eq!((mode(&flat), mode(&flat.join("versions"))), (0o710, 0o710));
+}
+
+#[test]
+fn a_form_stays_with_the_app_and_a_script_of_the_version_before_does_not() {
+    let dir = TempDir::new("app");
+    let script = "static/app.3f9c1e2a7b4d.js";
+    let before = Arc::new(version_with(&dir, 1, &wasix_text(), &[(script, b"old"), ("static/prices-v2026abc.pdf", b"old")]));
+    let live = version_with(&dir, 2, &wasix_text(), &[("static/form/index.html", b"<form>")]);
+    let probe = http::parse(format!("GET /static/form HTTP/1.1\r\nHost: {HOST}").as_bytes()).unwrap();
+    assert!(!for_the_app(&live, &probe, true, || false), "a browser is sent to /static/form/");
+    assert!(for_the_app(&live, &probe, false, || false), "what is posted there is for the app");
+    let path = format!("/{script}");
+    let older = || vec![Arc::clone(&before)];
+    assert!(in_an_older_version(&live, older, &path), "a page that is still open loads it");
+    assert!(!in_an_older_version(&live, Vec::new, &path) && !in_an_older_version(&before, older, &path) && !in_an_older_version(&live, older, "/static/gone.js"));
+    assert!(!in_an_older_version(&live, older, "/static/prices-v2026abc.pdf"), "the app may give it to its customers only now");
 }
 
 #[test]

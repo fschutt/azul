@@ -45,7 +45,7 @@ use azlin_sdt::{
     limits::Limits as SdtLimits,
     path::{is_page, names_file},
     sdtfile::{digest_of, SdtFile, BUILD_ID_LABEL},
-    sitemeta::{self, Hashed, Mode, Options, SiteMeta, Source},
+    sitemeta::{self, Hashed, Mode, Options, Routes, SiteMeta, Source},
     source::ReadAt,
     text::{base64url, hex, unhex},
     zip::{Part, Variant},
@@ -171,8 +171,10 @@ pub enum Found<'a> {
 pub enum Route<'a> {
     /// A file of the version, with the status of the answer: 200, or 404 for the page of a missing path.
     File { file: &'a SiteFile, status: u16 },
-    /// Another address: a folder written without its closing `/` (301), or a redirect of the rules.
+    /// A redirect of the rules.
     Redirect { to: String, status: u16 },
+    /// A folder written without its closing `/`: the address with it (301).
+    Folder(String),
     /// A path the version refuses to give (403), with the page that the version names for it.
     Denied(Option<&'a SiteFile>),
     /// No file of the version at an address that is the name of one (a script, a picture): never the page of a rewrite. An older version may have the
@@ -615,7 +617,14 @@ impl Site {
         let index = if meta.routes.index.is_empty() { DEFAULT_INDEX.iter().map(|name| (*name).to_string()).collect() } else { meta.routes.index.clone() };
         let not_found = Some(meta.routes.not_found.strip_prefix('/').unwrap_or(&meta.routes.not_found).to_string());
         let rules = Rules::of(&meta);
-        let dressed: Vec<Dress> = files.iter().map(|file| rules.dress(&format!("/{}", file.path), &file.path)).collect();
+        let dressed: Vec<Dress> = files
+            .iter()
+            .map(|file| {
+                let path = format!("/{}", file.path);
+                let address = meta.routes.address_of(&path);
+                rules.dress(&address, &address[1..])
+            })
+            .collect();
         Ok(Site { dir: dir.to_path_buf(), root: build_id, version: generated.version, site_id, signer: Some(signer), name: meta.site.name.clone(), not_found, index, meta: Some(Arc::new(meta)), rules: Some(Arc::new(rules)), files, by_path, dressed, pinned, forms, pinned_bytes: used, client: OnceLock::new() })
     }
 
@@ -738,10 +747,13 @@ impl Site {
     /// address of the file, else made now by the rules of the version.
     #[must_use]
     pub fn dress(&self, file: &SiteFile, request_path: &str) -> Cow<'_, Dress> {
-        let own = request_path.len() == file.path.len() + 1 && request_path.starts_with('/') && request_path[1..] == file.path;
+        let own = match self.folders() {
+            None => request_path.strip_prefix('/') == Some(file.path.as_str()),
+            Some(_) => self.address(file) == request_path,
+        };
         match (&self.rules, own) {
             (Some(rules), false) => {
-                let mut dress = rules.dress(request_path, &file.path);
+                let mut dress = rules.dress(request_path, self.address(file).trim_start_matches('/'));
                 // A page in the place of another address is never kept for good: the cache rule of `/assets/*` is one for the files there.
                 if is_page(&file.content_type) && dress.cache_control.split(',').any(|word| word.trim().eq_ignore_ascii_case("immutable")) {
                     dress.cache_control = REVALIDATE.to_string();
@@ -786,7 +798,9 @@ impl Site {
         if crate::webclient::is_file(request_path) {
             return request_path.strip_prefix('/') == Some(file.path.as_str());
         }
-        !azrun::words::runs_as_code(&file.path) && meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix))
+        // A file of such a folder is found at its address only.
+        !azrun::words::runs_as_code(&file.path)
+            && (meta.routes.in_folder(&format!("/{}", file.path)) || meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix)))
     }
 
     /// What a browser may keep of this version; `None` for a site that has nothing for it.
@@ -800,9 +814,31 @@ impl Site {
         &self.files
     }
 
+    /// The file at `path` of the version (`public/a.css`).
     #[must_use]
     pub fn get(&self, path: &str) -> Option<&SiteFile> {
         self.by_path.get(path).map(|&at| &self.files[at])
+    }
+
+    /// The routes of a version where a folder stands below another address than its path (`from = "folder:NAME"`).
+    fn folders(&self) -> Option<&Routes> {
+        self.meta.as_deref().map(|meta| &meta.routes).filter(|routes| routes.has_folders())
+    }
+
+    /// The file that stands at an address, written without its leading `/`.
+    #[must_use]
+    pub fn at(&self, address: &str) -> Option<&SiteFile> {
+        match self.folders() {
+            None => self.get(address),
+            Some(routes) => routes.files_at(&format!("/{address}")).find_map(|path| self.get(&path[1..])),
+        }
+    }
+
+    /// The address of a file, with its leading `/`.
+    #[must_use]
+    pub fn address(&self, file: &SiteFile) -> String {
+        let path = format!("/{}", file.path);
+        self.folders().map_or_else(|| path.clone(), |routes| routes.address_of(&path).into_owned())
     }
 
     /// What `request_path` (decoded, starting with `/`, no query) is: a file of the site, a folder to
@@ -810,17 +846,18 @@ impl Site {
     #[must_use]
     pub fn find(&self, request_path: &str) -> Found<'_> {
         let relative = request_path.strip_prefix('/').unwrap_or(request_path);
-        let index_of = |folder: &str| self.index.iter().find_map(|name| self.get(&format!("{folder}{name}")));
+        let index_of = |folder: &str| self.index.iter().find_map(|name| self.at(&format!("{folder}{name}")));
         if relative.is_empty() || relative.ends_with('/') {
             if let Some(file) = index_of(relative) {
                 return Found::File(file);
             }
-        } else if let Some(file) = self.get(relative) {
+        } else if let Some(file) = self.at(relative) {
             return Found::File(file);
-        } else if index_of(&format!("{relative}/")).is_some() {
+        } else if index_of(&format!("{relative}/")).is_some_and(|index| self.folders().is_none() || self.gives(&format!("/{relative}/"), index)) {
             return Found::Redirect(format!("/{relative}/"));
         }
-        Found::Missing(self.not_found.as_deref().and_then(|page| self.get(page)))
+        // What is not in the folder of an app is for the app, so the page for missing paths is no file of that folder.
+        Found::Missing(self.not_found.as_deref().and_then(|page| self.get(page)).filter(|page| self.folders().is_none_or(|routes| !routes.in_folder(&format!("/{}", page.path)))))
     }
 
     /// How a request for `request_path` (decoded, starting with `/`) with `query` is answered: the rules of the version first
@@ -842,7 +879,7 @@ impl Site {
         }
         match self.find(request_path) {
             Found::File(file) => Route::File { file, status: 200 },
-            Found::Redirect(to) => Route::Redirect { to: encode_path(&to), status: 301 },
+            Found::Redirect(to) => Route::Folder(encode_path(&to)),
             Found::Missing(page) => {
                 let is_file = names_file(request_path, self.meta.as_deref().map_or(&[], |meta| meta.types.as_slice()));
                 let mut targets = rules.into_iter().flat_map(|rules| rules.rewrites(request_path, true)).filter_map(|to| self.resolve(&to));
@@ -860,9 +897,9 @@ impl Site {
     fn resolve(&self, target: &str) -> Option<&SiteFile> {
         let relative = target.trim_start_matches('/');
         if relative.is_empty() || relative.ends_with('/') {
-            self.index.iter().find_map(|name| self.get(&format!("{relative}{name}")))
+            self.index.iter().find_map(|name| self.at(&format!("{relative}{name}")))
         } else {
-            self.get(relative).or_else(|| self.index.iter().find_map(|name| self.get(&format!("{relative}/{name}"))))
+            self.at(relative).or_else(|| self.index.iter().find_map(|name| self.at(&format!("{relative}/{name}"))))
         }
     }
 

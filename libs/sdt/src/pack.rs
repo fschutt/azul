@@ -27,7 +27,7 @@ use crate::{
     keys::OwnerKeys,
     limits::{bytes_text, Limits},
     pack_room::{Room, Taken},
-    pack_checks::{check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
+    pack_checks::{check_addresses, check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
     pack_walk::{check_old_declaration, walk, Excludes},
     partfile::PartFile,
     sdtfile::{self, Build, FileInput, OpenOptions},
@@ -595,8 +595,8 @@ fn sent_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Change
             bytes.after = bytes.after.min(len as u64);
         }
     }
-    let page = files.iter().find(|file| file.path == "/index.html" && file.len <= VARIANT_MAX_BYTES).map(|file| read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)).transpose()?;
-    let list = files.iter().filter_map(|file| Some(PackedFile { path: file.path.clone(), bytes: *all.get(file.path.as_str())?, keep: hashed::keep(&file.path, &meta.optimize.hashed_names) })).collect();
+    let page = files.iter().find(|file| meta.routes.address_of(&file.path) == "/index.html" && file.len <= VARIANT_MAX_BYTES).map(|file| read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)).transpose()?;
+    let list = files.iter().filter_map(|file| Some(PackedFile { path: file.path.clone(), bytes: *all.get(file.path.as_str())?, keep: hashed::keep(&meta.routes.address_of(&file.path), &meta.optimize.hashed_names) })).collect();
     Ok((sent::count(&all, page.as_deref()), list))
 }
 
@@ -863,7 +863,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     out_inside_root(request.out, &root_dir, &excludes)?;
     check_old_declaration(request.folder, &root_dir)?;
     let found = walk(&root_dir, &excludes, skipped(meta), limits)?;
-    if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED)) {
+    if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED) || meta.routes.address_of(&file.path).starts_with(statements::RESERVED)) {
         return Err(SdtError::input("sdt-pack-statements", format!("{}: the path {} of a site belongs to the proxy: give the folder another name", file.path, statements::RESERVED)));
     }
     if let Some(file) = found.files.iter().find(|file| file.path.ends_with(&format!("/{}", statements::TEXT_FILE))) {
@@ -888,6 +888,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     check_site(&ctx)?;
     let mut warnings = scanned.warnings;
     warnings.extend(check_cache(&ctx)?);
+    warnings.extend(check_addresses(&ctx)?);
     for host in &meta.site.hosts {
         if templates::is_example(host) {
             warnings.push(format!("sdt.toml [site] hosts: {host} is the example host of the templates: write the host of your site"));
@@ -952,7 +953,8 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     }
     warnings.extend(unkept_text(&[smaller.unkept.as_slice(), &copies.unkept].concat()));
     let (sent, list) = sent_of(meta, &found.files, &changed, &variants, &smaller.files)?;
-    let years = hashed::years(found.files.iter().map(|file| file.path.as_str()), &meta.optimize.hashed_names);
+    let addresses: Vec<_> = found.files.iter().map(|file| meta.routes.address_of(&file.path)).collect();
+    let years = hashed::years(addresses.iter().map(|address| &**address), &meta.optimize.hashed_names);
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
     for (file, plain) in found.files.iter().zip(&plains) {

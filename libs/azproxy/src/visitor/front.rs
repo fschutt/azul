@@ -287,8 +287,8 @@ fn files_of(shared: &Shared, request: &http::Request) -> (Vec<String>, Pages) {
     let files = versions
         .iter()
         .filter_map(|version| match version.route(&request.path, request.query.as_deref()) {
-            crate::site::Route::File { file, status: 200 } => Some(format!("/{}", file.path.trim_start_matches('/'))),
-            crate::site::Route::File { .. } | crate::site::Route::Redirect { .. } | crate::site::Route::Denied(_) | crate::site::Route::MissingFile(_) | crate::site::Route::Missing => None,
+            crate::site::Route::File { file, status: 200 } => Some(version.address(file)),
+            crate::site::Route::File { .. } | crate::site::Route::Redirect { .. } | crate::site::Route::Folder(_) | crate::site::Route::Denied(_) | crate::site::Route::MissingFile(_) | crate::site::Route::Missing => None,
         })
         .collect();
     let app = versions.iter().any(|version| version.meta.as_ref().is_some_and(|meta| meta.run.is_some()));
