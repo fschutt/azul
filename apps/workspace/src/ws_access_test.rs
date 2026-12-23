@@ -175,7 +175,7 @@ fn when_the_disk_is_full_nothing_is_taken_away() {
     w.press(Act::Access(AccessAct::Successor(anna)));
     w.press(Act::Access(AccessAct::Remove(ben)));
     assert!(w.world.opens(&shell(), "ben key"));
-    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-model-save-failed"));
+    assert!(matches!(&w.ws.access_ui.last_save, LastSave::Failed { why, .. } if why.key == "azworkspace-model-save-failed"));
     // the timer writes first, and starts nothing while that fails
     for _ in 0..3 {
         w.press(Act::Access(AccessAct::Tick));
@@ -241,4 +241,22 @@ fn a_mailbox_that_is_still_open_is_not_handed_over() {
 fn a_sample_run_does_nothing_by_itself() {
     let w = Window::new("access-timer");
     assert!(!due(&w.ws, NOW + 10 * 86_400));
+}
+
+/// The second try waited for an open keyring, which a save does not need: a change of the morning was not on the disk in the evening.
+#[test]
+fn a_failed_save_is_tried_again_without_the_keyring_and_beside_other_work() {
+    let mut w = Window::new("access-again");
+    w.ws.services.sample_dns = None;
+    w.ws.services.gate = azul_storage::keyring::KeyringGate::closed();
+    w.ws.running = 1;
+    let next = saved(&mut w.ws, Err(Words::new("azworkspace-model-save-failed")), false);
+    assert!(!next.save && !save_due(&w.ws, NOW) && save_due(&w.ws, NOW + WRITE_AGAIN_SECS));
+    assert_eq!(w.ws.notice, None, "what the window says of something else stays");
+    // it opens no keyring by itself: what was decided about access waits for the person
+    w.ws.running = 0;
+    let effects = ws_actions::reduce(&mut w.ws, Act::Access(AccessAct::Tick));
+    assert_eq!(effects, [Effect::Save]);
+    assert!(saved(&mut w.ws, Ok(()), false).jobs.is_empty());
+    assert_eq!((w.ws.notice.clone(), w.ws.access_ui.last_save.clone()), (None, LastSave::Kept));
 }

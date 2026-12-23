@@ -92,8 +92,9 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   copy is given meanwhile, and also while the app fails or answers 5xx. Never kept: an answer with `Set-Cookie`, `private`, `no-store` or
   `no-cache`, a `Vary` that names more than `Accept-Encoding`, `Cookie`, `User-Agent` and `Accept-Language`, a page with a form token, one
   that is larger than `max_entry_kb`, and one that does not say its length and does not look whole (HTML without `</html>`, a feed that does
-  not close its first tag, plain text): each visitor asks the app for those himself. A visitor with a cookie that `allow_cookies` does not
-  name, or with a login, is answered by the app. A good answer to a `POST`, `PUT` or `DELETE` marks every page of the site: they are made
+  not close its first tag, plain text): each visitor asks the app for those himself. A visitor with a cookie that neither `allow_cookies` nor the
+  list of counting scripts (`src/kept/rules.rs`) names, or with a login, is answered by the app; one with a cart or a language and without a
+  login gets the kept answers of the database for it (`src/peers/ahead.rs`). A good answer to a `POST`, `PUT` or `DELETE` marks every page of the site: they are made
   again, each at most once in 30 seconds, and given as they were until then. Whoever sent it gets the cookie `azp-fresh` for a minute and
   sees the app itself. A new version is started beside the live one and goes live when the pages of `warm` are made (after three minutes
   without them); `state/pages.json` says what became of each, and the first version of a site does not wait. A site keeps at most `max_mb`,

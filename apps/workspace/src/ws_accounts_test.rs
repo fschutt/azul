@@ -459,3 +459,20 @@ fn a_removal_that_goes_on_takes_no_key_it_cannot_see() {
     assert_eq!(two.mac.peek(ACCOUNT_KEY_NAME), Some(foreign));
     assert_eq!(AccountsHere::load(two.home.path()).going().count(), 1, "its line stays, and the next press looks again");
 }
+
+/// The answer to a new name ended the count of another job: the window closed in the middle of it without a question.
+#[test]
+fn a_name_saved_while_other_work_runs_leaves_that_work_counted() {
+    let _english = crate::l10n::in_english();
+    let dir = TempDir::new("accounts-count");
+    let mac = Mac::default();
+    mac.is_trusted.store(true, Ordering::SeqCst);
+    let mut ws = window(&dir, &mac);
+    press(&mut ws, Act::Login(LoginAct::Create));
+    ws.running = 1;
+    ws.drafts.account_name = "Anna's work".to_string();
+    press(&mut ws, Act::Login(LoginAct::SaveName));
+    let id = ws.login.signed_in_id().expect("signed in").to_string();
+    assert_eq!(ws.login.accounts.get(&id).and_then(|known| known.name.clone()).as_deref(), Some("Anna's work"));
+    assert_eq!(ws.running, 1);
+}

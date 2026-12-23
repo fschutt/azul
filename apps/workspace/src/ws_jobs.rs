@@ -820,13 +820,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
     match result {
         WsResult::Saved(result) => {
             ws.saving = false;
-            let written = result.is_ok();
-            if let Err(words) = result {
-                ws.notice = Some(words);
-            }
             let again = std::mem::take(&mut ws.save_again);
             // what was decided about access is carried out once the newest state is on the disk
-            let next = crate::ws_access::saved(ws, written, again);
+            let next = crate::ws_access::saved(ws, result, again);
             Next { save: next.save || again, ..next }
         }
         WsResult::Identified { typed, result } => {
@@ -1393,7 +1389,7 @@ pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next
         // the window went on without it already
         || matches!(&result, WsResult::Login(answer) if answer.stop.is_set())
         || matches!(&result, WsResult::Account(answer) if answer.is_stopped());
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
         ws.running = ws.running.saturating_sub(1);
     }
     let next = if turn.is_none_or(|turn| turn == ws.turn) {

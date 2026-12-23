@@ -185,8 +185,8 @@ pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader
     let _running = hub.begin(app);
     let mut reader = Once { inner: reader, used: false };
     let mut outlet = Outlet::new(writer, hub, app, &request.method);
-    let ahead = hub.ask_ahead(app, request);
-    let visit = Visit { ahead: ahead.as_ref().map(crate::answers::ahead::Running::id), ..*visit };
+    let whose = hub.whose(app, request);
+    let visit = Visit { ahead: whose.name(), ..*visit };
     let relayed = bridge::relay_marked(&Link::new(hub.runner().to_path_buf()), request, &mut reader, &mut outlet, &visit);
     match outlet.refused(&relayed, &request.method, reader.used) {
         Some(refused) => Err((refused, relayed.body_read)),

@@ -57,8 +57,30 @@ pub static ADVERTISING: [&str; 14] = ["utm_*", "fbclid", "gclid", "gbraid", "wbr
 pub static NEVER_A_PAGE: [&str; 22] = [
     "s", "q", "query", "search", "preview*", "*nonce", "*token", "action", "do", "add-to-cart", "remove_item", "replytocom", "customize_*", "code", "state", "key", "sid", "PHPSESSID", "session*", "redirect*", "return*", "azp-*",
 ];
-/// The cookies of counting scripts and of this program. A visitor with any other cookie may be logged in, and is answered by the app.
-pub static HARMLESS_COOKIES: [&str; 11] = ["azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_fbc", "_gcl_*", "_pk_*", "_hj*", "_uet*", "_clck"];
+/// The cookies of counting scripts and of this program: no page is another one because of them, whatever else a site allows. A visitor with any other
+/// cookie may be logged in, and is answered by the app. WooCommerce gives `sbjs_*` and `tk_*` to everybody who opens a second page, and Stripe its own
+/// two; without them here no visitor of a shop would get a kept page.
+pub static HARMLESS_COOKIES: [&str; 27] = [
+    "azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_fbc", "_gcl_*", "_pk_*", "_hj*", "_uet*", "_clck", "_clsk", "sbjs_*", "tk_ai", "tk_or", "tk_lr", "tk_r3d", "tk_tc", "__stripe_mid", "__stripe_sid", "__utm*",
+    "__hstc", "__hssc", "__hssrc", "hubspotutk", "_ttp", "_pin_unauth",
+];
+/// The cookies that may make another page and say nothing of who somebody is: a cart, a language, what he answered to the question about cookies, the
+/// name in the form of a comment. The app makes the page of such a visitor, with the answers of the database that are kept for everybody.
+pub static NOBODYS_COOKIES: [&str; 18] = [
+    "woocommerce_*", "wp_woocommerce_session_*", "pll_language", "wp-wpml_*", "comment_author_*", "wordpress_test_cookie", "cookie_notice_accepted", "hu-consent", "cmplz_*", "cookieyes-consent", "cookielawinfo-*",
+    "viewed_cookie_policy", "CookieConsent", "OptanonConsent", "OptanonAlertBoxClosed", "borlabs-cookie", "real_cookie_banner*", "moove_gdpr_popup",
+];
+
+/// Whether a list of names, prefixes `name*` and suffixes `*name` has this one.
+pub fn has_name<'a>(mut list: impl Iterator<Item = &'a str>, name: &str) -> bool {
+    list.any(|allowed| azlin_sdt::sitemeta_run::glob_matches(allowed, name))
+}
+
+/// Whether no page is another one because of this cookie; `allowed`: what the site says.
+#[must_use]
+pub fn is_harmless(name: &str, allowed: &[String]) -> bool {
+    has_name(HARMLESS_COOKIES.into_iter().chain(allowed.iter().map(String::as_str)), name)
+}
 
 /// What a version says about its kept pages.
 #[derive(Clone, Debug)]
@@ -71,6 +93,7 @@ pub struct Rules {
     pub bypass_names: Vec<String>,
     /// Names of a query that change nothing.
     pub ignored: Vec<String>,
+    /// The cookies that change no page, besides [`HARMLESS_COOKIES`].
     pub cookies: Vec<String>,
     /// How long after its time an old copy may be given; `None` for the rule of [`Rules::given_for`].
     pub stale: Option<u64>,
@@ -101,7 +124,7 @@ impl Rules {
             bypass: Vec::new(),
             bypass_names: texts(&NEVER_A_PAGE),
             ignored: texts(&ADVERTISING),
-            cookies: texts(&HARMLESS_COOKIES),
+            cookies: Vec::new(),
             stale: None,
             listed,
             pick,
