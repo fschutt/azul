@@ -528,7 +528,8 @@ fn note_to_log(job: &Job, line: &str) {
 pub fn event_of(job: &Job, state: &State, now: u64) -> Option<Event> {
     match state.status {
         Status::Passed => Some(Event::Finish),
-        Status::Failed => Some(Event::Fail),
+        // an `on_finish` may publish what the job made: a job that left something out has not done all of it
+        Status::Failed | Status::Partly => Some(Event::Fail),
         Status::Cancelled => Some(if timed_out_path(job).exists() { Event::Timeout } else { Event::Cancel }),
         Status::Lost => Some(Event::Lost),
         Status::Preparing | Status::Running => {

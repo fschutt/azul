@@ -54,6 +54,7 @@ mod atoms;
 mod compiled;
 mod context_pack;
 mod encoding;
+mod end;
 mod engine;
 pub mod engine_embedded;
 mod event;
@@ -1033,8 +1034,11 @@ fn exit_code(state: &State) -> u8 {
             .and_then(|c| u8::try_from(c).ok())
             .filter(|c| *c != 0)
             .unwrap_or(1),
-        Status::Cancelled => 130,
-        _ => 1,
+        Status::Partly => end::LEFT_OUT_EXIT,
+        Status::Cancelled => end::CANCELLED_EXIT,
+        Status::Lost => 1,
+        // it has not ended: whoever asks for its exit code has none to go by
+        Status::Preparing | Status::Running => 1,
     }
 }
 

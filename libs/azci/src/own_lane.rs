@@ -710,15 +710,13 @@ impl Record {
     }
 
     pub fn step(&self, report: &StepReport, exit: Option<i32>) {
-        let line = StepLine { number: report.number, state: report.state.word().to_string(), ms: report.ms, exit, job: None, label: report.label.clone() };
-        let _ = follow::append_step(&self.job, &line);
-        let reason = if report.reason.is_empty() { String::new() } else { format!(": {}", report.reason) };
-        crate::ci_log::line(&self.job, &format!("step {} {}: {}, {}{reason}", report.number, report.label, report.state.word(), crate::clock::seconds(report.ms)));
+        let _ = follow::append_step(&self.job, &StepLine::of(report, exit, None));
+        crate::ci_log::line(&self.job, &report.line());
     }
 
     /// Says how the job ended. One that was cancelled stays cancelled.
-    pub fn finish(&self, passed: bool) {
-        end(&self.job, if passed { Status::Passed } else { Status::Failed }, None, None);
+    pub fn finish(&self, status: Status) {
+        end(&self.job, status, None, None);
     }
 }
 
@@ -965,7 +963,7 @@ impl Own {
             Ok((place, temporary, sealed)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &sealed.seen().join(CACHE_LOG))).collect(), programs: Vec::new(), sealed, record, place }),
             Err(why) => {
                 crate::ci_log::line(&job, &why);
-                record.finish(false);
+                record.finish(Status::Failed);
                 Err(why)
             }
         }
@@ -979,12 +977,13 @@ impl Own {
         missing.map_or_else(|| Ok(tools.join(" and ")), |program| Err(format!("the box of the job has no {program} {asked}, and the job asks for it")))
     }
 
-    pub fn finish(&self, passed: bool) {
+    /// Says how the job ended; `None` when it has no report.
+    pub fn finish(&self, report: Option<&job_run::Report>) {
         let log = self.sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES);
         if let Some(text) = crate::rustc_cache::said(&log) {
             crate::ci_log::line(&self.record.job, &text);
         }
-        self.record.finish(passed);
+        self.record.finish(report.map_or(Status::Failed, |report| job_run::note_end(&self.record.job, report)));
     }
 }
 

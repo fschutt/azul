@@ -132,10 +132,13 @@ pub struct Deploy {
     pub wanted: bool,
 }
 
+/// The action that hands the pages to GitHub.
+pub static DEPLOYS: &str = "actions/deploy-pages";
+
 /// The deploy of a job, when it has a step `actions/deploy-pages`.
 pub fn deploy_of(job: &Job) -> Option<Deploy> {
     job.steps.iter().find_map(|step| match &step.what {
-        What::Uses { action, with, .. } if action == "actions/deploy-pages" => Some(Deploy {
+        What::Uses { action, with, .. } if action == DEPLOYS => Some(Deploy {
             artifact: with.get("artifact_name").filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| ARTIFACT.to_string()),
             wanted: job.condition == Tri::True && step.condition == Tri::True,
         }),
@@ -150,12 +153,12 @@ pub fn uploads(job: &Job) -> bool {
 
 /// Whether the step at `index` of a job is only the deploy of what the job made itself: the job runs, and azci deploys after it.
 pub fn is_own_deploy(job: &Job, index: usize) -> bool {
-    uploads(job) && matches!(job.steps.get(index).map(|step| &step.what), Some(What::Uses { action, .. }) if action == "actions/deploy-pages")
+    uploads(job) && matches!(job.steps.get(index).map(|step| &step.what), Some(What::Uses { action, .. }) if action == DEPLOYS)
 }
 
 /// The actions of GitHub's pages that a run with `--pages-to` does itself. Without it a job that has them is left to GitHub.
 pub fn serves(action: &str) -> bool {
-    ["actions/upload-pages-artifact", "actions/configure-pages", "actions/deploy-pages"].contains(&action)
+    ["actions/upload-pages-artifact", "actions/configure-pages", DEPLOYS].contains(&action)
 }
 
 /// The files that `actions/upload-pages-artifact` takes: the name of the artifact and the folder.

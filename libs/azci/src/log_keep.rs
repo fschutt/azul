@@ -156,7 +156,7 @@ pub fn ended_at(job: &Job, at: u64) -> Option<(bool, u64)> {
     let end = if state.ended_ms > 0 { state.ended_ms } else { last };
     match state.status {
         Status::Passed => Some((false, end)),
-        Status::Failed | Status::Cancelled => Some((true, end)),
+        Status::Failed | Status::Partly | Status::Cancelled => Some((true, end)),
         Status::Preparing | Status::Running | Status::Lost => (at.saturating_sub(last) > crate::retention::LOST_FOR_MS).then_some((true, last)),
     }
 }

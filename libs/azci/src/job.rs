@@ -11,6 +11,7 @@
 //!                      steps    of a workflow job (`azci job`): one line for each step, added when the step ends (`follow.rs`)
 //!                      log      stdout and stderr
 //!                      log.times  how long the log was, once a second: `<bytes> <ms>` (`logs --since`, `logs --timestamps`)
+//!                      left-out  of a workflow job: what azci left out of it, as JSON (`end.rs`)
 //!                      pinned   a person read the log: it stays past its time (`log_keep.rs`)
 //!                      log-stored  the storage location holds the log: `<bytes> <ms>`
 //!                      log-removed  why the log is gone from this folder
@@ -29,7 +30,7 @@ use std::{
 
 use azul_crypto::{rng::OsRng, Rng};
 
-use crate::{guest_ca::Trust, tool_use::Used};
+use crate::{end::{self, Left}, guest_ca::Trust, tool_use::Used};
 
 /// The group sizes of a code: `abc-defg-hij`.
 pub static CODE_GROUPS: [usize; 3] = [3, 4, 3];
@@ -119,16 +120,19 @@ pub enum Status {
     Preparing,
     Running,
     Passed,
+    /// A workflow job in which nothing failed and something was left out ([`Job::left_out`] has it).
+    Partly,
     Failed,
     Cancelled,
     Lost,
 }
 
 impl Status {
-    const ALL: [Status; 6] = [
+    const ALL: [Status; 7] = [
         Status::Preparing,
         Status::Running,
         Status::Passed,
+        Status::Partly,
         Status::Failed,
         Status::Cancelled,
         Status::Lost,
@@ -139,6 +143,7 @@ impl Status {
             Status::Preparing => "preparing",
             Status::Running => "running",
             Status::Passed => "passed",
+            Status::Partly => "partly",
             Status::Failed => "failed",
             Status::Cancelled => "cancelled",
             Status::Lost => "lost",
@@ -509,7 +514,28 @@ pub struct Job {
 /// In the folder of a job that is for another one: the lock that the other one holds.
 static OWNER: &str = "owner";
 
+/// In the folder of a workflow job: what was left out of it.
+static LEFT_OUT: &str = "left-out";
+
 impl Job {
+    /// Writes down what was left out of a workflow job, beside its state. Before the state: whoever sees the end finds the list.
+    pub fn note_left_out(&self, left: &[Left]) -> Result<(), String> {
+        crate::fsio::write_whole(&self.dir.join(LEFT_OUT), end::left_to_json(left).to_string())
+    }
+
+    /// What was left out of the job; an error when the list is there and cannot be read.
+    pub fn left_out(&self) -> Result<Vec<Left>, String> {
+        let file = self.dir.join(LEFT_OUT);
+        match fs::symlink_metadata(&file) {
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(why) => Err(crate::fsio::io_error(&file, &why)),
+            Ok(_) => {
+                let text = crate::fsio::read_text_capped(&file, 4 << 20)?;
+                end::left_of_json(&serde_json::from_str(&text).map_err(|why| format!("{}: {why}", file.display()))?)
+            }
+        }
+    }
+
     /// Which of two jobs is older: when it was queued, in milliseconds, then when its folder was made, in nanoseconds.
     pub fn order_key(&self) -> (u64, u128) {
         (self.queued_ms().unwrap_or(0), self.made_ns())

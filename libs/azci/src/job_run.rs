@@ -1,7 +1,6 @@
 //! One job of a workflow, run through AzCI: `azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native]`.
 //!
-//! The jobs this one waits for (`needs:`) are not run. They count as passed, and the report says so: it says "assumed" and never
-//! "passed". What an earlier job made for this one (an artifact) is taken from a folder: `--assume JOB=DIR` has one folder for
+//! The jobs this one waits for (`needs:`) are not run. They count as passed, and the report says so: "passed (assumed)". What an earlier job made for this one (an artifact) is taken from a folder: `--assume JOB=DIR` has one folder for
 //! each artifact the job uploads, and a `download-artifact` step copies from there into its `path`. The folder can come from a
 //! run of the job that makes it (`--collect DIR` keeps what its `upload-artifact` steps would send).
 //!
@@ -9,11 +8,10 @@
 //! steps wrote to `GITHUB_ENV` and `GITHUB_PATH`. In a guest each step has a guest of its own on the folder the earlier ones left.
 //! With `--native` they run on this machine in the current folder, which only a CI runner may do.
 //!
-//! Never run: a step that publishes (a release, a deploy, a signature, an upload to a registry or a cloud), the upload of an
-//! artifact (unless `--collect` copies it into a folder). A step of `actions/cache` restores and saves folders in the directory
-//! cache of this machine (`dircache`). A step that cannot run here is said, with the
-//! reason; the result is then "did not run completely". A step left out because its `if` cannot be known is "approximated".
-//! Nothing is called green that was assumed or approximated.
+//! Never run: a step that publishes (a release, a deploy, a signature, an upload to a registry or a cloud). It is left out with its cause, the
+//! steps after it run, and the job ends as "partly" and not as passed (`end.rs`). The upload of an artifact goes into a folder with `--collect`.
+//! A step of `actions/cache` restores and saves folders in the directory cache of this machine (`dircache`). A step that cannot run here is said,
+//! with the reason; the result is then "blocked".
 
 use std::{
     fs,
@@ -28,6 +26,7 @@ use serde_json::{json, Value};
 use crate::{
     docker_run,
     action_fetch, action_js, action_live, check, dircache,
+    end::{self, Agreed, Basis, Cause, Left, StepEnd, Verdict},
     export::{self, Unknown},
     metrics_cmd, metrics_flow,
     expr::Tri,
@@ -82,10 +81,12 @@ pub enum Act {
     CheckoutOther(repo_steps::Other),
     /// An action that sets a program up (`actions/setup-python`): the tools of the store that stand in for it, and the version it asks for.
     StandIn { action: String, tools: &'static [&'static str], asked: String },
-    /// Nothing to do, and the reason.
+    /// The workflow leaves it out, and why.
     Skip(String),
-    /// A step that publishes: never run.
-    Never(String),
+    /// azci does it in a way of its own that needs nothing here: why, and the outputs of the step.
+    Own(String, Vec<(String, String)>),
+    /// azci leaves it out, and what it saw.
+    LeftOut(Cause, String),
     /// A step that writes to GitHub and nowhere else, what it does, and whether it starts `gh`: it runs where azci answers for GitHub, and never
     /// elsewhere.
     Asks(Box<Act>, String, bool),
@@ -326,7 +327,7 @@ fn cache_act(action: &str, with: &std::collections::BTreeMap<String, String>, li
     };
     let key = with.get("key").map(|k| listing.expand(k.trim())).unwrap_or_default();
     if key.is_empty() || key.contains("${{") {
-        return Act::Skip(format!("the key of the cache is not known here: {key:?}"));
+        return Act::Own(format!("the key of the cache is not known here: {key:?}"), dircache::outputs(&key, None));
     }
     let restore_keys: Vec<String> = lines("restore-keys").into_iter().filter(|k| !k.contains("${{")).collect();
     let all = lines("path");
@@ -335,7 +336,7 @@ fn cache_act(action: &str, with: &std::collections::BTreeMap<String, String>, li
     let left_out = all.iter().filter(|p| !inside(p)).count();
     let paths: Vec<String> = all.into_iter().filter(|p| inside(p)).collect();
     if paths.is_empty() {
-        return Act::Skip("no path of the cache is a folder below the job's folder".to_string());
+        return Act::Own("no path of the cache is a folder below the job's folder".to_string(), dircache::outputs(&key, None));
     }
     Act::Cache { key, restore_keys, paths, restore, save, left_out }
 }
@@ -376,13 +377,13 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
         return Act::Upload { name, paths, must: true };
     }
     if is("actions/configure-pages") {
-        return Act::Skip("the address of the pages is the one that azproxy serves".to_string());
+        return Act::Own("the address of the pages is the one that azproxy serves".to_string(), Vec::new());
     }
     if is("actions/cache") {
         return cache_act(action, with, listing);
     }
     if action.contains("rust-cache") {
-        return Act::Skip("rust-cache is not run here: the compile cache of azci keeps what rustc made".to_string());
+        return Act::Own("the compile cache of azci keeps what rustc made".to_string(), vec![("cache-hit".to_string(), "false".to_string())]);
     }
     if is("dtolnay/rust-toolchain") || is("actions-rs/toolchain") {
         return match toolchain_command(version, with) {
@@ -398,7 +399,7 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
     }
     let judgement = step_class::judge_action(action);
     if judgement.class == Some(Class::Publisher) {
-        return Act::Never(judgement.why);
+        return Act::LeftOut(if is(crate::ci_pages::DEPLOYS) { Cause::DeploysPages } else { Cause::Publishes }, judgement.why);
     }
     match check::refusal_of_action(action) {
         Some(why) => Act::NoRun(format!("{action}: {why}")),
@@ -410,7 +411,7 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
 pub(crate) fn does_itself(action: &str) -> bool {
     let nothing = std::collections::BTreeMap::new();
     let act = uses_act(action, "", &nothing, Path::new("."), &dircache::Listing::new(Path::new(".")));
-    matches!(act, Act::Checkout { .. } | Act::CheckoutOther(_) | Act::Upload { .. } | Act::Download { .. } | Act::Cache { .. } | Act::Skip(_))
+    matches!(act, Act::Checkout { .. } | Act::CheckoutOther(_) | Act::Upload { .. } | Act::Download { .. } | Act::Cache { .. } | Act::Own(..))
 }
 
 /// Whether azci opens the action and runs its code: it does not do it in its own way, and does not refuse it.
@@ -493,7 +494,7 @@ pub fn plan_with(workflow: &Workflow, job: &Job, unknown: Unknown, listing: &dir
             // the step decides itself when it runs: more is known then
             Tri::Unknown if unknown == Unknown::Block => (act, false),
             Tri::Unknown if unknown == Unknown::Skip && act.matters() => {
-                (Act::Skip("its `if` is not known, so it is left out (--unknown run runs it)".to_string()), true)
+                (Act::LeftOut(Cause::IfUnknown, "its `if` is not known (--unknown run runs it)".to_string()), true)
             }
             Tri::Unknown => {
                 let matters = act.matters();
@@ -519,7 +520,7 @@ pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _num
                     (Some(Ok(step_plan::Line::Restore(spec))), _) => Act::Restore { step: spec, id: step.id.clone() },
                     (Some(Ok(step_plan::Line::Save(name))), _) => Act::SaveStep { name },
                     (Some(Err(why)), _) => Act::NoRun(why),
-                    (None, Some(Sends { why, github: false, .. })) => Act::Never(why),
+                    (None, Some(Sends { why, github: false, .. })) => Act::LeftOut(Cause::Publishes, why),
                     (None, asks) => {
                         let env = step.env.iter().map(|(key, value)| Ok((export::env_name(key)?.to_string(), value.clone()))).collect::<Result<Vec<_>, String>>()?;
                         let run = Act::Run { script: script.clone(), interpreter: interpreter.clone(), env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
@@ -556,9 +557,8 @@ impl Place {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ran {
     pub exit: Option<i32>,
-    /// What ended the command when something other than the command ended it: the limit with its value, a signal with its number and
-    /// name, the loss of the guest job.
-    pub stopped: Option<String>,
+    /// What ended the command when something other than the command ended it.
+    pub stopped: Option<Stop>,
     pub ms: u64,
     pub tail: Vec<String>,
     /// The job of the store that holds the whole log, for a step that failed outside a guest.
@@ -567,9 +567,63 @@ pub struct Ran {
     pub said: said::Said,
 }
 
+/// What ends a command besides the command itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// Its limit of this many seconds.
+    Limit(u64),
+    /// Somebody cancelled the job.
+    Cancelled,
+    /// The guest gave no sign of life any more.
+    Silent,
+    Signal(i32),
+    /// It ended, and its exit code is not known.
+    Unknown,
+}
+
+impl Stop {
+    pub fn text(self) -> String {
+        match self {
+            Stop::Limit(seconds) => format!("the step limit of {seconds} s ended it"),
+            Stop::Cancelled => "it was cancelled".to_string(),
+            Stop::Silent => format!("the heartbeat of the job stopped for {} s", LOST_AFTER_MS / 1000),
+            Stop::Signal(signal) => format!("signal {} ended it", signal_text(signal)),
+            Stop::Unknown => "the step ended and its exit code is unknown".to_string(),
+        }
+    }
+}
+
+impl Ran {
+    /// How the command ended, for the reason of a failed step: its exit code, and what stopped it when something else ended it.
+    pub fn end_text(&self) -> String {
+        match (self.stopped, self.exit) {
+            (Some(stopped), Some(code)) => format!("{} (exit {code})", stopped.text()),
+            (Some(stopped), None) => stopped.text(),
+            (None, Some(code)) => format!("exit {code}"),
+            (None, None) => Stop::Unknown.text(),
+        }
+    }
+
+    /// The end of a step whose command did not come out well. `says_nothing`: a program of it was not there, or something else makes its result
+    /// worth nothing.
+    pub fn end_of_failure(&self, says_nothing: bool) -> StepEnd {
+        match self.stopped {
+            Some(Stop::Cancelled) => StepEnd::Cancelled,
+            Some(Stop::Silent | Stop::Unknown) => StepEnd::NoResult,
+            Some(Stop::Limit(_) | Stop::Signal(_)) | None if says_nothing => StepEnd::NoResult,
+            Some(Stop::Limit(_)) => StepEnd::TimedOut,
+            Some(Stop::Signal(_)) | None => StepEnd::Failed,
+        }
+    }
+}
+
 /// Where the steps run.
 pub trait Exec {
     fn place(&self) -> Place;
+    /// The clock that the limit of the job is measured with.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
     /// The folder the steps run in. Files are put there (the scripts, the artifacts that are given).
     fn work(&self) -> PathBuf;
     /// Runs `command` (a shell command line) in the folder, at most `limit_s` seconds.
@@ -634,40 +688,22 @@ pub trait Exec {
     }
 }
 
-/// The limit of a step as the text of a report.
-fn limit_text(limit_s: u64) -> String {
-    format!("the step limit of {limit_s} s ended it")
-}
-
-/// A signal as the text of a report: `signal 9 SIGKILL ended it`.
-fn signal_stop(signal: i32) -> String {
-    format!("signal {} ended it", signal_text(signal))
-}
-
-fn unknown_stop() -> String {
-    "the step ended and its exit code is unknown".to_string()
-}
-
 /// What ended a guest job when something other than the step ended it: the limit of the step, a request to cancel, the loss of the job
 /// (its heartbeat is older than `LOST_AFTER_MS`), or a signal.
-pub fn guest_stop(status: Status, exit: Option<i32>, signal: Option<i32>, limited: bool, limit_s: u64) -> Option<String> {
-    match (status, exit, signal) {
-        (Status::Cancelled, _, _) if limited => Some(limit_text(limit_s)),
-        (Status::Cancelled, _, _) => Some("a request to cancel ended it".to_string()),
-        (Status::Lost, _, _) => Some(format!("the heartbeat of the job stopped for {} s", LOST_AFTER_MS / 1000)),
-        (Status::Failed, None, Some(signal)) => Some(signal_stop(signal)),
-        (Status::Failed, None, None) => Some(unknown_stop()),
-        _ => None,
-    }
-}
-
-/// How a command ended, for the reason of a failed step: its exit code, and what stopped it when something else ended it.
-pub fn end_text(exit: Option<i32>, stopped: Option<&str>) -> String {
-    match (stopped, exit) {
-        (Some(stopped), Some(code)) => format!("{stopped} (exit {code})"),
-        (Some(stopped), None) => stopped.to_string(),
-        (None, Some(code)) => format!("exit {code}"),
-        (None, None) => unknown_stop(),
+pub fn guest_stop(status: Status, exit: Option<i32>, signal: Option<i32>, limited: bool, limit_s: u64) -> Option<Stop> {
+    match status {
+        Status::Cancelled if limited => Some(Stop::Limit(limit_s)),
+        Status::Cancelled => Some(Stop::Cancelled),
+        Status::Lost => Some(Stop::Silent),
+        // the job of a step has no steps of its own, so it is never one that ran in part
+        Status::Failed | Status::Partly => match (exit, signal) {
+            (Some(_), _) => None,
+            (None, Some(signal)) => Some(Stop::Signal(signal)),
+            (None, None) => Some(Stop::Unknown),
+        },
+        Status::Passed => None,
+        // it is read after its end, so nobody wrote one
+        Status::Preparing | Status::Running => Some(Stop::Unknown),
     }
 }
 
@@ -804,10 +840,8 @@ impl Exec for GuestExec<'_> {
 
     fn progress(&mut self, report: &StepReport) {
         let (job, exit) = self.last.take().map_or((None, None), |(job, exit)| (Some(job), exit));
-        let line = StepLine { number: report.number, state: report.state.word().to_string(), ms: report.ms, exit, job, label: report.label.clone() };
-        let _ = follow::append_step(&self.workspace.job, &line);
-        let reason = if report.reason.is_empty() { String::new() } else { format!(": {}", report.reason) };
-        crate::ci_log::line(&self.workspace.job, &format!("step {} {}: {}, {}{reason}", report.number, report.label, report.state.word(), crate::clock::seconds(report.ms)));
+        let _ = follow::append_step(&self.workspace.job, &StepLine::of(report, exit, job));
+        crate::ci_log::line(&self.workspace.job, &report.line());
     }
 }
 
@@ -1052,10 +1086,10 @@ impl Exec for NativeExec {
         let said = said::read(&log);
         let (exit, stopped) = match ended {
             Ended::Code(code) => (Some(code), None),
-            Ended::Limit if self.own.as_ref().is_some_and(|own| own.record.job.cancel_requested()) => (Some(130), Some("it was cancelled".to_string())),
-            Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s))),
-            Ended::Signal(signal) => (None, Some(signal_stop(signal))),
-            Ended::Unknown => (None, Some(unknown_stop())),
+            Ended::Limit if self.own.as_ref().is_some_and(|own| own.record.job.cancel_requested()) => (Some(i32::from(end::CANCELLED_EXIT)), Some(Stop::Cancelled)),
+            Ended::Limit => (Some(LIMIT_EXIT), Some(Stop::Limit(limit_s))),
+            Ended::Signal(signal) => (None, Some(Stop::Signal(signal))),
+            Ended::Unknown => (None, Some(Stop::Unknown)),
         };
         // the whole log of a step that failed stays, as a job of the store
         let signal = match ended {
@@ -1204,7 +1238,7 @@ fn bytes_of(path: &Path) -> u64 {
 }
 
 /// What `download-artifact` does: the folders of the artifacts that match, from the folders given with `--assume`.
-fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: &Option<String>, pattern: &Option<String>, path: &str, merge: bool) -> (StepState, String) {
+fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: &Option<String>, pattern: &Option<String>, path: &str, merge: bool) -> (StepEnd, String) {
     let want = name.as_deref().or(pattern.as_deref()).unwrap_or("*");
     let mut found: Vec<(String, PathBuf, String)> = Vec::new();
     for (job, root) in &options.assume {
@@ -1226,26 +1260,29 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
         } else {
             format!("artifact {want} is made by {}: --assume JOB=DIR gives it (a folder {want} in DIR)", makers.join(", "))
         };
-        return (StepState::NotRun, why);
+        return (StepEnd::CouldNotRun, why);
     }
     let total: u64 = found.iter().map(|(_, p, _)| bytes_of(p)).sum();
     if total > MOST_ARTIFACT_BYTES {
-        return (StepState::NotRun, format!("artifact {want} is {total} bytes, more than {MOST_ARTIFACT_BYTES}"));
+        return (StepEnd::CouldNotRun, format!("artifact {want} is {total} bytes, more than {MOST_ARTIFACT_BYTES}"));
     }
     for (artifact, from, _) in &found {
         let below = if name.is_some() || merge { path.to_string() } else { format!("{path}/{artifact}") };
         // the checkout can bring a link that leads out of the folder of the job, for the folder and for each file in it
         let linked = link_on_the_way(work, &below).or_else(|| crate::speculate::scan(from).keys().find_map(|file| link_on_the_way(work, &format!("{below}/{file}"))));
         if let Some(link) = linked {
-            return (StepState::NotRun, format!("artifact {artifact} is left out: {} is a link", link.display()));
+            return (StepEnd::CouldNotRun, format!("artifact {artifact} cannot be put there: {} is a link", link.display()));
         }
         let to = if name.is_some() || merge { step_place::joined("", path) } else { step_place::joined(path, artifact) };
         if let Err(why) = give_artifact(from, work, &to) {
-            return (StepState::NotRun, format!("copying artifact {artifact}: {why}"));
+            return (StepEnd::CouldNotRun, format!("copying artifact {artifact}: {why}"));
         }
     }
     let names: Vec<String> = found.iter().map(|(n, _, j)| format!("{n} (of {j})")).collect();
-    (StepState::Assumed, format!("assumed: {} from the folder given for it, {total} bytes", names.join(", ")))
+    if found.iter().all(|(_, _, job)| options.ran.contains(job)) {
+        return (StepEnd::Provided, format!("{}, {total} bytes", names.join(", ")));
+    }
+    (StepEnd::Assumed, format!("{} from the folder given for it, {total} bytes", names.join(", ")))
 }
 
 pub(crate) use step_place::link_on_the_way;
@@ -1312,28 +1349,28 @@ fn move_into(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// The reason of a collect that meets a link: a link leads out of the folder of the job, and only the files themselves are copied.
-fn link_reason(path: &str, link: &Path) -> (StepState, String) {
-    (StepState::NotRun, format!("the path {path:?} goes through the link {}: only files and folders of the job are copied, so name the file itself", link.display()))
+fn link_reason(path: &str, link: &Path) -> (StepEnd, String) {
+    (StepEnd::CouldNotRun, format!("the path {path:?} goes through the link {}: only files and folders of the job are copied, so name the file itself", link.display()))
 }
 
 /// What `upload-artifact` does with `--collect`: the files go into a folder of the artifact's name. A path that is a link, or goes
 /// through one, is refused with the link named, and so is a name that a pattern matches when it is a link.
-fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState, String) {
+fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepEnd, String) {
     if !plain_relative(name) || name.contains('/') {
-        return (StepState::NotRun, format!("the artifact name {name:?} is not a folder name"));
+        return (StepEnd::CouldNotRun, format!("the artifact name {name:?} is not a folder name"));
     }
     let target = into.join(name);
     if let Err(why) = fs::create_dir_all(&target) {
-        return (StepState::NotRun, format!("{}: {why}", target.display()));
+        return (StepEnd::CouldNotRun, format!("{}: {why}", target.display()));
     }
     let mut copied = 0usize;
     let mut sources: Vec<PathBuf> = Vec::new();
     for path in paths {
         if !plain_relative(path.trim_end_matches('/')) {
-            return (StepState::NotRun, format!("the path {path:?} is not a path below the job's folder"));
+            return (StepEnd::CouldNotRun, format!("the path {path:?} is not a path below the job's folder"));
         }
         if path.split('/').any(step_place::is_ours) {
-            return (StepState::NotRun, format!("the path {path:?} is in the folder that azci uses for the home and the temporary files of the job: it is outside of the workspace on GitHub"));
+            return (StepEnd::CouldNotRun, format!("the path {path:?} is in the folder that azci uses for the home and the temporary files of the job: it is outside of the workspace on GitHub"));
         }
         let path = path.trim_end_matches('/');
         match path.rsplit_once('/').map_or(("", path), |(a, b)| (a, b)) {
@@ -1362,7 +1399,7 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
         }
     }
     if sources.iter().map(|s| bytes_of(s)).sum::<u64>() > MOST_ARTIFACT_BYTES {
-        return (StepState::NotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
+        return (StepEnd::CouldNotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
     }
     let one_folder = sources.len() == 1 && sources[0].is_dir();
     for source in sources {
@@ -1375,60 +1412,53 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
             continue;
         };
         if let Err(why) = done {
-            return (StepState::NotRun, format!("copying {}: {why}", source.display()));
+            return (StepEnd::CouldNotRun, format!("copying {}: {why}", source.display()));
         }
         copied += 1;
     }
-    (StepState::Collected, format!("{copied} paths copied to {}", target.display()))
+    (StepEnd::Collected, format!("{copied} paths copied to {}", target.display()))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // the run and its report
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StepState {
-    Passed,
-    Failed,
-    /// What an earlier job made was given from a folder.
-    Assumed,
-    /// Taken as given: the checkout, the toolchain of a native run.
-    Provided,
-    Collected,
-    Skipped,
-    NotRun,
-}
-
-impl StepState {
-    pub fn word(self) -> &'static str {
-        match self {
-            StepState::Passed => "passed",
-            StepState::Failed => "failed",
-            StepState::Assumed => "assumed",
-            StepState::Provided => "provided",
-            StepState::Collected => "collected",
-            StepState::Skipped => "skipped",
-            StepState::NotRun => "not run",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepReport {
     pub number: usize,
     pub label: String,
-    pub state: StepState,
+    pub end: StepEnd,
     pub ms: u64,
     pub reason: String,
-    /// Left out or run because its `if` is not known.
+    /// Left out or run because its `if` is not known, or something stood in for what GitHub has.
     pub guess: bool,
     pub tail: Vec<String>,
     /// For a step that ran natively: why it did not run in a guest, from the closed list, or that no reason is known.
     pub lane: String,
-    /// The step failed and `continue-on-error` lets it pass.
-    pub let_pass: bool,
-    /// The step did not do its work (a program was not there, a script was read as typed by a person): that is no result, and
-    /// `continue-on-error` does not let it pass.
-    pub void: bool,
+    /// The outputs that azci itself gives the step, instead of a program.
+    pub outputs: Option<Vec<(String, String)>>,
+    /// For a step that was left out: whether the owner said that the job passes without it.
+    pub agreed: Agreed,
+}
+
+impl StepReport {
+    pub fn new(number: usize, label: &str, end: StepEnd, reason: &str) -> StepReport {
+        StepReport { number, label: label.to_string(), end, ms: 0, reason: reason.to_string(), guess: false, tail: Vec::new(), lane: String::new(), outputs: None, agreed: Agreed::No }
+    }
+
+    /// Its entry in the list of what was left out.
+    fn left(&self, cause: Cause) -> Left {
+        Left { number: Some(self.number), step: self.label.clone(), cause, what: self.reason.clone(), agreed: self.agreed }
+    }
+
+    /// Its line in the log of the job.
+    pub fn line(&self) -> String {
+        let reason = if self.reason.is_empty() { String::new() } else { format!(": {}", self.reason) };
+        format!("step {} {}: {}, {}{reason}", self.number, self.label, self.end.word(), seconds(self.ms))
+    }
+
+    fn set(&mut self, end: StepEnd, reason: String) {
+        (self.end, self.reason) = (end, reason);
+    }
 }
 
 /// A step that stops the job from running here, and what could help.
@@ -1449,14 +1479,16 @@ pub struct Report {
     pub place: Place,
     pub steps: Vec<StepReport>,
     pub blockers: Vec<Blocker>,
-    /// The jobs it waits for: counted as passed, said to be assumed.
+    /// The jobs it waits for that did not run before it: counted as passed, said to be assumed.
     pub needs: Vec<String>,
     pub unresolved: Vec<String>,
     pub wall_ms: u64,
     /// What each step of `actions/cache` found and kept.
     pub caches: Vec<CacheNote>,
-    /// The outputs of the job, for the jobs that need it, and what the steps wrote to `GITHUB_STEP_SUMMARY`.
+    /// The outputs of the job, for the jobs that need it, the names of those that nobody knows here, and what the steps wrote to
+    /// `GITHUB_STEP_SUMMARY`.
     pub outputs: Value,
+    pub outputs_open: Vec<String>,
     pub summary: String,
     /// A step asked GitHub or a host: the answer is another one the next time, though nothing here has changed.
     pub asked: bool,
@@ -1470,58 +1502,34 @@ pub struct CacheNote {
 }
 
 impl Report {
-    pub fn failed(&self) -> bool {
-        self.steps.iter().any(|s| s.state == StepState::Failed && !s.let_pass)
+    pub fn verdict(&self) -> Verdict {
+        end::judge(self.steps.iter().map(|step| step.end.part(|cause| step.left(cause))))
     }
 
-    /// A step that had to run could not.
-    pub fn incomplete(&self) -> bool {
-        self.steps.iter().any(|s| s.state == StepState::NotRun && !s.reason.starts_with("never run"))
+    /// Every step that was left out.
+    pub fn left_out(&self) -> Vec<Left> {
+        self.steps.iter().filter_map(|step| if let StepEnd::LeftOut(cause) = step.end { Some(step.left(cause)) } else { None }).collect()
     }
 
-    pub fn assumed(&self) -> bool {
-        !self.needs.is_empty() || self.steps.iter().any(|s| s.state == StepState::Assumed)
+    /// What the result rests on besides the steps that ran.
+    pub fn basis(&self) -> Basis {
+        Basis { assumed: !self.needs.is_empty() || self.steps.iter().any(|step| step.end == StepEnd::Assumed), approximated: self.steps.iter().any(|step| step.guess), asked: self.asked }
     }
 
-    pub fn approximated(&self) -> bool {
-        self.steps.iter().any(|s| s.guess)
-    }
-
-    /// Passed only when nothing was assumed, approximated or left out.
+    /// `passed`, `passed (assumed)`
     pub fn result(&self) -> String {
-        if self.failed() {
-            return "failed".to_string();
-        }
-        if self.incomplete() {
-            return "did not run completely".to_string();
-        }
-        match (self.assumed(), self.approximated()) {
-            (false, false) => "passed".to_string(),
-            (true, false) => "assumed".to_string(),
-            (false, true) => "approximated".to_string(),
-            (true, true) => "assumed, approximated".to_string(),
-        }
+        format!("{} {}", self.verdict().word(), self.basis().text()).trim_end().to_string()
     }
 
+    /// Whether all of the job was tried here: `yes`, `partly` or `no`.
     pub fn ran(&self) -> &'static str {
-        let executed = self.steps.iter().filter(|s| matches!(s.state, StepState::Passed | StepState::Failed)).count();
-        if executed == 0 {
+        let is_missing = |step: &&StepReport| matches!(step.end, StepEnd::LeftOut(_) | StepEnd::CouldNotRun | StepEnd::NotReached);
+        if !self.steps.iter().any(|step| step.end.has_run()) {
             "no"
-        } else if self.incomplete() {
+        } else if self.steps.iter().find(is_missing).is_some() {
             "partly"
         } else {
             "yes"
-        }
-    }
-
-    /// 0 when it passed, was assumed or was approximated, 1 when a step failed, 2 when it did not run completely.
-    pub fn exit_code(&self) -> u8 {
-        if self.failed() {
-            1
-        } else if self.incomplete() {
-            2
-        } else {
-            0
         }
     }
 }
@@ -1531,6 +1539,10 @@ impl Report {
 pub struct Options {
     /// The jobs whose artifacts are given, and the folder of each.
     pub assume: Vec<(String, PathBuf)>,
+    /// The jobs that ran before this one in the same run: nothing of them is assumed.
+    pub ran: Vec<String>,
+    /// The steps that this job passes without, by their names, as azci.json says and the owner of this machine approved.
+    pub pass_without: Vec<String>,
     /// Where `upload-artifact` steps put what they would send.
     pub collect: Option<PathBuf>,
     pub keep_going: bool,
@@ -1754,16 +1766,6 @@ fn x_bit_sentence(number: usize, program: &str) -> String {
     format!("step {number} starts {program}, which nobody may execute: on Linux the step would end with 126. `git update-index --chmod=+x {file}` repairs it (or chmod +x)")
 }
 
-/// Whether the reason of a step is the sentence of `memory_sentence`: the step is the cause, not a consequence of an earlier one.
-fn is_memory_sentence(step: &StepReport) -> bool {
-    step.reason.starts_with(&format!("step {} needs about ", step.number))
-}
-
-/// What stops the steps after one that did not come out, unless `--keep-going` says to go on and see what each one says.
-fn halt(options: &Options, why: String) -> Option<String> {
-    (!options.keep_going).then_some(why)
-}
-
 /// Runs the plan. `found` are the workaround entries that match steps of this job (a step of a local action has none).
 pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn Exec, options: &Options, found: &[workaround::Found]) -> Report {
     run_with(plan, job, uploads, exec, options, found, None)
@@ -1771,14 +1773,13 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
 
 /// [`run`], with the place where the actions of the marketplace come from.
 pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn Exec, options: &Options, found: &[workaround::Found], actions: Option<&dyn action_live::Actions>) -> Report {
-    let began = Instant::now();
+    let began = exec.now();
     let work = exec.work();
     let place = exec.place();
-    let limit_s = options.step_limit_s.unwrap_or_else(|| job.timeout_minutes.map_or(DEFAULT_LIMIT_S, |m| u64::from(m) * 60));
+    // `timeout-minutes` of the job is for all of its steps together
+    let time_of_job = Duration::from_secs(job.timeout_minutes.map_or(DEFAULT_LIMIT_S, |minutes| u64::from(minutes) * 60));
     let lanes = LaneModel::built_in();
     let mut steps: Vec<StepReport> = Vec::new();
-    // set when a step that had to run did not: the steps after it would run on files that are not there
-    let mut stopped: Option<String> = None;
     let mut caches: Vec<CacheNote> = Vec::new();
     // the saves that wait for the end of the job: the key, the paths and the place in `caches`
     let mut saves: Vec<(String, Vec<String>, usize)> = Vec::new();
@@ -1793,76 +1794,49 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     while let Some(mut planned) = live.next(&work) {
         if let Act::Asks(run, why, gh) = &planned.act {
             let runs = exec.answers() && (!gh || options.tools.iter().any(|tool| tool == "gh"));
-            planned.act = if runs { (**run).clone() } else { Act::Never(why.clone()) };
+            planned.act = if runs { (**run).clone() } else { Act::LeftOut(Cause::NoAnswerHere, why.clone()) };
         }
         let planned = &planned;
-        let halted = live.hold();
-        let limit_s = live.limit(limit_s);
+        let held = live.hold();
+        let of_step = live.limit(options.step_limit_s.unwrap_or(DEFAULT_LIMIT_S));
+        let left_s = time_of_job.saturating_sub(exec.now().saturating_duration_since(began)).as_secs();
+        let limit_s = of_step.min(left_s);
         exec.grant(live.grant(planned));
-        let mut report = StepReport {
-            number: planned.number,
-            label: planned.label.clone(),
-            state: StepState::Skipped,
-            ms: 0,
-            reason: String::new(),
-            guess: planned.guess,
-            tail: Vec::new(),
-            lane: String::new(),
-            let_pass: false,
-            void: false,
-        };
-        let needs_run = planned.act.needs_run();
+        let mut report = StepReport { guess: planned.guess, ..StepReport::new(planned.number, &planned.label, StepEnd::CouldNotRun, "") };
         // in a guest, bash hands the arguments of a program on separated by line breaks: a multi-line argument is cut
         let cut = match (&planned.act, place) {
             (Act::Run { script, interpreter, .. }, Place::Guest) => line_break_in(script, kind_of(interpreter)),
             _ => None,
         };
-        match (&planned.act, &halted) {
-            (_, Some(why)) if needs_run => {
-                report.state = StepState::NotRun;
-                report.reason = why.clone();
-            }
-            (Act::Run { keep_going, .. }, _) if cut.is_some() => {
+        match (&planned.act, &held) {
+            (_, Some(hold)) => report.set(hold.end(), hold.why().to_string()),
+            (act, None) if act.needs_run() && limit_s == 0 => report.set(StepEnd::JobTimedOut, format!("the {} minutes of the job were over", time_of_job.as_secs() / 60)),
+            (Act::Run { .. }, _) if cut.is_some() => {
                 let program = cut.as_deref().unwrap_or("");
-                report.state = StepState::NotRun;
                 report.reason = format!("{}: {}", check::line_break_note(program, Some(planned.number)), check::line_break_fix(program));
-                if !*keep_going {
-                    stopped = halt(options, format!("step {} could not run", planned.number));
-                }
             }
-            (Act::Skip(why), _) => report.reason = why.clone(),
-            (Act::Opens(action), _) if action.starts_with("./") => report.reason = format!("the steps of the local action {action} follow"),
-            (Act::Opens(action), _) => report.reason = format!("the steps of the action {action} follow"),
-            (Act::Foreign, _) => {
-                report.state = StepState::NotRun;
-                report.reason = "the action is not run here".to_string();
+            (Act::Skip(why), _) => report.set(StepEnd::Skipped, why.clone()),
+            (Act::Own(why, outputs), _) => {
+                report.set(StepEnd::Provided, why.clone());
+                report.outputs = Some(outputs.clone());
             }
-            (Act::Action(call), _) => {
-                action_js::run(exec, call, planned.number, &mut report, limit_s);
-                if report.state != StepState::Passed {
-                    stopped = halt(options, format!("step {} did not pass", planned.number));
-                }
-            }
+            (Act::Opens(action), _) if action.starts_with("./") => report.set(StepEnd::Provided, format!("the steps of the local action {action} follow")),
+            (Act::Opens(action), _) => report.set(StepEnd::Provided, format!("the steps of the action {action} follow")),
+            (Act::Foreign, _) => report.reason = "the action is not run here".to_string(),
+            (Act::Action(call), _) => action_js::run(exec, call, planned.number, &mut report, limit_s),
             (Act::Restore { step, .. }, _) => {
-                report.state = StepState::Provided;
-                report.reason = match options.restored.iter().find(|(number, _)| *number == planned.number) {
-                    Some((_, line)) => line.clone(),
-                    None => format!("restore {}: runs ahead of the first step of the job", step.name),
-                };
+                let line = options.restored.iter().find(|(number, _)| *number == planned.number).map(|(_, line)| line.clone());
+                report.set(StepEnd::Provided, line.unwrap_or_else(|| format!("restore {}: runs ahead of the first step of the job", step.name)));
             }
-            (Act::SaveStep { name }, _) => report.reason = format!("save {name}: after the last step, when every step passed and the restore missed"),
-            // a step that writes to GitHub was made one of the two above
-            (Act::Never(why) | Act::Asks(_, why, _), _) => {
-                report.state = StepState::NotRun;
-                report.reason = format!("never run here: {why}");
+            (Act::SaveStep { name }, _) => report.set(StepEnd::Provided, format!("save {name}: after the last step, when every step passed and the restore missed")),
+            (Act::LeftOut(cause, why), _) => {
+                report.set(StepEnd::LeftOut(*cause), why.clone());
+                report.agreed = if cause.only_sends() && options.pass_without.contains(&report.label) { Agreed::InAzciJson } else { Agreed::No };
             }
-            (Act::NoRun(why), _) => {
-                report.state = StepState::NotRun;
-                report.reason = why.clone();
-                stopped = halt(options, format!("step {} could not run", planned.number));
-            }
+            // a step that writes to GitHub was made a script or one that is left out
+            (Act::Asks(_, why, _) | Act::NoRun(why), _) => report.reason = why.clone(),
             (Act::Checkout { whole, unknown, .. }, _) => {
-                report.state = StepState::Provided;
+                report.end = StepEnd::Provided;
                 report.reason = match (place, &options.repository) {
                     (Place::Guest, Some(root)) => match repo_steps::give(root, &work, *whole) {
                         Ok(()) => "the guest has the files git tracks in this checkout, and a git repository of its commit".to_string(),
@@ -1882,88 +1856,62 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
             // a native job runs in the checkout of the person: its repository and its files stay as they are. In a place of azci's own a folder can
             // take another repository
             (Act::CheckoutOther(other), _) if place == Place::Native && !(exec.has_own_place() && !matches!(other.path.trim_end_matches('/'), "" | ".")) => {
-                report.state = StepState::NotRun;
-                report.reason = format!("the checkout of {} into {} is left out: a native job runs in this checkout, and its files would be replaced", other.repository, other.path);
-                stopped = halt(options, format!("step {} could not run", planned.number));
+                report.reason = format!("{} is not checked out into {}: a native job runs in this checkout, and its files would be replaced", other.repository, other.path);
             }
             (Act::CheckoutOther(other), _) => match repo_steps::fetch(other, &work) {
-                Ok(commit) => {
-                    report.state = StepState::Provided;
-                    report.reason = format!("{} at {commit} is in {}", other.repository, other.path);
-                }
-                Err(why) => {
-                    report.state = StepState::NotRun;
-                    report.reason = why;
-                    stopped = halt(options, format!("step {} could not run", planned.number));
-                }
+                Ok(commit) => report.set(StepEnd::Provided, format!("{} at {commit} is in {}", other.repository, other.path)),
+                Err(why) => report.reason = why,
             },
             (Act::StandIn { tools, asked, .. }, _) if place == Place::Guest && tools.iter().all(|tool| options.tools.iter().any(|have| have == tool)) => {
-                report.state = StepState::Provided;
                 // the tool has one version: a job that asks for one is not told that it got it
                 report.guess = !asked.is_empty();
                 let version = if asked.is_empty() { String::new() } else { format!(" ({asked} is asked for)") };
-                report.reason = format!("{} of the tool store stands in{version}", tools.join(" and "));
+                report.set(StepEnd::Provided, format!("{} of the tool store stands in{version}", tools.join(" and ")));
             }
             (Act::StandIn { action, tools, asked, .. }, _) => match exec.stands_in(tools, asked) {
                 Some(Ok(found)) => {
-                    report.state = StepState::Provided;
                     report.guess = !asked.is_empty();
                     let version = if asked.is_empty() { String::new() } else { format!(" ({asked} is asked for)") };
-                    report.reason = format!("{found} of this machine stands in{version}");
+                    report.set(StepEnd::Provided, format!("{found} of this machine stands in{version}"));
                 }
-                other => {
-                    report.state = StepState::NotRun;
-                    report.reason = other.and_then(Result::err).unwrap_or_else(|| format!("the action {action} is not run here"));
-                    stopped = halt(options, format!("step {} could not run", planned.number));
-                }
+                other => report.reason = other.and_then(Result::err).unwrap_or_else(|| format!("the action {action} is not run here")),
             },
             (Act::Toolchain { command }, _) => match place {
                 Place::Guest if options.tools.iter().any(|tool| tool == "cargo") => {
-                    report.state = StepState::Provided;
                     report.guess = true;
-                    report.reason = "cargo and rustc of the tool store stand in for the toolchain that the step names".to_string();
+                    report.set(StepEnd::Provided, "cargo and rustc of the tool store stand in for the toolchain that the step names".to_string());
                 }
-                Place::Guest => {
-                    report.state = StepState::Skipped;
-                    report.guess = true;
-                    report.reason = "no toolchain is installed in a guest: a step that calls cargo or rustc fails there (--tool rustc --tool cargo gives them)".to_string();
-                }
+                Place::Guest => report.set(StepEnd::LeftOut(Cause::NotSupported), "no toolchain is installed in a guest: a step that calls cargo or rustc fails there (--tool rustc --tool cargo gives them)".to_string()),
                 Place::Native => {
                     run_script(exec, plan, live.image(), planned, &mut report, command, "bash -e", &[], None, limit_s);
-                    if report.state == StepState::Passed {
-                        report.state = StepState::Provided;
-                        report.reason = "installed with rustup".to_string();
+                    if report.end == StepEnd::Passed {
+                        report.set(StepEnd::Provided, "installed with rustup".to_string());
                     }
                 }
             },
-            (Act::Cache { key, paths, restore: false, save: true, .. }, _) if stopped.is_none() && secret_in_cache(exec, &work, paths).is_some() => {
-                report.state = StepState::Provided;
-                report.reason = secret_in_cache(exec, &work, paths).unwrap_or_default();
+            (Act::Cache { key, paths, restore: false, save: true, .. }, _) if !live.has_stopped() && secret_in_cache(exec, &work, paths).is_some() => {
+                report.set(StepEnd::Provided, secret_in_cache(exec, &work, paths).unwrap_or_default());
                 caches.push(CacheNote { key: key.clone(), what: report.reason.clone() });
             }
             (Act::Cache { key, restore_keys, paths, restore, save, left_out }, _) => {
-                let (state, reason) = cache_step(options, &work, key, restore_keys, paths, (*restore, *save), *left_out, stopped.is_some(), &mut caches, &mut saves);
-                report.state = state;
-                report.reason = reason;
+                let (reason, outputs) = cache_step(options, &work, key, restore_keys, paths, (*restore, *save), *left_out, live.has_stopped(), &mut caches, &mut saves);
+                report.set(StepEnd::Provided, reason);
+                report.outputs = Some(outputs);
             }
             (Act::Download { name, pattern, path, merge }, _) => {
-                let (state, reason) = download(options, uploads, &work, name, pattern, path, *merge);
-                report.state = state;
-                report.reason = reason;
-                if state == StepState::NotRun {
-                    stopped = halt(options, format!("step {} could not run", planned.number));
-                }
+                let (end, reason) = download(options, uploads, &work, name, pattern, path, *merge);
+                report.set(end, reason);
             }
             (Act::Upload { name, paths, must }, _) => match &options.collect {
                 Some(into) => {
                     // beside the artifacts of the job until it is whole and was searched: nobody finds it there
                     let part = into.parent().unwrap_or(Path::new("")).join(format!(".part-{}-{}-{}", into.file_name().unwrap_or_default().to_string_lossy(), std::process::id(), planned.number));
                     let _ = fs::remove_dir_all(&part);
-                    let (mut state, mut reason) = collect(&part, &work, name, paths);
-                    if *must && state == StepState::Collected && fs::read_dir(part.join(name)).map_or(true, |mut files| files.next().is_none()) {
-                        (state, reason) = (StepState::NotRun, format!("no file was found for the artifact {name} ({})", paths.join(", ")));
+                    let (mut end, mut reason) = collect(&part, &work, name, paths);
+                    if *must && end == StepEnd::Collected && fs::read_dir(part.join(name)).map_or(true, |mut files| files.next().is_none()) {
+                        (end, reason) = (StepEnd::Failed, format!("no file was found for the artifact {name} ({})", paths.join(", ")));
                     }
-                    let holds = if state == StepState::Collected { exec.secret_in(&part.join(name)) } else { Ok(None) };
+                    let holds = if end == StepEnd::Collected { exec.secret_in(&part.join(name)) } else { Ok(None) };
                     let place = |file: &Path| file.strip_prefix(part.join(name)).unwrap_or(file).display().to_string();
                     let mut notes = Vec::new();
                     let found = match holds {
@@ -1975,36 +1923,28 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                         Ok(None) => None,
                         Err(why) => Some(why),
                     };
-                    if let (None, StepState::Collected, Ok(Some((secret, file)))) = (&found, state, exec.stand_in_in(&part)) {
+                    if let (None, StepEnd::Collected, Ok(Some((secret, file)))) = (&found, end, exec.stand_in_in(&part)) {
                         report.guess = true;
                         notes.push(format!("{} of it has a stand-in where GitHub has the value of the secret {secret}", place(&file)));
                     }
-                    if found.is_none() && state == StepState::Collected {
+                    if found.is_none() && end == StepEnd::Collected {
                         match fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e)).and_then(|()| move_into(&part.join(name), &into.join(name))) {
                             Ok(()) => reason = notes.iter().fold(reason.replace(&part.display().to_string(), &into.display().to_string()), |text, note| format!("{text}; {note}")),
-                            Err(why) => (state, reason) = (StepState::NotRun, why),
+                            Err(why) => (end, reason) = (StepEnd::CouldNotRun, why),
                         }
                     }
                     let _ = fs::remove_dir_all(&part);
                     if let Some(why) = found {
-                        (state, reason, report.void) = (StepState::Failed, format!("{why}: nothing of it was kept"), true);
-                        stopped = halt(options, format!("step {} did not pass", planned.number));
+                        (end, reason) = (StepEnd::NoResult, format!("{why}: nothing of it was kept"));
                     }
-                    report.state = state;
-                    report.reason = reason;
+                    report.set(end, reason);
                 }
-                None => report.reason = "not uploaded: nothing leaves this machine (--collect DIR keeps the files)".to_string(),
+                None => report.set(StepEnd::Provided, "not uploaded: nothing leaves this machine (--collect DIR keeps the files)".to_string()),
             },
-            (Act::Run { script, interpreter, env, dir, keep_going }, _) => {
+            (Act::Run { script, interpreter, env, dir, .. }, _) => {
                 let too_big = if place == Place::Guest { memory_sentence(planned.number, script, kind_of(interpreter), &lanes) } else { None };
                 match (too_big, options.keep_going) {
-                    (Some(sentence), false) => {
-                        report.state = StepState::NotRun;
-                        report.reason = sentence;
-                        if !*keep_going {
-                            stopped = halt(options, format!("step {} could not run", planned.number));
-                        }
-                    }
+                    (Some(sentence), false) => report.reason = sentence,
                     (too_big, _) => {
                         let mut seed_note = String::new();
                         if let (Some(root), false, None) = (&options.seed_out, options.no_cache, &seeded) {
@@ -2038,23 +1978,21 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                                 None => "native with no reason known: unknown, needs a look (try it in a guest)".to_string(),
                             };
                         }
-                        if report.state == StepState::Failed && !*keep_going && !options.keep_going {
-                            stopped = halt(options, format!("step {} failed", planned.number));
-                        }
                     }
                 }
             }
         }
         let said = exec.at_the_door();
         asked |= said.asked;
-        if told_by_the_door(said, &mut report) {
-            stopped = halt(options, format!("step {} failed", planned.number));
+        told_by_the_door(said, &mut report);
+        if report.end == StepEnd::TimedOut && left_s < of_step {
+            report.set(StepEnd::JobTimedOut, format!("the {} minutes of the job were over: {}", time_of_job.as_secs() / 60, report.reason));
         }
         live.done(planned, &mut report, exec);
         exec.progress(&report);
         steps.push(report);
     }
-    let (mut outputs, mut left_out) = live.outputs(job, &work);
+    let action_live::Outputs { known: mut outputs, open: outputs_open, mut notes } = live.outputs(job, &work);
     let held: Vec<(String, String)> = outputs.as_object().into_iter().flatten().filter_map(|(name, value)| Some((name.clone(), exec.secret_in_text(&format!("{name} {}", value.as_str()?))?))).collect();
     for (name, secret) in held {
         // another job could have the network that this one had not
@@ -2062,13 +2000,15 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
             outputs.remove(&name);
         }
         if !exec.is_strict(&secret) {
-            left_out.push(format!("the output {name} of the job holds the secret {secret} and is left out"));
+            notes.push(format!("the output {name} of the job holds the secret {secret} and is left out"));
             continue;
         }
-        steps.push(StepReport { number: steps.len() + 1, label: "the outputs of the job".to_string(), state: StepState::Failed, ms: 0, reason: format!("{name} holds the secret {secret}: it is not handed on"), guess: false, tail: Vec::new(), lane: String::new(), let_pass: false, void: true });
+        steps.push(StepReport::new(steps.len() + 1, "the outputs of the job", StepEnd::NoResult, &format!("{name} holds the secret {secret}: it is not handed on")));
     }
-    // what `actions/cache` saves after the last step, when the job has not failed
-    if stopped.is_none() && !steps.iter().any(|s| s.state == StepState::Failed) {
+    let wall_ms = u64::try_from(exec.now().saturating_duration_since(began).as_millis()).unwrap_or(u64::MAX);
+    let mut report = Report { job: job.id.clone(), place, steps, blockers: Vec::new(), needs: job.needs.iter().filter(|need| !options.ran.contains(need)).cloned().collect(), unresolved: Vec::new(), wall_ms, caches: Vec::new(), outputs, outputs_open, summary: String::new(), asked };
+    // what `actions/cache` saves after the last step, when the files of the job are whole
+    if report.verdict().keeps_files() {
         if let Some(root) = &options.dircache {
             for (key, paths, at) in saves {
                 if let Some(why) = secret_in_cache(exec, &work, &paths) {
@@ -2091,21 +2031,11 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
             crate::say(&format!("seed: the folder of this run stays: {why}"));
         }
     }
-    let blockers = blockers_of(&steps, plan, found, job, &lanes);
     let unresolved = if plan.unknown == Unknown::Block { live.unresolved.clone() } else { plan.unresolved.clone() };
-    Report {
-        job: job.id.clone(),
-        place,
-        steps,
-        blockers,
-        needs: job.needs.clone(),
-        unresolved: unresolved.into_iter().chain(left_out).collect(),
-        wall_ms: began.elapsed().as_millis() as u64,
-        caches,
-        outputs,
-        summary: live.summary,
-        asked,
-    }
+    report.blockers = blockers_of(&report.steps, plan, found, job, &lanes);
+    report.unresolved = unresolved.into_iter().chain(notes).collect();
+    (report.caches, report.summary) = (caches, live.summary);
+    report
 }
 
 /// Why the folders of a cache are not kept: a job that has the network could take them.
@@ -2116,9 +2046,9 @@ fn secret_in_cache(exec: &dyn Exec, work: &Path, paths: &[String]) -> Option<Str
     })
 }
 
-/// Puts what a step did at the door of the job into its report. `true`: it sent a secret to where that may not go, and has failed whatever it
-/// made of the answer.
-fn told_by_the_door(said: crate::door::Said, report: &mut StepReport) -> bool {
+/// Puts what a step did at the door of the job into its report. One that sent a secret to where that may not go has no result, whatever it made of
+/// the answer.
+fn told_by_the_door(said: crate::door::Said, report: &mut StepReport) {
     let mut notes: Vec<String> = Vec::new();
     let mut part = |front: &str, list: &std::collections::BTreeSet<String>| {
         if !list.is_empty() {
@@ -2136,11 +2066,9 @@ fn told_by_the_door(said: crate::door::Said, report: &mut StepReport) -> bool {
     }
     // at GitHub the step would have got an answer: what it made of a refusal is not its result there
     report.guess |= !said.unknown.is_empty() || !said.refused.is_empty();
-    if said.stopped.is_empty() {
-        return false;
+    if !said.stopped.is_empty() {
+        report.end = StepEnd::NoResult;
     }
-    (report.state, report.void) = (StepState::Failed, true);
-    true
 }
 
 /// The seeded files for the steps of a job: a folder of this run, the files the lock files of `work` pick, and for a guest the folder
@@ -2164,7 +2092,8 @@ fn seed_before_step(exec: &mut dyn Exec, root: &Path, work: &Path, place: Place,
     }
 }
 
-/// One step of `actions/cache`: the restore at the step, the save at the end of the job (at the step for `actions/cache/save`).
+/// One step of `actions/cache`: the restore at the step, the save at the end of the job (at the step for `actions/cache/save`). What it says, and
+/// its outputs.
 #[allow(clippy::too_many_arguments)]
 fn cache_step(
     options: &Options,
@@ -2177,14 +2106,14 @@ fn cache_step(
     stopped: bool,
     caches: &mut Vec<CacheNote>,
     saves: &mut Vec<(String, Vec<String>, usize)>,
-) -> (StepState, String) {
+) -> (String, Vec<(String, String)>) {
     let Some(root) = &options.dircache else {
-        return (StepState::Skipped, "there is no folder for the directory cache".to_string());
+        return ("there is no folder for the directory cache".to_string(), dircache::outputs(key, None));
     };
     let cache = dircache::DirCache { root: root.clone() };
     let outside = if left_out > 0 { format!(" (not kept: {left_out} outside the job's folder)") } else { String::new() };
-    let mut state = StepState::Skipped;
     let mut said = String::new();
+    let mut outputs = dircache::outputs(key, None);
     if restore {
         let hit = if options.no_cache { dircache::Hit::Miss } else { cache.lookup(key, restore_keys, paths) };
         let (found, exact) = match &hit {
@@ -2195,7 +2124,8 @@ fn cache_step(
         match found {
             Some(entry) => match cache.restore(&entry, paths, work) {
                 Ok(bytes) => {
-                    state = StepState::Provided;
+                    // a path that is not kept here is not there: the step that makes it has to run
+                    outputs = dircache::outputs(key, Some((&entry, left_out == 0)));
                     said = if exact { format!("hit: {bytes} bytes restored") } else { format!("restored from the key {}: {bytes} bytes", dircache::short_key(&entry)) };
                 }
                 Err(why) => said = format!("miss: {why}"),
@@ -2216,10 +2146,9 @@ fn cache_step(
             Err(why) => format!("not saved: {why}"),
         };
         caches.push(CacheNote { key: key.to_string(), what: result.clone() });
-        state = StepState::Provided;
         said = result;
     }
-    (state, format!("{key}: {said}{outside}"))
+    (format!("{key}: {said}{outside}"), outputs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2234,8 +2163,7 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
         step_env.push((crate::rustc_cache::PENDING_VARIABLE.to_string(), run.clone()));
     }
     if let Some(link) = ["script", "step"].iter().find_map(|kind| link_on_the_way(&work, &format!("{WORK}/{kind}.{number}.sh"))) {
-        report.state = StepState::NotRun;
-        report.reason = format!("the script could not be written: {} is a link", link.display());
+        report.set(StepEnd::CouldNotRun, format!("the script could not be written: {} is a link", link.display()));
         return;
     }
     let _ = fs::remove_file(work.join(missing_file(number)));
@@ -2246,18 +2174,12 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
         None => Ok(line),
     }) {
         Ok(line) => line,
-        Err(why) => {
-            report.state = StepState::NotRun;
-            report.reason = why;
-            return;
-        }
+        Err(why) => return report.set(StepEnd::CouldNotRun, why),
     };
     let written = put(format!("script.{number}.sh"), format!("{script}\n"))
         .and_then(|()| put(format!("step.{number}.sh"), wrapper_text(plan.arch, exec.place(), &docker, &plan.job_env, number, interpreter, &step_env, dir)));
     if let Err(why) = written {
-        report.state = StepState::NotRun;
-        report.reason = format!("the script could not be written: {why}");
-        return;
+        return report.set(StepEnd::CouldNotRun, format!("the script could not be written: {why}"));
     }
     let flags = image.iter().flat_map(|image| &image.flags).map(String::as_str);
     let names = crate::ci_secrets::marked_in(plan.job_env.iter().chain(&step_env).map(|(_, value)| value.as_str()).chain(flags));
@@ -2273,25 +2195,20 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
                 crate::rustc_cache::settle(run, ran.exit == Some(0), script);
             }
             if let (Some(0), Some(program)) = (ran.exit, &missing) {
-                (report.state, report.void) = (StepState::Failed, true);
-                report.reason = format!("the program {program} is not in the guest, and the step ended with exit 0 without it: that is no result");
+                report.set(StepEnd::NoResult, format!("the program {program} is not in the guest, and the step ended with exit 0 without it: that is no result"));
             } else if let (Some(0), Some(line), Place::Guest) = (ran.exit, &ran.said.interactive, exec.place()) {
                 // the engine says of every input that it is a terminal: `python3 - <<'PY'` prints an error and goes on
-                (report.state, report.void) = (StepState::Failed, true);
-                report.reason = format!("exit 0, but a program read its script as an interactive terminal, where an error ends nothing: \"{line}\": that is no result. A script in a file has one");
+                report.set(StepEnd::NoResult, format!("exit 0, but a program read its script as an interactive terminal, where an error ends nothing: \"{line}\": that is no result. A script in a file has one"));
             } else if let (Some(0), Some(option), Place::Guest) = (ran.exit, ignored_by_node(script, kind_of(interpreter)), exec.place()) {
-                (report.state, report.void) = (StepState::Failed, true);
-                report.reason = format!("the node of the guest takes {option} and does nothing with it: exit 0 is no result. Run the job natively, or leave the option out");
+                report.set(StepEnd::NoResult, format!("the node of the guest takes {option} and does nothing with it: exit 0 is no result. Run the job natively, or leave the option out"));
             } else if ran.exit == Some(0) {
                 let below = swallow::below(&work);
                 // a script is named from the folder of the step
                 let read = |path: &str| dir.and_then(|dir| below(&format!("{}/{path}", dir.trim_end_matches('/')))).or_else(|| below(path));
                 let (failed, text) = judge_output(&ran.said, planned, script, interpreter, exec.place(), &read).unwrap_or_default();
-                report.state = if failed { StepState::Failed } else { StepState::Passed };
-                report.reason = text;
+                report.set(if failed { StepEnd::Failed } else { StepEnd::Passed }, text);
             } else {
-                report.state = StepState::Failed;
-                report.reason = format!("{}: {}", end_text(ran.exit, ran.stopped.as_deref()), reason_of_failure(&report.tail, exec.place()));
+                report.set(ran.end_of_failure(false), format!("{}: {}", ran.end_text(), reason_of_failure(&report.tail, exec.place())));
                 if let Some(program) = missing.filter(|program| !report.reason.contains(program.as_str())) {
                     report.reason.push_str(&format!("; the program {program} is not in the guest"));
                 }
@@ -2304,18 +2221,17 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
             if let Some(run) = &pending {
                 crate::rustc_cache::settle(run, false, script);
             }
-            report.state = StepState::Failed;
-            report.reason = format!("the step could not be started: {why}");
+            report.set(StepEnd::CouldNotRun, format!("the step could not be started: {why}"));
         }
     }
-    if let (Some(first), true) = (refused.first(), matches!(report.state, StepState::Passed | StepState::Failed)) {
+    if let (Some(first), true) = (refused.first(), report.end.has_run()) {
         // a script can hide the exit code (`if docker run ...`, `|| true`, `$(...)`): what was not run has no result
-        if report.state == StepState::Passed {
+        if report.end == StepEnd::Passed {
             report.reason = format!("azci docker: {first}: the step went on without it, and that is no result");
         } else if !report.reason.contains(first.as_str()) {
             report.reason.push_str(&format!("; azci docker: {first}"));
         }
-        (report.state, report.void) = (StepState::Failed, true);
+        report.end = StepEnd::NoResult;
     }
     if !notes.is_empty() {
         // another version than the one that was asked for: the step is a guess
@@ -2343,13 +2259,11 @@ fn docker_of_step(plan: &Plan, image: Option<&workflow::Image>, place: Place, sc
     Ok((Some(docker_run::functions(&table)), lines))
 }
 
-/// The steps that stop the job from running here. A step that is not run because an earlier one is not there is a consequence,
-/// and a step that publishes is not run by design: neither is a blocker.
+/// The steps that stop the job from running here.
 fn blockers_of(steps: &[StepReport], plan: &Plan, found: &[workaround::Found], job: &Job, lanes: &LaneModel) -> Vec<Blocker> {
     steps
         .iter()
-        .filter(|s| matches!(s.state, StepState::Failed | StepState::NotRun))
-        .filter(|s| !s.reason.starts_with("never run") && !s.reason.starts_with("step ") || s.state == StepState::Failed || is_memory_sentence(s))
+        .filter(|s| s.end.is_a_blocker())
         .map(|s| {
             let raw = plan.steps.iter().find(|p| p.number == s.number).and_then(|p| p.raw);
             let workarounds = found
@@ -2358,9 +2272,7 @@ fn blockers_of(steps: &[StepReport], plan: &Plan, found: &[workaround::Found], j
                 .map(|f| (f.id.clone(), f.available))
                 .collect();
             let planned = plan.steps.iter().find(|p| p.number == s.number);
-            let native = match planned.and_then(|p| match &p.act {
-                act => act.script().and_then(|(script, interpreter)| guest_reason(script, kind_of(interpreter), lanes)),
-            }) {
+            let native = match planned.and_then(|p| p.act.script()).and_then(|(script, interpreter)| guest_reason(script, kind_of(interpreter), lanes)) {
                 Some((reason, why)) => format!("{}: {why}", reason.name()),
                 None => format!("unknown, needs a look: {}", s.reason),
             };
@@ -2380,7 +2292,6 @@ fn workarounds_text(list: &[(String, bool)]) -> String {
     format!("a workaround entry matches: {}", words.join(", "))
 }
 
-/// One line: the job, whether it ran, where, how long, the result, and the first blocker.
 /// The reasons of the blockers and of the steps that ran natively, as `memory 1, unknown 2`.
 pub fn reasons_text(report: &Report) -> String {
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -2405,10 +2316,17 @@ pub fn reasons_text(report: &Report) -> String {
     counts.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
 }
 
+/// One line: the job, whether it ran, where, how long, the result, the first blocker and what was left out.
 pub fn line(report: &Report) -> String {
+    let verdict = report.verdict();
+    let left = match &verdict {
+        Verdict::Partly(left) => format!(" | left out: {}", end::told(left)),
+        Verdict::Passed { without } if !without.is_empty() => format!(" | passed without: {}", end::told(without)),
+        Verdict::Passed { .. } | Verdict::Failed | Verdict::TimedOut | Verdict::NotRun | Verdict::Cancelled | Verdict::Lost => String::new(),
+    };
     let first = report.blockers.first().map_or(String::new(), |b| format!(" | first blocker: step {} {}", b.number, b.reason));
     format!(
-        "JOB {} | ran: {} | {} | {} | {} | blockers: {} | reasons: {}{}",
+        "JOB {} | ran: {} | {} | {} | {} | blockers: {} | reasons: {}{}{left}",
         report.job,
         report.ran(),
         report.place.word(),
@@ -2428,9 +2346,13 @@ pub fn text(report: &Report) -> String {
     }
     for step in &report.steps {
         let guess = if step.guess { " (approximated)" } else { "" };
-        let guess = if step.let_pass { " (continue-on-error lets it pass)" } else { guess };
+        let guess = match (step.end, step.agreed) {
+            (StepEnd::LeftOut(_), Agreed::InAzciJson) => " (the job passes without it: azci.json)",
+            (StepEnd::LetPass, _) => " (continue-on-error)",
+            _ => guess,
+        };
         let time = if step.ms > 0 { format!(" {}", seconds(step.ms)) } else { String::new() };
-        out.push_str(&format!("  step {:>2} {}: {}{}{}", step.number, step.label, step.state.word(), time, guess));
+        out.push_str(&format!("  step {:>2} {}: {}{}{}", step.number, step.label, step.end.word(), time, guess));
         if !step.reason.is_empty() {
             out.push_str(&format!("  [{}]", step.reason));
         }
@@ -2438,7 +2360,7 @@ pub fn text(report: &Report) -> String {
             out.push_str(&format!("  [{}]", step.lane));
         }
         out.push('\n');
-        if step.state == StepState::Failed {
+        if step.end.is_a_blocker() {
             for line in step.tail.iter().rev().take(8).rev() {
                 out.push_str(&format!("        | {}\n", short_line(line)));
             }
@@ -2463,27 +2385,28 @@ pub fn text(report: &Report) -> String {
 }
 
 pub fn json(report: &Report) -> Value {
-    json!({
+    let mut out = json!({
         "job": report.job,
         "place": report.place.word(),
         "ran": report.ran(),
-        "result": report.result(),
+        "result": report.verdict().word(),
+        // every step that was left out, also of a job that failed
+        "left_out": end::left_to_json(&report.left_out()),
         "wall_ms": report.wall_ms,
         "needs_assumed": report.needs,
         "unresolved": report.unresolved,
         "steps": report.steps.iter().map(|s| json!({
             "n": s.number,
             "label": s.label,
-            "state": s.state.word(),
+            "state": s.end.tag(),
             "ms": s.ms,
             "reason": s.reason,
             "approximated": s.guess,
             "lane": s.lane,
-            "let_pass": s.let_pass,
         })).collect::<Vec<_>>(),
         "outputs": report.outputs,
+        "outputs_open": report.outputs_open,
         "summary": report.summary,
-        "asked": report.asked,
         "caches": report.caches.iter().map(|c| json!({ "key": c.key, "what": c.what })).collect::<Vec<_>>(),
         "blockers": report.blockers.iter().map(|b| json!({
             "n": b.number,
@@ -2492,20 +2415,22 @@ pub fn json(report: &Report) -> Value {
             "native": b.native,
             "workarounds": b.workarounds.iter().map(|(id, available)| json!({ "id": id, "available": available })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
-    })
+    });
+    report.basis().put_into(&mut out);
+    out
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--no-cache] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--bust-cache NAME,NAME|all] [--forge NODE] [--allow-public]";
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--ran JOB]... [--collect DIR] [--native] [--no-cache] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--bust-cache NAME,NAME|all] [--forge NODE] [--allow-public]";
 
 /// The workarounds that the steps of a run came across, as `(step, id, value)` of the record of a run. The value is 0 when
 /// the entry keeps the result the same, 1 when it approximates, 2 when it is not available yet. A step that did not run
 /// came across none.
 fn used_workarounds(report: &Report, plan: &Plan, job: &Job, found: &[workaround::Found]) -> Vec<(usize, String, i64)> {
     let mut used = Vec::new();
-    for step in report.steps.iter().filter(|s| matches!(s.state, StepState::Passed | StepState::Failed)) {
+    for step in report.steps.iter().filter(|s| s.end.has_run()) {
         let raw = plan.steps.iter().find(|p| p.number == step.number).and_then(|p| p.raw);
         for entry in found.iter().filter(|f| f.cell == job.id && Some(f.step) == raw) {
             let value = if !entry.available {
@@ -2639,7 +2564,7 @@ fn run_with_step_cache(
     let mut report = run_with(&plan, job, uploads, exec, options, found, actions);
     // The guest could write into the `.git` of its folder, and git on this machine starts the programs that its settings name: it goes before
     // the files are listed for a save. They are listed without git then, as they were for the restore.
-    if exec.place() == Place::Guest && !report.failed() {
+    if exec.place() == Place::Guest && report.verdict().keeps_files() {
         if let Err(why) = repo_steps::without_repository(&exec.work()) {
             crate::say(&format!("azci step-cache: nothing is kept: {why}"));
             return Ok(report);
@@ -2659,6 +2584,14 @@ fn run_with_step_cache(
     }
     step_plan::save_all(&plan, &mut report, &done, &mut *cache, &run_info);
     Ok(report)
+}
+
+/// The steps that a job passes without, as azci.json says. A machine that got the job from another one does not know what was approved there: the
+/// one that sent it judges again.
+fn agreed_steps(store: &Store, root: &Path, facts: &crate::github::Facts, file: &str, job: &str) -> Result<Vec<String>, String> {
+    let at = crate::ci_ref::given(&|name| std::env::var(name).ok());
+    let pull = crate::ci_run::is_pull(Some(facts.event_name()), at.as_ref());
+    Ok(crate::azci_approve::load(&store.root, root, pull.then_some(at.as_ref()))?.rules.passes_without(file, job))
 }
 
 /// `azci job <file.yml> <job> [options]`
@@ -2690,6 +2623,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 }
                 options.assume.push((job.to_string(), PathBuf::from(dir)));
             }
+            // a job that this one needs and that ran before it in the same run
+            "--ran" => options.ran.push(it.next().ok_or(USAGE)?.clone()),
             "--collect" => {
                 let dir = it.next().ok_or(USAGE)?;
                 // a folder of the job store is fine too: `ci run` gives each job one there
@@ -2816,7 +2751,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             .steps
             .iter()
             .filter_map(|s| match &s.act {
-                Act::Never(why) | Act::Asks(_, why, _) => Some(format!("step {} {}: {why}", s.number, s.label)),
+                Act::LeftOut(cause, why) if cause.only_sends() => Some(format!("step {} {}: {why}", s.number, s.label)),
+                Act::Asks(_, why, _) => Some(format!("step {} {}: {why}", s.number, s.label)),
                 _ => None,
             })
             .collect();
@@ -2844,6 +2780,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let facts = workaround::Facts::new(Some(root.clone()));
     let found = workaround::scan(&workflow, &set, &facts);
     let uploads = ready::uploads(&workflow);
+    if sender.is_none() {
+        options.pass_without = agreed_steps(store, &root, &options.facts, &file, &job_name)?;
+    }
     let mut counting = crate::stats::begin(store, &root, &file, &job.id);
     let report = if native {
         // the pool of `ci run` with `[sched] on`: the machine's ci.toml is read only when a run handed one
@@ -2866,7 +2805,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted);
         if let Some(own) = &exec.own {
-            own.finish(report.as_ref().is_ok_and(|report| report.exit_code() == 0));
+            own.finish(report.as_ref().ok());
         }
         report?
     } else {
@@ -2933,15 +2872,23 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 None
             }
             Err(why) => {
-                workspace.finish(false);
+                crate::ci_log::line(&workspace.job, &why);
+                workspace.finish(Status::Failed);
                 return Err(format!("the job {}: {why}", job.id));
             }
         };
         let mut exec = GuestExec { store, workspace, like, secrets, last: None, grant: action_js::Grant::default(), keeper, named: std::collections::BTreeSet::new(), said: crate::door::Said::default() };
         options.seed_out = Some(store.root.join("seed-out"));
-        let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
-        // a job that did not run completely did not pass, for `azci wait CODE` too
-        exec.workspace.finish(report.exit_code() == 0);
+        let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted);
+        let status = match &report {
+            Ok(report) => note_end(&exec.workspace.job, report),
+            Err(why) => {
+                crate::ci_log::line(&exec.workspace.job, why);
+                Status::Failed
+            }
+        };
+        exec.workspace.finish(status);
+        let report = report?;
         drop(services);
         counting.measured(crate::stats::usage(store, &exec.workspace.job));
         report
@@ -2957,7 +2904,18 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     } else {
         crate::say(text(&report).trim_end());
     }
-    Ok(report.exit_code())
+    Ok(report.verdict().exit_code())
+}
+
+/// Writes the end of a job into its place in the store, the last line of its log and what was left out: `azci wait CODE`, `azci logs CODE` and the
+/// window say the same as `azci job`. Its state there.
+pub(crate) fn note_end(job: &crate::job::Job, report: &Report) -> Status {
+    crate::ci_log::line(job, &line(report));
+    let verdict = report.verdict();
+    if let Err(why) = job.note_left_out(verdict.left()) {
+        eprintln!("AzCI: {why}");
+    }
+    verdict.status()
 }
 
 #[cfg(test)]
