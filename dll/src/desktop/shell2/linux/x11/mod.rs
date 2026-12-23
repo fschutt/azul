@@ -4459,35 +4459,20 @@ impl X11Window {
                 return;
             }
         }
-        if let Some(ime) = &self.ime_manager {
-            let consumed = ime.filter_event(event);
-            if let Some((preedit, caret)) = ime.drain_preedit() {
-                let mut editing_dom = None;
-                if let Some(ref mut lw) = self.common.layout_window {
-                    match preedit {
-                        Some(t) if !t.is_empty() => {
-                            lw.text_edit_manager.set_preedit(t, caret, caret);
-                        }
-                        _ => lw.text_edit_manager.clear_preedit(),
-                    }
-                    // Splice/restore IME composition glyphs before rebuilding the display list.
-                    if let Some((dom_id, node_id)) = lw
-                        .text_edit_manager
-                        .get_editing_dom_id()
-                        .zip(lw.text_edit_manager.get_editing_node_id())
-                    {
-                        lw.apply_preedit_to_text_cache(dom_id, node_id);
-                    }
-                    editing_dom = lw.text_edit_manager.get_editing_dom_id();
-                }
-                // Rebuild the edited DOM display list and schedule a repaint (XFilterEvent consumes composition keys).
-                if let Some(dom_id) = editing_dom {
-                    if let Some(ref mut lw) = self.common.layout_window {
+        let filtered = self.ime_manager.as_ref().map(|ime| (ime.filter_event(event), ime.drain_preedit()));
+        if let Some((consumed, step)) = filtered {
+            if let Some((preedit, caret)) = step {
+                // (XFilterEvent consumes the keys of a composition: no other pass follows this one.)
+                let result = self.process_input_method_step("x11.handle_event.preedit", |lw| {
+                    // No text is no composition any more.
+                    lw.ime_set_preedit(preedit.unwrap_or_default(), caret, caret);
+                    if let Some(dom_id) = lw.text_edit_manager.get_editing_dom_id() {
                         lw.regenerate_display_list_for_dom(dom_id);
                     }
-                    self.common.display_list_dirty = true;
-                    self.request_redraw();
-                }
+                });
+                self.apply_event_result(result);
+                self.common.display_list_dirty = true;
+                self.request_redraw();
             }
             if consumed {
                 return;

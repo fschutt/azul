@@ -635,16 +635,14 @@ impl HeadlessWindow {
                     events_result = events_result.max(r);
                 }
                 HeadlessEvent::Composition { text, commit } => {
-                    self.snapshot_window_state_baseline("headless.run.composition");
-                    if let Some(lw) = self.common.layout_window.as_mut() {
+                    let r = self.process_input_method_step("headless.run.composition", |lw| {
                         if commit {
-                            lw.text_edit_manager.commit_composition(text.clone());
+                            let _has_text = lw.ime_commit(&text);
                         } else {
-                            let caret = text.len() as i32;
-                            lw.text_edit_manager.set_preedit(text.clone(), caret, caret);
+                            let caret = i32::try_from(text.len()).unwrap_or(i32::MAX);
+                            lw.ime_set_preedit(text, caret, caret);
                         }
-                    }
-                    let r = self.process_window_events(0);
+                    });
                     events_result = events_result.max(r);
                     events_need_redraw = true;
                 }
@@ -12669,6 +12667,10 @@ mod tests {
 
     // What a phone's keyboard composes is the person's text (`tests/a_phones_keyboard_writes_into_the_field.rs`).
     mod a_phones_keyboard_writes_into_the_field;
+
+    // A step of an input method and a locked pointer's motion: told once, when it happens, and readable
+    // (`tests/an_app_hears_what_happens_once.rs`).
+    mod an_app_hears_what_happens_once;
 
     // The system's BACK is one step in the app (`tests/one_back_is_one_step.rs`).
     mod one_back_is_one_step;

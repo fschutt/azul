@@ -7193,7 +7193,7 @@ impl CallbackInfo {
     pub fn get_composition_text(&self) -> Option<AzString> {
         let lw = self.get_layout_window();
         lw.text_edit_manager
-            .preedit_text()
+            .composition_text_of_the_pass()
             .map(AzString::from)
     }
 
@@ -7334,7 +7334,7 @@ impl CallbackInfo {
     pub fn get_raw_mouse_motion(&self) -> azul_core::events::OptionRawMotionEventData {
         self.get_layout_window()
             .device_event_manager
-            .peek_raw_motion()
+            .told_raw_motion()
             .map(|m| azul_core::events::RawMotionEventData {
                 dx: m.dx,
                 dy: m.dy,

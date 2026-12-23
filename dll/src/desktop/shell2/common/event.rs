@@ -9745,6 +9745,25 @@ pub trait PlatformWindow {
         }
     }
 
+    /// A step of a keyboard's input method: `write` enters it in the layout window, and the app hears of it in a pass of
+    /// its own (`CompositionStart`, `CompositionUpdate`, `CompositionEnd`). A shell that only entered it left the app to
+    /// hear of it with whatever came next, and a composition of many steps came down to one. No pass when nothing is
+    /// composed: an input method that is on says so after every letter.
+    fn process_input_method_step(&mut self, site: &str, write: impl FnOnce(&mut LayoutWindow)) -> ProcessEventResult
+    where
+        Self: Sized,
+    {
+        let Some(lw) = self.get_layout_window_mut() else {
+            return ProcessEventResult::DoNothing;
+        };
+        write(lw);
+        if !lw.text_edit_manager.has_untold_composition_steps() {
+            return ProcessEventResult::DoNothing;
+        }
+        self.snapshot_window_state_baseline(site);
+        self.process_window_events(0)
+    }
+
     /// Processes window events by diffing `current_window_state` against `previous_window_state`,
     /// dispatching matching callbacks, applying changes, and recursing up to `MAX_EVENT_RECURSION_DEPTH`.
     fn process_window_events(&mut self, depth: usize) -> ProcessEventResult {
@@ -9931,6 +9950,9 @@ pub trait PlatformWindow {
 
         if let Some(lw) = self.get_layout_window_mut() {
             lw.frame_report.terminal_result = result as u8;
+            if depth == 0 {
+                lw.forget_what_the_pass_told();
+            }
         }
 
         // The tooltip, after everything the pass changed: what the pointer and the focus are on now.
@@ -10331,10 +10353,10 @@ pub trait PlatformWindow {
             w.media_player_manager.clear_pending_event();
             // Drain one-shot pending events from scroll, composition, and device providers.
             w.scroll_manager.pending_scroll_phase.clear();
-            let _ = w.text_edit_manager.take_composition_steps();
+            w.text_edit_manager.tell_composition_steps();
             let _ = w.device_event_manager.take_pending();
             let _ = w.device_event_manager.take_pending_session();
-            let _ = w.device_event_manager.take_raw_motion();
+            w.device_event_manager.tell_raw_motion();
             let _ = w.gamepad_manager.take_pending_hotplug();
             w.gesture_drag_manager.clear_pen_event_pending();
             // The dial, for the same reason: `get_pending_events` takes
