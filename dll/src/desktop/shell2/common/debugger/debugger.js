@@ -1750,7 +1750,14 @@ const app = {
                         alert('Invalid component library JSON: must have "name" and "components" array.');
                         return;
                     }
-                    var res = await app.api.post({ op: 'import_component_library', library: libJson });
+                    // A component of the same name is replaced only when the person says so.
+                    var there = await app.api.post({ op: 'get_library_components', library: libJson.name });
+                    var known = there.status === 'ok' ? ((there.data && there.data.value) || there.data || {}).components || [] : [];
+                    var same = libJson.components.map(function(c) { return c.name; }).filter(function(name) {
+                        return known.some(function(k) { return k.tag === name; });
+                    });
+                    if (same.length > 0 && !confirm('Library "' + libJson.name + '" has these components already: ' + same.join(', ') + '. Replace them?')) return;
+                    var res = await app.api.post({ op: 'import_component_library', library: libJson, replace: same.length > 0 });
                     if (res.status === 'ok') {
                         var d = (res.data && res.data.value) ? res.data.value : (res.data || {});
                         var action = d.was_update ? 'Updated' : 'Imported';
