@@ -92,20 +92,26 @@ fn a_model_that_cannot_be_loaded_stops_the_pass_at_its_first_question_and_says_w
 }
 
 #[test]
-fn on_a_battery_the_pass_with_a_model_waits_and_its_mail_is_still_new_afterwards() {
+fn on_a_battery_the_words_decide_and_the_first_mail_for_the_model_waits_also_on_the_very_first_pass() {
     let dir = TempDir::new("local-battery");
     let models = TempDir::new("local-battery-models");
-    let store = MailStore::new(dir.folder());
-    watch_from_now(&store).unwrap();
-    let bill = file(&dir, "Shop <billing@shop.example>", "Invoice 4711", "Amount due: 120 EUR by 2026-10-15");
     hollow(models.path(), &KEV_0_6B_GGUF);
-    let mut waiting = SyncReport::default();
-    sort_with_local(&mut waiting, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT, true);
-    assert!(waiting.ai.is_none() && waiting.ai_problem.is_none() && tags(&store, bill).is_empty());
-    let none = TempDir::new("local-battery-none");
-    let mut words = SyncReport::default();
-    sort_with_local(&mut words, &store, &rules_on(&["invoice"]), none.path(), &Limits::DEFAULT, true);
-    assert_eq!(words.ai.as_ref().map(|o| o.labelled), Some(1), "without a model there is nothing to wait for, and the mail was not passed over");
+    let store = MailStore::new(dir.folder());
+    let pass = |waits: bool| {
+        let mut report = SyncReport::default();
+        sort_with_local(&mut report, &store, &rules_on(&["invoice"]), models.path(), &Limits::DEFAULT, waits);
+        report
+    };
+    // The first pass of all is on a battery: from now on every mail counts.
+    assert!(pass(true).ai_problem.is_none());
+    let bill = file(&dir, "Shop <billing@shop.example>", "Invoice 4711", "Amount due: 120 EUR by 2026-10-15");
+    let letter = file(&dir, "Cleo <cleo@example.net>", "Dinner", "The Eurovision night was fun, see you at the lake.");
+    assert!(pass(true).ai_problem.is_none(), "to wait is no fault");
+    assert_eq!(tags(&store, bill), vec!["Invoices".to_string()], "the words need no model");
+    // On the charger the model is asked about the letter: here it cannot be loaded, which proves that the mail was not passed over.
+    let why = pass(false).ai_problem.expect("the model is asked");
+    assert!(why.contains("Kev files"), "{why}");
+    assert!(tags(&store, letter).is_empty());
 }
 
 #[test]

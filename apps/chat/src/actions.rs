@@ -1313,11 +1313,12 @@ fn send_report(s: &mut ChatApp) {
         save_index(s);
     }
     let report = report_of(s, &form);
-    if s.sample || azul_appkit::abuse::open(&report) {
+    let opened = s.sample || azul_appkit::abuse::open(&report);
+    if opened {
         s.reading = Reading::Conversation;
-    } else {
-        s.notice = t_args(azul_appkit::abuse::NO_MAIL_KEY, &[("address", Arg::from(azul_appkit::abuse::ADDRESS))]);
     }
+    let words = if opened { azul_appkit::abuse::OPENED_KEY } else { azul_appkit::abuse::NO_MAIL_KEY };
+    s.notice = t_args(words, &[("address", Arg::from(azul_appkit::abuse::ADDRESS))]);
 }
 
 /// What the email about a message says.
