@@ -30,7 +30,8 @@ proxy uses (every entry and every copy is compared with its digest), and then gi
 
 `package` also makes the site smaller; the folder stays as it is. A JPEG, PNG or WebP picture gets a form in AVIF (when nobody sees a
 difference: SSIMULACRA 2 of 85 or more) and in WebP without loss, each only when it is at least 10 percent smaller. They lie in the package under
-`files/_azl/pic/`, and a browser that names the kind in `Accept` gets it at the address of the picture. A PNG that a script names gets no
+`files/_azl/pic/`, and a browser that names the kind in `Accept` gets it at the address of the picture;
+who opens the picture by itself, to keep it, gets the file of the site. A PNG that a script names gets no
 form with loss. Styles, scripts and SVG pictures lose their comments and spaces; names stay, and so do licences and every file whose hash is
 written somewhere. The place where a photo was taken is taken out of it. What was made is kept by content in `smaller/` in the folder of azproxy (at most
 1 GiB), so the next package is quick. New pictures take at most five minutes of one package: the site goes out, and the next package makes the

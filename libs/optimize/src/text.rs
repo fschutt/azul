@@ -416,7 +416,7 @@ fn less_svg(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     let lower = text.to_ascii_lowercase();
-    let worded = ["<text", "<style", "<script", "<foreignobject", "<title", "<desc"].iter().any(|tag| lower.contains(tag));
+    let worded = ["text", "style", "script", "foreignobject", "title", "desc"].iter().any(|tag| lower.match_indices(tag).any(|(at, _)| lower[..at].ends_with(['<', ':'])));
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('<') {

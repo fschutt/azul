@@ -72,6 +72,7 @@ fn a_vector_picture_loses_notes_and_spaces_between_its_tags() {
         less("<?xml version=\"1.0\"?><svg a=\"1  2\" b='>'><path d=\"M0 0\"/></svg>")
     );
     assert_eq!(svg("<svg><!-- a --><text> a <b/> </text></svg>"), less("<svg><text> a <b/> </text></svg>"));
+    assert_eq!(svg("<svg:svg><!-- a --><svg:text><svg:tspan>a</svg:tspan> <svg:tspan>b</svg:tspan></svg:text></svg:svg>"), less("<svg:svg><svg:text><svg:tspan>a</svg:tspan> <svg:tspan>b</svg:tspan></svg:text></svg:svg>"));
     assert_eq!(svg("<svg><!-- License: MIT --></svg>"), Text::AlreadySmall);
     assert_eq!(svg("<!DOCTYPE svg [ <!ENTITY a \"b\"> ]>  <svg/>"), Text::Unclear);
     assert_eq!(svg("<svg   a=\"b"), Text::Unclear);

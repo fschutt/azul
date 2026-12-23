@@ -15,6 +15,8 @@ publish = false
 azlin-contain = { path = "../contain" }
 # The AV1 encoder, without its assembler (that needs nasm to build), and the file around what it makes.
 rav1e = { version = "0.8.1", default-features = false, features = ["threading"] }
+# The threads that rav1e works on. It makes plain ones when it gets none; ours belong to the piece of work of azlin-contain.
+rayon = { version = "1.12", default-features = false }
 avif-serialize = "0.8.9"
 # How different two pictures look to a person.
 ssimulacra2 = { version = "0.5.1", default-features = false }

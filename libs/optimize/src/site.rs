@@ -15,7 +15,10 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Condvar, Mutex, PoisonError,
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -24,6 +27,7 @@ use azlin_sdt::{
     fate::{Failure, Fate, Step, Why},
     hashed::may_hold_hash,
     pack::{processors, side_by_side, step_of, Extra, Keeping, Kept, Optimized, Optimizer, PICTURES},
+    pack_room::Taken,
     pack_walk::Walked,
     pattern::Pattern,
     sitemeta::{Hashed, SiteMeta},
@@ -35,6 +39,7 @@ use azul_crypto::compat::sha256;
 use crate::{
     picture::{self, Form, Forms, Left, NotTried, Wish},
     place::{self, Place},
+    read::pixels_said,
     text::{self, Text},
 };
 
@@ -46,7 +51,9 @@ const NAMES_BYTES: u64 = 64 * 1024 * 1024;
 const TEXT_BYTES: u64 = 4 * 1024 * 1024;
 /// A picture above this is made alone, with all processors: several large ones at once need gigabytes.
 const LARGE_BYTES: u64 = 1024 * 1024;
-/// The forms of one package that are held in memory until it is written.
+/// The pixels that are worked on at the same moment: a pixel takes 48 bytes at the highest point, so all of them two gigabytes.
+const PIXELS_AT_ONCE: usize = 40_000_000;
+/// The forms of one package that are held in memory until it is written, and as much again of the photos without their place.
 const HELD_BYTES: u64 = 512 * 1024 * 1024;
 /// What the kept forms may take on the disk; the ones that were not used the longest go first.
 const KEPT_BYTES: u64 = 1024 * 1024 * 1024;
@@ -126,6 +133,11 @@ fn names_in(text: &[u8], into: &mut HashSet<String>) {
     }
 }
 
+/// Whether a text compares the bytes of a file with a hash.
+fn says_hash(text: &[u8]) -> bool {
+    text.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity")) && text.windows(7).any(|part| [b"sha256-", b"sha384-", b"sha512-"].iter().any(|hash| part.eq_ignore_ascii_case(*hash)))
+}
+
 impl Named {
     fn of(files: &[Walked]) -> SdtResult<Named> {
         let mut named = Named::default();
@@ -143,11 +155,15 @@ impl Named {
             let bytes = read_plain_file(&file.disk, Some(file.len), NAMES_BYTES)?;
             if script {
                 names_in(&bytes, &mut named.scripts);
-                named.hashes |= bytes.windows(9).any(|part| part == b"integrity") && bytes.windows(7).any(|part| part == b"sha384-" || part == b"sha256-" || part == b"sha512-");
+                named.hashes |= says_hash(&bytes);
                 continue;
             }
             names_in(&bytes, &mut named.shown);
             named.tags(&bytes);
+            // An import map, a script in the page or a template says a hash apart from the tag of the file: any name of the page may be meant.
+            if says_hash(&bytes) {
+                names_in(&bytes, &mut named.with_hash);
+            }
             // A page that reads pixels itself.
             if bytes.windows(12).any(|part| part == b"getImageData") {
                 names_in(&bytes, &mut named.scripts);
@@ -258,6 +274,7 @@ fn fate_of_left(left: Left) -> Fate {
         Left::TooLarge => Fate::Left(Why::TooLarge),
         Left::Moves => Fate::Left(Why::Moves),
         Left::Colours => Fate::Left(Why::Colours),
+        Left::Turned => Fate::Left(Why::Turned),
         Left::Stopped => Fate::Failed(Failure::Stopped),
         Left::Memory => Fate::Failed(Failure::Memory),
     }
@@ -306,7 +323,7 @@ impl Smaller {
     }
 
     /// The forms of one picture: the kept ones, or new ones as long as `begun` is not longer ago than a package may take.
-    fn forms(&self, bytes: Vec<u8>, wish: Wish, begun: Instant) -> Looked {
+    fn forms(&self, bytes: Vec<u8>, wish: Wish, at_once: &AtOnce, begun: Instant) -> Looked {
         let name = format!("{}-{}{}", hex(&sha256(&bytes)), picture::MAKER, if wish.loss { "l" } else { "" });
         let mut unkept = Vec::new();
         match self.kept.as_deref().map(|dir| kept(dir, &name)) {
@@ -314,10 +331,10 @@ impl Smaller {
             Some(Err(error)) => unkept.push(error.kind()),
             Some(Ok(None)) | None => {}
         }
-        if begun.elapsed() >= self.time {
-            return Looked { came: Came::NoTime, unkept };
-        }
-        let forms = picture::forms(bytes, wish);
+        // A picture whose first bytes do not say how large it is waits until it is alone.
+        let pixels = pixels_said(&bytes).unwrap_or(PIXELS_AT_ONCE);
+        let forms = at_once.with(pixels, || if begun.elapsed() >= self.time { None } else { Some(picture::forms(bytes, wish)) });
+        let Some(forms) = forms else { return Looked { came: Came::NoTime, unkept } };
         // Where there was no memory there may be some next time.
         if let (Some(dir), false) = (&self.kept, forms == Err(Left::Memory)) {
             if let Err(error) = keep(dir, &name, &forms) {
@@ -332,10 +349,10 @@ impl Smaller {
 static ENDINGS: [&str; 2] = ["avif", "webp"];
 static LOOKED_AT: &str = "seen";
 
-/// What became of a form, in one word; one that was made says its size.
+/// What became of a form, in one word; one that was made says its digest.
 fn word_of(form: &Form) -> String {
     match form {
-        Form::Made(bytes) => format!("made:{}", bytes.len()),
+        Form::Made(bytes) => format!("made:{}", hex(&sha256(bytes))),
         Form::NotSmaller => "not-smaller".to_string(),
         Form::LooksDifferent => "looks-different".to_string(),
         Form::NotTried(NotTried::EachPixelCounts) => "each-pixel-counts".to_string(),
@@ -354,12 +371,13 @@ fn word_of_left(left: Left) -> &'static str {
         Left::TooLarge => "left:too-large",
         Left::Moves => "left:moves",
         Left::Colours => "left:colours",
+        Left::Turned => "left:turned",
         Left::Stopped => "left:stopped",
         Left::Memory => "left:memory",
     }
 }
 
-static LEFTS: [Left; 7] = [Left::Kind, Left::Broken, Left::TooSmall, Left::TooLarge, Left::Moves, Left::Colours, Left::Stopped];
+static LEFTS: [Left; 8] = [Left::Kind, Left::Broken, Left::TooSmall, Left::TooLarge, Left::Moves, Left::Colours, Left::Turned, Left::Stopped];
 
 /// The kept forms. `None`: there are none, or not all of them, and they are made again.
 ///
@@ -378,11 +396,11 @@ fn kept(dir: &Path, name: &str) -> io::Result<Option<Result<Forms, Left>>> {
         [word] => LEFTS.iter().find(|&&left| word_of_left(left) == word).map(|&left| Err(left)),
         [avif, webp] => {
             let form = |word: &str, ending: &str| -> io::Result<Option<Form>> {
-                let Some(size) = word.strip_prefix("made:") else {
+                let Some(digest) = word.strip_prefix("made:") else {
                     // A word that this program does not know is no answer.
                     return Ok([Form::NotSmaller, Form::LooksDifferent, Form::NotTried(NotTried::EachPixelCounts), Form::NotTried(NotTried::HasLoss), Form::NotTried(NotTried::Colours), Form::Refused].into_iter().find(|form| word_of(form) == word));
                 };
-                Ok(there(ending)?.filter(|bytes| size.parse() == Ok(bytes.len())).map(Form::Made))
+                Ok(there(ending)?.filter(|bytes| hex(&sha256(bytes)) == digest).map(Form::Made))
             };
             form(avif, ENDINGS[0])?.zip(form(webp, ENDINGS[1])?).map(|(avif, webp)| Ok(Forms { avif, webp }))
         }
@@ -515,11 +533,54 @@ impl Optimizer for Smaller {
     }
 }
 
-/// What a picture came to: its place, and its forms when they were tried.
+/// What a picture came to.
 struct Photo {
     place: Place,
-    looked: Result<Looked, Why>,
+    /// The ending of each form, and its bytes.
+    forms: Vec<(&'static str, Vec<u8>)>,
+    fate: Fate,
+    unkept: Vec<ErrorKind>,
 }
+
+/// Something that several pictures share: takes a part of it when there is as much.
+fn takes(left: &AtomicU64, bytes: usize) -> Taken {
+    match left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(bytes as u64)) {
+        Ok(_) => Taken::In,
+        Err(_) => Taken::NoRoom,
+    }
+}
+
+/// The pixels that may be worked on at the same moment.
+struct AtOnce {
+    left: Mutex<usize>,
+    back: Condvar,
+}
+
+impl AtOnce {
+    fn new() -> AtOnce {
+        AtOnce { left: Mutex::new(PIXELS_AT_ONCE), back: Condvar::new() }
+    }
+
+    /// Does `work` when there is room for `pixels` more; a picture that is larger than all of it waits until it is alone.
+    fn with<T>(&self, pixels: usize, work: impl FnOnce() -> T) -> T {
+        let need = pixels.min(PIXELS_AT_ONCE);
+        let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+        while *left < need {
+            left = self.back.wait(left).unwrap_or_else(PoisonError::into_inner);
+        }
+        *left -= need;
+        drop(left);
+        let done = work();
+        *self.left.lock().unwrap_or_else(PoisonError::into_inner) += need;
+        self.back.notify_all();
+        done
+    }
+}
+
+/// The files that get other forms; of any other picture only the place goes.
+static WITH_FORMS: [&str; 4] = [".jpg", ".jpeg", ".png", ".webp"];
+/// Pictures that say nothing about a place where a reader looks for one.
+static WITHOUT_NOTES: [&str; 3] = [".gif", ".bmp", ".ico"];
 
 impl Smaller {
     fn pictures(&self, meta: &SiteMeta, files: &[Walked], named: &Named, out: &mut Optimized) -> SdtResult<()> {
@@ -532,65 +593,75 @@ impl Smaller {
         // Photos that may still say where they were taken.
         let mut unclear: Vec<&str> = Vec::new();
         for file in files.iter().filter(|file| step_of(&file.path) == Some(Step::Pictures)) {
-            if !ends(&file.path, &[".jpg", ".jpeg", ".png", ".webp"]) {
-                out.fates.add(Step::Pictures, &file.path, Fate::Left(Why::Kind));
-            } else if file.len > PICTURE_BYTES {
-                out.fates.add(Step::Pictures, &file.path, Fate::Left(Why::TooLarge));
-                unclear.push(&file.path);
-            } else {
+            if file.len <= PICTURE_BYTES {
                 pictures.push(file);
+                continue;
+            }
+            out.fates.add(Step::Pictures, &file.path, Fate::Left(if ends(&file.path, &WITH_FORMS) { Why::TooLarge } else { Why::Kind }));
+            if !ends(&file.path, &WITHOUT_NOTES) {
+                unclear.push(&file.path);
             }
         }
         let processors = processors();
         let progress = Progress { tell: self.tell, begun: Instant::now(), all: pictures.len(), done: AtomicUsize::new(0), said: AtomicU64::new(0) };
+        // What is made is held until the package is written: the forms, and the photos without their place.
+        let (forms_left, photos_left, at_once) = (AtomicU64::new(HELD_BYTES), AtomicU64::new(HELD_BYTES), AtOnce::new());
         let make = |file: &&Walked, threads: usize| -> SdtResult<Photo> {
             let bytes = read_plain_file(&file.disk, Some(file.len), PICTURE_BYTES)?;
-            let place = place::take_out(&bytes);
-            let looked = if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) { Err(Why::Closed) } else { Ok(self.forms(bytes, Wish { loss: named.only_shown(&file.path), threads }, progress.begun)) };
+            let mut place = place::take_out(&bytes);
+            if let Place::TakenOut(clean) | Place::Unclear(Some(clean)) = &place {
+                if takes(&photos_left, clean.len()) == Taken::NoRoom {
+                    place = Place::Unclear(None);
+                }
+            }
+            let mut photo = Photo { place, forms: Vec::new(), fate: Fate::Left(Why::Kind), unkept: Vec::new() };
+            if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) {
+                photo.fate = Fate::Left(Why::Closed);
+            } else if ends(&file.path, &WITH_FORMS) {
+                let looked = self.forms(bytes, Wish { loss: named.only_shown(&file.path), threads }, &at_once, progress.begun);
+                photo.unkept = looked.unkept;
+                photo.fate = match looked.came {
+                    Came::NoTime => Fate::Left(Why::NoTime),
+                    Came::Left(left) => fate_of_left(left),
+                    Came::Forms(forms) => {
+                        let fate = fate_of(&forms);
+                        for (ending, form) in ENDINGS.into_iter().zip([forms.avif, forms.webp]) {
+                            let Form::Made(bytes) = form else { continue };
+                            match takes(&forms_left, bytes.len()) {
+                                Taken::In => photo.forms.push((ending, bytes)),
+                                Taken::NoRoom => {}
+                            }
+                        }
+                        if fate == Fate::Smaller && photo.forms.is_empty() { Fate::Left(Why::NoRoom) } else { fate }
+                    }
+                };
+            }
             progress.one_more();
-            Ok(Photo { place, looked })
+            Ok(photo)
         };
         let (large, small): (Vec<&Walked>, Vec<&Walked>) = pictures.into_iter().partition(|file| file.len > LARGE_BYTES);
         // The small ones are what most pages show, and one large one may take as long as a hundred of them.
         let mut made = side_by_side(&small, processors, |file| make(file, 1));
         made.extend(side_by_side(&large, 1, |file| make(file, processors)));
-        let mut held = 0u64;
         for (file, photo) in small.into_iter().chain(large).zip(made) {
             let photo = photo?;
             match photo.place {
                 Place::NotNamed => {}
-                Place::TakenOut(bytes) if held + file.len <= HELD_BYTES => {
-                    held += file.len;
+                Place::TakenOut(clean) => {
                     out.places += 1;
-                    out.changed.push((file.path.clone(), bytes));
+                    out.changed.push((file.path.clone(), clean));
                 }
-                Place::TakenOut(_) | Place::Unclear => unclear.push(&file.path),
-            }
-            let fate = match photo.looked {
-                Err(why) => Fate::Left(why),
-                Ok(looked) => {
-                    out.unkept.extend(looked.unkept);
-                    match looked.came {
-                        Came::NoTime => Fate::Left(Why::NoTime),
-                        Came::Left(left) => fate_of_left(left),
-                        Came::Forms(forms) => {
-                            let fate = fate_of(&forms);
-                            let (mut made, mut taken) = (0, 0);
-                            for (ending, form) in ENDINGS.iter().zip([forms.avif, forms.webp]) {
-                                let Form::Made(bytes) = form else { continue };
-                                made += 1;
-                                if held + bytes.len() as u64 <= HELD_BYTES {
-                                    held += bytes.len() as u64;
-                                    taken += 1;
-                                    out.files.push(Extra { path: format!("{PICTURES}{ending}{}", file.path), bytes, br: None });
-                                }
-                            }
-                            if made > 0 && taken == 0 { Fate::Left(Why::NoRoom) } else { fate }
-                        }
+                Place::Unclear(clean) => {
+                    unclear.push(&file.path);
+                    if let Some(clean) = clean {
+                        out.places += 1;
+                        out.changed.push((file.path.clone(), clean));
                     }
                 }
-            };
-            out.fates.add(Step::Pictures, &file.path, fate);
+            }
+            out.files.extend(photo.forms.into_iter().map(|(ending, bytes)| Extra { path: format!("{PICTURES}{ending}{}", file.path), bytes, br: None }));
+            out.unkept.extend(photo.unkept);
+            out.fates.add(Step::Pictures, &file.path, photo.fate);
         }
         out.files.sort_by(|a, b| a.path.cmp(&b.path));
         if !unclear.is_empty() {

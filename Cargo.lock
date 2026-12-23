@@ -2116,6 +2116,7 @@ dependencies = [
  "image-webp",
  "png",
  "rav1e",
+ "rayon",
  "ssimulacra2",
  "zune-jpeg",
 ]
