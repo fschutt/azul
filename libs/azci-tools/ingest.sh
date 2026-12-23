@@ -1057,12 +1057,14 @@ def sysroots_of(line):
             os.environ["WASIXCC_SYSROOT_PREFIX"] = before
 
 
-results = []
+results, skipped = [], []
 for t in spec["tools"]:
     if t["get"] == "no" or (wanted and t["name"] not in wanted):
         continue
     if "wasix_program" in t and os.environ.get("AZCI_SKIP_WASIX_PROGRAM"):
-        print(f"== {t['name']} skipped: the toolchain archive of wasix_program rows is pinned for Linux x86_64", flush=True)
+        why = "the toolchain archive of wasix_program rows is pinned for Linux x86_64"
+        print(f"== {t['name']} skipped: {why}", flush=True)
+        skipped.append({"name": t["name"], "version": t["version"], "why": why})
         continue
     print(f"== {t['name']} {t['version']} ({t['get']})", flush=True)
     r = {"name": t["name"], "version": t["version"], "source": t["get"], "ok": False}
@@ -1112,8 +1114,9 @@ for t in spec["tools"]:
     print(json.dumps(r), flush=True)
     results.append(r)
 
-(OUT / "ingest.json").write_text(json.dumps({"wasmer": spec["wasmer"]["version"], "tools": results}, indent=2) + "\n")
+(OUT / "ingest.json").write_text(json.dumps({"wasmer": spec["wasmer"]["version"], "tools": results, "skipped": skipped}, indent=2) + "\n")
 failed = [r["name"] for r in results if not r["ok"]]
-print(f"ingest: {len(results) - len(failed)} ok, {len(failed)} failed {failed}")
-sys.exit(1 if failed else 0)
+print(f"ingest: {len(results) - len(failed)} ok, {len(failed)} failed {failed}, {len(skipped)} skipped {[s['name'] for s in skipped]}")
+# 3 as azci says it: something was left out
+sys.exit(1 if failed else 3 if skipped else 0)
 PY
