@@ -107,11 +107,20 @@ pub fn prepend_for(plan: &Plan) -> Option<String> {
     Some(text)
 }
 
-/// What the command of this version keeps the runner from doing for it, for the log of the app; `None` when all of it is done.
+/// What the commands of this version keep the runner from doing for them, for the log of the app: one line for each that has something.
 #[must_use]
-pub fn left_out(plan: &Plan) -> Option<&'static str> {
-    prepend_for(plan)?;
-    let Some((found, _)) = settings(&plan.run.command, plan).filter(|(found, _)| found.lets_ours_run()) else {
+pub fn left_out(plan: &Plan) -> Vec<String> {
+    if prepend_for(plan).is_none() {
+        return Vec::new();
+    }
+    let server = left_out_of(&plan.run.command, plan).map(str::to_string);
+    let jobs = plan.run.jobs.iter().filter_map(|job| left_out_of(&job.command, plan).map(|what| format!("the job {}: {what}", job.name)));
+    server.into_iter().chain(jobs).collect()
+}
+
+fn left_out_of(command: &[String], plan: &Plan) -> Option<&'static str> {
+    command.first().filter(|word| *word == "php")?;
+    let Some((found, _)) = settings(command, plan).filter(|(found, _)| found.lets_ours_run()) else {
         return Some("the settings of PHP cannot be read here (a settings file outside of the version, PHPRC, an option that is not known) or take get_cfg_var out: mail(), the proxy of file_get_contents() and the questions that are asked ahead are not set up");
     };
     if plan.outside.is_none() {
@@ -214,7 +223,9 @@ impl Settings {
 
     fn sessions(&self, plan: &Plan) -> Sessions {
         // The other folders of the sandbox are the ones of one process.
-        let is_shared = |path: &str| plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. }) && Path::new(path).starts_with(&mount.guest));
+        // `5;/data/sessions` says how many folders deep the files lie.
+        let folder = |path: &str| path.rsplit(';').next().unwrap_or_default().to_string();
+        let is_shared = |path: &str| plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. }) && Path::new(&folder(path)).starts_with(&mount.guest));
         match (&self.session_handler, &self.session_path) {
             (Some(_), _) => Sessions::WhereTheVersionSays,
             (None, Some(path)) if is_shared(path) => Sessions::WhereTheVersionSays,
@@ -251,10 +262,13 @@ impl Settings {
 fn settings(words: &[String], plan: &Plan) -> Option<(Settings, usize)> {
     let options = options(words)?;
     let mut found = Settings::default();
+    // With these two PHP reads more files, and what stands in them wins over the file that a command names.
+    let has = |name: &str| plan.run.env.iter().any(|(have, _)| have == name);
     match options.file {
         File::Ignored => {}
-        File::Usual if plan.run.env.iter().any(|(name, _)| name == "PHPRC" || name == "PHP_INI_SCAN_DIR") => return None,
+        File::Usual if has("PHPRC") || has("PHP_INI_SCAN_DIR") => return None,
         File::Usual => {}
+        File::At(_) if has("PHP_INI_SCAN_DIR") => return None,
         File::At(guest) => {
             // The path is one of the guest: the folder of the version is mounted somewhere in it.
             let guest = Path::new(&plan.run.workdir).join(guest);
@@ -271,6 +285,10 @@ fn settings(words: &[String], plan: &Plan) -> Option<(Settings, usize)> {
     }
     for (name, value) in &options.settings {
         found.take(name, value);
+        if name.trim() == "session.save_path" && found.session_path.is_none() {
+            // An empty word of the command wins over the one of the runner: the sessions stay where each process has its own.
+            found.session_path = Some(String::new());
+        }
     }
     Some((found, options.end))
 }
@@ -282,7 +300,7 @@ enum File {
     #[default]
     Usual,
     At(String),
-    /// `-n`: PHP reads none.
+    /// `-n` and no name: PHP reads none.
     Ignored,
 }
 
@@ -296,12 +314,19 @@ struct Options {
     end: usize,
 }
 
-/// The options of PHP that take a value, and the ones that stand alone, each with its long name. A command of a site needs no other.
-static WITH_VALUE: [(char, &str); 11] = [
-    ('B', "process-begin"), ('c', "php-ini"), ('d', "define"), ('E', "process-end"), ('F', "process-file"), ('f', "file"), ('R', "process-code"), ('r', "run"), ('S', "server"), ('t', "docroot"),
-    ('z', "zend-extension"),
-];
+/// The options of PHP that take a value, and the ones that stand alone, each with its long name. The others are for no command of a site, or they
+/// have the code itself in the command (`-r`): PHP reads no first file for that.
+static WITH_VALUE: [(char, &str); 6] = [('c', "php-ini"), ('d', "define"), ('f', "file"), ('S', "server"), ('t', "docroot"), ('z', "zend-extension")];
 static ALONE: [(char, &str); 7] = [('a', "interactive"), ('C', "no-chdir"), ('e', "profile-info"), ('H', "hide-args"), ('l', "syntax-check"), ('n', "no-php-ini"), ('q', "no-header")];
+
+impl Options {
+    /// The file that a command names is read with `-n` too.
+    fn without_file(&mut self, is_said: bool) {
+        if is_said && self.file == File::Usual {
+            self.file = File::Ignored;
+        }
+    }
+}
 
 /// Reads the words as PHP does: the first one that is no option is the script, and the ones after it are for the script.
 fn options(words: &[String]) -> Option<Options> {
@@ -312,9 +337,7 @@ fn options(words: &[String]) -> Option<Options> {
         let (letter, beside) = if let Some(long) = word.strip_prefix("--") {
             let (name, value) = long.split_once('=').unwrap_or((long, ""));
             if let Some((letter, _)) = ALONE.iter().find(|(_, known)| *known == name) {
-                if *letter == 'n' {
-                    found.file = File::Ignored;
-                }
+                found.without_file(*letter == 'n');
                 continue;
             }
             (WITH_VALUE.iter().find(|(_, known)| *known == name)?.0, value)
@@ -325,9 +348,7 @@ fn options(words: &[String]) -> Option<Options> {
             if !alone.chars().all(|letter| ALONE.iter().any(|(known, _)| *known == letter)) {
                 return None;
             }
-            if alone.contains('n') {
-                found.file = File::Ignored;
-            }
+            found.without_file(alone.contains('n'));
             let Some(at) = at else { continue };
             // Each of these letters is one byte.
             let beside = &letters[at + 1..];
@@ -339,9 +360,9 @@ fn options(words: &[String]) -> Option<Options> {
         } else {
             beside
         };
-        match (letter, &found.file) {
-            ('c', File::Usual | File::At(_)) => found.file = File::At(value.to_string()),
-            ('d', _) => {
+        match letter {
+            'c' => found.file = File::At(value.to_string()),
+            'd' => {
                 let (name, value) = value.split_once('=').unwrap_or((value, "1"));
                 found.settings.push((name.to_string(), value.to_string()));
             }
@@ -362,9 +383,11 @@ fn read_settings(text: &str) -> Settings {
     // What stands under `[PATH=...]` and `[HOST=...]` is for the requests of a web server, and PHP does not take it on a command line.
     let special = |line: &str| line.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("[path") || start.eq_ignore_ascii_case("[host"));
     for line in text.lines().take_while(|line| !special(line)) {
-        if let Some((name, value)) = line.split(';').next().and_then(|line| line.split_once('=')) {
-            found.take(name, value);
-        }
+        let Some((name, value)) = line.split_once('=').filter(|(name, _)| !name.contains(';')) else { continue };
+        // A `;` between quotes begins no remark.
+        let value = value.trim_start();
+        let end = value.strip_prefix('"').and_then(|rest| rest.find('"')).map_or_else(|| value.find(';'), |at| Some(at + 2));
+        found.take(name, &value[..end.unwrap_or(value.len())]);
     }
     found
 }

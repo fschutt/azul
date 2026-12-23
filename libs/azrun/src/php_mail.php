@@ -8,6 +8,7 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
         $door = null;
         $failed = static function (string $why) use (&$door): bool {
             if (is_resource($door)) {
+                @fwrite($door, "QUIT\r\n");
                 fclose($door);
             }
             trigger_error("mail(): $why", E_USER_WARNING);
@@ -18,8 +19,9 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
         // The addresses of a list such as `Ada <ada@example.org>, "Bob, B." <bob@example.org>`, without quoted names, comments and the names of groups.
         $addresses = static function (string $list): array {
             $plain = preg_replace(['/"(?:[^"\\\\]|\\\\.)*"|(\((?:[^()\\\\]|\\\\.|(?1))*\))/s', '/(^|[,;])[^<>@,;:]*:/'], ['', '$1'], $list);
-            $parts = array_map(static fn (string $part): string => trim(preg_match('/<([^<>]*)>/', $part, $in) === 1 ? $in[1] : $part), preg_split('/[,;]/', (string) $plain));
-            return array_filter($parts, static fn (string $address): bool => $address !== '');
+            // What cannot be read stays in the list as it is: it is no address, and the mail goes to nobody then.
+            $parts = array_filter(array_map('trim', preg_split('/[,;]/', $plain ?? '?')), static fn (string $part): bool => $part !== '');
+            return array_map(static fn (string $part): string => preg_match('/^[^<>]*<([^<>]*)>$/D', $part, $in) === 1 ? trim($in[1]) : $part, $parts);
         };
 
         if (is_array($additional_headers)) {
@@ -55,7 +57,7 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
             return $failed('No recipient has an address');
         }
         // All of them or nobody: an app hears one answer for the whole mail.
-        if (preg_grep('/^[^\x00-\x20\x7f@]+@[^\x00-\x20\x7f@]+$/D', $recipients, PREG_GREP_INVERT) !== []) {
+        if (preg_grep('/^[^\x00-\x20\x7f@<>]+@[^\x00-\x20\x7f@<>]+$/D', $recipients, PREG_GREP_INVERT) !== []) {
             return $failed('One of the recipients is no address');
         }
         if (!function_exists('stream_socket_client')) {

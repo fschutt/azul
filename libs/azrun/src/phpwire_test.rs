@@ -192,7 +192,7 @@ fn every_php_app_sends_its_mail_through_the_door() {
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(words.contains("--env SMTP_HOST=127.0.0.1") && words.contains("--env SMTP_PORT=20010") && words.contains("--env SMTP_USER=v1"), "{words}");
     assert!(words.contains("-c /app/azrun.ini -S 127.0.0.1:20001 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=mail -d azl.mail=1 /app/router.php"), "{words}");
-    assert_eq!(left_out(&plan), None);
+    assert_eq!(left_out(&plan), Vec::<String>::new());
     assert!(!words.contains("password-of-the-door") && env.contains("SMTP_PASSWORD=\"password-of-the-door\""), "{words}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/SMTP_PASSWORD")).unwrap(), "password-of-the-door");
     let text = prepend_for(&plan).unwrap();
@@ -223,7 +223,7 @@ fn the_functions_that_a_version_takes_out_stay_out() {
     let own = words("disable_functions = exec\n", &["php", "-c", "/app/azrun.ini", "-d", "disable_functions=system", "x.php"]);
     assert!(own.contains("-d disable_functions=system -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=system,mail -d azl.mail=1 x.php"), "{own}");
     let own = words("", &["php", "-ddisable_functions=mail", "x.php"]);
-    let said = |ini: &str| left_out(&with_mail(scratch.path(), ini)).unwrap_or("nothing");
+    let said = |ini: &str| left_out(&with_mail(scratch.path(), ini)).join("; ");
     assert!(said("disable_functions = mail\n").contains("has mail") && said("disable_functions = \"${MORE}\"\n").contains("cannot be read here"), "the log says why there is no mail()");
     assert!(own.contains("-ddisable_functions=mail -d auto_prepend_file=/run/secrets/azl-prepend.php x.php") && !own.contains("azl.mail"), "{own}");
 }
@@ -248,21 +248,25 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
     for unknown in [&["php", "-c", "/etc/php.ini", "x.php"][..], &["php", "--what", "x.php"], &["php", "-d", "disable_functions=get_cfg_var", "x.php"], &["php", "-d", "auto_prepend_file=/app/a\"b.php", "x.php"]] {
         assert!(!words(&plan, unknown).contains("azl-prepend.php"), "{unknown:?}");
         plan.run.command = unknown.iter().map(|word| (*word).to_string()).collect();
-        assert!(left_out(&plan).unwrap().starts_with("the settings of PHP cannot be read here"));
+        assert!(left_out(&plan)[0].starts_with("the settings of PHP cannot be read here"));
     }
     plan.run.env.push(("PHPRC".to_string(), "/app/conf".to_string()));
     assert!(!words(&plan, &["php", "x.php"]).contains("azl-prepend.php") && words(&plan, &["php", "-n", "x.php"]).contains("azl-prepend.php"));
+    assert!(words(&plan, &["php", "-n", "-c", "/app/azrun.ini", "x.php"]).contains("of the file.php"), "PHP reads the file that is named, with -n too");
+    plan.run.env.push(("PHP_INI_SCAN_DIR".to_string(), "/app/conf".to_string()));
+    assert!(!words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("azl-prepend.php"), "the files of that folder win over it");
 }
 
 #[test]
 fn the_words_of_a_command_are_read_as_php_reads_them() {
-    let read = |words: &[&str]| options(&words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>());
+    let read = |words: &[&str]| super::options(&words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>());
     let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
     let all = read(&["php", "-qn", "-c", "a.ini", "-t", "-d", "-da=1", "-d=b=2", "-d", "c", "script.php", "-d", "e=5"]).unwrap();
-    assert_eq!(all, Options { file: File::Ignored, settings: vec![pair("a", "1"), pair("b", "2"), pair("c", "1")], end: 10 }, "-d is the folder of -t here, and what follows the script is for the script");
-    assert_eq!(read(&["php", "--php-ini=/app/x.ini", "--", "-d", "a=1"]).unwrap(), Options { file: File::At("/app/x.ini".to_string()), settings: Vec::new(), end: 2 });
-    assert_eq!(read(&["php"]).unwrap(), Options { end: 1, ..Options::default() });
-    for unknown in [&["php", "-x"][..], &["php", "-d"], &["php", "--server"], &["php", "--rf", "mail"]] {
+    assert_eq!(all, super::Options { file: File::At("a.ini".to_string()), settings: vec![pair("a", "1"), pair("b", "2"), pair("c", "1")], end: 10 }, "-d is the folder of -t here, and what follows the script is for the script");
+    assert_eq!(read(&["php", "--php-ini=/app/x.ini", "--", "-d", "a=1"]).unwrap(), super::Options { file: File::At("/app/x.ini".to_string()), settings: Vec::new(), end: 2 });
+    assert_eq!(read(&["php"]).unwrap(), super::Options { end: 1, ..super::Options::default() });
+    assert_eq!(read(&["php", "-n"]).unwrap().file, File::Ignored);
+    for unknown in [&["php", "-x"][..], &["php", "-r", "echo 1;"], &["php", "-d"], &["php", "--server"], &["php", "--rf", "mail"]] {
         assert_eq!(read(unknown), None, "{unknown:?}");
     }
 }
@@ -331,6 +335,7 @@ fn only_an_app_that_says_so_and_is_on_the_database_of_the_relay_may_have_workers
     let may = |ini: &str| may_have_workers(&plan_in(&scratch.path().join("sessions"), Processes::Several, ini));
     assert!(!may("open_basedir = /app:/data\n"));
     assert!(may("open_basedir = /app:/data\nsession.save_path = /data/db/sessions\n"));
+    assert!(may("session.save_path = \"5;/data/db/sessions\" ; deep\n"));
     assert!(!may("session.save_path = /tmp\n") && !may("session.save_path = /data/dbs\n"), "a folder that each process has for itself");
     let files = "session.save_handler = files\n";
     assert!(!may(&format!("open_basedir = /app:/data\n{files}")), "files, and nobody says where");
@@ -350,7 +355,7 @@ fn an_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     for part in ["DB_ENGINE", "wp-config", "phpmailer", "set_error_handler", "define(", "THE_", "NAMES_WITH"] {
         assert!(!text.contains(part), "{part} is for another app, or was not filled in: {text}");
     }
-    assert_eq!(left_out(&plan), None);
+    assert_eq!(left_out(&plan), Vec::<String>::new());
     plan.relay = None;
     assert_eq!(prepend_for(&plan), None, "no database behind a relay, and no way out");
     plan.run.command[0] = "node".to_string();
