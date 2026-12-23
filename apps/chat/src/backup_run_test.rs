@@ -117,7 +117,8 @@ fn a_restore_says_what_it_could_not_read() {
     assert_eq!(s.notice, "Restored 1 conversations and 2 messages.");
     // a cut upload
     std::fs::write(dir.path().join("drive/chat").join(room()).join("dev-b/00000002.seg"), b"cut").unwrap();
-    let mut s = app(&TempDir::new("chat-restore-cut"));
+    let fresh = TempDir::new("chat-restore-cut");
+    let mut s = app(&fresh);
     assert_eq!(done(&mut s, reply(Work::Restore, found(&drive))), Some(Restored::Partly { spaces: 1, records: 1, pieces: 1, others: 0 }));
     assert_eq!(s.notice, "Restored 1 conversations and 1 messages. 1 piece could not be read.");
 }
