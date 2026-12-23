@@ -1,5 +1,8 @@
 use super::*;
-use crate::scratch::{Held, Scratch};
+use crate::{
+    refusal::Refusal,
+    scratch::{Held, Scratch},
+};
 
 fn store_in(name: &str) -> Held<Store> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-away-{name}-{}", std::process::id()));

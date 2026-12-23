@@ -420,7 +420,7 @@ pub fn pong_part(home: &Home, me: &str) -> Value {
 pub fn status_lines(home: &Home) -> Vec<String> {
     let mut lines = Vec::new();
     let state = State::load(home);
-    match (load(home), &state) {
+    match (&load(home), &state) {
         (Ok(Some(signed)), Ok(state)) => lines.push(format!("follows version {} since {}", signed.record.epoch, crate::clock::iso_time(state.since * 1000))),
         (Ok(None), Ok(_)) => lines.push("the defaults (the owner of the network made none)".to_string()),
         (Err(why), _) | (Ok(_), Err(why)) => lines.push(format!("no job runs here: {why}")),
