@@ -4,8 +4,8 @@ use azul_storage::{
     keyring::{CountingKeyring, KeyringStore},
     testing::TempDir,
 };
+use azproxy::outcome::{Answer, Cause, Left, Net, Reason, Sent};
 use azworkspace_core::{
-    connect::NO_OWNER_KEY,
     databases::{DbAccess, Engine},
     databases_backend::{AuditFormat, BindPlan, DatabasesBackend, DatabasesError, StatementState},
     secret_stores::Zeroizing,
@@ -30,24 +30,33 @@ fn bench(name: &str) -> (TempDir, Arc<CountingKeyring>, AzproxyDatabases) {
 }
 
 #[test]
-fn exit_codes_and_owner_key_errors_map_cleanly() {
+fn a_command_that_ended_by_itself_says_why() {
     assert_eq!(map_error(&ran(75, "", "connection refused")), DatabasesError::Unreachable);
-    match map_error(&ran(1, "", "no owner key in keyring")) {
-        DatabasesError::Refused(words) => assert_eq!(words.key, NO_OWNER_KEY),
-        other => panic!("{other:?}"),
-    }
     assert_eq!(map_error(&ran(64, "", "bad argument")), DatabasesError::Failed("bad argument".to_string()));
 }
 
 const HOST: &str = "wp.azlin.io";
 
-/// What `azproxy relay ... --json --proxy NAME` prints for its one server.
-fn answer(name: &str, answer: &str) -> (String, Result<serde_json::Value, DatabasesError>) {
-    (name.to_string(), answer_of(&ran(0, &format!(r#"[{{"proxy":"{name}","answer":{answer},"error":null}}]"#), "")))
+/// A server that did it, with what `azproxy relay ... --json --proxy NAME` prints for it.
+fn answer(name: &str, did: &str) -> (String, Answer<serde_json::Value>) {
+    let printed = format!(r#"{{"end":"done","exit":0,"servers":[{{"server":"{name}","state":"done","did":{did}}}]}}"#);
+    (name.to_string(), answer_of(&Ran { rows: vec![(name.to_string(), Answer::Done(()))], ..ran(0, &printed, "") }))
 }
 
-fn failed(name: &str, status: i32, error: &str) -> (String, Result<serde_json::Value, DatabasesError>) {
-    (name.to_string(), answer_of(&ran(status, &format!(r#"[{{"proxy":"{name}","answer":null,"error":"{error}"}}]"#), "exit")))
+fn why(text: &str) -> Reason {
+    Reason::new(Cause::Unlisted("x".to_string()), text)
+}
+
+fn failed(name: &str, text: &str) -> (String, Answer<serde_json::Value>) {
+    (name.to_string(), Answer::Failed(why(text)))
+}
+
+fn away(name: &str) -> (String, Answer<serde_json::Value>) {
+    (name.to_string(), Answer::NoAnswer { sent: Sent::No, reason: Reason::new(Cause::Net(Net::Unreachable), "no connection") })
+}
+
+fn lost(name: &str) -> (String, Answer<serde_json::Value>) {
+    (name.to_string(), Answer::NoAnswer { sent: Sent::Maybe, reason: Reason::new(Cause::Net(Net::LinkLost), "the line broke") })
 }
 
 /// The commands of the relay run on a server, and refuse a call that names none: "say which server: --proxy NAME or --network NAME".
@@ -97,18 +106,45 @@ fn a_change_goes_to_the_servers_of_every_network_and_names_the_ones_that_say_not
 
 #[test]
 fn a_change_that_a_server_missed_is_said_with_its_name() {
-    let done = delivery_of(vec![answer("web1", r#"{"ok":true}"#), failed("web2", 1, "the disk is full")]).unwrap();
+    let done = delivery_of(vec![answer("web1", r#"{"ok":true}"#), failed("web2", "the disk is full")]).unwrap();
     assert_eq!((done.done, done.missed), (vec!["web1".to_string()], vec!["web2".to_string()]));
-    assert_eq!(delivery_of(vec![failed("web1", 1, "the disk is full")]), Err(DatabasesError::Failed("the disk is full".to_string())));
+    assert_eq!(delivery_of(vec![failed("web1", "the disk is full")]), Err(DatabasesError::Failed("the disk is full".to_string())));
     assert_eq!(all_of(vec![answer("web1", "true"), answer("web2", "true")]), Ok(()));
-    match all_of(vec![answer("web1", "true"), failed("web2", 75, "no connection")]) {
+    match all_of(vec![answer("web1", "true"), away("web2")]) {
         Err(DatabasesError::Refused(words)) => assert_eq!((words.key.as_str(), words.to_string().contains("web2")), ("azworkspace-databases-missed", true)),
         other => panic!("{other:?}"),
     }
-    assert_eq!(all_of(vec![failed("web1", 75, "no connection")]), Err(DatabasesError::Unreachable));
-    // `set --secret` prints a line and no JSON
-    assert_eq!(answer_of(&ran(0, "web1: secret DB_URL written\n", "")), Ok(serde_json::Value::Null));
-    assert_eq!(answer_of(&ran(1, "web1: failed\n", "exit 1")), Err(DatabasesError::Failed("exit 1".to_string())));
+    assert_eq!(all_of(vec![away("web1")]), Err(DatabasesError::Unreachable));
+    // a command that never asked the server, and an answer that is not in the output
+    assert!(matches!(answer_of(&ran(1, "", "exit 1")), Answer::NotAsked(reason) if reason.text == "exit 1"));
+    let cut = Ran { rows: vec![("web1".to_string(), Answer::Done(()))], ..ran(0, r#"{"end":"done","ser"#, "") };
+    assert!(matches!(answer_of(&cut), Answer::NotKnown(_)));
+}
+
+/// The stop of a statement, or a new password, on a server whose line broke: nobody may read that it is not there, nor that it is.
+#[test]
+fn a_change_that_may_have_arrived_is_neither_taken_nor_missed() {
+    let key = |answers| match all_of(answers) {
+        Err(DatabasesError::Refused(words)) => words.key,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(key(vec![answer("web1", "true"), lost("web2")]), "azworkspace-databases-unsure");
+    assert_eq!(key(vec![lost("web1")]), "azworkspace-databases-unsure");
+    let open = Answer::Partly { did: serde_json::json!(true), left: vec![Left::Open(why("the password may be one of the secrets that stay"))] };
+    assert_eq!(key(vec![("web1".to_string(), open)]), "azworkspace-databases-unsure");
+    match delivery_of(vec![lost("web1"), failed("web2", "the disk is full")]) {
+        Err(DatabasesError::Refused(words)) => assert_eq!(words.key, "azworkspace-databases-unsure"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Statements that do not run stand beside the light of a database that answers.
+#[test]
+fn a_database_that_answers_and_refuses_statements_says_so() {
+    let did = serde_json::json!({ "host": HOST, "alias": "main", "ok": true, "engine": "mysql", "latency_ms": 9, "message": null, "note": "a right too many" });
+    let partly = ("web2".to_string(), Answer::Partly { did, left: vec![Left::Undone(why("1 of the approved statements do not run"))] });
+    let health = worst_of(HOST, "main", vec![answer("web1", &format!(r#"{{"host":"{HOST}","alias":"main","ok":true,"engine":"mysql","latency_ms":9,"message":null}}"#)), partly]).unwrap();
+    assert!(health.ok && health.note.as_deref() == Some("web2: 1 of the approved statements do not run"), "{health:?}");
 }
 
 #[test]
@@ -116,18 +152,20 @@ fn a_database_is_reached_when_every_server_reaches_it() {
     let good = |name: &str, ms: u32| answer(name, &format!(r#"{{"host":"{HOST}","alias":"main","ok":true,"engine":"mysql","latency_ms":{ms},"message":null}}"#));
     let health = worst_of(HOST, "main", vec![good("web1", 9), good("web2", 20)]).unwrap();
     assert_eq!((health.ok, health.latency_ms), (true, Some(9)));
-    let bad = answer("web2", &format!(r#"{{"host":"{HOST}","alias":"main","ok":false,"engine":"mysql","latency_ms":3,"message":"access denied"}}"#));
+    let did = serde_json::json!({ "host": HOST, "alias": "main", "ok": false, "engine": "mysql", "latency_ms": 3, "message": "access denied" });
+    let bad = ("web2".to_string(), Answer::Partly { did, left: vec![Left::Undone(why("access denied"))] });
     let health = worst_of(HOST, "main", vec![good("web1", 9), bad.clone()]).unwrap();
     assert_eq!((health.ok, health.message.as_deref()), (false, Some("web2: access denied")));
     assert_eq!(worst_of(HOST, "main", vec![bad]).unwrap().message.as_deref(), Some("access denied"));
-    assert!(!worst_of(HOST, "main", vec![good("web1", 9), failed("web2", 75, "no connection")]).unwrap().ok);
-    assert_eq!(worst_of(HOST, "main", vec![failed("web1", 75, "no connection")]), Err(DatabasesError::Unreachable));
+    assert!(!worst_of(HOST, "main", vec![good("web1", 9), away("web2")]).unwrap().ok);
+    assert_eq!(worst_of(HOST, "main", vec![away("web1")]), Err(DatabasesError::Unreachable));
 }
 
 #[test]
 fn the_answers_of_a_server_are_read_as_the_relay_writes_them() {
-    let rows = parse_statements(first_of(vec![failed("web1", 1, "busy"), answer("web2", r#"{"statements":[{"id":"s1","handle":"az_list","name":"list","alias":"main","kind":"select","params":0,"state":"approved","hits":0}]}"#)]).unwrap()).unwrap();
-    assert_eq!((rows.len(), rows[0].id.as_str(), rows[0].state), (1, "s1", StatementState::Approved));
+    let rows = parse_statements(first_of(vec![failed("web1", "busy"), answer("web2", r#"{"ok":true,"statements":[{"id":"s1","handle":"az_list","name":"list","alias":"main","kind":"select","params":0,"state":"approved","hits":0},{"id":"s2","handle":"az_old","name":"old","alias":"main","kind":"select","params":3,"state":"refused","why":"says it takes 3 values","hits":0}]}"#)]).unwrap()).unwrap();
+    assert_eq!((rows.len(), rows[0].id.as_str(), rows[0].state), (2, "s1", StatementState::Approved));
+    assert_eq!(rows[1].state, StatementState::Refused, "one that the list leaves out hides no other");
     assert!(matches!(parse_statements(serde_json::json!({})), Err(DatabasesError::Failed(_))));
     let audit = parse_audit(serde_json::json!({ "chain_intact_up_to": 3, "broken_at": null, "entries": [{ "seq": 3, "at": 100, "action": "query", "alias": "main", "statement_id": "s1", "actor": "relay", "outcome": "ok", "reason": null, "rows": 2, "prev_hash": "aa", "hash": "bb" }] })).unwrap();
     assert_eq!((audit.chain_intact_up_to, audit.broken_at, audit.entries.len()), (Some(3), None, 1));

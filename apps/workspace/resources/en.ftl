@@ -4244,6 +4244,7 @@ azworkspace-databases-access-ro = Read-only
 azworkspace-databases-access-rw = Read-write
 azworkspace-databases-alias-invalid = Enter an alias using letters, digits, _ or - (up to 40 characters, not starting with -).
 azworkspace-databases-audit = Audit
+azworkspace-databases-unsure = It is not known whether { $servers } took the change. Try again.
 azworkspace-databases-unbind = Unbind
 azworkspace-databases-unbind-ask = { $host } no longer uses { $name }. Its servers forget the address and the password, and the app goes back to its own SQLite file. The database stays at its provider.
 azworkspace-databases-done-unbind = { $host } no longer uses the database.
@@ -4341,6 +4342,7 @@ azworkspace-databases-stmt-disabled = Disabled
 azworkspace-databases-stmt-disabled-done = Statement disabled
 azworkspace-databases-stmt-meta = { $alias } · { $kind } · { $hits } hits
 azworkspace-databases-stmt-pending = Pending
+azworkspace-databases-stmt-refused = Refused
 
 # One site: Monitor, Versions, Health
 azworkspace-view-site-visitors = Visitors

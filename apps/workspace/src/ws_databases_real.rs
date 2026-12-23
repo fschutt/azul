@@ -8,8 +8,8 @@
 //!
 //! The relay of a website runs on its servers: each call finds them (`azproxy site list`) and names one after the other.
 
+use azproxy::outcome::{Answer, Cause, Left, Net, Reason, Sent};
 use azworkspace_core::{
-    connect::NO_OWNER_KEY,
     databases::{read_address, valid_alias, valid_secret_name, valid_site_host},
     databases_backend::{
         AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow,
@@ -42,7 +42,7 @@ pub(crate) struct AzproxyDatabases {
 }
 
 /// What each server answered to a call, by its name.
-type Answers = Vec<(String, Result<Value, DatabasesError>)>;
+type Answers = Vec<(String, Answer<Value>)>;
 
 /// What came back from the servers of a website.
 struct Told {
@@ -91,7 +91,8 @@ impl AzproxyDatabases {
         Ok(match reach {
             Reach::Look | Reach::Change => Told { answers, silent: found.silent },
             Reach::TakeBack => {
-                answers.extend(found.silent.into_iter().map(|name| (name, Err(DatabasesError::Unreachable))));
+                let silent = |name: String| (name, Answer::NoAnswer { sent: Sent::No, reason: Reason::new(Cause::Net(Net::Unreachable), "it did not say which websites it has") });
+                answers.extend(found.silent.into_iter().map(silent));
                 Told { answers, silent: Vec::new() }
             }
         })
@@ -170,66 +171,91 @@ pub(crate) fn serving(json: &[u8], host: &str, name: &str) -> Option<Vec<String>
     Some(proxies.iter().filter(|proxy| has(proxy) || !answers(proxy)).filter_map(|proxy| proxy.get("name")?.as_str().map(str::to_string)).collect())
 }
 
-/// The answer of the one server a command was for: `[{"proxy": NAME, "answer": ..., "error": ...}]`, or what the command said without
-/// JSON (`set --secret` has none).
-pub(crate) fn answer_of(ran: &Ran) -> Result<Value, DatabasesError> {
-    let row = serde_json::from_slice::<Value>(&ran.out).ok().and_then(|value| match value {
-        Value::Array(rows) => rows.into_iter().next(),
-        _ => None,
-    });
-    match row {
-        Some(row) if row.get("answer").is_some_and(|answer| !answer.is_null()) => Ok(row["answer"].clone()),
-        Some(row) if ran.status != TRY_LATER => Err(DatabasesError::Failed(row.get("error").and_then(Value::as_str).unwrap_or("no answer").to_string())),
-        _ if ran.status == 0 => Ok(Value::Null),
-        _ => Err(map_error(ran)),
+/// The answer of the one server a command was for. A command that ended before it asked the server has no row for it.
+pub(crate) fn answer_of(ran: &Ran) -> Answer<Value> {
+    ran.said().into_iter().next().map_or_else(|| Answer::NotAsked(Reason::new(Cause::Unlisted("command-ended".to_string()), ran.why.clone())), |(_, answer)| answer)
+}
+
+/// What is wrong with the answer of one server; `None` when it did all of it.
+fn error_of(server: &str, answer: &Answer<Value>) -> Option<DatabasesError> {
+    let unsure = || Some(DatabasesError::Refused(Words::new("azworkspace-databases-unsure").arg("servers", server)));
+    match answer {
+        Answer::Done(_) => None,
+        Answer::Partly { left, .. } if left.iter().any(|part| matches!(part, Left::Open(_))) => unsure(),
+        Answer::Partly { left, .. } => Some(DatabasesError::Failed(texts_of(left))),
+        Answer::NoAnswer { sent: Sent::No, .. } => Some(DatabasesError::Unreachable),
+        Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => unsure(),
+        Answer::Refused(reason) | Answer::Failed(reason) | Answer::NotAsked(reason) => Some(DatabasesError::Failed(reason.text.clone())),
     }
 }
 
-/// Whether every server took a change. When some did and some did not, the ones that did not are named.
+fn texts_of(left: &[Left]) -> String {
+    left.iter().map(|part| part.reason().text.as_str()).collect::<Vec<_>>().join("; ")
+}
+
+/// Whether nobody knows if the server has the change.
+fn is_unsure(answer: &Answer<Value>) -> bool {
+    match answer {
+        Answer::Partly { left, .. } => left.iter().any(|part| matches!(part, Left::Open(_))),
+        Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => true,
+        Answer::Done(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NotAsked(_) => false,
+    }
+}
+
+/// Whether every server took a change. The ones that did not are named, and so are the ones of which nobody knows it.
 pub(crate) fn all_of(answers: Answers) -> Result<(), DatabasesError> {
     let count = answers.len();
-    let failed: Vec<(String, DatabasesError)> = answers.into_iter().filter_map(|(server, answer)| Some((server, answer.err()?))).collect();
-    if failed.is_empty() {
-        return Ok(());
+    let not_done: Vec<(String, Answer<Value>)> = answers.into_iter().filter(|(server, answer)| error_of(server, answer).is_some()).collect();
+    let Some((first, why)) = not_done.first() else { return Ok(()) };
+    let names = || not_done.iter().map(|(server, _)| server.as_str()).collect::<Vec<_>>().join(", ");
+    if not_done.iter().any(|(_, answer)| is_unsure(answer)) {
+        return Err(DatabasesError::Refused(Words::new("azworkspace-databases-unsure").arg("servers", names())));
     }
-    if failed.len() == count {
-        return Err(failed.into_iter().next().map_or(DatabasesError::Unreachable, |(_, error)| error));
+    match error_of(first, why) {
+        Some(error) if not_done.len() == count => Err(error),
+        Some(_) | None => Err(DatabasesError::Refused(Words::new("azworkspace-databases-missed").arg("servers", names()))),
     }
-    let names: Vec<String> = failed.into_iter().map(|(server, _)| server).collect();
-    Err(DatabasesError::Refused(Words::new("azworkspace-databases-missed").arg("servers", names.join(", "))))
 }
 
 /// The answer of the first server that gave one: the same for every server (the statements), or the log of that server.
 pub(crate) fn first_of(answers: Answers) -> Result<Value, DatabasesError> {
     let mut why = DatabasesError::Unreachable;
-    for (_, answer) in answers {
-        match answer {
-            Ok(value) => return Ok(value),
-            Err(error) => why = error,
+    for (server, answer) in answers {
+        let error = error_of(&server, &answer);
+        match (answer, error) {
+            // A log that somebody changed is shown, with the place where.
+            (Answer::Done(value) | Answer::Partly { did: value, .. }, _) => return Ok(value),
+            (_, error) => why = error.unwrap_or(why),
         }
     }
     Err(why)
 }
 
-/// The health of a database that every server of the website has to reach: the first server that does not reach it says why.
+/// The health of a database that every server of the website has to reach: the first server that does not reach it says why. What does not run
+/// with a database that answers stands in the note.
 pub(crate) fn worst_of(host: &str, alias: &str, answers: Answers) -> Result<DbHealth, DatabasesError> {
     let several = answers.len() > 1;
-    let mut good = None;
+    let mut good: Option<DbHealth> = None;
     for (server, answer) in answers {
-        let bad = |message: String| DbHealth { host: host.to_string(), alias: alias.to_string(), ok: false, engine: None, latency_ms: None, note: None, message: Some(if several { format!("{server}: {message}") } else { message }) };
-        match answer {
-            Ok(value) => {
-                let mut health: DbHealth = serde_json::from_value(value).map_err(|error| DatabasesError::Failed(format!("relay check: {error}")))?;
-                cap_text(&mut health.message);
-                cap_text(&mut health.note);
-                if !health.ok {
-                    return Ok(bad(health.message.unwrap_or_default()));
-                }
-                good.get_or_insert(health);
-            }
-            Err(error) if !several => return Err(error),
-            Err(error) => return Ok(bad(error.to_string())),
+        let named = |message: String| if several { format!("{server}: {message}") } else { message };
+        let bad = |message: String| DbHealth { host: host.to_string(), alias: alias.to_string(), ok: false, engine: None, latency_ms: None, note: None, message: Some(named(message)) };
+        let error = error_of(&server, &answer);
+        let (value, more) = match (answer, error) {
+            (Answer::Done(value), _) => (value, None),
+            (Answer::Partly { did, left }, _) => (did, Some(named(texts_of(&left)))),
+            (_, Some(error)) if !several => return Err(error),
+            (_, error) => return Ok(bad(error.map_or_else(String::new, |error| error.to_string()))),
+        };
+        let mut health: DbHealth = serde_json::from_value(value).map_err(|error| DatabasesError::Failed(format!("relay check: {error}")))?;
+        cap_text(&mut health.message);
+        if !health.ok {
+            return Ok(bad(health.message.unwrap_or_default()));
         }
+        let shown = good.get_or_insert(health);
+        if let Some(more) = more {
+            shown.note = Some(shown.note.take().map_or(more.clone(), |note| format!("{note}; {more}")));
+        }
+        cap_text(&mut shown.note);
     }
     good.ok_or(DatabasesError::Unreachable)
 }
@@ -242,33 +268,26 @@ fn cap_text(text: &mut Option<String>) {
     }
 }
 
-/// Maps a non-zero `azproxy` exit status into a [`DatabasesError`].
+/// Why a command of azproxy ended that asks no server by itself, or has no row for one.
 pub(crate) fn map_error(ran: &Ran) -> DatabasesError {
     if ran.status == TRY_LATER {
         return DatabasesError::Unreachable;
     }
-    let lower = ran.why.to_ascii_lowercase();
-    if lower.contains("no owner key") || lower.contains("owner-key") {
-        return DatabasesError::Refused(Words::new(NO_OWNER_KEY));
-    }
     DatabasesError::Failed(ran.why.clone())
 }
 
-/// Which servers took a binding.
+/// Which servers took a binding. When none did, why: not known before not reached.
 pub(crate) fn delivery_of(answers: Answers) -> Result<DbDelivery, DatabasesError> {
     let mut delivery = DbDelivery::default();
-    let mut why = DatabasesError::Unreachable;
+    let nobody = all_of(answers.clone());
     for (server, answer) in answers {
-        match answer {
-            Ok(_) => delivery.done.push(server),
-            Err(error) => {
-                delivery.missed.push(server);
-                why = error;
-            }
+        match error_of(&server, &answer) {
+            None => delivery.done.push(server),
+            Some(_) => delivery.missed.push(server),
         }
     }
     if delivery.done.is_empty() {
-        return Err(why);
+        return Err(nobody.err().unwrap_or(DatabasesError::Unreachable));
     }
     Ok(delivery)
 }
@@ -396,12 +415,19 @@ impl DatabasesBackend for AzproxyDatabases {
         }
         // every server has a log of its own: one that is broken is the answer
         let mut intact = None;
-        for (_, answer) in self.on_each(host, Reach::Look, &BindPlan::audit_verify_args(host), None)?.answers {
-            let verify = parse_audit_verify(answer?)?;
-            if !verify.ok {
-                return Ok(verify);
+        for (server, answer) in self.on_each(host, Reach::Look, &BindPlan::audit_verify_args(host), None)?.answers {
+            let error = error_of(&server, &answer);
+            match (answer, error) {
+                (Answer::Partly { did, .. }, _) => return parse_audit_verify(did),
+                (Answer::Done(value), _) => {
+                    let verify = parse_audit_verify(value)?;
+                    if !verify.ok {
+                        return Ok(verify);
+                    }
+                    intact.get_or_insert(verify);
+                }
+                (_, error) => return Err(error.unwrap_or(DatabasesError::Unreachable)),
             }
-            intact.get_or_insert(verify);
         }
         intact.ok_or(DatabasesError::Unreachable)
     }
