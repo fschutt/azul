@@ -7,7 +7,7 @@ use std::{
 use super::*;
 use crate::{
     fault::Odd,
-    help::{id, me, me_with, member_if},
+    help::{id, me, me_with, member_if, place},
     link::answer,
 };
 
@@ -32,7 +32,7 @@ impl There {
             for stream in listener.incoming() {
                 let (me, asked, mood, member) = (Arc::clone(&me), Arc::clone(&asked), Arc::clone(&mood), Arc::clone(&member));
                 thread::spawn(move || {
-                    let Ok(mut link) = answer(&me, stream.unwrap(), Vec::new(), Instant::now() + HANDSHAKE_TIME) else { return };
+                    let Ok(mut link) = answer(&me, place(), stream.unwrap(), Vec::new()) else { return };
                     drop(link.serve(ANSWERER_WAITS, &mut |link, question| {
                         asked.fetch_add(1, Ordering::SeqCst);
                         match mood.load(Ordering::SeqCst) {

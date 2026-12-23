@@ -82,7 +82,7 @@ impl fmt::Display for Fault {
             Fault::MemberNotKnown => out.write_str("the list of servers cannot be read here, so nobody is let in"),
             Fault::OtherServer => out.write_str("another server is at this address than the list names"),
             Fault::NoProof(why) => why.fmt(out),
-            Fault::TurnedAway => out.write_str("the other server let this one not in: its list does not name it"),
+            Fault::TurnedAway => out.write_str("the other server did not let this one in: its list may not name it, or it cannot read its list"),
             Fault::OtherVersion => out.write_str("the other side speaks another protocol, or another version of it"),
             Fault::Tls(error) => write!(out, "no TLS with the other side: {error}"),
             Fault::OtherNetwork => out.write_str("the link is one of another network"),

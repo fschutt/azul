@@ -12,6 +12,8 @@ use azul_crypto::{
 };
 
 use crate::{
+    door::{Begun, Caller, Door, Place},
+    kept::Kept,
     list::{List, Server, Signed},
     Id, Me, Member, Members, SUITE,
 };
@@ -58,6 +60,16 @@ pub fn signed(list: List, owner: &SigningKeys) -> Signed {
     Signed::sign(list, owner, &mut OsRng).unwrap()
 }
 
+/// The door of a server that has begun with this list.
+pub fn door(kept: &Arc<Kept>) -> Door {
+    Door::new(vec![Begun::with(kept, 0, 0)])
+}
+
+/// A place at a door of its own.
+pub fn place() -> Place {
+    Door::new(Vec::new()).enter(Caller::NotKnown).unwrap()
+}
+
 /// A folder of one test, gone with it.
 pub struct Folder(PathBuf);
 
@@ -65,6 +77,8 @@ impl Folder {
     pub fn new(test: &str) -> Folder {
         let path = std::env::temp_dir().join(format!("azlin-mesh-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         Folder(path)
     }
 

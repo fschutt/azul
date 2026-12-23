@@ -14,6 +14,7 @@
 //! - [`me`]: this server with its keys, and whom it lets in.
 //! - [`link`]: a connection between two servers over TCP, for programs that work with threads; `open` is the same for tokio (feature `tokio`).
 //! - [`peer`]: another server with its links; a question to it and its answer.
+//! - [`door`]: how many strangers may stand before a server, and what it does before it opens.
 //! - [`net`]: all servers of a network as its list names them now, and the questions that the crate answers itself.
 //!
 //! **What a member can do.** A server of the list is trusted with what the program gives to members, and with nothing else here: it cannot
@@ -34,6 +35,7 @@ use azul_crypto::{
 };
 
 pub mod answer;
+pub mod door;
 pub mod fault;
 pub mod files;
 pub mod kept;

@@ -10,8 +10,7 @@
 //! before what came in reaches the program. And no link takes a question when it is older than [`LIFE`].
 //!
 //! **What the program does itself:**
-//! - It limits how many calls it answers at the same moment, by the address they come from ([`crate::list::List::has_address`]), before [`answer`]: a stranger costs a
-//!   handshake of TLS and a thread until `deadline`. Not by the id, which is only what he says until it is proven.
+//! - It gives everybody who connects a place at the [`Door`](crate::door::Door) before it reads from him, and closes the connection when there is none.
 //! - It limits the `Data` records of a question or an answer that it reads: one record is at most [`MOST_RECORD`] long, their number has no end here.
 //! - It asks [`Link::is_due`] and [`Link::is_stale`] before it puts a question on a link that has waited ([`crate::peer::Peer`] does).
 
@@ -25,6 +24,7 @@ use std::{
 use rustls::{pki_types::ServerName, ClientConnection, Connection, ServerConnection};
 
 use crate::{
+    door::Place,
     fault::{Fault, Odd},
     me::{Me, Proven, PROTOCOL},
     proof::{self, EXPORTER, EXPORTER_BYTES},
@@ -170,17 +170,19 @@ pub fn call(me: &Me, stream: TcpStream, network: &str, wanted: &Id, deadline: In
     Ok(Link { open, who })
 }
 
-/// Answers a call on `stream`, until `deadline` at the latest; `held` is what was read from it already.
+/// Answers a call on `stream`, until the end of `place` at the latest; `held` is what was read from it already.
 ///
 /// # Errors
 ///
 /// [`Fault`].
-pub fn answer(me: &Me, stream: TcpStream, held: Vec<u8>, deadline: Instant) -> Result<Link, Fault> {
+pub fn answer(me: &Me, place: Place, stream: TcpStream, held: Vec<u8>) -> Result<Link, Fault> {
     let tls = ServerConnection::new(Arc::clone(&me.answers))?;
-    let mut open = Unproven::open(tls.into(), stream, held, deadline)?;
+    let mut open = Unproven::open(tls.into(), stream, held, place.deadline())?;
     let proof = open.proof()?;
     let (who, own) = me.admit(&proof, &open.exporter()?)?;
     open.send(PROOF, &own)?;
+    // From here on it is a server of the network.
+    drop(place);
     Ok(Link { open, who })
 }
 

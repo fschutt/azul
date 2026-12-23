@@ -266,21 +266,22 @@ impl Getting {
     ///
     /// # Errors
     ///
-    /// [`Unfinished`].
-    pub fn finish(&self) -> Result<(), Unfinished> {
+    /// [`Unfinished`]: it does not have its name.
+    pub fn finish(&self) -> Result<Finished, Unfinished> {
         let coming = lock(&self.coming);
         let pieces = coming.pieces.iter().filter(|piece| **piece != Piece::Here).count();
         if pieces > 0 {
             return Err(Unfinished::Missing { pieces });
         }
         coming.file.sync_all().map_err(|error| Unfinished::Disk(self.part.clone(), error))?;
-        let to = |error| Unfinished::Disk(self.to.clone(), error);
-        fs::rename(&self.part, &self.to).map_err(to)?;
+        fs::rename(&self.part, &self.to).map_err(|error| Unfinished::Disk(self.to.clone(), error))?;
         #[cfg(unix)]
         if let Some(folder) = self.to.parent().filter(|folder| !folder.as_os_str().is_empty()) {
-            File::open(folder).and_then(|folder| folder.sync_all()).map_err(to)?;
+            if let Err(error) = File::open(folder).and_then(|folder| folder.sync_all()) {
+                return Ok(Finished::NotSafe(folder.to_path_buf(), error));
+            }
         }
-        Ok(())
+        Ok(Finished::Safe)
     }
 
     /// Throws away what came: nobody wants the file any more.
@@ -386,6 +387,15 @@ impl fmt::Display for NotFetched {
 }
 
 impl std::error::Error for NotFetched {}
+
+/// What came of a file that has its name.
+#[must_use]
+#[derive(Debug)]
+pub enum Finished {
+    Safe,
+    /// The folder could not be written through to the disk: the file is whole and in its place, and its name may be gone after a power cut.
+    NotSafe(PathBuf, io::Error),
+}
 
 /// Why a file did not get its name.
 #[derive(Debug)]
@@ -662,14 +672,15 @@ impl Shelf {
                 ("some", bits)
             }
             (["piece", _, number], holding) => {
-                let Some(number) = number.parse().ok().filter(|number| *number < sheet.pieces.len()) else { return but("odd") };
+                let Some(number) = number.parse::<usize>().ok().filter(|number| *number < sheet.pieces.len()) else { return but("odd") };
                 let piece = match holding {
                     Holding::Whole { path, sheet } => Some(File::open(path).and_then(|mut file| read_piece(&mut file, sheet, number))),
                     Holding::Coming(getting) => getting.piece(number),
                 };
                 match piece {
-                    Some(Ok(bytes)) => ("piece", bytes),
-                    Some(Err(_)) => but("unread"),
+                    // What was changed or damaged since it was put here is not the file that was asked for.
+                    Some(Ok(bytes)) if sheet.is_piece(number, &bytes) => ("piece", bytes),
+                    Some(Ok(_) | Err(_)) => but("unread"),
                     None => but("none"),
                 }
             }

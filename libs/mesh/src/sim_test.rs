@@ -7,7 +7,7 @@ use azul_crypto::sig::{SigningKeys, VerifyKeys};
 
 use crate::{
     help::{id, keys, list, server, signed},
-    list::{better, judge, List, News, Refused, Signed, Stand, TakenOut},
+    list::{judge, tell, Known, List, News, Refused, Removed, Signed, Stand, TakenOut, Told},
     Digest, Id,
 };
 
@@ -59,7 +59,8 @@ impl Signings {
         let ((owner, secret), (_, stranger)) = (keys(), keys());
         let of = |serial: u64, before: Vec<Digest>, by: &SigningKeys| {
             let members = (0..SERVERS).filter(|number| (*number != LATE || serial >= 4) && (*number != LIAR || serial < LIAR_OUT));
-            signed(List { before, ..list(serial, &members.map(|number| server(&format!("s{number}"), ids(number))).collect::<Vec<_>>()) }, by)
+            let removed = if serial < LIAR_OUT { Vec::new() } else { vec![Removed { id: ids(LIAR), serial: LIAR_OUT }] };
+            signed(List { before, removed, ..list(serial, &members.map(|number| server(&format!("s{number}"), ids(number))).collect::<Vec<_>>()) }, by)
         };
         let mut lists: Vec<Signed> = Vec::new();
         for serial in 1..=9 {
@@ -68,6 +69,7 @@ impl Signings {
         }
         let mut twin = lists[4].list().clone();
         assert!(matches!(twin.take_out("s0"), TakenOut::Server(_)));
+        twin.removed = vec![Removed { id: ids(LIAR), serial: 5 }];
         let mut foreign = lists[8].list().clone();
         (foreign.serial, foreign.network) = (900, "mail".to_string());
         let text = lists[4].text();
@@ -86,7 +88,7 @@ impl Signings {
 struct World<'a> {
     signings: &'a Signings,
     dice: Dice,
-    held: Vec<Signed>,
+    held: Vec<Known>,
     /// By the time of arrival.
     under_way: BTreeMap<u64, Vec<(usize, usize, Message)>>,
     /// Which side of the split each server is on.
@@ -95,6 +97,8 @@ struct World<'a> {
     conflicts: usize,
     /// How often a server heard that a change was lost.
     lost: usize,
+    /// How often a server took a removal from the list that got lost.
+    removals: usize,
     now: u64,
 }
 
@@ -114,7 +118,7 @@ impl World<'_> {
         let count = self.signings.lies.len() as u64;
         let message = match self.dice.below(3) {
             0 => {
-                let mut stand = Stand::of(Some(&self.signings.twin)).bytes();
+                let mut stand = Known::alone(self.signings.twin.clone()).stand().bytes();
                 stand[..8].copy_from_slice(&(u64::MAX - self.dice.below(3)).to_be_bytes());
                 Message::Holds(stand)
             }
@@ -131,8 +135,7 @@ impl World<'_> {
         }
         match message {
             Message::Holds(stand) => {
-                if let Some(better) = better(Some(&self.held[to]), Stand::read(&stand)) {
-                    let text = better.text().to_string();
+                if let Told::List(text) = tell(Some(&self.held[to]), Stand::read(&stand)) {
                     self.send(to, from, Message::List(text));
                 }
             }
@@ -141,10 +144,14 @@ impl World<'_> {
                 match judge(Some(&before), &text, "main", &self.signings.owner) {
                     Ok(taken) if taken.news == News::Same => assert_eq!(taken.held, before),
                     Ok(taken) => {
-                        assert!(taken.held.list().serial > before.list().serial);
-                        assert!(self.signings.lists.contains(&taken.held) || taken.held == self.signings.twin, "a list that the owner did not make");
+                        let newest = taken.held.newest();
+                        assert_eq!(taken.news == News::Removal, newest == before.newest());
+                        assert!(newest.list().serial >= before.newest().list().serial);
+                        assert!(self.signings.lists.contains(newest) || *newest == self.signings.twin, "a list that the owner did not make");
+                        assert!(before.list().removed.iter().all(|removed| taken.held.list().is_removed(&removed.id)), "whoever was taken out is never back");
                         // Every server that held the change that got lost hears it when it leaves it, and no other one hears it.
-                        assert_eq!(taken.news == News::LostChange, before == self.signings.twin);
+                        assert_eq!(taken.news == News::LostChange, *before.newest() == self.signings.twin);
+                        self.removals += usize::from(taken.news == News::Removal);
                         self.lost += usize::from(taken.news == News::LostChange);
                         self.held[to] = taken.held;
                     }
@@ -178,24 +185,25 @@ impl World<'_> {
 #[test]
 fn all_honest_servers_hold_the_last_list_in_the_end_whatever_the_network_and_the_liar_do() {
     let signings = Signings::new();
-    let (mut conflicts, mut lost, mut twins) = (0, 0, 0);
+    let (mut conflicts, mut lost, mut removals, mut twins) = (0, 0, 0, 0);
     for seed in 0..60 {
-        let mut world = World { signings: &signings, dice: Dice(seed), held: vec![signings.lists[0].clone(); SERVERS], under_way: BTreeMap::new(), side: vec![0; SERVERS], calm: false, conflicts: 0, lost: 0, now: 0 };
+        let mut world = World { signings: &signings, dice: Dice(seed), held: vec![Known::alone(signings.lists[0].clone()); SERVERS], under_way: BTreeMap::new(), side: vec![0; SERVERS], calm: false, conflicts: 0, lost: 0, removals: 0, now: 0 };
         for next in &signings.lists[1..] {
             for _ in 0..world.dice.below(120) {
                 world.beat();
             }
             // The owner gives the new list to one server, or to two; the other side of a split hears nothing.
             let first = 1 + world.dice.below(4) as usize;
-            world.held[first] = next.clone();
+            let give = |held: &mut Known| *held = judge(Some(held), next.text(), "main", &signings.owner).unwrap().held;
+            give(&mut world.held[first]);
             if next.list().serial == 4 {
                 // A server joins with the list that names it.
-                world.held[LATE] = next.clone();
+                give(&mut world.held[LATE]);
             }
             // Two programs signed number 5 at once.
             let second = 1 + world.dice.below(4) as usize;
             if next.list().serial == 5 && second != first && world.held[second].list().serial < 5 {
-                world.held[second] = signings.twin.clone();
+                world.held[second] = Known::alone(signings.twin.clone());
                 twins += 1;
             }
             world.side = (0..SERVERS).map(|_| world.dice.below(2)).collect();
@@ -208,11 +216,12 @@ fn all_honest_servers_hold_the_last_list_in_the_end_whatever_the_network_and_the
             world.beat();
         }
         for number in 1..SERVERS {
-            assert_eq!(world.held[number], signings.lists[8], "seed {seed}: server {number} holds number {}", world.held[number].list().serial);
+            assert_eq!(world.held[number], Known::alone(signings.lists[8].clone()), "seed {seed}: server {number} holds number {}", world.held[number].list().serial);
         }
         conflicts += world.conflicts;
         lost += world.lost;
+        removals += world.removals;
     }
     // The owner himself puts number 6 and later on servers that may hold the lost one: those do not hear it here.
-    assert!(twins > 10 && conflicts > 10 && lost > 10, "{twins} lost changes, seen side by side {conflicts} times, heard {lost} times: the test tries less than it says");
+    assert!(twins > 10 && conflicts > 10 && lost > 10 && removals > 10, "{twins} lost changes, seen side by side {conflicts} times, heard {lost} times, with {removals} removals that still counted: the test tries less than it says");
 }

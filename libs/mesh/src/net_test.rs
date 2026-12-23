@@ -9,32 +9,42 @@ use azul_crypto::{rng::OsRng, sig::SigningKeys};
 use super::*;
 use crate::{
     help::{keys, Folder, NOW},
+    door::Door,
+    kept::{Agreement, Made, Stored},
     link::answer,
-    list::{List, Server, TakenOut},
-    me::{Member, Members},
-    peer::{Failed, ANSWERER_WAITS, HANDSHAKE_TIME},
+    list::{List, Refused, Server, TakenOut},
+    me::Member,
+    peer::{Failed, ANSWERER_WAITS},
+    SUITE,
 };
 
 /// A server of the network "main" on this machine: it answers what the crate answers, and says "app" to every other question.
 struct Machine {
     net: Arc<Net>,
     address: SocketAddr,
+    begun: Begun,
+    keys: Vec<u8>,
 }
 
 impl Machine {
     fn new(folder: &Folder, name: &str, owner: &azul_crypto::sig::VerifyKeys) -> Machine {
         let kept = Arc::new(Kept::new(&folder.path().join(name), "main", owner.clone()));
-        let looked = Arc::clone(&kept);
-        let members: Members = Arc::new(move |network, id| if network == "main" { looked.held().member(id) } else { Member::No });
-        let me = Arc::new(Me::new(keys().1, Arc::new(azlin_tls::strict_provider()), members).unwrap());
+        Machine::start(keys().1.to_bytes().to_vec(), kept)
+    }
+
+    fn start(keys: Vec<u8>, kept: Arc<Kept>) -> Machine {
+        let me = Me::new(SigningKeys::from_bytes(SUITE, &keys).unwrap(), Arc::new(azlin_tls::strict_provider()), kept.members()).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let machine = Machine { net: Arc::new(Net::new(me, kept, "main")), address: listener.local_addr().unwrap() };
+        let (net, begun) = Net::start(Arc::new(me), kept);
+        let door = Door::new(vec![begun.clone()]);
+        let machine = Machine { net: Arc::new(net), address: listener.local_addr().unwrap(), begun, keys };
         let net = Arc::clone(&machine.net);
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let net = Arc::clone(&net);
+                let (net, stream) = (Arc::clone(&net), stream.unwrap());
+                let place = door.enter(stream.peer_addr().unwrap()).unwrap();
                 thread::spawn(move || {
-                    if let Ok(mut link) = answer(net.me(), stream.unwrap(), Vec::new(), Instant::now() + HANDSHAKE_TIME) {
+                    if let Ok(mut link) = answer(net.me(), place, stream, Vec::new()) {
                         drop(net.serve(&mut link, ANSWERER_WAITS, &mut |link, _| link.reply(b"app", b"", b"", Instant::now() + LONG)));
                     }
                 });
@@ -48,13 +58,23 @@ impl Machine {
     }
 
     fn change(&self, owner: &SigningKeys, change: &dyn Fn(&mut List)) {
-        self.net
-            .kept()
-            .change(owner, NOW, &mut OsRng, |list| {
-                change(list);
-                Ok::<(), Infallible>(())
-            })
-            .unwrap();
+        let changed = self.net.kept().change(owner, NOW, &mut OsRng, |list| {
+            change(list);
+            Ok::<(), Infallible>(())
+        });
+        assert!(matches!(changed.unwrap().stored, Stored::Safe));
+    }
+
+    fn compare(&self, with: &Machine) -> Result<News, Arc<NotCompared>> {
+        self.net.compare(&self.net.peer(with.net.me().id()).unwrap())
+    }
+
+    fn agreement(&self) -> Agreement {
+        self.net.kept().agreement(self.net.me().id())
+    }
+
+    fn theirs(&self, with: &Machine) -> Theirs {
+        self.net.kept().rows(self.net.me().id()).into_iter().find(|row| row.id == *with.net.me().id()).unwrap().theirs
     }
 }
 
@@ -63,9 +83,9 @@ fn three(folder: &Folder) -> (SigningKeys, [Machine; 3]) {
     let machines = ["a", "b", "c"].map(|name| Machine::new(folder, name, &public));
     let [a, b, c] = &machines;
     a.change(&secret, &|list| [(a, "a"), (b, "b"), (c, "c")].into_iter().for_each(|(machine, name)| list.put(machine.server(name))));
-    let text = a.net.kept().held().list().unwrap().text().to_string();
+    let text = a.net.kept().held().known().unwrap().text();
     for machine in [b, c] {
-        machine.net.kept().offer(&text).unwrap();
+        assert_eq!(machine.net.kept().offer(&text).unwrap().taken.news, News::Newer);
     }
     (secret, machines)
 }
@@ -89,31 +109,60 @@ fn a_new_list_goes_round_and_a_server_that_it_takes_out_is_out() {
     assert!(ask(&c, &a).is_err(), "c has a link open and an old list");
     assert_eq!(ask(&c, &b).unwrap(), b"app", "b has not heard of it");
     assert!(matches!(ask(&a, &c), Err(Failed::Removed)));
-    let peer = b.net.peer(a.net.me().id()).unwrap();
-    assert_eq!(b.net.agreement(), Agreement::NotCompared);
-    assert_eq!(b.net.compare(&peer).unwrap(), News::Newer);
-    assert_eq!(b.net.compare(&peer).unwrap(), News::Same);
-    assert_eq!(b.net.agreement(), Agreement::Agree);
+    assert_eq!(b.agreement(), Agreement::NotConfirmed);
+    assert_eq!(b.compare(&a).unwrap(), News::Newer);
+    assert_eq!(b.compare(&a).unwrap(), News::Same);
+    assert_eq!((a.agreement(), b.agreement()), (Agreement::Agree, Agreement::Agree));
     assert!(ask(&c, &b).is_err());
     assert_eq!(b.net.peers().len(), 1);
 }
 
 #[test]
-fn two_changes_at_once_are_said_to_the_owner() {
+fn two_changes_at_once_are_said_to_the_owner_and_both_removals_count() {
     let folder = Folder::new("twice");
-    let (secret, [a, b, _c]) = three(&folder);
-    a.change(&secret, &|list| list.servers[0].note = "one".to_string());
-    b.change(&secret, &|list| list.servers[0].note = "two".to_string());
-    let from_a = |to: &Machine| a.net.compare(&a.net.peer(to.net.me().id()).unwrap());
-    assert!(matches!(from_a(&b), Err(NotCompared::Trouble(Trouble::Refused(Refused::Conflict { serial: 2 })))));
-    assert_eq!(a.net.agreement(), Agreement::Conflict { serial: 2 });
+    let (secret, [a, b, c]) = three(&folder);
+    let note = |note: &'static str| move |list: &mut List| list.servers[0].note = note.to_string();
+    a.change(&secret, &note("one"));
+    b.change(&secret, &note("two"));
+    assert!(matches!(a.compare(&b), Err(why) if matches!(*why, NotCompared::Refused(Refused::Conflict { serial: 2 }))));
+    assert!(matches!((a.agreement(), a.theirs(&b)), (Agreement::Differ, Theirs::Other { serial: 2 })));
+    assert!(matches!(a.theirs(&c), Theirs::NotAsked), "the row of a server that nobody asked is not the same");
+    // One of the two takes c out, and the other one signs later.
+    a.change(&secret, &|list| assert!(matches!(list.take_out("c"), TakenOut::Server(_))));
+    b.change(&secret, &note("three"));
+    b.change(&secret, &note("four"));
+    assert_eq!(b.net.peers().len(), 2);
+    assert_eq!(a.compare(&b).unwrap(), News::LostChange);
+    assert!(matches!(a.net.kept().made(), Made::LostChange { serial: 4 }));
+    for machine in [&a, &b] {
+        let known = machine.net.kept().held().known().cloned().unwrap();
+        assert_eq!((known.list().serial, known.list().servers[0].note.as_str(), known.kept_out().len()), (4, "four", 1), "b got the removal of a in the same round");
+        assert_eq!(machine.net.peers().len(), 1);
+        assert_eq!(machine.agreement(), Agreement::Agree);
+    }
     b.change(&secret, &|_| {});
-    assert_eq!(from_a(&b).unwrap(), News::LostChange);
-    assert_eq!(from_a(&b).unwrap(), News::Same);
-    assert_eq!(a.net.agreement(), Agreement::LostChange, "it stays until the next change");
-    b.change(&secret, &|_| {});
-    assert_eq!(from_a(&b).unwrap(), News::Newer);
-    assert_eq!(a.net.agreement(), Agreement::Agree);
+    assert!(matches!(b.theirs(&a), Theirs::Older { serial: 4 }));
+    assert_eq!(b.compare(&a).unwrap(), News::Same, "b gives a the new list");
+    assert_eq!((a.agreement(), b.agreement(), a.net.kept().made()), (Agreement::Agree, Agreement::Agree, Made::FromTheLast));
+    assert!(a.net.kept().held().known().unwrap().kept_out().is_empty());
+}
+
+/// A server that was off while somebody was taken out.
+#[test]
+fn a_server_that_starts_asks_the_others_before_it_answers() {
+    let folder = Folder::new("starts");
+    let (secret, [a, b, c]) = three(&folder);
+    assert_eq!((a.begun.asked, a.agreement()), (0, Agreement::NotConfirmed), "it had no list at its start");
+    let old = b.net.kept().held().known().unwrap().text();
+    a.change(&secret, &|list| assert!(matches!(list.take_out("c"), TakenOut::Server(_))));
+    assert_eq!(b.compare(&a).unwrap(), News::Newer);
+    // The machine b comes back with a backup of its disk.
+    let kept = Arc::new(Kept::new(&folder.path().join("back"), "main", secret.verify_keys()));
+    assert_eq!(kept.offer(&old).unwrap().taken.news, News::Newer);
+    assert_eq!(kept.held().member(c.net.me().id()), Member::Yes);
+    let back = Machine::start(b.keys.clone(), kept);
+    assert_eq!((back.begun.asked, back.begun.answered), (2, 2), "c says that the old list is the right one");
+    assert_eq!((back.net.kept().held().member(c.net.me().id()), back.agreement()), (Member::No, Agreement::Agree));
 }
 
 #[test]
@@ -128,11 +177,11 @@ fn a_large_file_comes_from_all_that_have_it_and_can_be_given_on() {
     let nobody = b.net.fetch(&[7; 48], &to_b, &b.net.peers(), end());
     assert!(matches!(&nobody, Err(NotFetched::From(why)) if why.len() == 2 && why.iter().all(|(_, why)| matches!(why, NoSource::HasNot))), "{nobody:?}");
     assert!(matches!(b.net.fetch(&id, &to_b, &[], end()), Err(NotFetched::From(why)) if why.is_empty()));
-    b.net.fetch(&id, &to_b, &b.net.peers(), end()).unwrap();
+    assert!(matches!(b.net.fetch(&id, &to_b, &b.net.peers(), end()).unwrap(), Finished::Safe));
     assert!(fs::read(&to_b).unwrap() == content);
     // Now without the first one.
     a.net.shelf.take_off("main", &id);
-    c.net.fetch(&id, &to_c, &c.net.peers(), end()).unwrap();
+    assert!(matches!(c.net.fetch(&id, &to_c, &c.net.peers(), end()).unwrap(), Finished::Safe));
     assert!(fs::read(&to_c).unwrap() == content);
     assert!(c.net.shelf.ids("main").contains(&id));
 }

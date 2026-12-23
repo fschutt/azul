@@ -5,8 +5,31 @@ use azul_crypto::rng::OsRng;
 use super::*;
 use crate::{
     help::{id, keys, list, server, signed, Folder, NOW},
-    list::TakenOut,
+    list::{Server, TakenOut, MOST_BEFORE},
 };
+
+#[cfg(unix)]
+fn rights(path: &Path, mode: u32) {
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+}
+
+fn reply(answer: (&str, Vec<u8>)) -> Result<Reply, Failed> {
+    Ok(Reply { first: answer.0.as_bytes().to_vec(), body: answer.1, end: Vec::new() })
+}
+
+fn put(servers: &[Server]) -> impl FnOnce(&mut List) -> Result<(), Infallible> + '_ {
+    |list| {
+        servers.iter().for_each(|server| list.put(server.clone()));
+        Ok(())
+    }
+}
+
+fn take_out(name: &'static str) -> impl FnOnce(&mut List) -> Result<(), Infallible> {
+    move |list| {
+        assert!(matches!(list.take_out(name), TakenOut::Server(_)));
+        Ok(())
+    }
+}
 
 /// A change that changes nothing.
 fn nothing(_: &mut List) -> Result<(), Infallible> {
@@ -26,11 +49,7 @@ fn no_change_is_lost_when_many_change_the_list_at_once() {
                 let kept = Kept::new(path, "main", public);
                 for turn in 0..5u8 {
                     let number = thread * 5 + turn;
-                    kept.change(secret, NOW, &mut OsRng, |list| {
-                        list.put(server(&format!("s{number:02}"), id(number)));
-                        Ok::<(), Infallible>(())
-                    })
-                    .unwrap();
+                    kept.change(secret, NOW, &mut OsRng, put(&[server(&format!("s{number:02}"), id(number))])).unwrap();
                 }
             });
         }
@@ -45,13 +64,16 @@ fn an_offered_list_is_kept_only_when_it_is_newer() {
     let (public, secret) = keys();
     let kept = Kept::new(&folder.path().join("servers"), "main", public);
     assert_eq!(kept.read().unwrap(), None);
-    let one = signed(list(1, &[server("a", id(1))]), &secret);
-    let two = signed(List { before: vec![one.list().digest()], ..list(2, &[]) }, &secret);
-    assert_eq!(kept.offer(two.text()).unwrap(), Taken { held: two.clone(), news: News::Newer });
-    assert_eq!(kept.offer(two.text()).unwrap(), Taken { held: two.clone(), news: News::Same });
-    assert!(matches!(kept.offer(one.text()), Err(Trouble::Refused(Refused::Older { serial: 1, held: 2 }))));
+    let one = Known::alone(signed(list(1, &[server("a", id(1))]), &secret));
+    let two = Known::alone(signed(List { before: vec![one.list().digest()], ..list(2, &[]) }, &secret));
+    for news in [News::Newer, News::Same] {
+        let offered = kept.offer(&two.text()).unwrap();
+        assert_eq!(offered.taken, Taken { held: two.clone(), news, theirs: two.stand() });
+        assert!(matches!(offered.stored, Stored::Safe));
+    }
+    assert_eq!(kept.offer(&one.text()).unwrap_err(), Refused::Older { serial: 1, held: 2 });
     let other = signed(list(2, &[server("a", id(1))]), &secret);
-    assert!(matches!(kept.offer(other.text()), Err(Trouble::Refused(Refused::Conflict { serial: 2 }))));
+    assert_eq!(kept.offer(other.text()).unwrap_err(), Refused::Conflict { serial: 2 });
     assert_eq!(kept.read().unwrap(), Some(two));
 }
 
@@ -63,21 +85,13 @@ fn a_running_service_sees_the_change_of_a_command_at_the_next_question() {
     let path = folder.path().join("servers");
     let (service, command) = (Kept::new(&path, "main", public.clone()), Kept::new(&path, "main", public));
     assert!(matches!(service.held(), Held::NoFile));
-    let change = |change: &dyn Fn(&mut List)| {
-        command
-            .change(&secret, NOW, &mut OsRng, |list| {
-                change(list);
-                Ok::<(), Infallible>(())
-            })
-            .unwrap()
-    };
-    change(&|list| list.put(server("a", id(1))));
+    command.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap();
     let first = service.held();
     assert_eq!(first.member(&id(1)), Member::Yes);
-    assert!(Arc::ptr_eq(first.list().unwrap(), service.held().list().unwrap()), "an unchanged file is not read again");
-    let second = change(&|list| assert_eq!(list.take_out("a"), TakenOut::Server(server("a", id(1)))));
-    assert_eq!(service.held().member(&id(1)), Member::No);
-    assert_eq!(service.offer(second.text()).unwrap().held, second);
+    assert!(Arc::ptr_eq(first.known().unwrap(), service.held().known().unwrap()), "an unchanged file is not read again");
+    let second = command.change(&secret, NOW, &mut OsRng, take_out("a")).unwrap().known;
+    assert_eq!((service.member("main", &id(1)), service.members()("main", &id(1)), service.member("other", &id(1))), (Member::No, Member::No, Member::No));
+    assert_eq!(service.offer(&second.text()).unwrap().taken.held, *second);
     fs::remove_file(&path).unwrap();
     assert!(matches!(service.held(), Held::NoFile));
     assert_eq!(service.held().member(&id(1)), Member::No);
@@ -87,51 +101,137 @@ fn a_running_service_sees_the_change_of_a_command_at_the_next_question() {
 fn a_damaged_file_is_trouble_and_never_no_list() {
     let folder = Folder::new("damaged");
     let (public, secret) = keys();
-    let path = folder.path().join("servers");
-    let kept = Kept::new(&path, "main", public);
-    let good = signed(list(3, &[server("a", id(1))]), &secret);
-    let text = good.text().to_string();
-    kept.offer(&text).unwrap();
-    assert_eq!(kept.held().signed(), Some(&good));
-    for content in [String::new(), text[..text.len() / 2].to_string(), text.replace("serial 3", "serial 1"), "x".repeat(MOST_BYTES * 2)] {
+    let good = Known::alone(signed(list(3, &[server("a", id(1))]), &secret));
+    let newer = Known::alone(signed(List { before: vec![good.list().digest()], ..list(4, &[]) }, &secret));
+    let text = good.text();
+    for (number, content) in [String::new(), text[..text.len() / 2].to_string(), text.replace("serial 3", "serial 9"), "x".repeat(MOST_KNOWN_BYTES * 2)].into_iter().enumerate() {
+        let path = folder.path().join(format!("servers{number}"));
+        let kept = Kept::new(&path, "main", public.clone());
+        kept.offer(&text).unwrap();
         fs::write(&path, &content).unwrap();
         assert!(kept.read().is_err());
-        assert!(matches!(kept.held(), Held::Before(list, trouble) if *list == good && matches!(*trouble, Trouble::Refused(_))), "the running service goes on with what it knew");
-        assert_eq!(kept.answer(&kept.question()).unwrap().0, "unread");
+        assert!(matches!(kept.held(), Held::Before(known, trouble) if *known == good && matches!(*trouble, Trouble::Refused(_))), "the running service goes on with what it knew");
         // One that starts now knows nobody, and does not say that it has none.
-        let fresh = Kept::new(&path, "main", kept.owner.clone());
+        let fresh = Kept::new(&path, "main", public.clone());
         assert!(matches!(fresh.held(), Held::NotRead(_)));
         assert_eq!(fresh.held().member(&id(1)), Member::NotKnown);
-        assert_eq!(fresh.answer(&fresh.question()).unwrap().0, "unread");
-        let newer = signed(list(4, &[]), &secret);
-        assert!(kept.offer(newer.text()).is_err(), "nothing is written over a list that cannot be read");
+        assert_eq!(fresh.answer(&id(1), &kept.question()).unwrap().0, "unread");
+        // Nothing is written over a file that cannot be read; a newer list holds all the same.
+        assert!(matches!(kept.offer(&newer.text()).unwrap().stored, Stored::Not(why) if matches!(*why, Trouble::Refused(_))));
+        assert!(matches!(kept.held(), Held::NotStored(known, _) if *known == newer));
+        assert_eq!(kept.held().member(&id(1)), Member::No);
         assert!(matches!(kept.change(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::Trouble(Trouble::Refused(_)))));
         assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        // The person who looks after it puts the last good file back, which is older by now.
+        fs::write(&path, &text).unwrap();
+        assert_eq!(kept.held().member(&id(1)), Member::No);
+        drop(kept.question());
+        assert!(matches!(kept.held(), Held::List(known) if *known == newer));
+        assert_eq!(kept.read().unwrap(), Some(newer.clone()));
     }
-    fs::write(&path, &text).unwrap();
-    assert!(matches!(kept.held(), Held::List(list) if *list == good));
+}
+
+/// The disk is full, or the rights are wrong, when the list comes that takes a server out.
+#[cfg(unix)]
+#[test]
+fn a_removal_counts_at_once_also_when_it_cannot_be_stored() {
+    let folder = Folder::new("full");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let (kept, others) = (Kept::new(&path, "main", public.clone()), folder.path().join("others"));
+    fs::create_dir(&others).unwrap();
+    rights(&others, 0o700);
+    let owner = Kept::new(&others.join("servers"), "main", public.clone());
+    let one = owner.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap().known;
+    kept.offer(&one.text()).unwrap();
+    let two = owner.change(&secret, NOW, &mut OsRng, take_out("a")).unwrap().known;
+    rights(folder.path(), 0o500);
+    if File::create(folder.path().join("probe")).is_ok() {
+        rights(folder.path(), 0o700);
+        return; // root writes everywhere
+    }
+    assert!(matches!(kept.offer(&two.text()).unwrap().stored, Stored::Not(why) if matches!(*why, Trouble::Io(..))));
+    let is_unstored = |kept: &Kept| matches!(kept.held(), Held::NotStored(known, why) if *known == *two && matches!(*why, Trouble::Io(..)));
+    assert!(is_unstored(&kept) && kept.held().member(&id(1)) == Member::No);
+    assert_eq!(kept.read().unwrap().as_ref(), Some(&*one), "the file is the old one");
+    drop(kept.question());
+    assert!(is_unstored(&kept), "it was tried again, and still does not work");
+    // The first list of a server that never had one.
+    let first = Kept::new(&folder.path().join("first"), "main", public);
+    assert!(matches!(first.offer(&two.text()).unwrap().stored, Stored::Not(_)));
+    assert!(is_unstored(&first));
+    rights(folder.path(), 0o700);
+    for kept in [&kept, &first] {
+        drop(kept.question());
+        assert!(matches!(kept.held(), Held::List(known) if *known == *two));
+        assert_eq!(kept.read().unwrap().as_ref(), Some(&*two));
+    }
+}
+
+#[test]
+fn a_backup_of_the_file_brings_nobody_back() {
+    let folder = Folder::new("backup");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let kept = Kept::new(&path, "main", public);
+    kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap();
+    let backup = fs::read(&path).unwrap();
+    let two = kept.change(&secret, NOW, &mut OsRng, take_out("a")).unwrap().known;
+    fs::write(&path, &backup).unwrap();
+    assert!(matches!(kept.held(), Held::NotStored(known, why) if *known == *two && matches!(*why, Trouble::OldFile(_))));
+    assert_eq!(kept.held().member(&id(1)), Member::No);
+    // The owner makes his next change from the newest, and not from the file.
+    let three = kept.change(&secret, NOW, &mut OsRng, nothing).unwrap().known;
+    assert_eq!((three.list().serial, three.list().servers.len(), three.list().removed.len()), (3, 1, 1));
+    fs::write(&path, &backup).unwrap();
+    drop(kept.question());
+    assert!(matches!(kept.held(), Held::List(known) if known.list().serial == 3));
+    assert_eq!(kept.read().unwrap().unwrap(), *three, "it is written again");
+    // The same server with the same keys never comes back; with new ones it does.
+    let refused = kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))]));
+    assert!(matches!(refused, Err(NotChanged::Trouble(Trouble::Refused(Refused::Malformed(Wrong::WasRemoved(name))))) if name == "a"));
+    kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(3))])).unwrap();
+    assert_eq!([1, 2, 3].map(|number| kept.held().member(&id(number))), [Member::No, Member::Yes, Member::Yes]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_others_can_open_or_write_to_is_said_and_not_used() {
+    let folder = Folder::new("folder");
+    let (public, secret) = keys();
+    let kept = Kept::new(&folder.path().join("servers"), "main", public);
+    let one = kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap().known;
+    for mode in [0o770, 0o777, 0o704, 0o720] {
+        rights(folder.path(), mode);
+        assert!(matches!(kept.change(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::Trouble(Trouble::OpenFolder(_)))), "{mode:o}");
+        assert!(matches!(kept.held(), Held::NotStored(known, why) if *known == *one && matches!(*why, Trouble::OpenFolder(_))), "{mode:o}");
+    }
+    rights(folder.path(), 0o750);
+    drop(kept.question());
+    assert!(matches!(kept.held(), Held::List(_)));
+    rights(folder.path(), 0o755);
+    drop(kept.question());
+    assert!(matches!(kept.held(), Held::NotStored(..)), "it is seen at the next turn, not only when a new list comes");
 }
 
 /// A disk that fails for a moment: the new list is read as soon as it can be, although the file is the same one.
 #[cfg(unix)]
 #[test]
 fn a_file_that_could_not_be_read_for_a_moment_is_read_again() {
-    use std::os::unix::fs::PermissionsExt;
     let folder = Folder::new("moment");
     let (public, secret) = keys();
     let path = folder.path().join("servers");
     let (service, command) = (Kept::new(&path, "main", public.clone()), Kept::new(&path, "main", public));
-    let first = signed(list(3, &[server("a", id(1))]), &secret);
-    command.offer(first.text()).unwrap();
+    let first = Known::alone(signed(list(3, &[server("a", id(1))]), &secret));
+    command.offer(&first.text()).unwrap();
     assert_eq!(service.held().member(&id(1)), Member::Yes);
     command.offer(signed(list(4, &[]), &secret).text()).unwrap();
-    let rights = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-    rights(0o000);
+    rights(&path, 0o000);
     if File::open(&path).is_ok() {
         return; // root reads every file
     }
     assert!(matches!(service.held(), Held::Before(list, trouble) if *list == first && matches!(*trouble, Trouble::Io(..))));
-    rights(0o600);
+    rights(&path, 0o600);
     assert_eq!(service.held().member(&id(1)), Member::No);
 }
 
@@ -145,40 +245,81 @@ fn a_change_that_is_stopped_or_not_by_the_owner_leaves_the_list() {
         (list.serial, list.issued, list.network, list.before) = (77, 1, "other".to_string(), vec![[1; 48]]);
         Ok::<(), Infallible>(())
     });
-    let first = first.unwrap();
+    let first = first.unwrap().known;
     assert_eq!((first.list().serial, first.list().issued, first.list().network.as_str(), first.list().before.len()), (1, NOW, "main", 0));
     assert!(matches!(kept.change(&secret, NOW, &mut OsRng, |_| Err("no")), Err(NotChanged::Stopped("no"))));
     assert!(matches!(kept.change(&keys().1, NOW, &mut OsRng, nothing), Err(NotChanged::NotTheOwner)));
-    assert_eq!(kept.read().unwrap(), Some(first));
+    assert_eq!(kept.read().unwrap().as_ref(), Some(&*first));
 }
 
 #[test]
-fn a_server_asks_for_a_newer_list_and_gets_it() {
+fn a_server_asks_for_a_newer_list_and_gives_its_own_to_one_that_is_behind() {
     let folder = Folder::new("ask");
     let (public, secret) = keys();
-    let (one, two) = (Kept::new(&folder.path().join("one"), "main", public.clone()), Kept::new(&folder.path().join("two"), "main", public));
-    let ask = |asks: &Kept, has: &Kept| {
-        let (first, body) = has.answer(&asks.question()).unwrap();
-        asks.take(&Reply { first: first.as_bytes().to_vec(), body, end: Vec::new() })
+    let [one, two] = ["one", "two"].map(|name| (Kept::new(&folder.path().join(name), "main", public.clone()), id(if name == "one" { 1 } else { 2 })));
+    let both = [server("one", one.1), server("two", two.1), server("three", id(3))];
+    let ask = |asks: &(Kept, Id), has: &(Kept, Id)| {
+        let first = asks.0.take(&has.1, reply(has.0.answer(&asks.1, &asks.0.question()).unwrap()))?;
+        if let Next::Ask(more) = &first.next {
+            assert_eq!(asks.0.take(&has.1, reply(has.0.answer(&asks.1, more).unwrap()))?.next, Next::Nothing);
+        }
+        Ok::<News, Arc<NotCompared>>(first.news)
     };
+    let row = |of: &(Kept, Id), other: &(Kept, Id)| of.0.rows(&of.1).into_iter().find(|row| row.id == other.1).unwrap().theirs;
     assert_eq!(ask(&one, &two).unwrap(), News::Same, "neither has one");
-    two.change(&secret, NOW, &mut OsRng, nothing).unwrap();
-    assert_eq!(ask(&two, &one).unwrap(), News::Same);
+    two.0.change(&secret, NOW, &mut OsRng, put(&both)).unwrap();
+    assert_eq!(two.0.agreement(&two.1), Agreement::NotConfirmed);
+    assert!(matches!(row(&two, &one), Theirs::NotAsked), "who had no list was no member then");
     assert_eq!(ask(&one, &two).unwrap(), News::Newer);
     assert_eq!(ask(&one, &two).unwrap(), News::Same);
+    assert!(matches!((row(&one, &two), row(&two, &one)), (Theirs::Same, Theirs::Same)));
+    // The third one was not asked: that is no agreement.
+    assert_eq!([&one, &two].map(|server| server.0.agreement(&server.1)), [Agreement::Differ, Agreement::Differ]);
     // Both sign number 2, and each hears of it from the other.
-    one.change(&secret, NOW, &mut OsRng, |list| Ok::<(), Infallible>(list.put(server("a", id(1))))).unwrap();
-    two.change(&secret, NOW, &mut OsRng, |list| Ok::<(), Infallible>(list.put(server("b", id(2))))).unwrap();
-    assert!(matches!(ask(&one, &two), Err(NotCompared::Trouble(Trouble::Refused(Refused::Conflict { serial: 2 })))));
-    two.change(&secret, NOW, &mut OsRng, nothing).unwrap();
-    assert_eq!(ask(&one, &two).unwrap(), News::LostChange);
-    assert_eq!(one.held().signed(), two.held().signed());
-    assert!(one.answer(b"health").is_none());
-    assert_eq!(one.answer(b"mesh-list zz").unwrap().0, "odd");
-    let says = |first: &str, body: &[u8]| one.take(&Reply { first: first.as_bytes().to_vec(), body: body.to_vec(), end: Vec::new() });
-    assert!(matches!(says("unread", b""), Err(NotCompared::TheirsNotRead)));
-    assert!(matches!(says("later", b""), Err(NotCompared::Odd)), "an unknown word is not taken for \"the same\"");
-    assert!(matches!(says("list", &[0xff]), Err(NotCompared::Trouble(Trouble::Refused(Refused::Malformed(Wrong::NotText))))));
+    one.0.change(&secret, NOW, &mut OsRng, put(&[server("a", id(4))])).unwrap();
+    two.0.change(&secret, NOW, &mut OsRng, put(&[server("b", id(5))])).unwrap();
+    assert!(matches!(ask(&one, &two), Err(why) if matches!(*why, NotCompared::Refused(Refused::Conflict { serial: 2 }))));
+    assert!(matches!((row(&one, &two), row(&two, &one)), (Theirs::Other { serial: 2 }, Theirs::Other { serial: 2 })));
+    two.0.change(&secret, NOW, &mut OsRng, take_out("three")).unwrap();
+    assert!(matches!(row(&two, &one), Theirs::Older { serial: 2 }), "it still lets the third one in");
+    assert_eq!(ask(&two, &one).unwrap(), News::Same, "two gives its own list");
+    assert!(matches!(one.0.made(), Made::LostChange { serial: 3 }));
+    assert_eq!(one.0.read().unwrap(), two.0.read().unwrap());
+    assert_eq!([&one, &two].map(|server| server.0.agreement(&server.1)), [Agreement::Differ, Agreement::Differ], "b was not asked");
+    two.0.change(&secret, NOW, &mut OsRng, take_out("b")).unwrap();
+    // One hears that two has a newer list, and has not got it yet.
+    let question = two.0.question();
+    assert_eq!(one.0.answer(&two.1, &question).unwrap().0, "older");
+    assert!(matches!(row(&one, &two), Theirs::Newer { serial: 4 }));
+    assert_eq!(ask(&one, &two).unwrap(), News::Newer);
+    assert_eq!((one.0.agreement(&one.1), two.0.agreement(&two.1), one.0.made()), (Agreement::Agree, Agreement::Agree, Made::FromTheLast));
+    // A server that cannot be asked is not the same any more.
+    drop(one.0.take(&two.1, Err(Failed::Busy)));
+    assert!(matches!(row(&one, &two), Theirs::NotKnown(why) if matches!(*why, NotCompared::Failed(Failed::Busy))));
+    assert_eq!(one.0.agreement(&one.1), Agreement::Differ);
+    two.0.change(&secret, NOW, &mut OsRng, take_out("one")).unwrap();
+    assert_eq!(two.0.agreement(&two.1), Agreement::Alone);
+}
+
+#[test]
+fn an_answer_that_nobody_knows_is_never_taken_for_the_same() {
+    let folder = Folder::new("odd");
+    let (public, secret) = keys();
+    let kept = Kept::new(&folder.path().join("servers"), "main", public);
+    kept.change(&secret, NOW, &mut OsRng, put(&[server("me", id(1)), server("other", id(2))])).unwrap();
+    assert!(kept.answer(&id(2), b"health").is_none());
+    assert!(kept.answer(&id(2), b"mesh-lists x").is_none());
+    assert_eq!(kept.answer(&id(2), b"mesh-list zz").unwrap().0, "odd");
+    let says = |first: &str, body: &[u8]| Arc::try_unwrap(kept.take(&id(2), reply((first, body.to_vec()))).unwrap_err());
+    assert!(says("unread", b"").is_err(), "the row keeps the reason");
+    let is_known = || kept.rows(&id(1)).iter().any(|row| !matches!(row.theirs, Theirs::NotKnown(_)));
+    for (first, body) in [("unread", b"".as_slice()), ("later", b""), ("same", b""), ("same", b"00"), ("list", b""), ("list", &[0xff])] {
+        drop(says(first, body));
+        assert!(!is_known(), "{first} {body:?}");
+    }
+    assert_eq!(kept.agreement(&id(1)), Agreement::NotConfirmed);
+    drop(kept.take(&id(2), reply(("none", Vec::new()))));
+    assert!(matches!(kept.rows(&id(1))[0].theirs, Theirs::HasNone));
 }
 
 #[cfg(unix)]
