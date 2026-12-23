@@ -190,7 +190,7 @@ fn version(files: &Files<'_>, dir: &str, tool: Tool) -> ToolVersion {
         Tool::Ruby => (&[".ruby-version"], "ruby"),
     };
     let in_folder = |at: &&str| {
-        let first = |name: &&str| files.text(at, name)?.lines().map(|line| line.split('#').next().unwrap_or_default().trim().to_string()).find(|line| !line.is_empty());
+        let first = |name: &&str| files.text(at, name)?.lines().map(|line| line.split_once('#').map_or(line, |(before, _)| before).trim().to_string()).find(|line| !line.is_empty());
         let of_list = || files.text(at, ".tool-versions")?.lines().find_map(|line| Some(line.strip_prefix(listed)?.strip_prefix([' ', '\t'])?.split_whitespace().next()?.to_string()));
         own.iter().find_map(first).or_else(of_list).or_else(|| in_the_packages(files, at, tool)).filter(|text| is_version(text))
     };

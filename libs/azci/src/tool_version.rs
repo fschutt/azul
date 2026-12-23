@@ -145,7 +145,7 @@ fn in_file(program: Program, file: &str, root: Option<&Path>) -> Asked {
         ".tool-versions" => line(if program == Program::Node { "nodejs" } else { program.tool() }),
         "Gemfile" => line("ruby").map(|word| word.trim_matches(['"', '\'', ',']).to_string()),
         "pyproject.toml" => return not_read("azci does not read this file for a version"),
-        _ => text.lines().map(|line| line.split('#').next().unwrap_or_default().trim()).find(|line| !line.is_empty()).map(str::to_string),
+        _ => text.lines().map(|line| line.split_once('#').map_or(line, |(before, _)| before).trim()).find(|line| !line.is_empty()).map(str::to_string),
     };
     found.filter(|text| !text.is_empty()).map_or(Asked::NotStated, |text| Asked::Stated(vec![text]))
 }
