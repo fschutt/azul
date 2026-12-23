@@ -1,15 +1,25 @@
 use std::{fs, path::PathBuf};
 
-use super::{super::facts::Old, *};
+use super::{
+    super::{
+        facts::Old,
+        quotes::{Line, Setting, Turned},
+    },
+    *,
+};
 
 /// The files as the build has them: each text, or `None` for a file that is copied as it is.
 fn built(files: &[&str], lenient: bool) -> Vec<Option<String>> {
+    built_for(files, lenient, &Escaping::Unneeded)
+}
+
+fn built_for(files: &[&str], lenient: bool, escaping: &Escaping) -> Vec<Option<String>> {
     let mut facts = Facts::default();
     for text in files {
         facts.add(text.as_bytes(), true);
     }
     let made_static = facts.made_static();
-    let plan = Plan { facts: &facts, made_static: &made_static, lenient };
+    let plan = Plan { facts: &facts, made_static: &made_static, lenient, escaping };
     files.iter().map(|text| rewrite(text.as_bytes(), &plan, &mut Counts::new()).map(|bytes| String::from_utf8(bytes).unwrap())).collect()
 }
 
@@ -128,7 +138,7 @@ fn bytes_that_are_no_utf_8_stay_what_they_are() {
     // ISO 8859-1: `ö` is one byte.
     let source = b"<?php class A { function A($x = '\xf6') {} } echo implode($a['gr\xf6\xdfe'], '\xe4'), $r[gr\xf6\xdfe], '\xfc';".to_vec();
     facts.add(&source, true);
-    let plan = Plan { facts: &facts, made_static: &facts.made_static(), lenient: false };
+    let plan = Plan { facts: &facts, made_static: &facts.made_static(), lenient: false, escaping: &Escaping::Unneeded };
     let out = rewrite(&source, &plan, &mut Counts::new()).unwrap();
     let wanted = b"<?php class A { function __construct($x = '\xf6') {} public function A($x = '\xf6') { self::__construct($x); } } echo implode('\xe4', $a['gr\xf6\xdfe']), $r['gr\xf6\xdfe'], '\xfc';";
     assert_eq!(out.escape_ascii().to_string(), wanted.escape_ascii().to_string());
@@ -326,6 +336,19 @@ fn the_loader_of_classes_is_there_before_the_first_line() {
     assert_eq!(built(&["<?php\n$x = new Foo();\nfunction __autoload($c) {}\n"], false)[0].as_deref().unwrap(), "<?php spl_autoload_register('azl_autoload');\n$x = new Foo();\nfunction azl_autoload($c) {}\n");
     assert_eq!(one("if (!function_exists('__autoload')) { function __autoload($c) {} }"), "if (!function_exists('azl_autoload')) { function azl_autoload($c) {} spl_autoload_register('azl_autoload'); }");
     assert_eq!(one("spl_autoload_register('__autoload'); $x = '__autoload';"), "spl_autoload_register('azl_autoload'); $x = '__autoload';");
+}
+
+/// PHP 5 escaped what `parse_str` reads as well: a site that counts on it calls the function of the library, wherever the name is a call.
+#[test]
+fn a_site_that_counts_on_magic_quotes_reads_query_strings_with_them() {
+    let escaping = Escaping::Needed(Line { path: ".htaccess".into(), line: 1, setting: Setting::Gpc, turned: Turned::On });
+    let one = |text: &str| built_for(&[&format!("<?php {text}")], false, &escaping)[0].as_deref().unwrap_or("<?php unchanged")["<?php ".len()..].to_string();
+    assert_eq!(one("parse_str($text); Parse_Str($t, $v); mb_parse_str($t, $v);"), "azl_parse_str($text, $azParsed); extract($azParsed); azl_parse_str($t, $v); azl_mb_parse_str($t, $v);");
+    assert_eq!(one("if (mb_parse_str($t, $v)) { \\parse_str(f($s{0}), $w); }"), "if (azl_mb_parse_str($t, $v)) { \\azl_parse_str(f($s[0]), $w); }");
+    assert_eq!(one("$f = create_function('$r', 'parse_str($r, $a); return $a;');"), "$f = create_function('$r', 'azl_parse_str($r, $a); return $a;');");
+    for text in ["$o->parse_str($t, $v);", "Url::parse_str($t, $v);", "My\\parse_str($t, $v);", "function_exists('parse_str');", "azl_parse_str($t, $v);"] {
+        assert_eq!(one(text), "unchanged", "{text}");
+    }
 }
 
 /// Findings 11 to 14: places that the first form did not reach, or changed too much.
