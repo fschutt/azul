@@ -49,7 +49,7 @@ pub static KINDS: [(&str, &str, &str); 29] = [
     ("resource", "is_resource() is false for what mysql_*, curl_* and image functions give now", "compare with false"),
     ("variable-order", "$$name['x'] and $object->$name['x'] read from left to right since PHP 7", "write ${$name['x']} or $object->{$name['x']} for the old reading"),
     ("constant-case", "a constant has one spelling since PHP 8", "write the constant as it is defined"),
-    ("script-tag", "<script language=\"php\"> is no PHP since PHP 7: visitors would see the source", "write <?php"),
+    ("script-tag", "<script language=\"php\"> and <% (asp_tags) are no PHP since PHP 7: visitors would see the source", "write <?php"),
     ("register-globals", "the old server made variables from the address and the form", "read $_GET, $_POST and $_COOKIE"),
     ("pdo-errors", "PDO throws on an error since PHP 8; before, the call gave false", "set PDO::ATTR_ERRMODE to PDO::ERRMODE_SILENT for the old way"),
     ("not-read", "the file is too large to be read whole and was packaged as it is", "look at it by hand"),
@@ -186,8 +186,10 @@ impl Review {
     /// A setting that PHP no longer has ([`is_gone`]).
     pub(super) fn gone(&mut self, path: &str, line: usize, key: &str, value: &str) {
         let is_on = ["on", "1", "yes", "true"].contains(&value.to_ascii_lowercase().as_str());
-        if is_on && key.eq_ignore_ascii_case("register_globals") {
-            self.add("register-globals", path, line, "register_globals");
+        for (setting, kind) in [("register_globals", "register-globals"), ("asp_tags", "script-tag")] {
+            if is_on && key.eq_ignore_ascii_case(setting) {
+                self.add(kind, path, line, setting);
+            }
         }
     }
 

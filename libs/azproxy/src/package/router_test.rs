@@ -404,9 +404,9 @@ fn a_site_escapes_whichever_file_asked_for_it() {
         ("quotes-off-below", vec![(".htaccess", on), ("forum/.htaccess", off)], ".htaccess:1 magic_quotes_gpc on", vec!["- .htaccess:1 `", "- forum/.htaccess:1 `"]),
         ("quotes-on-below", vec![(".htaccess", off), ("forum/.htaccess", on)], "forum/.htaccess:1 magic_quotes_gpc on", vec!["- .htaccess:1 `", "- forum/.htaccess:1 `"]),
         ("quotes-off-in-files", vec![(".htaccess", "php_flag magic_quotes_gpc on\n<Files \"api.php\">\nphp_flag magic_quotes_gpc off\n</Files>\n")], ".htaccess:1 magic_quotes_gpc on", vec!["- .htaccess:3 `"]),
-        ("quotes-user-ini", vec![(".user.ini", "; the host\nmagic_quotes_gpc = On\nauto_prepend_file = /home/shop/htdocs/lib/before.php\nextension = mysql.so\n"), ("lib/before.php", "<?php define('BEFORE', 1);")], ".user.ini:2 magic_quotes_gpc on", vec!["## old-settings (1)", "- .user.ini:4 `extension`"]),
+        ("quotes-user-ini", vec![(".user.ini", "; the host\nmagic_quotes_gpc = On\nauto_prepend_file = /app/lib/before.php\nextension = mysql.so\n"), ("lib/before.php", "<?php define('BEFORE', 1);")], ".user.ini:2 magic_quotes_gpc on", vec!["## old-settings (1)", "- .user.ini:4 `extension`"]),
         ("quotes-php5-ini", vec![("forum/php5.ini", "[PHP]\nmagic_quotes_gpc=1\n")], "forum/php5.ini:2 magic_quotes_gpc on", vec!["## magic-quotes (1)"]),
-        ("quotes-php-8", vec![(".htaccess", on), ("composer.json", "{\"require\": {\"php\": \">=8.1\"}}")], ".htaccess:1 magic_quotes_gpc on", vec!["## magic-quotes (1)"]),
+        ("quotes-php-8", vec![(".htaccess", on), ("composer.json", "{\"require\": {\"php\": \">=8.1\"}}"), ("vendor/autoload.php", "<?php\n")], ".htaccess:1 magic_quotes_gpc on", vec!["## magic-quotes (1)"]),
     ] {
         let before = if name == "quotes-user-ini" { " BEFORE" } else { "" };
         let files: Vec<(&str, &str)> = pages.iter().copied().chain(files).collect();
@@ -422,7 +422,7 @@ fn a_site_escapes_whichever_file_asked_for_it() {
     // Above the served folder, where Apache looked as well.
     let (outcome, _repo) = build("quotes-above", &[(".htaccess", on), ("composer.json", r#"{"require": {"slim/slim": "2.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", say)]);
     assert_eq!(outcome.old_php.escaping.why().as_deref(), Some(".htaccess:1 magic_quotes_gpc on"));
-    assert!(outcome.warnings.iter().any(|line| line == ".htaccess: outside the served folder, only what it says of magic_quotes counts"), "{:?}", outcome.warnings);
+    assert!(outcome.warnings.iter().any(|line| line == ".htaccess: outside the served folder, only what it says of magic_quotes and of a start file counts"), "{:?}", outcome.warnings);
 }
 
 /// A router file that does not say whether its site needs the escaping, or says nothing that can be read, runs no script without the start file.
@@ -444,7 +444,7 @@ fn rules_that_do_not_speak_of_the_escaping_are_closed() {
     }
 }
 
-/// `none` switches the file of the host off, and one that the site does not have is said before the package is made.
+/// `none` switches the file of the host off, and one that is named by its place in the package runs for the whole site.
 #[test]
 fn a_start_file_is_one_of_the_site_or_none() {
     let ini = |outcome: &Outcome| fs::read_to_string(outcome.build_dir.join("app/azrun.ini")).unwrap();
@@ -454,11 +454,62 @@ fn a_start_file_is_one_of_the_site_or_none() {
     if let Some(server) = behind_the_start_file(&outcome) {
         check(&server, &[("/", 200, "RAN /index.php")]);
     }
-    let (outcome, _repo) = build("start-host-path", &[("index.php", SAY), ("inc/end.php", "<?php\n"), (".htaccess", "php_value auto_append_file /home/www/web12/html/inc/end.php\n")]);
+    let (outcome, _repo) = build("start-place", &[("index.php", SAY), ("inc/end.php", "<?php\n"), (".htaccess", "php_value auto_append_file /app/inc/end.php\n")]);
     assert!(ini(&outcome).contains("\nauto_append_file = /app/inc/end.php\n"), "{}", ini(&outcome));
-    let repo = fixture("start-gone", &[("index.php", SAY), (".htaccess", "php_value auto_prepend_file /home/www/login.php\n")]);
-    let outcome = prepare(&request(repo.path())).unwrap();
-    assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-start-file"]);
+}
+
+/// A guard of the old site that is not certain stops the package: nothing is built, and each file that names one is in the message.
+#[test]
+fn a_guard_that_is_not_certain_makes_no_package() {
+    let guard = "<?php if (empty($_COOKIE['in'])) { exit('SIGN IN'); }";
+    let asks = |path: &str| format!("php_value auto_prepend_file {path}\n");
+    let (admin, members) = (asks("/home/shop/htdocs/admin/auth.php"), asks("/home/shop/htdocs/members/auth.php"));
+    for (name, files, code, words) in [
+        ("guard-two-folders", vec![("admin/.htaccess", admin.as_str()), ("members/.htaccess", &members)], "pkg-start-file", vec!["admin/.htaccess:1", "members/.htaccess:1"]),
+        ("guard-one-folder", vec![("admin/.user.ini", "auto_prepend_file = /app/admin/auth.php\n")], "pkg-start-file", vec!["admin/.user.ini:1 says /app/admin/auth.php, for a part of the site"]),
+        ("guard-one-file", vec![(".htaccess", "<Files admin.php>\nphp_value auto_prepend_file /app/login.php\n</Files>\n")], "pkg-start-file", vec![".htaccess:2 says /app/login.php, for a part of the site"]),
+        ("guard-outside", vec![(".htaccess", "php_value auto_prepend_file /home/shop/private/login.php\n")], "pkg-start-file", vec!["/home/shop/private/login.php", "if login.php is that file, write /app/login.php there"]),
+        ("guard-relative", vec![(".user.ini", "auto_prepend_file = ../auth.php\n")], "pkg-start-file", vec![".user.ini:1: auto_prepend_file is ../auth.php"]),
+        ("guard-unread", vec![("php.ini", "auto_prepend_file = \"/app/login.php\n")], "pkg-start-file", vec!["php.ini:1 says something of auto_prepend_file that cannot be read"]),
+    ] {
+        let files: Vec<(&str, &str)> = [("index.php", SAY), ("login.php", guard), ("auth.php", guard), ("admin/auth.php", guard), ("members/auth.php", guard)].into_iter().chain(files).collect();
+        let repo = fixture(name, &files);
+        let outcome = prepare(&request(repo.path())).unwrap();
+        assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), [code], "{name}: {:?}", outcome.refusals);
+        let said = format!("{} {}", outcome.refusals[0].text, outcome.refusals[0].fix);
+        assert!(words.iter().all(|word| said.contains(word)), "{name}: {said}");
+        assert!(!outcome.build_dir.join("app").exists(), "{name}: nothing is built");
+    }
+}
+
+/// A settings file that is a link was not read, so nobody knows what it closed.
+#[cfg(unix)]
+#[test]
+fn a_settings_file_that_is_a_link_makes_no_package() {
+    for name in [".htaccess", "admin/.user.ini", "php5.ini"] {
+        let repo = fixture("settings-link", &[("index.php", SAY), ("admin/index.php", SAY)]);
+        std::os::unix::fs::symlink("/home/shop/settings", repo.path().join(name)).unwrap();
+        let outcome = prepare(&request(repo.path())).unwrap();
+        assert_eq!(outcome.refusals.iter().map(|refusal| (refusal.code, refusal.text.starts_with(name))).collect::<Vec<_>>(), [("pkg-settings-unread", true)], "{:?}", outcome.refusals);
+    }
+}
+
+/// Settings files have passwords in them, and the old server had them outside its pages or closed.
+#[test]
+fn no_settings_file_is_sent() {
+    let secret = "; SECRET\nprecision = 14\n";
+    let (outcome, _repo) = build(
+        "settings-closed",
+        &[("index.php", SAY), ("php.ini", secret), ("php5.ini", secret), (".user.ini", secret), ("img/a.png", "PNG"), ("img/Old.INI", secret), ("lib/db.ini", secret), ("lib/.htaccess", "# SECRET\n"), ("lib/.htpasswd", "SECRET:x\n"), ("lib/a.txt", "TEXT")],
+    );
+    let rules = fs::read_to_string(outcome.build_dir.join("azproxy.json")).unwrap();
+    assert!(rules.contains("\"*.ini\"") && !rules.contains("\"/img/\""), "the proxy closes them, and sends no folder by itself that has one: {rules}");
+    let Some(server) = Server::start(&outcome, "") else { return };
+    for path in ["/php.ini", "/php5.ini", "/.user.ini", "/azrun.ini", "/img/Old.INI", "/lib/db.ini", "/lib/db.ini/x", "/lib//db%2eini", "/.htaccess", "/lib/.htaccess", "/lib/.htpasswd"] {
+        let (code, _, text) = server.get(path);
+        assert!([403, 404].contains(&code) && !text.contains("SECRET") && !text.contains("precision"), "{path}: {code} {text:.60?}");
+    }
+    check(&server, &[("/lib/a.txt", 200, "TEXT"), ("/img/a.png", 200, "PNG"), ("/", 200, "RAN /index.php")]);
 }
 
 #[test]

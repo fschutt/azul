@@ -16,7 +16,10 @@
 
 use azlin_sdt::sitemeta::{HEADER_ALLOW, YEAR_SECONDS};
 
-use super::quotes;
+use super::{
+    quotes,
+    startfile::{self, Reach, Value, When},
+};
 
 /// A line of a note: the place and what was done.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub struct Rules {
     pub ini: Vec<(String, String)>,
     /// The lines about quotes, of every file and in every folder and `<Files>`.
     pub quotes: Vec<quotes::Line>,
+    /// The lines about the files that run before and after each script, the same.
+    pub starts: Vec<startfile::Line>,
     /// Who may read or run what, folder by folder.
     pub access: Vec<Access>,
     /// `RewriteRule ... [F]`.
@@ -611,11 +616,18 @@ impl Rules {
                 "php_value" | "php_flag" | "php_admin_value" | "php_admin_flag" => match args {
                     [key, _] if secret_setting(key) => self.refuse(&place, format!("{first} {key}: a secret is not taken into the settings file (the build is public); give it with azproxy secret set")),
                     [key, value] if key.eq_ignore_ascii_case("engine") => scope.no_scripts |= value.eq_ignore_ascii_case("off") || value == "0",
-                    [key, value] => match quotes::Line::read(path, at + 1, key, value) {
-                        Some(said) => self.quotes.push(said),
+                    [key, value] => {
                         // `none` is Apache's word for an empty value.
-                        None => self.ini.push((key.clone(), if value.eq_ignore_ascii_case("none") { String::new() } else { value.clone() })),
-                    },
+                        let known: &str = if value.eq_ignore_ascii_case("none") { "" } else { value };
+                        if let Some(when) = When::of(key) {
+                            let reach = if dir == "/" && files.is_none() { Reach::Site } else { Reach::Part };
+                            self.starts.push(startfile::Line { path: path.to_string(), line: at + 1, when, value: Value::of(known), reach });
+                        } else if let Some(said) = quotes::Line::read(path, at + 1, key, value) {
+                            self.quotes.push(said);
+                        } else {
+                            self.ini.push((key.clone(), known.to_string()));
+                        }
+                    }
                     _ => self.refuse(&place, format!("{first} is not translated: one setting and one value")),
                 },
                 _ => self.refuse(&place, format!("{first} is not translated: write the rule in sdt.toml, or remove it")),

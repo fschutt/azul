@@ -40,6 +40,7 @@ pub mod serverside_sets;
 pub mod sitejson;
 pub mod skeleton;
 pub mod split;
+pub mod startfile;
 pub mod values;
 pub mod walk;
 pub mod workflow;
@@ -212,7 +213,7 @@ fn static_dirs(tree: &Tree, overlay: Option<&Tree>, docroot: &str, rules: &Rules
     }
     let guarded = |path: &str| {
         let lower = path.to_ascii_lowercase();
-        detect::is_php_path(path) || path.contains("/.") || ["~", ".bak", ".orig", ".save", ".swp", ".swo"].iter().any(|end| lower.ends_with(end))
+        detect::is_php_path(path) || path.contains("/.") || ["~", ".ini", ".bak", ".orig", ".save", ".swp", ".swo"].iter().any(|end| lower.ends_with(end))
     };
     dirs.retain(|dir| {
         let inside = format!("{prefix}{dir}/");
@@ -424,10 +425,17 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         // A file of the overlay lies over the one of the repository.
         let laid = |path: &str| overlay.as_ref().filter(|laid| laid.has(path));
         let of_overlay = overlay.iter().flat_map(|laid| laid.files.iter().filter(|file| !tree.has(&file.path)));
+        // One that was left out (a link) may close a folder or switch something on, and nobody read it.
+        for (path, why) in std::iter::once(&tree).chain(&overlay).flat_map(|source| &source.skipped) {
+            let name = path.rsplit('/').next().unwrap_or("");
+            if (name == ".htaccess" || oldini::is_name(name)) && Place::of(path, &served) != Place::Elsewhere && !tree.has(path) && laid(path).is_none() {
+                refusals.push(Refusal { code: "pkg-settings-unread", text: format!("{path} is {why}: nobody knows what it closes or switches on"), fix: "put the file itself there, or give it with --overlay DIR".to_string() });
+            }
+        }
         let mut waiting = oldini::Waiting::new();
         for file in tree.files.iter().chain(of_overlay) {
             let name = file.path.rsplit('/').next().unwrap_or("");
-            let is_ini = oldini::NAMES.contains(&name);
+            let is_ini = oldini::is_name(name);
             let place = Place::of(&file.path, &served);
             if !is_ini && name != ".htaccess" && name != "_htaccess" || place != Place::Above && !file.path.starts_with(&app_prefix) {
                 continue;
@@ -456,9 +464,10 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
                 // Apache read it for the folders below as well.
                 let mut above = Rules::default();
                 above.read(&file.path, "/", &text);
-                warnings.push(format!("{}: outside the served folder, {}", file.path, if above.quotes.is_empty() || name == "_htaccess" { "not read" } else { "only what it says of magic_quotes counts" }));
+                warnings.push(format!("{}: outside the served folder, {}", file.path, if above.quotes.is_empty() && above.starts.is_empty() || name == "_htaccess" { "not read" } else { "only what it says of magic_quotes and of a start file counts" }));
                 if name == ".htaccess" {
                     rules.quotes.append(&mut above.quotes);
+                    rules.starts.append(&mut above.starts);
                 }
                 continue;
             };
@@ -474,7 +483,14 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         }
         rules.finish();
         oldini::settle(&mut rules, waiting, &mut old_php.review);
-        place_start_files(&mut rules, &|path| tree.has(path) || overlay.as_ref().is_some_and(|laid| laid.has(path)), (&app_prefix, &served), &mut refusals);
+        let site = startfile::Site { has: &|path| tree.has(path) || overlay.as_ref().is_some_and(|laid| laid.has(path)), app: &app_prefix, served: &served };
+        for when in startfile::ALL {
+            match startfile::settle(&rules.starts, when, &site) {
+                Ok(Some(path)) => rules.ini.push((when.key().to_string(), path)),
+                Ok(None) => {}
+                Err(refusal) => refusals.push(refusal),
+            }
+        }
         // A note never repeats a word of a line that holds a secret: only its place is shown.
         let secret_places: Vec<String> = secrets_found.iter().filter(|finding| finding.commit.is_none()).map(Finding::place).collect();
         for note in rules.refused.iter_mut().chain(rules.dropped.iter_mut()) {
@@ -588,27 +604,6 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     };
     write_out(request, &tree, overlay.as_ref(), &mut outcome)?;
     Ok(outcome)
-}
-
-/// The start file and the end file of the old server (`auto_prepend_file`, `auto_append_file`) as the build has them: a path of the old
-/// machine (`/home/shop/htdocs/inc/start.php`) is the file of the site that its end names. One that the site does not have stops the package:
-/// PHP would stop at each page, and what the file did (a sign-in, a filter) would be missing.
-fn place_start_files(rules: &mut Rules, has: &dyn Fn(&str) -> bool, (app_prefix, served): (&str, &str), refusals: &mut Vec<Refusal>) {
-    for (key, value) in rules.ini.iter_mut().filter(|(key, value)| !value.is_empty() && ["auto_prepend_file", "auto_append_file"].iter().any(|name| key.eq_ignore_ascii_case(name))) {
-        let parts: Vec<&str> = value.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect();
-        let found = (0..parts.len()).find_map(|from| {
-            let end = parts[from..].join("/");
-            [served, app_prefix].iter().map(|dir| format!("{dir}{end}")).find(|path| has(path))
-        });
-        match found.as_deref().and_then(|path| path.strip_prefix(app_prefix)).filter(|path| sdtwrite::is_plain(path)) {
-            Some(inside) => *value = format!("/app/{inside}"),
-            None => refusals.push(Refusal {
-                code: "pkg-start-file",
-                text: format!("{key} names {value}, which is not in the repository (or has other characters than letters, digits and . _ - in its path)"),
-                fix: "put the file into the repository, or take the line out of the settings".to_string(),
-            }),
-        }
-    }
 }
 
 /// Writes `.azproxy/`: the report and the relay files always, the build folder when nothing was refused.

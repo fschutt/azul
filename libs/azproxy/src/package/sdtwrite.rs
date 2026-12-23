@@ -97,7 +97,7 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
         if spec.allow.is_empty() { String::new() } else { format!("# Files of the release and public certificates: their names look like keys, and they are none.\nallow = {}\n", list(&spec.allow)) },
         list(&baseline)
     ));
-    let mut deny: Vec<String> = ["/azrun.ini", "/azrun-*", "/.ht*", "/_ht*", "/.env*", "/.git*"].iter().map(|item| (*item).to_string()).collect();
+    let mut deny: Vec<String> = ["*.ini", "/azrun-*", "/.ht*", "/_ht*", "/.env*", "/.git*"].iter().map(|item| (*item).to_string()).collect();
     if detection.docroot.is_empty() {
         deny.extend(["/composer.json", "/composer.lock", "/vendor/*"].iter().map(|item| (*item).to_string()));
     }

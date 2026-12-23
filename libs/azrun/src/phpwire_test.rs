@@ -326,7 +326,9 @@ fn another_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     assert_eq!(prepend_for(&plan), None, "that file may name a first one");
     plan.run.command = run.clone();
     plan.run.env.push(("PHPRC".to_string(), "/app/php.ini".to_string()));
-    assert_eq!(prepend_for(&plan), None, "so may this one");
+    // The start file of the app alone, for the router of the runner.
+    let alone = Some(format!("{ONCE}require '/app/first.php';\n"));
+    assert_eq!(prepend_for(&plan), alone, "so may this one");
     plan.run.env.pop();
     let other = plan_in(&scratch.path().join("variable"), false, "auto_prepend_file = ${HOME}/first.php\n");
     assert_eq!(prepend_for(&other), None, "PHP fills in the variable, and nobody else");
@@ -337,7 +339,7 @@ fn another_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     let job = ["php", "job.php"].map(str::to_string).to_vec();
     assert_eq!(with_prepend(job.clone(), &plan, &secrets), job);
     plan.relay = None;
-    assert_eq!(prepend_for(&plan), None, "no database behind a relay");
+    assert_eq!(prepend_for(&plan), alone, "no database behind a relay");
     plan.run.command[0] = "node".to_string();
     plan.relay = Some(link());
     assert_eq!(prepend_for(&plan), None, "no PHP");
