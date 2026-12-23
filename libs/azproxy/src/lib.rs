@@ -27,6 +27,8 @@
 
 #[cfg(all(feature = "server", not(unix)))]
 compile_error!("azproxy: the feature `server` is for Linux and macOS. Build with `--no-default-features --features desktop` here.");
+#[cfg(not(any(feature = "server", feature = "install")))]
+compile_error!("azproxy: a build with neither `server` nor `install` does nothing. The program of a server is built with `--no-default-features --features server`.");
 #[cfg(all(test, not(feature = "server")))]
 compile_error!("azproxy: the tests of this library play a server, so they need the feature `server`.");
 
