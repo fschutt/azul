@@ -823,11 +823,22 @@ impl Bars {
         }
     }
 
+    const fn side(self) -> bool {
+        match self {
+            Self::Side | Self::Both => true,
+            Self::None | Self::Foot => false,
+        }
+    }
+
     const fn foot(self) -> bool {
         match self {
             Self::Foot | Self::Both => true,
             Self::None | Self::Side => false,
         }
+    }
+
+    const fn and(self, other: Self) -> Self {
+        Self::of(self.side() || other.side(), self.foot() || other.foot())
     }
 }
 
@@ -3581,10 +3592,12 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             return run(self, inputs);
         }
         let side = crate::solver3::scrollbar::scrollbar_reservation(self.ctx, self.tree, node_idx, dom_id) > 0.0;
-        let always_at_the_foot = matches!(
-            get_overflow_x(self.ctx.styled_dom, dom_id, &self.state_of(dom_id)),
-            MultiValue::Exact(azul_css::props::layout::LayoutOverflow::Scroll)
-        );
+        // (on paper there is none)
+        let always_at_the_foot = self.ctx.fragmentation_context.is_none()
+            && matches!(
+                get_overflow_x(self.ctx.styled_dom, dom_id, &self.state_of(dom_id)),
+                MultiValue::Exact(azul_css::props::layout::LayoutOverflow::Scroll)
+            );
         let mut bars = Bars::of(side, always_at_the_foot);
         self.lay_out_inside(dom_id, bars, px);
         match inputs.run_mode {
@@ -3601,9 +3614,9 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             RunMode::PerformHiddenLayout => return run(self, inputs),
         }
         let mut output = run(self, inputs);
-        // Each turn mends what the one before showed. Two settle it, a bar at the foot that asks for one at the side
-        // included; a bar that is needed only while it is there has no answer, and the last turn stands.
-        for _ in 0..3 {
+        // The first turn puts the guess right, the next ones only add bars for what the one before showed: a bar that is
+        // needed only while it is not there stays, as in a browser.
+        for turn in 0..3 {
             // the sizing pass of a layout has no content size yet
             if output.content_size.width <= 0.0 && output.content_size.height <= 0.0 {
                 return output;
@@ -3613,6 +3626,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                 SideBar::Found => found,
                 SideBar::AsLastLaidOut => Bars::of(side, found.foot()),
             };
+            let found = if turn == 0 { found } else { found.and(bars) };
             if found == bars {
                 return output;
             }
