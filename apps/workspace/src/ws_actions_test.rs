@@ -134,11 +134,11 @@ fn copy_one_row_copies_that_line_only() {
 }
 
 #[test]
-fn the_zone_file_is_saved_next_to_the_workspace_by_a_job() {
+fn the_zone_file_is_saved_where_the_person_says() {
     let mut ws = finished();
     let name = ws.workspace.domains[0].name.clone();
     let effects = reduce(&mut ws, Act::SaveZone(name));
-    assert_eq!(jobs(&effects), vec!["save-text"]);
+    assert!(matches!(effects.as_slice(), [Effect::SaveAs { name, text }] if name.ends_with(".zone") && !text.is_empty()), "{effects:?}");
 }
 
 #[test]
@@ -699,4 +699,53 @@ fn a_sheet_that_opens_says_only_what_belongs_to_it() {
     ws.drafts.server_port = "none".to_string();
     let _ = reduce_pressed(&mut ws, Act::ChangeServer);
     assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-ssh-port-invalid"), "a wrong port is said in the open sheet");
+}
+
+// ---- what was typed about the server of the setup ----
+
+#[test]
+fn the_typed_server_and_its_key_are_there_again_after_a_restart() {
+    let mut ws = window_on(Workspace::default());
+    reduce(&mut ws, Act::Resume);
+    ws.workspace.onboarding.page = Page::Key;
+    ws.workspace.onboarding.furthest = Page::Key;
+    ws.drafts.server_name = "Mail".to_string();
+    ws.drafts.server_host = " 203.0.113.20 ".to_string();
+    ws.drafts.server_user = "admin".to_string();
+    let key = azworkspace_core::ssh_keys::KeyRef { label: "mail".to_string(), path: String::new(), algorithm: "ssh-ed25519".to_string(), public_line: None, fingerprint: None, key_id: None, generated: true };
+    let next = ws_jobs::apply(&mut ws, ws_jobs::WsResult::KeyReady(Ok(key.clone())));
+    assert!(next.save, "the key is at the provider before the server is in the list");
+    assert!(ws.take_save().is_some());
+    // the app is closed here and opened again
+    let mut again = window_on(ws.workspace.clone());
+    assert!(again.drafts.server_host.is_empty() && again.pending_key.is_none());
+    reduce(&mut again, Act::Resume);
+    assert_eq!((again.drafts.server_name.as_str(), again.drafts.server_host.as_str(), again.drafts.server_user.as_str()), ("Mail", "203.0.113.20", "admin"));
+    assert_eq!(again.pending_key, Some(key));
+    // a save after a sign-out keeps it, "Start again" lets it go
+    again.lock();
+    again.saving = false;
+    assert!(again.take_save().is_some());
+    assert_eq!(again.workspace.onboarding.typed.host, "203.0.113.20");
+    reduce(&mut again, Act::StartAgain);
+    again.saving = false;
+    assert!(again.take_save().is_some());
+    assert!(again.workspace.onboarding.typed.is_empty() && again.pending_key.is_none());
+}
+
+#[test]
+fn a_secret_can_be_read_after_a_press_and_not_on_the_next_page() {
+    let mut ws = finished();
+    reduce(&mut ws, Act::Reveal(Field::VmToken));
+    assert_eq!(ws.readable, Field::VmToken);
+    reduce(&mut ws, Act::Reveal(Field::MoveKey));
+    assert_eq!(ws.readable, Field::MoveKey, "one at a time");
+    reduce(&mut ws, Act::Reveal(Field::MoveKey));
+    assert_eq!(ws.readable, Field::None);
+    reduce(&mut ws, Act::Reveal(Field::VmToken));
+    reduce(&mut ws, Act::Open(crate::ws_nav::Section::Servers));
+    assert_eq!(ws.readable, Field::None);
+    reduce(&mut ws, Act::Reveal(Field::VmToken));
+    ws.lock();
+    assert_eq!(ws.readable, Field::None);
 }

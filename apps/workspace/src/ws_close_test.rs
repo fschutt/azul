@@ -17,7 +17,7 @@ fn manager() -> Manager {
 
 /// A job of a kind that has no rule of its own: the words of the call decide.
 fn mixed() -> WsJob {
-    WsJob::SaveText { path: PathBuf::from("/azworkspace-test-nothing-is-written-here/x"), text: String::new() }
+    WsJob::MakeKey { label: "server".to_string(), keyring: None }
 }
 
 fn busy(m: &mut Manager, key: &str) {

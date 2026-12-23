@@ -337,7 +337,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputS
 /// `placeholder` are keys of the resources.
 #[must_use]
 pub(crate) fn field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
-    field_of(TextInputKind::Text, app, which, value, label, placeholder, id, css)
+    labelled(label, input_of(TextInputKind::Text, app, which, value, label, placeholder, id), css)
 }
 
 /// A field for the path of a file or a folder, with the dialog of the system beside it. The button has the id of the field and `-browse`.
@@ -347,16 +347,25 @@ pub(crate) fn path_field(app: &RefAny, which: Field, value: &str, label: &str, p
     pieces::flex_row("gap: 8px; align-items: flex-end; min-width: 0px;", vec![field(app, which, value, label, placeholder, id, "gap: 3px; flex-grow: 1; min-width: 0px;"), browse])
 }
 
-/// The same for a secret (a key that is pasted): the line shows bullets and copy and cut are refused.
+/// The same for a secret (a key that is pasted): the line shows bullets and copy and cut are refused. The button beside it shows the text,
+/// to look for a typing error, until it is pressed again or the page or the sheet is left.
 #[must_use]
 pub(crate) fn secret_field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
-    field_of(TextInputKind::Password, app, which, value, label, placeholder, id, css)
+    let readable = app.clone().downcast_ref::<crate::Manager>().is_some_and(|m| m.ws.readable == which);
+    let (kind, words, icon) = if readable { (TextInputKind::Text, "azworkspace-eye-hide", "visibility_off") } else { (TextInputKind::Password, "azworkspace-eye-show", "visibility") };
+    let eye = icon_button(app, words, icon, &format!("{id}-eye"), Act::Reveal(which.clone()));
+    labelled(label, pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![pieces::column("flex-grow: 1; min-width: 0px;", vec![input_of(kind, app, which, value, label, placeholder, id)]), eye]), css)
 }
 
-#[allow(clippy::too_many_arguments)] // the seven things a field is made of, and its kind
-fn field_of(kind: TextInputKind, app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+/// The label over what it is about.
+fn labelled(label: &str, held: Dom, css: &str) -> Dom {
+    pieces::column(css, vec![pieces::block("font-size: 12px;", pieces::text(t(label))), held])
+}
+
+/// The line to type into, without its label.
+fn input_of(kind: TextInputKind, app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str) -> Dom {
     let target = RefAny::new(FieldRef { app: app.clone(), field: which });
-    let input = TextInput::create()
+    TextInput::create()
         .with_kind(kind)
         .with_text(s(value))
         .with_placeholder(s(&t(placeholder)))
@@ -365,8 +374,7 @@ fn field_of(kind: TextInputKind, app: &RefAny, which: Field, value: &str, label:
         .with_on_virtual_key_down(target.clone(), on_key as TextInputOnVirtualKeyDownCallbackType)
         .with_on_focus_lost(target, on_blur as TextInputOnFocusLostCallbackType)
         .dom()
-        .with_id(s(id));
-    pieces::column(css, vec![pieces::block("font-size: 12px;", pieces::text(t(label))), input])
+        .with_id(s(id))
 }
 
 extern "C" fn on_area_input(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
