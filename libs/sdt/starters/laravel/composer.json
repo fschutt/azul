@@ -1,0 +1,22 @@
+{
+  "name": "website/website",
+  "type": "project",
+  "license": "proprietary",
+  "require": {
+    "php": ">=8.3",
+    "laravel/framework": "@@LARAVEL@@"
+  },
+  "autoload": {
+    "psr-4": {
+      "App\\": "app/",
+      "Database\\Seeders\\": "database/seeders/"
+    }
+  },
+  "scripts": {
+    "post-autoload-dump": ["Illuminate\\Foundation\\ComposerScripts::postAutoloadDump", "@php artisan package:discover --ansi"]
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "platform": { "php": "8.3.0" }
+  }
+}
