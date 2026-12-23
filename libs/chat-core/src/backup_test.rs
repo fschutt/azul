@@ -12,6 +12,11 @@ fn device_key(n: u8) -> SealKey {
     SealKey::derive(&[n; 8], "azchat/store/test").unwrap()
 }
 
+/// The records of `ROOM` that `backup` reads.
+fn records(backup: &Backup<'_>) -> Vec<Record> {
+    backup.restore().unwrap().rooms.into_iter().find(|(room, _)| room == ROOM).map(|(_, records)| records).unwrap_or_default()
+}
+
 fn rec(n: u64, text: &str, sender: &str) -> Record {
     let mut entry = Entry::message(text, None, n);
     entry.name = String::from("Ada");
@@ -29,12 +34,10 @@ fn the_segments_of_a_device_go_to_the_drive_once() {
     store.append(ROOM, &[rec(1, "one", "dev-a")]).unwrap();
     store.append(ROOM, &[rec(2, "two", "dev-a")]).unwrap();
     let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
-    assert_eq!(backup.waiting(&store, ROOM).unwrap(), 2);
-    assert_eq!(backup.push_room(&store, ROOM).unwrap(), Pushed { segments: 2, there: 0 });
-    assert_eq!(backup.push_room(&store, ROOM).unwrap(), Pushed { segments: 0, there: 2 }, "a second push writes nothing");
-    assert_eq!(backup.waiting(&store, ROOM).unwrap(), 0);
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 2, there: 0 });
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 0, there: 2 }, "a second push writes nothing");
     store.append(ROOM, &[rec(3, "three", "dev-a")]).unwrap();
-    assert_eq!(backup.push_room(&store, ROOM).unwrap(), Pushed { segments: 1, there: 2 });
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 1, there: 2 });
 }
 
 #[test]
@@ -49,23 +52,22 @@ fn the_drive_holds_no_readable_text_and_a_new_device_with_the_history_key_restor
     index.put(Space::new(ROOM, SpaceKind::Channel, "plans"));
     index.put(Space::new(OTHER, SpaceKind::Direct, ""));
     let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
-    backup.push_room(&store, ROOM).unwrap();
-    backup.push_room(&store, OTHER).unwrap();
+    backup.push_room(&store, ROOM, Already::Ours).unwrap();
+    backup.push_room(&store, OTHER, Already::Ours).unwrap();
     backup.push_index(&index).unwrap();
     let file = remote.0.join("chat").join(ROOM).join("dev-a").join("00000001.seg");
     assert!(!std::fs::read(file).unwrap().windows(6).any(|w| w == b"secret"));
     // a new phone: another writer, another device key, the same history key
     let fresh = Backup::new(&drive, HISTORY, "dev-phone").unwrap();
-    assert_eq!(fresh.rooms().unwrap(), vec![ROOM.to_string(), OTHER.to_string()]);
-    let loaded = fresh.restore_room(ROOM).unwrap();
-    let texts: Vec<&str> = loaded.records.iter().map(|r| r.entry.text.as_str()).collect();
+    let found = fresh.restore().unwrap();
+    assert_eq!(found.rooms.iter().map(|(room, _)| room.as_str()).collect::<Vec<_>>(), [ROOM, OTHER]);
+    let texts: Vec<&str> = found.rooms[0].1.iter().map(|r| r.entry.text.as_str()).collect();
     assert_eq!(texts, vec!["the secret plan", "two"]);
-    assert_eq!(fresh.restore_index().unwrap(), index);
-    // without the key nothing opens: every segment is counted
-    let stranger = Backup::new(&drive, b"another person", "dev-x").unwrap();
-    let none = stranger.restore_room(ROOM).unwrap();
-    assert_eq!((none.records.len(), none.skipped), (0, 1));
-    assert!(stranger.restore_index().unwrap().spaces.is_empty());
+    assert_eq!((&found.index, found.skipped, found.others), (&index, 0, 0));
+    // without the key nothing opens, and the device is counted
+    let found = Backup::new(&drive, b"another person", "dev-x").unwrap().restore().unwrap();
+    assert!(found.index.spaces.is_empty() && found.rooms.iter().all(|(_, records)| records.is_empty()));
+    assert_eq!((found.skipped, found.others), (0, 1));
 }
 
 #[test]
@@ -77,11 +79,10 @@ fn the_folders_of_two_devices_merge_and_a_message_both_hold_is_listed_once() {
         let mut store = Store::open(&local.0, device_key(n), writer).unwrap();
         let records: Vec<Record> = texts.iter().map(|(i, t)| rec(*i, t, writer)).collect();
         store.append(ROOM, &records).unwrap();
-        Backup::new(&drive, HISTORY, writer).unwrap().push_room(&store, ROOM).unwrap();
+        Backup::new(&drive, HISTORY, writer).unwrap().push_room(&store, ROOM, Already::Ours).unwrap();
     }
-    let loaded = Backup::new(&drive, HISTORY, "dev-c").unwrap().restore_room(ROOM).unwrap();
-    assert_eq!(loaded.records.len(), 3);
-    assert_eq!(loaded.skipped, 0);
+    let found = Backup::new(&drive, HISTORY, "dev-c").unwrap().restore().unwrap();
+    assert_eq!((found.rooms[0].1.len(), found.skipped, found.others), (3, 0, 0));
 }
 
 #[test]
@@ -91,13 +92,13 @@ fn a_segment_copied_into_another_devices_folder_does_not_open() {
     let drive = LocalDrive::new(&remote.0);
     let mut store = Store::open(&local.0, device_key(1), "dev-a").unwrap();
     store.append(ROOM, &[rec(1, "one", "dev-a")]).unwrap();
-    Backup::new(&drive, HISTORY, "dev-a").unwrap().push_room(&store, ROOM).unwrap();
+    Backup::new(&drive, HISTORY, "dev-a").unwrap().push_room(&store, ROOM, Already::Ours).unwrap();
     let from = remote.0.join("chat").join(ROOM).join("dev-a").join("00000001.seg");
     let to = remote.0.join("chat").join(ROOM).join("dev-evil");
     std::fs::create_dir_all(&to).unwrap();
     std::fs::copy(from, to.join("00000001.seg")).unwrap();
-    let loaded = Backup::new(&drive, HISTORY, "dev-c").unwrap().restore_room(ROOM).unwrap();
-    assert_eq!((loaded.records.len(), loaded.skipped), (1, 1), "the copy is counted, the original reads");
+    let found = Backup::new(&drive, HISTORY, "dev-c").unwrap().restore().unwrap();
+    assert_eq!((found.rooms[0].1.len(), found.skipped, found.others), (1, 0, 1), "the copy is counted, the original reads");
 }
 
 #[test]
@@ -105,10 +106,7 @@ fn an_empty_drive_restores_nothing_and_a_bad_name_is_refused() {
     let remote = TempDir::create();
     let drive = LocalDrive::new(&remote.0);
     let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
-    assert!(backup.rooms().unwrap().is_empty());
-    assert_eq!(backup.restore_room(ROOM).unwrap(), Loaded::default());
-    assert!(backup.restore_index().unwrap().spaces.is_empty());
-    assert!(backup.restore_room("../x").is_err());
+    assert_eq!(backup.restore().unwrap(), Found::default());
     assert!(Backup::new(&drive, HISTORY, "../dev").is_err());
 }
 
@@ -153,6 +151,44 @@ fn a_history_key_of_a_device_opens_what_another_device_with_its_text_sealed() {
     let me = Backup::new(&drive, a.bytes(), "dev-a").unwrap();
     me.push_index(&Index::default()).unwrap();
     let other = Backup::new(&drive, b.bytes(), "dev-b").unwrap();
-    assert!(other.restore_index().is_ok());
+    assert_eq!(other.restore().unwrap().others, 0);
     assert_ne!(HistoryKey::generate().unwrap().text(), a.text(), "every key is new");
+}
+
+/// The key was lost and a new one made: the segments of before stood in the drive, "there already", and the new key opens none of them.
+#[test]
+fn under_a_new_key_everything_is_copied_again() {
+    let local = TempDir::create();
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    let mut store = Store::open(&local.0, device_key(1), "dev-a").unwrap();
+    store.append(ROOM, &[rec(1, "one", "dev-a")]).unwrap();
+    let push = |key: &[u8]| {
+        let backup = Backup::new(&drive, key, "dev-a").unwrap();
+        let already = backup.already().unwrap();
+        let pushed = backup.push_room(&store, ROOM, already).unwrap();
+        backup.push_index(&Index::default()).unwrap();
+        (already, pushed.segments)
+    };
+    assert_eq!(push(HISTORY), (Already::Unproven, 1));
+    assert_eq!(push(HISTORY), (Already::Ours, 0));
+    assert_eq!(push(b"the new key"), (Already::Unproven, 1));
+    assert_eq!(records(&Backup::new(&drive, b"the new key", "dev-b").unwrap()).len(), 1);
+}
+
+/// A team drive holds the backups of several people, each under a key of their own: theirs are no loss of this one.
+#[test]
+fn a_piece_that_was_cut_is_counted_and_another_persons_device_is_not_a_loss() {
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    for (n, writer, key) in [(1u8, "dev-a", HISTORY), (2, "dev-ben", &b"the key of ben"[..])] {
+        let local = TempDir::create();
+        let mut store = Store::open(&local.0, device_key(n), writer).unwrap();
+        store.append(ROOM, &[rec(1, "one", writer)]).unwrap();
+        store.append(ROOM, &[rec(2, "two", writer)]).unwrap();
+        Backup::new(&drive, key, writer).unwrap().push_room(&store, ROOM, Already::Unproven).unwrap();
+    }
+    std::fs::write(remote.0.join("chat").join(ROOM).join("dev-a").join("00000002.seg"), b"cut").unwrap();
+    let found = Backup::new(&drive, HISTORY, "dev-c").unwrap().restore().unwrap();
+    assert_eq!((found.rooms[0].1.len(), found.skipped, found.others), (1, 1, 1));
 }
