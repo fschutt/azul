@@ -33,7 +33,7 @@ impl There {
                 let (me, asked, mood, member) = (Arc::clone(&me), Arc::clone(&asked), Arc::clone(&mood), Arc::clone(&member));
                 thread::spawn(move || {
                     let Ok(mut link) = answer(&me, stream.unwrap(), Vec::new(), Instant::now() + HANDSHAKE_TIME) else { return };
-                    link.serve(ANSWERER_WAITS, &mut |link, question| {
+                    drop(link.serve(ANSWERER_WAITS, &mut |link, question| {
                         asked.fetch_add(1, Ordering::SeqCst);
                         match mood.load(Ordering::SeqCst) {
                             0 => link.reply(b"ok", &question, b"load 1", Instant::now() + HANDSHAKE_TIME),
@@ -47,7 +47,7 @@ impl There {
                                 Err(Fault::Late)
                             }
                         }
-                    });
+                    }));
                 });
             }
         });
