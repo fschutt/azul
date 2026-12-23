@@ -22,6 +22,7 @@ use crate::{
     ws_actions::Act,
     ws_groups::date_words,
     ws_groups_ui::{icon_in, tag, GREEN, GREY, YELLOW},
+    ws_runners_ui::seen_by,
     ws_look::{self, button, card, code, controls, frame_page, heading, idle_button, muted, plain, primary},
     ws_secrets::{SecretSheet, SecretsAct},
     Manager,
@@ -68,16 +69,11 @@ fn store_row(ws: &Ws, app: &RefAny, store: &StoreEntry, index: usize, may: bool)
 
 fn secret_row(ws: &Ws, app: &RefAny, store: &str, info: &SecretInfo, index: usize, may: bool) -> Dom {
     let key = SecretKey { store: store.to_string(), scope: info.scope.clone(), name: info.name.clone() };
-    let seen = ws.workspace.runners_seeing_secret(&info.name);
-    let seen_by = if seen.is_empty() { t("azworkspace-secrets-seen-by-none") } else { t_args("azworkspace-secrets-seen-by", &[("runners", Arg::from(seen.join(", ")))]) };
     let made = t_args("azworkspace-kept-version", &[("version", Arg::from(info.version)), ("date", Arg::from(date_words(day_of(info.created_at))))]);
     let scope = ws_look::say(&scope_words(&info.scope));
-    let lines = vec![
-        pieces::block("font-weight: bold; font-size: 14px; word-break: break-all;", pieces::text(info.name.as_str())),
-        muted(&format!("{scope}. {made}")),
-        muted(&seen_by),
-        code(&job_line(store, true, info)),
-    ];
+    let mut lines = vec![pieces::block("font-weight: bold; font-size: 14px; word-break: break-all;", pieces::text(info.name.as_str())), muted(&format!("{scope}. {made}"))];
+    lines.extend(seen_by(&ws.mesh_ui, &info.name).map(|line| muted(&line)));
+    lines.push(code(&job_line(store, true, info)));
     let mut cells = vec![icon_in("password", "#8a8a8a"), pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", lines)];
     if may {
         let show = act(SecretsAct::Show(key.clone()));

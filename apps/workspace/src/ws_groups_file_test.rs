@@ -10,7 +10,7 @@ use azworkspace_core::{
     groups_settings::GROUPS_FILE,
     key_store::KeyStore,
     limits::Limits,
-    runner_publish::{KEY_FILE, SIGNING_KEY_NAME},
+    signed_doc::{KEY_FILE, SIGNING_KEY_NAME},
 };
 
 use super::*;
@@ -204,7 +204,7 @@ fn a_file_changed_by_hand_is_refused_before_anything_is_shown() {
     press(&mut first, act(FileAct::Write));
     let dir = first.publish_folder().expect("a folder");
     let text = std::fs::read_to_string(dir.join(GROUPS_FILE)).expect("the file");
-    let mut signed: azworkspace_core::runner_settings::SignedSettings = serde_json::from_str(&text).expect("a signed file");
+    let mut signed: azworkspace_core::signed_doc::SignedSettings = serde_json::from_str(&text).expect("a signed file");
     // another document under the old signature
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let mut doc = STANDARD.decode(&signed.document).expect("base64");
