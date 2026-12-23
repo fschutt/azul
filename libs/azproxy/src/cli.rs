@@ -565,6 +565,9 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     if matches!(subject, Subject::File(_)) && (parsed.has("allow") || parsed.has("allow-found")) {
         return Err(Failure::usage("deploy: --allow goes with a folder: the file is made already"));
     }
+    if matches!(subject, Subject::File(_)) && parsed.has("optimize") {
+        return Err(Failure::usage("deploy: --optimize goes with a folder: the file is made already"));
+    }
     let hosts = hosts_of(parsed, &meta.site.hosts, path)?;
     let step = meta.run.as_ref().and_then(|run| run.setup.as_ref());
     let later = parsed.has("setup-later");
@@ -621,6 +624,9 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
             let valid_days = packager::file_valid_days(parsed)?;
             if parsed.has("allow-found") {
                 packager::allow_found(folder, &allow, &limits.sdt, err)?;
+            }
+            if let Some(words) = parsed.value("optimize") {
+                packager::optimize(folder, words, &limits.sdt, err)?;
             }
             let request = packager::FolderRequest { folder, out: &kept, version: Some(version), allow: &allow, now: env.now, valid_days, php: packager::PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } };
             let built = packager::package_folder(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
