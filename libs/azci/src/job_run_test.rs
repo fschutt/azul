@@ -88,12 +88,14 @@ struct Fake {
     log: Option<Code>,
     /// The programs that every run does not find, as its shells note them.
     missing: Vec<&'static str>,
+    /// Whether the output of a run is gone before anybody reads it.
+    unread: bool,
 }
 
 impl Fake {
     fn new(name: &str, place: Place, answers: Vec<(i32, Vec<String>)>) -> Fake {
         let held = scratch(name);
-        Fake { work: held.to_path_buf(), _held: Some(held), place, commands: Vec::new(), answers, told: Vec::new(), stop: None, log: None, missing: Vec::new() }
+        Fake { work: held.to_path_buf(), _held: Some(held), place, commands: Vec::new(), answers, told: Vec::new(), stop: None, log: None, missing: Vec::new(), unread: false }
     }
 }
 
@@ -114,7 +116,7 @@ impl Exec for Fake {
         let (exit, tail) = if self.answers.is_empty() { (0, Vec::new()) } else { self.answers.remove(0) };
         let output = self.work.join("fake-output");
         fs::write(&output, tail.join("\n")).unwrap();
-        let said = said::read(&output);
+        let said = said::read(&if self.unread { self.work.join("no-output") } else { output });
         match (self.stop.clone(), exit) {
             (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped), ms: 1500, tail, log: self.log, said }),
             _ => Ok(Ran { exit: Some(exit), stopped: None, ms: 1500, tail, log: self.log.filter(|_| exit != 0), said }),
@@ -147,7 +149,7 @@ fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     assert!(matches!(acts[1], Act::Toolchain { command } if command == "rustup toolchain install 1.100.1 --profile minimal --no-self-update -c clippy && rustup default 1.100.1"));
     assert!(matches!(acts[2], Act::Download { name: Some(n), path, merge: false, .. } if n == "tool-bin" && path == "dl"));
     assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
-    assert!(matches!(acts[4], Act::Asks(_, why, true) if why.contains("gh release")), "{:?}", acts[4]);
+    assert!(matches!(acts[4], Act::Asks(_, Cause::NoAnswerHere, why, true) if why.contains("gh release")), "{:?}", acts[4]);
     assert!(matches!(acts[5], Act::LeftOut(Cause::IfUnknown, why) if why.contains("not known")), "{:?}", acts[5]);
     assert!(matches!(acts[6], Act::Upload { name, paths, must: false, hidden: Hidden::LeftOut } if name == "out" && paths == &["out.txt".to_string()]));
     assert!(matches!(acts[7], Act::Cache { key, paths, restore: true, save: true, left_out: 0, .. } if key == "y" && paths == &["x".to_string()]), "{:?}", acts[7]);
@@ -357,20 +359,81 @@ fn a_collect_copies_files_and_folders_of_the_job_and_refuses_a_link_with_its_nam
     let paths = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     // files and folders of the job are copied, a folder as one folder
     let into = scratch("collect-links-into");
-    let (state, said) = collect(&into, &work, "good", &paths(&["plain.txt"]), Hidden::LeftOut);
+    let (state, said) = collect(&into, &work, "good", &paths(&["plain.txt"]), Hidden::LeftOut, Seen::Here);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert_eq!(fs::read_to_string(into.join("good/plain.txt")).unwrap(), "plain");
-    let (state, said) = collect(&into, &work, "dir", &paths(&["out/deep/"]), Hidden::LeftOut);
+    let (state, said) = collect(&into, &work, "dir", &paths(&["out/deep/"]), Hidden::LeftOut, Seen::Here);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert_eq!(fs::read_to_string(into.join("dir/b.txt")).unwrap(), "b");
     // a link to a file, a link to a folder, a path through a link and a pattern in a link: each is refused with the link named, and no file is made
     for (name, path, link) in [("one", "leak", "leak"), ("two", "leakdir", "leakdir"), ("three", "leakdir/secret.txt", "leakdir"), ("four", "leakdir/*", "leakdir"), ("five", "out/*", "inside-link")] {
-        let (state, said) = collect(&into, &work, name, &paths(&[path]), Hidden::LeftOut);
+        let (state, said) = collect(&into, &work, name, &paths(&[path]), Hidden::LeftOut, Seen::Here);
         assert_eq!(state, StepEnd::CouldNotRun, "{path}: {said}");
-        assert!(said.contains("goes through the link") && said.contains(link) && said.contains("name the file itself"), "{path}: {said}");
+        assert!(said.contains("goes through the link") && said.contains(link) && said.contains("let a step copy them"), "{path}: {said}");
         assert!(fs::read_dir(into.join(name)).unwrap().next().is_none(), "{path} left a file");
     }
     assert!(!into.join("one/leak").exists() && !into.join("two/secret.txt").exists());
+}
+
+#[test]
+fn a_step_that_reads_what_a_left_out_step_gives_is_no_step_that_sends_and_azci_json_cannot_name_it() {
+    let workflow = of("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: release\n        id: rel\n        uses: softprops/action-gh-release@v2\n      - name: build\n        run: ./build.sh ${{ steps.rel.outputs.tag }}\n      - name: look\n        if: steps.rel.outcome == 'success'\n        run: ./test.sh\n      - name: last\n        run: echo done\n");
+    let plan = plan_of_first(&workflow);
+    let mut fake = Fake::new("reads-left-out", Place::Guest, Vec::new());
+    let options = Options { pass_without: ["release", "build", "look"].map(str::to_string).to_vec(), ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &options, &[]);
+    let ends: Vec<(StepEnd, Agreed)> = report.steps.iter().map(|step| (step.end, step.agreed)).collect();
+    let needs = (StepEnd::LeftOut(Cause::NeedsLeftOut), Agreed::No);
+    assert_eq!(ends, [(StepEnd::LeftOut(Cause::Publishes), Agreed::InAzciJson), needs, needs, (StepEnd::Passed, Agreed::No)], "{:?}", report.steps);
+    assert_eq!((ended(&report), fake.commands.len()), (is("partly", end::LEFT_OUT_EXIT), 1));
+    assert!(!report.verdict().keeps_files(), "the build did not run: no cache is kept");
+}
+
+#[test]
+fn a_step_that_builds_and_sends_in_one_script_is_no_step_that_only_sends() {
+    let root = scratch("sends-and-more");
+    fs::write(root.join("build.sh"), "cargo build --release\n").unwrap();
+    fs::write(root.join("ship.sh"), "tar czf x.tgz out\ngh release upload v1 x.tgz\n").unwrap();
+    fs::write(root.join("all.sh"), "bash build.sh\nbash ship.sh\n").unwrap();
+    let cause = |script: &str| publishers_in(&root, script, Shell::Bash, 0).map(|sends| sends.left_out().0);
+    for (script, wanted) in [
+        ("cargo publish", Some(Cause::Publishes)),
+        ("echo x > ~/.npmrc\nnpm publish", Some(Cause::Publishes)),
+        ("git add -A && git commit -m x && scp x host:", Some(Cause::Publishes)),
+        ("cargo test && cargo publish", Some(Cause::SendsAndMore)),
+        ("cargo publish; cargo test", Some(Cause::SendsAndMore)),
+        ("npm ci\nnpm publish", Some(Cause::SendsAndMore)),
+        ("./a-program-that-nobody-knows\nnpm publish", Some(Cause::SendsAndMore)),
+        ("bash build.sh && npm publish", Some(Cause::SendsAndMore)),
+        ("bash ship.sh", Some(Cause::NoAnswerHere)),
+        ("bash all.sh", Some(Cause::SendsAndMore)),
+        ("cargo test", None),
+    ] {
+        assert_eq!(cause(script), wanted, "{script}");
+    }
+    assert!(!Cause::SendsAndMore.only_sends() && Cause::SendsAndMore.sends());
+}
+
+#[test]
+fn a_step_that_sends_is_refused_for_a_forge_also_when_it_builds_first() {
+    let of_step = |step: &str| {
+        let workflow = of(&format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: it\n{step}\n"));
+        senders_of(&plan_of_first(&workflow))
+    };
+    for step in [
+        "        run: cargo publish",
+        "        run: cargo test && cargo publish",
+        "        run: npm ci && npm publish",
+        "        run: gh release upload v1 x.tgz",
+        "        uses: docker/build-push-action@v6",
+        "        uses: softprops/action-gh-release@v2",
+        "        uses: actions/deploy-pages@v4",
+    ] {
+        let found = of_step(step);
+        assert!(found.len() == 1 && found[0].starts_with("step 1 it: "), "{step}: {found:?}");
+        assert!(crate::offload::refusal(&Default::default(), &found, false).unwrap().contains("never runs on a forge"), "{step}");
+    }
+    assert_eq!(of_step("        run: cargo test"), Vec::<String>::new());
 }
 
 #[test]
@@ -828,7 +891,7 @@ fn plan_for_cache(root: &Path) -> (Workflow, Plan) {
 }
 
 fn run_with_cache(workflow: &Workflow, plan: &Plan, job: &str, work: &Path, options: &Options) -> Report {
-    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None, log: None, missing: Vec::new() };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: Vec::new(), told: Vec::new(), stop: None, log: None, missing: Vec::new(), unread: false };
     run(plan, job_of(workflow, job), &ready::uploads(workflow), &mut exec, options, &[])
 }
 
@@ -887,7 +950,7 @@ fn a_job_that_failed_saves_no_cache_and_a_job_without_a_cache_folder_says_so() {
     let work = root.join("w");
     fs::create_dir_all(work.join("deps")).unwrap();
     fs::write(work.join("deps/a.txt"), "hello").unwrap();
-    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None, log: None, missing: Vec::new() };
+    let mut exec = Fake { work: work.to_path_buf(), _held: None, place: Place::Native, commands: Vec::new(), answers: vec![(1, vec!["error: it broke".to_string()])], told: Vec::new(), stop: None, log: None, missing: Vec::new(), unread: false };
     let options = Options { dircache: Some(cache.clone()), ..Options::default() };
     let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(report.steps[1].end, StepEnd::Failed);
@@ -982,7 +1045,7 @@ fn a_step_that_a_signal_or_the_limit_ended_names_it_in_its_reason() {
 }
 
 fn ran_to(exit: Option<i32>, stopped: Option<Stop>) -> Ran {
-    Ran { exit, stopped, ms: 1, tail: Vec::new(), log: None, said: said::Said::default() }
+    Ran { exit, stopped, ms: 1, tail: Vec::new(), log: None, said: Heard::Whole(said::Said::default()) }
 }
 
 #[test]
@@ -1282,6 +1345,20 @@ fn told(name: &str, place: Place, step: &str, lines: &[&str]) -> Report {
 }
 
 const RED: &str = "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s";
+
+#[test]
+fn exit_0_of_a_guest_is_no_result_when_nobody_read_the_output() {
+    let end = |place: Place| {
+        let workflow = of("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: it\n        continue-on-error: true\n        run: ls\n");
+        let mut exec = Fake { unread: true, ..Fake::new(if place == Place::Guest { "unread-guest" } else { "unread-native" }, place, Vec::new()) };
+        let report = run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]);
+        assert!(report.steps[0].reason.contains("the output cannot be read"), "{}", report.steps[0].reason);
+        (report.steps[0].end, report.verdict().exit_code())
+    };
+    assert_eq!(end(Place::Guest), (StepEnd::NoResult, 1));
+    // the status of a machine says what it says
+    assert_eq!(end(Place::Native), (StepEnd::Passed, 0));
+}
 
 #[test]
 fn a_guest_step_with_exit_0_whose_output_says_a_failure_fails_and_quotes_the_line() {
@@ -1626,15 +1703,39 @@ fn a_link_inside_an_uploaded_folder_becomes_the_file_it_points_at_or_is_refused(
     fs::create_dir_all(work.join("out")).unwrap();
     fs::write(work.join("real.txt"), "real").unwrap();
     std::os::unix::fs::symlink("../real.txt", work.join("out/link.txt")).unwrap();
-    let (state, said) = collect(&into, &work, "good", &["out".to_string()], Hidden::LeftOut);
+    let (state, said) = collect(&into, &work, "good", &["out".to_string()], Hidden::LeftOut, Seen::Here);
     assert_eq!(state, StepEnd::Collected, "{said}");
     assert!(fs::symlink_metadata(into.join("good/link.txt")).unwrap().is_file());
     assert_eq!(fs::read_to_string(into.join("good/link.txt")).unwrap(), "real");
     fs::write(outside.join("secret"), "x").unwrap();
     std::os::unix::fs::symlink(outside.canonicalize().unwrap().join("secret"), work.join("out/leak")).unwrap();
-    let (state, said) = collect(&into, &work, "bad", &["out".to_string()], Hidden::LeftOut);
+    let (state, said) = collect(&into, &work, "bad", &["out".to_string()], Hidden::LeftOut, Seen::Here);
     assert!(state == StepEnd::CouldNotRun && said.contains("leads out of the job's folder"), "{said}");
     assert!(!into.join("bad/leak").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_upload_with_a_link_that_nobody_followed_keeps_its_files_and_is_no_pass() {
+    let (work, into, outside) = (scratch("cut-work"), scratch("cut-into"), scratch("cut-outside"));
+    fs::create_dir_all(work.join("out")).unwrap();
+    fs::write(work.join("out/a.xml"), "a").unwrap();
+    fs::write(outside.join("b.xml"), "b").unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("out/away")).unwrap();
+    let (state, said) = collect(&into, &work, "cut", &["out/**/*.xml".to_string()], Hidden::LeftOut, Seen::Here);
+    assert_eq!(state, StepEnd::LeftOut(Cause::FilesNotHere), "{said}");
+    assert!(said.contains("out/away") && into.join("cut/a.xml").is_file(), "{said}");
+    // the whole job: the file that was found is there for the next job, and the job ran in part
+    let workflow = of("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          name: tests\n          path: out/**/*.xml\n");
+    let plan = plan_of_first(&workflow);
+    let mut exec = Fake::new("cut-job", Place::Native, Vec::new());
+    fs::create_dir_all(exec.work.join("out")).unwrap();
+    fs::write(exec.work.join("out/a.xml"), "a").unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), exec.work.join("out/away")).unwrap();
+    let options = Options { collect: Some(into.join("job")), ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    assert_eq!(ended(&report), is("partly", end::LEFT_OUT_EXIT), "{:?}", report.steps);
+    assert!(into.join("job/tests/a.xml").is_file());
 }
 
 #[test]
@@ -1680,12 +1781,12 @@ fn an_artifact_leaves_the_folders_of_azci_out() {
         fs::write(work.join(file), text).unwrap();
     }
     for (name, paths) in [("whole", vec![".".to_string()]), ("star", vec!["*".to_string()])] {
-        let (state, said) = collect(&into, &work, name, &paths, Hidden::Taken);
+        let (state, said) = collect(&into, &work, name, &paths, Hidden::Taken, Seen::Here);
         assert_eq!(state, StepEnd::Collected, "{said}");
         assert!(into.join(name).join("index.html").exists() && into.join(name).join("sub/a").exists() && into.join(name).join(".nojekyll").exists(), "{name}");
         assert!(!into.join(name).join(".azci-job").exists() && !into.join(name).join(".azci-github-env").exists(), "{name}");
     }
-    let (state, said) = collect(&into, &work, "asked", &[".azci-job/home".to_string()], Hidden::Taken);
+    let (state, said) = collect(&into, &work, "asked", &[".azci-job/home".to_string()], Hidden::Taken, Seen::Here);
     assert_eq!(state, StepEnd::CouldNotRun);
     assert!(said.contains("outside of the workspace on GitHub"), "{said}");
 }
@@ -1742,7 +1843,7 @@ fn a_step_that_writes_to_github_runs_where_azci_answers_and_nowhere_else() {
     let workflow = of(flow);
     let plan = plan_of_first(&workflow);
     // whether it runs is decided where it runs
-    assert!(matches!(&plan.steps[0].act, Act::Asks(run, _, false) if matches!(**run, Act::Run { .. })) && matches!(plan.steps[2].act, Act::Asks(_, _, true)), "{:?}", plan.steps);
+    assert!(matches!(&plan.steps[0].act, Act::Asks(run, _, _, false) if matches!(**run, Act::Run { .. })) && matches!(plan.steps[2].act, Act::Asks(.., true)), "{:?}", plan.steps);
     let mut plain = Fake::new("asks-plain", Place::Guest, Vec::new());
     let report = run(&plan, &workflow.jobs[0], &[], &mut plain, &Options::default(), &[]);
     assert_eq!((state_of(&report, "r"), state_of(&report, "both"), plain.commands.len()), (StepEnd::LeftOut(Cause::NoAnswerHere), StepEnd::LeftOut(Cause::Publishes), 0));

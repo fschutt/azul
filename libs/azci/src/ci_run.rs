@@ -193,9 +193,9 @@ static NOT_FOR_THE_EVENT: &str = "its `if:` is false for this event";
 /// Whether a step only sends something out and does not run here: it needs no tool, no secret and no host.
 fn stays_out(act: &Act, listing: &Listing) -> bool {
     match act {
-        Act::LeftOut(cause, _) => cause.only_sends(),
+        Act::LeftOut(cause, _) => cause.sends(),
         // azci answers for GitHub: the step runs
-        Act::Asks(_, _, gh) => !listing.answers(*gh),
+        Act::Asks(.., gh) => !listing.answers(*gh),
         Act::Run { .. }
         | Act::Download { .. }
         | Act::Upload { .. }
@@ -399,6 +399,11 @@ impl Done {
         Done { end, without: Vec::new(), basis: Basis::default(), seconds: 0, job: None, node: String::new(), note: String::new(), cache: String::new(), art: None }
     }
 
+    /// Whether the job left the deploy of the pages to the end of the run ([`ci_pages::publish`]): until then the old ones are on their host.
+    pub fn has_pages_ahead(&self) -> bool {
+        self.end.left_with(&self.without).iter().any(|left| left.cause == Cause::DeploysPages)
+    }
+
     /// Judges the job again with another list of what it left out.
     pub fn judge_again(&mut self, change: impl FnOnce(&mut Vec<Left>)) {
         let (end, without) = (std::mem::replace(&mut self.end, Final::Passed), std::mem::take(&mut self.without));
@@ -540,6 +545,8 @@ fn wait_of(entries: &[Entry], state: &[State], at: usize) -> Wait {
             return Wait::Never(Final::Blocked(format!("it needs {need}, which is not in this run")));
         };
         match &state[index] {
+            // on GitHub the pages are there by now, so also a job that always runs would look at the old ones and call them good
+            State::Done(done) if done.has_pages_ahead() => return Wait::Never(Final::LeftOut(Cause::NeedsLeftOut, format!("it needs {need}, whose pages are not deployed while jobs run"))),
             State::Done(done) if entry.always || done.end.starts_the_next() => {}
             State::Done(done) => return Wait::Never(done.end.of_the_next(format!("it needs {need}, which {}", done.end.past()))),
             State::Waiting | State::Running(..) => pending = true,
@@ -906,7 +913,7 @@ pub fn effective(entries: &[Entry]) -> Vec<Fate> {
                     Some(Fate::Run) => None,
                     Some(Fate::Skip(_) | Fate::LeaveOut(..) | Fate::Block(_)) if entries[at].always => None,
                     Some(Fate::Skip(_)) => Some(Fate::Skip(format!("it needs {need}, which was skipped"))),
-                    Some(Fate::LeaveOut(cause, _)) => Some(Fate::LeaveOut(*cause, format!("it needs {need}, which was left out"))),
+                    Some(Fate::LeaveOut(..)) => Some(Fate::LeaveOut(Cause::NeedsLeftOut, format!("it needs {need}, which was left out"))),
                     Some(Fate::Block(_)) => Some(Fate::Block(format!("it needs {need}, which could not run"))),
                 };
                 if let Some(fate) = broken {

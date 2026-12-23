@@ -883,6 +883,11 @@ impl Sealed {
         self.raised.run(step, time, &self.watch, started, cancelled)
     }
 
+    /// What a folder of this machine is called inside; `None` for one that the box does not have.
+    pub fn name_inside(&self, folder: &Path) -> Option<PathBuf> {
+        self.names.iter().find_map(|(from, to)| folder.strip_prefix(from).ok().map(|below| Path::new(to).join(below)))
+    }
+
     /// The step that runs `script` in bash in the folder where the steps begin.
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());

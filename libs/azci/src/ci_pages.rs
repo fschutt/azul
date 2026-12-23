@@ -187,22 +187,8 @@ pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], put: &dyn Fn(&P
     let deploys = |left: &Left| left.cause == Cause::DeploysPages;
     for at in 0..entries.len() {
         let Some(deploy) = &entries[at].pages else { continue };
-        let left = match &done[at].end {
-            Final::Partly(left) => left,
-            Final::Passed => &done[at].without,
-            // it has its own end already
-            Final::Failed(_)
-            | Final::TimedOut(_)
-            | Final::Cancelled
-            | Final::Lost(_)
-            | Final::StoppedAnswering(_)
-            | Final::Skipped(_)
-            | Final::LeftOut(..)
-            | Final::Blocked(_)
-            | Final::Unchanged(_) => continue,
-        };
-        // the `if` of the step was false, or nobody knows it
-        if !left.iter().any(deploys) {
+        // the `if` of the step was false, or the job has its own end already
+        if !done[at].has_pages_ahead() {
             continue;
         }
         let end = |id: &str| entries.iter().position(|e| e.id == id).map(|k| &done[k].end);
