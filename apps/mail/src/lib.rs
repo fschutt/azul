@@ -1518,9 +1518,10 @@ pub(crate) fn send_needs_keyring(s: &MailApp, account_id: &str) -> bool {
 }
 
 /// Whether the keychain has not been asked yet and an account waits for it: the status bar says so until the
-/// first Send / Receive (the start asks the keychain nothing).
+/// first Send / Receive (the start asks the keychain nothing). The sample account has no password to wait for.
 pub(crate) fn keys_waiting(s: &MailApp) -> bool {
-    !s.keyrings.gate().is_open() && s.accounts.iter().any(|account| needs_keyring_read(s, account))
+    let waits = |account: &Account| account.id != sample::SAMPLE_EMAIL && needs_keyring_read(s, account);
+    !s.keyrings.gate().is_open() && s.accounts.iter().any(waits)
 }
 
 /// Asks the keyring now, or after the call in flight (azul keeps only the last answer, so
