@@ -252,7 +252,7 @@ fn the_servers_of_a_site_hear_of_settings_and_sign_outs_in_a_round_and_nobody_el
     let net = Net::new();
     let (a, b, stranger) = (net.proxy("a"), net.proxy("b"), net.proxy("c"));
     let address = |last: u8| IpAddr::from([203, 0, 113, last]);
-    let member = |name: &str, store: &Store, last: u8| Member { name: name.to_string(), id: proxy_fingerprint(store).unwrap(), addresses: vec![address(last)], place: None, port: None };
+    let member = |name: &str, store: &Store, last: u8| Member { name: name.to_string(), id: proxy_fingerprint(store).unwrap(), link: crate::fixtures::link_of(store), addresses: vec![address(last)], place: None, port: None };
     // a is in two networks: with b, and with a server that never had the site.
     for (network, members) in [("main", vec![member("a", &a, 1), member("b", &b, 2)]), ("blog", vec![member("a", &a, 1), member("c", &stranger, 3)])] {
         let list = ProxyList { network: network.to_string(), serial: 1, issued: NOW, members };
@@ -390,7 +390,7 @@ pub(crate) mod owner_side {
             if with_site.contains(name) {
                 net.deploy(&proxy, 1);
             }
-            let record = ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: proxy.bridge_public().unwrap(), version: "azproxy 0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System };
+            let record = ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: proxy.bridge_public().unwrap(), link: Some(crate::fixtures::link_of(&proxy)), version: "azproxy 0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System };
             home.save_record(&record).unwrap();
             servers.push(((*name).to_string(), proxy));
         }

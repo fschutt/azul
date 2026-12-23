@@ -36,7 +36,7 @@ fn bench() -> Bench {
         network: "main".to_string(),
         serial: 1,
         issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
+        members: vec![Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
     };
     take_list(&store, &sign_list(&list, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     store.ensure_site(HOST).unwrap();
@@ -331,7 +331,7 @@ fn an_older_version_for_everybody_reaches_a_server_when_the_one_that_goes_is_nam
 /// What the computer of the owner knows of the server `a`.
 #[cfg(feature = "install")]
 fn owner_record() -> crate::home::ProxyRecord {
-    crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
+    crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)), version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
 }
 
 /// The servers of the network behind the ssh of the owner: each script is `azproxy apply` with the release that it carries.
@@ -382,7 +382,7 @@ fn the_release_of_the_last_command_is_the_one_that_the_servers_hold() {
         network: "main".to_string(),
         serial: 2,
         issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&bench.store.bridge_public().unwrap()), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
+        members: vec![Member { name: "a".to_string(), id: fingerprint(&bench.store.bridge_public().unwrap()), link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
     };
     take_list(&bench.store, &sign_list(&list, &bench.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     home.save_record(&owner_record()).unwrap();
