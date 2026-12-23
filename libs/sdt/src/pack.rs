@@ -6,7 +6,7 @@
 //! random source on its own: the caller passes the time, the ledger of this computer (site ids and version numbers) and the random source.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{BufWriter, ErrorKind, Read, Write},
     path::{Path, PathBuf},
@@ -522,6 +522,59 @@ fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &
     Ok(all)
 }
 
+/// The names in the zip file of a file and of its copy, and their bytes.
+fn entries_of(extra: &Extra) -> impl Iterator<Item = (String, usize)> + '_ {
+    std::iter::once((format!("files{}", extra.path), extra.bytes.len())).chain(extra.br.iter().map(|br| (format!("variants/{}{}", Variant::Br.dir(), extra.path), br.len())))
+}
+
+/// Takes the room for the files of the folder. A text lies in the zip file about as small as its gzip copy.
+fn need_files(room: &mut Room, files: &[crate::pack_walk::Walked], changed: &Changed, variants: &[Made]) {
+    let gzip = format!("variants/{}", Variant::Gzip.dir());
+    let packed: HashMap<&str, usize> = variants.iter().filter_map(|made| Some((made.name.strip_prefix(&gzip)?, made.bytes.len()))).collect();
+    for file in files {
+        let len = changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64);
+        // Another writer may need a sixteenth more.
+        let small = packed.get(file.path.as_str()).map_or(len, |&copy| len.min(copy as u64 + copy as u64 / 16));
+        room.need(&format!("files{}", file.path), len, small);
+    }
+}
+
+/// Leaves out the copies, and after them the picture forms, that the limits have no room for, says so of each file that has none any more, and
+/// counts them.
+fn leave_out(room: &mut Room, variants: &mut Vec<Made>, forms: &mut Vec<Extra>, fates: &mut Fates) -> usize {
+    let before = variants.len() + forms.len();
+    let (mut copies_out, mut forms_out) = (Vec::new(), Vec::new());
+    variants.retain(|made| match room.offer(&made.name, made.bytes.len() as u64) {
+        Taken::In => true,
+        Taken::NoRoom => {
+            copies_out.extend(path_behind_kind(&made.name, "variants/").map(str::to_string));
+            false
+        }
+    });
+    forms.retain(|form| match room.offer(&format!("files{}", form.path), form.bytes.len() as u64) {
+        Taken::In => true,
+        Taken::NoRoom => {
+            forms_out.extend(path_behind_kind(&form.path, PICTURES).map(str::to_string));
+            false
+        }
+    });
+    let have: HashSet<&str> = variants.iter().filter_map(|made| path_behind_kind(&made.name, "variants/")).collect();
+    for path in copies_out.iter().collect::<HashSet<_>>().into_iter().filter(|path| !have.contains(path.as_str())) {
+        fates.change(Step::Copies, path, Fate::Left(Why::NoRoom));
+    }
+    let have: HashSet<&str> = forms.iter().filter_map(|form| path_behind_kind(&form.path, PICTURES)).collect();
+    for path in forms_out.iter().collect::<HashSet<_>>().into_iter().filter(|path| !have.contains(path.as_str())) {
+        fates.change(Step::Pictures, path, Fate::Left(Why::NoRoom));
+    }
+    before - variants.len() - forms.len()
+}
+
+/// `variants/br/app.js` and `/_azl/pic/avif/photo.jpg`: the path of the site begins behind the kind.
+fn path_behind_kind<'a>(name: &'a str, folder: &str) -> Option<&'a str> {
+    let rest = name.strip_prefix(folder)?;
+    rest.find('/').map(|at| &rest[at..])
+}
+
 /// The sentence for results that could not be kept: the package is whole, and the next one has the same work again.
 fn unkept_text(unkept: &[ErrorKind]) -> Option<String> {
     let first = unkept.first()?;
@@ -532,11 +585,10 @@ fn unkept_text(unkept: &[ErrorKind]) -> Option<String> {
 fn sent_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Changed, variants: &[Made], forms: &[Extra]) -> Result<(Sent, Vec<PackedFile>)> {
     let of_file = |file: &crate::pack_walk::Walked| Bytes { before: file.len, after: changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64) };
     let mut all: HashMap<&str, Bytes> = files.iter().map(|file| (file.path.as_str(), of_file(file))).collect();
-    // `variants/br/app.js` and `/_azl/pic/avif/photo.jpg`: the path begins behind the kind.
-    let copies = variants.iter().filter_map(|made| Some((made.name.strip_prefix("variants/")?, made.bytes.len())));
-    let forms = forms.iter().filter_map(|form| Some((form.path.strip_prefix(PICTURES)?, form.bytes.len())));
-    for (name, len) in copies.chain(forms) {
-        if let Some(bytes) = name.find('/').and_then(|at| all.get_mut(&name[at..])) {
+    let copies = variants.iter().filter_map(|made| Some((path_behind_kind(&made.name, "variants/")?, made.bytes.len())));
+    let forms = forms.iter().filter_map(|form| Some((path_behind_kind(&form.path, PICTURES)?, form.bytes.len())));
+    for (path, len) in copies.chain(forms) {
+        if let Some(bytes) = all.get_mut(path) {
             bytes.after = bytes.after.min(len as u64);
         }
     }
@@ -862,9 +914,20 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         }
     }
     let copies = make_variants(meta, &found.files, &changed, &wanted, optimizer, &mut warnings)?;
-    let variants = copies.made;
+    let mut variants = copies.made;
     let mut fates = std::mem::take(&mut smaller.fates);
     fates.extend(copies.fates);
+    let mut room = Room::new(limits, built.len());
+    let brought = own.iter().map(|(path, bytes)| (path, bytes)).chain(changed.script.iter().map(|(path, bytes)| (path, bytes)));
+    let brought = brought.map(|(path, bytes)| (format!("files{path}"), bytes.len())).chain(listed.iter().map(|bytes| (statements::ENTRY.to_string(), bytes.len())));
+    for (name, len) in brought.chain(added.files.iter().flat_map(entries_of)) {
+        room.need(&name, len as u64, len as u64);
+    }
+    need_files(&mut room, &found.files, &changed, &variants);
+    let without = leave_out(&mut room, &mut variants, &mut smaller.files, &mut fates);
+    if without > 0 {
+        warnings.push(format!("{without} smaller copies and pictures are left out: with them the package is over a limit"));
+    }
     warnings.extend(unkept_text(&[smaller.unkept.as_slice(), &copies.unkept].concat()));
     let (sent, list) = sent_of(meta, &found.files, &changed, &variants, &smaller.files)?;
     let years = hashed::years(found.files.iter().map(|file| file.path.as_str()), &meta.optimize.hashed_names);

@@ -584,6 +584,13 @@ fn a_site_that_says_nothing_gets_copies_and_smaller_pictures_and_the_second_pack
     assert_eq!((again.variants, optimizer.kept.load(std::sync::atomic::Ordering::SeqCst)), (40, 40));
     let names: Vec<&str> = opened.index.entries.iter().map(|entry| entry.name.as_str()).filter(|name| name.starts_with("variants/br/")).collect();
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]), "{names:?}");
+    // A site that is as large as a package may be stays whole; what only makes it smaller for a visitor has no room.
+    let full = Limits { entries: made.files, ..Limits::default() };
+    let out = out_dir.path().join("full.sdt");
+    let request = Request { folder: dir.path(), out: &out, version: None, allow: &[], now: NOW, until: None, generator: "azproxy", program_version: AZPROXY_VERSION, browser: None };
+    let tight = pack_smaller(&request, &[], Some(&optimizer), &mut FixedLedger { site_id: SITE_ID, highest: None }, &owner(), &full, &mut OsRng).unwrap();
+    assert_eq!((tight.files, tight.variants, tight.fates.count(Step::Pictures, Fate::Left(Why::NoRoom)), tight.fates.count(Step::Pictures, Fate::Smaller)), (made.files, 40, 1, 0));
+    assert!(tight.warnings.iter().any(|warning| warning.starts_with("1 smaller copies and pictures are left out")), "{:?}", tight.warnings);
     let (off, opened) = pack_it("[optimize]\nvariants = []\npictures = false\ntexts = false\n", &optimizer, "three.sdt");
     assert_eq!((off.variants, off.fates.count(Step::Pictures, Fate::Left(Why::TurnedOff)), off.fates.count(Step::Copies, Fate::Smaller)), (0, 1, 0));
     assert_eq!(off.fates.all(Step::Copies), off.files, "no file is left without a word");
