@@ -776,7 +776,7 @@ async fn fetch_some(link: &Link, store: &BlobStore, wants: &[&Want], fetched: &m
 async fn fetch_carrier(link: &Link, store: &BlobStore, carrier: Carrier, bytes: u64) -> Result<Vec<NotHere>, String> {
     let file: Digest = unhex(&carrier.file, 48)?.try_into().map_err(|_| "a file without an id".to_string())?;
     let answer = link.ask_mesh(&files::ask_sheet(&file), files::MOST_SHEET, Duration::from_secs(FRAME_WAIT_S)).await?;
-    let sheet = files::sheet_in(&file, &answer).ok_or("the other machine does not say what its file consists of")?;
+    let sheet = files::sheet_in(&file, &answer).map_err(|why| format!("what a file of the other machine consists of: {why}"))?;
     if sheet.size() != bytes {
         return Err(format!("the other machine gives a file of {} bytes for files of {bytes} bytes", sheet.size()));
     }
@@ -795,7 +795,7 @@ async fn fetch_carrier(link: &Link, store: &BlobStore, carrier: Carrier, bytes: 
     }
     let mut trouble = None;
     while let Some(ended) = fetching.join_next().await {
-        if let Err(why) = ended.map_err(s).and_then(|fetched| fetched) {
+        if let Err(why) = ended.map_err(s).and_then(|fetched| fetched.map_err(s)) {
             trouble.get_or_insert(why);
         }
     }

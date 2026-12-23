@@ -19,12 +19,20 @@ use crate::{
     textfmt::id12,
 };
 
+use azlin_mesh::{
+    answer::{Answer, Answers, End, Net, Reason},
+    Id,
+};
+
 use super::{
     cli::{runtime, take_value},
-    client::{self, Announced, Direct, JoinWant},
-    devices::{self, clean_name},
+    client::{self, Announced, Caller, Direct, JoinWant},
     endpoint::{self, Lan},
-    keys, names, pair,
+    keys,
+    link::Why,
+    members::{self, clean_name, Role, View},
+    names, pair,
+    talk::ListNews,
     util::Home,
 };
 
@@ -43,6 +51,8 @@ pub struct Summary {
     pub fingerprint: String,
     pub this_name: String,
     pub this_id: String,
+    /// Where iroh dials this machine: the ID of `--at ID@IP:PORT`.
+    pub this_dial: String,
 }
 
 impl Summary {
@@ -54,24 +64,21 @@ impl Summary {
 
 /// The network of this machine, read from its list; `None` when the machine is in no network.
 pub fn summary(home: &Home) -> Result<Option<Summary>, String> {
-    let Some(signed) = devices::load(home)? else { return Ok(None) };
-    let this_id = match keys::own_id(home)? {
-        Some(id) => id,
-        None => keys::load_or_create(home)?.id_hex(),
-    };
-    let list = &signed.list;
-    let keeper = list.founder();
+    let Some((_, view)) = members::load(home)? else { return Ok(None) };
+    let this_id = members::own_id(home, &view)?;
+    let keeper = view.founder();
     Ok(Some(Summary {
-        name: list.name.clone(),
-        id: list.short_id(),
-        keeper_name: keeper.map_or(String::new(), |d| d.name.clone()),
-        keeper_id: keeper.map_or(String::new(), |d| d.id.clone()),
+        id: view.short_id(),
+        keeper_name: keeper.map_or(String::new(), |member| member.name.clone()),
+        keeper_id: keeper.map_or(String::new(), |member| member.id_text()),
         owner_here: home.owner_key_file().is_file(),
-        machines: list.devices.len(),
-        epoch: list.epoch,
-        fingerprint: pair::owner_fingerprint(&list.owner_keys),
-        this_name: list.find(&this_id).map_or(String::new(), |d| d.name.clone()),
-        this_id,
+        machines: view.members.len(),
+        epoch: view.serial,
+        fingerprint: pair::owner_fingerprint(&view.owner),
+        this_name: view.find(&this_id).map_or(String::new(), |member| member.name.clone()),
+        this_id: this_id.to_string(),
+        this_dial: keys::own_dial(home)?.unwrap_or_default(),
+        name: view.name,
     }))
 }
 
@@ -89,8 +96,9 @@ pub fn status_line() -> Option<String> {
 /// The name and the short id of the network of this machine, read from the file; no question goes out on the network.
 pub fn own_network() -> Option<(String, String)> {
     let home = Home::open().ok()?;
-    let signed = devices::load(&home).ok().flatten()?;
-    Some((signed.list.name.clone(), signed.list.short_id()))
+    let (_, view) = members::load(&home).ok().flatten()?;
+    let id = view.short_id();
+    Some((view.name, id))
 }
 
 /// What `-n NAME` and `--network NAME` accept: the name of the network of this machine (the job runs as it would without -n) and the hosted network
@@ -138,16 +146,17 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let identity = keys::load_or_create(&home)?;
     let wanted = clean_name(&machine.unwrap_or_else(client::hostname));
     let owner = keys::create_owner(&home)?;
-    devices::found_named(&home, &owner, &identity, &wanted, &network)?;
+    members::found(&home, &owner, &identity, &wanted, &network)?;
     let have = summary(&home)?.ok_or("the list of the new network is not there")?;
     let installed = listener::install_here(store, mode);
     if json_out {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": true, "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
+            "v": 1, "ok": installed.is_ok(), "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
             "owner_fingerprint": have.fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err(),
+            "error": installed.as_ref().err().map(|why| not_installed(why)),
         }));
-        return Ok(0);
+        return Ok(code_of(&installed));
     }
     crate::say(&format!(
         "created the network {} (id {}): this machine (\"{}\") holds the owner key ({}); owner fingerprint {}.",
@@ -157,6 +166,23 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         home.owner_key_file().display(),
         have.fingerprint
     ));
+    say_installed(&installed);
+    Ok(code_of(&installed))
+}
+
+/// The listener service that a command installs last.
+type Installed = Result<(listener::Installed, crate::service::Manager, crate::service::Unit), String>;
+
+fn not_installed(why: &str) -> String {
+    format!("the listener service was not installed: {why}")
+}
+
+/// A machine whose listener is not installed takes no jobs, so the command did not do all of its work.
+fn code_of(installed: &Installed) -> u8 {
+    u8::from(installed.is_err())
+}
+
+fn say_installed(installed: &Installed) {
     match installed {
         Ok((done, _, _)) => {
             crate::say(&done.line);
@@ -164,12 +190,8 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
                 crate::say(line);
             }
         }
-        Err(why) => {
-            eprintln!("AzCI: the listener service was not installed: {why}");
-            crate::say("Next: azci mesh serve   (the listener in this terminal)");
-        }
+        Err(why) => eprintln!("AzCI: {}\nNext: azci mesh serve runs the listener in this terminal", not_installed(why)),
     }
-    Ok(0)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -191,93 +213,149 @@ pub fn show_command(rest: &[String]) -> Result<u8, String> {
         }
         return Ok(0);
     };
-    let signed = client::my_list(&home)?;
+    let view = client::my_view(&home)?;
     let port = listener::running_port(&home, now_s());
     if json_out {
-        let machines: Vec<Value> = signed.list.devices.iter().map(|d| json!({"name": d.name, "id": d.id, "role": d.role})).collect();
+        let machines: Vec<Value> = view.members.iter().map(member_json).collect();
         json_line(&json!({
             "v": 1, "ok": true,
             "network": {
                 "name": have.name, "id": have.id, "machines": have.machines, "epoch": have.epoch,
                 "owner_fingerprint": have.fingerprint, "machine_list": machines,
             },
-            "this_machine": {"name": have.this_name, "id": have.this_id, "owner_key": have.owner_here, "port": port},
+            "this_machine": {"name": have.this_name, "id": have.this_id, "dial": have.this_dial, "owner_key": have.owner_here, "port": port},
         }));
         return Ok(0);
     }
     crate::say(&format!("network: {}", have.line()));
     crate::say(&format!("list of members at epoch {} (owner fingerprint {})", have.epoch, have.fingerprint));
-    for device in &signed.list.devices {
-        let here = if device.id == have.this_id { "  (this machine)" } else { "" };
-        let key = match device.role.as_str() {
-            _ if device.id == have.keeper_id => "  holds the owner key",
-            devices::ROLE_AGENT => "  agent",
-            _ => "  member",
+    for member in &view.members {
+        let here = if member.id_text() == have.this_id { "  (this machine)" } else { "" };
+        let key = match member.role {
+            Role::Founder => "holds the owner key",
+            Role::Agent => "agent",
+            Role::Member => "member",
+            Role::NotKnown => "a role that this azci does not know",
         };
-        crate::say(&format!("  {:<20}{key}{here}", device.name));
+        crate::say(&format!("  {:<20}  {key}{here}", member.name));
     }
     Ok(0)
+}
+
+fn member_json(member: &members::Member) -> Value {
+    json!({"name": member.name, "id": member.id_text(), "role": member.role.word(), "dial": member.dial.map(|dial| dial.to_string())})
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // network remove
 
-/// What [`remove_member`] did: the removed member, the new epoch, and the push result for each remaining member.
+/// Who got a list that was made on this machine.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Handed {
+    /// The network has no other machine.
+    Nobody,
+    /// One row for each other machine.
+    Asked(Answers<ListNews, Why>),
+}
+
+impl Handed {
+    /// [`End::Done`] when every other machine has the list. One that does not still believes the old one.
+    pub fn end(&self) -> End {
+        match self {
+            Handed::Nobody => End::Done,
+            Handed::Asked(answers) => answers.end(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            Handed::Nobody => json!({"end": "done", "exit": 0, "servers": []}),
+            Handed::Asked(answers) => serde_json::from_str(&answers.to_json(|news| json!(news).to_string())).unwrap_or(Value::Null),
+        }
+    }
+
+    /// What is not done, for the `error` of a command in JSON.
+    fn error(&self) -> Option<String> {
+        match self {
+            Handed::Asked(answers) if answers.end() != End::Done => Some(format!("these machines do not have the new list yet: {}", answers.split().others.join(", "))),
+            Handed::Nobody | Handed::Asked(_) => None,
+        }
+    }
+
+    fn say(&self) {
+        let Handed::Asked(answers) = self else { return };
+        for (name, answer) in answers.rows() {
+            let line = match answer {
+                Answer::Done(ListNews::LostChange) => "has the new list; it had one with another change that was made at the same time, so look at the members".to_string(),
+                Answer::Done(ListNews::Same | ListNews::Newer | ListNews::NotKnown) => "has the new list".to_string(),
+                Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => {
+                    format!("believes the old list until it talks to a machine that has the new one ({})", answer.trouble().unwrap_or_default())
+                }
+            };
+            crate::say(&format!("  {name} {line}"));
+        }
+    }
+}
+
+/// The exit code for an [`End`].
+fn code(end: End) -> u8 {
+    u8::try_from(end.code()).unwrap_or(1)
+}
+
+/// What [`remove_member`] did: the removed member, the new epoch, and who has the new list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedMember {
     pub name: String,
     pub id: String,
     pub network: String,
     pub epoch: u64,
-    pub handed_to: Vec<(String, Result<(), String>)>,
+    pub handed_to: Handed,
 }
 
-/// Takes a member out of the list using the owner key in `home`, commits the new epoch, and tries to push it to
-/// the remaining members without printing. When only the founder remains, no key is created and no endpoint is bound.
+/// Takes a member out of the list using the owner key in `home`, and hands the new list to the remaining members without printing. When only the
+/// founder remains, no key is created and no endpoint is bound.
 pub fn remove_member(store: &Store, home: &Home, key: &str) -> Result<RemovedMember, String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key takes a machine out of the list")?;
-    let signed = client::my_list(home)?;
-    let mut list = signed.list.clone();
-    let gone = list.remove(key)?;
-    let committed = devices::commit(home, &owner, &list)?;
+    let (network, _) = members::load(home)?.ok_or(client::NO_NETWORK)?;
+    let (gone, view) = network.remove(&owner, key)?;
     // the member is out from here on: what fails now is told for each machine that still has the old list, never as a removal that failed
-    let handed_to = hand_to_others(store, home, &committed, &gone.id);
-    Ok(RemovedMember { name: gone.name, id: gone.id, network: committed.list.name, epoch: committed.list.epoch, handed_to })
+    let handed_to = hand_to_others(store, home, &view);
+    Ok(RemovedMember { id: gone.id_text(), name: gone.name, network: view.name, epoch: view.serial, handed_to })
 }
 
 /// Makes a member an agent, whose machine sends runs and takes none, or an agent a member again. The name of the member, the epoch of the
-/// list and the push result for each other machine; none of them when the member had the role already.
-pub fn change_role(store: &Store, home: &Home, key: &str, role: &str) -> Result<(String, u64, Vec<(String, Result<(), String>)>), String> {
+/// list and who has the new one.
+pub fn change_role(store: &Store, home: &Home, key: &str, role: Role) -> Result<(String, u64, Handed), String> {
     let owner = keys::load_owner(home)?.ok_or("only the machine with the owner key says who is an agent")?;
-    let mut list = client::my_list(home)?.list;
-    let name = list.devices.iter().find(|d| d.id == key || d.name == key).map_or_else(|| key.to_string(), |d| d.name.clone());
-    if !list.set_role(key, role)? {
-        return Ok((name, list.epoch, Vec::new()));
-    }
-    let committed = devices::commit(home, &owner, &list)?;
-    let handed_to = hand_to_others(store, home, &committed, "");
-    Ok((name, committed.list.epoch, handed_to))
+    let (network, _) = members::load(home)?.ok_or(client::NO_NETWORK)?;
+    let (member, view, change) = network.set_role(&owner, key, role)?;
+    let handed_to = match change {
+        members::RoleChange::Changed => hand_to_others(store, home, &view),
+        // the list is the one that the others were handed when it was made
+        members::RoleChange::WasSo => Handed::Nobody,
+    };
+    Ok((member.name, view.serial, handed_to))
 }
 
-/// Hands a list that is kept here to the other machines. The change is made already, so a machine that cannot be reached is told for itself.
-fn hand_to_others(store: &Store, home: &Home, committed: &devices::Signed, gone: &str) -> Vec<(String, Result<(), String>)> {
-    let others: Vec<String> = committed.list.devices.iter().filter(|d| d.role != devices::ROLE_FOUNDER).map(|d| d.name.clone()).collect();
+/// Hands the list that is kept here to the other machines. The change is made already, so a machine that cannot be reached is told for itself.
+fn hand_to_others(store: &Store, home: &Home, view: &View) -> Handed {
+    let others: Vec<String> = view.members.iter().filter(|member| member.role != Role::Founder).map(|member| member.name.clone()).collect();
     if others.is_empty() {
-        return Vec::new();
+        return Handed::Nobody;
     }
-    push_to_others(store, home, committed, gone).unwrap_or_else(|why| others.into_iter().map(|name| (name, Err(why.clone()))).collect())
+    Handed::Asked(push_to_others(store, home).unwrap_or_else(|why| Answers::ask(&others, |_| Answer::NotAsked(Reason::new(Net::NoLink.into(), why.clone())))))
 }
 
-/// Hands the list to every member but this machine and `gone`: one outcome for each. `Err` when this machine cannot open a connection at all.
-fn push_to_others(store: &Store, home: &Home, signed: &devices::Signed, gone: &str) -> Result<Vec<(String, Result<(), String>)>, String> {
+/// Hands the list to every other member. `Err` when this machine cannot open a connection at all.
+fn push_to_others(store: &Store, home: &Home) -> Result<Answers<ListNews, Why>, String> {
     let relay = settings::load(store).relay;
     let identity = keys::load_or_create(home)?;
-    let skip = vec![identity.id_hex(), gone.to_string()];
     runtime()?.block_on(async {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
-        let pushed = client::push_list(&bound.endpoint, home, signed, &skip).await;
+        let pushed = Caller::new(&bound.endpoint, home, &identity)?.push_list(&[]).await;
         bound.endpoint.close().await;
-        Ok(pushed)
+        pushed
     })
 }
 
@@ -289,31 +367,19 @@ pub fn remove_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let home = Home::open()?;
     let removed = remove_member(store, &home, key)?;
     if json_out {
-        json_line(&json!({"v": 1, "ok": true, "kind": "network", "removed": removed.name, "id": removed.id, "epoch": removed.epoch, "handed_to": handed_json(&removed.handed_to)}));
-        return Ok(0);
+        let error = removed.handed_to.error();
+        json_line(&json!({"v": 1, "ok": error.is_none(), "error": error, "kind": "network", "removed": removed.name, "id": removed.id, "epoch": removed.epoch, "handed_to": removed.handed_to.json()}));
+        return Ok(code(removed.handed_to.end()));
     }
     crate::say(&format!(
-        "removed \"{}\" ({}) from {}; the list of members is at epoch {}. The machine is refused from its next connection.",
+        "removed \"{}\" ({}) from {}; the list of members is at epoch {}. Every machine that has this list refuses it from now on.",
         removed.name,
         id12(&removed.id),
         removed.network,
         removed.epoch
     ));
-    say_handed(&removed.handed_to);
-    Ok(0)
-}
-
-fn say_handed(handed_to: &[(String, Result<(), String>)]) {
-    for (name, outcome) in handed_to {
-        match outcome {
-            Ok(()) => crate::say(&format!("  {name} has the new list")),
-            Err(why) => crate::say(&format!("  {name} could not be reached ({why}); it takes the list when it next talks to a machine that has it")),
-        }
-    }
-}
-
-fn handed_json(handed_to: &[(String, Result<(), String>)]) -> Vec<Value> {
-    handed_to.iter().map(|(name, outcome)| json!({"name": name, "ok": outcome.is_ok(), "why": outcome.as_ref().err()})).collect()
+    removed.handed_to.say();
+    Ok(code(removed.handed_to.end()))
 }
 
 /// `azci network role MACHINE agent|member [--json]`: on the machine that holds the owner key.
@@ -321,14 +387,20 @@ pub fn role_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
     let [key, role] = args.as_slice() else { return Err("usage: azci network role MACHINE agent|member [--json]".to_string()) };
+    let role = match role.as_str() {
+        "agent" => Role::Agent,
+        "member" => Role::Member,
+        other => return Err(format!("{other:?} is not a role that a machine can get: member or agent")),
+    };
     let (name, epoch, handed_to) = change_role(store, &Home::open()?, key, role)?;
     if json_out {
-        json_line(&json!({"v": 1, "ok": true, "kind": "network", "machine": name, "role": role, "epoch": epoch, "handed_to": handed_json(&handed_to)}));
-        return Ok(0);
+        let error = handed_to.error();
+        json_line(&json!({"v": 1, "ok": error.is_none(), "error": error, "kind": "network", "machine": name, "role": role.word(), "epoch": epoch, "handed_to": handed_to.json()}));
+        return Ok(code(handed_to.end()));
     }
-    crate::say(&format!("\"{name}\" is {} of the network; the list of members is at epoch {epoch}.", if role == devices::ROLE_AGENT { "an agent" } else { "a member" }));
-    say_handed(&handed_to);
-    Ok(0)
+    crate::say(&format!("\"{name}\" is {} of the network; the list of members is at epoch {epoch}.", if role == Role::Agent { "an agent" } else { "a member" }));
+    handed_to.say();
+    Ok(code(handed_to.end()))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -350,10 +422,10 @@ pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<(), String> {
     Ok(())
 }
 
-/// Takes this machine out of its network. A machine without the owner key tells the machine that holds it first (the line
-/// says how that went). The last machine ends the network. Returns the lines to say.
-fn leave_here(relay: Option<&str>, home: &Home, have: &Summary) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
+/// Takes this machine out of its network. A machine without the owner key tells the machine that holds it first: the lines to say, and
+/// [`End::Done`] when that machine took it out of the list. The last machine ends the network.
+fn leave_here(relay: Option<&str>, home: &Home, have: &Summary) -> Result<(Vec<String>, End), String> {
+    let (mut lines, mut end) = (Vec::new(), End::Done);
     if have.owner_here {
         let kept = home.dir.join(format!("owner-{}-{}.key", have.name, have.id));
         if have.machines == 1 {
@@ -365,20 +437,21 @@ fn leave_here(relay: Option<&str>, home: &Home, have: &Summary) -> Result<Vec<St
         let identity = keys::load_or_create(home)?;
         let told = runtime()?.block_on(async {
             let bound = endpoint::bind(&identity, relay, Lan::Look).await?;
-            let told = client::send_leave(&bound.endpoint, home, &identity).await;
+            let told = Caller::new(&bound.endpoint, home, &identity)?.send_leave(&identity).await;
             bound.endpoint.close().await;
             Ok::<_, String>(told)
         })?;
-        lines.push(match told {
-            Ok(()) => format!("{} was told and took this machine out of {}", have.keeper_name, have.name),
-            Err(why) => format!(
-                "{} could not be told ({why}); the machine that holds the owner key takes this machine out of {} with azci network remove {}",
-                have.keeper_name, have.name, have.this_name
+        end = told.end();
+        lines.push(match told.trouble() {
+            None => format!("{} was told and took this machine out of {}", have.keeper_name, have.name),
+            Some(why) => format!(
+                "{} has not taken this machine out ({why}); on the machine that holds the owner key, azci network remove {} takes it out of {}",
+                have.keeper_name, have.this_name, have.name
             ),
         });
     }
     forget_files(home, have)?;
-    Ok(lines)
+    Ok((lines, end))
 }
 
 /// `azci leave [--json]`.
@@ -397,11 +470,12 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         }
         return Ok(0);
     };
-    let lines = leave_here(settings::load(store).relay.as_deref(), &home, &have)?;
+    let (lines, end) = leave_here(settings::load(store).relay.as_deref(), &home, &have)?;
     let restarted = listener::restart_if_installed(store, None);
     if json_out {
-        json_line(&json!({"v": 1, "ok": true, "left": have.name, "id": have.id, "lines": lines, "listener": restarted}));
-        return Ok(0);
+        let error = (end != End::Done).then(|| lines.join("; "));
+        json_line(&json!({"v": 1, "ok": error.is_none(), "error": error, "left": have.name, "id": have.id, "lines": lines, "listener": restarted}));
+        return Ok(code(end));
     }
     for line in &lines {
         crate::say(line);
@@ -410,7 +484,7 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if let Some(line) = restarted {
         crate::say(&line);
     }
-    Ok(0)
+    Ok(code(end))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -456,7 +530,7 @@ pub fn bring_over_ssh(_store: &Store, node: &Node) -> Result<Vec<String>, String
         "join",
         have.name.as_str(),
         "--at",
-        &format!("{}@{}", have.this_id, SocketAddr::new(ip, port)),
+        &format!("{}@{}", have.this_dial, SocketAddr::new(ip, port)),
         "--id",
         have.id.as_str(),
         "--name",
@@ -539,7 +613,7 @@ fn direct_over_ssh(login: &str, port: u16, key: Option<&str>) -> Result<(Direct,
     }
     let said: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("azci on {login} answered something other than JSON: {e}"))?;
     let machine = said.get("this_machine").ok_or_else(|| format!("{login} is in no network"))?;
-    let id = machine.get("id").and_then(Value::as_str).ok_or("the answer has no id of the machine")?;
+    let id = machine.get("dial").and_then(Value::as_str).ok_or("the answer does not say where the machine is dialed; its azci is older than this one")?;
     let udp = machine.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).ok_or_else(|| format!("the listener of {login} is not running; azci join NAME starts it there"))?;
     let addr = (host.as_str(), udp).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.find(SocketAddr::is_ipv4).ok_or_else(|| format!("{host} has no IPv4 address"))?;
     Ok((Direct { id: id.parse().map_err(|e| format!("the id of the machine at {login} is none: {e}"))?, addr }, said.get("network").cloned()))
@@ -547,7 +621,7 @@ fn direct_over_ssh(login: &str, port: u16, key: Option<&str>) -> Result<(Direct,
 
 /// Reads `ID@IP:PORT`.
 fn parse_at(text: &str) -> Result<Direct, String> {
-    let (id, addr) = text.split_once('@').ok_or_else(|| format!("--at takes ID@IP:PORT, for example --at {}@192.168.1.5:7477; azci network --json on the machine prints the id", "9c8a62b5".repeat(8)))?;
+    let (id, addr) = text.split_once('@').ok_or_else(|| format!("--at takes ID@IP:PORT, for example --at {}@192.168.1.5:7477; azci network --json on the machine prints it as \"dial\"", "9c8a62b5".repeat(8)))?;
     Ok(Direct {
         id: id.parse().map_err(|e| format!("--at {text:?}: {id:?} is not an id: {e}"))?,
         addr: addr.parse().map_err(|e| format!("--at {text:?}: {addr:?} is not an address like 192.168.1.5:7477: {e}"))?,
@@ -650,56 +724,55 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let want = JoinWant { network: Some(&network), id: typed_id.as_deref(), listen: Some(conf.listener_port()) };
     let mut confirm = confirmation(typed_id.as_deref(), current.as_ref().map(|have| (have.name.clone(), have.id.clone())), json_out);
     let rt = runtime()?;
-    let signed = rt.block_on(client::join_with(&home, &identity, &want, machine.as_deref(), direct, conf.relay.as_deref(), wait, &mut confirm, &mut say))?;
+    let accepted = rt.block_on(client::join_with(&home, &identity, &want, machine.as_deref(), direct, conf.relay.as_deref(), wait, &mut confirm, &mut say))?;
     // a machine that is in a network leaves it, and the files of the new network take their place
     let mut left_lines = Vec::new();
-    let kept = current.as_ref().map(|_| std::fs::read(home.members_file())).transpose().map_err(|e| format!("{}: {e}", home.members_file().display()))?;
+    let before = [home.members_file(), home.network_file()];
+    let kept = match &current {
+        Some(_) => before.iter().map(|file| std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))).collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
     if let Some(have) = &current {
-        left_lines = leave_here(conf.relay.as_deref(), &home, have)?;
+        // whether the network before took it out is told below, and does not decide whether this machine joins
+        (left_lines, _) = leave_here(conf.relay.as_deref(), &home, have)?;
     }
-    if let Err(why) = devices::accept(&home, &signed.envelope) {
-        if let Some(bytes) = kept {
-            let _ = std::fs::write(home.members_file(), bytes);
+    let view = match accepted.keep(&home) {
+        Ok(view) => view,
+        Err(why) => {
+            let lost: Vec<String> = before.iter().zip(kept).filter_map(|(file, bytes)| crate::fsio::write_private(file, bytes).err()).collect();
+            return Err(if lost.is_empty() { why } else { format!("{why}; the files of the network before could not be put back: {}", lost.join("; ")) });
         }
-        return Err(why);
-    }
-    let me = signed.list.find(&identity.id_hex()).map_or("this machine".to_string(), |d| d.name.clone());
+    };
+    let me = view.find(&identity.id()).map_or("this machine".to_string(), |member| member.name.clone());
     // the machine that joined takes jobs, too: its listener service is installed (or started again) in the same step
     let installed = listener::install_here(store, mode);
     if json_out {
-        let members: Vec<Value> = signed.list.devices.iter().map(|d| json!({"name": d.name, "role": d.role, "id": d.id})).collect();
+        let members: Vec<Value> = view.members.iter().map(member_json).collect();
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
-            "v": 1, "ok": true, "name": me, "network": signed.list.name, "id": signed.list.short_id(), "epoch": signed.list.epoch,
-            "owner_fingerprint": pair::owner_fingerprint(&signed.list.owner_keys), "members": members, "left": current.as_ref().map(|have| have.name.clone()),
-            "listener": listener_json, "listener_error": installed.as_ref().err(),
+            "v": 1, "ok": installed.is_ok(), "name": me, "network": view.name, "id": view.short_id(), "epoch": view.serial,
+            "owner_fingerprint": pair::owner_fingerprint(&view.owner), "members": members, "left": current.as_ref().map(|have| have.name.clone()),
+            "left_lines": left_lines, "listener": listener_json, "listener_error": installed.as_ref().err(),
+            "error": installed.as_ref().err().map(|why| not_installed(why)),
         }));
-        return Ok(0);
+        return Ok(code_of(&installed));
     }
     for line in &left_lines {
         crate::say(line);
     }
     crate::say(&format!(
         "Joined: \"{me}\" is a member of {} (id {}), epoch {}, owner fingerprint {}.",
-        signed.list.name,
-        signed.list.short_id(),
-        signed.list.epoch,
-        pair::owner_fingerprint(&signed.list.owner_keys)
+        view.name,
+        view.short_id(),
+        view.serial,
+        pair::owner_fingerprint(&view.owner)
     ));
     crate::say("Members:");
-    for d in &signed.list.devices {
-        crate::say(&format!("  {:<20} {}", d.name, super::cli::role_word(&d.role)));
+    for member in &view.members {
+        crate::say(&format!("  {:<20} {}", member.name, super::cli::role_word(member.role)));
     }
-    match installed {
-        Ok((done, _, _)) => {
-            crate::say(&done.line);
-            for line in &done.next {
-                crate::say(line);
-            }
-        }
-        Err(why) => eprintln!("AzCI: the listener service was not installed: {why}\nNext: azci mesh serve runs the listener in this terminal"),
-    }
-    Ok(0)
+    say_installed(&installed);
+    Ok(code_of(&installed))
 }
 
 #[cfg(test)]

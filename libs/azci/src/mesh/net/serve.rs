@@ -36,6 +36,7 @@ use tokio::sync::{oneshot, Semaphore};
 
 use crate::clock::now_s;
 use crate::job::{Spec, Store};
+use crate::refusal::{Fault, Refusal};
 use crate::rights::{kinds_of, Applied, Kinds, Origin, Size};
 use crate::textfmt::id12;
 
@@ -47,10 +48,12 @@ use super::{
     keys::{self, Identity, Owner},
     leave,
     limits::*,
-    link::{Heard, Link, Question, Talk, BUSY, LEFT, NOT_A_MEMBER},
+    link::{Heard, Link, Question, Talk, BUSY, LEFT, NOT_A_MEMBER, NO_LIST},
     members::{self, Member, Network, Role, View},
     pair::{self, Asking},
-    release, rights, seal,
+    release,
+    rights::{self, Offered},
+    seal,
     signed::{self, Nonces, Senders},
     stranger::{self, Asks, Net, Tells},
     talk::{Ask, Begun, JobStatus, ListNews, Outputs, Said},
@@ -644,13 +647,17 @@ impl Server {
         let me = self.clone();
         tokio::spawn(async move {
             let Some(caller) = me.caller() else { return };
-            for (name, answer) in caller.push_list(&skip).await {
+            let answers = match caller.push_list(&skip).await {
+                Ok(answers) => answers,
+                Err(why) => return me.say(&format!("the new list was handed to nobody: {why}")),
+            };
+            for (name, answer) in answers.rows() {
                 match answer {
                     Row::Done(ListNews::LostChange) => me.say(&format!("{name} took the new list, and it had one with another change that was made at the same time: look at the members")),
                     Row::Done(ListNews::Same | ListNews::Newer | ListNews::NotKnown) => {}
-                    Row::Partly { .. } => me.say(&format!("{name} took a part of the new list")),
-                    Row::Refused(why) | Row::NotAsked(why) => me.say(&format!("the new list was not handed to {name}: {why}")),
-                    Row::NoAnswer { why, .. } => me.say(&format!("the new list could not be handed to {name} now ({why}); it takes it when it next talks to a machine that has it")),
+                    Row::Partly { .. } | Row::Refused(_) | Row::Failed(_) | Row::NotAsked(_) | Row::NoAnswer { .. } | Row::NotKnown(_) => {
+                        me.say(&format!("the new list and {name}: {}. It gets it when it next talks to a machine that has it", answer.trouble().unwrap_or_default()));
+                    }
                 }
             }
         });
@@ -751,10 +758,18 @@ impl Server {
         let peer = id12(&session.link.peer().to_string()).to_string();
         let question = talk.question(MAX_CONTROL, Duration::from_secs(30)).await;
         // the member as the list has it at this stream: its role may be another one since the link was made
-        let Some(member) = self.list().ok().and_then(|view| view.find(session.link.peer()).cloned()) else {
-            self.say(&format!("closed the connection of {peer}: its machine was taken out of the list"));
-            session.link.conn.close(VarInt::from_u32(NOT_A_MEMBER), b"taken out of the list");
-            return;
+        let member = match self.list().map(|view| view.find(session.link.peer()).cloned()) {
+            Ok(Some(member)) => member,
+            Ok(None) => {
+                self.say(&format!("closed the connection of {peer}: its machine was taken out of the list"));
+                session.link.conn.close(VarInt::from_u32(NOT_A_MEMBER), b"taken out of the list");
+                return;
+            }
+            Err(why) => {
+                self.say(&format!("closed the connection of {peer}: {why}"));
+                session.link.conn.close(VarInt::from_u32(NO_LIST), b"no list");
+                return;
+            }
         };
         let result = match question {
             // a stream that breaks off in its question has nobody who waits for an answer
@@ -776,11 +791,8 @@ impl Server {
     async fn answer(self: &Arc<Self>, session: &Session, member: &Member, talk: &mut Talk, ask: Ask, body: Vec<u8>) -> Result<(), String> {
         match ask {
             Ask::Ping { keys } => self.ping_stream(member, talk, &keys).await,
-            Ask::ListPush { hints } => self.list_push_stream(member, talk, &hints, body).await,
-            Ask::Rights => {
-                let rights = rights::load(&self.home).ok().flatten().map_or(Value::Null, |signed| signed.envelope);
-                talk.reply(&Said::Rights { rights }, &[]).await.map_err(s)
-            }
+            Ask::ListPush { hints, rights } => self.list_push_stream(member, talk, &hints, &rights, body).await,
+            Ask::Rights => talk.reply(&Said::Rights { rights: rights::envelope(&self.home) }, &[]).await.map_err(s),
             Ask::RightsPush { rights } => self.rights_push_stream(member, talk, &rights).await,
             Ask::Release { target } => self.release_stream(session, talk, &target).await,
             Ask::JoinRelay { ask, code, fp, hint } => self.relay_stream(session, member, talk, (&ask, &code, &fp), hint).await,
@@ -884,7 +896,7 @@ impl Server {
         let view = self.list()?;
         members::learn(&self.home, &view, &member.id, keys_hex)?;
         let mut rights = rights::pong_part(&self.home, &self.identity.id_text());
-        rights["refuses"] = json!(self.takes_from(&member.id_text()).err());
+        rights["refuses"] = self.takes_from(&member.id_text()).err().map_or(Value::Null, |refusal| refusal.to_json());
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let free_mb = super::super::settings::disk_free_kb(&self.home.dir).map_or(0, |kb| kb / 1024);
         let running = MAX_JOBS - self.jobs.available_permits().min(MAX_JOBS);
@@ -927,63 +939,67 @@ impl Server {
     // what the owner of the network decided for this machine
 
     /// The settings as they hold now. They are read at every question: what the owner took away is away at the next job.
-    fn applied(&self) -> Result<Applied, String> {
-        rights::applied(&self.home, &self.identity.id_text())?.ok_or_else(|| "this machine is in no network".to_string())
+    fn applied(&self) -> Result<Applied, Refusal> {
+        rights::applied(&self.home, &self.identity.id_text())?.ok_or(Refusal::Unreadable(Fault::NoNetwork))
     }
 
-    fn takes_from(&self, sender: &str) -> Result<(), String> {
+    fn takes_from(&self, sender: &str) -> Result<(), Refusal> {
         self.applied()?.takes_from(Origin::Member(sender))
     }
 
     /// Whether the job runs here, as far as its command tells. What a job of a workflow is stands in its files, so the runner asks again
     /// when they are here (`ci_box.rs`).
-    fn takes(&self, sender: &str, command: &str) -> Result<(), String> {
+    fn takes(&self, sender: &str, command: &str) -> Result<(), Refusal> {
         let (applied, origin) = (self.applied()?, Origin::Member(sender));
         applied.takes_from(origin)?;
         if crate::ci_ask::is_ask(command) {
             applied.takes(&Kinds::default(), origin, Size::here())?;
-            return applied.may_see_all(crate::ci_ask::Ask::parse(command)?.secrets.iter().map(String::as_str));
+            return applied.may_see_all(crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets.iter().map(String::as_str));
         }
         applied.takes(&kinds_of(command), origin, Size::here())
     }
 
     /// Whether a job here may have every secret of `pack`. One that the job of a workflow does not name does not come in beside the others.
-    fn may_have(&self, command: &str, pack: &[u8]) -> Result<(), String> {
-        let values = crate::secrets::unpack(pack)?;
+    fn may_have(&self, command: &str, pack: &[u8]) -> Result<(), Refusal> {
+        let values = crate::secrets::unpack(pack).map_err(Refusal::Unjudged)?;
         self.applied()?.may_see_all(values.keys().map(String::as_str))?;
         if crate::ci_ask::is_ask(command) {
-            let told = crate::ci_ask::Ask::parse(command)?.secrets;
+            let told = crate::ci_ask::Ask::parse(command).map_err(Refusal::Unjudged)?.secrets;
             if let Some(name) = values.keys().find(|name| !told.contains(name)) {
-                return Err(format!("the secret {name} came with the job, which does not name it"));
+                return Err(Refusal::Unnamed { name: name.clone() });
             }
         }
         Ok(())
     }
 
-    fn member_still(&self, id: &Id) -> Result<(), String> {
-        match self.list()?.find(id) {
-            Some(_) => Ok(()),
-            None => Err("its sender was taken out of the network".to_string()),
-        }
+    fn member_still(&self, id: &Id) -> Result<(), Refusal> {
+        let view = self.list().map_err(|why| Refusal::Unreadable(Fault::System(why)))?;
+        view.find(id).map(|_| ()).ok_or(Refusal::NoMember)
     }
 
     /// Ends the jobs that go on for a sender that may send none any more: it left the network, or the settings took it away. A job of a
-    /// member that may still send goes on, also when its kind is off by now. The codes of the ended ones.
-    pub fn end_unwelcome(&self) -> Vec<String> {
-        // settings that cannot be read end nothing: no new job starts until they are back
-        let (Ok(applied), Ok(view)) = (self.applied(), self.list()) else { return Vec::new() };
-        let sent = locked(&self.senders).all();
-        let gone = |id: &str| Id::parse(id).is_none_or(|id| view.find(&id).is_none()) || applied.takes_from(Origin::Member(id)).is_err();
+    /// member that may still send goes on, also when its kind is off by now. The codes of the ended ones; an error when the settings cannot
+    /// be read, which ends only the jobs of machines that left.
+    pub fn end_unwelcome(&self) -> Result<Vec<String>, Refusal> {
+        let applied = self.applied();
         let mut ended = Vec::new();
-        for (code, _) in sent.into_iter().filter(|(_, sender)| gone(sender)) {
+        // out of the lock before a job is ended
+        let senders = locked(&self.senders).all().map_err(|why| Refusal::Unreadable(Fault::System(why)))?;
+        for (code, sender) in senders {
+            let member = || Id::parse(&sender).map_or(Err(Refusal::NoMember), |id| self.member_still(&id));
+            let may_send = || applied.as_ref().map_or(Ok(()), |applied| applied.takes_from(Origin::Member(&sender)));
+            let why = match member().and_then(|()| may_send()) {
+                Ok(()) | Err(Refusal::Unreadable(_)) => continue,
+                Err(why) => why,
+            };
             let Some(mut running) = self.exec.open(&code) else { continue };
             if running.finished().is_none() {
                 running.cancel();
-                self.say(&format!("job {code} ends: its sender may send no job here any more"));
+                self.say(&format!("job {code} ends: {why}"));
                 ended.push(code);
             }
         }
-        ended
+        applied.map(|_| ended)
     }
 
     /// What tells that the list or the settings changed.
@@ -998,8 +1014,10 @@ impl Server {
             let key = self.settings_key();
             if seen != Some(key) {
                 let me = self.clone();
-                let _ = tokio::task::spawn_blocking(move || me.end_unwelcome()).await;
-                seen = Some(key);
+                // settings that cannot be read now are looked at again
+                if let Ok(Ok(_)) = tokio::task::spawn_blocking(move || me.end_unwelcome()).await {
+                    seen = Some(key);
+                }
             }
             tokio::time::sleep(SENDERS_POLL).await;
         }
@@ -1039,25 +1057,29 @@ impl Server {
         }
     }
 
-    /// A member hands over settings. They are kept only if the owner signed them for this network with a higher number.
-    async fn rights_push_stream(&self, member: &Member, talk: &mut Talk, envelope: &Value) -> Result<(), String> {
+    /// Settings that a member handed over. They are kept only if the owner signed them for this network with a higher number.
+    fn take_rights(&self, member: &Member, envelope: &Value) -> Result<Offered, Fault> {
         let from = &member.name;
-        let said = match rights::offer(&self.home, envelope, from) {
-            Ok((epoch, true)) => {
-                self.say(&format!("this machine follows version {epoch} of its settings now (from {from})"));
-                Said::RightsTaken { epoch, news: ListNews::Newer }
-            }
-            Ok((epoch, false)) => Said::RightsTaken { epoch, news: ListNews::Same },
-            Err(why) => {
-                self.say(&format!("settings from {from} were refused: {why}"));
-                Said::Refused { why }
-            }
+        let offered = rights::offer(&self.home, envelope, from);
+        match &offered {
+            Ok(Offered::Taken(epoch)) => self.say(&format!("this machine follows version {epoch} of its settings now (from {from})")),
+            Ok(Offered::Held(_)) => {}
+            Err(why) => self.say(&format!("settings from {from} were refused: {why}")),
+        }
+        offered
+    }
+
+    async fn rights_push_stream(&self, member: &Member, talk: &mut Talk, envelope: &Value) -> Result<(), String> {
+        let said = match self.take_rights(member, envelope) {
+            Ok(Offered::Taken(epoch)) => Said::RightsTaken { epoch, news: ListNews::Newer },
+            Ok(Offered::Held(epoch)) => Said::RightsTaken { epoch, news: ListNews::Same },
+            Err(why) => Said::RightsRefused { fault: why.to_json() },
         };
         talk.reply(&said, &[]).await.map_err(s)
     }
 
     /// A member hands over a list. It is kept only if the owner signed it and it is newer than this machine's.
-    async fn list_push_stream(&self, member: &Member, talk: &mut Talk, hints: &Value, list: Vec<u8>) -> Result<(), String> {
+    async fn list_push_stream(&self, member: &Member, talk: &mut Talk, hints: &Value, rights: &Value, list: Vec<u8>) -> Result<(), String> {
         let from = &member.name;
         let said = match String::from_utf8(list).map_err(s).and_then(|list| self.network.offer(&list)) {
             Ok((view, news)) => {
@@ -1073,6 +1095,11 @@ impl Server {
                     }
                 };
                 client::take_hints(&self.home, &view, &self.identity.id(), hints);
+                // the list says from which number on this machine has to have the settings: they come with it
+                if !rights.is_null() {
+                    // drop: a refusal is noted for azci status, and the list that came with them stays
+                    let _ = self.take_rights(member, rights);
+                }
                 Said::ListTaken { serial: view.serial, news }
             }
             Err(why) => {
@@ -1180,7 +1207,7 @@ impl Server {
     async fn job_stream(self: &Arc<Self>, session: &Session, member: &Member, talk: &mut Talk, keys_hex: &str, envelope: usize, body: &[u8]) -> Result<(), String> {
         let (sender, now) = (member.id_text(), now_s());
         // nothing has run until the executor starts it: every refusal before says so
-        let checked = (|| {
+        let checked = (|| -> Result<_, Turned> {
             let (envelope, sealed) = body.split_at_checked(envelope).ok_or("the job is shorter than it says")?;
             let envelope = serde_json::from_slice(envelope).map_err(|e| format!("the job is no JSON: {e}"))?;
             let job = signed::open(&envelope, member, keys_hex, &self.identity.id_text(), now)?;
@@ -1189,7 +1216,7 @@ impl Server {
             // the settings of this machine come before the nonce, the secrets and the files
             self.takes(&sender, &spec.command)?;
             if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
-                return Err("the job has no command, a command over the cap or too many tools".to_string());
+                return Err("the job has no command, a command over the cap or too many tools".into());
             }
             let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
             let permit = places.clone().try_acquire_owned().map_err(|_| format!("the box runs {most} jobs already"))?;
@@ -1207,9 +1234,13 @@ impl Server {
         })();
         let (job, spec, permit, secrets) = match checked {
             Ok(checked) => checked,
-            Err(why) => {
+            Err(turned) => {
+                let (why, said) = match turned {
+                    Turned::Settings(refusal) => (refusal.to_string(), Said::NotAllowed { refusal: refusal.to_json(), begun: Begun::No }),
+                    Turned::Words(why) => (why.clone(), Said::Rejected { why }),
+                };
                 self.say(&format!("refused a job from {}: {why}", member.name));
-                return talk.reply(&Said::Rejected { why }, &[]).await.map_err(s);
+                return talk.reply(&said, &[]).await.map_err(s);
             }
         };
         talk.say(&Said::Accepted).await.map_err(s)?;
@@ -1227,7 +1258,7 @@ impl Server {
         let still = self.member_still(&member.id).and_then(|()| self.takes(&sender, &spec.command)).and_then(|()| self.may_have(&spec.command, &secrets));
         if let Err(why) = still {
             self.say(&format!("a job from {} does not start: {why}", member.name));
-            return talk.reply(&not_begun(why), &[]).await.map_err(s);
+            return talk.reply(&Said::NotAllowed { refusal: why.to_json(), begun: Begun::No }, &[]).await.map_err(s);
         }
         let started = {
             let (blob_store, exec, sender) = (self.blobs.clone(), self.exec.clone(), sender.clone());
@@ -1246,14 +1277,15 @@ impl Server {
             }
         };
         let code = running.code();
-        if let Err(why) = locked(&self.senders).note(&code, &sender) {
+        let goes_on = |code: &str| self.exec.open(code).is_some_and(|mut running| running.finished().is_none());
+        if let Err(why) = locked(&self.senders).note(&code, &sender, &goes_on) {
             self.say(&format!("the sender of job {code} is not noted: {why}"));
         }
         // a sender that went out while the job started: whoever looked for its jobs before this line did not find this one
         if let Err(why) = self.member_still(&member.id).and_then(|()| self.takes_from(&sender)) {
             self.say(&format!("job {code} of {} ends: {why}", member.name));
             running.cancel();
-            return talk.reply(&Said::Failed { why, begun: Begun::Maybe }, &[]).await.map_err(s);
+            return talk.reply(&Said::NotAllowed { refusal: why.to_json(), begun: Begun::Maybe }, &[]).await.map_err(s);
         }
         let told = talk.say(&Said::Started { job: code }).await;
         if job.detach {
@@ -1443,6 +1475,31 @@ impl Server {
             }
         }
         Ok(manifest)
+    }
+}
+
+/// Why a job is not taken.
+enum Turned {
+    /// The settings of this machine, or its list, do not allow it.
+    Settings(Refusal),
+    Words(String),
+}
+
+impl From<Refusal> for Turned {
+    fn from(refusal: Refusal) -> Turned {
+        Turned::Settings(refusal)
+    }
+}
+
+impl From<String> for Turned {
+    fn from(why: String) -> Turned {
+        Turned::Words(why)
+    }
+}
+
+impl From<&str> for Turned {
+    fn from(why: &str) -> Turned {
+        Turned::Words(why.to_string())
     }
 }
 

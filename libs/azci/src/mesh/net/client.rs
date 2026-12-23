@@ -19,7 +19,7 @@ use std::{
 };
 
 use azlin_mesh::{
-    answer::{Answer, Why},
+    answer::{Answer, Answers, Net, Reason, Sent},
     list::{News, MOST_BYTES},
     Id, Me,
 };
@@ -28,23 +28,27 @@ use iroh::{endpoint::Connection, Endpoint, EndpointId};
 use n0_future::StreamExt;
 use serde_json::{json, Value};
 
-use crate::job::Spec;
+use crate::{job::Spec, refusal::Refusal};
 
 use super::{
     blobs::{self, BlobStore, Giving, Manifest},
     endpoint::{self, Lan},
     keys::Identity,
     limits::*,
-    link::{unpacked, Heard, Link, NoAnswer, Talk},
+    link::{unpacked, Heard, Link, NoAnswer, Row, Talk, Why},
     members::{self, clean_name, Member, Network, Role, View},
     pair::{self, Joined},
-    release, rights, seal, signed, stranger,
+    release,
+    rights::{self, Offered},
+    seal, signed, stranger,
     talk::{Ask, Begun, JobStatus, ListNews, Outputs, Said},
     util::{s, Home},
 };
 
 /// How long a machine has for the answer to a short question.
 const ANSWER_TIME: Duration = Duration::from_secs(10);
+/// How long a job with secrets waits for the machine with the owner key.
+const KEEPER_TIME: Duration = Duration::from_secs(4);
 
 // ---------------------------------------------------------------------------------------------------------------
 // where the members were seen
@@ -541,7 +545,7 @@ impl Caller {
     /// Calls a member.
     pub async fn call(&self, target: &Target) -> Result<Link, NoAnswer> {
         let Some(dial) = target.dial else {
-            return Err(NoAnswer::never("no-address", format!("the list of the members does not say where {} is dialed", target.name)));
+            return Err(NoAnswer::never(Why::NoAddress, format!("the list of the members does not say where {} is dialed", target.name)));
         };
         Link::call(&self.endpoint, &self.me, &self.network.name, &target.member, dial, &target.hints).await
     }
@@ -591,7 +595,8 @@ impl Caller {
         }
         match self.push(link).await {
             Answer::Done(_) => Some(format!("handed over the list of members, version {}", view.serial)),
-            Answer::Refused(why) => Some(format!("it refused the list of members: {why}")),
+            Answer::Refused(reason) => Some(format!("it refused the list of members: {}", reason.text)),
+            Answer::Failed(reason) | Answer::NotKnown(reason) => Some(format!("it did not take the list of members: {}", reason.text)),
             // the next talk hands it over
             Answer::Partly { .. } | Answer::NoAnswer { .. } | Answer::NotAsked(_) => None,
         }
@@ -600,7 +605,8 @@ impl Caller {
     /// The machine whose settings of the runners have the higher number hands them to the other. The one that gets them checks them itself.
     async fn sync_rights(&self, link: &Link, pong: &Pong) -> Option<String> {
         let theirs = pong.about["rights"]["epoch"].as_u64()?;
-        let from = pong.about["name"].as_str().map(clean_name).unwrap_or_default();
+        // the name that the owner's list has for the machine, not the one that it gives itself
+        let from = self.network.now().ok().and_then(|view| view.find(link.peer()).map(|member| member.name.clone())).unwrap_or_default();
         // settings that cannot be read here any more count as none: the ones of the other machine are taken when they are good
         let mine = rights::load(&self.home).ok().flatten();
         let held = mine.as_ref().map_or(0, |mine| mine.record.epoch);
@@ -611,8 +617,8 @@ impl Caller {
                 return None;
             }
             return match rights::offer(&self.home, &envelope, &from) {
-                Ok((epoch, true)) => Some(format!("took the settings of the machines, version {epoch}")),
-                Ok(_) => None,
+                Ok(Offered::Taken(epoch)) => Some(format!("took the settings of the machines, version {epoch}")),
+                Ok(Offered::Held(_)) => None,
                 Err(why) => Some(format!("refused the settings of the machines that {from} has: {why}")),
             };
         }
@@ -624,22 +630,22 @@ impl Caller {
     }
 
     /// Hands the signed list to the member at the other end.
-    async fn push(&self, link: &Link) -> Answer<ListNews> {
+    async fn push(&self, link: &Link) -> Row<ListNews> {
         let (Some(signed), Ok(view)) = (self.network.signed(), self.network.now()) else {
-            return Answer::NotAsked(Why::new("no-list", "this machine has no list of members"));
+            return Answer::NotAsked(Reason::new(Why::NoList, "this machine has no list of members"));
         };
-        let ask = Ask::ListPush { hints: hints_json(&self.home, &view, link.peer()) };
+        let ask = Ask::ListPush { hints: hints_json(&self.home, &view, link.peer()), rights: rights::envelope(&self.home) };
         match link.ask(&ask, signed.text().as_bytes(), 0, ANSWER_TIME).await {
-            Ok((Said::ListTaken { news: ListNews::NotKnown, .. }, _)) => Answer::Refused(Why::new("not-known", "it took the list in a way that this azci does not know")),
+            Ok((Said::ListTaken { news: ListNews::NotKnown, .. }, _)) => Answer::NotKnown(Reason::new(Net::Unreadable.into(), "it took the list in a way that this azci does not know")),
             Ok((Said::ListTaken { news, .. }, _)) => Answer::Done(news),
-            Ok((other, _)) => Answer::Refused(Why::new("refused", other.instead_of("a receipt for the list"))),
-            Err(none) => Answer::NoAnswer { sent: none.sent, why: none.why },
+            Ok((other, _)) => not_done(&other, "a receipt for the list"),
+            Err(none) => none.into(),
         }
     }
 
-    /// Hands the list that holds now to the other members, except the ones of `skip`: the name of each and what came of it.
-    pub async fn push_list(&self, skip: &[Id]) -> Vec<(String, Answer<ListNews>)> {
-        let Ok(view) = self.network.now() else { return Vec::new() };
+    /// Hands the list that holds now to the other members, except the ones of `skip`: one row for each of them.
+    pub async fn push_list(&self, skip: &[Id]) -> Result<Answers<ListNews, Why>, String> {
+        let view = self.network.now()?;
         let mut out = Vec::new();
         for member in view.others(self.me.id()).filter(|member| !skip.contains(&member.id)) {
             let answer = match self.call(&Target::of(&self.home, member)).await {
@@ -648,41 +654,85 @@ impl Caller {
                     link.close();
                     answer
                 }
-                Err(none) => Answer::NoAnswer { sent: none.sent, why: none.why },
+                Err(none) => none.into(),
             };
             out.push((member.name.clone(), answer));
         }
-        out
+        let names: Vec<String> = out.iter().map(|(name, _)| name.clone()).collect();
+        let mut rows: HashMap<String, Row<ListNews>> = out.into_iter().collect();
+        Ok(Answers::ask(&names, |name| rows.remove(name).unwrap_or_else(|| Answer::NotAsked(Reason::new(Net::AskingEnded.into(), "it was not asked")))))
+    }
+
+    /// Asks the machine with the owner key for the newest settings, unless it is `target` or this machine. It may not answer: the settings that
+    /// are here go on then.
+    pub async fn ask_keeper(&self, target: &Id) {
+        let Some(keeper) = self.network.now().ok().and_then(|view| view.founder().cloned()).filter(|keeper| keeper.id != *self.me.id() && keeper.id != *target) else { return };
+        let asking = async {
+            let link = self.call(&Target::of(&self.home, &keeper)).await?;
+            let pong = self.ping(&link).await?;
+            // drop: only a line to print; settings that did not come leave the ones that are here
+            let _ = self.sync(&link, &pong).await;
+            link.close();
+            Ok::<_, String>(())
+        };
+        // drop: a keeper that does not answer leaves the settings that are here
+        let _ = tokio::time::timeout(KEEPER_TIME, asking).await;
     }
 
     /// Tells the machine that holds the owner key that this machine leaves the network: that machine takes it out of the list.
-    pub async fn send_leave(&self, identity: &Identity) -> Answer<()> {
-        let not_asked = |code: &str, why: String| Answer::NotAsked(Why::new(code, why));
+    pub async fn send_leave(&self, identity: &Identity) -> Row<()> {
+        let not_asked = |why: Why, text: String| Answer::NotAsked(Reason::new(why, text));
         let view = match self.network.now() {
             Ok(view) => view,
-            Err(why) => return not_asked("no-list", why),
+            Err(why) => return not_asked(Why::NoList, why),
         };
-        let Some(founder) = view.founder() else { return not_asked("no-founder", "the list names no machine with the owner key".to_string()) };
+        let Some(founder) = view.founder() else { return not_asked(Why::NoFounder, "the list names no machine with the owner key".to_string()) };
         if founder.id == identity.id() {
-            return not_asked("founder", "this machine holds the owner key of its network".to_string());
+            return not_asked(Why::Founder, "this machine holds the owner key of its network".to_string());
         }
         let leave = match super::leave::sign(identity, &view.id(), crate::clock::now_s()) {
             Ok(leave) => leave,
-            Err(why) => return not_asked("not-signed", why),
+            Err(why) => return not_asked(Why::NotMade, why),
         };
         let link = match self.call(&Target::of(&self.home, founder)).await {
             Ok(link) => link,
-            Err(none) => return Answer::NoAnswer { sent: none.sent, why: none.why },
+            Err(none) => return none.into(),
         };
         let answer = link.ask(&Ask::Leave { leave, keys: self.keys.clone() }, &[], 0, ANSWER_TIME).await;
         // a machine that is out of the list gets no record any more: the end of the connection says it
         let left = link.ended_as_left();
         link.close();
         match answer {
-            Ok((other, _)) => Answer::Refused(Why::new("refused", other.instead_of("a receipt for the leaving"))),
+            Ok((other, _)) => not_done(&other, "a receipt for the leaving"),
             Err(_) if left => Answer::Done(()),
-            Err(none) => Answer::NoAnswer { sent: none.sent, why: none.why },
+            Err(none) => none.into(),
         }
+    }
+}
+
+/// The row of a machine that gave another answer than the one that was asked for.
+fn not_done<T>(said: &Said, wanted: &str) -> Row<T> {
+    let text = said.instead_of(wanted);
+    match said {
+        Said::Refused { .. } | Said::Rejected { .. } | Said::NotAllowed { .. } | Said::RightsRefused { .. } => Answer::Refused(Reason::new(Why::SaidNo, text)),
+        Said::Failed { .. } => Answer::Failed(Reason::new(Why::SaidNo, text)),
+        Said::NotUnderstood => Answer::Refused(Reason::new(Why::OtherVersion, text)),
+        Said::Pong { .. }
+        | Said::ListTaken { .. }
+        | Said::Rights { .. }
+        | Said::RightsTaken { .. }
+        | Said::Release { .. }
+        | Said::RelaySeen { .. }
+        | Said::RelayAccepted { .. }
+        | Said::Stats { .. }
+        | Said::SealKey { .. }
+        | Said::Accepted
+        | Said::Started { .. }
+        | Said::Attached { .. }
+        | Said::JobState { .. }
+        | Said::Done { .. }
+        | Said::Carriers
+        | Said::NotKnown => Answer::NotKnown(Reason::new(Net::Unreadable.into(), text)),
     }
 }
 
@@ -732,8 +782,8 @@ impl SubmitError {
     /// The question got no answer: it may have come when it left whole.
     fn silent(none: NoAnswer) -> SubmitError {
         let begun = match none.sent {
-            azlin_mesh::answer::Sent::No => Begun::No,
-            azlin_mesh::answer::Sent::Maybe => Begun::Maybe,
+            Sent::No => Begun::No,
+            Sent::Maybe => Begun::Maybe,
         };
         SubmitError { why: format!("the connection to the box broke: {none}"), begun }
     }
@@ -742,6 +792,7 @@ impl SubmitError {
     fn said(said: Said) -> SubmitError {
         match said {
             Said::Rejected { why } => SubmitError { why: format!("the box refused the job: {why}"), begun: Begun::No },
+            Said::NotAllowed { refusal, begun } => SubmitError { why: format!("the box refused the job: {}", Refusal::from_json(&refusal)), begun },
             Said::Failed { why, begun } => SubmitError { why: format!("the job failed on the box: {why}"), begun },
             // a machine that does not know the question runs nothing for it
             other @ Said::NotUnderstood => SubmitError { why: other.instead_of("a job"), begun: Begun::No },

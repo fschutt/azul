@@ -7,6 +7,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::refusal::{Fault, Refusal};
+
 /// A question. What is long goes in the body behind it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "kebab-case")]
@@ -14,7 +16,8 @@ pub enum Ask {
     /// How are you? `keys` are the public keys of the machine that asks.
     Ping { keys: String },
     /// Here is the signed list of the members (the body). `hints`: where the members were seen.
-    ListPush { hints: Value },
+    /// `rights`: the settings of the runners, null for none. The list says from which number on a machine has to have them.
+    ListPush { hints: Value, rights: Value },
     /// Which settings of the runners do you hold?
     Rights,
     RightsPush { rights: Value },
@@ -134,6 +137,8 @@ pub enum Said {
     /// The settings that the machine holds: null for none.
     Rights { rights: Value },
     RightsTaken { epoch: u64, news: ListNews },
+    /// The settings were not taken: a `crate::refusal::Fault` as JSON.
+    RightsRefused { fault: Value },
     /// The signed record: null for none. The file of it is given on this link from now on.
     Release { record: Value },
     /// The machine with the owner key shows the request.
@@ -148,6 +153,8 @@ pub enum Said {
     Started { job: String },
     /// The job was not taken, and nothing of it ran.
     Rejected { why: String },
+    /// The settings of the machine, or its list of members, do not allow the job: a `crate::refusal::Refusal` as JSON.
+    NotAllowed { refusal: Value, begun: Begun },
     /// The job was taken and ended before it could be followed.
     Failed { why: String, begun: Begun },
     Attached { job: String },
@@ -169,6 +176,8 @@ impl Said {
     pub fn instead_of(&self, wanted: &str) -> String {
         match self {
             Said::Refused { why } | Said::Rejected { why } | Said::Failed { why, .. } => why.clone(),
+            Said::NotAllowed { refusal, .. } => Refusal::from_json(refusal).to_string(),
+            Said::RightsRefused { fault } => Fault::from_json(fault).to_string(),
             Said::NotUnderstood => format!("its azci does not know the question for {wanted}; one of the two is older (azci update)"),
             Said::NotKnown => format!("its azci gave an answer that this one does not know instead of {wanted} (azci update)"),
             Said::Pong { .. }

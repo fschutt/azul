@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! network.json       {"v":2,"name":"home","owner":"<hex of the public keys of the owner>"}
-//! members.list       the signed list; the note of a machine is `<role> <id of its endpoint>`
+//! members.list       the signed list; the note of a machine is `<role> <id of its endpoint>`, and the one of the founder goes on with ` <number>`
 //! member-keys.json   {"<id of a member>":"<hex of its public keys>"}
 //! ```
 //!
@@ -14,14 +14,17 @@
 //! `network.json` holds what the list does not say of itself: whose signature counts. It is written once, when the machine founds a network or a person
 //! compared the two screens (`pair.rs`), and no list that comes later changes it.
 //!
+//! The number of the founder is the one of the settings of the runners (`rights.rs`) that every member has to have at least: a machine that has just
+//! joined takes no older ones.
+//!
 //! The id of the endpoint is where iroh dials. It proves nothing here: who a machine is says the proof of `link.rs`.
 
-use std::{collections::BTreeMap, fmt, path::Path, sync::Arc};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use azlin_mesh::{
-    kept::{Kept, Trouble},
-    list::{List, News, Refused, Server, Signed},
-    Id,
+    kept::{Held, Kept, NotChanged, Trouble},
+    list::{List, News, Refused, Server, Signed, TakenOut},
+    Id, Member as Membership,
 };
 use azlin_mesh_requests::MACHINE_NAME_MAX;
 use azul_crypto::{
@@ -35,8 +38,8 @@ use serde_json::{json, Value};
 use super::{
     keys::{self, Identity, Owner, MAX_KEYS_BYTES},
     limits::MAX_DEVICES,
-    names,
-    util::{hex, unhex, Home},
+    names, rights,
+    util::{hex, s, Home},
 };
 use crate::{
     clock::now_s,
@@ -155,6 +158,11 @@ pub fn network_id(owner: &VerifyKeys) -> String {
     hex(&hash_role(HashRole::Id, &data).bytes)
 }
 
+/// The third word in the note of the founder. A list without one asks for no settings.
+fn settings_in(list: &List) -> u64 {
+    list.servers.iter().find(|server| Member::read(server).role == Role::Founder).and_then(|server| server.note.split(' ').nth(2)?.parse().ok()).unwrap_or(0)
+}
+
 /// The network as its list says at one moment.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -163,13 +171,15 @@ pub struct View {
     pub owner: VerifyKeys,
     /// The number of the list: every change has a higher one.
     pub serial: u64,
+    /// The number of the settings of the runners that a member has to have at least.
+    pub settings: u64,
     /// In the order of their names.
     pub members: Vec<Member>,
 }
 
 impl View {
     fn of(list: &List, owner: &VerifyKeys) -> View {
-        View { name: list.network.clone(), owner: owner.clone(), serial: list.serial, members: list.servers.iter().map(Member::read).collect() }
+        View { name: list.network.clone(), owner: owner.clone(), serial: list.serial, settings: settings_in(list), members: list.servers.iter().map(Member::read).collect() }
     }
 
     pub fn id(&self) -> String {
@@ -211,15 +221,33 @@ pub enum RoleChange {
 }
 
 /// The network of this machine: whose signature counts, and the list.
-#[derive(Debug)]
 pub struct Network {
     pub name: String,
     pub owner: VerifyKeys,
+    home: Home,
     kept: Kept,
 }
 
-fn said(trouble: &Trouble) -> String {
-    trouble.to_string()
+impl fmt::Debug for Network {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Network").field("name", &self.name).field("kept", &self.kept).finish_non_exhaustive()
+    }
+}
+
+/// Why the role of a machine was not changed.
+enum Stays {
+    /// It has the role already, and no new number is given for nothing.
+    WasSo,
+    No(String),
+}
+
+impl fmt::Display for Stays {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Stays::WasSo => out.write_str("it has the role already"),
+            Stays::No(why) => out.write_str(why),
+        }
+    }
 }
 
 impl Network {
@@ -240,18 +268,18 @@ impl Network {
         }
         let owner = value.get("owner").and_then(Value::as_str).ok_or_else(|| failed("it names no owner".to_string()))?;
         let owner = keys::verify_keys_of(owner).map_err(failed)?;
-        Ok(Some(Network::at(&home.members_file(), name, owner)))
+        Ok(Some(Network::at(home, name, owner)))
     }
 
-    fn at(list: &Path, name: &str, owner: VerifyKeys) -> Network {
-        Network { name: name.to_string(), kept: Kept::new(list, name, owner.clone()), owner }
+    fn at(home: &Home, name: &str, owner: VerifyKeys) -> Network {
+        Network { name: name.to_string(), kept: Kept::new(&home.members_file(), name, owner.clone()), home: home.clone(), owner }
     }
 
     /// Writes down whose signature counts from now on.
-    fn write(&self, home: &Home) -> Result<(), String> {
-        home.ensure()?;
+    fn write(&self) -> Result<(), String> {
+        self.home.ensure()?;
         let text = json!({"v": 2, "name": self.name, "owner": hex(&self.owner.to_bytes())}).to_string();
-        write_private(&home.network_file(), text)
+        write_private(&self.home.network_file(), text)
     }
 
     /// The members as the file has them now. It costs a look at the file, and a read when somebody has changed it.
@@ -261,24 +289,28 @@ impl Network {
     /// There is no list, or it cannot be read and never could be since this program runs.
     pub fn now(&self) -> Result<View, String> {
         match self.kept.held() {
-            Some(signed) => Ok(View::of(signed.list(), &self.owner)),
-            None => Err(self.kept.trouble().unwrap_or_else(|| format!("the list of the members of {} is gone: `azci leave`, then `azci join {}`", self.name, self.name))),
+            Held::List(signed) | Held::Before(signed, _) => Ok(View::of(signed.list(), &self.owner)),
+            Held::NoFile => Err(format!("the list of the members of {} is gone: `azci leave`, then `azci join {}`", self.name, self.name)),
+            Held::NotRead(trouble) => Err(format!("the list of the members of {} cannot be read: {trouble}", self.name)),
         }
     }
 
     /// Why the file of the list could not be read at the last look. The last good list holds until it can.
     pub fn trouble(&self) -> Option<String> {
-        self.kept.trouble()
+        match self.kept.held() {
+            Held::Before(_, trouble) | Held::NotRead(trouble) => Some(trouble.to_string()),
+            Held::NoFile | Held::List(_) => None,
+        }
     }
 
-    /// Whether `id` is a member of this network now: what a link asks for every record on it. Without a list nobody is.
-    pub fn has(&self, network: &str, id: &Id) -> bool {
-        network == self.name && self.kept.held().is_some_and(|signed| signed.list().server(id).is_some())
+    /// Whether `id` is a member of this network now: what a link asks for every record on it.
+    pub fn member(&self, network: &str, id: &Id) -> Membership {
+        if network == self.name { self.kept.held().member(id) } else { Membership::No }
     }
 
     /// The signed list, to hand it on as it is.
     pub fn signed(&self) -> Option<Arc<Signed>> {
-        self.kept.held()
+        self.kept.held().list().cloned()
     }
 
     /// The question which list another machine holds, the answer to it, and what to do with the answer: they are the ones of `azlin-mesh`.
@@ -294,14 +326,25 @@ impl Network {
         match self.kept.offer(text) {
             Ok(taken) => Ok((View::of(taken.held.list(), &self.owner), taken.news)),
             Err(Trouble::Refused(Refused::Older { .. })) => Ok((self.now()?, News::Same)),
-            Err(trouble) => Err(said(&trouble)),
+            Err(trouble) => Err(trouble.to_string()),
         }
     }
 
     /// Changes the list on the machine that holds the owner key. `change` gets it as it is in the file at that moment, under the lock of the
-    /// folder: a change that another program of this machine made just before is in it.
-    fn change(&self, owner: &Owner, change: impl FnOnce(&mut List) -> Result<(), String>) -> Result<View, String> {
-        let signed = self.kept.change(&owner.signing, now_s(), &mut OsRng, change).map_err(|trouble| said(&trouble))?;
+    /// folder: a change that another program of this machine made just before is in it. The number of the settings goes into every list.
+    fn change<E>(&self, owner: &Owner, change: impl FnOnce(&mut List) -> Result<(), E>) -> Result<View, NotChanged<E>> {
+        let settings = rights::seen(&self.home);
+        let signed = self.kept.change(&owner.signing, now_s(), &mut OsRng, |list| {
+            change(list)?;
+            let settings = settings.max(settings_in(list));
+            for server in &mut list.servers {
+                let member = Member::read(server);
+                if let (Role::Founder, Some(dial)) = (member.role, member.dial) {
+                    server.note = format!("{} {dial} {settings}", member.role.word());
+                }
+            }
+            Ok(())
+        })?;
         Ok(View::of(signed.list(), &self.owner))
     }
 
@@ -313,7 +356,8 @@ impl Network {
                 if list.server(&added.id).map(Member::read).is_some_and(|have| have.role == Role::Founder) {
                     return Err("the machine that holds the owner key is in the list already".to_string());
                 }
-                list.take_out(&have);
+                // it comes back under the name that it says now
+                let (TakenOut::Server(_) | TakenOut::NotThere) = list.take_out(&have);
             }
             if list.servers.len() >= MAX_DEVICES {
                 return Err(format!("the list has {MAX_DEVICES} members already, which is the most; take one out first"));
@@ -325,8 +369,8 @@ impl Network {
             }
             list.put(added.server());
             Ok(())
-        })?;
-        Ok((added, view))
+        });
+        Ok((added, view.map_err(s)?))
     }
 
     /// Takes a member out, by its name or its id. The machine that holds the owner key stays.
@@ -337,10 +381,13 @@ impl Network {
             if member.role == Role::Founder {
                 return Err("the machine that holds the owner key stays in the list; azci leave on it ends the network".to_string());
             }
-            list.take_out(&member.name);
-            gone = Some(member);
+            match list.take_out(&member.name) {
+                TakenOut::Server(_) => gone = Some(member),
+                TakenOut::NotThere => return Err(format!("no member {key:?} in the list")),
+            }
             Ok(())
-        })?;
+        });
+        let view = view.map_err(s)?;
         Ok((gone.ok_or("no member was taken out")?, view))
     }
 
@@ -352,14 +399,13 @@ impl Network {
         }
         let mut found = None;
         let changed = self.change(owner, |list| {
-            let member = list.servers.iter().map(Member::read).find(|member| member.is(key)).ok_or_else(|| format!("no member {key:?} in the list"))?;
+            let member = list.servers.iter().map(Member::read).find(|member| member.is(key)).ok_or_else(|| Stays::No(format!("no member {key:?} in the list")))?;
             let member = found.insert(member);
             if member.role == Role::Founder {
-                return Err("the machine that holds the owner key keeps its role".to_string());
+                return Err(Stays::No("the machine that holds the owner key keeps its role".to_string()));
             }
             if member.role == role {
-                // no new number for nothing
-                return Err("it has the role already".to_string());
+                return Err(Stays::WasSo);
             }
             member.role = role;
             list.put(member.server());
@@ -367,8 +413,8 @@ impl Network {
         });
         match (changed, found) {
             (Ok(view), Some(member)) => Ok((member, view, RoleChange::Changed)),
-            (Err(_), Some(member)) if member.role == role => Ok((member, self.now()?, RoleChange::WasSo)),
-            (Err(why), _) => Err(why),
+            (Err(NotChanged::Stopped(Stays::WasSo)), Some(member)) => Ok((member, self.now()?, RoleChange::WasSo)),
+            (Err(why), _) => Err(why.to_string()),
             (Ok(_), None) => Err(format!("no member {key:?} in the list")),
         }
     }
@@ -376,15 +422,16 @@ impl Network {
 
 /// Creates a network of this name: the list with the first machine alone, signed by `owner`, kept.
 pub fn found(home: &Home, owner: &Owner, founder: &Identity, machine: &str, network: &str) -> Result<(Network, View), String> {
-    let made = Network::at(&home.members_file(), network, owner.verify.clone());
-    made.write(home)?;
+    let made = Network::at(home, network, owner.verify.clone());
+    made.write()?;
     let view = made.change(owner, |list| {
         if !list.servers.is_empty() {
             return Err("there is a list of members already".to_string());
         }
         list.put(Member::of(founder, machine, Role::Founder).server());
         Ok(())
-    })?;
+    });
+    let view = view.map_err(s)?;
     Ok((made, view))
 }
 
@@ -408,14 +455,14 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
         return Err("this machine is in a network already: `azci leave` first".to_string());
     }
     let first = read_first(network, owner, text)?;
-    let made = Network::at(&home.members_file(), network, owner.clone());
+    let made = Network::at(home, network, owner.clone());
     // The list goes first: a machine that stops between the two is in no network, and joins again.
     home.ensure()?;
     let (view, _) = made.offer(text)?;
     if view.serial != first.serial {
         return Err(format!("{} holds another list of this network, version {}: take the file away and join again", home.members_file().display(), view.serial));
     }
-    made.write(home)?;
+    made.write()?;
     Ok((made, view))
 }
 
@@ -430,6 +477,14 @@ pub fn load(home: &Home) -> Result<Option<(Network, View)>, String> {
 pub fn own<'a>(home: &Home, view: &'a View) -> Result<Option<&'a Member>, String> {
     let Some(dial) = keys::own_dial(home)? else { return Ok(None) };
     Ok(view.members.iter().find(|member| member.dial.is_some_and(|have| have.to_string() == dial)))
+}
+
+/// The id of this machine: from the list without its key, else from the key itself.
+pub fn own_id(home: &Home, view: &View) -> Result<Id, String> {
+    match own(home, view)? {
+        Some(member) => Ok(member.id),
+        None => Ok(keys::load_or_create(home)?.id()),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

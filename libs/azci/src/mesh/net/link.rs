@@ -9,13 +9,13 @@
 //! member is looked up for every record, so a machine that was taken out gets and says nothing from that moment on.
 
 use std::{
-    io,
     net::SocketAddr,
     time::{Duration, Instant},
 };
 
 use azlin_mesh::{
-    answer::{Sent, Why},
+    answer::{Answer, Cause, Net, Reason, Sent},
+    fault::{Fault, Odd},
     me::PROTOCOL,
     open::{self, Open},
     proof::{EXPORTER, EXPORTER_BYTES},
@@ -42,6 +42,8 @@ pub const NOT_A_MEMBER: u32 = 2;
 pub const BUSY: u32 = 3;
 /// The close code for a member that left: it is out of the list, so no record goes to it any more, and this is the answer.
 pub const LEFT: u32 = 4;
+/// The close code of a machine that cannot read its list of members: it lets nobody in, and that says nothing about the one that calls.
+pub const NO_LIST: u32 = 5;
 /// The close code at the end of a talk.
 const DONE: u32 = 0;
 
@@ -55,41 +57,125 @@ const PACKED: u8 = 1;
 /// The most bytes of a log in one record. The receiver makes room for so many and no more.
 pub const LOG_PIECE: usize = 128 << 10;
 
+/// Why a question to a member was not done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// What the connection says.
+    Net(Net),
+    /// The list of the other machine does not name this one.
+    NotAMember,
+    /// The list of this machine does not name the other one.
+    NotInList,
+    /// This machine cannot read its list of members.
+    NoList,
+    /// The other machine cannot read its own.
+    TheirsNotRead,
+    /// All places of the other machine are taken.
+    Busy,
+    /// Another machine is there than the list names, or it proves nothing.
+    NotProven,
+    /// The list does not say where the machine is dialed.
+    NoAddress,
+    /// The two speak different versions.
+    OtherVersion,
+    /// The machine said no. The text has its words.
+    SaidNo,
+    /// The list names no machine with the owner key.
+    NoFounder,
+    /// This machine holds the owner key itself.
+    Founder,
+    /// This machine could not sign or write what was to be sent.
+    NotMade,
+}
+
+impl From<Net> for Why {
+    fn from(net: Net) -> Why {
+        Why::Net(net)
+    }
+}
+
+impl Cause for Why {
+    fn word(&self) -> &str {
+        match self {
+            Why::Net(net) => net.word(),
+            Why::NotAMember => "not-a-member",
+            Why::NotInList => "not-in-list",
+            Why::NoList => "no-list",
+            Why::TheirsNotRead => "theirs-not-read",
+            Why::Busy => "busy",
+            Why::NotProven => "not-proven",
+            Why::NoAddress => "no-address",
+            Why::OtherVersion => "other-version",
+            Why::SaidNo => "said-no",
+            Why::NoFounder => "no-founder",
+            Why::Founder => "founder",
+            Why::NotMade => "not-made",
+        }
+    }
+}
+
+/// What came of a question on one member.
+pub type Row<T> = Answer<T, Why>;
+
 /// A question that got no answer that can be read.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoAnswer {
     /// Whether the other machine can have got the question whole.
     pub sent: Sent,
-    pub why: Why,
+    pub reason: Reason<Why>,
 }
 
 impl NoAnswer {
-    pub(super) fn never(code: &str, why: impl ToString) -> NoAnswer {
-        NoAnswer { sent: Sent::No, why: Why::new(code, why.to_string()) }
+    pub(super) fn never(why: Why, text: impl ToString) -> NoAnswer {
+        NoAnswer { sent: Sent::No, reason: Reason::new(why, text.to_string()) }
     }
 
-    fn maybe(code: &str, why: impl ToString) -> NoAnswer {
-        NoAnswer { sent: Sent::Maybe, why: Why::new(code, why.to_string()) }
+    fn maybe(net: Net, text: impl ToString) -> NoAnswer {
+        NoAnswer { sent: Sent::Maybe, reason: Reason::new(Why::Net(net), text.to_string()) }
     }
 }
 
 impl std::fmt::Display for NoAnswer {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.why.fmt(out)
+        out.write_str(&self.reason.text)
     }
 }
 
 impl From<NoAnswer> for String {
     fn from(none: NoAnswer) -> String {
-        none.why.text
+        none.reason.text
     }
 }
 
-fn exporter_of(conn: &Connection) -> io::Result<[u8; EXPORTER_BYTES]> {
+impl<T> From<NoAnswer> for Row<T> {
+    fn from(none: NoAnswer) -> Row<T> {
+        Answer::NoAnswer { sent: none.sent, reason: none.reason }
+    }
+}
+
+fn why_of(fault: &Fault) -> Why {
+    match fault {
+        Fault::NotMember => Why::NotInList,
+        Fault::MemberNotKnown => Why::NoList,
+        Fault::OtherServer | Fault::NoProof(_) => Why::NotProven,
+        Fault::TurnedAway => Why::NotAMember,
+        Fault::OtherVersion => Why::OtherVersion,
+        Fault::Tls(_) | Fault::Own(_) => Why::Net(Net::NoLink),
+        Fault::Late => Why::Net(Net::TimedOut),
+        Fault::Odd(_) => Why::Net(Net::Unreadable),
+        Fault::OtherNetwork | Fault::TooOld | Fault::Broken | Fault::Closed | Fault::Io(_) => Why::Net(Net::LinkLost),
+    }
+}
+
+fn exporter_of(conn: &Connection) -> Result<[u8; EXPORTER_BYTES], Fault> {
     let mut bytes = [0u8; EXPORTER_BYTES];
-    conn.export_keying_material(&mut bytes, EXPORTER, &[]).map_err(|_| io::Error::other("the connection gives no exporter"))?;
+    conn.export_keying_material(&mut bytes, EXPORTER, &[]).map_err(|_| std::io::Error::other("the connection gives no exporter"))?;
     Ok(bytes)
+}
+
+fn io(error: impl Into<std::io::Error>) -> Fault {
+    Fault::from(error.into())
 }
 
 /// A connection whose two ends have proved who they are.
@@ -104,15 +190,15 @@ pub struct Link {
 impl Link {
     /// Calls the member `wanted`, which iroh dials at `dial`; `hints` are addresses it was seen at.
     pub async fn call(from: &Endpoint, me: &Me, network: &str, wanted: &Id, dial: EndpointId, hints: &[SocketAddr]) -> Result<Link, NoAnswer> {
-        let conn = endpoint::connect(from, dial, hints, PROTOCOL).await.map_err(|why| NoAnswer::never("not-reached", why))?;
+        let conn = endpoint::connect(from, dial, hints, PROTOCOL).await.map_err(|why| NoAnswer::never(Net::Unreachable.into(), why))?;
         let proving = async {
-            let (send, recv) = conn.open_bi().await.map_err(io::Error::other)?;
+            let (send, recv) = conn.open_bi().await.map_err(io)?;
             open::call_on(me, tokio::io::join(recv, send), &exporter_of(&conn)?, network, wanted, Instant::now() + PROOF_TIME).await
         };
         match proving.await {
             Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn, own: *me.id() }),
             Err(error) => {
-                let none = broke_off(&conn, Sent::No, "not-proven", error);
+                let none = broke_off(&conn, Sent::No, &error);
                 conn.close(VarInt::from_u32(DONE), b"no proof");
                 Err(none)
             }
@@ -120,16 +206,20 @@ impl Link {
     }
 
     /// The other side of [`Link::call`]. A caller that is no member is told so by the close of the connection.
-    pub async fn answer(conn: Connection, me: &Me) -> io::Result<Link> {
+    pub async fn answer(conn: Connection, me: &Me) -> Result<Link, Fault> {
         let proving = async {
-            let (send, recv) = tokio::time::timeout(PROOF_TIME, conn.accept_bi()).await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?.map_err(io::Error::other)?;
+            let (send, recv) = tokio::time::timeout(PROOF_TIME, conn.accept_bi()).await.map_err(|_| Fault::Late)?.map_err(io)?;
             open::answer_on(me, tokio::io::join(recv, send), &exporter_of(&conn)?, Instant::now() + PROOF_TIME).await
         };
         match proving.await {
             Ok(open) => Ok(Link { proven: std::sync::Arc::new(open.on(())), conn, own: *me.id() }),
-            Err(error) => {
+            Err(Fault::MemberNotKnown) => {
+                conn.close(VarInt::from_u32(NO_LIST), b"no list");
+                Err(Fault::MemberNotKnown)
+            }
+            Err(fault) => {
                 conn.close(VarInt::from_u32(NOT_A_MEMBER), b"not a member");
-                Err(error)
+                Err(fault)
             }
         }
     }
@@ -168,7 +258,7 @@ impl Link {
 
     /// A stream for a question of this machine.
     pub async fn talk(&self) -> Result<Talk, NoAnswer> {
-        let (send, recv) = self.conn.open_bi().await.map_err(|error| broke_off(&self.conn, Sent::No, "not-reached", error))?;
+        let (send, recv) = self.conn.open_bi().await.map_err(|error| broke_off(&self.conn, Sent::No, &io(error)))?;
         Ok(Talk { open: self.proven.on(tokio::io::join(recv, send)), conn: self.conn.clone() })
     }
 
@@ -188,18 +278,20 @@ impl Link {
     /// Puts one of the questions of `azlin-mesh` itself.
     pub async fn ask_mesh(&self, question: &[u8], most: usize, wait: Duration) -> Result<Reply, NoAnswer> {
         let mut talk = self.talk().await?;
-        talk.open.ask(question, most, wait).await.map_err(|error| broke_off(&self.conn, Sent::Maybe, "no-answer", error))
+        talk.open.ask(question, most, wait).await.map_err(|fault| broke_off(&self.conn, Sent::Maybe, &fault))
     }
 }
 
 /// Why there is no answer: the words of the other side when it closed the connection, else what went wrong here.
-fn broke_off(conn: &Connection, sent: Sent, code: &str, why: impl ToString) -> NoAnswer {
-    match closed_with(conn) {
-        Some(NOT_A_MEMBER) => NoAnswer { sent, why: Why::new("not-a-member", "it does not have this machine in its list of members") },
+fn broke_off(conn: &Connection, sent: Sent, fault: &Fault) -> NoAnswer {
+    let reason = match closed_with(conn) {
+        Some(NOT_A_MEMBER) => Reason::new(Why::NotAMember, "it does not have this machine in its list of members"),
+        Some(NO_LIST) => Reason::new(Why::TheirsNotRead, "it cannot read its own list of members"),
         // a machine without a free place reads no question
-        Some(BUSY) => NoAnswer::never("busy", "all its places are taken now"),
-        Some(_) | None => NoAnswer { sent, why: Why::new(code, why.to_string()) },
-    }
+        Some(BUSY) => return NoAnswer::never(Why::Busy, "all its places are taken now"),
+        Some(_) | None => Reason::new(why_of(fault), fault.to_string()),
+    };
+    NoAnswer { sent, reason }
 }
 
 /// The code with which the other side closed the connection.
@@ -246,43 +338,43 @@ impl Talk {
 
     /// Sends a question whole. Until its last record nobody acts on it; from then on it may have come.
     pub async fn put(&mut self, ask: &Ask, body: &[u8]) -> Result<(), NoAnswer> {
-        let words = serde_json::to_vec(ask).map_err(|error| NoAnswer::never("not-written", error))?;
+        let words = serde_json::to_vec(ask).map_err(|error| NoAnswer::never(Why::NotMade, error))?;
         let mut sent = self.open.send(Kind::Ask, &words, soon()).await;
         for piece in body.chunks(PIECE) {
             if sent.is_ok() {
                 sent = self.open.send(Kind::Data, piece, soon()).await;
             }
         }
-        sent.map_err(|error| broke_off(&self.conn, Sent::No, "not-sent", error))?;
-        self.open.send(Kind::End, &[], soon()).await.map_err(|error| broke_off(&self.conn, Sent::Maybe, "not-sent-whole", error))
+        sent.map_err(|fault| broke_off(&self.conn, Sent::No, &fault))?;
+        self.open.send(Kind::End, &[], soon()).await.map_err(|fault| broke_off(&self.conn, Sent::Maybe, &fault))
     }
 
     /// The next question of this stream, which begins within `wait`, with its body of at most `most` bytes.
-    pub async fn question(&mut self, most: usize, wait: Duration) -> io::Result<Question> {
+    pub async fn question(&mut self, most: usize, wait: Duration) -> Result<Question, Fault> {
         let words = self.open.question(Instant::now() + wait).await?;
         if words.starts_with(b"mesh-") {
             return Ok(Question::Mesh(words));
         }
-        let ask = serde_json::from_slice(&words).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("a question that cannot be read: {error}")))?;
+        let ask = serde_json::from_slice(&words).map_err(|_| Fault::Odd(Odd::Words))?;
         let mut body = Vec::new();
         loop {
             match self.open.receive(soon()).await? {
                 (Kind::Data, piece) if body.len() + piece.len() <= most => body.extend_from_slice(&piece),
-                (Kind::Data, _) => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a question of more than {most} bytes"))),
+                (Kind::Data, _) => return Err(Fault::Odd(Odd::LongRecord)),
                 (Kind::End, _) => return Ok(Question::Ask(ask, body)),
-                (Kind::Ask | Kind::Reply, _) => return Err(io::Error::new(io::ErrorKind::InvalidData, "a question that is not written as one")),
+                (Kind::Ask | Kind::Reply, _) => return Err(Fault::Odd(Odd::NoQuestion)),
             }
         }
     }
 
     /// Sends a message of the answer. More can follow, until [`Talk::end`].
-    pub async fn say(&mut self, said: &Said) -> io::Result<()> {
-        let words = serde_json::to_vec(said).map_err(io::Error::other)?;
+    pub async fn say(&mut self, said: &Said) -> Result<(), Fault> {
+        let words = serde_json::to_vec(said).map_err(io)?;
         self.open.send(Kind::Reply, &words, soon()).await
     }
 
     /// Sends bytes that belong to the message before them.
-    pub async fn bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+    pub async fn bytes(&mut self, bytes: &[u8]) -> Result<(), Fault> {
         for piece in bytes.chunks(PIECE) {
             self.open.send(Kind::Data, piece, soon()).await?;
         }
@@ -290,24 +382,24 @@ impl Talk {
     }
 
     /// Ends the answer.
-    pub async fn end(&mut self) -> io::Result<()> {
+    pub async fn end(&mut self) -> Result<(), Fault> {
         self.open.send(Kind::End, &[], soon()).await
     }
 
     /// The whole answer in one go.
-    pub async fn reply(&mut self, said: &Said, body: &[u8]) -> io::Result<()> {
+    pub async fn reply(&mut self, said: &Said, body: &[u8]) -> Result<(), Fault> {
         self.say(said).await?;
         self.bytes(body).await?;
         self.end().await
     }
 
     /// Answers a question of `azlin-mesh` in its own way.
-    pub async fn reply_mesh(&mut self, first: &str, body: &[u8]) -> io::Result<()> {
+    pub async fn reply_mesh(&mut self, first: &str, body: &[u8]) -> Result<(), Fault> {
         self.open.reply(first.as_bytes(), body, &[], soon()).await
     }
 
     /// Sends a piece of a log, compressed where that makes it smaller and `pack` says so.
-    pub async fn log(&mut self, bytes: &[u8], pack: bool) -> io::Result<()> {
+    pub async fn log(&mut self, bytes: &[u8], pack: bool) -> Result<(), Fault> {
         for piece in bytes.chunks(LOG_PIECE) {
             self.open.send(Kind::Data, &packed(piece, pack), soon()).await?;
         }
@@ -317,12 +409,12 @@ impl Talk {
     /// The next record of the answer, within `wait`: a machine that stays silent for longer has stopped.
     pub async fn hear(&mut self, wait: Duration) -> Result<Heard, NoAnswer> {
         match self.open.receive(Instant::now() + wait).await {
-            Ok((Kind::Reply, words)) => serde_json::from_slice(&words).map(Heard::Said).map_err(|error| NoAnswer::maybe("not-readable", format!("an answer that cannot be read: {error}"))),
+            Ok((Kind::Reply, words)) => serde_json::from_slice(&words).map(Heard::Said).map_err(|error| NoAnswer::maybe(Net::Unreadable, format!("an answer that cannot be read: {error}"))),
             Ok((Kind::Data, bytes)) => Ok(Heard::Bytes(bytes)),
             Ok((Kind::End, _)) => Ok(Heard::End),
-            Ok((Kind::Ask, _)) => Err(NoAnswer::maybe("not-readable", "a question where an answer was expected")),
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(NoAnswer::maybe("silent", format!("it was silent for {} seconds", wait.as_secs()))),
-            Err(error) => Err(broke_off(&self.conn, Sent::Maybe, "broke-off", error)),
+            Ok((Kind::Ask, _)) => Err(NoAnswer::maybe(Net::Unreadable, "a question where an answer was expected")),
+            Err(Fault::Late) => Err(NoAnswer::maybe(Net::TimedOut, format!("it was silent for {} seconds", wait.as_secs()))),
+            Err(fault) => Err(broke_off(&self.conn, Sent::Maybe, &fault)),
         }
     }
 
@@ -334,12 +426,12 @@ impl Talk {
             match (self.hear(until.saturating_duration_since(Instant::now())).await?, &first) {
                 (Heard::Said(said), None) => first = Some(said),
                 (Heard::Bytes(piece), Some(_)) if body.len() + piece.len() <= most => body.extend_from_slice(&piece),
-                (Heard::Bytes(_), Some(_)) => return Err(NoAnswer::maybe("too-long", format!("an answer of more than {most} bytes"))),
+                (Heard::Bytes(_), Some(_)) => return Err(NoAnswer::maybe(Net::Unreadable, format!("an answer of more than {most} bytes"))),
                 (Heard::End, Some(_)) => break,
-                (Heard::Said(_), Some(_)) | (Heard::Bytes(_) | Heard::End, None) => return Err(NoAnswer::maybe("not-readable", "an answer that is not written as one")),
+                (Heard::Said(_), Some(_)) | (Heard::Bytes(_) | Heard::End, None) => return Err(NoAnswer::maybe(Net::Unreadable, "an answer that is not written as one")),
             }
         }
-        first.map(|said| (said, body)).ok_or_else(|| NoAnswer::maybe("not-readable", "an answer without a message"))
+        first.map(|said| (said, body)).ok_or_else(|| NoAnswer::maybe(Net::Unreadable, "an answer without a message"))
     }
 
     /// Waits until the other side closes the stream: it is done with what it asked for, or gone. At most `most`.
