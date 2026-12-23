@@ -133,7 +133,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "6 to copy."
+        "text": "To copy: 6."
       },
       {
         "op": "assert_response",

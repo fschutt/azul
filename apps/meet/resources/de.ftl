@@ -242,6 +242,7 @@ azmeet-relay-azlin = Azlin (connect.azlin.io)
 azmeet-relay-custom = Eigenes
 azmeet-relay-none = Keines (nur direkte Verbindungen)
 azmeet-relay-off = Diesmal kein Relay; die Geräte verbinden sich direkt.
+azmeet-relay-silent = Das Relay antwortet nicht.
 azmeet-relay-not-address = Gültige Relay-Adresse angeben (beginnt mit https:// oder http://).
 azmeet-relay-note = Das Relay trägt eine Verbindung nur, wenn zwei Teilnehmer einander nicht direkt erreichen. Es leitet verschlüsselte Pakete weiter, die es nicht lesen kann. Eine Firma kann ein eigenes betreiben und seine Adresse unter „Eigenes“ eintragen.
 

@@ -1,0 +1,1035 @@
+feat(cli): a loopback that the guests of one job share, and a guest ends with the folder of its job
+
+A database that a job starts as a service was not to be reached from its steps without the
+host's network. --net-loopback gives the guests of a job a loopback of their own; a guest
+whose job is over ends.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits ad45cd9.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after fork-live-stack.patch.
+
+diff --git a/lib/cli/src/commands/run/wasi.rs b/lib/cli/src/commands/run/wasi.rs
+index ab79f9b..687c99f 100644
+--- a/lib/cli/src/commands/run/wasi.rs
++++ b/lib/cli/src/commands/run/wasi.rs
+@@ -65,8 +65,22 @@ use super::{
+     capabilities::{self, PkgCapabilityCache},
+ };
+ 
++/// Ends the guest when the folder of its job is gone: a server would wait for ever for a job that was killed.
++#[cfg(unix)]
++fn ends_with(folder: PathBuf) -> Result<()> {
++    let watch = move || {
++        while folder.is_dir() {
++            std::thread::sleep(Duration::from_secs(2));
++        }
++        eprintln!("--net-loopback: the folder of the job is gone, so the guest ends");
++        std::process::exit(1);
++    };
++    std::thread::Builder::new().name("job-loopback".to_string()).spawn(watch).context("--net-loopback")?;
++    Ok(())
++}
++
+ /// The network of `--net-via`.
+-fn network_via(door: std::net::SocketAddr) -> Result<via::ViaNetworking> {
++fn network_via(door: std::net::SocketAddr, job: Option<&Path>) -> Result<via::ViaNetworking> {
+     let auth = match std::env::var(NET_VIA_AUTH_VAR) {
+         Err(std::env::VarError::NotPresent) => None,
+         // the text itself is in no message
+@@ -79,8 +93,19 @@ fn network_via(door: std::net::SocketAddr) -> Result<via::ViaNetworking> {
+                 })?,
+         ),
+     };
+-    via::ViaNetworking::new(door, auth)
+-        .with_context(|| format!("--net-via={door}: an address of this machine (127.0.0.1:PORT)"))
++    let network = via::ViaNetworking::new(door, auth)
++        .with_context(|| format!("--net-via={door}: an address of this machine (127.0.0.1:PORT)"))?;
++    let Some(folder) = job else {
++        return Ok(network);
++    };
++    #[cfg(unix)]
++    ends_with(folder.to_path_buf())?;
++    #[cfg(unix)]
++    return Ok(network.with_job(
++        virtual_net::job::JobLoopback::new(folder).context("--net-loopback")?,
++    ));
++    #[cfg(not(unix))]
++    bail!("--net-loopback={}: this system has no Unix sockets", folder.display());
+ }
+ 
+ #[derive(Debug, Parser, Clone, Default)]
+@@ -202,6 +227,19 @@ pub struct Wasi {
+     )]
+     pub net_via: Option<std::net::SocketAddr>,
+ 
++    /// The loopback of the guest, shared with every guest that gets the same folder: a port that one listens on is a Unix
++    /// socket in it, and 127.0.0.1 and [::1] of the others lead there.
++    ///
++    /// The folder is there already, belongs to this user and is closed for every other one (mode 0700). Nothing of it is a
++    /// port of the machine. When it is removed the guest ends.
++    #[clap(
++        long = "net-loopback",
++        name = "FOLDER",
++        require_equals = true,
++        requires = "IP:PORT"
++    )]
++    pub net_loopback: Option<PathBuf>,
++
+     /// Disables the TTY bridge
+     #[clap(long = "no-tty")]
+     pub no_tty: bool,
+@@ -716,7 +754,7 @@ impl Wasi {
+         };
+ 
+         if let Some(door) = self.net_via {
+-            rt.set_networking_implementation(network_via(door)?);
++            rt.set_networking_implementation(network_via(door, self.net_loopback.as_deref())?);
+         } else if has_networking {
+             rt.set_networking_implementation(network);
+         } else {
+diff --git a/lib/virtual-net/src/host.rs b/lib/virtual-net/src/host.rs
+index 1b905ea..8c316f8 100644
+--- a/lib/virtual-net/src/host.rs
++++ b/lib/virtual-net/src/host.rs
+@@ -994,7 +994,7 @@ impl VirtualIoSource for LocalTcpStream {
+         }
+ 
+         #[cfg(not(target_os = "windows"))]
+-        match libc_poll(stream.as_raw_fd(), libc::POLLOUT | libc::POLLHUP) {
++        match poll_now(stream.as_raw_fd(), libc::POLLOUT | libc::POLLHUP) {
+             Some(val) if (val & libc::POLLHUP) != 0 => {
+                 return Poll::Ready(Ok(0));
+             }
+@@ -1016,7 +1016,7 @@ impl VirtualIoSource for LocalTcpStream {
+ }
+ 
+ #[cfg(not(target_os = "windows"))]
+-fn libc_poll(fd: RawFd, events: libc::c_short) -> Option<libc::c_short> {
++pub(crate) fn poll_now(fd: RawFd, events: libc::c_short) -> Option<libc::c_short> {
+     let mut fds: [libc::pollfd; 1] = [libc::pollfd {
+         fd,
+         events,
+@@ -1307,7 +1307,7 @@ impl VirtualIoSource for LocalUdpSocket {
+         map.add(InterestType::Writable, cx.waker());
+ 
+         #[cfg(not(target_os = "windows"))]
+-        match libc_poll(socket.as_raw_fd(), libc::POLLOUT | libc::POLLHUP) {
++        match poll_now(socket.as_raw_fd(), libc::POLLOUT | libc::POLLHUP) {
+             Some(val) if (val & libc::POLLHUP) != 0 => {
+                 return Poll::Ready(Ok(0));
+             }
+diff --git a/lib/virtual-net/src/job.rs b/lib/virtual-net/src/job.rs
+new file mode 100644
+index 0000000..2b88092
+--- /dev/null
++++ b/lib/virtual-net/src/job.rs
+@@ -0,0 +1,607 @@
++//! The loopback of a job: what several guests, each a program of its own on this machine, reach of each other on
++//! `127.0.0.1` and `[::1]`.
++//!
++//! A port is a Unix socket in one folder, `FOLDER/5432`. A guest that listens on a port makes it, and a guest that connects
++//! to the port takes it, so the guests of a folder see each other, and nobody else on the machine does: the folder has to
++//! belong to this user and to be closed for every other one. Nothing of it is a port of the machine, and two jobs use the
++//! same number side by side.
++//!
++//! It is a stream, as TCP is. The settings of a TCP socket that have no meaning here (`nodelay`, `keepalive`, the number of
++//! hops) are kept and given back.
++
++use std::{
++    collections::VecDeque,
++    fs,
++    io::{self, Read, Write},
++    mem::MaybeUninit,
++    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr},
++    os::{
++        fd::AsRawFd,
++        unix::fs::{FileTypeExt, MetadataExt},
++    },
++    path::{Path, PathBuf},
++    sync::{
++        Arc,
++        atomic::{AtomicU16, Ordering},
++    },
++    task::{Context, Poll},
++    time::Duration,
++};
++
++use bytes::{Buf, BytesMut};
++use mio::net::{UnixListener, UnixStream};
++use virtual_mio::{
++    HandlerGuardState, InterestGuard, InterestHandler, InterestType, Selector, state_as_waker_map,
++};
++
++use crate::{
++    NetworkError, Result, SocketStatus, VirtualConnectedSocket, VirtualIoSource, VirtualSocket,
++    VirtualTcpBoundSocket, VirtualTcpListener, VirtualTcpSocket, host::poll_now,
++    io_err_into_net_error,
++};
++
++/// The longest path of a folder: a Unix socket has a name of 104 bytes on a Mac and of 108 on Linux, and `/65535.6` is behind it.
++const LONGEST_FOLDER: usize = 94;
++/// The ports that a socket without one gets, and that a connection comes from.
++const FIRST_FREE: u16 = 49_152;
++const BACKLOG: i32 = 1024;
++const PIECE: usize = 10_240;
++
++/// The loopback in one folder.
++#[derive(Debug, Clone)]
++pub struct JobLoopback(Arc<Inner>);
++
++#[derive(Debug)]
++struct Inner {
++    folder: PathBuf,
++    selector: Arc<Selector>,
++    next: AtomicU16,
++}
++
++impl Drop for Inner {
++    fn drop(&mut self) {
++        self.selector.shutdown();
++    }
++}
++
++impl JobLoopback {
++    /// `folder` is there already: it belongs to this user, and nobody else may look into it.
++    pub fn new(folder: &Path) -> io::Result<JobLoopback> {
++        let wrong = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: {why}", folder.display()));
++        let meta = fs::symlink_metadata(folder)?;
++        // SAFETY: geteuid only reads the user of this process.
++        let me = unsafe { libc::geteuid() };
++        if !folder.is_absolute() || !meta.is_dir() {
++            return Err(wrong("it is no folder with its whole path"));
++        }
++        if meta.uid() != me || meta.mode() & 0o077 != 0 {
++            return Err(wrong("another user may look into it"));
++        }
++        if folder.as_os_str().len() > LONGEST_FOLDER {
++            return Err(wrong("the path is too long for a Unix socket in it"));
++        }
++        Ok(JobLoopback(Arc::new(Inner {
++            folder: folder.to_path_buf(),
++            selector: Selector::new(),
++            next: AtomicU16::new(0),
++        })))
++    }
++
++    /// Whether an address is one of this loopback.
++    pub fn has(ip: IpAddr) -> bool {
++        let ip = plain(ip);
++        ip.is_loopback() || ip.is_unspecified()
++    }
++
++    fn path(&self, ip: IpAddr, port: u16) -> PathBuf {
++        let name = if ip.is_ipv4() { port.to_string() } else { format!("{port}.6") };
++        self.0.folder.join(name)
++    }
++
++    fn free_port(&self) -> u16 {
++        let step = self.0.next.fetch_add(1, Ordering::Relaxed);
++        FIRST_FREE + (step.wrapping_add(std::process::id() as u16)) % (u16::MAX - FIRST_FREE)
++    }
++
++    /// Takes a port, and one that is free for port 0.
++    pub fn bind(&self, addr: SocketAddr) -> Result<JobBound> {
++        let ip = plain(addr.ip());
++        if !JobLoopback::has(ip) {
++            return Err(NetworkError::AddressNotAvailable);
++        }
++        for _ in 0..(u16::MAX - FIRST_FREE) {
++            let port = if addr.port() == 0 { self.free_port() } else { addr.port() };
++            match Kept::bind(self.path(ip, port)) {
++                Ok(socket) => {
++                    return Ok(JobBound {
++                        socket: Some(socket),
++                        addr: SocketAddr::new(ip, port),
++                        loopback: self.clone(),
++                        ttl: 64,
++                    });
++                }
++                Err(why) if why.kind() == io::ErrorKind::AddrInUse && addr.port() == 0 => {}
++                Err(why) => return Err(io_err_into_net_error(why)),
++            }
++        }
++        Err(NetworkError::AddressInUse)
++    }
++
++    /// Connects to a port. `WouldBlock`: so many wait there already that one more has no place.
++    pub fn connect(&self, peer: SocketAddr) -> Result<JobStream> {
++        let ip = plain(peer.ip());
++        // a server that listens on all addresses of the other family takes this one too
++        let other: IpAddr = if ip.is_ipv4() { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() };
++        let mut last = NetworkError::ConnectionRefused;
++        for ip in [ip, other] {
++            match connect_at(&self.path(ip, peer.port())) {
++                Ok(stream) => {
++                    let own = SocketAddr::new(local(peer.ip()), self.free_port());
++                    return Ok(JobStream::new(self.0.selector.clone(), stream, own, SocketAddr::new(local(peer.ip()), peer.port())));
++                }
++                Err(why) if why.kind() == io::ErrorKind::WouldBlock => last = NetworkError::WouldBlock,
++                // a Mac refuses when too many wait, where Linux says that one more has to wait
++                Err(why)
++                    if cfg!(target_os = "macos")
++                        && why.kind() == io::ErrorKind::ConnectionRefused
++                        && Kept::is_held(&self.path(ip, peer.port())) =>
++                {
++                    last = NetworkError::WouldBlock;
++                }
++                Err(why) if matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {}
++                Err(why) => return Err(io_err_into_net_error(why)),
++            }
++        }
++        Err(last)
++    }
++}
++
++/// `::ffff:127.0.0.1` is 127.0.0.1.
++fn plain(ip: IpAddr) -> IpAddr {
++    match ip {
++        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4),
++        ip => ip,
++    }
++}
++
++/// The loopback address of the family of an address.
++fn local(ip: IpAddr) -> IpAddr {
++    if plain(ip).is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() }
++}
++
++fn unix_socket() -> io::Result<socket2::Socket> {
++    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
++    socket.set_nonblocking(true)?;
++    Ok(socket)
++}
++
++fn connect_at(path: &Path) -> io::Result<UnixStream> {
++    let socket = unix_socket()?;
++    socket.connect(&socket2::SockAddr::unix(path)?)?;
++    Ok(UnixStream::from_std(socket.into()))
++}
++
++/// The place of a socket in the folder, held by a lock on a file beside it for as long as its owner lives.
++#[derive(Debug)]
++struct Kept {
++    path: PathBuf,
++    /// The lock ends with the program that has it, however it ends.
++    lock: fs::File,
++}
++
++impl Kept {
++    fn lock_of(path: &Path) -> PathBuf {
++        let mut name = path.file_name().unwrap_or_default().to_os_string();
++        name.push("~");
++        path.with_file_name(name)
++    }
++
++    /// Whether the guest that took the port is alive.
++    fn is_held(path: &Path) -> bool {
++        fs::OpenOptions::new()
++            .write(true)
++            .open(Kept::lock_of(path))
++            .is_ok_and(|lock| matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)))
++    }
++
++    /// Makes a socket at the path. One that a guest left when it ended has no lock any more, and goes.
++    fn bind(path: PathBuf) -> io::Result<(socket2::Socket, Kept)> {
++        let lock = fs::OpenOptions::new()
++            .create(true)
++            .truncate(false)
++            .write(true)
++            .open(Kept::lock_of(&path))?;
++        match lock.try_lock() {
++            Ok(()) => {}
++            Err(fs::TryLockError::WouldBlock) => return Err(io::ErrorKind::AddrInUse.into()),
++            Err(fs::TryLockError::Error(why)) => return Err(why),
++        }
++        // a link here leads to a server of another folder, and that port is taken
++        match fs::symlink_metadata(&path) {
++            Ok(meta) if meta.file_type().is_socket() => fs::remove_file(&path)?,
++            Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
++            Err(_) => {}
++        }
++        let socket = unix_socket()?;
++        socket.bind(&socket2::SockAddr::unix(&path)?)?;
++        Ok((socket, Kept { path, lock }))
++    }
++}
++
++impl Drop for Kept {
++    fn drop(&mut self) {
++        let _ = fs::remove_file(&self.path);
++        let _ = self.lock.unlock();
++    }
++}
++
++/// A port that is taken and does not listen yet.
++#[derive(Debug)]
++pub struct JobBound {
++    socket: Option<(socket2::Socket, Kept)>,
++    addr: SocketAddr,
++    loopback: JobLoopback,
++    ttl: u32,
++}
++
++impl VirtualTcpBoundSocket for JobBound {
++    fn addr_local(&self) -> Result<SocketAddr> {
++        Ok(self.addr)
++    }
++
++    fn listen(&mut self) -> Result<Box<dyn VirtualTcpListener + Sync>> {
++        let (socket, kept) = self.socket.take().ok_or(NetworkError::InvalidFd)?;
++        socket.listen(BACKLOG).map_err(io_err_into_net_error)?;
++        Ok(Box::new(JobListener {
++            listener: UnixListener::from_std(socket.into()),
++            _kept: kept,
++            addr: self.addr,
++            loopback: self.loopback.clone(),
++            guard: HandlerGuardState::None,
++            waiting: VecDeque::new(),
++            ttl: 64,
++        }))
++    }
++
++    fn connect(&mut self, peer: SocketAddr) -> Result<Box<dyn VirtualTcpSocket + Sync>> {
++        if !JobLoopback::has(peer.ip()) {
++            return Err(NetworkError::NetworkUnreachable);
++        }
++        let mut stream = self.loopback.connect(peer)?;
++        self.socket = None;
++        stream.own.set_port(self.addr.port());
++        Ok(Box::new(stream))
++    }
++
++    fn set_ttl(&mut self, ttl: u32) -> Result<()> {
++        self.ttl = ttl;
++        Ok(())
++    }
++
++    fn ttl(&self) -> Result<u32> {
++        Ok(self.ttl)
++    }
++}
++
++/// A port that listens.
++#[derive(Debug)]
++pub struct JobListener {
++    listener: UnixListener,
++    _kept: Kept,
++    addr: SocketAddr,
++    loopback: JobLoopback,
++    guard: HandlerGuardState,
++    waiting: VecDeque<(Box<dyn VirtualTcpSocket + Sync>, SocketAddr)>,
++    ttl: u8,
++}
++
++fn forget(guard: &mut HandlerGuardState, source: &mut dyn mio::event::Source) {
++    match std::mem::replace(guard, HandlerGuardState::None) {
++        HandlerGuardState::ExternalHandler(mut guard) | HandlerGuardState::WakerMap(mut guard, _) => {
++            guard.unregister(source).ok();
++        }
++        HandlerGuardState::None => {}
++    }
++}
++
++fn watch(
++    guard: &mut HandlerGuardState,
++    selector: &Arc<Selector>,
++    source: &mut dyn mio::event::Source,
++    mut handler: Box<dyn InterestHandler + Send + Sync>,
++) -> Result<()> {
++    if let HandlerGuardState::ExternalHandler(guard) = guard {
++        match guard.replace_handler(handler) {
++            Ok(()) => return Ok(()),
++            Err(back) => handler = back,
++        }
++        guard.unregister(source).ok();
++    }
++    let both = mio::Interest::READABLE | mio::Interest::WRITABLE;
++    let new = InterestGuard::new(selector, handler, source, both).map_err(io_err_into_net_error)?;
++    *guard = HandlerGuardState::ExternalHandler(new);
++    Ok(())
++}
++
++impl JobListener {
++    fn take(&mut self) -> Result<(Box<dyn VirtualTcpSocket + Sync>, SocketAddr)> {
++        match self.listener.accept() {
++            Ok((stream, _)) => {
++                let peer = SocketAddr::new(local(self.addr.ip()), self.loopback.free_port());
++                let own = SocketAddr::new(local(self.addr.ip()), self.addr.port());
++                Ok((Box::new(JobStream::new(self.loopback.0.selector.clone(), stream, own, peer)), peer))
++            }
++            Err(why) => {
++                if let (io::ErrorKind::WouldBlock, HandlerGuardState::WakerMap(_, map)) = (why.kind(), &mut self.guard) {
++                    map.pop(InterestType::Readable);
++                    map.pop(InterestType::Writable);
++                }
++                Err(io_err_into_net_error(why))
++            }
++        }
++    }
++
++    fn poll(&mut self, cx: &mut Context<'_>, interest: InterestType) -> Poll<Result<usize>> {
++        if self.waiting.is_empty() {
++            let map = state_as_waker_map(&mut self.guard, &self.loopback.0.selector, &mut self.listener).map_err(io_err_into_net_error)?;
++            map.add(interest, cx.waker());
++            match self.take() {
++                Ok(one) => self.waiting.push_back(one),
++                Err(_) => return Poll::Pending,
++            }
++        }
++        Poll::Ready(Ok(self.waiting.len()))
++    }
++}
++
++impl VirtualTcpListener for JobListener {
++    fn try_accept(&mut self) -> Result<(Box<dyn VirtualTcpSocket + Sync>, SocketAddr)> {
++        match self.waiting.pop_front() {
++            Some(one) => Ok(one),
++            None => self.take(),
++        }
++    }
++
++    fn set_handler(&mut self, mut handler: Box<dyn InterestHandler + Send + Sync>) -> Result<()> {
++        // the kernel does not tell again of what was taken from it already
++        if !self.waiting.is_empty() {
++            handler.push_interest(InterestType::Readable);
++        }
++        watch(&mut self.guard, &self.loopback.0.selector, &mut self.listener, handler)
++    }
++
++    fn addr_local(&self) -> Result<SocketAddr> {
++        Ok(self.addr)
++    }
++
++    fn set_ttl(&mut self, ttl: u8) -> Result<()> {
++        self.ttl = ttl;
++        Ok(())
++    }
++
++    fn ttl(&self) -> Result<u8> {
++        Ok(self.ttl)
++    }
++}
++
++impl VirtualIoSource for JobListener {
++    fn remove_handler(&mut self) {
++        forget(&mut self.guard, &mut self.listener);
++    }
++
++    fn poll_read_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize>> {
++        self.poll(cx, InterestType::Readable)
++    }
++
++    fn poll_write_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize>> {
++        self.poll(cx, InterestType::Writable)
++    }
++}
++
++/// A connection between two guests of the job.
++#[derive(Debug)]
++pub struct JobStream {
++    stream: UnixStream,
++    own: SocketAddr,
++    peer: SocketAddr,
++    selector: Arc<Selector>,
++    guard: HandlerGuardState,
++    /// What was read to know that there is something to read.
++    read: BytesMut,
++    said: Settings,
++}
++
++/// What a guest set, and reads again.
++#[derive(Debug)]
++struct Settings {
++    ttl: u32,
++    nodelay: bool,
++    keepalive: bool,
++    dontroute: bool,
++    linger: Option<Duration>,
++    sizes: (usize, usize),
++}
++
++impl JobStream {
++    fn new(selector: Arc<Selector>, stream: UnixStream, own: SocketAddr, peer: SocketAddr) -> JobStream {
++        let said = Settings { ttl: 64, nodelay: false, keepalive: false, dontroute: false, linger: None, sizes: (212_992, 212_992) };
++        JobStream { stream, own, peer, selector, guard: HandlerGuardState::None, read: BytesMut::new(), said }
++    }
++}
++
++impl VirtualTcpSocket for JobStream {
++    fn set_recv_buf_size(&mut self, size: usize) -> Result<()> {
++        self.said.sizes.0 = size;
++        Ok(())
++    }
++
++    fn recv_buf_size(&self) -> Result<usize> {
++        Ok(self.said.sizes.0)
++    }
++
++    fn set_send_buf_size(&mut self, size: usize) -> Result<()> {
++        self.said.sizes.1 = size;
++        Ok(())
++    }
++
++    fn send_buf_size(&self) -> Result<usize> {
++        Ok(self.said.sizes.1)
++    }
++
++    fn set_nodelay(&mut self, nodelay: bool) -> Result<()> {
++        self.said.nodelay = nodelay;
++        Ok(())
++    }
++
++    fn nodelay(&self) -> Result<bool> {
++        Ok(self.said.nodelay)
++    }
++
++    fn set_keepalive(&mut self, keepalive: bool) -> Result<()> {
++        self.said.keepalive = keepalive;
++        Ok(())
++    }
++
++    fn keepalive(&self) -> Result<bool> {
++        Ok(self.said.keepalive)
++    }
++
++    fn set_dontroute(&mut self, dontroute: bool) -> Result<()> {
++        self.said.dontroute = dontroute;
++        Ok(())
++    }
++
++    fn dontroute(&self) -> Result<bool> {
++        Ok(self.said.dontroute)
++    }
++
++    fn addr_peer(&self) -> Result<SocketAddr> {
++        Ok(self.peer)
++    }
++
++    fn shutdown(&mut self, how: Shutdown) -> Result<()> {
++        match self.stream.shutdown(how) {
++            // the other side has gone already: a Mac says so, and TCP does not
++            Err(why) if why.kind() == io::ErrorKind::NotConnected => Ok(()),
++            done => done.map_err(io_err_into_net_error),
++        }
++    }
++
++    fn is_closed(&self) -> bool {
++        false
++    }
++}
++
++impl VirtualConnectedSocket for JobStream {
++    fn set_linger(&mut self, linger: Option<Duration>) -> Result<()> {
++        self.said.linger = linger;
++        Ok(())
++    }
++
++    fn linger(&self) -> Result<Option<Duration>> {
++        Ok(self.said.linger)
++    }
++
++    fn try_send(&mut self, data: &[u8]) -> Result<usize> {
++        let sent = self.stream.write(data).map_err(io_err_into_net_error);
++        if let (Ok(0) | Err(NetworkError::WouldBlock), HandlerGuardState::WakerMap(_, map)) = (&sent, &mut self.guard) {
++            map.pop(InterestType::Writable);
++        }
++        sent
++    }
++
++    fn try_flush(&mut self) -> Result<()> {
++        Ok(())
++    }
++
++    fn close(&mut self) -> Result<()> {
++        Ok(())
++    }
++
++    fn try_recv(&mut self, buf: &mut [MaybeUninit<u8>], peek: bool) -> Result<usize> {
++        if self.read.is_empty() {
++            let mut piece = vec![0u8; buf.len().clamp(1, 1 << 16)];
++            let got = self.stream.read(&mut piece).map_err(io_err_into_net_error)?;
++            self.read.extend_from_slice(&piece[..got]);
++        }
++        let count = buf.len().min(self.read.len());
++        for (to, from) in buf.iter_mut().zip(&self.read[..count]) {
++            to.write(*from);
++        }
++        if !peek {
++            self.read.advance(count);
++        }
++        Ok(count)
++    }
++}
++
++impl VirtualSocket for JobStream {
++    fn set_ttl(&mut self, ttl: u32) -> Result<()> {
++        self.said.ttl = ttl;
++        Ok(())
++    }
++
++    fn ttl(&self) -> Result<u32> {
++        Ok(self.said.ttl)
++    }
++
++    fn addr_local(&self) -> Result<SocketAddr> {
++        Ok(self.own)
++    }
++
++    fn status(&self) -> Result<SocketStatus> {
++        // a connection of this kind is there at once, or not at all
++        Ok(SocketStatus::Opened)
++    }
++
++    fn set_handler(&mut self, mut handler: Box<dyn InterestHandler + Send + Sync>) -> Result<()> {
++        if !self.read.is_empty() {
++            handler.push_interest(InterestType::Readable);
++        }
++        watch(&mut self.guard, &self.selector, &mut self.stream, handler)
++    }
++}
++
++impl VirtualIoSource for JobStream {
++    fn remove_handler(&mut self) {
++        forget(&mut self.guard, &mut self.stream);
++    }
++
++    fn poll_read_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize>> {
++        if !self.read.is_empty() {
++            return Poll::Ready(Ok(self.read.len()));
++        }
++        let map = state_as_waker_map(&mut self.guard, &self.selector, &mut self.stream).map_err(io_err_into_net_error)?;
++        map.pop(InterestType::Readable);
++        map.add(InterestType::Readable, cx.waker());
++        let mut piece = [0u8; PIECE];
++        match self.stream.read(&mut piece) {
++            Ok(got) => {
++                self.read.extend_from_slice(&piece[..got]);
++                Poll::Ready(Ok(got))
++            }
++            Err(why) if matches!(why.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset) => Poll::Ready(Ok(0)),
++            Err(why) if why.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
++            Err(why) => Poll::Ready(Err(io_err_into_net_error(why))),
++        }
++    }
++
++    fn poll_write_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize>> {
++        let map = state_as_waker_map(&mut self.guard, &self.selector, &mut self.stream).map_err(io_err_into_net_error)?;
++        map.pop(InterestType::Writable);
++        map.add(InterestType::Writable, cx.waker());
++        map.add(InterestType::Closed, cx.waker());
++        if map.has_interest(InterestType::Closed) {
++            return Poll::Ready(Ok(0));
++        }
++        match poll_now(self.stream.as_raw_fd(), libc::POLLOUT | libc::POLLHUP) {
++            Some(now) if now & libc::POLLHUP != 0 => Poll::Ready(Ok(0)),
++            Some(now) if now & libc::POLLOUT != 0 => Poll::Ready(Ok(PIECE)),
++            _ => Poll::Pending,
++        }
++    }
++}
++
++#[cfg(test)]
++#[path = "job_test.rs"]
++mod tests;
+diff --git a/lib/virtual-net/src/job_test.rs b/lib/virtual-net/src/job_test.rs
+new file mode 100644
+index 0000000..1a157ab
+--- /dev/null
++++ b/lib/virtual-net/src/job_test.rs
+@@ -0,0 +1,184 @@
++use std::{os::unix::fs::PermissionsExt, sync::mpsc};
++
++use super::*;
++use crate::{VirtualConnectedSocketExt, VirtualNetworking, VirtualTcpListenerExt, via::ViaNetworking};
++
++struct Folder(PathBuf);
++
++impl Folder {
++    fn new(name: &str) -> Folder {
++        let path = std::env::temp_dir().join(format!("vn-job-{name}-{}", std::process::id()));
++        fs::create_dir(&path).unwrap();
++        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
++        Folder(path.canonicalize().unwrap())
++    }
++
++    /// One more guest of the folder.
++    fn guest(&self) -> JobLoopback {
++        JobLoopback::new(&self.0).unwrap()
++    }
++}
++
++impl Drop for Folder {
++    fn drop(&mut self) {
++        let _ = fs::remove_dir_all(&self.0);
++    }
++}
++
++fn at(text: &str) -> SocketAddr {
++    text.parse().unwrap()
++}
++
++async fn take(socket: &mut (dyn VirtualTcpSocket + Sync), count: usize) -> Vec<u8> {
++    let mut out = Vec::new();
++    while out.len() < count {
++        let mut piece = vec![MaybeUninit::new(0u8); (count - out.len()).min(5_000)];
++        let got = socket.recv(&mut piece, false).await.unwrap();
++        if got == 0 {
++            break;
++        }
++        // SAFETY: the bytes were initialised above.
++        out.extend(piece[..got].iter().map(|b| unsafe { b.assume_init() }));
++    }
++    out
++}
++
++async fn give(socket: &mut (dyn VirtualTcpSocket + Sync), mut data: &[u8]) {
++    while !data.is_empty() {
++        let sent = socket.send(data).await.unwrap();
++        data = &data[sent..];
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn two_guests_talk_and_a_large_text_arrives_whole() {
++    let folder = Folder::new("talk");
++    let (server, client) = (folder.guest(), folder.guest());
++    let mut listener = server.bind(at("0.0.0.0:5432")).unwrap().listen().unwrap();
++    assert_eq!(listener.addr_local().unwrap(), at("0.0.0.0:5432"));
++    let sent: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
++    let expected = sent.clone();
++    let serve = tokio::spawn(async move {
++        let (mut socket, peer) = listener.accept().await.unwrap();
++        assert!(peer.ip().is_loopback() && peer.port() != 0);
++        assert_eq!(socket.addr_local().unwrap(), at("127.0.0.1:5432"));
++        let got = take(socket.as_mut(), 3_000_000).await;
++        assert!(got == expected);
++        give(socket.as_mut(), b"thanks").await;
++        socket.shutdown(Shutdown::Write).unwrap();
++        // the other side has said all
++        assert_eq!(take(socket.as_mut(), 1).await, b"");
++    });
++    let mut socket = client.connect(at("127.0.0.1:5432")).unwrap();
++    assert_eq!((socket.addr_peer().unwrap(), socket.status().unwrap()), (at("127.0.0.1:5432"), SocketStatus::Opened));
++    give(&mut socket, &sent).await;
++    assert_eq!(take(&mut socket, 100).await, b"thanks");
++    drop(socket);
++    serve.await.unwrap();
++    // the server is gone, and its port with it
++    assert_eq!(client.connect(at("127.0.0.1:5432")).unwrap_err(), NetworkError::ConnectionRefused);
++}
++
++#[tokio::test]
++async fn a_port_belongs_to_one_guest_until_it_ends() {
++    let folder = Folder::new("port");
++    let (one, two) = (folder.guest(), folder.guest());
++    let bound = one.bind(at("127.0.0.1:80")).unwrap();
++    // taken, and nobody listens yet
++    let early = if cfg!(target_os = "macos") { NetworkError::WouldBlock } else { NetworkError::ConnectionRefused };
++    assert_eq!(two.connect(at("127.0.0.1:80")).unwrap_err(), early);
++    assert_eq!(two.bind(at("127.0.0.1:80")).unwrap_err(), NetworkError::AddressInUse);
++    drop(bound);
++    two.bind(at("127.0.0.1:80")).unwrap();
++    // a guest that was killed leaves its socket, and no lock
++    let left = folder.0.join("81");
++    drop(std::os::unix::net::UnixListener::bind(&left).unwrap());
++    assert!(left.exists());
++    assert_eq!(two.connect(at("127.0.0.1:81")).unwrap_err(), NetworkError::ConnectionRefused);
++    let listener = two.bind(at("127.0.0.1:81")).unwrap().listen().unwrap();
++    assert!(one.connect(at("127.0.0.1:81")).is_ok());
++    drop(listener);
++    assert!(!left.exists());
++    // port 0 is one that nobody has
++    let some: Vec<JobBound> = (0..50).map(|n| if n % 2 == 0 { one.bind(at("127.0.0.1:0")).unwrap() } else { two.bind(at("127.0.0.1:0")).unwrap() }).collect();
++    let mut ports: Vec<u16> = some.iter().map(|bound| bound.addr_local().unwrap().port()).collect();
++    ports.sort_unstable();
++    ports.dedup();
++    assert_eq!(ports.len(), 50);
++    assert!(ports[0] >= FIRST_FREE);
++    assert_eq!(one.bind(at("192.0.2.1:80")).unwrap_err(), NetworkError::AddressNotAvailable);
++}
++
++#[tokio::test]
++async fn a_link_leads_to_a_server_of_another_folder_and_nobody_takes_its_port() {
++    let (job, service) = (Folder::new("job"), Folder::new("service"));
++    let _listener = service.guest().bind(at("[::]:5432")).unwrap().listen().unwrap();
++    std::os::unix::fs::symlink(service.0.join("5432.6"), job.0.join("15432")).unwrap();
++    let guest = job.guest();
++    assert!(guest.connect(at("127.0.0.1:15432")).is_ok());
++    assert_eq!(guest.bind(at("127.0.0.1:15432")).unwrap_err(), NetworkError::AddressInUse);
++    // both families of the server's own folder
++    assert!(service.guest().connect(at("127.0.0.1:5432")).is_ok() && service.guest().connect(at("[::1]:5432")).is_ok());
++    assert_eq!(guest.connect(at("127.0.0.1:5432")).unwrap_err(), NetworkError::ConnectionRefused);
++}
++
++#[tokio::test]
++async fn a_folder_that_others_see_is_refused() {
++    let folder = Folder::new("mode");
++    fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o750)).unwrap();
++    assert!(JobLoopback::new(&folder.0).unwrap_err().to_string().contains("another user"));
++    fs::set_permissions(&folder.0, fs::Permissions::from_mode(0o700)).unwrap();
++    assert!(JobLoopback::new(Path::new("relative")).is_err() && JobLoopback::new(&folder.0.join("gone")).is_err());
++    let long = folder.0.join("a".repeat(LONGEST_FOLDER));
++    fs::create_dir(&long).unwrap();
++    fs::set_permissions(&long, fs::Permissions::from_mode(0o700)).unwrap();
++    assert!(JobLoopback::new(&long).unwrap_err().to_string().contains("too long"));
++    let link = folder.0.join("link");
++    std::os::unix::fs::symlink(&folder.0, &link).unwrap();
++    assert!(JobLoopback::new(&link).is_err());
++}
++
++/// The network of `--net-via` with and without the loopback of a job.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_loopback_stays_in_the_job_and_names_go_to_the_door() {
++    let folder = Folder::new("via");
++    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    let door_at = door.local_addr().unwrap();
++    let (tell, told) = mpsc::channel();
++    std::thread::spawn(move || {
++        for stream in door.incoming() {
++            let mut stream = stream.unwrap();
++            let mut head = vec![0u8; 300];
++            let got = stream.read(&mut head).unwrap();
++            let _ = tell.send(String::from_utf8_lossy(&head[..got]).into_owned());
++            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
++        }
++    });
++    let any = at("0.0.0.0:0");
++    let net = |job: bool| {
++        let net = ViaNetworking::new(door_at, None).unwrap();
++        if job { net.with_job(folder.guest()) } else { net }
++    };
++    let (server, client, stranger) = (net(true), net(true), net(false));
++    let mut listener = server.listen_tcp(at("127.0.0.1:8080"), false, false, false).await.unwrap();
++    let serve = tokio::spawn(async move {
++        let (mut socket, _) = listener.accept().await.unwrap();
++        let got = take(socket.as_mut(), 4).await;
++        give(socket.as_mut(), &got).await;
++    });
++    let home = client.resolve("localhost", None, None).await.unwrap()[0];
++    let mut socket = client.connect_tcp(any, SocketAddr::new(home, 8080)).await.unwrap();
++    give(socket.as_mut(), b"ping").await;
++    assert_eq!(take(socket.as_mut(), 4).await, b"ping");
++    serve.await.unwrap();
++    // a port of the machine itself is no port of the job
++    assert_eq!(client.connect_tcp(any, door_at).await.unwrap_err(), NetworkError::ConnectionRefused);
++    assert_eq!(stranger.connect_tcp(any, at("127.0.0.1:8080")).await.unwrap_err(), NetworkError::ConnectionRefused);
++    assert_eq!(stranger.listen_tcp(at("127.0.0.1:1"), false, false, false).await.unwrap_err(), NetworkError::PermissionDenied);
++    assert!(told.try_recv().is_err());
++    let name = client.resolve("postgres", None, None).await.unwrap()[0];
++    client.connect_tcp(any, SocketAddr::new(name, 5432)).await.unwrap();
++    assert!(told.recv().unwrap().starts_with("CONNECT postgres:5432 "));
++    let bound = client.bind_tcp(at("127.0.0.1:0"), false, false, false).await.unwrap();
++    assert_ne!(bound.addr_local().unwrap().port(), 0);
++}
+diff --git a/lib/virtual-net/src/lib.rs b/lib/virtual-net/src/lib.rs
+index 23d347c..cb8ba68 100644
+--- a/lib/virtual-net/src/lib.rs
++++ b/lib/virtual-net/src/lib.rs
+@@ -5,6 +5,8 @@ pub mod client;
+ pub mod composite;
+ #[cfg(feature = "host-net")]
+ pub mod host;
++#[cfg(all(feature = "host-net", unix))]
++pub mod job;
+ pub mod loopback;
+ pub mod meta;
+ pub mod ruleset;
+diff --git a/lib/virtual-net/src/via.rs b/lib/virtual-net/src/via.rs
+index cdea78d..94311f5 100644
+--- a/lib/virtual-net/src/via.rs
++++ b/lib/virtual-net/src/via.rs
+@@ -12,7 +12,8 @@
+ //!
+ //! When the door answers 200 the guest has its connection; anything else is a refused connection. The door decides what
+ //! the guest may reach, whatever program asks, with or without a setting for a proxy. Everything else is closed: UDP,
+-//! ICMP, raw sockets, listening, and the loopback addresses of the machine.
++//! ICMP, raw sockets, and the loopback addresses of the machine. With the loopback of a job (`job.rs`) the guest listens
++//! there and connects to it, and without one that is closed too.
+ 
+ use std::{
+     collections::HashMap,
+@@ -105,6 +106,8 @@ pub struct ViaNetworking {
+     names: Mutex<Names>,
+     handle: Handle,
+     wait: Duration,
++    #[cfg(unix)]
++    job: Option<crate::job::JobLoopback>,
+ }
+ 
+ impl ViaNetworking {
+@@ -126,9 +129,40 @@ impl ViaNetworking {
+             names: Mutex::new(Names::default()),
+             handle: Handle::current(),
+             wait: LONGEST_WAIT,
++            #[cfg(unix)]
++            job: None,
+         })
+     }
+ 
++    /// Gives the guest the loopback of its job.
++    #[cfg(unix)]
++    pub fn with_job(mut self, job: crate::job::JobLoopback) -> ViaNetworking {
++        self.job = Some(job);
++        self
++    }
++
++    /// Connects on the loopback of the job. A server that is busy gets the time that the door has.
++    #[cfg(unix)]
++    async fn connect_in_job(
++        &self,
++        job: &crate::job::JobLoopback,
++        peer: SocketAddr,
++    ) -> Result<Box<dyn VirtualTcpSocket + Sync>> {
++        let began = std::time::Instant::now();
++        loop {
++            match job.connect(peer) {
++                Ok(stream) => return Ok(Box::new(stream)),
++                Err(NetworkError::WouldBlock) if began.elapsed() < self.wait => {
++                    // made inside of the runtime: a thread of a guest is not in its context
++                    let pause = async { tokio::time::sleep(Duration::from_millis(5)).await };
++                    let _ = self.handle.spawn(pause).await;
++                }
++                Err(NetworkError::WouldBlock) => return Err(NetworkError::TimedOut),
++                Err(why) => return Err(why),
++            }
++        }
++    }
++
+     /// What the guest wants to reach, as it stands behind `CONNECT`. `None`: nothing that the door is asked for.
+     fn target_of(&self, peer: SocketAddr) -> Option<String> {
+         let ip = match peer.ip() {
+@@ -288,6 +322,13 @@ impl VirtualNetworking for ViaNetworking {
+         _addr: SocketAddr,
+         peer: SocketAddr,
+     ) -> Result<Box<dyn VirtualTcpSocket + Sync>> {
++        #[cfg(unix)]
++        if let Some(job) = &self.job
++            && crate::job::JobLoopback::has(peer.ip())
++            && peer.port() != 0
++        {
++            return self.connect_in_job(job, peer).await;
++        }
+         let Some(target) = self.target_of(peer) else {
+             tracing::warn!(%peer, "connect_tcp: no address for the door");
+             return Err(NetworkError::ConnectionRefused);
+@@ -316,6 +357,10 @@ impl VirtualNetworking for ViaNetworking {
+         _reuse_port: bool,
+         _reuse_addr: bool,
+     ) -> Result<Box<dyn VirtualTcpListener + Sync>> {
++        #[cfg(unix)]
++        if let Some(job) = &self.job {
++            return job.bind(addr)?.listen();
++        }
+         tracing::warn!(%addr, "listen_tcp: closed");
+         Err(NetworkError::PermissionDenied)
+     }
+@@ -327,6 +372,10 @@ impl VirtualNetworking for ViaNetworking {
+         _reuse_port: bool,
+         _reuse_addr: bool,
+     ) -> Result<Box<dyn VirtualTcpBoundSocket + Sync>> {
++        #[cfg(unix)]
++        if let Some(job) = &self.job {
++            return Ok(Box::new(job.bind(addr)?));
++        }
+         tracing::warn!(%addr, "bind_tcp: closed");
+         Err(NetworkError::PermissionDenied)
+     }

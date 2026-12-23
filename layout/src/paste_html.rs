@@ -27,7 +27,9 @@
 //! is a number or a letter), and the marker goes.
 //!
 //! No attribute survives but an `<a>`'s `href`, and only an `http:`,
-//! `https:` or `mailto:` one; a link with any other target is its text.
+//! `https:` or `mailto:` one; a link with any other target is its text. And
+//! the number by which an element names an object of the editor's own
+//! document ([`PastedBlockKind::Object`]): it brings nothing with it.
 //! White space collapses as HTML's `white-space: normal` does (a rich
 //! editing host is `pre-wrap`, where a source's indentation would show),
 //! except inside `<pre>`.
@@ -90,7 +92,16 @@ pub enum PastedBlockKind {
     OrderedList,
     ListItem,
     Preformatted,
+    /// An object of a document of the rich-text editor, named by its key (`widgets/rich_text/objects.rs`). It stands on
+    /// its own; its content is what a host that does not know the object shows.
+    Object(u64),
 }
+
+/// The attribute in which an element on the clipboard names the object of a document that it stands for: a number, 16
+/// hexadecimal digits.
+pub(crate) const OBJECT_ATTRIBUTE: &str = "data-azul-object";
+/// The class (the key behind it) that the pasted element of an object has.
+pub(crate) const OBJECT_CLASS_PREFIX: &str = "__azul-pasted-object-";
 
 /// One node of a sanitized paste.
 #[derive(Debug, Clone, PartialEq)]
@@ -274,6 +285,8 @@ fn dom_of(node: &PastedNode) -> Dom {
                 PastedBlockKind::OrderedList => Dom::create_ol(),
                 PastedBlockKind::ListItem => Dom::create_li(),
                 PastedBlockKind::Preformatted => Dom::create_pre(),
+                PastedBlockKind::Object(key) => Dom::create_div()
+                    .with_class(AzString::from(alloc::format!("{OBJECT_CLASS_PREFIX}{key:016x}"))),
             };
             for child in children {
                 dom.add_child(dom_of(child));
@@ -528,6 +541,13 @@ fn convert_element(
     }
     let formats = formats_of(node, &tag, formats);
     let children = node.children.as_ref();
+    if let Some(key) = attribute(node, OBJECT_ATTRIBUTE).and_then(|key| u64::from_str_radix(key, 16).ok()) {
+        let mut inner = Vec::new();
+        convert_children(children, formats, pre, &mut inner, depth);
+        tidy(&mut inner, false);
+        out.push(PastedNode::Block(PastedBlockKind::Object(key), inner));
+        return;
+    }
     let block = match tag.as_str() {
         "br" => {
             out.push(PastedNode::Break);

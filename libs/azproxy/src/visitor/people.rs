@@ -51,7 +51,7 @@ fn database_of(site: &Store) -> Result<BackendConfig, RelayError> {
         return Err(RelayError::BadConfig("the site has no database: bind one first (azproxy relay bind)".to_string()));
     }
     let config = relay_store::load_config(&relay).map_err(|why| RelayError::BadConfig(format!("the settings of the database cannot be read: {why}")))?;
-    relay_store::one_address(&relay).and_then(|()| relay_store::backend_of(&config, &secrets, &host)).map_err(RelayError::BadConfig)
+    relay_store::backend_of(&config, &secrets, &host).map_err(RelayError::BadConfig)
 }
 
 /// The row of a person.

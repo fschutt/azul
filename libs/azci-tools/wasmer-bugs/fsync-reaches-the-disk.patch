@@ -1,0 +1,515 @@
+fix(wasix): fsync, fdatasync, O_SYNC and O_DSYNC reach the disk
+
+fsync and fdatasync said 0 and did nothing for a file of the host, and O_SYNC was lost:
+what a database had called written was gone after a loss of power.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 658139e, af10233.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after job-loopback.patch.
+
+diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
+index 40e3d40..ab6703d 100644
+--- a/lib/virtual-fs/src/arc_box_file.rs
++++ b/lib/virtual-fs/src/arc_box_file.rs
+@@ -143,6 +143,10 @@ impl VirtualFile for ArcBoxFile {
+         let inner = self.inner.lock().unwrap();
+         inner.get_special_fd()
+     }
++    fn sync(&mut self, data_only: bool) -> crate::Result<()> {
++        self.inner.lock().unwrap().sync(data_only)
++    }
++
+     #[cfg(unix)]
+     fn host_file(&mut self) -> Option<crate::HostFile> {
+         self.inner.lock().unwrap().host_file()
+diff --git a/lib/virtual-fs/src/arc_file.rs b/lib/virtual-fs/src/arc_file.rs
+index c856e7d..93fd2e4 100644
+--- a/lib/virtual-fs/src/arc_file.rs
++++ b/lib/virtual-fs/src/arc_file.rs
+@@ -159,6 +159,10 @@ where
+         let inner = self.inner.lock().unwrap();
+         inner.get_special_fd()
+     }
++    fn sync(&mut self, data_only: bool) -> crate::Result<()> {
++        self.inner.lock().unwrap().sync(data_only)
++    }
++
+     #[cfg(unix)]
+     fn host_file(&mut self) -> Option<crate::HostFile> {
+         self.inner.lock().unwrap().host_file()
+diff --git a/lib/virtual-fs/src/dual_write_file.rs b/lib/virtual-fs/src/dual_write_file.rs
+index ac1a617..af15539 100644
+--- a/lib/virtual-fs/src/dual_write_file.rs
++++ b/lib/virtual-fs/src/dual_write_file.rs
+@@ -50,6 +50,10 @@ impl VirtualFile for DualWriteFile {
+         self.inner.set_len(new_size)
+     }
+ 
++    fn sync(&mut self, data_only: bool) -> crate::Result<()> {
++        self.inner.sync(data_only)
++    }
++
+     fn unlink(&mut self) -> Result<()> {
+         self.inner.unlink()
+     }
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index aa0e40b..6506056 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -783,6 +783,17 @@ impl VirtualFile for File {
+         host_lock_key(&self.inner_std.metadata().ok()?)
+     }
+ 
++    fn sync(&mut self, data_only: bool) -> Result<()> {
++        if !self.is_regular() {
++            return Ok(());
++        }
++        Ok(if data_only {
++            self.inner_std.sync_data()
++        } else {
++            self.inner_std.sync_all()
++        }?)
++    }
++
+     #[cfg(unix)]
+     fn host_file(&mut self) -> Option<crate::HostFile> {
+         // What the descriptor was opened for, the kernel holds it to.
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 33c140a..08dbd94 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -609,6 +609,13 @@ pub trait VirtualFile:
+         None
+     }
+ 
++    /// Make what was written to the file outlast a loss of power (`fsync`), or
++    /// only its bytes and its size (`fdatasync`). The caller has flushed the
++    /// file. A file without a disk behind it has nothing to do.
++    fn sync(&mut self, _data_only: bool) -> Result<()> {
++        Ok(())
++    }
++
+     /// A descriptor of the host for the bytes of this file, so that the
+     /// engine can map them into the memory of a program (`mmap`). A file in
+     /// memory moves its bytes into an object of the host at the first call.
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index a3ce8ca..d4b9c56 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -585,6 +585,18 @@ impl VirtualFile for FileHandle {
+         Ok(())
+     }
+ 
++    fn sync(&mut self, data_only: bool) -> Result<()> {
++        let fs = self.filesystem.inner.read().map_err(|_| FsError::Lock)?;
++        match fs.storage.get(self.inode) {
++            Some(Node::CustomFile(node)) => node.file.lock().unwrap().sync(data_only),
++            Some(Node::ArcFile(_)) => {
++                drop(fs);
++                self.lazy_load_arc_file_mut()?.sync(data_only)
++            }
++            _ => Ok(()),
++        }
++    }
++
+     #[cfg(all(unix, feature = "host-fs"))]
+     fn host_file(&mut self) -> Option<crate::HostFile> {
+         let mut fs = self.filesystem.inner.write().ok()?;
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index e6e54c4..399a3e0 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -85,6 +85,10 @@ where
+         self.inner.set_len(new_size)
+     }
+ 
++    fn sync(&mut self, data_only: bool) -> crate::Result<()> {
++        self.inner.sync(data_only)
++    }
++
+     fn set_mode(&mut self, mode: u32) -> crate::Result<()> {
+         self.inner.set_mode(mode)
+     }
+diff --git a/lib/virtual-fs/src/read_only_fs.rs b/lib/virtual-fs/src/read_only_fs.rs
+index 6334e1f..5ecc359 100644
+--- a/lib/virtual-fs/src/read_only_fs.rs
++++ b/lib/virtual-fs/src/read_only_fs.rs
+@@ -155,6 +155,10 @@ impl VirtualFile for ReadOnlyFile {
+         self.0.settle_host_file()
+     }
+ 
++    fn sync(&mut self, data_only: bool) -> Result<()> {
++        self.0.sync(data_only)
++    }
++
+     #[cfg(unix)]
+     fn host_file(&mut self) -> Option<crate::HostFile> {
+         Some(crate::HostFile {
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 90eba45..5ed5ae4 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -193,6 +193,10 @@ impl VirtualFile for TraceFile {
+         self.file.set_append(on)
+     }
+ 
++    fn sync(&mut self, data_only: bool) -> crate::Result<()> {
++        self.file.sync(data_only)
++    }
++
+     #[cfg(unix)]
+     fn host_file(&mut self) -> Option<crate::HostFile> {
+         self.file.host_file()
+diff --git a/lib/wasix/src/fs/inode_guard.rs b/lib/wasix/src/fs/inode_guard.rs
+index 81e3eda..d21e106 100644
+--- a/lib/wasix/src/fs/inode_guard.rs
++++ b/lib/wasix/src/fs/inode_guard.rs
+@@ -567,6 +567,13 @@ impl VirtualFile for WasiStateFileGuard {
+         }
+     }
+ 
++    fn sync(&mut self, data_only: bool) -> virtual_fs::Result<()> {
++        match self.lock_write().as_mut() {
++            Some(file) => file.sync(data_only),
++            None => Ok(()),
++        }
++    }
++
+     #[cfg(unix)]
+     fn host_file(&mut self) -> Option<virtual_fs::HostFile> {
+         self.lock_write().as_mut().and_then(|file| file.host_file())
+diff --git a/lib/wasix/src/syscalls/wasi/fd_datasync.rs b/lib/wasix/src/syscalls/wasi/fd_datasync.rs
+index 8fcc0a6..9313743 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_datasync.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_datasync.rs
+@@ -39,6 +39,9 @@ pub fn fd_datasync(mut ctx: FunctionEnvMut<'_, WasiEnv>, fd: WasiFd) -> Result<E
+     drop(fd_entry);
+ 
+     Ok(wasi_try_ok!(__asyncify(&mut ctx, None, async move {
+-        FlushPoller { file }.await.map(|_| Errno::Success)
++        FlushPoller { file: file.clone() }.await?;
++        let mut file = file.write().unwrap();
++        file.sync(true).map_err(fs_error_into_wasi_err)?;
++        Ok(Errno::Success)
+     })?))
+ }
+diff --git a/lib/wasix/src/syscalls/wasi/fd_fdstat_set_flags.rs b/lib/wasix/src/syscalls/wasi/fd_fdstat_set_flags.rs
+index cc75861..24c77dd 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_fdstat_set_flags.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_fdstat_set_flags.rs
+@@ -46,6 +46,9 @@ pub(crate) fn fd_fdstat_set_flags_internal(
+         return Ok(Errno::Access);
+     }
+ 
+-    fd_entry.flags = flags;
++    // As on Linux, a file that was opened to write through to the disk goes on
++    // doing so: fcntl(F_SETFL) changes neither O_SYNC nor O_DSYNC.
++    let kept = Fdflags::SYNC | Fdflags::DSYNC | Fdflags::RSYNC;
++    fd_entry.flags = (flags - kept) | (fd_entry.flags & kept);
+     Ok(Errno::Success)
+ }
+diff --git a/lib/wasix/src/syscalls/wasi/fd_sync.rs b/lib/wasix/src/syscalls/wasi/fd_sync.rs
+index af930c6..816a576 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_sync.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_sync.rs
+@@ -2,7 +2,7 @@ use super::*;
+ use crate::syscalls::*;
+ 
+ /// ### `fd_sync()`
+-/// Synchronize file and metadata to disk (TODO: expand upon what this means in our system)
++/// Synchronize file and metadata to disk: what was written outlasts a loss of power.
+ /// Inputs:
+ /// - `Fd fd`
+ ///     The file descriptor to sync
+@@ -39,6 +39,7 @@ pub fn fd_sync(mut ctx: FunctionEnvMut<'_, WasiEnv>, fd: WasiFd) -> Result<Errno
+                             #[allow(clippy::await_holding_lock)]
+                             let mut handle = handle.write().unwrap();
+                             handle.flush().await.map_err(map_io_err)?;
++                            handle.sync(false).map_err(fs_error_into_wasi_err)?;
+                             Ok(handle.size())
+                         })?)
+                     };
+diff --git a/lib/wasix/src/syscalls/wasi/fd_write.rs b/lib/wasix/src/syscalls/wasi/fd_write.rs
+index 792cee7..d0f8684 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_write.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_write.rs
+@@ -454,6 +454,15 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                                 if should_update_cursor && written > 0 {
+                                     cursor.store(offset + written as u64, Ordering::Release);
+                                 }
++                                // O_SYNC and O_DSYNC: the write returns when it is on the disk.
++                                if written > 0
++                                    && fd_flags.intersects(Fdflags::SYNC | Fdflags::DSYNC)
++                                {
++                                    handle.flush().await.map_err(map_io_err)?;
++                                    handle
++                                        .sync(!fd_flags.contains(Fdflags::SYNC))
++                                        .map_err(fs_error_into_wasi_err)?;
++                                }
+                                 Ok(written)
+                             },
+                         );
+diff --git a/lib/wasix/tests/fsync.rs b/lib/wasix/tests/fsync.rs
+new file mode 100644
+index 0000000..966b87f
+--- /dev/null
++++ b/lib/wasix/tests/fsync.rs
+@@ -0,0 +1,259 @@
++#![cfg(not(target_family = "wasm"))]
++//! `fsync` and `fdatasync` of a program reach the file system, and a file
++//! opened with `O_SYNC` or `O_DSYNC` is synced after every write.
++
++use std::path::{Path, PathBuf};
++use std::pin::Pin;
++use std::sync::{Arc, Mutex};
++use std::task::{Context, Poll};
++
++use futures::future::BoxFuture;
++use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
++use virtual_fs::{
++    FileOpener, FileSystem, Metadata, OpenOptions, OpenOptionsConfig, ReadDir, Result, VirtualFile,
++    mem_fs,
++};
++use wasmer::Module;
++use wasmer_types::ModuleHash;
++use wasmer_wasix::runners::wasi::{RuntimeOrEngine, WasiRunner};
++
++type Log = Arc<Mutex<Vec<String>>>;
++
++/// A file system that writes down what it is asked to put on its disk.
++#[derive(Debug, Clone, Default)]
++struct Disk {
++    files: mem_fs::FileSystem,
++    log: Log,
++}
++
++impl FileSystem for Disk {
++    fn readlink(&self, path: &Path) -> Result<PathBuf> {
++        self.files.readlink(path)
++    }
++    fn read_dir(&self, path: &Path) -> Result<ReadDir> {
++        self.files.read_dir(path)
++    }
++    fn create_dir(&self, path: &Path) -> Result<()> {
++        self.files.create_dir(path)
++    }
++    fn remove_dir(&self, path: &Path) -> Result<()> {
++        self.files.remove_dir(path)
++    }
++    fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, Result<()>> {
++        self.files.rename(from, to)
++    }
++    fn metadata(&self, path: &Path) -> Result<Metadata> {
++        self.files.metadata(path)
++    }
++    fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
++        self.files.symlink_metadata(path)
++    }
++    fn remove_file(&self, path: &Path) -> Result<()> {
++        self.files.remove_file(path)
++    }
++    fn new_open_options(&self) -> OpenOptions<'_> {
++        OpenOptions::new(self)
++    }
++    fn sync_dir(&self, path: &Path) -> Result<()> {
++        self.log
++            .lock()
++            .unwrap()
++            .push(format!("folder {}", path.display()));
++        Ok(())
++    }
++}
++
++impl FileOpener for Disk {
++    fn open(
++        &self,
++        path: &Path,
++        conf: &OpenOptionsConfig,
++    ) -> Result<Box<dyn VirtualFile + Send + Sync + 'static>> {
++        Ok(Box::new(DiskFile {
++            file: self
++                .files
++                .new_open_options()
++                .options(conf.clone())
++                .open(path)?,
++            name: path.file_name().unwrap().to_string_lossy().into_owned(),
++            log: self.log.clone(),
++        }))
++    }
++}
++
++#[derive(Debug)]
++struct DiskFile {
++    file: Box<dyn VirtualFile + Send + Sync + 'static>,
++    name: String,
++    log: Log,
++}
++
++impl VirtualFile for DiskFile {
++    fn last_accessed(&self) -> u64 {
++        self.file.last_accessed()
++    }
++    fn last_modified(&self) -> u64 {
++        self.file.last_modified()
++    }
++    fn created_time(&self) -> u64 {
++        self.file.created_time()
++    }
++    fn size(&self) -> u64 {
++        self.file.size()
++    }
++    fn set_len(&mut self, new_size: u64) -> Result<()> {
++        self.file.set_len(new_size)
++    }
++    fn unlink(&mut self) -> Result<()> {
++        self.file.unlink()
++    }
++    fn sync(&mut self, data_only: bool) -> Result<()> {
++        let what = if data_only { "bytes" } else { "all" };
++        self.log
++            .lock()
++            .unwrap()
++            .push(format!("{what} of {} at {}", self.name, self.file.size()));
++        Ok(())
++    }
++    fn poll_read_ready(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++    ) -> Poll<std::io::Result<usize>> {
++        Pin::new(&mut *self.file).poll_read_ready(cx)
++    }
++    fn poll_write_ready(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++    ) -> Poll<std::io::Result<usize>> {
++        Pin::new(&mut *self.file).poll_write_ready(cx)
++    }
++}
++
++impl AsyncRead for DiskFile {
++    fn poll_read(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<std::io::Result<()>> {
++        Pin::new(&mut *self.file).poll_read(cx, buf)
++    }
++}
++
++impl AsyncWrite for DiskFile {
++    fn poll_write(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &[u8],
++    ) -> Poll<std::io::Result<usize>> {
++        Pin::new(&mut *self.file).poll_write(cx, buf)
++    }
++    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
++        Pin::new(&mut *self.file).poll_flush(cx)
++    }
++    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
++        Pin::new(&mut *self.file).poll_shutdown(cx)
++    }
++}
++
++impl AsyncSeek for DiskFile {
++    fn start_seek(mut self: Pin<&mut Self>, position: std::io::SeekFrom) -> std::io::Result<()> {
++        Pin::new(&mut *self.file).start_seek(position)
++    }
++    fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<u64>> {
++        Pin::new(&mut *self.file).poll_complete(cx)
++    }
++}
++
++const DSYNC: i32 = 2;
++const NONBLOCK: i32 = 4;
++const SYNC: i32 = 16;
++
++fn program(engine: &wasmer::Engine) -> Module {
++    let text = r#"
++    (module
++        (import "wasi_snapshot_preview1" "path_open"
++            (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
++        (import "wasi_snapshot_preview1" "fd_write"
++            (func $write (param i32 i32 i32 i32) (result i32)))
++        (import "wasi_snapshot_preview1" "fd_sync" (func $sync (param i32) (result i32)))
++        (import "wasi_snapshot_preview1" "fd_datasync" (func $datasync (param i32) (result i32)))
++        (import "wasi_snapshot_preview1" "fd_fdstat_set_flags"
++            (func $setfl (param i32 i32) (result i32)))
++        (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
++        (memory (export "memory") 1)
++        (data (i32.const 0) "disk/plain")
++        (data (i32.const 32) "disk/dsync")
++        (data (i32.const 64) "disk/sync.")
++        (data (i32.const 96) "disk")
++        (data (i32.const 128) "\a0\00\00\00\05\00\00\00") ;; five bytes at 160
++        (data (i32.const 160) "hello")
++        (global $calls (mut i32) (i32.const 0))
++        ;; a call that fails ends the program with 1000 times its number, plus the error
++        (func $ok (param i32)
++            (global.set $calls (i32.add (global.get $calls) (i32.const 1)))
++            (if (local.get 0) (then
++                (call $exit (i32.add (i32.mul (global.get $calls) (i32.const 1000)) (local.get 0))))))
++        (func $file (param $name i32) (param $flags i32) (result i32)
++            (call $ok (call $open (i32.const 3) (i32.const 0) (local.get $name) (i32.const 10)
++                (i32.const 1) (i64.const 0x1fffffff) (i64.const 0x1fffffff) (local.get $flags) (i32.const 200)))
++            (i32.load (i32.const 200)))
++        (func $hello (param $fd i32)
++            (call $ok (call $write (local.get $fd) (i32.const 128) (i32.const 1) (i32.const 204))))
++        (func (export "_start") (local $fd i32)
++            (local.set $fd (call $file (i32.const 0) (i32.const 0)))
++            (call $hello (local.get $fd))
++            (call $ok (call $datasync (local.get $fd)))
++            (call $hello (local.get $fd))
++            (call $ok (call $sync (local.get $fd)))
++            (call $hello (local.get $fd))
++            (local.set $fd (call $file (i32.const 32) (i32.const DSYNC)))
++            (call $hello (local.get $fd))
++            ;; fcntl(F_SETFL) does not take the flag away
++            (call $ok (call $setfl (local.get $fd) (i32.const NONBLOCK)))
++            (call $hello (local.get $fd))
++            (local.set $fd (call $file (i32.const 64) (i32.const SYNC)))
++            (call $hello (local.get $fd))
++            (call $ok (call $open (i32.const 3) (i32.const 0) (i32.const 96) (i32.const 4)
++                (i32.const 2) (i64.const 0x4012) (i64.const 0x4012) (i32.const 0) (i32.const 200)))
++            (call $ok (call $sync (i32.load (i32.const 200))))))
++    "#
++    .replace("NONBLOCK", &NONBLOCK.to_string())
++    .replace("DSYNC", &DSYNC.to_string())
++    .replace("SYNC", &SYNC.to_string());
++    Module::new(engine, text).unwrap()
++}
++
++#[test]
++fn a_program_that_syncs_reaches_the_disk() {
++    let runtime = tokio::runtime::Builder::new_multi_thread()
++        .enable_all()
++        .build()
++        .unwrap();
++    let _guard = runtime.enter();
++    let disk = Disk::default();
++    let engine = wasmer::Engine::default();
++    let module = program(&engine);
++
++    WasiRunner::new()
++        .with_mount("/disk".to_string(), Arc::new(disk.clone()))
++        .run_wasm(
++            RuntimeOrEngine::Engine(engine),
++            "fsync",
++            module,
++            ModuleHash::random(),
++        )
++        .unwrap();
++
++    assert_eq!(
++        *disk.log.lock().unwrap(),
++        [
++            "bytes of plain at 5",
++            "all of plain at 10",
++            // The third write of `plain` is on nobody's disk: nobody asked.
++            "bytes of dsync at 5",
++            "bytes of dsync at 10",
++            "all of sync. at 5",
++            "folder /",
++        ]
++    );
++}

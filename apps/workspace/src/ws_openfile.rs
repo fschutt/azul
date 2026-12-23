@@ -1,4 +1,4 @@
-//! "Open .sdt file": a page that lies somewhere on this computer is put on servers from where it is. The app keeps the path
+//! "Open website file": a page that lies somewhere on this computer is put on servers from where it is. The app keeps the path
 //! and copies nothing. The sheet says what the file is (its name, version, publisher, size) and what it needs, takes the host
 //! name and the network, and shows each server while the file goes there. Later the page says when the file changed on the disk,
 //! and when it is gone.

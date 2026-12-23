@@ -319,14 +319,20 @@ impl LayoutWindow {
     /// selection over several only reaches, with none of its letters in it, is left out: nothing there shows
     /// as selected.
     pub(crate) fn places_for_a_command(&self) -> Vec<DocumentSelectionSpan> {
-        let mut places = self.places_of_the_selection();
-        places.extend(self.left_document_selection());
+        let mut places = self.places_for_a_copy();
         let is_only_reached = |span: &DocumentSelectionSpan| {
             span.end_byte == 0 && self.text_of_element(span.node).is_some_and(|text| !text.is_empty())
         };
         if self.selects_across_blocks() && places.len() > 1 && places.last().is_some_and(is_only_reached) {
             places.pop();
         }
+        places
+    }
+
+    /// The same with the block the selection only reaches: what stands in front of it is selected too.
+    pub(crate) fn places_for_a_copy(&self) -> Vec<DocumentSelectionSpan> {
+        let mut places = self.places_of_the_selection();
+        places.extend(self.left_document_selection());
         places
     }
 

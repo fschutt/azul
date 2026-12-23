@@ -208,6 +208,15 @@ fn a_run_without_a_key_in_the_key_store_shows_the_field_on_the_wait_and_a_run_wi
     ws.mover.key_kept = false;
     let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
     has(&dom, &["workspace-move-key-lost", "workspace-move-key", "workspace-move-key-save"]);
+    // a key is there, but Cloudflare refuses it: what it needs, and the field
+    ws.mover.key_kept = true;
+    ws.mover.token = TokenSaid::Refused;
+    for phase in [Phase::Review, Phase::Servers, Phase::Waiting, Phase::Verify] {
+        ws.mover.phase = phase;
+        let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
+        has(&dom, &["workspace-move-key-where", "workspace-move-key", "workspace-move-key-save"]);
+        has_not(&dom, &["workspace-move-key-lost"]);
+    }
 }
 
 #[test]
@@ -240,6 +249,21 @@ fn the_names_page_of_a_domain_at_another_company_has_the_card_and_one_at_cloudfl
     let m = manager(ws);
     let dom = crate::ws_domains::page(&m, &RefAny::new(()), &[]);
     has_not(&dom, &["workspace-move-card"]);
+}
+
+#[test]
+fn the_names_page_names_the_public_dns_servers_only_when_the_last_look_asked_them() {
+    use azworkspace_core::zone_net::CheckSource;
+    let after = |source: CheckSource| {
+        let mut ws = window();
+        scene(&mut ws, "names-move").expect("the scene is made");
+        let look = crate::ws_jobs::WsJob::Look { domain: CASE_NO_TEMPLATE.to_string(), records: Vec::new(), source, ptr: None, services: ws.services.clone() };
+        let answer = crate::ws_jobs::run(look, &ws.limits);
+        crate::ws_jobs::apply(&mut ws, answer);
+        crate::ws_domains::page(&manager(ws), &RefAny::new(()), &[])
+    };
+    has(&after(CheckSource::PublicResolvers), &["workspace-dns-asked"]);
+    has_not(&after(CheckSource::ZoneServers), &["workspace-dns-asked"]);
 }
 
 #[test]

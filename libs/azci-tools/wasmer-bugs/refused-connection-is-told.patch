@@ -1,0 +1,40 @@
+fix(virtual-net): SO_ERROR tells of a refused connection at once
+
+A program that connects without waiting and then asks SO_ERROR was told 0 for a refused
+connection, and took it for made.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits 7edbc7e.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after socket-in-a-new-epoll.patch.
+
+diff --git a/lib/virtual-net/src/host.rs b/lib/virtual-net/src/host.rs
+index 8c316f8..7dfa004 100644
+--- a/lib/virtual-net/src/host.rs
++++ b/lib/virtual-net/src/host.rs
+@@ -880,13 +880,20 @@ impl VirtualSocket for LocalTcpStream {
+ 
+     fn last_error(&self) -> Result<Option<NetworkError>> {
+         let mut connect_state = self.connect_state.lock().unwrap();
+-        Ok(match *connect_state {
+-            ConnectState::Failed(err) => {
+-                *connect_state = ConnectState::Reset;
+-                Some(err)
+-            }
+-            _ => None,
+-        })
++        if let ConnectState::Failed(err) = *connect_state {
++            *connect_state = ConnectState::Reset;
++            return Ok(Some(err));
++        }
++        // Nobody asked for the status since: the system still has the error of
++        // a connection that came to nothing, and forgets it when it is told.
++        let err = self
++            .with_sock_ref(|sockref| sockref.take_error())
++            .map_err(io_err_into_net_error)?
++            .map(io_err_into_net_error);
++        if err.is_some() {
++            *connect_state = ConnectState::Reset;
++        }
++        Ok(err)
+     }
+ 
+     fn set_handler(&mut self, mut handler: Box<dyn InterestHandler + Send + Sync>) -> Result<()> {

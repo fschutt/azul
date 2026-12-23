@@ -5,7 +5,7 @@
 //! memory may stay over its limit for ten seconds, or a request may have run over its time (the forwarder asks for a restart,
 //! because one thread of PHP cannot be interrupted). Each of these ends the process and starts a new one after 1, 2, 4, 8, 16 and
 //! then 60 seconds; five failures within ten minutes set the state to failed, and it stays there until the runner starts the
-//! version again.
+//! version again. A restart that a person ordered ([`Wish::Ordered`]) is no failure: the new process starts at once, however often.
 //!
 //! A request is admitted only while the state is ready. A draining instance admits none, waits for the requests in flight (at
 //! most the drain time of the site), then ends the process with TERM and, ten seconds later, KILL.
@@ -173,7 +173,7 @@ struct Live {
     since: Instant,
     last_request: Instant,
     health_misses: u64,
-    restart_wanted: Option<String>,
+    restart_wanted: Option<Wish>,
     stopping: bool,
 }
 
@@ -394,7 +394,7 @@ impl Instance {
         let why = crate::workers::Why::RequestOverTime;
         match reached {
             Reached::Worker(hold) if !hold.is_first() => self.workers.end_now(hold, why),
-            Reached::Worker(_) | Reached::Only(_) => self.restart(&why.to_string()),
+            Reached::Worker(_) | Reached::Only(_) => self.restart(Wish::Broken(why.to_string())),
         }
     }
 
@@ -407,7 +407,7 @@ impl Instance {
                 let live = self.lock();
                 // Another request may have found it before, and the next process may be there already.
                 if self.port_of(&live) == Some(reached.port()) {
-                    self.restart_as(live, &why.to_string());
+                    self.restart_as(live, Wish::Broken(why.to_string()));
                 }
             }
         }
@@ -520,13 +520,13 @@ impl Instance {
 
     /// Asks for the process to be ended and started again. From this moment on no request goes to the old process: it may hang, and what it was
     /// given then would be lost with it.
-    pub fn restart(&self, why: &str) {
-        self.restart_as(self.lock(), why);
+    pub fn restart(&self, wish: Wish) {
+        self.restart_as(self.lock(), wish);
     }
 
-    fn restart_as(&self, mut live: std::sync::MutexGuard<'_, Live>, why: &str) {
+    fn restart_as(&self, mut live: std::sync::MutexGuard<'_, Live>, wish: Wish) {
         if live.restart_wanted.is_none() {
-            live.restart_wanted = Some(why.to_string());
+            live.restart_wanted = Some(wish);
         }
         if live.state == State::Ready {
             live.state = State::Starting;
@@ -558,7 +558,7 @@ impl Instance {
             live.anew = true;
             live.restarts
         };
-        self.restart(why);
+        self.restart(Wish::Broken(why.to_string()));
         let deadline = Instant::now() + timeout;
         let mut live = self.lock();
         while !live.stopping && !matches!(live.state, State::Stopped | State::Failed(_)) && (live.restarts == before || live.state == State::Starting) {
@@ -587,7 +587,7 @@ impl Instance {
         };
         if thread::Builder::new().name(format!("azrun-rest-v{}", self.plan.version)).spawn(rest).is_err() {
             self.waits_for_rest.store(false, Ordering::SeqCst);
-            self.restart(why);
+            self.restart(Wish::Broken(why.to_string()));
         }
     }
 
@@ -847,6 +847,7 @@ impl Instance {
                 child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, place, &self.ctx.caps).map_err(|error| format!("the engine cannot be started: {error}"))
             });
             let was_spawned = spawned.is_ok();
+            let mut ordered = false;
             let outcome = match spawned {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
@@ -859,6 +860,7 @@ impl Instance {
                         live.health_misses = 0;
                     }
                     let outcome = self.watch(&mut spawned, port);
+                    ordered = matches!(outcome, Outcome::Restart(Wish::Ordered));
                     match outcome {
                         Outcome::Exited(_) | Outcome::Restart(_) => self.is_out_of_work(),
                         Outcome::Stop => {}
@@ -880,10 +882,10 @@ impl Instance {
                             }
                         }
                         // It may have been ended by the system before anybody saw more than that it answers no more.
-                        Outcome::Restart(text) => {
+                        Outcome::Restart(wish) => {
                             let how = spawned.place().how(status);
                             self.count_end(how);
-                            if how.is_for_memory() { how.to_string() } else { text }
+                            if how.is_for_memory() { how.to_string() } else { wish.to_string() }
                         }
                     }
                 }
@@ -917,6 +919,9 @@ impl Instance {
                 }
                 continue;
             }
+            if ordered {
+                continue;
+            }
             let now = Instant::now();
             // Only a start that did not come to run for a while counts as a failed start; an app that ran well and was restarted once
             // (a request over its time, a memory limit) begins again with a clean list.
@@ -941,9 +946,18 @@ impl Instance {
                     self.finish(State::Stopped);
                     return;
                 }
-                // The word of somebody who wants a new process ends a pause at once, and it stays until there is one.
-                if self.lock().restart_wanted.is_some() {
-                    thread::sleep(Duration::from_millis(100));
+                let mut live = self.lock();
+                match &live.restart_wanted {
+                    // The next process is the one that he wants.
+                    Some(Wish::Ordered) => {
+                        live.restart_wanted = None;
+                        break;
+                    }
+                    Some(Wish::Broken(_)) => {
+                        drop(live);
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    None => {}
                 }
             }
         }
@@ -1002,8 +1016,8 @@ impl Instance {
                 Err(error) => return Outcome::Exited(format!("the process cannot be watched: {error}")),
             }
             // The word stays until the next process: nobody is sent to this one while it ends.
-            if let Some(why) = self.lock().restart_wanted.clone() {
-                return Outcome::Restart(why);
+            if let Some(wish) = self.lock().restart_wanted.clone() {
+                return Outcome::Restart(wish);
             }
             let now = Instant::now();
             if !ready {
@@ -1021,7 +1035,7 @@ impl Instance {
                     }
                 }
                 if !ready && now >= start_by {
-                    return Outcome::Restart(format!("the health path {} did not answer {:?} within {} seconds", plan.health.path, plan.health.expect, plan.run.limits.start_seconds));
+                    return Outcome::Restart(Wish::Broken(format!("the health path {} did not answer {:?} within {} seconds", plan.health.path, plan.health.expect, plan.run.limits.start_seconds)));
                 }
             } else if now >= next_probe {
                 // A probe waits for its place in the gate, so it never runs beside a job on the database; a busy app is a live app.
@@ -1050,7 +1064,7 @@ impl Instance {
                     }
                     self.lock().health_misses = misses;
                     if misses >= plan.health.fail_after {
-                        return Outcome::Restart(format!("the health check failed {misses} times in a row"));
+                        return Outcome::Restart(Wish::Broken(format!("the health check failed {misses} times in a row")));
                     }
                 }
                 // From the start of this check: one without an answer takes ten seconds, and three of them are to tell soon that the app hangs.
@@ -1086,7 +1100,7 @@ impl Instance {
                             // An app that ran well gives way between two requests, so nobody loses an answer: large pictures fill its memory,
                             // and what it took once it keeps. It is ended at once when it fills up right after its start, or finds no rest.
                             if began.elapsed() < Duration::from_secs(self.ctx.limits.ran_well_seconds) || held >= grace + longest + Duration::from_secs(5) {
-                                return Outcome::Restart(why);
+                                return Outcome::Restart(Wish::Broken(why));
                             }
                             self.start_anew_at_rest(&why, longest);
                         }
@@ -1101,10 +1115,28 @@ impl Instance {
     }
 }
 
+/// Why another process is wanted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// Something is wrong with this one; what.
+    Broken(String),
+    /// A person ordered it.
+    Ordered,
+}
+
+impl std::fmt::Display for Wish {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Wish::Broken(why) => f.write_str(why),
+            Wish::Ordered => f.write_str("a restart was ordered"),
+        }
+    }
+}
+
 enum Outcome {
     Stop,
     Exited(String),
-    Restart(String),
+    Restart(Wish),
 }
 
 #[cfg(test)]

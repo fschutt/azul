@@ -1,4 +1,4 @@
-//! The scenes of the updates of the servers, of "Open .sdt file", and of the start with nothing at all: an owner who has just
+//! The scenes of the updates of the servers, of "Open website file", and of the start with nothing at all: an owner who has just
 //! made the account, with no server, no domain and no person. The machines are the stand-ins of the core crate; every scene is
 //! reached with the acts of the buttons, and what a scene shows is what the window did with them.
 

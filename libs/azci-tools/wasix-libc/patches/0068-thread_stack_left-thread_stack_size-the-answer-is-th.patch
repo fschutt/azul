@@ -1,0 +1,77 @@
+From 72ea312bc72943b65ca38a596b9351f77f7dae44 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 12:15:16 +0100
+Subject: [PATCH 68/69] thread_stack_left, thread_stack_size: the answer is the
+ result
+
+---
+ .../headers/public/wasi/api_wasix.h           | 17 +++++++--------
+ libc-bottom-half/sources/__wasixlibc_real.c   | 21 ++++++++++++-------
+ 2 files changed, 21 insertions(+), 17 deletions(-)
+
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index 386602d..85603e9 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4391,15 +4391,14 @@ __wasi_errno_t __wasi_shm_ctl(
+     __wasi_shmid_ds_t *buf
+ ) __attribute__((__warn_unused_result__));
+ /**
+- * The call stack of the calling thread: the bytes left and all of them. It
+- * is not in the memory of the program, which holds only what has an address:
+- * a deep recursion can end this stack with the other one empty, and that is a
+- * trap. For programs that end a deep recursion themselves. Engine-only.
+- */
+-__wasi_errno_t __wasi_thread_stack(
+-    uint64_t *retptr0,
+-    uint64_t *retptr1
+-) __attribute__((__warn_unused_result__));
++ * The call stack of the calling thread: the bytes left and all of them, or -1.
++ * It is not in the memory of the program, which holds only what has an
++ * address: a deep recursion can end this stack with the other one empty, and
++ * that is a trap. For programs that end a deep recursion themselves.
++ * Engine-only.
++ */
++int64_t __wasi_thread_stack_left(void);
++int64_t __wasi_thread_stack_size(void);
+ /**
+  * Makes the directory behind an open descriptor the current one (fchdir).
+  * NOTDIR for a descriptor that is no directory. Engine-only: not in stock
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 005f19b..1559741 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -591,17 +591,22 @@ __wasi_errno_t __wasi_shm_ctl(
+     return (uint16_t) ret;
+ }
+ 
+-int32_t __imported_wasix_32v1_thread_stack(intptr_t arg0, intptr_t arg1) __attribute__((
++int64_t __imported_wasix_32v1_thread_stack_left(void) __attribute__((
+     __import_module__("wasix_32v1"),
+-    __import_name__("thread_stack")
++    __import_name__("thread_stack_left")
+ ));
+ 
+-__wasi_errno_t __wasi_thread_stack(
+-    uint64_t *retptr0,
+-    uint64_t *retptr1
+-){
+-    int32_t ret = __imported_wasix_32v1_thread_stack((intptr_t) retptr0, (intptr_t) retptr1);
+-    return (uint16_t) ret;
++int64_t __wasi_thread_stack_left(void) {
++    return __imported_wasix_32v1_thread_stack_left();
++}
++
++int64_t __imported_wasix_32v1_thread_stack_size(void) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("thread_stack_size")
++));
++
++int64_t __wasi_thread_stack_size(void) {
++    return __imported_wasix_32v1_thread_stack_size();
+ }
+ 
+ int32_t __imported_wasix_32v1_fd_chdir(int32_t arg0) __attribute__((
+-- 
+2.39.5 (Apple Git-154)
+

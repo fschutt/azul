@@ -266,7 +266,7 @@ struct Made {
 fn files_of(store: &Store, host: &str) -> Vec<PathBuf> {
     let dir = store.relay_dir();
     let secrets = store.proxy_root().join("secrets").join(host);
-    let mut files: Vec<PathBuf> = ["config.toml", CA_FILE, "statements.json", "statements.toml", "statements.text.toml", "disabled.txt", store::SEVERAL].iter().map(|name| dir.join(name)).collect();
+    let mut files: Vec<PathBuf> = ["config.toml", CA_FILE, "statements.json", "statements.toml", "statements.text.toml", "disabled.txt"].iter().map(|name| dir.join(name)).collect();
     if let Ok(cfg) = store::load_config(&dir) {
         files.extend(std::iter::once(cfg.secret_name).chain(cfg.token_secret_name).map(|name| secrets.join(name)));
     }
@@ -277,7 +277,6 @@ fn files_of(store: &Store, host: &str) -> Vec<PathBuf> {
 fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<AuditLog>, String>, shared: &Shared) -> Result<Made, String> {
     let (dir, secrets) = (store.relay_dir(), store.proxy_root().join("secrets"));
     let said = |error: super::backend::RelayError| error.to_string();
-    store::one_address(&dir)?;
     let backend = store::backend_of(&cfg, &secrets, host)?;
     // The list is for the visitors alone: whatever is wrong with it, the app of the site keeps its database.
     let (list, note) = match store::load_allowlist(&dir, cfg.browser_text, cfg.handles_cap) {

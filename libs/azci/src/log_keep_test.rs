@@ -251,7 +251,7 @@ fn a_log_that_is_asked_for_comes_back_or_the_answer_says_why_it_is_gone() {
     let stored = job(&store, Status::Failed, "stored\n", T);
     let policy = Policy::load(&store).0;
     assert_eq!(policy.location, Some(Folder::Disk(kept.clone())), "the location of ci.toml is read");
-    Streamer::with(&store, &stored, policy.clone(), Duration::from_secs(3600)).finish(&stored, true, || Ok(())).expect("the end of the job");
+    Streamer::with(&store, &stored, policy.clone(), Duration::from_secs(3600)).finish(&stored, true, Printed::NotKnown, |_| Ok(())).expect("the end of the job");
     sweep(&store, &policy, T + DAY, 0);
     assert!(!has_log(&stored));
     assert_eq!(bring_back(&store, &stored), Ok(()));
@@ -305,7 +305,7 @@ fn the_streamer_puts_a_growing_log_while_the_job_runs_and_the_whole_log_at_its_e
     assert!(until(|| fs::read_to_string(&there).is_ok_and(|text| text == "first\nsecond\n")), "a log that grew goes again");
     fs::write(running.log_path(), "first\nsecond\nlast\n").expect("the whole log");
     let mut ended = false;
-    stream.finish(&running, false, || {
+    stream.finish(&running, false, Printed::NotKnown, |_| {
         ended = true;
         Ok(())
     })
@@ -315,7 +315,7 @@ fn the_streamer_puts_a_growing_log_while_the_job_runs_and_the_whole_log_at_its_e
     assert!(holds(&running));
     // an end that cannot be recorded is the error of the job
     let other = job(&store, Status::Running, "x\n", 0);
-    let why = Streamer::with(&store, &other, defaults(), Duration::from_secs(3600)).finish(&other, true, || Err("the disk is full".to_string())).expect_err("an error");
+    let why = Streamer::with(&store, &other, defaults(), Duration::from_secs(3600)).finish(&other, true, Printed::NotKnown, |_| Err("the disk is full".to_string())).expect_err("an error");
     assert_eq!(why, "the disk is full");
 }
 
@@ -326,24 +326,24 @@ fn stream_failed_puts_the_log_of_a_failed_job_once_and_stream_none_puts_zero_log
     let copy = |job: &Job| kept.join(format!("logs/{}.log", job.code));
     let policy = kept_in(Folder::Disk(kept.clone()), Stream::Failed);
     let passed = job(&store, Status::Passed, "fine\n", T);
-    Streamer::with(&store, &passed, policy.clone(), Duration::from_millis(20)).finish(&passed, false, || Ok(())).expect("the end");
+    Streamer::with(&store, &passed, policy.clone(), Duration::from_millis(20)).finish(&passed, false, Printed::NotKnown, |_| Ok(())).expect("the end");
     assert!(!copy(&passed).exists());
     let failed = job(&store, Status::Failed, "broken\n", T);
     let stream = Streamer::with(&store, &failed, policy, Duration::from_millis(20));
     thread::sleep(Duration::from_millis(200));
     assert!(!copy(&failed).exists(), "while the job runs its result is open, so the log waits");
-    stream.finish(&failed, true, || Ok(())).expect("the end");
+    stream.finish(&failed, true, Printed::NotKnown, |_| Ok(())).expect("the end");
     assert_eq!(fs::read_to_string(copy(&failed)).expect("the copy"), "broken\n");
     let quiet = job(&store, Status::Failed, "stays here\n", T);
-    Streamer::with(&store, &quiet, kept_in(Folder::Disk(kept.clone()), Stream::None), Duration::from_millis(20)).finish(&quiet, true, || Ok(())).expect("the end");
+    Streamer::with(&store, &quiet, kept_in(Folder::Disk(kept.clone()), Stream::None), Duration::from_millis(20)).finish(&quiet, true, Printed::NotKnown, |_| Ok(())).expect("the end");
     assert!(!copy(&quiet).exists());
     // the classes of the list: the log of a build stays here, the log of a release goes
     let publishers = Policy { kinds: vec![Class::Publisher], ..kept_in(Folder::Disk(kept.clone()), Stream::All) };
     let build = job_of(&store, "cargo build", Status::Failed, "build\n", T);
-    Streamer::with(&store, &build, publishers.clone(), Duration::from_millis(20)).finish(&build, true, || Ok(())).expect("the end");
+    Streamer::with(&store, &build, publishers.clone(), Duration::from_millis(20)).finish(&build, true, Printed::NotKnown, |_| Ok(())).expect("the end");
     assert!(!copy(&build).exists());
     let release = job_of(&store, "cargo publish -p azul-css", Status::Passed, "release\n", T);
-    Streamer::with(&store, &release, publishers, Duration::from_millis(20)).finish(&release, false, || Ok(())).expect("the end");
+    Streamer::with(&store, &release, publishers, Duration::from_millis(20)).finish(&release, false, Printed::NotKnown, |_| Ok(())).expect("the end");
     assert!(copy(&release).is_file());
 }
 
@@ -355,7 +355,7 @@ fn a_copy_that_fails_is_a_line_of_the_log() {
     let blocked = store.root.join("a-file");
     fs::write(&blocked, "x").expect("a file");
     let one = job(&store, Status::Failed, "broken\n", T);
-    Streamer::with(&store, &one, kept_in(Folder::Disk(blocked), Stream::All), Duration::from_secs(3600)).finish(&one, true, || Ok(())).expect("the end of the job");
+    Streamer::with(&store, &one, kept_in(Folder::Disk(blocked), Stream::All), Duration::from_secs(3600)).finish(&one, true, Printed::NotKnown, |_| Ok(())).expect("the end of the job");
     let log = fs::read_to_string(one.log_path()).expect("the log");
     assert!(log.starts_with("broken\nAzCI: the log did not reach the storage location: "), "{log}");
     assert!(!holds(&one));
@@ -382,27 +382,51 @@ fn a_shortened_log_keeps_its_last_lines_and_every_important_line() {
     let one = job(&store, Status::Failed, text, T);
     fs::write(one.dir.join("log.times"), "10 5\n").expect("a time note");
     let words = defaults().important;
-    assert_eq!(shorten(&one, 10, &words).expect("a log that is read"), None, "a log of ten lines keeps ten lines");
+    assert_eq!(shorten(&one, 10, &words, &mut Printed::NotKnown).expect("a log that is read"), None, "a log of ten lines keeps ten lines");
     assert_eq!(fs::read_to_string(one.log_path()).expect("the log"), text);
-    assert_eq!(shorten(&one, 3, &words).expect("a log that is read"), Some((10, 5)));
+    assert_eq!(shorten(&one, 3, &words, &mut Printed::NotKnown).expect("a log that is read"), Some((10, 5)));
     let short = "AzCI: 2 lines left out ([logs] shorten of ci.toml)\nline 3 has an Error\nAzCI: 1 line left out ([logs] shorten of ci.toml)\nline 5 panicked\nAzCI: 2 lines left out ([logs] shorten of ci.toml)\nline 8\nline 9\nline 10\n";
     assert_eq!(fs::read_to_string(one.log_path()).expect("the log"), short);
     assert!(!one.dir.join("log.times").exists(), "the time notes go with the lines");
     assert!(!one.dir.join("log.part").exists());
     // every line before the last ones is important: the log stays as it is
     let errors = job(&store, Status::Failed, "error 1\nerror 2\nlast\n", T);
-    assert_eq!(shorten(&errors, 1, &words).expect("a log that is read"), None);
+    assert_eq!(shorten(&errors, 1, &words, &mut Printed::NotKnown).expect("a log that is read"), None);
     assert_eq!(fs::read_to_string(errors.log_path()).expect("the log"), "error 1\nerror 2\nlast\n");
     assert!(!errors.dir.join("log.part").exists());
     // a last line with no end of line stays the last line
     let open = job(&store, Status::Passed, "a\nb\nc", T);
-    assert_eq!(shorten(&open, 1, &words).expect("a log that is read"), Some((3, 2)));
+    assert_eq!(shorten(&open, 1, &words, &mut Printed::NotKnown).expect("a log that is read"), Some((3, 2)));
     assert_eq!(fs::read_to_string(open.log_path()).expect("the log"), "AzCI: 2 lines left out ([logs] shorten of ci.toml)\nc");
     // a word of the settings keeps its lines too
     let warned = job(&store, Status::Passed, "warning: old\nx\ny\nz\n", T);
     let with_warning: Vec<String> = words.iter().cloned().chain(["warning".to_string()]).collect();
-    assert_eq!(shorten(&warned, 1, &with_warning).expect("a log that is read"), Some((4, 2)));
+    assert_eq!(shorten(&warned, 1, &with_warning, &mut Printed::NotKnown).expect("a log that is read"), Some((4, 2)));
     assert_eq!(fs::read_to_string(warned.log_path()).expect("the log"), "warning: old\nAzCI: 2 lines left out ([logs] shorten of ci.toml)\nz\n");
+}
+
+#[test]
+fn the_part_of_the_log_that_the_program_wrote_moves_with_its_lines_when_the_log_is_shortened() {
+    let store = store("shorten-part");
+    let words = defaults().important;
+    let part_of = |name: &str, before: &str, own: &str, after: &str, keep: u64| {
+        let one = job_of(&store, name, Status::Failed, &format!("{before}{own}{after}"), T);
+        let mut printed = Printed::Between(before.len() as u64, (before.len() + own.len()) as u64);
+        shorten(&one, keep, &words, &mut printed).expect("a log that is read");
+        let log = fs::read_to_string(one.log_path()).expect("the log");
+        let within = printed.within(log.len() as u64);
+        log[within.start as usize..within.end as usize].to_string()
+    };
+    let (before, after) = ("azci: a remark\nazci: another (os error 13)\n", "azci: the step held at most 9 MiB\nazci: the end\n");
+    assert_eq!(part_of("whole", before, "a\nb\n", after, 99), "a\nb\n", "a log that stays as it is");
+    assert_eq!(part_of("last", before, "a\nb\nc\n", after, 3), "c\n");
+    assert_eq!(part_of("important", before, "a\nan error\nb\nc\n", after, 1), "an error\n", "neither the remarks nor the line about a gap");
+    assert_eq!(part_of("nothing", before, "a\nb\n", after, 1), "", "every line of the program is left out");
+    // what nobody noted stays so
+    let one = job(&store, Status::Failed, "a\nb\nc\n", T);
+    let mut printed = Printed::NotKnown;
+    shorten(&one, 1, &words, &mut printed).expect("a log that is read");
+    assert_eq!(printed, Printed::NotKnown);
 }
 
 #[test]
@@ -411,7 +435,7 @@ fn the_end_of_a_job_shortens_its_log_before_the_copy_goes() {
     let kept = store.root.join("kept");
     let one = job(&store, Status::Running, "a\nb\nan error\nc\nd\n", 0);
     let policy = Policy { shorten: 1, ..kept_in(Folder::Disk(kept.clone()), Stream::All) };
-    Streamer::with(&store, &one, policy, Duration::from_secs(3600)).finish(&one, true, || Ok(())).expect("the end of the job");
+    Streamer::with(&store, &one, policy, Duration::from_secs(3600)).finish(&one, true, Printed::NotKnown, |_| Ok(())).expect("the end of the job");
     let short = "AzCI: 2 lines left out ([logs] shorten of ci.toml)\nan error\nAzCI: 1 line left out ([logs] shorten of ci.toml)\nd\n";
     assert_eq!(fs::read_to_string(one.log_path()).expect("the log"), short);
     assert_eq!(fs::read_to_string(kept.join(format!("logs/{}.log", one.code))).expect("the copy"), short);
@@ -457,7 +481,7 @@ fn the_log_of_a_passed_job_that_a_full_drive_did_not_take_stays_as_long_as_a_fai
     let drive = Folder::Drive { program: vec!["sh".to_string(), script.display().to_string()], folder: "ci".to_string() };
     let one = job(&store, Status::Passed, "worth keeping\n", T);
     let policy = kept_in(drive, Stream::All);
-    Streamer::with(&store, &one, policy.clone(), Duration::from_secs(3600)).finish(&one, false, || Ok(())).expect("the end");
+    Streamer::with(&store, &one, policy.clone(), Duration::from_secs(3600)).finish(&one, false, Printed::NotKnown, |_| Ok(())).expect("the end");
     assert!(one.log_tail(3).contains("did not reach the storage location: drive:ci is full"), "{}", one.log_tail(3));
     assert!(crate::kept_places::full_line(&store).is_some_and(|line| line.starts_with("drive:ci was full at")));
     sweep(&store, &policy, T + DAY, 0);

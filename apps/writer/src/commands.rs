@@ -218,6 +218,8 @@ pub fn show_document(st: &mut AppState, doc: DocumentModel) -> bool {
     // the untouched blank document of a new window makes room for the document that replaces it
     if let Some(at) = st.open.iter().position(|d| d.id == doc.id) {
         st.open[at] = doc;
+        // the same document, and perhaps another text
+        st.looked = crate::spelling::Looked::default();
         st.active = at;
         st.drop_drafts();
         st.screen = Screen::Editor;
@@ -652,6 +654,10 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
             st.typography_open = false;
             Update::RefreshDom
         }
+        Command::Spelling => {
+            azul_appkit::spelling::open_menu(&st.spelling, info);
+            Update::DoNothing
+        }
         Command::StylesPane => {
             // one drawer at a time: the styles take the place of the counts
             st.styles_open = st.doc().is_some();
@@ -726,6 +732,7 @@ fn rich_commands(
     if changed {
         doc.touch();
         st.quiet_ticks = 0;
+        crate::spelling::follow(st, info);
     }
     paginate::ensure_when_due(st, info, handle);
     Update::RefreshDom

@@ -556,9 +556,15 @@ fn login_scene(ws: &mut Ws, name: &str) {
         ws.notice = None;
     }
     let file = ws.login.file.clone();
+    // the home folder of the run remembers the accounts of the scenes before: this device knows the one just made, and no other
+    let mut accounts = ws.login.accounts.clone();
+    let others: Vec<String> = accounts.all().map(|known| known.id().to_string()).filter(|id| file.as_ref().is_none_or(|file| file.key_id() != id.as_str())).collect();
+    for id in &others {
+        accounts.forget(id);
+    }
     let step = if name == "login-refused" { Step::Refused(Refusal::OtherKey) } else { Step::Idle };
     let month = month.unwrap_or(if first { LOGIN_MONTH_FIRST } else { LOGIN_MONTH_BACK });
-    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, accounts: ws.login.accounts.clone(), ..LoginUi::default() };
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, accounts, ..LoginUi::default() };
     ws.login_art_tried = false;
     account_scene(ws, name);
 }

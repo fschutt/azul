@@ -44,9 +44,19 @@ pub fn metrics(store: &Store, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The recorder of a run that is about to start: where its numbers go, from `--metrics-to` (default `here`). `None`
-/// when the machine's owner turned the numbers off. A place that was asked for and cannot be used is an error.
+/// The recorder of a run that is about to start ([`open`]), and the line that names it.
 pub fn start(store: &Store, work: Option<&Path>, places: Option<&str>, hidden: Vec<String>) -> Result<Option<Recorder>, String> {
+    let recorder = open(store, work, places, hidden)?;
+    if let Some(recorder) = &recorder {
+        let run = &recorder.run;
+        say(&format!("run {run}: the numbers go to {}; azci report {run}", places.unwrap_or("here")));
+    }
+    Ok(recorder)
+}
+
+/// A recorder: where its numbers go, from `--metrics-to` (default `here`). `None` when the machine's owner turned the numbers off. A place that was
+/// asked for and cannot be used is an error.
+pub fn open(store: &Store, work: Option<&Path>, places: Option<&str>, hidden: Vec<String>) -> Result<Option<Recorder>, String> {
     let config = Config::load(&store.root, work, std::env::var("AZCI_METRICS").ok().as_deref());
     if config.off {
         if places.is_some() {
@@ -61,7 +71,6 @@ pub fn start(store: &Store, work: Option<&Path>, places: Option<&str>, hidden: V
     }
     let run = metrics_flow::new_run_id()?;
     let sinks = metrics_flow::open_places(places.unwrap_or("here"), &run)?;
-    say(&format!("run {run}: the numbers go to {}; azci report {run}", places.unwrap_or("here")));
     Ok(Some(Recorder::new(&run, sinks, hidden, config.pull_s)))
 }
 
@@ -132,6 +141,14 @@ pub(crate) fn load(file: &std::path::Path) -> Result<metrics_report::RunData, St
     Err(format!("{}: this AzCI was built without the metrics database (feature metrics-db)", file.display()))
 }
 
+/// What `azci report` says of a run that has no step with numbers.
+pub(crate) fn without_numbers(data: &metrics_report::RunData) -> String {
+    match data.events.iter().filter(|row| row.event.kind == metrics::Kind::Workaround).count() {
+        0 => format!("run {}: no numbers were recorded", data.run),
+        records => format!("run {}: no numbers were recorded, only {records} workaround records: azci explain {}", data.run, data.run),
+    }
+}
+
 /// `azci report [<run>] [--json] [--html [file.html]] [--runs <folder>]`
 pub fn report(args: &[String]) -> Result<u8, String> {
     let (mut run, mut json, mut html, mut root): (Option<String>, bool, Option<Option<PathBuf>>, Option<PathBuf>) = (None, false, None, None);
@@ -161,7 +178,7 @@ pub fn report(args: &[String]) -> Result<u8, String> {
     if json {
         say(&serde_json::to_string_pretty(&metrics_report::json(&report)).map_err(|e| e.to_string())?);
     } else if report.steps.is_empty() {
-        say(&format!("run {}: no numbers were recorded", report.run));
+        say(&without_numbers(&data));
     } else {
         print!("{}", metrics_report::text(&report));
     }

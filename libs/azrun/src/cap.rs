@@ -102,8 +102,6 @@ pub enum Standing {
     NotMeasured,
     /// In force, and the system refused a group to a process that runs now.
     SomeWithout,
-    /// The unit of the service is from before the caps.
-    OlderUnit,
     /// A person started the runner, not the service manager.
     ByHand,
     /// The kernel has no control groups of version 2.
@@ -115,7 +113,7 @@ pub enum Standing {
 }
 
 impl Standing {
-    pub const ALL: [Standing; 9] = [Standing::InForce, Standing::LittleRoom, Standing::NotMeasured, Standing::SomeWithout, Standing::OlderUnit, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
+    pub const ALL: [Standing; 8] = [Standing::InForce, Standing::LittleRoom, Standing::NotMeasured, Standing::SomeWithout, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
 
     /// The word in the state of the runner.
     #[must_use]
@@ -125,7 +123,6 @@ impl Standing {
             Standing::LittleRoom => "little-room",
             Standing::NotMeasured => "not-measured",
             Standing::SomeWithout => "some-without",
-            Standing::OlderUnit => "older-unit",
             Standing::ByHand => "by-hand",
             Standing::NoGroups => "no-groups",
             Standing::NoController => "no-controller",
@@ -146,7 +143,6 @@ impl Standing {
             Standing::LittleRoom => "in force, with little room: there is so little memory left that an app that takes too much can slow or end another one, too",
             Standing::NotMeasured => "in force: whether there is memory enough for an app that takes too much to end alone cannot be read",
             Standing::SomeWithout => "NOT in force for some processes: the system refused them a control group, and the log of their site says why",
-            Standing::OlderUnit => "NOT in force: the service of the app runner is older than the cap: run azproxy install --runner for it once",
             Standing::ByHand => "not in force: a person started the app runner, not its service",
             Standing::NoGroups => "NOT in force: this system has no control groups of version 2",
             Standing::NoController => "NOT in force: the system does not hand the control of memory to the app runner (Delegate=memory)",
@@ -415,11 +411,9 @@ impl Caps {
     /// processes hands nothing on. Groups that an earlier runner left are removed. The error is what the system said, for the log.
     pub fn take(var: &dyn Fn(&str) -> Option<String>) -> (Caps, Option<io::Error>) {
         let service = room::service();
-        match unit::unit_of(var) {
-            unit::Unit::ByHand => return (Caps::new(Err(Standing::ByHand), service), None),
-            unit::Unit::WithoutNumber => return (Caps::new(Err(Standing::OlderUnit), service), None),
-            unit::Unit::Number(number) if number < unit::CAPS_SINCE => return (Caps::new(Err(Standing::OlderUnit), service), None),
-            unit::Unit::Number(_) => {}
+        match unit::began(var) {
+            unit::Began::ByHand => return (Caps::new(Err(Standing::ByHand), service), None),
+            unit::Began::Service => {}
         }
         let Some(own) = room::own_group() else { return (Caps::new(Err(Standing::NoGroups), service), None) };
         match prepare(&own) {

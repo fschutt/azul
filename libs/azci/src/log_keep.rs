@@ -43,7 +43,7 @@ use std::{
 
 use crate::{
     clock::{iso_time, now_ms},
-    job::{Code, Job, Spec, State, Status, Store},
+    job::{Code, Job, Printed, Spec, State, Status, Store},
     location::Folder,
     mesh::settings::{self, Settings, Stream},
     shell::{self, Shell},
@@ -378,14 +378,15 @@ impl Streamer {
 
     /// The job has ended and nothing writes its log: the log is shortened when the settings say so, `ended` records the end, and the
     /// last copy goes to the storage location. A copy that fails is a line of the log.
-    pub fn finish(mut self, job: &Job, failed: bool, ended: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    /// `printed` is the part of the log that the program wrote; `ended` gets where that part is in the log as it stays.
+    pub fn finish(mut self, job: &Job, failed: bool, mut printed: Printed, ended: impl FnOnce(Printed) -> Result<(), String>) -> Result<(), String> {
         self.halt();
         if self.policy.shorten > 0 {
-            if let Err(why) = shorten(job, self.policy.shorten, &self.policy.important) {
+            if let Err(why) = shorten(job, self.policy.shorten, &self.policy.important, &mut printed) {
                 note_in_log(job, &format!("the log stays whole: {why}"));
             }
         }
-        ended()?;
+        ended(printed)?;
         if let Some(Err(why)) = put_final(&self.store, job, &self.policy, failed) {
             note_in_log(job, &format!("the log did not reach the storage location: {why}"));
         }
@@ -407,7 +408,7 @@ pub fn keep_step(store: &Store, command: &str, log: &Path, exit: Option<i32>, si
     let _ = fs::remove_dir(job.work());
     let _ = crate::private::write(&job.dir.join("work-removed"), "a step of the native lane: its files are in the checkout\n");
     crate::private::create(&job.log_path()).and_then(|mut to| io::copy(&mut from, &mut to)).map_err(|e| format!("the log of the step: {e}"))?;
-    let state = State { status: Status::Failed, exit, signal, full: None, started_ms, ended_ms: now_ms() };
+    let state = State { exit, signal, started_ms, ended_ms: now_ms(), ..State::new(Status::Failed) };
     job.write_state(&state).map_err(|e| format!("the state of the log of the step: {e}"))?;
     let policy = Policy::load(store).0;
     if let Some(Err(why)) = put_final(store, &job, &policy, true) {
@@ -432,8 +433,8 @@ fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> 
 
 /// Shortens the log of a finished job to its last `keep` lines and every important line before them. A line in the place of the lines
 /// that were left out says how many they were. The answer is the lines the log had and the lines that were left out; `None` when the log
-/// stays as it is. The time notes of the log go with the lines.
-pub fn shorten(job: &Job, keep: u64, words: &[String]) -> io::Result<Option<(u64, u64)>> {
+/// stays as it is. The time notes of the log go with the lines. `printed`, the part of the log that the program wrote, moves with its lines.
+pub fn shorten(job: &Job, keep: u64, words: &[String], printed: &mut Printed) -> io::Result<Option<(u64, u64)>> {
     let path = job.log_path();
     let mut line = Vec::new();
     let mut total = 0u64;
@@ -449,21 +450,40 @@ pub fn shorten(job: &Job, keep: u64, words: &[String]) -> io::Result<Option<(u64
     let mut out = io::BufWriter::new(crate::private::create(&part)?);
     let mut reader = BufReader::new(fs::File::open(&path)?);
     let (mut index, mut gap, mut left, mut at_line_start) = (0u64, 0u64, 0u64, true);
+    // where the line begins, and how many bytes of the shorter log are written
+    let (mut at, mut written) = (0u64, 0u64);
+    let old = match printed {
+        Printed::Between(from, to) => Some((*from, *to)),
+        Printed::NotKnown | Printed::NotStarted(_) => None,
+    };
+    let (mut from, mut to) = (None, None);
     while next_line(&mut reader, &mut line)? {
         if index >= first_kept || is_important(&line, words) {
+            // the line about a gap is azci's: it is no first line of the program, and no last one
+            if old.is_some_and(|(_, old)| at >= old) {
+                to.get_or_insert(written);
+            }
             if gap > 0 {
                 if !at_line_start {
                     out.write_all(b"\n")?;
+                    written += 1;
                 }
-                writeln!(out, "AzCI: {gap} {} left out ([logs] shorten of ci.toml)", if gap == 1 { "line" } else { "lines" })?;
+                let told = format!("AzCI: {gap} {} left out ([logs] shorten of ci.toml)\n", if gap == 1 { "line" } else { "lines" });
+                out.write_all(told.as_bytes())?;
+                written += told.len() as u64;
                 gap = 0;
             }
+            if old.is_some_and(|(old, _)| at >= old) {
+                from.get_or_insert(written);
+            }
             out.write_all(&line)?;
+            written += line.len() as u64;
             at_line_start = line.ends_with(b"\n");
         } else {
             gap += 1;
             left += 1;
         }
+        at += line.len() as u64;
         index += 1;
     }
     out.flush()?;
@@ -474,6 +494,9 @@ pub fn shorten(job: &Job, keep: u64, words: &[String]) -> io::Result<Option<(u64
     }
     fs::rename(&part, &path)?;
     let _ = fs::remove_file(job.dir.join("log.times"));
+    if old.is_some() {
+        *printed = Printed::Between(from.unwrap_or(written), to.unwrap_or(written));
+    }
     Ok(Some((total, left)))
 }
 

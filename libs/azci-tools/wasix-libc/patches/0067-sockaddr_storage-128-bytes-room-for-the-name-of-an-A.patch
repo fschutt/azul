@@ -1,0 +1,53 @@
+From f6896505a8e6882d26d044090554cfca66ad678b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 11:49:29 +0100
+Subject: [PATCH 67/69] sockaddr_storage: 128 bytes, room for the name of an
+ AF_UNIX socket
+
+It had 48 bytes and struct sockaddr_un has 112, so a program that kept an
+address in a sockaddr_storage wrote 64 bytes over what lay behind it.
+PostgreSQL's libpq did, and broke its heap.
+---
+ libc-bottom-half/cloudlibc/src/libc/sys/socket/socket_impl.h | 3 +++
+ libc-bottom-half/headers/public/__struct_sockaddr_storage.h  | 4 +++-
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/libc-bottom-half/cloudlibc/src/libc/sys/socket/socket_impl.h b/libc-bottom-half/cloudlibc/src/libc/sys/socket/socket_impl.h
+index 7b1a366..255991b 100644
+--- a/libc-bottom-half/cloudlibc/src/libc/sys/socket/socket_impl.h
++++ b/libc-bottom-half/cloudlibc/src/libc/sys/socket/socket_impl.h
+@@ -7,6 +7,7 @@
+ 
+ #include <sys/socket.h>
+ #include <sys/un.h>
++#include <sys/un.h>
+ 
+ #include <netinet/in.h>
+ 
+@@ -19,6 +20,8 @@ static_assert(sizeof(struct sockaddr_storage) >= sizeof(struct sockaddr),
+               "struct sockaddr_storage too small");
+ static_assert(alignof(struct sockaddr_storage) == alignof(struct sockaddr),
+               "struct sockaddr alignment incorrect");
++static_assert(sizeof(struct sockaddr_storage) >= sizeof(struct sockaddr_un),
++              "struct sockaddr_storage too small");
+ static_assert(sizeof(struct sockaddr_storage) >= sizeof(struct sockaddr_in),
+               "struct sockaddr_storage too small");
+ static_assert(alignof(struct sockaddr_storage) == alignof(struct sockaddr_in),
+diff --git a/libc-bottom-half/headers/public/__struct_sockaddr_storage.h b/libc-bottom-half/headers/public/__struct_sockaddr_storage.h
+index b4ebad2..d5f642c 100644
+--- a/libc-bottom-half/headers/public/__struct_sockaddr_storage.h
++++ b/libc-bottom-half/headers/public/__struct_sockaddr_storage.h
+@@ -5,7 +5,9 @@
+ 
+ struct sockaddr_storage {
+     __attribute__((aligned(__BIGGEST_ALIGNMENT__))) sa_family_t ss_family;
+-    char __ss_data[32];
++    // 128 bytes in all, as on Linux: it has to hold every address, and
++    // struct sockaddr_un is the longest.
++    char __ss_data[128 - sizeof(sa_family_t)];
+ };
+ 
+ #endif
+-- 
+2.39.5 (Apple Git-154)
+

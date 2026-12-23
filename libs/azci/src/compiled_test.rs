@@ -106,18 +106,18 @@ impl Fixture {
         let mut said = Vec::new();
         let set = patch_set();
         let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: false, guard };
-        let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut Vec::new());
+        let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut Modules::default());
         (done, said)
     }
 
     /// [`Fixture::put`] for an engine that never works on the stored file.
-    fn put_keeping(&self, setup: &Setup, machine: &Machine) -> (Result<(), String>, Vec<String>, Vec<Kept>) {
+    fn put_keeping(&self, setup: &Setup, machine: &Machine) -> (Result<(), String>, Vec<String>, Modules) {
         let mut said = Vec::new();
-        let mut kept = Vec::new();
+        let mut modules = Modules::default();
         let set = patch_set();
         let on = Place { store: &self.store, setup, machine, cache: &self.cache, patch_set: &set, keep: true, guard: &Guard::off() };
-        let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut kept);
-        (done, said, kept)
+        let done = put_in(&on, &self.used, &mut |line| said.push(line), &mut modules);
+        (done, said, modules)
     }
 
     fn file(&self) -> PathBuf {
@@ -126,7 +126,7 @@ impl Fixture {
 
     /// The file of the engine for the module with this sha256.
     fn file_of(&self, sha256: &str) -> PathBuf {
-        self.cache.join("compiled").join("cranelift-opts-rkyv-v25").join(format!("{sha256}.bin"))
+        self.cache.join("compiled").join("cranelift-opts-unwind644e69365d6edcac-rkyv-v26").join(format!("{sha256}.bin"))
     }
 }
 
@@ -151,7 +151,7 @@ fn wasmer_keeps_its_cache_where_the_variables_say_and_else_in_the_home_folder() 
 #[test]
 fn the_file_of_the_engine_is_named_by_the_sha256_of_the_module_in_upper_case() {
     let file = module_file(Path::new("/c"), &MODULE_SHA256.to_ascii_lowercase());
-    assert_eq!(file, PathBuf::from(format!("/c/compiled/cranelift-opts-rkyv-v25/{MODULE_SHA256}.bin")));
+    assert_eq!(file, PathBuf::from(format!("/c/compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v26/{MODULE_SHA256}.bin")));
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn a_compiled_module_of_the_store_is_put_where_the_engine_looks_and_a_file_that_
 fn an_engine_that_keeps_the_stored_file_gets_a_link_and_the_stored_file_stays_in_the_store() {
     let fixture = Fixture::new("keep", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
     let machine = Machine::new(X86, &flags(V3)).unwrap();
-    let (done, said, kept) = fixture.put_keeping(&fixture.setup(true), &machine);
+    let (done, said, Modules { kept, .. }) = fixture.put_keeping(&fixture.setup(true), &machine);
     done.unwrap();
     assert_eq!(said, [format!("program: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")]);
     let stored = fixture.store.root.join("artifacts/blobs").join(fixture.artifact_digest.replace(':', "-"));
@@ -196,10 +196,10 @@ fn an_engine_that_keeps_the_stored_file_gets_a_link_and_the_stored_file_stays_in
     assert_eq!(fs::read(&stored).unwrap(), ARTIFACT);
     assert_eq!(kept[0].check().len(), 1);
     // a second start does not put it again: the file of the engine is there
-    let (done, said, kept) = fixture.put_keeping(&fixture.setup(true), &machine);
+    let (done, said, modules) = fixture.put_keeping(&fixture.setup(true), &machine);
     done.unwrap();
     assert_eq!(said, ["program: the cache of Wasmer has it"]);
-    assert!(kept.is_empty());
+    assert!(modules.kept.is_empty() && modules.after().is_empty());
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn a_machine_of_another_target_or_without_the_baseline_gets_none_and_compiles_th
     for (name, machine, target) in [("arm", arm, ARM), ("old", old_x86, X86)] {
         let (done, said) = fixture.put(&setup, &machine);
         done.unwrap();
-        assert_eq!(said, [format!("program: the store has no compiled module for {target}: it is compiled here")], "{name}");
+        assert_eq!(said, [format!("program: the store has no compiled module for {target}: the engine compiles it when it first starts")], "{name}");
         assert!(!fixture.file().exists(), "{name}");
     }
 }
@@ -244,7 +244,7 @@ fn a_cpu_with_avx_and_not_the_rest_of_x86_64_v3_gets_no_file_and_a_file_that_is_
     assert_eq!(sandy.baselines, ["x86-64-v2"], "it runs v2, and the store of this test has a row of v3 only");
     let (done, said) = fixture.put(&setup, &sandy);
     done.unwrap();
-    assert_eq!(said, [format!("program: the store has no compiled module for {X86}: it is compiled here")]);
+    assert_eq!(said, [format!("program: the store has no compiled module for {X86}: the engine compiles it when it first starts")]);
     assert!(!fixture.file().exists());
     // a file of the engine that is already there is not touched, whatever the machine
     fs::create_dir_all(fixture.file().parent().unwrap()).unwrap();
@@ -287,7 +287,7 @@ fn a_store_of_the_users_that_fails_is_an_error_and_the_master_that_fails_is_said
             done.unwrap();
             let last = said.last().unwrap();
             assert!(last.starts_with("program: no compiled module ("), "{last}");
-            assert!(last.ends_with("it is compiled here"), "{last}");
+            assert!(last.ends_with("the engine compiles it when it first starts"), "{last}");
         }
     }
 }
@@ -296,16 +296,17 @@ fn a_store_of_the_users_that_fails_is_an_error_and_the_master_that_fails_is_said
 fn a_wasmer_without_a_patch_set_is_said_for_a_program_and_for_a_package_and_another_engine_gets_none() {
     let fixture = Fixture::new("skip", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
     let package = Used { package: true, ..fixture.used.clone() };
+    let mut modules = Modules::default();
     for used in [&fixture.used, &package] {
         // a Wasmer that is not the one of the store: nobody is asked
         let mut said = Vec::new();
-        put(&fixture.store, &crate::engine::WasmerChild::new("/wasmer"), Engine::Cranelift, used, &mut |line| said.push(line)).unwrap();
+        put(&fixture.store, &crate::engine::WasmerChild::new("/wasmer"), Engine::Cranelift, used, &mut modules, &mut |line| said.push(line)).unwrap();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("program: no compiled module is looked up: this Wasmer is not a build of the tool store"), "{}", said[0]);
         // the folder is the one of Cranelift: a job on another engine gets no file
         for engine in [Engine::Singlepass, Engine::Llvm] {
             let mut said = Vec::new();
-            put(&fixture.store, &crate::engine::WasmerChild::new("/wasmer"), engine, used, &mut |line| said.push(line)).unwrap();
+            put(&fixture.store, &crate::engine::WasmerChild::new("/wasmer"), engine, used, &mut modules, &mut |line| said.push(line)).unwrap();
             let line = format!(
                 "program: no compiled module is looked up: the modules of the store are those of Cranelift, and this job runs on {}",
                 engine.name()
@@ -314,6 +315,7 @@ fn a_wasmer_without_a_patch_set_is_said_for_a_program_and_for_a_package_and_anot
         }
     }
     assert!(!fixture.file().exists());
+    assert_eq!(modules.after(), Vec::<String>::new(), "nobody looked for a module, so none is told as compiled");
 }
 
 /// What the engine compiled of the two atoms of `testdata/two-atoms.webc`, in the bytes of the tests.
@@ -340,7 +342,7 @@ fn placed(atom: &str) -> String {
 }
 
 fn none(atom: &str) -> String {
-    format!("pair:{atom}: the store has no compiled module for {X86}: it is compiled here")
+    format!("pair:{atom}: the store has no compiled module for {X86}: the engine compiles it when it first starts")
 }
 
 #[test]
@@ -390,12 +392,30 @@ fn the_atoms_of_a_package_are_read_once_and_the_lines_stay_the_same() {
     let fixture = pair("once", &[]);
     let (done, first) = fixture.put(&fixture.setup(true), &x86());
     done.unwrap();
-    assert_eq!(first, [none("first"), none("second")]);
+    assert_eq!(first, [format!("pair: the store has no compiled module for {X86}, for 2 of its 2 programs: the engine compiles each when it first starts")]);
     // the file of the package is not read a second time
     fs::write(tool_use::blob(&fixture.store, &fixture.used), b"not a package any more").unwrap();
     let (done, second) = fixture.put(&fixture.setup(true), &x86());
     done.unwrap();
     assert_eq!(second, first);
+}
+
+#[test]
+fn a_program_is_told_as_compiled_when_the_engine_compiled_it_and_one_that_the_job_did_not_start_is_not() {
+    let fixture = pair("after", &[]);
+    let (done, said, modules) = fixture.put_keeping(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert!(!said.iter().any(|line| line.contains(COMPILED)), "nothing is compiled before the job: {said:?}");
+    assert!(modules.after().is_empty(), "the job started no program of the package");
+    // the job starts the second one, and the engine writes its file
+    fs::create_dir_all(fixture.file_of(SECOND_KEY).parent().unwrap()).unwrap();
+    fs::write(fixture.file_of(SECOND_KEY), b"the engine's own compile").unwrap();
+    assert_eq!(modules.after(), ["pair:second: the engine compiled it"]);
+    // in the next job it is there, and nothing is compiled
+    let (done, said, modules) = fixture.put_keeping(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(said, ["pair:second: the cache of Wasmer has it".to_string(), none("first")]);
+    assert!(modules.after().is_empty());
 }
 
 #[test]
@@ -476,7 +496,7 @@ fn a_module_that_the_list_lacks_is_compiled_here_and_the_cache_of_wasmer_stays_e
     let (setup, guard) = judged(&fixture, &release, vec![module_line("x86-64-v2", &fixture.artifact_digest)], 200);
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
-    assert_eq!(said, [format!("program: no compiled module (the signed list (serial 7) lacks a compiled module for {X86}, cpu x86-64-v3): it is compiled here")]);
+    assert_eq!(said, [format!("program: no compiled module (the signed list (serial 7) lacks a compiled module for {X86}, cpu x86-64-v3): the engine compiles it when it first starts")]);
     println!("diagnostic: {}", said[0]);
     assert!(!fixture.file().exists(), "the cache of Wasmer holds a file");
     assert!(!setup.cache.exists(), "the row was copied into the cache of tools");
@@ -492,7 +512,7 @@ fn a_row_with_another_digest_than_its_line_is_refused_with_the_digest_of_the_row
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
     let short: String = fixture.artifact_digest.chars().take(15).collect();
-    assert_eq!(said, [format!("program: no compiled module (the store row {short} is absent from the signed list (serial 7)): it is compiled here")]);
+    assert_eq!(said, [format!("program: no compiled module (the store row {short} is absent from the signed list (serial 7)): the engine compiles it when it first starts")]);
     println!("diagnostic: {}", said[0]);
     assert!(!fixture.file().exists());
 }
@@ -507,7 +527,7 @@ fn an_unverified_list_leaves_every_module_to_the_local_compile() {
     let guard = Guard::kept(&setup.cache, Ok(release.verify_keys()), 200, 30);
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
-    assert_eq!(said, ["program: no compiled module (the signed list of the tool store is absent from this machine): it is compiled here"]);
+    assert_eq!(said, ["program: no compiled module (the signed list of the tool store is absent from this machine): the engine compiles it when it first starts"]);
     // a list that another key signed
     let other = Signing::generate().unwrap();
     keep_signed(&setup.cache, &other, &List { serial: 7, issued_s: 100, tools: Vec::new(), modules: vec![module_line("x86-64-v3", &fixture.artifact_digest)] }).unwrap();
@@ -533,7 +553,7 @@ fn a_node_folder_that_holds_a_secrets_store_compiles_locally_until_a_list_verifi
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
     println!("diagnostic: {}", said[0]);
-    assert_eq!(said, ["program: no compiled module (the signed list of the tool store is absent from this machine): it is compiled here"]);
+    assert_eq!(said, ["program: no compiled module (the signed list of the tool store is absent from this machine): the engine compiles it when it first starts"]);
     assert!(!fixture.file().exists());
     // the first list that verifies moves the machine to signed modules
     keep_signed(&setup.cache, &release, &List { serial: 7, issued_s: 100, tools: Vec::new(), modules: vec![module_line("x86-64-v3", &fixture.artifact_digest)] }).unwrap();
@@ -555,7 +575,7 @@ fn a_list_issued_over_the_days_ago_gives_its_modules_up() {
     let (setup, guard) = judged(&fixture, &release, vec![module_line("x86-64-v3", &fixture.artifact_digest)], 100 + 31 * 86_400);
     let (done, said) = fixture.put_judged(&setup, &machine, &guard);
     done.unwrap();
-    assert_eq!(said, ["program: no compiled module (the signed list (serial 7) was issued 31 days ago, and a list of 30 days is used for modules): it is compiled here"]);
+    assert_eq!(said, ["program: no compiled module (the signed list (serial 7) was issued 31 days ago, and a list of 30 days is used for modules): the engine compiles it when it first starts"]);
     assert!(!fixture.file().exists());
 }
 

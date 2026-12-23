@@ -467,7 +467,7 @@
       {
         "op": "assert_response",
         "path": "result.sheet",
-        "equals": "page-connect-domain"
+        "equals": "page-connect"
       },
       {
         "op": "assert_exists",

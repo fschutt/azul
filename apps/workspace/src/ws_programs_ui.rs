@@ -160,6 +160,9 @@ pub(crate) fn sheet(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &Ref
             if let Some(port) = installed.answers_on {
                 rows.push(muted(&t_args("azworkspace-program-port", &[("port", Arg::from(usize::from(port)))])));
             }
+            if let Some(why) = &installed.in_the_way {
+                rows.push(plain(why).with_id("workspace-program-in-the-way"));
+            }
             match &run.joined {
                 Some(name) if model.networks_shown(program.network_kind()) => rows.push(muted(&t_args("azworkspace-program-joined", &[("name", Arg::from(name.as_str()))]))),
                 Some(_) => rows.push(muted(&t(if program == Program::Azproxy { "azworkspace-program-ready-azproxy" } else { "azworkspace-program-ready-azci" }))),

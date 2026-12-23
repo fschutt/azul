@@ -386,7 +386,7 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
     let started = Instant::now();
     let (relay_dir, secrets) = (Store::new(root).site(host).map(|site| site.relay_dir()).unwrap_or_default(), root.join("secrets"));
     let checked = |backend: BackendConfig| super::check_pool(&backend).and_then(|pool| pool.check().map(|()| pool)).map_err(|error| error.to_string());
-    let result = store::one_address(&relay_dir).and_then(|()| store::backend_of(cfg, &secrets, host)).and_then(checked);
+    let result = store::backend_of(cfg, &secrets, host).and_then(checked);
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (mut failing, mut left) = (Vec::new(), Vec::new());
     let (mut note, mut against, mut translations) = (None, None, Vec::new());
@@ -461,11 +461,9 @@ fn failing_json(health: &Health) -> Vec<Value> {
 /// call that was cut short finds the names again. The statements and the audit log stay.
 fn unbind(root: &Path, relay_dir: &Path, host: &str) -> Result<bool, Failure> {
     let secrets = root.join("secrets").join(host);
-    // What a version of before kept about several servers goes too: with it left behind the next database would not be used ([`store::one_address`]).
-    let several = [store::SEVERAL, "nodes.json"].map(|name| relay_dir.join(name));
     let named = store::secrets_named(relay_dir);
     let secret_files = named.names.into_iter().chain([APP_SECRET.to_string()]).map(|name| secrets.join(name));
-    let files = several.into_iter().chain(secret_files).chain([relay_dir.join(CA_FILE), relay_dir.join("config.toml")]);
+    let files = secret_files.chain([relay_dir.join(CA_FILE), relay_dir.join("config.toml")]);
     for file in files {
         match std::fs::remove_file(&file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&file.display().to_string(), &error)),
@@ -689,7 +687,6 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
         "bind" => {
             let first = store::fs_missing(&relay_dir.join("config.toml"));
             let (cfg, authority) = bind(parsed, env, &relay_dir, host)?;
-            store::one_address(&relay_dir).map_err(refused)?;
             if let Some(pem) = authority {
                 perm::make_private_dir(&relay_dir)?;
                 perm::write_file(&relay_dir.join(CA_FILE), &pem, 0o600, true)?;

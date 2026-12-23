@@ -32,7 +32,7 @@ fn an_image_of_another_registry_is_not_the_image_of_the_table() {
     assert!(table.row(&image("python:3")).is_ok() && table.row(&image("docker.io/python")).is_ok());
     let why = table.row(&image("registry.example.org/python")).unwrap_err();
     assert_eq!(why, "no tools of the store stand in for the image registry.example.org/python (images in azci.json names them)");
-    assert!(table.row(&image("postgres:17")).unwrap_err().contains("no PostgreSQL server yet"));
+    assert!(table.row(&image("pgvector/pgvector:pg17")).unwrap_err().contains("no PostgreSQL with this extension") && table.row(&image("postgres:17")).is_ok());
 }
 
 #[test]

@@ -1,0 +1,118 @@
+fix(wasix): a killed child with two threads is not told as ended with 0
+
+A thread that a signal ends says so when the files of its process are closed (b23866b3d4).
+Of two threads one closes them; the main thread of a forked child found that done, let its
+handle go, and that said 'ended with 0': waitpid saw a program that had passed, 3 times of 12.
+The other threads wait now until the first has said how the process ended, the child of a
+fork says its own end, and a thread that a signal ends never counts as ended well.
+
+Fork branch ci-wip/azci-engine-24 at 488863056b05, commits af08d00, 4888630.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after fork-where-asked.patch.
+
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 3d7e78b..b198746 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -810,7 +810,14 @@ impl Drop for WasiThreadHandleProtected {
+                         "the host thread that ran WASIX thread {id} panicked"
+                     ))))
+                 } else {
+-                    Ok(Errno::Success.into())
++                    // A thread that a signal ends has not ended well, also when nobody
++                    // said so before its handle went.
++                    let ends_with = *ctrl
++                        .state
++                        .ends_with
++                        .lock()
++                        .unwrap_or_else(|poisoned| poisoned.into_inner());
++                    Ok(ends_with.unwrap_or_else(|| Errno::Success.into()))
+                 };
+                 ctrl.set_status_finished(status);
+             }
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 48a322f..a265ffc 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -1470,6 +1470,13 @@ impl WasiEnv {
+                     process.terminate(process_exit_code);
+                     process.signal_process(Signal::Sigquit);
+                     process.disable_atomics();
++                } else {
++                    // Another thread closes the files and then says how the process ended.
++                    // Until then it has not ended, and this thread must not say it has.
++                    tokio::select! {
++                        _ = timeout => {},
++                        _ = process.join() => {}
++                    }
+                 }
+             })
+         } else {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+index 70e612f..6b05d0c 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+@@ -537,6 +537,7 @@ fn run<M: MemorySize>(
+ 
+     // Clean up the environment and return the result
+     ctx.on_exit((&mut store), Some(ret));
++    child_handle.set_status_finished(Ok(ret));
+ 
+     // We drop the handle at the last moment which will close the thread
+     drop(child_handle);
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c b/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c
+new file mode 100644
+index 0000000..5edac67
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c
+@@ -0,0 +1,51 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: ok
++
++// A child of a fork that has two threads and is killed: its parent is told that a signal
++// ended it, whichever of the threads ends first. One closes the files of the process, the
++// other must not say "ended with 0" meanwhile.
++#include <pthread.h>
++#include <signal.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#define CHILDREN 24
++// The closing of the files takes a moment then, in which the other thread ends.
++#define FILES 4000
++
++static int computes;
++
++static void *go_on(void *unused) {
++  (void)unused;
++  for (volatile unsigned long i = 0;; i++)
++    if (!computes) usleep(1000);
++}
++
++int main(void) {
++  int bad = 0;
++  for (int i = 0; i < FILES; i++)
++    if (dup(0) < 0) return 2;
++  for (computes = 0; computes < 2; computes++) {
++    pid_t child[CHILDREN];
++    for (int i = 0; i < CHILDREN; i++) {
++      if (!(child[i] = fork())) {
++        pthread_t thread;
++        if (pthread_create(&thread, NULL, go_on, NULL)) _exit(3);
++        go_on(NULL);
++      }
++    }
++    usleep(500000);
++    for (int i = 0; i < CHILDREN; i++) kill(child[i], SIGKILL);
++    for (int i = 0; i < CHILDREN; i++) {
++      int status = 0;
++      pid_t ended = waitpid(child[i], &status, 0);
++      if (ended != child[i] || !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL)
++        bad++, printf("child %d, computes %d: waitpid %d, status %x\n", i, computes, (int)ended, status);
++    }
++  }
++  if (bad) return 1;
++  printf("ok");
++  return 0;
++}

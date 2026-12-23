@@ -31,7 +31,7 @@ use crate::{
     end::{Cause, Full},
     follow::{self, StepLine},
     git,
-    job::{Job, Spec, State, Status, Store},
+    job::{Job, Printed, Spec, State, Status, Store},
     job_run::{self, StepReport},
     native_linux, nodejs, own_box,
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
@@ -1355,7 +1355,11 @@ pub fn supervise(store: &Store, job: &Job) -> native_linux::Done {
         crate::ci_log::line(job, &why.to_string());
         why.into()
     });
-    let done = |status, exit, signal, full| native_linux::Done { status, exit, signal, full, why: end.stopped().unwrap_or_default() };
+    let printed = match &end {
+        BoxEnd::NotStarted(why) => Printed::NotStarted(why.to_string()),
+        BoxEnd::Passed | BoxEnd::Limit(_) | BoxEnd::Code(_) | BoxEnd::NoAnswer(_) | BoxEnd::Signal(_) | BoxEnd::Cancelled => Printed::NotKnown,
+    };
+    let done = |status, exit, signal, full| native_linux::Done { status, exit, signal, full, why: end.stopped().unwrap_or_default(), printed: printed.clone() };
     match &end {
         BoxEnd::Passed => done(Status::Passed, end.exit(), None, None),
         BoxEnd::Limit(Limit::Memory { megabytes }) => done(Status::Failed, None, None, Some(Full::Memory(*megabytes))),

@@ -132,7 +132,7 @@ pub(crate) fn heading_help(text: &str, help: &str) -> Dom {
 #[must_use]
 pub(crate) fn asked_dns() -> Dom {
     let servers = azworkspace_core::dns::MicroDns::default().servers.join(", ");
-    muted(&t_args("azworkspace-dns-asked", &[("servers", Arg::from(servers))]))
+    muted(&t_args("azworkspace-dns-asked", &[("servers", Arg::from(servers))])).with_id("workspace-dns-asked")
 }
 
 /// A line of small, quiet words.

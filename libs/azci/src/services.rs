@@ -102,8 +102,8 @@ struct Kind {
     /// The first number of the version that a tag names when it asks for this one.
     major: &'static str,
     port: u16,
-    /// Why the package cannot be a service yet; everything else of the row is ready for the day when it can.
-    not_yet: Option<&'static str>,
+    /// What is another thing here than in the image, in the words of the log.
+    differs: &'static str,
     script: fn(&Service) -> Result<String, String>,
     #[cfg(unix)]
     answers: fn(&mut std::os::unix::net::UnixStream) -> bool,
@@ -115,7 +115,7 @@ static KINDS: [Kind; 2] = [Kind {
     title: "Valkey 9.2",
     major: "9",
     port: 6379,
-    not_yet: None,
+    differs: "",
     script: valkey,
     #[cfg(unix)]
     answers: valkey_answers,
@@ -125,7 +125,7 @@ static KINDS: [Kind; 2] = [Kind {
     title: "PostgreSQL 18",
     major: "18",
     port: 5432,
-    not_yet: Some("the PostgreSQL of the tool store takes one user at a time and listens nowhere"),
+    differs: "; it sorts text by code point, not by the rules of a language",
     script: postgres,
     #[cfg(unix)]
     answers: postgres_answers,
@@ -158,7 +158,8 @@ fn valkey_answers(stream: &mut std::os::unix::net::UnixStream) -> bool {
     stream.write_all(b"PING\r\n").is_ok() && stream.read_exact(&mut answer).is_ok() && (answer == *b"+PONG\r\n" || answer.starts_with(b"-NOAUTH"))
 }
 
-/// What the entrypoint of the image does: a cluster with its user and its database, and then the server.
+/// What the entrypoint of the image does: a cluster with its user and its database, and then the server. The guest has no rules of a language,
+/// so the locale is the one that PostgreSQL brings itself: upper and lower know every letter, and text sorts by code point.
 fn postgres(service: &Service) -> Result<String, String> {
     let given = |names: [&str; 2]| names.iter().find_map(|name| service.env(name)).filter(|text| !text.is_empty());
     let user = given(["POSTGRES_USER", "POSTGRESQL_USERNAME"]).unwrap_or("postgres");
@@ -175,9 +176,10 @@ fn postgres(service: &Service) -> Result<String, String> {
     let quote = crate::shell::quote;
     let create = format!("CREATE DATABASE \"{}\";", database.replace('"', "\"\""));
     let mut lines = vec!["set -e".to_string(), "export PGDATA=/tmp/pgdata".to_string(), format!("printf %s {} > /tmp/pw", quote(password.unwrap_or("none")))];
-    lines.push(format!("initdb -U {} --pwfile=/tmp/pw -A trust --no-sync --locale=C -E UTF8 {more} -D \"$PGDATA\"", quote(user)));
+    lines.push(format!("initdb -U {} --pwfile=/tmp/pw -A trust --no-sync --locale=C --locale-provider=builtin --builtin-locale=C.UTF-8 -E UTF8 {more} -D \"$PGDATA\"", quote(user)));
     // in the place of the lines of initdb, which let every address of the loopback in without a password
-    let method = if trusts { "trust" } else { "scram-sha-256" };
+    // `md5` takes the password as it is kept: by SCRAM, or as MD5 where POSTGRES_INITDB_ARGS asks for that
+    let method = if trusts { "trust" } else { "md5" };
     lines.push(format!("printf 'local all all trust\\nhost all all all {method}\\n' > \"$PGDATA/pg_hba.conf\""));
     if database != "postgres" {
         lines.push(format!("printf '%s\\n' {} | postgres --single -j -D \"$PGDATA\" postgres", quote(&create)));
@@ -186,7 +188,7 @@ fn postgres(service: &Service) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-/// Asks for a session. While the server starts or reads its log again it says 57P03.
+/// Asks for a session: a server that takes one asks for the password or lets the user in. While it starts or reads its log again it says 57P03.
 #[cfg(unix)]
 fn postgres_answers(stream: &mut std::os::unix::net::UnixStream) -> bool {
     use std::io::{Read, Write};
@@ -194,10 +196,8 @@ fn postgres_answers(stream: &mut std::os::unix::net::UnixStream) -> bool {
     let mut asked = Vec::from((words.len() as u32 + 8).to_be_bytes());
     asked.extend(196_608u32.to_be_bytes());
     asked.extend(words);
-    let mut answer = [0u8; 256];
-    let Some(got) = stream.write_all(&asked).ok().and_then(|()| stream.read(&mut answer).ok()) else { return false };
-    let answer = &answer[..got];
-    answer.first() == Some(&b'R') || (answer.first() == Some(&b'E') && !answer.windows(5).any(|word| word == b"57P03"))
+    let mut answer = [0u8; 1];
+    stream.write_all(&asked).is_ok() && stream.read_exact(&mut answer).is_ok() && answer == *b"R"
 }
 
 fn kind_of(service: &Service) -> Result<(&'static Kind, Image), String> {
@@ -205,10 +205,7 @@ fn kind_of(service: &Service) -> Result<(&'static Kind, Image), String> {
     let image = Image::parse(&service.image).map_err(named)?;
     let name = image.name.strip_prefix("library/").unwrap_or(&image.name).to_string();
     if let Some(kind) = KINDS.iter().find(|kind| kind.images.contains(&name.as_str())) {
-        return match kind.not_yet {
-            Some(why) => Err(named(why.to_string())),
-            None => Ok((kind, image)),
-        };
+        return Ok((kind, image));
     }
     let known = NOT_YET.iter().find(|(names, _)| names.iter().any(|known| known.strip_suffix('*').map_or(*known == name, |start| name.starts_with(start))));
     Err(named(known.map_or_else(|| format!("nothing in the tool store stands in for the image {}", image.text), |(_, why)| (*why).to_string())))
@@ -241,7 +238,7 @@ fn title(kind: &Kind, image: &Image) -> String {
     let asked = image.version().split('.').next().unwrap_or("");
     // Redis 7 and Valkey 9 speak one protocol, and still a job may have wanted the older one
     let other = if asked.is_empty() || asked == kind.major { "" } else { ", another version than the workflow names" };
-    format!("{} for {}{other}", kind.title, image.text)
+    format!("{} for {}{other}{}", kind.title, image.text, kind.differs)
 }
 
 /// What runs in the place of the images of a job, a line for each service: said at the start of a run.

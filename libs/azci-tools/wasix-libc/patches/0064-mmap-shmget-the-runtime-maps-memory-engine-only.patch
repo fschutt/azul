@@ -1,0 +1,1282 @@
+From 4d6f4012e13084029b48ff9c7134bb12c543247b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Tue, 22 Dec 2026 09:54:42 +0100
+Subject: [PATCH 64/69] mmap, shmget: the runtime maps memory (engine-only)
+
+---
+ Makefile                                      |   9 +-
+ Makefile-eh                                   |   9 +-
+ .../headers/public/wasi/api_wasix.h           |  77 +++
+ libc-bottom-half/mman/madvise.c               |  20 +-
+ libc-bottom-half/mman/mincore.c               |   5 +-
+ libc-bottom-half/mman/mman.c                  | 537 +-----------------
+ libc-bottom-half/mman/mman_range.h            |  26 +-
+ libc-bottom-half/mman/mprotect.c              |  27 +-
+ libc-bottom-half/mman/posix_madvise.c         |   5 +-
+ libc-bottom-half/sources/__wasixlibc_real.c   | 129 +++++
+ libc-top-half/musl/arch/wasm32/bits/shm.h     |  24 +
+ libc-top-half/musl/arch/wasm64/bits/shm.h     |  24 +
+ libc-top-half/musl/src/ipc/shmat.c            |  18 +
+ libc-top-half/musl/src/ipc/shmctl.c           |  40 ++
+ libc-top-half/musl/src/ipc/shmdt.c            |  17 +
+ libc-top-half/musl/src/ipc/shmget.c           |  18 +
+ 16 files changed, 412 insertions(+), 573 deletions(-)
+ create mode 100644 libc-top-half/musl/arch/wasm32/bits/shm.h
+ create mode 100644 libc-top-half/musl/arch/wasm64/bits/shm.h
+
+diff --git a/Makefile b/Makefile
+index 2607d6a..86bd05f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -113,6 +113,11 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+ 	misc/realpath.c \
+         misc/syslog.c \
+         mman/shm_open.c \
++        ipc/ftok.c \
++        ipc/shmat.c \
++        ipc/shmctl.c \
++        ipc/shmdt.c \
++        ipc/shmget.c \
+         errno/strerror.c \
+         \
+         network/services.c \
+@@ -503,9 +508,9 @@ MUSL_OMIT_HEADERS += \
+     "sys/procfs.h" \
+     "sys/user.h" \
+     "sys/kd.h" "sys/vt.h" "sys/soundcard.h" "sys/sem.h" \
+-    "sys/shm.h" "sys/msg.h" "sys/ipc.h" "sys/ptrace.h" \
++    "sys/msg.h" "sys/ptrace.h" \
+     "bits/kd.h" "bits/vt.h" "bits/soundcard.h" "bits/sem.h" \
+-    "bits/shm.h" "bits/msg.h" "bits/ipc.h" "bits/ptrace.h" \
++    "bits/msg.h" "bits/ptrace.h" \
+     "sys/syslog.h" \
+     "ucontext.h" "sys/ucontext.h" \
+     "utmp.h" \
+diff --git a/Makefile-eh b/Makefile-eh
+index e7da37d..290531b 100644
+--- a/Makefile-eh
++++ b/Makefile-eh
+@@ -121,6 +121,11 @@ LIBC_TOP_HALF_MUSL_SOURCES = \
+ 	misc/realpath.c \
+         misc/syslog.c \
+         mman/shm_open.c \
++        ipc/ftok.c \
++        ipc/shmat.c \
++        ipc/shmctl.c \
++        ipc/shmdt.c \
++        ipc/shmget.c \
+         errno/strerror.c \
+         \
+         network/services.c \
+@@ -526,9 +531,9 @@ MUSL_OMIT_HEADERS += \
+     "sys/procfs.h" \
+     "sys/user.h" \
+     "sys/kd.h" "sys/vt.h" "sys/soundcard.h" "sys/sem.h" \
+-    "sys/shm.h" "sys/msg.h" "sys/ipc.h" "sys/ptrace.h" \
++    "sys/msg.h" "sys/ptrace.h" \
+     "bits/kd.h" "bits/vt.h" "bits/soundcard.h" "bits/sem.h" \
+-    "bits/shm.h" "bits/msg.h" "bits/ipc.h" "bits/ptrace.h" \
++    "bits/msg.h" "bits/ptrace.h" \
+     "sys/syslog.h" \
+     "ucontext.h" "sys/ucontext.h" \
+     "utmp.h" \
+diff --git a/libc-bottom-half/headers/public/wasi/api_wasix.h b/libc-bottom-half/headers/public/wasi/api_wasix.h
+index 668e0b0..f158489 100644
+--- a/libc-bottom-half/headers/public/wasi/api_wasix.h
++++ b/libc-bottom-half/headers/public/wasi/api_wasix.h
+@@ -4313,6 +4313,83 @@ __wasi_errno_t __wasi_path_open2(
+     __wasi_fdflagsext_t fdflagsext,
+     __wasi_fd_t *retptr0
+ ) __attribute__((__warn_unused_result__));
++/**
++ * The calls behind mmap, munmap, mprotect, msync and madvise; the constants
++ * are Linux's. `addr` is a multiple of 64 KiB, lengths are rounded up to it.
++ * A shared mapping is one with the children of a fork and with every program
++ * of the run that maps the same file. Engine-only: not in stock Wasmer.
++ */
++__wasi_errno_t __wasi_mmap(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t prot,
++    uint32_t flags,
++    __wasi_fd_t fd,
++    __wasi_filesize_t offset,
++    uintptr_t *retptr0
++) __attribute__((__warn_unused_result__));
++__wasi_errno_t __wasi_munmap(
++    uintptr_t addr,
++    uintptr_t len
++) __attribute__((__warn_unused_result__));
++__wasi_errno_t __wasi_mprotect(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t prot
++) __attribute__((__warn_unused_result__));
++__wasi_errno_t __wasi_msync(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t flags
++) __attribute__((__warn_unused_result__));
++__wasi_errno_t __wasi_madvise(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t advice
++) __attribute__((__warn_unused_result__));
++
++/** What shm_ctl reads and writes: 72 bytes, the same for wasm32 and wasm64. */
++typedef struct __wasi_shmid_ds_t {
++    int32_t key;
++    uint32_t mode;
++    uint32_t uid;
++    uint32_t gid;
++    uint32_t cuid;
++    uint32_t cgid;
++    uint32_t cpid;
++    uint32_t lpid;
++    uint64_t segsz;
++    int64_t atime;
++    int64_t dtime;
++    int64_t ctime;
++    uint64_t nattch;
++} __wasi_shmid_ds_t;
++_Static_assert(sizeof(__wasi_shmid_ds_t) == 72, "the size in the runtime");
++
++/**
++ * System V shared memory: shmget, shmat, shmdt and shmctl with the constants
++ * of Linux. Every program of the run sees the same keys. Engine-only.
++ */
++__wasi_errno_t __wasi_shm_get(
++    int32_t key,
++    uintptr_t size,
++    uint32_t flags,
++    int32_t *retptr0
++) __attribute__((__warn_unused_result__));
++__wasi_errno_t __wasi_shm_at(
++    int32_t id,
++    uintptr_t addr,
++    uint32_t flags,
++    uintptr_t *retptr0
++) __attribute__((__warn_unused_result__));
++__wasi_errno_t __wasi_shm_dt(
++    uintptr_t addr
++) __attribute__((__warn_unused_result__));
++__wasi_errno_t __wasi_shm_ctl(
++    int32_t id,
++    uint32_t cmd,
++    __wasi_shmid_ds_t *buf
++) __attribute__((__warn_unused_result__));
+ /**
+  * Makes the directory behind an open descriptor the current one (fchdir).
+  * NOTDIR for a descriptor that is no directory. Engine-only: not in stock
+diff --git a/libc-bottom-half/mman/madvise.c b/libc-bottom-half/mman/madvise.c
+index 3be4418..41e8976 100644
+--- a/libc-bottom-half/mman/madvise.c
++++ b/libc-bottom-half/mman/madvise.c
+@@ -1,7 +1,6 @@
+-// madvise for the mmap emulation. Advice that only affects performance is
+-// accepted and ignored. MADV_DONTNEED zero-fills anonymous memory, as Linux
+-// does for private anonymous mappings; file-backed pages would have to be
+-// read from the file again, which the emulation cannot do, so that fails.
++// madvise: advice that only affects performance is accepted and ignored.
++// MADV_DONTNEED gives private pages back to the host; they read as zero then
++// (engine-only).
+ 
+ #define _GNU_SOURCE
+ #ifdef __wasilibc_unmodified_upstream
+@@ -10,15 +9,14 @@
+ #define _WASI_EMULATED_MMAN 1
+ #endif
+ #include <errno.h>
+-#include <string.h>
+ #include <sys/mman.h>
++#include <wasi/api.h>
+ 
+ #include "mman_range.h"
+ 
+ int madvise(void *addr, size_t len, int advice) {
+     uintptr_t start, end;
+-    int flags;
+-    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
++    int error = __wasilibc_mman_range(addr, len, &start, &end);
+     if (error != 0) {
+         errno = error;
+         return -1;
+@@ -42,11 +40,13 @@ int madvise(void *addr, size_t len, int advice) {
+     case MADV_PAGEOUT:
+         return 0;
+     case MADV_DONTNEED:
+-        if ((flags & __WASILIBC_MMAN_FILE) != 0) {
+-            errno = EINVAL;
++        if (start == end)
++            return 0;
++        error = __wasi_madvise(start, end - start, MADV_DONTNEED);
++        if (error != 0) {
++            errno = error;
+             return -1;
+         }
+-        memset((void *)start, 0, end - start);
+         return 0;
+     default:
+         errno = EINVAL;
+diff --git a/libc-bottom-half/mman/mincore.c b/libc-bottom-half/mman/mincore.c
+index 4fee2f8..a09304a 100644
+--- a/libc-bottom-half/mman/mincore.c
++++ b/libc-bottom-half/mman/mincore.c
+@@ -1,4 +1,4 @@
+-// mincore for the mmap emulation. Linear memory is never paged out from
++// mincore: Linear memory is never paged out from
+ // the program's point of view, so every mapped page is resident.
+ 
+ #define _GNU_SOURCE
+@@ -15,8 +15,7 @@
+ 
+ int mincore(void *addr, size_t len, unsigned char *vec) {
+     uintptr_t start, end;
+-    int flags;
+-    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
++    int error = __wasilibc_mman_range(addr, len, &start, &end);
+     if (error != 0) {
+         errno = error;
+         return -1;
+diff --git a/libc-bottom-half/mman/mman.c b/libc-bottom-half/mman/mman.c
+index a03e305..33131a0 100644
+--- a/libc-bottom-half/mman/mman.c
++++ b/libc-bottom-half/mman/mman.c
+@@ -1,26 +1,13 @@
+-// Userspace emulation of mmap, munmap and msync for WASIX.
++// mmap, munmap and msync: the runtime maps memory (engine-only).
+ //
+-// There is no MMU underneath us, so mappings are carved out of linear
+-// memory. All mappings are served in whole wasm pages (64 KiB, which is
+-// also the page size libc reports via sysconf(_SC_PAGESIZE)), drawn
+-// directly from sbrk (memory.grow) and tracked in a side table. This
+-// gives page-aligned return values, partial munmap with POSIX
+-// semantics, and — crucially — lazy physical commit for anonymous
+-// mappings: pages freshly grown from linear memory are guaranteed
+-// zero-filled by the wasm spec, so they are handed out without being
+-// touched, and the host only commits them when the application first
+-// writes. Only pages recycled from a previous munmap are zeroed
+-// explicitly.
++// The runtime maps objects of the host into linear memory, so MAP_SHARED is
++// shared: with the children of a fork, and with every program of the run
++// that maps the same file. It keeps the table of the mappings, places them,
++// and grows the memory for them.
+ //
+-// Remaining limits of userspace emulation, documented rather than
+-// hidden: memory protections are not enforced (PROT_NONE and PROT_EXEC
+-// are rejected), MAP_FIXED is not supported, file-backed mappings are
+-// eager copies (no CoW; changes to the underlying file after mmap are
+-// not reflected), and MAP_SHARED writeback to the file happens on
+-// msync and munmap rather than continuously. Unmapped pages are
+-// recycled for future mappings but never returned to the OS, which is
+-// the same guarantee malloc provides (wasm linear memory cannot
+-// shrink).
++// The page is the wasm page of 64 KiB, which sysconf(_SC_PAGESIZE) reports.
++// Protections are not enforced: PROT_NONE and PROT_EXEC are refused rather
++// than silently not meaning what the caller intended.
+ 
+ #ifdef __wasilibc_unmodified_upstream
+ #define _WASI_EMULATED_MMAN
+@@ -28,340 +15,14 @@
+ #define _WASI_EMULATED_MMAN 1
+ #endif
+ #include <errno.h>
+-#include <pthread.h>
+-#include <stdbool.h>
+ #include <stdint.h>
+-#include <stdlib.h>
+-#include <string.h>
+ #include <sys/mman.h>
+ #include <sys/types.h>
+-#include <unistd.h>
+-
+-#include <__macro_PAGESIZE.h>
+-
+-#define __WASILIBC_MMAN_QUERY_DEFINITION
+-#include "mman_range.h"
+-
+-#define PAGE ((size_t)PAGESIZE)
+-
+-// A shared-writable file mapping keeps a duplicated file descriptor for
+-// writeback. Fragments produced by partial munmap share it, refcounted.
+-struct file_ref {
+-    int fd;
+-    size_t refs;
+-};
+-
+-enum {
+-    R_FREE, // pages in the pool, available for reuse
+-    R_ANON, // live anonymous mapping
+-    R_FILE, // live file-backed mapping
+-};
+-
+-struct region {
+-    uintptr_t base; // page-aligned
+-    size_t len;     // whole pages, > 0
+-    int kind;
+-    // R_FREE only: contents may be non-zero (recycled), so they must be
+-    // zeroed when handed out again. Pages fresh from sbrk are never
+-    // entered into the table as free, so this is always true today; the
+-    // flag exists so future changes (e.g. pre-grown pools) stay honest.
+-    bool dirty;
+-    int prot;
+-    int flags;
+-    struct file_ref *fref; // R_FILE with MAP_SHARED|PROT_WRITE, else NULL
+-    off_t off;             // R_FILE: file offset corresponding to base
+-    size_t data_len;       // R_FILE: bytes actually backed by the file
+-};
+-
+-static pthread_mutex_t mman_lock = PTHREAD_MUTEX_INITIALIZER;
+-static struct region *regs;
+-static size_t nregs;
+-static size_t capregs;
+-
+-static size_t page_ceil(size_t n) {
+-    return (n + PAGE - 1) & ~(PAGE - 1);
+-}
+-
+-// Index of the first region whose end is above addr, i.e. the first
+-// region that can overlap [addr, ...). nregs if none.
+-static size_t first_overlap(uintptr_t addr) {
+-    size_t lo = 0, hi = nregs;
+-    while (lo < hi) {
+-        size_t mid = lo + (hi - lo) / 2;
+-        if (regs[mid].base + regs[mid].len <= addr)
+-            lo = mid + 1;
+-        else
+-            hi = mid;
+-    }
+-    return lo;
+-}
+-
+-// Make room for `extra` more regions. Called before any mutation so
+-// that the mutation itself cannot fail.
+-static int reserve(size_t extra) {
+-    if (nregs + extra <= capregs)
+-        return 0;
+-    size_t newcap = capregs ? capregs * 2 : 16;
+-    while (newcap < nregs + extra)
+-        newcap *= 2;
+-    struct region *newregs = realloc(regs, newcap * sizeof *regs);
+-    if (!newregs)
+-        return -1;
+-    regs = newregs;
+-    capregs = newcap;
+-    return 0;
+-}
+-
+-// Callers must have reserved capacity.
+-static void insert_at(size_t i, struct region r) {
+-    memmove(&regs[i + 1], &regs[i], (nregs - i) * sizeof *regs);
+-    regs[i] = r;
+-    nregs++;
+-}
+-
+-static void remove_at(size_t i) {
+-    memmove(&regs[i], &regs[i + 1], (nregs - i - 1) * sizeof *regs);
+-    nregs--;
+-}
+-
+-static void fref_release(struct file_ref *fref) {
+-    if (fref && --fref->refs == 0) {
+-        close(fref->fd);
+-        free(fref);
+-    }
+-}
+-
+-// Write the overlap of [start, end) with region r back to its file,
+-// clipped to the bytes the file actually backs. Returns 0 on success.
+-static int writeback(const struct region *r, uintptr_t start, uintptr_t end) {
+-    uintptr_t backed_end = r->base + r->data_len;
+-    if (end > backed_end)
+-        end = backed_end;
+-    if (start >= end)
+-        return 0;
+-
+-    const char *body = (const char *)start;
+-    size_t remaining = end - start;
+-    off_t off = r->off + (off_t)(start - r->base);
+-    while (remaining > 0) {
+-        ssize_t n = pwrite(r->fref->fd, body, remaining, off);
+-        if (n < 0) {
+-            if (errno == EINTR)
+-                continue;
+-            return -1;
+-        }
+-        remaining -= (size_t)n;
+-        off += n;
+-        body += n;
+-    }
+-    return 0;
+-}
+-
+-// Merge adjacent free regions in the vicinity of [start, end).
+-static void coalesce_around(uintptr_t start, uintptr_t end) {
+-    size_t i = first_overlap(start);
+-    if (i > 0)
+-        i--;
+-    while (i + 1 < nregs && regs[i].base <= end) {
+-        if (regs[i].kind == R_FREE && regs[i + 1].kind == R_FREE &&
+-            regs[i].base + regs[i].len == regs[i + 1].base) {
+-            regs[i].len += regs[i + 1].len;
+-            regs[i].dirty = regs[i].dirty || regs[i + 1].dirty;
+-            remove_at(i + 1);
+-        } else {
+-            i++;
+-        }
+-    }
+-}
+-
+-// Take `len` bytes (page multiple) of pool pages: first-fit over free
+-// regions, falling back to growing linear memory. On success the new
+-// region is in the table at *idx_out with kind/prot/flags set to the
+-// given values and its contents zero-filled (either fresh pages, or
+-// recycled pages that get memset here). Returns -1 with errno set on
+-// failure. Requires 2 reserved slots.
+-static int acquire_pages(size_t len, int kind, int prot, int flags,
+-                         size_t *idx_out) {
+-    for (size_t i = 0; i < nregs; i++) {
+-        if (regs[i].kind != R_FREE || regs[i].len < len)
+-            continue;
+-        bool dirty = regs[i].dirty;
+-        if (regs[i].len > len) {
+-            // Take from the front, keep the rest free.
+-            struct region taken = regs[i];
+-            taken.len = len;
+-            regs[i].base += len;
+-            regs[i].len -= len;
+-            insert_at(i, taken);
+-        }
+-        regs[i].kind = kind;
+-        regs[i].dirty = false;
+-        regs[i].prot = prot;
+-        regs[i].flags = flags;
+-        regs[i].fref = NULL;
+-        regs[i].off = 0;
+-        regs[i].data_len = 0;
+-        if (dirty)
+-            memset((void *)regs[i].base, 0, len);
+-        *idx_out = i;
+-        return 0;
+-    }
+-
+-    // No free run fits; grow linear memory. sbrk only accepts
+-    // page-multiple increments and returns the old memory size, which
+-    // is always page-aligned; the new pages are zero by the wasm spec.
+-    void *grown = sbrk((intptr_t)len);
+-    if (grown == (void *)-1) {
+-        errno = ENOMEM;
+-        return -1;
+-    }
+-    struct region fresh = {
+-        .base = (uintptr_t)grown,
+-        .len = len,
+-        .kind = kind,
+-        .dirty = false,
+-        .prot = prot,
+-        .flags = flags,
+-        .fref = NULL,
+-        .off = 0,
+-        .data_len = 0,
+-    };
+-    size_t i = first_overlap(fresh.base);
+-    insert_at(i, fresh);
+-    *idx_out = i;
+-    return 0;
+-}
+-
+-// Unmap [start, end) (page-aligned). Live pages become free (dirty)
+-// pool pages; gaps and already-free pages in the range are skipped,
+-// matching POSIX/Linux munmap semantics. Shared-writable file pages are
+-// written back best-effort before being freed. Caller holds the lock
+-// and has reserved 2 slots.
+-static void unmap_range(uintptr_t start, uintptr_t end) {
+-    size_t i = first_overlap(start);
+-    while (i < nregs && regs[i].base < end) {
+-        struct region *r = &regs[i];
+-        if (r->kind == R_FREE) {
+-            i++;
+-            continue;
+-        }
+-        uintptr_t rbase = r->base;
+-        uintptr_t rend = r->base + r->len;
+-        uintptr_t ostart = rbase > start ? rbase : start;
+-        uintptr_t oend = rend < end ? rend : end;
+-
+-        if (r->kind == R_FILE && r->fref && (r->prot & PROT_WRITE) != 0) {
+-            // Best-effort, like the kernel's asynchronous writeback;
+-            // msync is the API that reports errors.
+-            (void)writeback(r, ostart, oend);
+-        }
+-
+-        if (ostart == rbase && oend == rend) {
+-            // Whole region unmapped.
+-            if (r->kind == R_FILE)
+-                fref_release(r->fref);
+-            r->kind = R_FREE;
+-            r->dirty = true;
+-            r->fref = NULL;
+-            i++;
+-        } else if (ostart == rbase) {
+-            // Head unmapped; tail survives.
+-            struct region tail = *r;
+-            tail.base = oend;
+-            tail.len = rend - oend;
+-            if (tail.kind == R_FILE) {
+-                size_t cut = oend - rbase;
+-                tail.off += (off_t)cut;
+-                tail.data_len = tail.data_len > cut ? tail.data_len - cut : 0;
+-            }
+-            r->len = oend - rbase;
+-            r->kind = R_FREE;
+-            r->dirty = true;
+-            r->fref = NULL;
+-            insert_at(i + 1, tail);
+-            i += 2;
+-        } else if (oend == rend) {
+-            // Tail unmapped; head survives.
+-            struct region freed = {
+-                .base = ostart,
+-                .len = rend - ostart,
+-                .kind = R_FREE,
+-                .dirty = true,
+-            };
+-            r->len = ostart - rbase;
+-            if (r->kind == R_FILE && r->data_len > r->len)
+-                r->data_len = r->len;
+-            insert_at(i + 1, freed);
+-            i += 2;
+-        } else {
+-            // Middle unmapped; head and tail survive.
+-            struct region freed = {
+-                .base = ostart,
+-                .len = oend - ostart,
+-                .kind = R_FREE,
+-                .dirty = true,
+-            };
+-            struct region tail = *r;
+-            tail.base = oend;
+-            tail.len = rend - oend;
+-            if (tail.kind == R_FILE) {
+-                size_t cut = oend - rbase;
+-                tail.off += (off_t)cut;
+-                tail.data_len = tail.data_len > cut ? tail.data_len - cut : 0;
+-                if (tail.fref)
+-                    tail.fref->refs++;
+-            }
+-            r->len = ostart - rbase;
+-            if (r->kind == R_FILE && r->data_len > r->len)
+-                r->data_len = r->len;
+-            insert_at(i + 1, freed);
+-            insert_at(i + 2, tail);
+-            i += 3;
+-        }
+-    }
+-    coalesce_around(start, end);
+-}
++#include <wasi/api.h>
+ 
+ void *mmap(void *addr, size_t length, int prot, int flags,
+            int fd, off_t offset) {
+-    (void)addr; // hint, unused
+-
+-    // Check for unsupported flags.
+-    if ((flags & (MAP_PRIVATE | MAP_SHARED)) == 0 ||
+-        (flags & MAP_FIXED) != 0 ||
+-#ifdef MAP_SHARED_VALIDATE
+-        (flags & MAP_SHARED_VALIDATE) == MAP_SHARED_VALIDATE ||
+-#endif
+-#ifdef MAP_GROWSDOWN
+-        (flags & MAP_GROWSDOWN) != 0 ||
+-#endif
+-#ifdef MAP_HUGETLB
+-        (flags & MAP_HUGETLB) != 0 ||
+-#endif
+-#ifdef MAP_FIXED_NOREPLACE
+-        (flags & MAP_FIXED_NOREPLACE) != 0 ||
+-#endif
+-        0)
+-    {
+-        errno = EINVAL;
+-        return MAP_FAILED;
+-    }
+-    // MAP_NORESERVE is accepted as a no-op: commit is lazy anyway.
+-
+-    // Check for unsupported protection requests. Protections cannot be
+-    // enforced without an MMU; PROT_NONE and PROT_EXEC are rejected
+-    // loudly rather than silently not meaning what the caller intended.
+-    if (prot == PROT_NONE ||
+-#ifdef PROT_EXEC
+-        (prot & PROT_EXEC) != 0 ||
+-#endif
+-        0)
+-    {
+-        errno = EINVAL;
+-        return MAP_FAILED;
+-    }
+-
+-    if (length == 0) {
++    if (prot == PROT_NONE || (prot & PROT_EXEC) != 0 || offset < 0) {
+         errno = EINVAL;
+         return MAP_FAILED;
+     }
+@@ -369,181 +30,31 @@ void *mmap(void *addr, size_t length, int prot, int flags,
+         errno = ENOMEM;
+         return MAP_FAILED;
+     }
+-
+-    bool anon = (flags & MAP_ANON) != 0;
+-    if (!anon) {
+-        if (fd < 0) {
+-            errno = EBADF;
+-            return MAP_FAILED;
+-        }
+-        if (offset < 0 || (offset & (off_t)(PAGE - 1)) != 0) {
+-            errno = EINVAL;
+-            return MAP_FAILED;
+-        }
+-    }
+-
+-    size_t len = page_ceil(length);
+-    if (len < length) { // overflow
+-        errno = ENOMEM;
+-        return MAP_FAILED;
+-    }
+-
+-    pthread_mutex_lock(&mman_lock);
+-
+-    size_t idx;
+-    if (reserve(2) != 0 ||
+-        acquire_pages(len, anon ? R_ANON : R_FILE, prot, flags, &idx) != 0) {
+-        pthread_mutex_unlock(&mman_lock);
+-        errno = ENOMEM;
++    uintptr_t at = 0;
++    __wasi_errno_t error = __wasi_mmap((uintptr_t)addr, length, (uint32_t)prot,
++                                       (uint32_t)flags, (__wasi_fd_t)fd,
++                                       (__wasi_filesize_t)offset, &at);
++    if (error != 0) {
++        errno = error;
+         return MAP_FAILED;
+     }
+-    uintptr_t base = regs[idx].base;
+-
+-    if (!anon) {
+-        // Populate whole pages from the file, like a real mapping
+-        // would; reads stop naturally at EOF and the remainder is
+-        // already zero. Changes to the file after this point are not
+-        // reflected in the mapping (no CoW / no shared page cache).
+-        char *body = (char *)base;
+-        size_t remaining = len;
+-        off_t off = offset;
+-        size_t total = 0;
+-        while (remaining > 0) {
+-            ssize_t n = pread(fd, body, remaining, off);
+-            if (n < 0) {
+-                if (errno == EINTR)
+-                    continue;
+-                int saved = errno;
+-                unmap_range(base, base + len);
+-                pthread_mutex_unlock(&mman_lock);
+-                errno = saved;
+-                return MAP_FAILED;
+-            }
+-            if (n == 0)
+-                break;
+-            remaining -= (size_t)n;
+-            off += n;
+-            body += n;
+-            total += (size_t)n;
+-        }
+-        regs[idx].off = offset;
+-        regs[idx].data_len = total;
+-
+-        if ((flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0) {
+-            struct file_ref *fref = malloc(sizeof *fref);
+-            int newfd = fref ? dup(fd) : -1;
+-            if (!fref || newfd < 0) {
+-                int saved = fref ? errno : ENOMEM;
+-                free(fref);
+-                unmap_range(base, base + len);
+-                pthread_mutex_unlock(&mman_lock);
+-                errno = saved;
+-                return MAP_FAILED;
+-            }
+-            fref->fd = newfd;
+-            fref->refs = 1;
+-            regs[idx].fref = fref;
+-        }
+-    }
+-
+-    pthread_mutex_unlock(&mman_lock);
+-    return (void *)base;
++    return (void *)at;
+ }
+ 
+ int munmap(void *addr, size_t length) {
+-    uintptr_t start = (uintptr_t)addr;
+-    if ((start & (PAGE - 1)) != 0 || length == 0) {
+-        errno = EINVAL;
+-        return -1;
+-    }
+-    size_t len = page_ceil(length);
+-    if (len < length || start + len < start) {
+-        errno = EINVAL;
+-        return -1;
+-    }
+-
+-    pthread_mutex_lock(&mman_lock);
+-    if (reserve(2) != 0) {
+-        pthread_mutex_unlock(&mman_lock);
+-        errno = ENOMEM;
++    __wasi_errno_t error = __wasi_munmap((uintptr_t)addr, length);
++    if (error != 0) {
++        errno = error;
+         return -1;
+     }
+-    unmap_range(start, start + len);
+-    pthread_mutex_unlock(&mman_lock);
+     return 0;
+ }
+ 
+ int msync(void *addr, size_t length, int flags) {
+-    uintptr_t start = (uintptr_t)addr;
+-    if ((start & (PAGE - 1)) != 0 ||
+-        ((flags & MS_ASYNC) != 0 && (flags & MS_SYNC) != 0) ||
+-        (flags & ~(MS_ASYNC | MS_SYNC | MS_INVALIDATE)) != 0) {
+-        errno = EINVAL;
+-        return -1;
+-    }
+-    if (length == 0)
+-        return 0;
+-    size_t len = page_ceil(length);
+-    if (len < length || start + len < start) {
+-        errno = ENOMEM;
++    __wasi_errno_t error = __wasi_msync((uintptr_t)addr, length, (uint32_t)flags);
++    if (error != 0) {
++        errno = error;
+         return -1;
+     }
+-    uintptr_t end = start + len;
+-
+-    pthread_mutex_lock(&mman_lock);
+-
+-    // The whole range must be covered by live mappings.
+-    uintptr_t cursor = start;
+-    size_t i = first_overlap(start);
+-    size_t begin = i;
+-    while (cursor < end) {
+-        if (i >= nregs || regs[i].kind == R_FREE || regs[i].base > cursor) {
+-            pthread_mutex_unlock(&mman_lock);
+-            errno = ENOMEM;
+-            return -1;
+-        }
+-        cursor = regs[i].base + regs[i].len;
+-        i++;
+-    }
+-
+-    int result = 0;
+-    for (i = begin; i < nregs && regs[i].base < end; i++) {
+-        struct region *r = &regs[i];
+-        if (r->kind != R_FILE || !r->fref || (r->prot & PROT_WRITE) == 0)
+-            continue;
+-        uintptr_t ostart = r->base > start ? r->base : start;
+-        uintptr_t oend = r->base + r->len < end ? r->base + r->len : end;
+-        if (writeback(r, ostart, oend) != 0)
+-            result = -1; // errno set by pwrite
+-    }
+-
+-    pthread_mutex_unlock(&mman_lock);
+-    return result;
+-}
+-
+-// Used by mprotect, madvise, posix_madvise and mincore, which live in
+-// objects of their own and reference this weakly, so that a program with
+-// its own mmap does not pull this file in through them.
+-//
+-// Fails if [start, end) holds pages of the free pool (unmapped). Otherwise
+-// sets in *flags whether the range holds file-backed pages, and whether it
+-// holds MAP_SHARED file pages whose writes would never reach the file.
+-__attribute__((__visibility__("hidden")))
+-int __wasilibc_mman_query(uintptr_t start, uintptr_t end, int *flags) {
+-    int result = 0;
+-    pthread_mutex_lock(&mman_lock);
+-    for (size_t i = first_overlap(start); i < nregs && regs[i].base < end; i++) {
+-        const struct region *r = &regs[i];
+-        if (r->kind == R_FREE) {
+-            result = -1;
+-            break;
+-        }
+-        if (r->kind == R_FILE) {
+-            *flags |= __WASILIBC_MMAN_FILE;
+-            if ((r->flags & MAP_SHARED) != 0 && !r->fref)
+-                *flags |= __WASILIBC_MMAN_SHARED_NO_WRITEBACK;
+-        }
+-    }
+-    pthread_mutex_unlock(&mman_lock);
+-    return result;
++    return 0;
+ }
+diff --git a/libc-bottom-half/mman/mman_range.h b/libc-bottom-half/mman/mman_range.h
+index 0f81751..e39b13a 100644
+--- a/libc-bottom-half/mman/mman_range.h
++++ b/libc-bottom-half/mman/mman_range.h
+@@ -1,9 +1,5 @@
+-// Range checks shared by mprotect, madvise, posix_madvise and mincore.
+-//
+-// Without an MMU every byte of linear memory below its current size is
+-// mapped readable and writable. Pages that the mmap emulation in mman.c has
+-// taken back into its free pool count as unmapped, as they would be after
+-// munmap on any system.
++// The range check of mincore, madvise and posix_madvise: every byte of linear
++// memory below its current size is mapped.
+ 
+ #ifndef __wasilibc_mman_range_h
+ #define __wasilibc_mman_range_h
+@@ -14,19 +10,10 @@
+ 
+ #include <__macro_PAGESIZE.h>
+ 
+-#define __WASILIBC_MMAN_FILE 1
+-#define __WASILIBC_MMAN_SHARED_NO_WRITEBACK 2
+-
+-#ifndef __WASILIBC_MMAN_QUERY_DEFINITION
+-// Defined in mman.c. Weak, so that these functions do not link mman.c in.
+-__attribute__((__weak__, __visibility__("hidden")))
+-int __wasilibc_mman_query(uintptr_t start, uintptr_t end, int *flags);
+-
+ // Returns 0 or an errno value; on success [*start, *end) is the range
+-// rounded up to whole pages and *flags describes it.
++// rounded up to whole pages.
+ static inline int __wasilibc_mman_range(void *addr, size_t len,
+-                                        uintptr_t *start, uintptr_t *end,
+-                                        int *flags) {
++                                        uintptr_t *start, uintptr_t *end) {
+     uintptr_t s = (uintptr_t)addr;
+     if ((s & (PAGESIZE - 1)) != 0)
+         return EINVAL;
+@@ -36,12 +23,7 @@ static inline int __wasilibc_mman_range(void *addr, size_t len,
+         return ENOMEM;
+     *start = s;
+     *end = (uintptr_t)e;
+-    *flags = 0;
+-    if (s != *end && __wasilibc_mman_query &&
+-        __wasilibc_mman_query(s, *end, flags) != 0)
+-        return ENOMEM;
+     return 0;
+ }
+-#endif
+ 
+ #endif
+diff --git a/libc-bottom-half/mman/mprotect.c b/libc-bottom-half/mman/mprotect.c
+index 31edfb5..4c00a49 100644
+--- a/libc-bottom-half/mman/mprotect.c
++++ b/libc-bottom-half/mman/mprotect.c
+@@ -1,7 +1,7 @@
+-// mprotect for the mmap emulation. There is no MMU, so memory stays
+-// readable and writable whatever is asked. A request that keeps memory
+-// accessible is granted, as mmap grants it; PROT_NONE and PROT_EXEC cannot
+-// be honoured and fail with ENOTSUP, as POSIX allows.
++// mprotect: a request that keeps memory accessible is granted, as mmap grants
++// it. The runtime does not enforce protections, so PROT_NONE and PROT_EXEC
++// fail with ENOTSUP, as POSIX allows. PROT_WRITE for a shared mapping whose
++// writes would never reach the file fails with EACCES (engine-only).
+ 
+ #ifdef __wasilibc_unmodified_upstream
+ #define _WASI_EMULATED_MMAN
+@@ -9,27 +9,18 @@
+ #define _WASI_EMULATED_MMAN 1
+ #endif
+ #include <errno.h>
++#include <stdint.h>
+ #include <sys/mman.h>
+-
+-#include "mman_range.h"
++#include <wasi/api.h>
+ 
+ int mprotect(void *addr, size_t len, int prot) {
+-    uintptr_t start, end;
+-    int flags;
+-    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
+-    if (error != 0) {
+-        errno = error;
+-        return -1;
+-    }
+     if (prot == PROT_NONE || (prot & ~(PROT_READ | PROT_WRITE)) != 0) {
+         errno = ENOTSUP;
+         return -1;
+     }
+-    // A shared file mapping made without PROT_WRITE keeps no descriptor to
+-    // write back through, so writes would silently never reach the file.
+-    if ((prot & PROT_WRITE) != 0 &&
+-        (flags & __WASILIBC_MMAN_SHARED_NO_WRITEBACK) != 0) {
+-        errno = ENOTSUP;
++    __wasi_errno_t error = __wasi_mprotect((uintptr_t)addr, len, (uint32_t)prot);
++    if (error != 0) {
++        errno = error;
+         return -1;
+     }
+     return 0;
+diff --git a/libc-bottom-half/mman/posix_madvise.c b/libc-bottom-half/mman/posix_madvise.c
+index ee6bb98..ce1a203 100644
+--- a/libc-bottom-half/mman/posix_madvise.c
++++ b/libc-bottom-half/mman/posix_madvise.c
+@@ -1,4 +1,4 @@
+-// posix_madvise for the mmap emulation. All POSIX advice only affects
++// posix_madvise: All POSIX advice only affects
+ // performance (POSIX_MADV_DONTNEED included, unlike MADV_DONTNEED), so it is
+ // checked and ignored.
+ 
+@@ -14,8 +14,7 @@
+ 
+ int posix_madvise(void *addr, size_t len, int advice) {
+     uintptr_t start, end;
+-    int flags;
+-    int error = __wasilibc_mman_range(addr, len, &start, &end, &flags);
++    int error = __wasilibc_mman_range(addr, len, &start, &end);
+     if (error != 0)
+         return error;
+     switch (advice) {
+diff --git a/libc-bottom-half/sources/__wasixlibc_real.c b/libc-bottom-half/sources/__wasixlibc_real.c
+index 8f45afa..5b12d6c 100644
+--- a/libc-bottom-half/sources/__wasixlibc_real.c
++++ b/libc-bottom-half/sources/__wasixlibc_real.c
+@@ -462,6 +462,135 @@ __wasi_errno_t __wasi_path_open2(
+     return (uint16_t) ret;
+ }
+ 
++int32_t __imported_wasix_32v1_mmap(intptr_t arg0, intptr_t arg1, int32_t arg2, int32_t arg3, int32_t arg4, int64_t arg5, intptr_t arg6) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("mmap")
++));
++
++__wasi_errno_t __wasi_mmap(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t prot,
++    uint32_t flags,
++    __wasi_fd_t fd,
++    __wasi_filesize_t offset,
++    uintptr_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_mmap((intptr_t) addr, (intptr_t) len, (int32_t) prot, (int32_t) flags, (int32_t) fd, (int64_t) offset, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_munmap(intptr_t arg0, intptr_t arg1) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("munmap")
++));
++
++__wasi_errno_t __wasi_munmap(
++    uintptr_t addr,
++    uintptr_t len
++){
++    int32_t ret = __imported_wasix_32v1_munmap((intptr_t) addr, (intptr_t) len);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_mprotect(intptr_t arg0, intptr_t arg1, int32_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("mprotect")
++));
++
++__wasi_errno_t __wasi_mprotect(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t prot
++){
++    int32_t ret = __imported_wasix_32v1_mprotect((intptr_t) addr, (intptr_t) len, (int32_t) prot);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_msync(intptr_t arg0, intptr_t arg1, int32_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("msync")
++));
++
++__wasi_errno_t __wasi_msync(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t flags
++){
++    int32_t ret = __imported_wasix_32v1_msync((intptr_t) addr, (intptr_t) len, (int32_t) flags);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_madvise(intptr_t arg0, intptr_t arg1, int32_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("madvise")
++));
++
++__wasi_errno_t __wasi_madvise(
++    uintptr_t addr,
++    uintptr_t len,
++    uint32_t advice
++){
++    int32_t ret = __imported_wasix_32v1_madvise((intptr_t) addr, (intptr_t) len, (int32_t) advice);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_shm_get(int32_t arg0, intptr_t arg1, int32_t arg2, intptr_t arg3) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("shm_get")
++));
++
++__wasi_errno_t __wasi_shm_get(
++    int32_t key,
++    uintptr_t size,
++    uint32_t flags,
++    int32_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_shm_get((int32_t) key, (intptr_t) size, (int32_t) flags, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_shm_at(int32_t arg0, intptr_t arg1, int32_t arg2, intptr_t arg3) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("shm_at")
++));
++
++__wasi_errno_t __wasi_shm_at(
++    int32_t id,
++    uintptr_t addr,
++    uint32_t flags,
++    uintptr_t *retptr0
++){
++    int32_t ret = __imported_wasix_32v1_shm_at((int32_t) id, (intptr_t) addr, (int32_t) flags, (intptr_t) retptr0);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_shm_dt(intptr_t arg0) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("shm_dt")
++));
++
++__wasi_errno_t __wasi_shm_dt(
++    uintptr_t addr
++){
++    int32_t ret = __imported_wasix_32v1_shm_dt((intptr_t) addr);
++    return (uint16_t) ret;
++}
++
++int32_t __imported_wasix_32v1_shm_ctl(int32_t arg0, int32_t arg1, intptr_t arg2) __attribute__((
++    __import_module__("wasix_32v1"),
++    __import_name__("shm_ctl")
++));
++
++__wasi_errno_t __wasi_shm_ctl(
++    int32_t id,
++    uint32_t cmd,
++    __wasi_shmid_ds_t *buf
++){
++    int32_t ret = __imported_wasix_32v1_shm_ctl((int32_t) id, (int32_t) cmd, (intptr_t) buf);
++    return (uint16_t) ret;
++}
++
+ int32_t __imported_wasix_32v1_fd_chdir(int32_t arg0) __attribute__((
+     __import_module__("wasix_32v1"),
+     __import_name__("fd_chdir")
+diff --git a/libc-top-half/musl/arch/wasm32/bits/shm.h b/libc-top-half/musl/arch/wasm32/bits/shm.h
+new file mode 100644
+index 0000000..98707d3
+--- /dev/null
++++ b/libc-top-half/musl/arch/wasm32/bits/shm.h
+@@ -0,0 +1,24 @@
++#define SHMLBA 65536
++
++struct shmid_ds {
++	struct ipc_perm shm_perm;
++	size_t shm_segsz;
++	time_t shm_atime;
++	time_t shm_dtime;
++	time_t shm_ctime;
++	pid_t shm_cpid;
++	pid_t shm_lpid;
++	unsigned long shm_nattch;
++	unsigned long __pad1;
++	unsigned long __pad2;
++};
++
++struct shminfo {
++	unsigned long shmmax, shmmin, shmmni, shmseg, shmall, __unused[4];
++};
++
++struct shm_info {
++	int __used_ids;
++	unsigned long shm_tot, shm_rss, shm_swp;
++	unsigned long __swap_attempts, __swap_successes;
++};
+diff --git a/libc-top-half/musl/arch/wasm64/bits/shm.h b/libc-top-half/musl/arch/wasm64/bits/shm.h
+new file mode 100644
+index 0000000..98707d3
+--- /dev/null
++++ b/libc-top-half/musl/arch/wasm64/bits/shm.h
+@@ -0,0 +1,24 @@
++#define SHMLBA 65536
++
++struct shmid_ds {
++	struct ipc_perm shm_perm;
++	size_t shm_segsz;
++	time_t shm_atime;
++	time_t shm_dtime;
++	time_t shm_ctime;
++	pid_t shm_cpid;
++	pid_t shm_lpid;
++	unsigned long shm_nattch;
++	unsigned long __pad1;
++	unsigned long __pad2;
++};
++
++struct shminfo {
++	unsigned long shmmax, shmmin, shmmni, shmseg, shmall, __unused[4];
++};
++
++struct shm_info {
++	int __used_ids;
++	unsigned long shm_tot, shm_rss, shm_swp;
++	unsigned long __swap_attempts, __swap_successes;
++};
+diff --git a/libc-top-half/musl/src/ipc/shmat.c b/libc-top-half/musl/src/ipc/shmat.c
+index 8c7407d..49f8cd7 100644
+--- a/libc-top-half/musl/src/ipc/shmat.c
++++ b/libc-top-half/musl/src/ipc/shmat.c
+@@ -1,3 +1,4 @@
++#ifdef __wasilibc_unmodified_upstream
+ #include <sys/shm.h>
+ #include "syscall.h"
+ #include "ipc.h"
+@@ -15,3 +16,20 @@ void *shmat(int id, const void *addr, int flag)
+ 	return (ret > -(unsigned long)SHMLBA) ? (void *)ret : (void *)addr;
+ }
+ #endif
++#else
++#include <errno.h>
++#include <stdint.h>
++#include <sys/shm.h>
++#include <wasi/api.h>
++
++void *shmat(int id, const void *addr, int flag)
++{
++	uintptr_t at;
++	__wasi_errno_t e = __wasi_shm_at(id, (uintptr_t)addr, flag, &at);
++	if (e) {
++		errno = e;
++		return (void *)-1;
++	}
++	return (void *)at;
++}
++#endif
+diff --git a/libc-top-half/musl/src/ipc/shmctl.c b/libc-top-half/musl/src/ipc/shmctl.c
+index 1c9f78c..7951b19 100644
+--- a/libc-top-half/musl/src/ipc/shmctl.c
++++ b/libc-top-half/musl/src/ipc/shmctl.c
+@@ -1,3 +1,4 @@
++#ifdef __wasilibc_unmodified_upstream
+ #include <sys/shm.h>
+ #include <endian.h>
+ #include "syscall.h"
+@@ -49,3 +50,42 @@ int shmctl(int id, int cmd, struct shmid_ds *buf)
+ #endif
+ 	return __syscall_ret(r);
+ }
++#else
++#define _GNU_SOURCE
++#include <errno.h>
++#include <sys/shm.h>
++#include <wasi/api.h>
++
++int shmctl(int id, int cmd, struct shmid_ds *buf)
++{
++	__wasi_shmid_ds_t ds = {0};
++	if (cmd == IPC_SET) {
++		ds.uid = buf->shm_perm.uid;
++		ds.gid = buf->shm_perm.gid;
++		ds.mode = buf->shm_perm.mode;
++	}
++	__wasi_errno_t e = __wasi_shm_ctl(id, cmd, &ds);
++	if (e) {
++		errno = e;
++		return -1;
++	}
++	if (cmd == IPC_STAT) *buf = (struct shmid_ds){
++		.shm_perm = {
++			.key = ds.key,
++			.uid = ds.uid,
++			.gid = ds.gid,
++			.cuid = ds.cuid,
++			.cgid = ds.cgid,
++			.mode = ds.mode,
++		},
++		.shm_segsz = ds.segsz,
++		.shm_atime = ds.atime,
++		.shm_dtime = ds.dtime,
++		.shm_ctime = ds.ctime,
++		.shm_cpid = ds.cpid,
++		.shm_lpid = ds.lpid,
++		.shm_nattch = ds.nattch,
++	};
++	return 0;
++}
++#endif
+diff --git a/libc-top-half/musl/src/ipc/shmdt.c b/libc-top-half/musl/src/ipc/shmdt.c
+index 5723813..7969bcb 100644
+--- a/libc-top-half/musl/src/ipc/shmdt.c
++++ b/libc-top-half/musl/src/ipc/shmdt.c
+@@ -1,3 +1,4 @@
++#ifdef __wasilibc_unmodified_upstream
+ #include <sys/shm.h>
+ #include "syscall.h"
+ #include "ipc.h"
+@@ -10,3 +11,19 @@ int shmdt(const void *addr)
+ 	return syscall(SYS_ipc, IPCOP_shmdt, 0, 0, 0, addr);
+ #endif
+ }
++#else
++#include <errno.h>
++#include <stdint.h>
++#include <sys/shm.h>
++#include <wasi/api.h>
++
++int shmdt(const void *addr)
++{
++	__wasi_errno_t e = __wasi_shm_dt((uintptr_t)addr);
++	if (e) {
++		errno = e;
++		return -1;
++	}
++	return 0;
++}
++#endif
+diff --git a/libc-top-half/musl/src/ipc/shmget.c b/libc-top-half/musl/src/ipc/shmget.c
+index 7521b5f..e4c8ffc 100644
+--- a/libc-top-half/musl/src/ipc/shmget.c
++++ b/libc-top-half/musl/src/ipc/shmget.c
+@@ -1,3 +1,4 @@
++#ifdef __wasilibc_unmodified_upstream
+ #include <sys/shm.h>
+ #include <stdint.h>
+ #include "syscall.h"
+@@ -12,3 +13,20 @@ int shmget(key_t key, size_t size, int flag)
+ 	return syscall(SYS_ipc, IPCOP_shmget, key, size, flag);
+ #endif
+ }
++#else
++#include <errno.h>
++#include <stdint.h>
++#include <sys/shm.h>
++#include <wasi/api.h>
++
++int shmget(key_t key, size_t size, int flag)
++{
++	int32_t id;
++	__wasi_errno_t e = __wasi_shm_get(key, size, flag, &id);
++	if (e) {
++		errno = e;
++		return -1;
++	}
++	return id;
++}
++#endif
+-- 
+2.39.5 (Apple Git-154)
+

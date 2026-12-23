@@ -190,7 +190,7 @@ pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepRep
                 report.reason = call.title.clone();
             } else {
                 report.end = ran.end_of_failure(says_nothing);
-                report.reason = format!("{}: {}", ran.end_text(), what_it_said(&report.tail));
+                report.reason = ran.why(|| what_it_said(&report.tail));
                 if let Some(program) = missing.filter(|program| !report.reason.contains(program.as_str())) {
                     report.reason.push_str(&format!("; the program {program} is not in the guest"));
                 }

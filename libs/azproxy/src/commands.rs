@@ -342,9 +342,6 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         let busiest = count.addresses.first().map_or_else(String::new, |(address, held)| if limits.per_address_is_off() { format!("; the address with the most is {address} with {held} (no cap for one address: setting per-address)") } else { format!("; the address with the most is {address} with {held} (at most {} for one address, setting per-address)", limits.per_address) });
         say(out, &format!("connections   {} open now (at most {} for each listener, setting connections){busiest}", count.open, limits.connections))?;
     }
-    if crate::migrate::has_old_layout(proxy) {
-        say(out, "old layout    this folder has the files of the first version: the proxy moves them into sites/<host of the certificate> when it starts")?;
-    }
     if let Some(host) = only {
         if !names.iter().any(|name| name == host) {
             return Err(Failure::usage(format!("this proxy has no site {host}{}", if names.is_empty() { String::new() } else { format!(" (it has: {})", names.join(", ")) })));

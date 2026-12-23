@@ -234,6 +234,14 @@ impl Recorder {
         state.jobs.entry((node.to_string(), job)).or_default().ended = true;
     }
 
+    /// Takes all that the ring of an ended job of this machine holds, every sample of it: what a node may send in a second is for one that is
+    /// asked over the network.
+    pub fn read_here(&self, store: &Store, job: u64, step: usize) {
+        self.bind(LOCAL, job, step);
+        self.ended(LOCAL, job);
+        self.ingest(LOCAL, &metrics::serve(&store.root, &[Ask { job, since: 0, every: 1, max_bytes: usize::MAX }]));
+    }
+
     /// What came from a node, in bytes.
     #[cfg(test)]
     pub fn bytes_from(&self, node: &str) -> u64 {

@@ -1,0 +1,83 @@
+fix(wasix): a new epoll keeps a socket that an old one had
+
+A socket that was put into a second epoll was never told again, so a child of a server
+waited for ever for its client.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits dde207b.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after stack-left.patch.
+
+diff --git a/lib/wasix/src/net/socket.rs b/lib/wasix/src/net/socket.rs
+index 1783942..eb96d47 100644
+--- a/lib/wasix/src/net/socket.rs
++++ b/lib/wasix/src/net/socket.rs
+@@ -228,6 +228,8 @@ pub(crate) struct InodeSocketProtected {
+     pub kind: InodeSocketKind,
+     /// Set for AF_UNIX sockets once they are bound, connected or accepted.
+     pub unix: Option<UnixNames>,
++    /// The epoll subscription whose handler the socket has.
++    pub epoll: Option<usize>,
+ }
+ 
+ /// The name of an AF_UNIX socket: a guest path or an abstract name (leading NUL).
+@@ -266,7 +268,11 @@ impl InodeSocket {
+     }
+ 
+     fn with_unix(kind: InodeSocketKind, unix: Option<UnixNames>) -> Self {
+-        let protected = InodeSocketProtected { kind, unix };
++        let protected = InodeSocketProtected {
++            kind,
++            unix,
++            epoll: None,
++        };
+         Self {
+             inner: Arc::new(InodeSocketInner {
+                 protected: RwLock::new(protected),
+@@ -1882,6 +1888,16 @@ fn try_recv_from_connected_udp(
+ }
+ 
+ impl InodeSocketProtected {
++    /// Takes the handler of the epoll subscription `key` away, and leaves the
++    /// one that came in its place: a subscription can end long after another
++    /// epoll took the socket over.
++    pub fn remove_epoll_handler(&mut self, key: usize) {
++        if self.epoll == Some(key) {
++            self.epoll = None;
++            self.remove_handler();
++        }
++    }
++
+     pub fn remove_handler(&mut self) {
+         match &mut self.kind {
+             InodeSocketKind::TcpListener { socket, .. } => socket.remove_handler(),
+diff --git a/lib/wasix/src/os/epoll/mod.rs b/lib/wasix/src/os/epoll/mod.rs
+index 4b4e55a..4548e58 100644
+--- a/lib/wasix/src/os/epoll/mod.rs
++++ b/lib/wasix/src/os/epoll/mod.rs
+@@ -160,11 +160,13 @@ impl EpollJoinGuard {
+         match inode.read().deref() {
+             Kind::Socket { socket } => {
+                 let mut inner = socket.inner.protected.write().unwrap();
+-                if again {
+-                    // only a new registration makes the system tell the state again
++                if again || inner.epoll.is_some_and(|key| key != self.key) {
++                    // only a new registration makes the system tell the state again,
++                    // also what it told to the epoll that had the socket before
+                     inner.remove_handler();
+                 }
+                 inner.set_handler(handler).map_err(net_error_into_io_err)?;
++                inner.epoll = Some(self.key);
+             }
+             Kind::EventNotifications { inner } => {
+                 // a counter can always be written
+@@ -201,7 +203,10 @@ impl Drop for EpollJoinGuard {
+             return;
+         };
+         match kind.deref() {
+-            Kind::Socket { socket } => socket.inner.protected.write().unwrap().remove_handler(),
++            Kind::Socket { socket } => {
++                let mut inner = socket.inner.protected.write().unwrap();
++                inner.remove_epoll_handler(self.key);
++            }
+             Kind::EventNotifications { inner } => drop(inner.remove_interest_handler()),
+             Kind::DuplexPipe { pipe } => {
+                 drop(pipe.tx().remove_interest_handler(self.key));

@@ -74,15 +74,16 @@ signed, so the service cannot slip a stranger into a call.
 
 iroh first tries a direct path between two devices (including hole punching through NAT). When
 none forms, the connection goes through a relay, which forwards QUIC packets it cannot read.
-Settings > Meetings offers three relays ("iroh relay"):
+Settings > Meetings offers these relays ("iroh relay"):
 
 - **Default**: n0's public relays, the ones iroh ships with.
-- **Azlin**: Azlin's own relay at `https://connect.azlin.io`.
 - **Custom**: a company's own relay, by its address, for networks that must not leave the company.
+- **Azlin**: Azlin's own relay at `https://connect.azlin.io`, while it answers: AzMeet asks its
+  `/healthz` once each time the settings are opened (`azlin_relay.rs`), and never before.
 
 Every profile of the shared Azlin config uses n0's public relays until Azlin's relay is hosted;
-Azlin's relay is then the trial and production profiles' default. Until then it is a choice in
-the settings, by name or by address. A choice made in the settings is saved in `meet/settings.json` and counts
+Azlin's relay is then the trial and production profiles' default. A choice made in the settings is
+saved in `meet/settings.json` and counts
 over the shared config (`endpoints.relay`: `default`, `azlin`, or an address); `--relay`
 overrides both for one run. "No relay" is not offered: `--relay off` exists for tests, and a
 meetings service on the same computer means a local test and no relay as well. Changing the relay

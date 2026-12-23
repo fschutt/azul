@@ -294,6 +294,8 @@ pub(crate) struct SettingsView {
     /// The relay picked: an index into `rooms::RelayChoice::ALL` ("Custom" also while its
     /// address is still being typed).
     pub relay_choice: usize,
+    /// Whether Azlin's own relay answers: it is offered then.
+    pub azlin_relay: crate::rooms::AzlinRelay,
     /// No relay is used this run (`--relay off`, or a meetings service on this computer).
     pub relay_off: bool,
     /// The custom relay field as typed, and why what was typed is no relay address.
@@ -1680,10 +1682,10 @@ fn connection_server(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom 
         .with_child(text(&s.server_status, &status))
 }
 
-/// The relay choices as the settings list them, in `rooms::RelayChoice::ALL` order.
-pub(crate) fn relay_labels() -> Vec<String> {
+/// The relay choices as the settings list them.
+pub(crate) fn relay_labels(offered: &[crate::rooms::RelayChoice]) -> Vec<String> {
     use crate::rooms::RelayChoice;
-    RelayChoice::ALL
+    offered
         .iter()
         .map(|choice| {
             t(match choice {
@@ -1695,21 +1697,22 @@ pub(crate) fn relay_labels() -> Vec<String> {
         .collect()
 }
 
-/// The relay: n0's, Azlin's or a company's own, with the company relay's field under the
+/// The relay: n0's, a company's own or, when it answers, Azlin's, with the company relay's field under the
 /// choice. Only the relay in use while it cannot be changed.
 fn relay_row(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom {
+    use crate::rooms::{AzlinRelay, RelayChoice};
     let column = Dom::create_div().with_css(format!("display: flex; flex-direction: column; {FIELD_WIDTH}").as_str());
     if !s.server_editable {
         return column.with_child(text(&s.relay_shown, "font-size: 0.8125rem;"));
     }
     let mut column = column.with_child(choice(
-        &relay_labels(),
+        &relay_labels(RelayChoice::offered(s.azlin_relay, s.relay_choice)),
         s.relay_choice,
         "azmeet-relay",
         data,
         actions.relay_choice,
     ));
-    if s.relay_choice == crate::rooms::RelayChoice::Custom.index() {
+    if s.relay_choice == RelayChoice::Custom.index() {
         column = column.with_child(
             TextInput::create()
                 .with_text(s.relay_text.as_str())
@@ -1721,6 +1724,9 @@ fn relay_row(s: &SettingsView, data: &RefAny, actions: &Actions) -> Dom {
                 .with_css("margin-top: 4px; min-width: 0px;")
                 .with_id(ids::RELAY_FIELD),
         );
+    }
+    if s.relay_choice == RelayChoice::Azlin.index() && s.azlin_relay == AzlinRelay::NotReachable {
+        column = column.with_child(text(&t("azmeet-relay-silent"), &format!("margin-top: 4px; {PROBLEM_LINE}")));
     }
     if s.relay_off {
         column = column.with_child(text(&t("azmeet-relay-off"), &format!("margin-top: 4px; {SECONDARY}")));
@@ -1903,11 +1909,11 @@ mod tests {
     fn the_relay_choices_say_whose_relays_they_are() {
         let _words = crate::l10n::in_english();
         assert_eq!(
-            relay_labels(),
+            relay_labels(&crate::rooms::RelayChoice::ALL),
             vec![
                 String::from("Default (n0's public relays)"),
-                String::from("Azlin (connect.azlin.io)"),
                 String::from("Custom"),
+                String::from("Azlin (connect.azlin.io)"),
             ]
         );
     }

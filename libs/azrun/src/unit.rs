@@ -8,42 +8,17 @@
 
 use azlin_sdt::proxy::valid_instance;
 
-/// The variable by which the runner sees that its service has a unit that is fit for server functions. An update of the program leaves the unit
-/// of the server as it is; an install writes it.
-pub static UNIT_ENV: &str = "AZRUN_UNIT";
-pub const UNIT_NUMBER: u32 = 3;
-/// The first unit that is fit for server functions, and the first one that hands the control of memory to the runner ([`crate::cap`]).
-pub const FUNCTIONS_SINCE: u32 = 2;
-pub const CAPS_SINCE: u32 = 3;
-
 /// What started this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
-pub enum Unit {
+pub enum Began {
     ByHand,
-    /// A service whose unit is from before the numbers.
-    WithoutNumber,
-    Number(u32),
+    Service,
 }
 
 /// Reads it from the environment: the service manager gives every service an `INVOCATION_ID`.
-pub fn unit_of(var: &dyn Fn(&str) -> Option<String>) -> Unit {
-    if var("INVOCATION_ID").is_none() {
-        return Unit::ByHand;
-    }
-    var(UNIT_ENV).and_then(|text| text.parse().ok()).map_or(Unit::WithoutNumber, Unit::Number)
-}
-
-/// Why this process runs no server functions: it is a service whose unit is older than they are. Without `OOMPolicy=continue` one function
-/// that takes too much memory would end the runner and every app with it.
-#[must_use]
-pub fn too_old_for_functions(var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let too_old = match unit_of(var) {
-        Unit::ByHand => false,
-        Unit::WithoutNumber => true,
-        Unit::Number(number) => number < FUNCTIONS_SINCE,
-    };
-    too_old.then(|| "the service of the app runner on this server is older than server functions: run azproxy install --runner for it once".to_string())
+pub fn began(var: &dyn Fn(&str) -> Option<String>) -> Began {
+    if var("INVOCATION_ID").is_some() { Began::Service } else { Began::ByHand }
 }
 
 /// The share of the memory of the server that the runner and all its apps may take together, in percent, when nobody said another one.
@@ -203,7 +178,6 @@ OOMPolicy=continue
 # When the memory of the whole server runs out, an app ends first (the runner marks
 # each one), then the runner, and the proxy last.
 OOMScoreAdjust=200
-Environment={UNIT_ENV}={UNIT_NUMBER}
 # The threads of the runner, one for each open request, and the ones of the engine in
 # each process of an app, which grow with the processors of the server.
 TasksMax=4096

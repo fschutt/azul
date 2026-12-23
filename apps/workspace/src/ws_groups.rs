@@ -80,7 +80,7 @@ pub(crate) enum PeopleAct {
     OpenGroup(String),
     /// Folds or opens a group of the tree.
     Fold(String),
-    /// "Groups inside" of the members list.
+    /// "Subgroups" of the members list.
     ToggleInside,
     /// Opens a sheet with its form empty.
     Sheet(GroupSheet),
