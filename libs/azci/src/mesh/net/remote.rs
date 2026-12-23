@@ -29,7 +29,7 @@ use azlin_mesh::Member as Membership;
 use super::{
     blobs::{self, BlobStore},
     ci_net,
-    client::{self, Caller, Files, Follow, Outcome, Pong, Secrets, SubmitError, Target},
+    client::{self, Caller, Files, Follow, NoTarget, Outcome, Pong, Secrets, SubmitError, Target},
     endpoint::{self, Lan},
     keys::{self, Identity},
     limits::*,
@@ -60,13 +60,30 @@ pub struct Setup {
 
 /// `azci __remote CODE`. The secrets of the job come over the standard input.
 pub fn follow(store: &Store, job: &Job) -> Result<(), String> {
+    match ready_to_follow(store, job) {
+        Ok((setup, runtime)) => runtime.block_on(follow_in(&setup, store, job)),
+        Err(why) => cannot_follow(job, why, crate::fsio::LOCK_GRACE),
+    }
+}
+
+/// What the follower needs of this machine before it asks anybody.
+fn ready_to_follow(store: &Store, job: &Job) -> Result<(Setup, tokio::runtime::Runtime), String> {
     let mut secrets = azlin_secrets::Zeroizing::new(Vec::new());
     std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), crate::secrets::LARGEST_PACK as u64), &mut secrets).map_err(|e| format!("reading the job's secrets: {e}"))?;
     let home = Home::open_quietly()?;
     let identity = keys::load_or_create(&home)?;
     let relay = crate::mesh::settings::load(store).relay;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(follow_in(&Setup { home, identity, relay, lan: Lan::Look, give_up: if ci_remote::is_one(job) { CI_GIVE_UP } else { FOLLOW_GIVE_UP }, late: CI_LATE, alone_wait: crate::fsio::LOCK_GRACE, secrets }, store, job))
+    let give_up = if ci_remote::is_one(job) { CI_GIVE_UP } else { FOLLOW_GIVE_UP };
+    Ok((Setup { home, identity, relay, lan: Lan::Look, give_up, late: CI_LATE, alone_wait: crate::fsio::LOCK_GRACE, secrets }, runtime))
+}
+
+/// A follower that could not start (this machine cannot read its own key, for example) says it in the job, unless another one follows the job already.
+fn cannot_follow(job: &Job, why: String, alone_wait: Duration) -> Result<(), String> {
+    let Some(_alone) = crate::fsio::lock_file_for(&job.dir.join("follow.lock"), alone_wait)? else { return Ok(()) };
+    let mut record = remote::read(job).ok_or_else(|| format!("job {} runs on no member of the mesh", job.code))?;
+    cannot_ask(job, &mut record, why);
+    Ok(())
 }
 
 /// The follower of one job folder. Only one runs for a folder: a second one ends at once. The lock on `follow.lock` goes with the
@@ -86,7 +103,7 @@ pub fn state_on_box(store: &Store, job: &Job) -> Result<String, String> {
     let code = record.job.ok_or("the box has not started the job")?;
     let home = Home::open()?;
     let identity = keys::load_or_create(&home)?;
-    let target = client::target_named(&home, &identity.id(), Some(&record.node))?;
+    let target = client::target_named(&home, &identity.id(), Some(&record.node)).map_err(|why| why.to_string())?;
     let relay = crate::mesh::settings::load(store).relay;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
     let state = runtime.block_on(async {
@@ -154,14 +171,19 @@ fn note(job: &Job, record: &mut Record, text: &str) {
 async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Result<(), String> {
     let target = match client::target_named(&setup.home, &setup.identity.id(), Some(&record.node)) {
         Ok(target) => target,
-        // its code is here, so it had begun: a machine that is not in the list any more says nothing that counts
-        Err(why) if record.job.is_some() => {
-            end_fault(job, &Fault::Lost(format!("the job ran on {}, and its result does not count: {why}", record.node)), Status::Lost, None);
+        // a list that cannot be read just now says nothing about the machine
+        Err(NoTarget::NotRead(why)) => {
+            cannot_ask(job, record, why);
             return Ok(());
         }
-        Err(why) => {
-            let line = format!("{why}\nNext: azci list shows the machines this one can send a job to");
-            end_fault(job, &Fault::TurnedAway(line), Status::Failed, Some(127));
+        Err(why @ (NoTarget::NoNetwork | NoTarget::NotInList(_) | NoTarget::Alone | NoTarget::Several(_))) => {
+            if record.job.is_some() {
+                // its code is here, so it had begun: a machine that is not in the list any more says nothing that counts
+                end_fault(job, &Fault::Lost(format!("the job ran on {}, and its result does not count: {why}", record.node)), Status::Lost, None);
+            } else {
+                let line = format!("{why}\nNext: azci list shows the machines this one can send a job to");
+                end_fault(job, &Fault::TurnedAway(line), Status::Failed, Some(127));
+            }
             return Ok(());
         }
     };
