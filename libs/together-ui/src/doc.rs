@@ -757,3 +757,7 @@ fn with_texts<'a>(mut doc: RichTextDoc, texts: impl Iterator<Item = &'a str>) ->
     }
     doc
 }
+
+#[cfg(test)]
+#[path = "doc_test.rs"]
+mod doc_test;

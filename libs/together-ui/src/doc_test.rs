@@ -1,0 +1,285 @@
+//! One document on two devices of one person, over the folder it lies in and without a network: what becomes of the texts that stand in
+//! the programs' files, and of the steps that never came to the others.
+
+use std::{
+    cell::Cell,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
+use azul_storage::{keyring::MemoryKeyring, testing::TempDir};
+
+use super::*;
+use crate::{
+    home::Home,
+    live::Relay,
+    start::{How, Starting, Wish},
+};
+
+/// The file of a program: its text, and what it says it was written from.
+#[derive(Clone)]
+struct File {
+    doc: RichTextDoc,
+    mark: Option<TextMark>,
+}
+
+fn doc_of(markdown: &str) -> RichTextDoc {
+    RichTextDoc::create_from_markdown(markdown)
+}
+
+fn text_of(doc: &RichTextDoc) -> String {
+    doc.to_markdown().as_str().trim_end().to_string()
+}
+
+fn text(live: &LiveDoc) -> String {
+    live.shown_doc().as_ref().map(text_of).unwrap_or_default()
+}
+
+/// The paragraphs of a text, whatever their order.
+fn paragraphs(text: &str) -> Vec<&str> {
+    let mut all: Vec<&str> = text.split("\n\n").collect();
+    all.sort_unstable();
+    all
+}
+
+fn file(markdown: &str, mark: Option<TextMark>) -> File {
+    File { doc: doc_of(markdown), mark }
+}
+
+struct World {
+    dir: TempDir,
+    keyring: Arc<MemoryKeyring>,
+    clock: Cell<u64>,
+}
+
+impl World {
+    fn new() -> World {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis();
+        World { dir: TempDir::new("together-doc"), keyring: Arc::new(MemoryKeyring::new()), clock: Cell::new(u64::try_from(now).unwrap()) }
+    }
+
+    /// Half a second later each time: nobody waits here for the next look into the folder.
+    fn now(&self) -> u64 {
+        self.clock.set(self.clock.get() + 500);
+        self.clock.get()
+    }
+
+    fn own(&self, device: &str) -> PathBuf {
+        self.dir.path().join(device)
+    }
+
+    /// The program of `device` starts with its file.
+    fn open(&self, device: &str, file: Option<&File>) -> LiveDoc {
+        let own = self.own(device);
+        let home = Home { folder: self.dir.path().join("space"), state: own.join("state"), keyring: self.keyring.clone(), name: String::from("Anna") };
+        let wish = Wish {
+            how: How::Home(home),
+            own,
+            id: String::from("letter"),
+            name: String::from("Anna"),
+            relay: Relay::Default,
+            doc: file.map(|file| file.doc.clone()),
+            mark: file.and_then(|file| file.mark),
+        };
+        let mut starting = Starting::new(wish, self.keyring.clone());
+        let end = Instant::now() + Duration::from_secs(60);
+        let mut live = loop {
+            if let Some(live) = starting.look() {
+                break live.unwrap();
+            }
+            assert!(Instant::now() < end, "no keys");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        live.live.set_off(true);
+        self.until(&mut live, "it is open", LiveDoc::is_open);
+        live
+    }
+
+    fn until(&self, live: &mut LiveDoc, what: &str, done: impl Fn(&LiveDoc) -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done(live) {
+            assert!(Instant::now() < end, "not in a minute: {what}: {:?} {live:?}", text(live));
+            live.live.together.hurry();
+            live.pump(self.now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// It has this text, and all of it is in the log.
+    fn all_have(&self, live: &mut LiveDoc, wanted: &str) {
+        self.until(live, wanted, |live| text(live) == wanted && live.live.together.document().is_some_and(Replica::is_saved));
+    }
+
+    /// The program writes `markdown` into its file, and nobody told the document of it before.
+    fn save(&self, live: &mut LiveDoc, markdown: &str) -> File {
+        let doc = doc_of(markdown);
+        let mark = live.saving(&doc, self.now());
+        assert!(mark.is_some());
+        File { doc, mark }
+    }
+
+    /// A document that was opened to others with `markdown`, which is in the log and in the file.
+    fn begun(&self, device: &str, markdown: &str) -> (LiveDoc, File) {
+        let mut live = self.open(device, Some(&file(markdown, None)));
+        self.all_have(&mut live, markdown);
+        let file = self.save(&mut live, markdown);
+        (live, file)
+    }
+}
+
+#[test]
+fn a_program_that_was_killed_while_it_saved_opens_with_every_word_once() {
+    let w = World::new();
+    let (mut a, before) = w.begun("a", "one");
+    let after = w.save(&mut a, "one two");
+    drop(a);
+    // The new file was written, and the old one is there still.
+    for file in [after, before] {
+        let mut a = w.open("a", Some(&file));
+        w.all_have(&mut a, "one two");
+        assert_eq!(a.take_troubles(), []);
+    }
+}
+
+#[test]
+fn what_was_changed_in_the_file_of_a_closed_document_goes_in_beside_what_the_others_wrote_since() {
+    let w = World::new();
+    let (a, first) = w.begun("a", "one\n\ntwo\n\nthree");
+    drop(a);
+    let mut b = w.open("b", None);
+    w.all_have(&mut b, "one\n\ntwo\n\nthree");
+    assert_eq!(b.mine(&doc_of("zero\n\none\n\ntwo\n\nthree"), w.now()), Taken::Yes);
+    w.all_have(&mut b, "zero\n\none\n\ntwo\n\nthree");
+    let mut a = w.open("a", Some(&file("one\n\nthree new", first.mark)));
+    w.all_have(&mut a, "zero\n\none\n\nthree new");
+    w.all_have(&mut b, "zero\n\none\n\nthree new");
+    assert_eq!((a.take_troubles(), b.take_troubles()), (vec![], vec![]));
+}
+
+#[test]
+fn a_file_nobody_knows_removes_nothing_and_its_words_go_in_once() {
+    let w = World::new();
+    let (a, _) = w.begun("a", "one\n\ntwo");
+    drop(a);
+    let strange = file("one\n\nthree", None);
+    // The second time the program was killed before it wrote its file.
+    for _ in 0..2 {
+        let mut a = w.open("a", Some(&strange));
+        w.until(&mut a, "in the log", |a| a.live.together.document().is_some_and(Replica::is_saved));
+        assert_eq!(paragraphs(&text(&a)), ["one", "three", "two"]);
+        assert_eq!(a.take_troubles(), []);
+    }
+}
+
+#[test]
+fn a_file_of_another_device_doubles_nothing_and_lies_beside_while_its_steps_have_not_come() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one");
+    // Its last steps are on this device alone, and the file came to the others.
+    let newer = w.save(&mut a, "one\n\ntwo");
+    drop(a);
+    let mut b = w.open("b", Some(&newer));
+    w.all_have(&mut b, "one");
+    let troubles = b.take_troubles();
+    let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
+    assert_eq!(std::fs::read_to_string(beside).unwrap().trim_end(), "one\n\ntwo");
+    // Here they come.
+    let mut a = w.open("a", Some(&newer));
+    w.all_have(&mut a, "one\n\ntwo");
+    w.all_have(&mut b, "one\n\ntwo");
+    let mut c = w.open("c", Some(&newer));
+    w.all_have(&mut c, "one\n\ntwo");
+    assert_eq!((a.take_troubles(), b.take_troubles(), c.take_troubles()), (vec![], vec![], vec![]));
+}
+
+#[test]
+fn when_the_copy_on_the_device_is_damaged_the_words_in_the_file_go_in_and_it_is_said_once() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one");
+    let newer = w.save(&mut a, "one\n\ntwo");
+    drop(a);
+    let own = w.own("a").join("own");
+    for place in ["steps", "steps.live"].map(|name| own.join(name)).iter().filter(|place| place.exists()) {
+        let whole = std::fs::read(place).unwrap();
+        std::fs::write(place, &whole[..whole.len() / 2]).unwrap();
+    }
+    let mut a = w.open("a", Some(&newer));
+    w.all_have(&mut a, "one\n\ntwo");
+    let troubles = a.take_troubles();
+    let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
+    assert!(beside.is_dir() && beside.to_string_lossy().contains("own-damaged-"), "{beside:?}");
+    let file = w.save(&mut a, "one\n\ntwo");
+    drop(a);
+    let mut a = w.open("a", Some(&file));
+    w.all_have(&mut a, "one\n\ntwo");
+    assert_eq!(a.take_troubles(), []);
+}
+
+#[test]
+fn what_was_written_under_an_earlier_link_goes_in_and_its_folder_goes_then() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one");
+    w.save(&mut a, "one\n\ntwo");
+    drop(a);
+    let (own, earlier) = (w.own("a").join("own"), w.own("a").join("own-0123456789abcdef"));
+    std::fs::rename(own, &earlier).unwrap();
+    let mut a = w.open("a", None);
+    w.all_have(&mut a, "one\n\ntwo");
+    w.until(&mut a, "the folder is gone", |_| !earlier.exists());
+    assert_eq!(a.take_troubles(), []);
+    drop(a);
+    let mut b = w.open("b", None);
+    w.all_have(&mut b, "one\n\ntwo");
+}
+
+#[test]
+fn a_file_that_another_program_put_in_the_place_of_ones_own() {
+    let w = World::new();
+    let (mut a, first) = w.begun("a", "one\n\ntwo");
+    assert_eq!(a.mine(&doc_of("zero\n\none\n\ntwo"), w.now()), Taken::Yes);
+    let found = |markdown: &str, mark, mine: Option<&str>| {
+        let mine = mine.map(doc_of);
+        a.with_file(&doc_of(markdown), mark, mine.as_ref()).as_ref().map(text_of)
+    };
+    assert_eq!(found("one\n\ntwo", first.mark, None), None, "an older one of ours");
+    assert_eq!(found("one", first.mark, None).as_deref(), Some("zero\n\none"), "what was removed there goes");
+    // The letter that the window has and the steps have not stays.
+    assert_eq!(found("one", first.mark, Some("zero!\n\none\n\ntwo")).as_deref(), Some("zero!\n\none"));
+    let both = found("one\n\nthree", None, None).unwrap();
+    assert_eq!(paragraphs(&both), ["one", "three", "two", "zero"]);
+}
+
+#[test]
+fn what_is_written_when_the_document_is_not_open_to_the_person_any_more_goes_in_when_it_is_again() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one\n\ntwo");
+    let mut b = w.open("b", None);
+    a.part(w.now());
+    assert_eq!(b.mine(&doc_of("zero\n\none\n\ntwo"), w.now()), Taken::Yes);
+    w.all_have(&mut b, "zero\n\none\n\ntwo");
+    w.all_have(&mut a, "zero\n\none\n\ntwo");
+    // What the person writes for themselves is in the file, and no step has it.
+    let file = w.save(&mut a, "one\n\ntwo\n\nthree");
+    assert_eq!(text(&a), "zero\n\none\n\ntwo");
+    let both = a.meet(&file.doc).map(|doc| text_of(&doc));
+    assert_eq!((both.as_deref(), a.is_apart()), (Some("zero\n\none\n\ntwo\n\nthree"), false));
+    // The same when the program was closed in between.
+    drop(a);
+    let mut a = w.open("a", Some(&file));
+    w.all_have(&mut a, "zero\n\none\n\ntwo\n\nthree");
+    w.all_have(&mut b, "zero\n\none\n\ntwo\n\nthree");
+}
+
+#[test]
+fn an_address_too_long_for_the_others_is_kept_beside_and_said_once() {
+    let w = World::new();
+    let (mut a, _) = w.begun("a", "one");
+    let long = format!("one [two](https://example.org/{})", "x".repeat(40_000));
+    for _ in 0..2 {
+        assert_eq!(a.mine(&doc_of(&long), w.now()), Taken::Yes);
+    }
+    w.all_have(&mut a, "one two");
+    let troubles = a.take_troubles();
+    let [Trouble::LeftBehind(beside)] = troubles.as_slice() else { panic!("{troubles:?}") };
+    assert_eq!(std::fs::read_to_string(beside).unwrap().trim_end(), long);
+}
