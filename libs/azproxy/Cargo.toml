@@ -18,7 +18,9 @@ publish = false
 default = ["install"]
 # `install` and `connect`: the commands that reach a server over ssh (the SSH layer of AzWorkspace). The program
 # that runs ON the server (`--no-default-features`) has `serve`, `sync`, `status`, `keygen`, `print-unit`, `probe`.
-install = ["dep:azlin-workspace-core"]
+install = ["dep:azlin-workspace-core", "smaller"]
+# The pictures of a site in smaller forms when it is packed. The program of a server gives them and never makes them.
+smaller = ["dep:azlin-optimize"]
 # `real-bench`: the measurements of the SQL gate run as tests (in release mode); off, they are ignored.
 real-bench = []
 # The owner's keys in the system keyring (`keychain.rs`), through the gate of azlin-storage-azul. It links libazul, so the
@@ -75,6 +77,8 @@ azlin-idtoken = { path = "../idtoken" }
 azlin-workspace-core = { path = "../workspace-core", optional = true }
 # What came of a command that several servers got: one row for each, and none can be left out.
 azlin-mesh = { path = "../mesh" }
+# The pictures as AVIF and WebP, for `package` and `deploy` on the computer of the owner.
+azlin-optimize = { path = "../optimize", optional = true }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.
 azlin-lan = { path = "../lan" }
 # HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with

@@ -103,7 +103,10 @@ allow = [
     "0BSD",
 ]
 confidence-threshold = 0.8
-exceptions = []
+exceptions = [
+    # rav1e names it under cfg(fuzzing): it stands in Cargo.lock and is never compiled into a program. Part of it is LLVM's libFuzzer (NCSA).
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
 
 [bans]
 # Duplicate dependency versions are reported (dependency-tree review) — a common
