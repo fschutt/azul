@@ -202,7 +202,7 @@ SEALED = (
 )
 # What the room view says of where the device stands (lib.rs `room_page`).
 MEMBER_STATUS = "End-to-end encrypted: only the members read it."
-KNOCK_STATUS = "Waiting for a member to let you in. Compare your safety code with theirs."
+KNOCK_STATUS = "Waiting for a member to admit you. Compare your safety code with theirs."
 # The safety words of a direct call between two AzMeet of this version: 16 words, 128 bits (azul-meet/src/direct.rs).
 WORDS_SHOWN = 16
 MEMBER_LINE = re.compile(

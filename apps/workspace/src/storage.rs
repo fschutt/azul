@@ -94,8 +94,9 @@ pub(crate) fn section_with(m: &Manager, app: &RefAny, titled: bool) -> Dom {
     if titled {
         rows.push(pieces::block("font-weight: bold;", pieces::text(t("azworkspace-storage-title"))));
     }
-    rows.push(pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(t("azworkspace-storage-intro"))));
     rows.push(pieces::flex_row("gap: 12px;", vec![server, drive]));
+    // where the mail goes when nobody types a server
+    rows.push(pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(t("azworkspace-storage-default"))));
     rows.push(pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help)).with_id(s("workspace-storage-help")));
     pieces::column("gap: 6px; padding: 8px 16px 12px 16px; flex-shrink: 0;", rows)
 }

@@ -1052,7 +1052,7 @@ pub(crate) enum Dialog {
         typed: Zeroizing<String>,
         error: String,
     },
-    /// "Do you still have your recovery kit?": the code typed for a drill.
+    /// "Do you still have your emergency kit?": the code typed for a drill.
     Drill {
         drive_id: String,
         typed: Zeroizing<String>,
@@ -1062,7 +1062,7 @@ pub(crate) enum Dialog {
     Contacts(crate::recovery_contacts::Page),
     /// The drive's recovery keys: the kit's lookup, a second kit, a key removed.
     Keys(crate::recovery_keys::Page),
-    /// "Add a device": the join code made for it (a secret: never printed), as text, as a QR
+    /// "Add device": the join code made for it (a secret: never printed), as text, as a QR
     /// code and as a file.
     Invite {
         drive_id: String,
@@ -2472,7 +2472,7 @@ extern "C" fn on_encrypt(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
-/// "Hide the code and check it": the second step of the sheet. The code leaves the clipboard now
+/// "Hide code and check": the second step of the sheet. The code leaves the clipboard now
 /// (when it is still the code), so that the check cannot be pasted - also when it got there by
 /// a Cmd-C of the selectable text and not by the Copy button, which is the only thing that sets
 /// `copied` (X-DELTA-AZDRIVE-KEYS-24).
@@ -2487,7 +2487,7 @@ extern "C" fn on_sheet_hide(mut data: RefAny, mut info: CallbackInfo) -> Update 
     })
 }
 
-/// "Show the code again": back to the first step.
+/// "Show code again": back to the first step.
 extern "C" fn on_sheet_show(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |_info, _app, s| {
         if let Some(Popup::Encryption(Dialog::Sheet(sheet))) = s.popup.as_mut() {
@@ -2902,7 +2902,7 @@ pub(crate) enum EncryptionJob {
     },
     /// A task of the recovery keys (the lookup, a second kit, a removal).
     Keys(crate::recovery_keys::KeysJob),
-    /// "Add a device": a join code of a new member family, the drive key sealed into it.
+    /// "Add device": a join code of a new member family, the drive key sealed into it.
     Invite {
         drive_id: String,
         auto: Arc<AutoEncrypted>,
@@ -3499,7 +3499,7 @@ fn check_wrap(
     }
 }
 
-/// "Add a device" as the job runs it: a join code for another device whose drive key rides along, sealed to
+/// "Add device" as the job runs it: a join code for another device whose drive key rides along, sealed to
 /// a one-time key whose secret is in the code. The key permit's `Invite` cell is asked FIRST, before the
 /// token server makes the member family of the code (`make_code`): a key change that is not over would hand
 /// out the key it replaces, and a refusal after the family was made left it at the server, unseen, until a
@@ -3507,7 +3507,7 @@ fn check_wrap(
 ///
 /// The invite's wrap goes into the bucket BEFORE the member family is made (X-KEYS4-2): the family is the
 /// step that cannot be taken back, so it comes last, and nothing that can fail comes after it. The crash table
-/// (each row is a stop after the step; the next "Add a device" finds):
+/// (each row is a stop after the step; the next "Add device" finds):
 ///
 /// | after | the bucket | the token server | what is left |
 /// |---|---|---|---|
@@ -3857,7 +3857,7 @@ fn rotate_job(
 /// How big a join code's QR code draws its modules (it holds more than a recovery code).
 const INVITE_MODULE_PX: usize = 2;
 
-/// "Add a device" (the other devices' row of the recovery methods): a join code for it, made in
+/// "Add device" (the other devices' row of the recovery methods): a join code for it, made in
 /// the background.
 pub(crate) fn invite_device(
     info: &mut CallbackInfo,
@@ -3913,7 +3913,7 @@ pub(crate) fn adopt_join_key(
     spawn(info, app, s, Job::Encryption(job));
 }
 
-/// "Save to a file…" of the join code: the system's save dialog asks for the place, and the file is
+/// "Save to file…" of the join code: the system's save dialog asks for the place, and the file is
 /// written HERE, readable by this user only (`paper::save_private`) - `FileDialog::save_bytes`
 /// writes it with the default mode (0644 on Unix), and a join code is the drive token and the key
 /// seal of a computer that joins: whoever reads the file joins (X-DELTA-AZDRIVE-KEYS-24).
@@ -5212,7 +5212,7 @@ pub(crate) mod tests {
         let _words = crate::l10n::in_english();
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         let sheet = Sheet::new("d_new", code.to_text()).for_new_drive();
-        assert_eq!(sheet.title(), "Your new drive's recovery code");
+        assert_eq!(sheet.title(), "Recovery code of your new drive");
         assert_eq!(Sheet::new("d_new", code.to_text()).title(), "Recovery code");
         assert_eq!(sheet.copied_note(), "");
         let copied = Sheet {
@@ -9883,7 +9883,7 @@ pub(crate) mod tests {
 
     /// X-KEYS4-2, the row after the wrap of the crash table: the process dies right after the wrap and before the
     /// family (the bucket answers nothing from then on, so the wrap cannot be taken back either). A wrap nobody
-    /// can open stays and no family was made; the next "Add a device" works, and its code carries ITS wrap - the
+    /// can open stays and no family was made; the next "Add device" works, and its code carries ITS wrap - the
     /// orphan is no one's.
     #[test]
     fn x_keys4_2_a_kill_between_the_wrap_and_the_family_leaves_a_wrap_nobody_can_open_and_no_family(
@@ -9917,7 +9917,7 @@ pub(crate) mod tests {
         assert!(refused.is_err());
         assert_eq!(families.get(), 0, "no family was made");
         assert_eq!(invite_wraps(&bucket), 1, "a wrap nobody can open stays");
-        // The next "Add a device", in a living process.
+        // The next "Add device", in a living process.
         let auto = drive_over(drive, Arc::clone(&keyring), Arc::clone(&bucket));
         let make = || {
             families.set(families.get() + 1);
@@ -9966,7 +9966,7 @@ pub(crate) mod tests {
             (1, 1),
             "a family at the server and the wrap of its invite, and nobody holds the code"
         );
-        // The next "Add a device" makes a family of its own: the first one is nobody's.
+        // The next "Add device" makes a family of its own: the first one is nobody's.
         drop(invite_job(&auto, keyring.as_ref(), &make).expect("the next invite works"));
         assert_eq!((families.get(), invite_wraps(&bucket)), (2, 2));
     }

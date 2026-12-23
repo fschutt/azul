@@ -1404,8 +1404,8 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     let moved = said(1, Takes::MovesTier);
     assert_eq!(
         moved,
-        "Purchased the new tier for “Photos”. Changes take effect automatically within a few hours (immediately for upgrades; \
-         at the end of the billing period for downgrades)."
+        "The new plan for “Photos” is paid. An upgrade takes effect within a few hours, a downgrade at the end of the paid \
+         period."
     );
     assert!(!moved.contains("month"), "{moved}");
     for text in [said(1, Takes::AtTheNextLook), soon, moved] {
@@ -1425,7 +1425,7 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     assert!(!said(1, Takes::AtTheNextLook).contains("eine Woche vor dem Ende des bezahlten"));
     let german_move = said(1, Takes::MovesTier);
     assert!(
-        german_move.contains("neue Stufe") && !german_move.contains("Monat"),
+        german_move.contains("neue Tarif") && !german_move.contains("Monat"),
         "{german_move}"
     );
     let _language = azul_appkit::l10n::set_locale("en-US");

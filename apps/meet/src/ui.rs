@@ -21,6 +21,7 @@ use azul::{
     window::PlatformCapability,
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{self, and_list, label, t, t_args, t_text, Arg},
     ui::{self as kit, AppSection},
 };
@@ -1238,7 +1239,7 @@ pub(crate) fn join_label(created: bool) -> String {
 }
 
 /// The waiting room's button: [`join_label`], or with only the meeting's code (`knock`) "Ask to
-/// join", and once asked "Waiting to be let in...".
+/// join", and once asked "Waiting for admission...".
 pub(crate) fn waiting_button_label(created: bool, knock: Option<bool>) -> String {
     match knock {
         Some(false) => t("azmeet-ask-to-join"),
@@ -1357,11 +1358,7 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
     let mut card = Dom::create_div()
         .with_css(CARD)
         .with_id(ids::DIRECT)
-        .with_child(text(
-            &t("azmeet-direct-intro"),
-            "font-size: 0.8125rem; color: system:secondary-text; margin-bottom: 16px; white-space: normal;",
-        ))
-        .with_child(text(&t("azmeet-direct-your-address"), SECTION_TITLE))
+        .with_child(with_help(text(&t("azmeet-direct-your-address"), SECTION_TITLE), "azmeet-direct-intro"))
         .with_child(
             Segmented::create(strings(&[
                 t("azmeet-direct-with-addresses"),
@@ -1593,22 +1590,21 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
             check(s.notifications, ids::NOTIFICATIONS, data, actions.notifications),
         ))
         .with_child(kit::row("azmeet-meeting-server", connection_server(s, data, actions)))
-        .with_child(kit::row("azmeet-relay", relay_row(s, data, actions)))
-        .with_child(kit::note("azmeet-relay-note"))
+        .with_child(kit::row("azmeet-relay", with_help(relay_row(s, data, actions), "azmeet-relay-note")))
         .with_child(kit::row(
             "azmeet-direct-title",
-            Button::create(label("azmeet-direct-open"))
-                .with_on_click(data.clone(), actions.direct_open)
-                .dom()
-                .with_id(ids::DIRECT_OPEN),
+            with_help(
+                Button::create(label("azmeet-direct-open"))
+                    .with_on_click(data.clone(), actions.direct_open)
+                    .dom()
+                    .with_id(ids::DIRECT_OPEN),
+                "azmeet-direct-note",
+            ),
         ))
-        .with_child(kit::note("azmeet-direct-note"))
         .with_child(kit::row(
             "azmeet-device-safety-code",
-            text(&s.identity, "font-size: 0.8125rem;"),
-        ))
-        .with_child(kit::note("azmeet-waiting-room-note"))
-        .with_child(kit::note("azmeet-encryption-note"));
+            with_help(text(&s.identity, "font-size: 0.8125rem;"), "azmeet-encryption-note"),
+        ));
     let recording = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row(
@@ -1620,9 +1616,11 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row(
             "azmeet-transcribe-me",
-            check(s.transcribe_me, ids::TRANSCRIBE_ME, data, actions.transcribe_me),
+            with_help(
+                check(s.transcribe_me, ids::TRANSCRIBE_ME, data, actions.transcribe_me),
+                "azmeet-transcribe-me-note",
+            ),
         ))
-        .with_child(kit::note("azmeet-transcribe-me-note"))
         .with_child(azul_appkit::ai_page::content(&s.ai));
     [audio_video, meetings, recording, ai]
         .into_iter()
@@ -1844,7 +1842,7 @@ mod tests {
         assert_eq!(waiting_button_label(false, None), "Join now");
         assert_eq!(waiting_button_label(true, None), "Start meeting");
         assert_eq!(waiting_button_label(false, Some(false)), "Ask to join");
-        assert_eq!(waiting_button_label(false, Some(true)), "Waiting to be let in...");
+        assert_eq!(waiting_button_label(false, Some(true)), "Waiting for admission...");
     }
 
     /// The sound check's buttons say what runs now; the line under them how the last one ended.
@@ -1854,7 +1852,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         assert_eq!(record_label(SoundCheckState::Idle), "Record a test clip");
         assert_eq!(record_label(SoundCheckState::Recording { seconds_left: 2 }), "Recording... 2 s");
-        assert_eq!(record_label(SoundCheckState::PlayingClip), "Playing it back...");
+        assert_eq!(record_label(SoundCheckState::PlayingClip), "Playing recording...");
         assert_eq!(speakers_label(SoundCheckState::Idle), "Test speakers");
         assert_eq!(speakers_label(SoundCheckState::PlayingChime), "Playing a sound...");
         assert_eq!(sound_check_note(Outcome::None), "");

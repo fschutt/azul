@@ -83,7 +83,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-groups-file-lead"
+        "selector": "#workspace-groups-file-title"
       },
       {
         "op": "assert_exists",
@@ -107,7 +107,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Write the groups file"
+        "text": "Save groups file"
       },
       {
         "op": "assert_response",
@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Read the groups file"
+        "text": "Open groups file"
       },
       {
         "op": "assert_response",
@@ -179,7 +179,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Replace the groups?"
+        "text": "Replace groups?"
       },
       {
         "op": "assert_response",
@@ -187,7 +187,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Replace the groups"
+        "text": "Replace groups"
       },
       {
         "op": "assert_response",

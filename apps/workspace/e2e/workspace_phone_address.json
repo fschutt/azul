@@ -159,7 +159,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Your domain was sold by Namecheap. Its DNS is at Cloudflare."
+        "text": "Your domain is registered at Namecheap. Its DNS is at Cloudflare."
       },
       {
         "op": "assert_response",

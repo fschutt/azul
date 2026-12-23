@@ -65,18 +65,18 @@ fn settings() -> Value {
 
 #[test]
 fn what_no_server_took_stays_in_the_fields_and_what_one_missed_names_it() {
-    for (backend, end, told) in [
-        (Two(|words, _| if words.len() > 1 { no_space() } else { Answer::Done(settings()) }), End::Refused, "pages-1, pages-2"),
-        (Two(|words, at| if words.len() > 1 && at == 1 { no_space() } else { Answer::Done(settings()) }), End::Settings, "pages-2"),
+    for (backend, end, key, told) in [
+        (Two(|words, _| if words.len() > 1 { no_space() } else { Answer::Done(settings()) }), End::Refused, "azworkspace-advdb-missed", "pages-1, pages-2"),
+        (Two(|words, at| if words.len() > 1 && at == 1 { no_space() } else { Answer::Done(settings()) }), End::Settings, "azworkspace-advdb-missed", "pages-2"),
         // A line that broke: the servers may have the change, so what they hold is shown.
-        (Two(|words, _| if words.len() > 1 { Answer::NoAnswer { sent: Sent::Maybe, reason: Reason::new(Cause::Net(Net::LinkLost), "the line broke") } } else { Answer::Done(settings()) }), End::Settings, "pages-1, pages-2"),
+        (Two(|words, _| if words.len() > 1 { Answer::NoAnswer { sent: Sent::Maybe, reason: Reason::new(Cause::Net(Net::LinkLost), "the line broke") } } else { Answer::Done(settings()) }), End::Settings, "azworkspace-databases-unsure", "pages-1, pages-2"),
     ] {
         let mut st = opened(&backend);
         st.set(AdvField::Setting(0), "12");
         let call = update(&mut st, AdvAct::SaveSettings, true).unwrap().unwrap();
         let answer = run(&backend, "main", "shop.example.org", call);
         let tell = answer.tell.clone().unwrap();
-        assert_eq!((answer.end, tell.key.as_str(), tell.args[0].1.as_str()), (end, "azworkspace-advdb-missed", told));
+        assert_eq!((answer.end, tell.key.as_str(), tell.args[0].1.as_str()), (end, key, told));
         assert_eq!(apply(&mut st, answer), None);
         assert_eq!(st.text(AdvField::Setting(0)), if end == End::Refused { "12" } else { "8" });
     }

@@ -216,11 +216,6 @@ impl Inner {
     }
 
     fn to_disk(&mut self, id: &Id, class: Class, copy: Option<Arc<Copy>>) {
-        // A page with a query that a visitor may have made up is not worth a file: it is made again when somebody asks.
-        let made_up = |set: &Set| id.text.contains('?') && set.rules.as_ref().is_some_and(|rules| rules.names == rules::Names::Any) && !set.listed.contains(&id.text);
-        if self.set(&id.root).is_some_and(made_up) {
-            return;
-        }
         // Only the last state of a page matters.
         self.to_disk.retain(|(have, of, _)| have != id || *of != class);
         // A disk that is slower than the renders gets the newest pages, and every deletion.

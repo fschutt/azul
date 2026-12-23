@@ -20,7 +20,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_groups::{self, group_name, person_name, GroupSheet, PeopleAct},
-    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, plain, pressable, primary_text},
+    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, pressable, primary_text},
     Manager,
 };
 
@@ -163,7 +163,7 @@ fn tree_row(ws: &Ws, app: &RefAny, row: &Row<'_>, selected: bool, today: u32) ->
     };
     let mut name = vec![pieces::block(if archived { "font-weight: bold; font-size: 14px; opacity: 0.6;" } else { "font-weight: bold; font-size: 14px;" }, pieces::text(group_name(group)))];
     if group.kind == GroupKind::Everyone {
-        name.push(muted(&t("azworkspace-groups-everyone-note")));
+        name.push(azul_appkit::help::help_mark(&t("azworkspace-groups-everyone-info")));
     } else if archived {
         name.push(muted(&ws_look::say(&group.state.label())));
     } else if let Some(end) = group.ends_on {
@@ -462,7 +462,7 @@ fn guests_card(ws: &Ws, app: &RefAny) -> Dom {
 fn file_card(ws: &Ws, app: &RefAny) -> Dom {
     let may = crate::ws_groups_file::may(ws);
     let folder = ws.publish_folder();
-    let mut rows = vec![heading(&t("azworkspace-groups-file-title")), plain(&t("azworkspace-groups-file-lead")).with_id("workspace-groups-file-lead")];
+    let mut rows = vec![ws_look::heading_help(&t("azworkspace-groups-file-title"), &t("azworkspace-groups-file-info")).with_id("workspace-groups-file-title")];
     match &folder {
         Some(folder) => rows.push(muted(&t_args("azworkspace-publish-folder", &[("folder", Arg::from(folder.display().to_string().as_str()))])).with_id("workspace-groups-file-folder")),
         None => rows.push(muted(&t("azworkspace-publish-no-folder")).with_id("workspace-groups-file-no-folder")),

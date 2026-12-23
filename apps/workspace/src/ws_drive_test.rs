@@ -242,7 +242,7 @@ fn the_run_that_follows_the_names_does_the_rest_and_does_not_repeat_what_is_done
     assert_eq!(ssh.calls().iter().filter(|kind| **kind == "deliver").count(), 1, "the programs were installed once: {:?}", ssh.calls());
     assert_eq!(ssh.calls().iter().filter(|kind| **kind == "drive").count(), 1);
     assert_eq!(ssh.calls().iter().filter(|kind| **kind == "rules").count(), 1);
-    // "Run the steps again": the server gets the program and the files of today
+    // "Run again": the server gets the program and the files of today
     let before = ssh.calls().len();
     press(&mut ws, act(DriveAct::Run));
     let writes: Vec<_> = ssh.calls()[before..].iter().copied().filter(|kind| matches!(*kind, "deliver" | "drive" | "rules")).collect();

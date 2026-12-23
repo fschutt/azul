@@ -201,14 +201,9 @@ fn components_page(rows: &[ComponentRow]) -> WizardComponentsPage {
 
 fn options_page(channel: Channel, autoupdate: bool) -> WizardOptionsPage {
     WizardOptionsPage::create(WizardOptionVec::from_vec(vec![
-        WizardOption::create(s(&t("azworkspace-channel-stable")), channel == Channel::Stable)
-            .with_group(1)
-            .with_description(s(&t("azworkspace-channel-stable-help"))),
-        WizardOption::create(s(&t("azworkspace-channel-beta")), channel == Channel::Beta)
-            .with_group(1)
-            .with_description(s(&t("azworkspace-channel-beta-help"))),
-        WizardOption::create(s(&t("azworkspace-autoupdate")), autoupdate)
-            .with_description(s(&t("azworkspace-autoupdate-help"))),
+        WizardOption::create(s(&t("azworkspace-channel-stable")), channel == Channel::Stable).with_group(1),
+        WizardOption::create(s(&t("azworkspace-channel-beta")), channel == Channel::Beta).with_group(1),
+        WizardOption::create(s(&t("azworkspace-autoupdate")), autoupdate),
     ]))
 }
 

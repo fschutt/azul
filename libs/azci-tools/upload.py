@@ -477,7 +477,10 @@ def planned(out):
     Stops before anything is sent when a tool has no true provenance."""
     spec = policy()
     items = []
-    for t in json.loads((out / "ingest.json").read_text())["tools"]:
+    ingest = json.loads((out / "ingest.json").read_text())
+    for s in ingest.get("skipped", []):
+        print(f"skip {s['name']} {s['version']}: {s['why']}")
+    for t in ingest["tools"]:
         t["version"] = store_version(t)
         label = f"{t['name']} {t['version']}"
         if not t["ok"]:
@@ -661,6 +664,7 @@ def export_folder(out, folder):
     The layout is the one AzCI reads as a store of its own (AZCI_TOOLS=<folder>) and `azci tool replicate` writes. The blobs come first, the index last,
     so a folder that has an index is complete."""
     items = planned(out)  # all are checked before one is written
+    check_conformance(items, out)
     blobs = folder / "blobs"
     blobs.mkdir(parents=True, exist_ok=True)
     work = out / "pack-work"
@@ -864,8 +868,7 @@ def main():
     local = os.environ.get("AZCI_SQLITE")
     url, token = os.environ.get("AZCI_TURSO_URL"), os.environ.get("AZCI_TURSO_TOKEN")
     if not local and not (url and token):
-        print("AZCI_TURSO_URL and AZCI_TURSO_TOKEN are not both set: nothing uploaded.")
-        return
+        sys.exit("AZCI_TURSO_URL and AZCI_TURSO_TOKEN are not both set. Nothing was uploaded.")
     if mode == "upload" and not (out / "ingest.json").is_file():
         sys.exit(f"{out}/ingest.json is missing: run ingest.sh first")
     db = Local(local) if local else Turso(url, token)

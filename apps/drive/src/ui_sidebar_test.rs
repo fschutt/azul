@@ -125,7 +125,7 @@ fn a_drive_and_its_folders_carry_the_triangle_a_leaf_does_not() {
     let sections = sections_of(&rows, &facts(&place, 0));
     let locations = &sections[1].rows;
     let by_label = |label: &str| locations.iter().find(|r| r.label == label).expect(label);
-    assert_eq!(by_label("azdrive-this-pc").disclosure, None, "This PC does not open in the list");
+    assert_eq!(by_label(browse::THIS_COMPUTER_KEY).disclosure, None, "This PC does not open in the list");
     assert_eq!(by_label("Home").disclosure, Some(true), "Home is open");
     assert_eq!(by_label("Code").disclosure, Some(false), "a folder not listed yet may open");
     assert_eq!(by_label("Empty").disclosure, None, "a folder listed empty has no triangle");
@@ -182,7 +182,7 @@ fn folders_and_quick_access_take_drops() {
     assert!(takes("azdrive-quick-access"));
     assert!(takes("azdrive-standard-documents"));
     assert!(takes("Home"));
-    assert!(!takes("azdrive-this-pc"));
+    assert!(!takes(browse::THIS_COMPUTER_KEY));
     assert!(!takes("azdrive-side-add-drive"));
 }
 
@@ -269,7 +269,7 @@ fn the_rows_a_script_clicks_carry_their_ids() {
     assert_eq!(id("azdrive-quick-access").as_deref(), Some("__azdrive_side_quick_access"));
     assert_eq!(id("azdrive-standard-documents").as_deref(), Some("__azdrive_side_fav_documents"));
     assert_eq!(id("azdrive-standard-pictures").as_deref(), Some("__azdrive_side_fav_pictures"));
-    assert_eq!(id("azdrive-this-pc").as_deref(), Some("__azdrive_side_this_pc"));
+    assert_eq!(id(browse::THIS_COMPUTER_KEY).as_deref(), Some("__azdrive_side_this_pc"));
     assert_eq!(id("Home").as_deref(), Some("__azdrive_side_drive_home"));
     assert_eq!(id("Bucket").as_deref(), Some("__azdrive_side_drive_bucket-1"));
     assert_eq!(id("azdrive-side-add-drive").as_deref(), Some("__azdrive_side_add_drive"));

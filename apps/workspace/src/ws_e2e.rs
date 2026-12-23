@@ -1086,7 +1086,7 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
-        // "Look it up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
         press(ws, Act::QuickAddress);
     }
     if page == Page::FirstAddress {
@@ -1561,7 +1561,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "pages_vms": ws.workspace.pages_vm_servers().len(),
         "test_mail": ws.mail_test.as_ref().map(|t| t.check.as_ref().map_or("running", |c| c.words.key.as_str())),
     });
-    // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
+    // the keys of "Order server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);

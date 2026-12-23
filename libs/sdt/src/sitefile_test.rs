@@ -63,6 +63,8 @@ fn a_site_that_wants_nothing_asked_ahead_needs_a_proxy_that_knows_the_word() {
     let text = crate::templates::fill(template.files.iter().find(|file| file.path == FILE).unwrap().text, "x", "x");
     let site = read(&text.replacen("\"overlap\": false,", "\"overlap\": false, \"ask_ahead\": false,", 1));
     assert_eq!((site.meta.min_azproxy.as_deref(), site.meta.run.map(|run| run.ask_ahead)), (Some("0.3.2"), Some(false)));
+    let site = read(&text.replacen("\"memory_mb\": 1024", "\"memory_mb\": 1024, \"site_memory_mb\": 4096", 1));
+    assert_eq!((site.meta.min_azproxy.as_deref(), site.meta.run.map(|run| run.limits.site_memory_mb)), (Some("0.3.2"), Some(Some(4096))));
 }
 
 #[test]

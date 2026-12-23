@@ -8,22 +8,26 @@
 //! |---|---|
 //! | | `{"ready":true}` once the program is compiled and loaded |
 //! | `{"start":ID,"tree":...,"guest":...,"words":[...],"doors":[...],"memory_bytes":N}` | `{"started":ID,"pid":N}` |
-//! | `{"kill":ID}` | `{"ended":ID,"how":"..."}`, also when a sandbox ends by itself |
+//! | `{"kill":ID}` | `{"ended":ID,"how":"...","signal":N}`, also when a sandbox ends by itself; `null` for one that no signal ended |
 //!
 //! A new sandbox opens three connections to the socket of the runner and says its ID on each, which only the two of them know: the standard
 //! input and output of the program (`i`), its error output (`e`), and the way of the runner to the sandbox itself (`c`), which opens hosts
 //! and sets the memory for the one call.
+//!
+//! The program is a package of the tools folder, which only the owner of the server fills; a site chooses one of them and brings none. The host with all its
+//! sandboxes is in a control group with a memory cap ([`Caps::functions`], one cap for all hosts) from before its program begins, so the compiler has it
+//! too.
 
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     os::unix::{
         fs::{DirBuilderExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         mpsc::{channel, Receiver, Sender},
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -41,9 +45,10 @@ use super::{
     set::{Function, FunctionSet, DATABASE_PORT},
 };
 use crate::{
-    child, engine,
+    cap::{Caps, Group, Place},
+    engine,
     logs::{redact, Logs},
-    sys,
+    room, sys,
 };
 
 /// The first word of the command line that starts a host.
@@ -77,6 +82,8 @@ type Arrivals = Mutex<HashMap<String, Sender<(u8, UnixStream)>>>;
 struct Host {
     commands: Mutex<ChildStdin>,
     processes: Processes,
+    /// The control group of the host and all its sandboxes, or why there is none.
+    place: Place,
     /// `None` until it is ready or has ended.
     state: Mutex<Option<Result<(), String>>>,
     changed: Condvar,
@@ -123,8 +130,13 @@ impl Host {
                 self.set(Ok(()));
             } else if let Some(process) = process("started") {
                 locked(&process).pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
-            } else if let Some(process) = process("ended") {
-                locked(&process).ended = Some(value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string());
+                self.place.is_there();
+            } else if value.get("ended").is_some() {
+                // The system ends with signal 9. Each of its ends is taken off the count, also when nobody waits for that sandbox any more.
+                let for_memory = (value.get("signal").and_then(Value::as_i64) == Some(9)).then(|| self.place.one_ended_for_memory()).flatten();
+                if let Some(process) = process("ended") {
+                    locked(&process).ended = Some(for_memory.map_or_else(|| value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string(), |how| how.to_string()));
+                }
             }
         }
     }
@@ -139,6 +151,7 @@ pub struct Sandboxes {
     socket: PathBuf,
     arrivals: Arc<Arrivals>,
     hosts: Mutex<BTreeMap<String, Arc<Host>>>,
+    caps: Arc<Caps>,
 }
 
 impl Sandboxes {
@@ -148,7 +161,7 @@ impl Sandboxes {
     /// # Errors
     ///
     /// A sentence for a folder, a file or a socket that cannot be made.
-    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf) -> Result<Sandboxes, String> {
+    pub fn new(home: &Path, program: PathBuf, tools: PathBuf, cache: PathBuf, caps: Arc<Caps>) -> Result<Sandboxes, String> {
         let dir = home.join("sandbox");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let socket = dir.join("s.sock");
@@ -160,7 +173,7 @@ impl Sandboxes {
         let arrivals = Arc::new(Arrivals::default());
         let table = Arc::clone(&arrivals);
         thread::Builder::new().name("azrun-sandbox-door".to_string()).spawn(move || arrive(&listener, &table)).map_err(|error| format!("cannot start a thread: {error}"))?;
-        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()) })
+        Ok(Sandboxes { program, tools, cache: cache.join("sandbox"), socket, arrivals, hosts: Mutex::new(BTreeMap::new()), caps })
     }
 
     fn host_of(&self, set: &FunctionSet) -> Result<Arc<Host>, String> {
@@ -174,35 +187,47 @@ impl Sandboxes {
             return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", set.runtime, package.display()));
         }
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.cache).map_err(|error| format!("{}: {error}", self.cache.display()))?;
-        let mut command = Command::new(&self.program);
-        command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&set.program).arg("--cache").arg(&self.cache).arg("--socket").arg(&self.socket);
-        command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &self.cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-        sys::own_group(&mut command, None);
-        let host = start_host(command)?;
+        let (azrun, program, cache, socket) = (self.program.clone(), set.program.clone(), self.cache.clone(), self.socket.clone());
+        let start = move |group: Option<&Group>| -> io::Result<Child> {
+            let mut command = Command::new(&azrun);
+            command.arg(HOST_COMMAND_WORD).arg("--package").arg(&package).arg("--program").arg(&program).arg("--cache").arg(&cache).arg("--socket").arg(&socket);
+            command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &cache).env("LANG", "C.UTF-8").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+            if let Some(group) = group {
+                group.enter(&mut command)?;
+            }
+            sys::own_group(&mut command, None);
+            command.spawn()
+        };
+        let host = start_host(start, Arc::clone(&self.caps))?;
         hosts.insert(key, Arc::clone(&host));
         Ok(host)
     }
 }
 
 /// Starts the process of a host. The thread that starts it stays: it reads what the host says, and the system would end the host with it.
-fn start_host(mut command: Command) -> Result<Arc<Host>, String> {
+fn start_host(start: impl Fn(Option<&Group>) -> io::Result<Child> + Send + 'static, caps: Arc<Caps>) -> Result<Arc<Host>, String> {
     let (tell, told) = channel::<Result<Arc<Host>, String>>();
     thread::Builder::new()
         .name("azrun-sandbox-host".to_string())
         .spawn(move || {
-            let mut child = match command.spawn() {
-                Ok(child) => child,
+            let say = |refused: &str| eprintln!("azrun: the engine of the sandboxes: {refused}");
+            let (mut child, place) = match caps.functions(&say).start(&caps, start, &say) {
+                Ok(started) => started,
                 Err(error) => {
                     let _ = tell.send(Err(format!("the engine of the sandboxes cannot be started: {error}")));
                     return;
                 }
             };
+            // While it compiles it holds as much as an app, and it is the one to end then, like an app.
+            if let Err(error) = room::ends_first(child.id(), room::Mark::OfAnApp) {
+                say(&format!("process {} is not marked as one that ends when the memory of the server runs out: {error}", child.id()));
+            }
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
-            let host = Arc::new(Host { commands: Mutex::new(stdin), processes: Mutex::new(HashMap::new()), state: Mutex::new(None), changed: Condvar::new() });
+            let host = Arc::new(Host { commands: Mutex::new(stdin), processes: Mutex::new(HashMap::new()), place, state: Mutex::new(None), changed: Condvar::new() });
             let _ = tell.send(Ok(Arc::clone(&host)));
             host.listen(stdout);
             sys::signal_group(child.id(), true);
-            let how = child::describe(child.wait().ok());
+            let how = host.place.how(child.wait().ok());
             host.set(Err(format!("the engine of the sandboxes ended ({how})")));
             for process in locked(&host.processes).values() {
                 locked(process).ended.get_or_insert_with(|| "its engine ended".to_string());

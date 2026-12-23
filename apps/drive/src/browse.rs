@@ -4,7 +4,10 @@
 
 use std::{borrow::Cow, cmp::Ordering, path::Path};
 
-use azul_appkit::l10n::{date_text, t, t_args, Arg, DateStyle};
+use azul_appkit::{
+    l10n::{date_text, t, t_args, Arg, DateStyle},
+    this_computer::Computer,
+};
 
 use azul_storage::{
     config::{DriveAuth, DriveEntry, DriveLocation},
@@ -548,17 +551,21 @@ pub fn matches_search(entry: &Entry, search: &str) -> bool {
     needle.is_empty() || entry.name.to_lowercase().contains(&needle)
 }
 
-/// The overview of the drives, as the address bar names it in English (a typed path takes it
-/// in any language).
+/// The overview of the drives, as a typed path and `--open` name it on every system (its shown
+/// name is [`this_pc`]).
 pub const THIS_PC: &str = "This PC";
+
+/// The key of the overview's name: "This Mac" on a Mac, "This PC" on Windows, "This computer" on
+/// Linux.
+pub const THIS_COMPUTER_KEY: &str = Computer::here().name_key();
 
 /// The pinned folders, as the address bar names them in English.
 pub const QUICK_ACCESS: &str = "Quick access";
 
-/// The overview of the drives in the window's language ("Dieser PC").
+/// The overview of the drives in the window's language ("Dieser Mac").
 #[must_use]
 pub fn this_pc() -> String {
-    t("azdrive-this-pc")
+    t(THIS_COMPUTER_KEY)
 }
 
 /// The pinned folders in the window's language ("Schnellzugriff").
@@ -572,7 +579,7 @@ fn names(part: &str, english: &str, shown: &str) -> bool {
     part.eq_ignore_ascii_case(english) || part.to_lowercase() == shown.to_lowercase()
 }
 
-/// The address bar's editable text for `place`: `This PC`, `Home`,
+/// The address bar's editable text for `place`: `This computer`, `Home`,
 /// `Home/mail/inbox` (the places' names in the window's language).
 #[must_use]
 pub fn path_text(place: &Place, drive_name: Option<&str>) -> String {
@@ -1120,7 +1127,8 @@ mod tests {
             ("home".to_string(), "Home".to_string()),
             ("s3-1".to_string(), "S3 Drive".to_string()),
         ];
-        assert_eq!(path_text(&Place::ThisPc, None), "This PC");
+        assert_eq!(path_text(&Place::ThisPc, None), this_pc());
+        assert_eq!(parse_path(&this_pc(), &drives), Some(Place::ThisPc));
         assert_eq!(path_text(&Place::folder("home", ""), Some("Home")), "Home");
         assert_eq!(
             path_text(&Place::folder("home", "mail/inbox/"), Some("Home")),
@@ -1146,7 +1154,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         assert_eq!(
             crumbs_of(&Place::ThisPc, ""),
-            vec![("This PC".to_string(), Place::ThisPc)]
+            vec![(this_pc(), Place::ThisPc)]
         );
         // SPEC 2.6: the place's icon, then "Home > Documents > ...", no This PC before it.
         assert_eq!(
@@ -1286,11 +1294,12 @@ mod tests {
         let _words = azul_appkit::l10n::keep(&crate::l10n::sources());
         let _language = azul_appkit::l10n::set_locale("de-DE");
         let drives = vec![("home".to_string(), "Home".to_string())];
-        assert_eq!(path_text(&Place::ThisPc, None), "Dieser PC");
-        assert_eq!(parse_path("Dieser PC", &drives), Some(Place::ThisPc));
+        let shown = path_text(&Place::ThisPc, None);
+        assert!(shown.starts_with("Dieser "), "{shown}");
+        assert_eq!(parse_path(&shown, &drives), Some(Place::ThisPc));
         assert_eq!(parse_path("This PC", &drives), Some(Place::ThisPc));
         assert_eq!(
-            parse_path("dieser pc/Home/mail", &drives),
+            parse_path(&format!("{}/Home/mail", shown.to_lowercase()), &drives),
             Some(Place::folder("home", "mail/"))
         );
         assert_eq!(parse_path("Schnellzugriff", &drives), Some(Place::QuickAccess));

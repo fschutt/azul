@@ -19,7 +19,7 @@ on: [push, pull_request]
 jobs:
   publish:
     name: Put it online
-    needs: [test, mac]
+    needs: [test, lint]
     runs-on: ubuntu-latest
     steps:
       - run: gh release create v1 notes.md
@@ -76,10 +76,10 @@ fn the_jobs_stand_in_the_order_in_which_they_run_with_their_steps() {
     let Opened::File(file) = open(&root.join(".github/workflows/ci.yml")) else { panic!("a workflow file") };
     let jobs = &flow(&file).jobs;
     let keys: Vec<&str> = jobs.iter().map(|job| job.key.as_str()).collect();
-    assert_eq!(keys, ["lint", "test", "mac", "publish"]);
+    assert_eq!(keys, ["lint", "test", "publish", "mac"]);
     assert_eq!((jobs[1].times, jobs[1].after.as_slice()), (2, ["lint".to_string()].as_slice()));
     assert_eq!(jobs[1].steps, ["actions/checkout@v4", "Sort the orders"]);
-    assert_eq!(jobs[3].after.len(), 2);
+    assert_eq!((jobs[1].name.as_str(), jobs[2].after.as_slice()), ("Test", ["lint".to_string(), "Test".to_string()].as_slice()));
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn a_check_says_of_each_job_where_it_runs_and_asks_nobody() {
     let Jobs::Placed(places) = judged.jobs else { panic!("{:?}", judged.jobs) };
     assert_eq!(places["lint"], Place::Here);
     assert_eq!(places["mac"], Place::OwnMachine(Why::Needs(Cause::System(Os::Mac))));
-    assert_eq!(places["publish"], Place::LeftOut(Left::Publishes));
+    assert_eq!(places["publish"], Place::Part(vec!["step 1".to_string()]));
 
     fs::write(&path, "jobs: \"half").expect("the file");
     let judged = judge(&path, Sources::Kept, &Stop::default());

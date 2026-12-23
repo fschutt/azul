@@ -24,3 +24,9 @@ fn an_app_that_starts_somewhere_is_not_covered_by_a_server_that_has_none() {
     }
     assert_eq!(starts().or(refused(Stands::Started, "busy")), refused(Stands::Started, "busy"), "it runs by now");
 }
+
+#[test]
+fn a_request_that_an_app_may_have_begun_runs_again_only_when_it_looks_at_a_page() {
+    let of = |method: &str, target: &str| may_run_again(&Request { method: method.to_string(), target: target.to_string(), version: "HTTP/1.1".to_string(), headers: Vec::new() });
+    assert_eq!([of("GET", "/shop/"), of("HEAD", "/"), of("GET", "/shop/?add-to-cart=5"), of("POST", "/shop/")], [true, true, false, false]);
+}
