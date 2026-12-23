@@ -466,7 +466,7 @@ fn x_delta_keys5_4_the_report_carries_exactly_the_wait_the_drops_reported() {
         let said = crate::azlin_sync::drive_sentences(&report);
         assert_eq!(
             said.iter()
-                .filter(|sentence| sentence.starts_with("Incoming mail"))
+                .filter(|sentence| sentence.starts_with("New mail"))
                 .count(),
             usize::from(filed.waiting.is_some()),
             "{filed:?}: {said:?}"

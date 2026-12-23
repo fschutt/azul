@@ -117,7 +117,7 @@ azmail-notice-category-some-failed = { $count ->
     [one] 1 message could not be changed: { $why }
    *[other] { $count } messages could not be changed: { $why }
  }
-azmail-notice-category-local = Category saved on this computer. It syncs with the next Send/Receive.
+azmail-notice-category-local = Category saved on this computer only. Set it again after Send/Receive to save it on the server.
 azmail-notice-category-full = Too many changes are waiting. Try again in a moment.
 azmail-notice-moved = { $count ->
     [one] Moved 1 message to { $folder }.
@@ -379,18 +379,18 @@ azmail-acct-name-example = Example: Ada Lovelace
 azmail-acct-address = Email Address:
 azmail-acct-address-example = Example: ada@example.org
 azmail-acct-app-password-note = Gmail and iCloud need an app password.
-azmail-acct-oauth-grant-note = An access token expires after about an hour. To let AzMail renew it, paste the JSON from your provider's tool with “access_token”, “refresh_token”, “expires_at”, “token_url” and “client_id”.
+azmail-acct-oauth-grant-note = This token expires after about an hour. To let AzMail renew it, paste the JSON from your provider's tool, with “access_token”, “refresh_token”, “expires_at”, “token_url” and “client_id”.
 azmail-acct-use-oauth = Sign in with OAuth access token (XOAUTH2)
 azmail-acct-token-server-example = https://...
 azmail-acct-keep-token = Leave empty to keep the saved one
 azmail-acct-token-server = Azlin server:
 azmail-acct-drive-id = Drive ID:
 azmail-acct-drive-token = Drive token:
-azmail-acct-drive-token-note = Create a separate token for AzMail in AzDrive. Every sign-in replaces it.
+azmail-acct-drive-token-note = Use a drive token from your Azlin provider that no other app uses. Every sign-in replaces it. The server signs out a device that uses an old one.
 azmail-acct-create-drive = Create drive
-azmail-acct-code-saved = Code saved
+azmail-acct-code-saved = Code written down
 azmail-acct-asking-drive = Creating drive…
-azmail-acct-new-drive-what = Creates an empty drive on this Azlin server.
+azmail-acct-new-drive-test-only = Works only with a test server. A real drive comes from your Azlin provider.
 azmail-acct-local-folder = Local mail folder:
 azmail-acct-imap-server = Incoming mail server (IMAP) and port:
 azmail-acct-server-not-found = The server was not found. Enter it.
@@ -426,14 +426,14 @@ azmail-dkim-dmarc = DMARC: { $record }
 azmail-dkim-no-dmarc = DMARC: no record yet. Add the record below.
 azmail-dkim-spf-hard = SPF ({ $record }) ends with -all, so receivers that enforce strict SPF reject mail sent from this computer; ~all is safer.
 azmail-dkim-spf = SPF: { $record }
-azmail-dkim-no-spf = SPF: no record. Add a TXT record with v=spf1 ~all.
+azmail-dkim-no-spf = SPF: no record. If this computer sends directly, add a TXT record with v=spf1 ~all.
 azmail-dkim-asked = DNS servers: { $servers }
 azmail-acct-azlin-drive-at = the Azlin drive { $drive } at { $server }
 azmail-acct-summary-account = Account: { $address }
 azmail-acct-summary-incoming = Incoming: { $server }
 azmail-acct-summary-sending = Sending: { $how }
-azmail-acct-new-drive-encrypted = The new drive { $drive } is ready and encrypted. Click Finish to add it. RECOVERY CODE, shown only once: { $code } Write it down and keep it away from this computer. Azlin cannot reset it.
-azmail-acct-new-drive = The new drive { $drive } is ready. Click Finish to add it.
+azmail-acct-new-drive-encrypted = The new drive { $drive } is ready and encrypted. Write down the recovery code and keep it away from this computer. It is shown only once, and Azlin cannot reset it. RECOVERY CODE: { $code }
+azmail-acct-new-drive = The new drive { $drive } is ready. It is added when you finish the setup.
 azmail-pending-code = The recovery code of the new drive { $drive } was never shown because AzMail was closed. The drive is empty. Create another drive for this account.
 azmail-pending-code-shown = The recovery code of the Azlin drive { $drive } was shown, but not confirmed as saved. If you did not write it down, create another one in AzDrive.
 azmail-pending-code-unreadable = The note about a drive's recovery code cannot be read ({ $why }). The drive may be encrypted with a code nobody saw. Create another drive for this account.
@@ -635,9 +635,9 @@ azmail-sent-notice = Sent: { $subject }
 
 ## AzMail's own refusals: a folder command it will not run, and a command that stopped (SyncError::Refused)
 
-azmail-refuse-rename-built-in = built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed
-azmail-refuse-delete-built-in = built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted
-azmail-refuse-no-trash = the server has no Trash folder; delete messages from Trash on the server permanently
+azmail-refuse-rename-built-in = built-in folders (Inbox, Sent Items, Drafts, Deleted Items, Junk Email, Archive) cannot be renamed
+azmail-refuse-delete-built-in = built-in folders (Inbox, Sent Items, Drafts, Deleted Items, Junk Email, Archive) cannot be deleted
+azmail-refuse-no-trash = the server has no Deleted Items folder; delete the messages on the server permanently
 azmail-command-canceled = AzMail canceled this command unexpectedly. Run Send/Receive to refresh folder status.
 azmail-refuse-name-empty = the folder needs a name: { $name }
 azmail-refuse-name-chars = folder names cannot contain control characters, `*`, or `%`: { $name }
@@ -984,7 +984,7 @@ azmail-crypt-unverify = Remove Verification
 azmail-crypt-take = Use Changed Key
 azmail-crypt-keep = Keep Old Key
 azmail-crypt-save-file = Save File
-azmail-crypt-code-noted = Code Saved
+azmail-crypt-code-noted = Code Written Down
 azmail-crypt-code-title = Recovery Code
 azmail-crypt-code-once = It is shown once. File and code together open the key.
 azmail-crypt-passphrase = Passphrase of the key file
@@ -1038,7 +1038,7 @@ azmail-fraud-link-hides = A link shows { $shown } but leads to { $name }.
 azmail-fraud-program = The attachment { $file } is a program.
 azmail-fraud-new-account = This bank account is new for this sender. Call them on a number you already have.
 azmail-fraud-honest = Not a Fraud
-azmail-fraud-account-right = Account Is Correct
+azmail-fraud-account-right = Bank Account Is Correct
 azmail-fraud-file-unreadable = AzMail cannot read its file { $file }. Some warnings of fraud are missing.
 azmail-fraud-file-newer = A newer AzMail wrote { $file }. Some warnings of fraud are missing until you update.
 azmail-ask-link = Open { $target }?

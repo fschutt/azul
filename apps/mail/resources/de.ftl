@@ -117,7 +117,7 @@ azmail-notice-category-some-failed = { $count ->
     [one] 1 Nachricht ließ sich nicht ändern: { $why }
    *[other] { $count } Nachrichten ließen sich nicht ändern: { $why }
  }
-azmail-notice-category-local = Kategorie auf diesem Computer gespeichert. Sie wird beim nächsten Senden/Empfangen abgeglichen.
+azmail-notice-category-local = Kategorie nur auf diesem Computer gespeichert. Legen Sie sie nach dem Senden/Empfangen noch einmal fest, um sie auf dem Server zu speichern.
 azmail-notice-category-full = Zu viele Änderungen warten. Versuchen Sie es gleich noch einmal.
 azmail-notice-moved = { $count ->
     [one] 1 Nachricht nach „{ $folder }“ verschoben.
@@ -379,18 +379,18 @@ azmail-acct-name-example = Beispiel: Ada Lovelace
 azmail-acct-address = E-Mail-Adresse:
 azmail-acct-address-example = Beispiel: ada@example.org
 azmail-acct-app-password-note = Gmail und iCloud brauchen ein App-Passwort.
-azmail-acct-oauth-grant-note = Ein Zugriffstoken läuft nach etwa einer Stunde ab. Damit AzMail es erneuern kann, fügen Sie das JSON aus dem Werkzeug Ihres Anbieters ein, mit „access_token“, „refresh_token“, „expires_at“, „token_url“ und „client_id“.
+azmail-acct-oauth-grant-note = Dieses Token läuft nach etwa einer Stunde ab. Damit AzMail es erneuern kann, fügen Sie das JSON aus dem Werkzeug Ihres Anbieters ein, mit „access_token“, „refresh_token“, „expires_at“, „token_url“ und „client_id“.
 azmail-acct-use-oauth = Mit OAuth-Zugriffstoken (XOAUTH2) anmelden
 azmail-acct-token-server-example = https://...
 azmail-acct-keep-token = Leer lassen, um das gespeicherte zu behalten
 azmail-acct-token-server = Azlin-Server:
 azmail-acct-drive-id = Laufwerks-ID:
 azmail-acct-drive-token = Laufwerkstoken:
-azmail-acct-drive-token-note = Erstellen Sie in AzDrive ein eigenes Token für AzMail. Jede Anmeldung ersetzt es.
+azmail-acct-drive-token-note = Verwenden Sie ein Laufwerkstoken von Ihrem Azlin-Anbieter, das keine andere App verwendet. Jede Anmeldung ersetzt es. Ein Gerät, das ein altes verwendet, meldet der Server ab.
 azmail-acct-create-drive = Laufwerk erstellen
-azmail-acct-code-saved = Code gespeichert
+azmail-acct-code-saved = Code notiert
 azmail-acct-asking-drive = Laufwerk wird erstellt…
-azmail-acct-new-drive-what = Erstellt ein leeres Laufwerk auf diesem Azlin-Server.
+azmail-acct-new-drive-test-only = Geht nur mit einem Testserver. Ein echtes Laufwerk bekommen Sie von Ihrem Azlin-Anbieter.
 azmail-acct-local-folder = Lokaler E-Mail-Ordner:
 azmail-acct-imap-server = Posteingangsserver (IMAP) und Port:
 azmail-acct-server-not-found = Der Server wurde nicht gefunden. Geben Sie ihn ein.
@@ -426,14 +426,14 @@ azmail-dkim-dmarc = DMARC: { $record }
 azmail-dkim-no-dmarc = DMARC: noch kein Eintrag. Fügen Sie den Eintrag unten hinzu.
 azmail-dkim-spf-hard = SPF ({ $record }) endet auf -all. Empfänger, die streng nach SPF prüfen, lehnen E-Mails von diesem Computer ab; ~all ist sicherer.
 azmail-dkim-spf = SPF: { $record }
-azmail-dkim-no-spf = SPF: kein Eintrag. Fügen Sie einen TXT-Eintrag mit v=spf1 ~all hinzu.
+azmail-dkim-no-spf = SPF: kein Eintrag. Wenn dieser Computer direkt sendet, fügen Sie einen TXT-Eintrag mit v=spf1 ~all hinzu.
 azmail-dkim-asked = DNS-Server: { $servers }
 azmail-acct-azlin-drive-at = das Azlin-Laufwerk { $drive } bei { $server }
 azmail-acct-summary-account = Konto: { $address }
 azmail-acct-summary-incoming = Eingehend: { $server }
 azmail-acct-summary-sending = Senden: { $how }
-azmail-acct-new-drive-encrypted = Das neue Laufwerk { $drive } ist bereit und verschlüsselt. Klicken Sie auf „Fertig stellen“, um es hinzuzufügen. WIEDERHERSTELLUNGSCODE, nur einmal angezeigt: { $code } Schreiben Sie ihn auf und bewahren Sie ihn getrennt von diesem Computer auf. Azlin kann ihn nicht zurücksetzen.
-azmail-acct-new-drive = Das neue Laufwerk { $drive } ist bereit. Klicken Sie auf „Fertig stellen“, um es hinzuzufügen.
+azmail-acct-new-drive-encrypted = Das neue Laufwerk { $drive } ist bereit und verschlüsselt. Schreiben Sie den Wiederherstellungscode auf und bewahren Sie ihn getrennt von diesem Computer auf. Er wird nur einmal angezeigt, und Azlin kann ihn nicht zurücksetzen. WIEDERHERSTELLUNGSCODE: { $code }
+azmail-acct-new-drive = Das neue Laufwerk { $drive } ist bereit. Es wird hinzugefügt, wenn Sie die Einrichtung abschließen.
 azmail-pending-code = Der Wiederherstellungscode des neuen Laufwerks { $drive } wurde nie angezeigt, weil AzMail beendet wurde. Das Laufwerk ist leer. Erstellen Sie für dieses Konto ein anderes Laufwerk.
 azmail-pending-code-shown = Der Wiederherstellungscode des Azlin-Laufwerks { $drive } wurde angezeigt, aber nicht als gespeichert bestätigt. Wenn Sie ihn nicht notiert haben, erstellen Sie in AzDrive einen anderen.
 azmail-pending-code-unreadable = Die Notiz zum Wiederherstellungscode eines Laufwerks ist nicht lesbar ({ $why }). Das Laufwerk ist vielleicht mit einem Code verschlüsselt, den niemand gesehen hat. Erstellen Sie für dieses Konto ein anderes Laufwerk.
@@ -984,7 +984,7 @@ azmail-crypt-unverify = Prüfung zurücknehmen
 azmail-crypt-take = Geänderten Schlüssel verwenden
 azmail-crypt-keep = Alten Schlüssel behalten
 azmail-crypt-save-file = Datei speichern
-azmail-crypt-code-noted = Code gespeichert
+azmail-crypt-code-noted = Code notiert
 azmail-crypt-code-title = Wiederherstellungscode
 azmail-crypt-code-once = Er wird einmal angezeigt. Datei und Code zusammen öffnen den Schlüssel.
 azmail-crypt-passphrase = Passphrase der Schlüsseldatei

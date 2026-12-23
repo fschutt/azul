@@ -643,9 +643,9 @@ pub(crate) enum Action {
     Forward,
     /// An Outbox mail again, to the recipients that did not get it.
     SendAgain,
-    /// "This is not a fraud": for the sender of the open mail (`ui_fraud.rs`).
+    /// "Not a Fraud": for the sender of the open mail (`ui_fraud.rs`).
     FraudHonest,
-    /// "The account is right": the new bank account of the open mail's sender.
+    /// "Bank Account Is Correct": the new bank account of the open mail's sender.
     FraudAccountRight,
     /// Into Deleted Items; there, for good (an Azlin account's: an IMAP account keeps the
     /// server's folders as they are).
@@ -1891,7 +1891,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, strip: &azul_appkit::shell::Stri
     ribbon.dom_desktop().with_id(ids::RIBBON)
 }
 
-/// Home > Find: Outlook's "Find a Contact" box - the people of the shown folder; picking one
+/// Home > Find: Outlook's "Find Contact" box - the people of the shown folder; picking one
 /// searches the list for their mail.
 fn find_contact(s: &MailApp, app: &RefAny) -> ComboBox {
     let mut names: Vec<String> = Vec::new();

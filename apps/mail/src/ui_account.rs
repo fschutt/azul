@@ -16,7 +16,7 @@
 //! `#__azmail_azlin_create_drive`.
 //!
 //! An Azlin account (the wizard's first page: "Azlin drive") has a token server, a drive id and
-//! a drive token instead of the IMAP server and the password; "Create a drive" makes one at
+//! a drive token instead of the IMAP server and the password; "Create drive" makes one at
 //! a development token server. Its sending is the same as an IMAP account's: from this computer.
 //!
 //! Account Settings' last category, "Other programs", shows the Azlin Bridge's settings to copy
@@ -127,15 +127,15 @@ pub(crate) struct AccountEditor {
     pub(crate) dkim_busy: bool,
     /// What the last "Check DNS" found, one line per record.
     pub(crate) dkim_report: Vec<String>,
-    /// The session of a drive made with "Create a drive" (its first credentials and drive
+    /// The session of a drive made with "Create drive" (its first credentials and drive
     /// token): the account's secret once it is saved.
     pub(crate) azlin_session: Option<Secret>,
-    /// "Create a drive" is asking the token server (on a thread).
+    /// "Create drive" is asking the token server (on a thread).
     pub(crate) azlin_busy: bool,
-    /// The recovery code of the drive "Create a drive" made (encrypted as it was made):
+    /// The recovery code of the drive "Create drive" made (encrypted as it was made):
     /// shown on the page this once. A secret.
     pub(crate) azlin_recovery: Option<Secret>,
-    /// The user said they saved the recovery code ("I saved the code"): the marker that says the code
+    /// The user said they saved the recovery code ("Code written down"): the marker that says the code
     /// may not have been shown goes only then ([`AccountEditor::take_marker_job`]).
     pub(crate) azlin_code_saved: bool,
     /// The job that takes that marker away was started.
@@ -883,14 +883,14 @@ fn azlin_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
         page.add_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; margin-top: 12px;")
-                .with_child(with_help(
+                .with_child(
                     Button::create(l10n::label("azmail-acct-create-drive"))
                         .with_on_click(app.clone(), on_create_drive as ButtonOnClickCallbackType)
                         .dom()
                         .with_id(ids::AZLIN_CREATE_DRIVE),
-                    "azmail-acct-new-drive-what",
-                )),
+                ),
         );
+        page.add_child(note("azmail-acct-new-drive-test-only"));
         if editor.azlin_busy {
             page.add_child(note("azmail-acct-asking-drive"));
         } else if editor.azlin_session.is_some() {
@@ -1346,7 +1346,7 @@ fn dkim_report_lines(report: &dkim::DnsReport) -> Vec<String> {
     vec![dkim, dmarc, spf, asked]
 }
 
-/// "Create a key": a new RSA key on a thread ([`dkim_key_made`] takes it).
+/// "Create key": a new RSA key on a thread ([`dkim_key_made`] takes it).
 extern "C" fn on_dkim_create(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, |s, app| {
         let Some(editor) = s.editor.as_mut() else {
@@ -1609,7 +1609,7 @@ extern "C" fn on_kind(mut data: RefAny, _info: CallbackInfo, state: SegmentedSta
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a drive": a drive at the token server, on a thread ([`drive_created`] takes
+/// "Create drive": a drive at the token server, on a thread ([`drive_created`] takes
 /// it). The token server is the typed one, else the one this run was told - in a TEST build; a
 /// shipped build makes the drive at the live token server, whatever is typed (the drive is then
 /// refreshed there and nowhere else: [`azlin::Endpoints::token_url_for`]).
@@ -1650,9 +1650,9 @@ extern "C" fn on_create_drive(mut data: RefAny, mut info: CallbackInfo) -> Updat
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a drive" is answered: the drive's id goes into its field, and its session (the
+/// "Create drive" is answered: the drive's id goes into its field, and its session (the
 /// first credentials, the drive token) is the account's secret once Finish saves it.
-/// What the account page says of a drive "Create a drive" made: that Finish adds it, and
+/// What the account page says of a drive "Create drive" made: that Finish adds it, and
 /// - "we always encrypt" - its recovery code, shown this once.
 pub(crate) fn new_drive_note(drive_id: &str, recovery_code: Option<&str>) -> String {
     match recovery_code {
@@ -1664,7 +1664,7 @@ pub(crate) fn new_drive_note(drive_id: &str, recovery_code: Option<&str>) -> Str
     }
 }
 
-/// "I saved the code": the recovery code the page shows is written down, so the marker that said it
+/// "Code written down": the recovery code the page shows is written down, so the marker that said it
 /// might not have been shown goes (X-DELTA-SYNC4-15).
 extern "C" fn on_code_saved(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut data, |s, app| {
@@ -1681,7 +1681,7 @@ extern "C" fn on_code_saved(mut data: RefAny, mut info: CallbackInfo) -> Update 
     .unwrap_or(Update::DoNothing)
 }
 
-/// "Create a drive" is answered: the job the answer starts, if any ([`editor_got_drive`]).
+/// "Create drive" is answered: the job the answer starts, if any ([`editor_got_drive`]).
 pub(crate) fn drive_created(
     s: &mut MailApp,
     result: Result<(azlin::AzlinSession, Option<String>), String>,
@@ -1691,9 +1691,9 @@ pub(crate) fn drive_created(
     editor_got_drive(editor, result, &root)
 }
 
-/// What "Create a drive"'s answer does to the editor: the drive, its session and - encrypted as
+/// What "Create drive"'s answer does to the editor: the drive, its session and - encrypted as
 /// it was made - its recovery code, shown on the page. It never takes the marker of that code away
-/// ([`AccountEditor::take_marker_job`]: only the user's "I saved the code" does); the one job it
+/// ([`AccountEditor::take_marker_job`]: only the user's "Code written down" does); the one job it
 /// returns, when the page has a code, writes into the marker that the page showed it
 /// (X-DELTA-APPS3-5), and the caller starts it - so what the receipt starts is this function's
 /// return value and a test asserts it (X-DELTA-APPS3-10).
@@ -1895,7 +1895,7 @@ mod tests {
         let root = dir.folder();
         let mut editor =
             AccountEditor::create(AccountForm::default(), false, SendSettings::default());
-        // "Create a drive" wrote the marker before it published the recovery wrap, then answered.
+        // "Create drive" wrote the marker before it published the recovery wrap, then answered.
         pending_code::note(&dir.0, "d_1").unwrap();
         let session = crate::azlin::AzlinSession::with_token("d_1", "dt_token");
         let code = String::from("0123A-4567B-89CDE-FGHJK-MNPQRS");
@@ -1977,7 +1977,7 @@ mod tests {
         pending_code::note(&dir.0, "d_1").unwrap();
         let never = crate::pending_code_notice(&root).expect("a marker is a notice");
         assert!(
-            never.contains("never shown") && never.contains("make a new drive"),
+            never.contains("never shown") && never.contains("Create another drive"),
             "{never}"
         );
         assert!(
@@ -1992,7 +1992,7 @@ mod tests {
             shown.contains("d_2") && shown.contains("was shown"),
             "{shown}"
         );
-        for lie in ["never shown", "make a new drive", "is empty", "stopped"] {
+        for lie in ["never shown", "Create another drive", "is empty", "was closed"] {
             assert!(
                 !shown.contains(lie),
                 "{lie:?} is false of a code that was shown: {shown}"

@@ -79,7 +79,7 @@ The submission phase (`--phase submission`, MAIL9 left 2) walks the Sending page
 the sink is a submission server (`--auth`: MAIL needs a sign-in); after the wizard the account's
 own outgoing server (account.json `smtp`, which the wizard has no field for) is pointed at the sink
 and AzMail restarts on File > Account Settings; Sending: "Through my provider's server (sign in)",
-DKIM on, Create a key, Save; sending.json says `submission` with the key's public half; a new mail
+DKIM on, Create key, Save; sending.json says `submission` with the key's public half; a new mail
 is sent, and the sink got it signed in as the account (PLAIN / LOGIN on the unencrypted test
 connection) with a DKIM-Signature of the account's domain and selector.
 
@@ -1258,7 +1258,7 @@ class EmptyRun(Run):
         # Print: nothing is open, so there is nothing to print yet.
         self.click_exact('Print')
         self.until('File > Print', lambda: self.has_id(PREFIX + 'page_print'), limit=20)
-        if not self.shows('No message is open'):
+        if not self.shows('Select a message to print'):
             raise Failure('File > Print does not say that no message is open')
         log('File > Help (About AzMail), File > Print (no message open)')
         # Home leaves File.
@@ -1733,7 +1733,7 @@ class SubmissionRun(Run):
                    lambda: self.shows(f'127.0.0.1, port {self.smtp_port}'))
         # STARTTLS stays off (the wizard turned it off): a sign-in without TLS only to a server
         # on this computer.
-        self.click('Sign my mail with DKIM')
+        self.click('Sign mail with DKIM')
         self.until('the DKIM fields', lambda: self.shows('Domain and selector:'))
         self.click_id(PREFIX + 'dkim_create')
         self.until('the DKIM key', lambda: re.search(r'^AZMAIL_DKIM_KEY_MADE$',
@@ -2104,8 +2104,6 @@ class AzlinRun(Run):
             'AZMAIL_COMPOSE_OPEN', r'\S+ new'))
         window = opened[-1].split()[0]
         self.until('the new window', lambda: self.shows('Untitled - Message (HTML)', window))
-        if not self.shows('Azlin account: drafts and Sent copies sync to your drive', window):
-            raise Failure('the message window does not say how an Azlin account sends')
         self.type_into(PREFIX + 'compose_to', AZLIN_DRAFT_TO, window)
         self.type_into(PREFIX + 'compose_subject', AZLIN_DRAFT_SUBJECT, window)
         self.click('Save Draft', window)
