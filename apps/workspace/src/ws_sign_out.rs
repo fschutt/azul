@@ -125,6 +125,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::Buy(job) => next(job.kind(), Left::Order),
         WsJob::Upgrade(job) => next(job.kind(), Left::MailServer),
         WsJob::Move(job) => next(job.kind(), Left::Names),
+        WsJob::Zone(job) => next(job.kind(), Left::Names),
         WsJob::Drive(job) => next(job.kind(), Left::Drive),
         WsJob::GroupsFile(job) => next(job.kind(), Left::Settings),
         WsJob::Team(job) => next(job.kind(), Left::Settings),
@@ -219,6 +220,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::File(_)
         | WsJob::Login(_)
         | WsJob::PageConnect(_)
+        | WsJob::Zone(_)
         | WsJob::Databases(_)
         | WsJob::Site(_)
         | WsJob::Access(_)
