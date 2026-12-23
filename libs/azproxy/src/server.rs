@@ -40,6 +40,7 @@ use crate::{
     limits::Limits,
     peers::hub::Hub,
     proxy_protocol::{self, Trusted},
+    rates::{self, At, Call, May},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
     sites::{Route, Sites},
@@ -85,6 +86,8 @@ pub struct Shared {
     functions: RwLock<Option<Arc<crate::functions::Functions>>>,
     /// Whether the owner paused the site ([`crate::pause`]).
     paused: AtomicBool,
+    /// How often its paths were asked for ([`crate::rates`]).
+    rates: Arc<crate::rates::Asked>,
     /// What a browser that keeps the site asks for ([`crate::webclient`]).
     pub desk: crate::webclient::Desk,
     /// Held while the first version of the site is loaded: two may try after a start.
@@ -113,6 +116,7 @@ impl Shared {
             nudges: AtomicU64::new(0),
             functions: RwLock::new(None),
             paused: AtomicBool::new(false),
+            rates: Arc::default(),
             desk: crate::webclient::Desk::default(),
             loads: Mutex::default(),
         };
@@ -251,6 +255,17 @@ impl Shared {
 
     pub fn set_app_name(&self, name: Option<String>) {
         *self.app_name.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+    }
+
+    /// The counts for the limits of the site: the ones of its app, for all hosts that the app answers.
+    #[must_use]
+    pub(crate) fn rates(&self) -> Arc<crate::rates::Asked> {
+        let of_app = self.app_name().filter(|name| **name != *self.kept.host()).and_then(|name| {
+            let table = self.table.get().and_then(Weak::upgrade)?;
+            let rates = table.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&name).map(|shared| Arc::clone(&shared.rates));
+            rates
+        });
+        of_app.unwrap_or_else(|| Arc::clone(&self.rates))
     }
 
     /// Whether this site is pinned in memory.
@@ -945,7 +960,17 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(response) => return (*response, None),
     };
+    let too_often = |site: Option<&Site>| match site.map(|site| rates::ask(shared, site, At::Door, &Call { method: request.method.word(), path: &request.path, address: visit.address })) {
+        Some(May::Wait(wait)) => Some(rates::refuse(shared, wait, visit.extras.accept_language.as_deref(), request.method == http::Method::Head, now)),
+        Some(May::Pass(_)) | None => None,
+    };
     if let Some((mut response, site)) = crate::webclient::answer(shared, request, visit, now) {
+        // A file of the version that the browser names is one of the site, and the limits are those of the live version: whoever names an older
+        // one gets no more than the others.
+        let live = shared.get();
+        if let Some(refusal) = site.as_deref().filter(|_| !crate::webclient::is_own(&request.path)).and_then(|named| too_often(live.as_deref().or(Some(named)))) {
+            return (refusal, site);
+        }
         if private {
             http::make_personal(&mut response);
         }
@@ -961,6 +986,9 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {
+            if let Some(refusal) = too_often(site.as_deref()) {
+                return (refusal, site);
+            }
             let mut response = if site.is_none() && unreleased && request.method != http::Method::Options { http::no_release(request, now) } else { http::respond(site.as_deref(), request, now) };
             let mut site = site;
             if let Some((older, from)) = older_copy(shared, site.as_deref(), request, &response, now) {

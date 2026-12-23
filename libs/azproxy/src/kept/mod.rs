@@ -411,6 +411,7 @@ impl Kept {
             view.root = set.site.root;
             view.version = set.site.version;
             view.rules.clone_from(&set.rules);
+            view.counted = set.site.rules().filter(|rules| rules.has_door_limits()).cloned();
             view.pages = set.pages.clone();
             view.files = Arc::clone(&set.files);
         }
