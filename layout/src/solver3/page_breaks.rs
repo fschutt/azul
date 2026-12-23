@@ -1851,6 +1851,46 @@ mod tests {
         assert_eq!(first.origin.y, 0.0);
     }
 
+    /// A transform names its node and its end does not: a repeated head had the beginning
+    /// without the end, and the rows after it on the page were turned with the head.
+    #[test]
+    fn a_repeated_head_has_the_markers_that_hold_only_it_each_with_its_end() {
+        let clip = || DisplayListItem::PushClip {
+            bounds: rect(0.0, 110.0).into(),
+            border_radius: Default::default(),
+        };
+        let (styled, mut dl) = table_fixture(20.0, 30.0, 3);
+        let head = dl.node_mapping[0];
+        let turned = DisplayListItem::PushReferenceFrame {
+            transform_key: azul_core::resources::TransformKey::unique(),
+            initial_transform: azul_core::transform::ComputedTransform3D::new_scale(2.0, 2.0, 1.0),
+            bounds: dl.items[0].bounds().expect("bounds").into(),
+        };
+        // clip( transform( head )transform row row row )clip
+        dl.items.insert(1, DisplayListItem::PopReferenceFrame);
+        dl.node_mapping.insert(1, None);
+        dl.items.insert(0, turned);
+        dl.node_mapping.insert(0, head);
+        dl.items.insert(0, clip());
+        dl.node_mapping.insert(0, None);
+        dl.items.push(DisplayListItem::PopClip);
+        dl.node_mapping.push(None);
+
+        let tracker = crate::solver3::pagination::collect_table_headers(&dl, &styled);
+        assert!(
+            matches!(
+                tracker.tables[0].thead_items.as_slice(),
+                [
+                    DisplayListItem::PushReferenceFrame { .. },
+                    DisplayListItem::Rect { .. },
+                    DisplayListItem::PopReferenceFrame
+                ]
+            ),
+            "the clip holds the rows too: {:?}",
+            tracker.tables[0].thead_items
+        );
+    }
+
     #[test]
     fn continuation_pages_inside_a_table_reserve_the_thead_height() {
         // Table spans 0..320 (thead 20 + 10 rows × 30); page height 100.
