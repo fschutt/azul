@@ -213,6 +213,7 @@ fn key_of(ws: &Ws) -> Option<&str> {
 
 #[test]
 fn a_page_is_bound_in_the_list_only_when_a_server_took_it() {
+    let _words = crate::l10n::in_english();
     let (mut m, fake, id) = bound_to(&[]);
     fake.fail_next(DatabasesError::Unreachable);
     bind_page(&mut m.ws, &id, "wp.example.org");
@@ -223,6 +224,7 @@ fn a_page_is_bound_in_the_list_only_when_a_server_took_it() {
 
 #[test]
 fn a_changed_password_reaches_every_page_of_the_database_and_a_new_name_too() {
+    let _words = crate::l10n::in_english();
     let (mut m, fake, id) = bound_to(&["a.example.org", "b.example.org"]);
     let change = |ws: &mut Ws, name: &str| {
         let mut out = Vec::new();
