@@ -30,9 +30,9 @@ use std::{
 use azlin_sdt::rng::{OsRng, Rng};
 
 use crate::{
-    gate::{Denied, Rank},
+    gate::{Denied, Permit, Rank},
     http::{self, Framing, ReadError, Request},
-    instance::Instance,
+    instance::{Instance, Reached},
     logs,
     mounts,
     phpwire::is_from_a_person,
@@ -457,6 +457,49 @@ fn answer_file(instance: &Instance, request: &Request, found: MountFile, writer:
     instance.logs().line("request", &format!("{id} {} {} {status} {}ms {sent}B v{} (mount file)", request.method, request.path(), started.elapsed().as_millis(), instance.plan.version));
 }
 
+/// A request that may go to the app now, and the process that makes its page.
+struct Admitted {
+    permit: Permit,
+    reached: Reached,
+}
+
+/// Why a request got no place in the app.
+enum Turned {
+    QueueFull,
+    Busy,
+    /// The app started again while the request was in the queue, and is not ready yet.
+    Restarting,
+}
+
+/// How a request stands in the queue for its place.
+struct Queued {
+    rank: Rank,
+    /// The requests that may wait beside it.
+    beside: usize,
+    wait: Duration,
+}
+
+/// Waits for a place in the app. When its only process starts again meanwhile, the request gives its place back, so that the start is not held up, and
+/// waits `patience` for the new process.
+fn place_in(instance: &Instance, queued: &Queued, patience: Duration) -> Result<Admitted, Turned> {
+    let until = Instant::now() + patience;
+    loop {
+        let round = Instant::now() + queued.wait;
+        let permit = instance.gate().acquire_as(queued.rank, 1, queued.beside, queued.wait).map_err(|denied| match denied {
+            Denied::QueueFull => Turned::QueueFull,
+            Denied::Waited => Turned::Busy,
+        })?;
+        if let Some(reached) = instance.reach(round) {
+            return Ok(Admitted { permit, reached });
+        }
+        drop(permit);
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || instance.wait_ready(left).is_err() {
+            return Err(Turned::Restarting);
+        }
+    }
+}
+
 /// Serves one request of a visitor. The answer is written to `writer`; `reader` holds the body. Returns whether the body of the
 /// request was read to its end (when it was not, the caller reads and drops what is left before it closes the connection).
 pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
@@ -543,39 +586,41 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return true;
         }
     };
-    let mut queue = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
-    let mut patience = run_limits.queue_seconds;
+    let mut beside = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
+    let mut seconds = run_limits.queue_seconds;
     // A page that the proxy asks for to keep it is a reader's: visitors may wait for it.
     let rank = if is_from_a_person(request) {
         // What somebody wrote is not lost because many read: it waits longer, behind a longer queue. The proxy itself waits
         // for the answer a little longer than a page may take, so the wait here is at most half of that.
-        queue = queue.saturating_mul(PERSONS);
-        patience = patience.max((run_limits.request_seconds / 2).min(PATIENCE));
+        beside = beside.saturating_mul(PERSONS);
+        seconds = seconds.max((run_limits.request_seconds / 2).min(PATIENCE));
         Rank::First
     } else {
         Rank::Reader
     };
-    let patient_until = Instant::now() + Duration::from_secs(patience);
-    let permit = match instance.gate().acquire_as(rank, 1, queue, Duration::from_secs(patience)) {
-        Ok(permit) => permit,
-        Err(why) => {
-            let text = if why == Denied::QueueFull { "the app is busy and its queue is full: try again in a moment" } else { "the app is busy: try again in a moment" };
-            refuse(writer, 503, text, Some(5), Stands::Started);
+    let Admitted { permit, reached } = match place_in(&instance, &Queued { rank, beside, wait: Duration::from_secs(seconds) }, patience) {
+        Ok(admitted) => admitted,
+        Err(turned) => {
+            let (text, app) = match turned {
+                Turned::QueueFull => ("the app is busy and its queue is full: try again in a moment", Stands::Started),
+                Turned::Busy => ("the app is busy: try again in a moment", Stands::Started),
+                Turned::Restarting => (
+                    "the app is restarting: try again in a moment",
+                    match stands() {
+                        // Its process is about to be another one.
+                        Stands::Started | Stands::Starting => Stands::Starting,
+                        ended @ (Stands::Stopped | Stands::Failed | Stands::NotKnown) => ended,
+                    },
+                ),
+            };
+            refuse(writer, 503, text, Some(5), app);
             return true;
         }
-    };
-    let Some(reached) = instance.reach(patient_until) else {
-        let app = match stands() {
-            // Its process is about to be another one.
-            Stands::Started | Stands::Starting => Stands::Starting,
-            ended @ (Stands::Stopped | Stands::Failed | Stands::NotKnown) => ended,
-        };
-        refuse(writer, 503, "the app is restarting: try again in a moment", Some(5), app);
-        return true;
     };
     let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
     let mut head_sent = false;
     let outcome = exchange(&instance, request, &id, &mut spool, reached.port(), writer, deadline, limits.head_bytes, &mut head_sent);
+    // Before the place is free: the next one in the queue must not be given to a process that hangs.
     if matches!(&outcome, Ok(Done { restart: true, .. }) | Err(Failure { restart: true, .. })) {
         instance.over_time(&reached);
     }

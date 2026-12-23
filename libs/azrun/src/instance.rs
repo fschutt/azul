@@ -831,6 +831,10 @@ impl Instance {
                 let wait = Duration::from_secs(2);
                 let (first, permit) = if self.many { (self.workers.rest_first(wait), None) } else { (None, self.site.gate.acquire(1, 1000, wait).ok()) };
                 if first.is_some() || permit.is_some() {
+                    // Somebody asked for a new process while the probe waited for its place: the old one, which may hang, is not asked first.
+                    if self.lock().restart_wanted.is_some() {
+                        continue;
+                    }
                     let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
                     drop((first, permit));
                     match answer {
