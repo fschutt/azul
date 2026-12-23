@@ -25,7 +25,8 @@ fn the_command_makes_every_page_old_once_and_a_start_of_the_proxy_does_not() {
     let root = server.root().display().to_string();
     assert!(go(&format!("--site other.test --root {root}")).unwrap_err().contains("not a site"));
     let version = bed::app_version(&dir, 1);
-    let shared = Shared::new(Some(Arc::clone(&version)));
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&version));
     shared.kept.go_live(Some(&version), &[]);
     bed::put(&shared, "/a", 100).unwrap();
     let is_old = || shared.kept.before(&bed::id(&version, "/a"), crate::kept::ask::Class::default()).unwrap().is_old();

@@ -60,7 +60,7 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says
     let eof = |status: u8| vec![0xFE, 0, 0, status, 0];
     let mut seq = last.wrapping_add(1);
     let text = String::from_utf8_lossy(&message[1..]).to_string();
-    let mut row = |sock: &mut TcpStream, seq: &mut u8, value: &[u8], end: u8| -> io::Result<()> {
+    let row = |sock: &mut TcpStream, seq: &mut u8, value: &[u8], end: u8| -> io::Result<()> {
         put(sock, seq, &[1])?;
         put(sock, seq, &column("n"))?;
         put(sock, seq, &eof(2))?;
