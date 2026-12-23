@@ -153,7 +153,7 @@ def walk_wizard(app, out, tmp):
     next_to(app, 7)
 
     # Finish, also in flora / dark.
-    app.until("the finish page", lambda: app.shows("Completing the AzOffice Setup Wizard"))
+    app.until("the finish page", lambda: app.shows("Setup complete"))
     app.screenshot(os.path.join(out, "7-finish.png"))
     app.must("set_theme", theme="flora")
     app.must("set_mode", mode="dark")

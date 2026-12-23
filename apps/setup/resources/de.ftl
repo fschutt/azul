@@ -55,11 +55,11 @@ azsetup-installed = Installation abgeschlossen
 azsetup-copying = Dateien werden kopiert …
 azsetup-log-created = { $path } angelegt
 azsetup-log-copied = { $path } kopiert
-azsetup-finish-title = Fertigstellen des AzOffice-Setup-Assistenten
+azsetup-finish-title = Setup abgeschlossen
 azsetup-finish-done = Setup hat AzOffice auf diesem Computer installiert.
 azsetup-finish-where = Die Programme liegen im Programme-Ordner.
 azsetup-finish-launch = AzOffice jetzt starten
-azsetup-finish-settings = Die Einstellungen von AzOffice öffnen
+azsetup-finish-settings = Einstellungen von AzOffice öffnen
 
 ## Exit and About
 azsetup-exit-title = Setup beenden?
@@ -76,7 +76,7 @@ azsetup-copyright = Copyright 2026 die Mitwirkenden von azul
 azsetup-group-setup = Setup
 azsetup-shortcut-about = Über AzSetup
 azsetup-shortcut-escape = Das Info-Fenster schließen oder fragen, ob Setup beendet werden soll
-azsetup-shortcut-tab = Zwischen den Steuerelementen der Seite und den Schaltflächen wechseln
+azsetup-shortcut-tab = Nächstes Feld oder nächste Schaltfläche
 
 ## The AzOffice settings (a demonstration)
 azsetup-cat-general = Allgemein
