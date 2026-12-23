@@ -1,6 +1,7 @@
-//! The internal RPC between the nodes of a block: HTTP/1.1 and h2 over mutual TLS with pinned keys.
-//! The server hands every request to the node's `RpcHandler`. The client finds a node's address in
-//! the control snapshot and reuses pooled connections.
+//! The internal RPC between the servers of the storage cluster: HTTP/2 on links on which both ends have
+//! proved who they are ([`net`], [`azlin_mesh`]). The server hands every request to the node's
+//! `RpcHandler`. The client finds a node's address in the control snapshot and has one connection to
+//! each ([`conns`]).
 #![cfg_attr(
     not(test),
     deny(
@@ -15,8 +16,12 @@
 )]
 
 pub mod caller;
+pub mod conns;
+pub mod net;
+pub mod roster;
 pub mod shards;
 pub mod tls;
+pub mod wrote;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -24,6 +29,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_mesh::{open as link, Member};
+use azlin_proto::admin_doc::PeerLink;
 use azlin_proto::budget::{Budget, Over};
 use azlin_proto::raft::Locator;
 use azlin_proto::rpc;
@@ -31,19 +38,21 @@ use azlin_proto::units::{deadline_for, ByteSize, Secs, Throughput};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::body::Incoming;
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use super::control::Control;
 pub use crate::util::budget::{capped, collect_metered, BodyError};
-use crate::util::serve::{self, serve_conn, ConnLimits, Life, Permits};
+use crate::util::serve::{serve_conn, ConnLimits, Life, Permits};
 pub use caller::Peer;
-pub use tls::{Door, Pins};
+use conns::Conns;
+pub use net::{ControlPlane, Net, Nodes};
+pub use wrote::{NotKnown, NotStored, Wrote};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClusterError {
-    /// No connection to the peer (refused, no route, its TLS refused): the request was never sent.
+    /// No connection to the peer (refused, no route, no proof of who it is): the request was never sent.
     #[error("not sent: {0}")]
     Unsent(String),
     /// The request or reading the answer failed, or the blackhole test fault is on.
@@ -80,8 +89,8 @@ impl azlin_proto::outcome::MayHaveApplied for ClusterError {
 ///
 /// A status is sorted as `HranaError::Http` sorts it (a test holds the two to each other): the
 /// statuses that say the request itself is wrong are `Rejected`, "not now" is `Busy`, a 5xx is
-/// `NoAnswer`, and any other answer (401 and 403 for a key the peer does not pin, a 404 from a
-/// release that lacks the route, anything below 400) judged nothing about the payload.
+/// `NoAnswer`, and any other answer (401 and 403 for a caller that the peer does not let in, a 404 from
+/// a release that lacks the route, anything below 400) judged nothing about the payload.
 impl azlin_proto::outcome::Classified for ClusterError {
     fn failure(&self) -> azlin_proto::outcome::Failure {
         use azlin_proto::outcome::Failure;
@@ -127,36 +136,32 @@ pub const PIECE_CORRUPT: (StatusCode, &str) = (StatusCode::UNPROCESSABLE_ENTITY,
 pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
 /// Cluster connections at once: peers hold a few each; a flood of handshakes is bounded.
 pub const MAX_CONNECTIONS: usize = 256;
-/// How long a peer's TLS handshake and a request's head may take: the S3 front's, one value for
-/// both listeners.
-const TLS_HANDSHAKE_SECS: u64 = super::TLS_HANDSHAKE_SECS;
+/// How long a peer's handshake with both proofs and a request's head may take: the S3 front's, one
+/// value for both listeners.
 const HEADER_READ_SECS: u64 = super::HEADER_READ_SECS.get();
 
 /// What a cluster connection is held to ([`serve_conn`]): a head within [`HEADER_READ_SECS`], a
-/// peer that takes nothing for the S3 front's send deadline loses its connection, HTTP/2 within
+/// peer that takes nothing for the S3 front's send deadline loses its connection, HTTP/2 only, within
 /// the S3 front's limits.
 const CONN: ConnLimits = ConnLimits::http1(
     Duration::from_secs(HEADER_READ_SECS),
     super::datapath::GET_SEND_DEADLINE,
 )
-.with_h2(super::H2)
+.with_only_h2(super::H2)
 .with_life(CONNECTION_LIFE);
 
-/// How long a cluster connection takes requests. After it the peer connects again and proves its key
-/// again, so no session key and no check of a handshake is older than this. The requests that run are
-/// answered first: ten minutes are four times what the largest body may take ([`RPC_BODY`]). A peer that
-/// was taken out of the block does not get that long ([`turned_out`]).
+/// The same for a connection without proofs, as only tests have it: HTTP/1.1 too, which is easy to write
+/// by hand.
+const PLAIN: ConnLimits = CONN.with_h2(super::H2);
+
+/// How long a cluster connection takes requests: as long as a link of the mesh. After it the peer connects
+/// again and proves who it is again, so no session key and no proof is older than this. The requests that
+/// run are answered first: ten minutes are four times what the largest body may take ([`RPC_BODY`]). A peer
+/// that was taken out of the cluster does not get that long: its link looks itself ([`link::Watched`]).
 const CONNECTION_LIFE: Life = Life {
-    takes: Duration::from_secs(3600),
+    takes: azlin_mesh::me::LIFE,
     ends: Duration::from_secs(600),
 };
-
-/// How often the key of a connection that is open is looked up in the block, for a peer that was taken
-/// out and asks nothing: it would keep one of the [`MAX_CONNECTIONS`].
-const LOOK_AGAIN: Duration = Duration::from_secs(30);
-
-/// How long the connection of a peer that was taken out stays open for the refusal to reach it.
-const GOODBYE: Duration = Duration::from_secs(1);
 
 /// The slowest a peer may send an RPC body once it is under way: 1 MiB/s, 8 Mbit/s. The peers of a
 /// block sit on one vSwitch or on public links of 100 Mbit/s and more, and a peer below this cannot
@@ -220,9 +225,6 @@ where
     }
 }
 
-/// Reads a peer's answer up to `cap` bytes, with the implementation in util/http.rs.
-pub use crate::util::http::read_capped;
-
 fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     let mut r = Response::new(Full::new(body));
     *r.status_mut() = status;
@@ -233,21 +235,21 @@ fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
     r
 }
 
-/// Serves RPCs on `addr` (mutual TLS when `door` is given; plain for the turmoil simulation). At
-/// most [`MAX_CONNECTIONS`] at once, a handshake within [`TLS_HANDSHAKE_SECS`], bodies within
-/// [`RPC_BODY`] (up to [`RPC_BODY_MAX`], and neither silent, slow nor long).
-pub async fn serve(listener: TcpListener, door: Option<Door>, handler: Arc<dyn RpcHandler>) {
-    serve_within(listener, door, handler, RPC_BODY).await;
+/// Serves RPCs on `listener`: to the servers of `net`, each of which proves who it is; without one, as
+/// only tests do, to anybody. At most [`MAX_CONNECTIONS`] at once, a handshake within
+/// [`azlin_mesh::door::PROOF_TIME`], bodies within [`RPC_BODY`] (up to [`RPC_BODY_MAX`], and neither silent, slow
+/// nor long).
+pub async fn serve(listener: TcpListener, net: Option<Net>, handler: Arc<dyn RpcHandler>) {
+    serve_within(listener, net, handler, RPC_BODY).await;
 }
 
 /// [`serve`] with the body budget `body` (a test's own, short one).
 pub async fn serve_within(
     listener: TcpListener,
-    door: Option<Door>,
+    net: Option<Net>,
     handler: Arc<dyn RpcHandler>,
     body: Budget,
 ) {
-    let door = door.map(|d| (tokio_rustls::TlsAcceptor::from(d.tls), d.pins));
     let permits = Permits::new(MAX_CONNECTIONS);
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -269,63 +271,57 @@ pub async fn serve_within(
             }
         };
         let handler = handler.clone();
-        let door = door.clone();
+        let net = net.clone();
         // a connection, and each RPC on it, that panics ends with a 500, not the node (M05)
         tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
-            let out = Arc::new(Notify::new());
-            let service = |who: Peer, pins: Option<Arc<Pins>>| RpcService {
+            let service = |who: Peer, net: Option<Net>| RpcService {
                 handler: handler.clone(),
                 who,
-                pins,
-                out: out.clone(),
+                net,
                 body,
             };
-            let result = match door {
-                Some((acc, pins)) => {
-                    let handshake = Duration::from_secs(TLS_HANDSHAKE_SECS);
-                    match serve::tls_accept(&acc, stream, handshake).await {
-                        Ok(tls_stream) => {
-                            let session = tls_stream.get_ref().1;
-                            let cert = session.peer_certificates().and_then(|c| c.first());
-                            let Some(key) = cert.and_then(|c| tls::ed25519_pubkey_of(c)) else {
-                                // the verifier takes only an Ed25519 certificate of the block
-                                log::warn!(target: "azlin::cluster", "cluster tls from {peer}: no client key after the handshake; dropped");
-                                return;
-                            };
-                            let service = service(Peer::Key(key), Some(pins.clone()));
-                            tokio::select! {
-                                ended = serve_conn(tls_stream, service, rpc_panicked, CONN) => ended,
-                                () = turned_out(&out, &pins, &key) => {
-                                    log::warn!(target: "azlin::cluster", "cluster port: closed the connection of {peer}: its key is no node of this block any more");
-                                    return;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            log::debug!("cluster tls from {peer}: {e}");
+            let result = match net {
+                Some(net) => {
+                    if let Err(e) = stream.set_nodelay(true) {
+                        log::debug!("cluster link from {peer}: {e}");
+                        return;
+                    }
+                    let Some(door) = net.door() else {
+                        log::debug!("cluster link from {peer}: this server has not asked yet who is in the cluster");
+                        return;
+                    };
+                    let place = match door.enter(peer) {
+                        Ok(place) => place,
+                        Err(full) => {
+                            log::debug!("cluster link from {peer}: {full}");
                             return;
                         }
+                    };
+                    let open = match link::answer(net.me(), place, stream).await {
+                        Ok(open) => open,
+                        Err(e) => {
+                            log::debug!("cluster link from {peer}: {e}");
+                            return;
+                        }
+                    };
+                    let id = *open.peer();
+                    let service = service(Peer::Server(id), Some(net.clone()));
+                    let ended = serve_conn(open.into_stream(), service, rpc_panicked, CONN).await;
+                    match net.member(&id) {
+                        Member::Yes | Member::NotKnown => {}
+                        Member::No => {
+                            log::warn!(target: "azlin::cluster", "cluster port: closed the connection of {peer}: it is no server of this cluster any more");
+                        }
                     }
+                    ended
                 }
-                None => serve_conn(stream, service(Peer::Plain, None), rpc_panicked, CONN).await,
+                None => serve_conn(stream, service(Peer::Plain, None), rpc_panicked, PLAIN).await,
             };
             if let Err(e) = result {
                 log::debug!("cluster conn {peer}: {e}");
             }
         }));
-    }
-}
-
-/// Ends when the peer of a connection is no node of the block any more: a request of it was refused for
-/// that and [`GOODBYE`] has passed, or its `key` was looked up while it asked nothing.
-async fn turned_out(out: &Notify, pins: &Pins, key: &[u8; 32]) {
-    loop {
-        match tokio::time::timeout(LOOK_AGAIN, out.notified()).await {
-            Ok(()) => return tokio::time::sleep(GOODBYE).await,
-            Err(_) if pins.allows(key) => {}
-            Err(_) => return,
-        }
     }
 }
 
@@ -338,29 +334,39 @@ struct RpcService {
     /// What the connection proved about the client: the handler checks every node a request
     /// names against it.
     who: Peer,
-    /// The nodes of the block now; none on a connection without TLS. The handshake checked the
-    /// client's key against them, and every request checks it again: a node that was taken out loses
-    /// what it could do on a connection it opened before, not only the next connection.
-    pins: Option<Arc<Pins>>,
-    /// Told when a request was refused for that: the connection ends ([`turned_out`]).
-    out: Arc<Notify>,
+    /// The servers of the cluster now; none on a connection without proofs. The link was opened to one
+    /// of them and looks again whenever something comes or goes; every request looks as well, for what
+    /// the connection had read before the server was taken out.
+    net: Option<Net>,
     /// What a request's body may do ([`RPC_BODY`]).
     body: Budget,
 }
 
 impl RpcService {
-    /// The refusal of a peer that is no node of the block now.
+    /// The refusal of a peer that is no server of the cluster now, or none.
     fn refusal(&self) -> Option<Response<Full<Bytes>>> {
-        let (Peer::Key(key), Some(pins)) = (self.who, &self.pins) else {
-            return None;
+        let why: &'static str = match (self.who, &self.net) {
+            (Peer::Server(id), Some(net)) => match net.member(&id) {
+                Member::Yes => return None,
+                Member::No => "the caller is no server of this cluster",
+                // the caller may well be one: it is refused and not taken out, its connection stays
+                Member::NotKnown => {
+                    log::warn!(target: "azlin::cluster", "cluster port: a request of {id} is refused, the list of servers was not read yet");
+                    return Some(reply(
+                        StatusCode::FORBIDDEN,
+                        Bytes::from_static(b"this server has not read its list of servers yet"),
+                    ));
+                }
+            },
+            // a port without proofs, as tests open it
+            (Peer::Plain, None) => return None,
+            (Peer::Server(_), None) | (Peer::Plain, Some(_)) => {
+                "the caller did not prove which server it is"
+            }
         };
-        if pins.allows(&key) {
-            return None;
-        }
-        self.out.notify_one();
         Some(reply(
             StatusCode::FORBIDDEN,
-            Bytes::from_static(b"the caller's key is no node of this block"),
+            Bytes::from_static(why.as_bytes()),
         ))
     }
 }
@@ -407,15 +413,13 @@ fn rpc_panicked() -> Response<Full<Bytes>> {
     )
 }
 
-/// The client side: one reqwest client with the node's certificate and the pinned verifier.
+/// The client side: the requests of this node to the others.
 pub struct Client {
-    /// Pooled connections to the peers, with the node's certificate and the pinned verifier.
-    http: reqwest::Client,
+    /// The connections, one for each server.
+    conns: Conns,
     /// Where the peers' addresses come from (the control snapshot).
     control: Arc<Control>,
-    /// `https`, or `http` in the turmoil simulation.
-    scheme: &'static str,
-    /// Test override: node id -> address (the turmoil simulation and unit tests).
+    /// Test override: node id -> address.
     pub addr_override: std::sync::RwLock<std::collections::HashMap<u64, String>>,
     /// Test fault: fail every outgoing RPC (the node looks partitioned from its peers).
     pub blackhole: std::sync::atomic::AtomicBool,
@@ -424,29 +428,21 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(
-        control: Arc<Control>,
-        tls: Option<Arc<rustls::ClientConfig>>,
-    ) -> Result<Client, String> {
-        let mut b = reqwest::Client::builder()
-            .pool_idle_timeout(Duration::from_secs(90))
-            .connect_timeout(Duration::from_secs(5))
-            .http2_adaptive_window(true);
-        let scheme = match tls {
-            Some(cfg) => {
-                b = b.use_preconfigured_tls((*cfg).clone());
-                "https"
-            }
-            None => "http",
-        };
-        Ok(Client {
-            http: b.build().map_err(|e| e.to_string())?,
+    /// The requests go to the servers of `net` and to nobody else; without one, as only tests do, on plain
+    /// connections.
+    pub fn new(control: Arc<Control>, net: Option<Net>) -> Client {
+        Client {
+            conns: Conns::new(net),
             control,
-            scheme,
             addr_override: Default::default(),
             blackhole: std::sync::atomic::AtomicBool::new(false),
             blackholed: std::sync::atomic::AtomicU64::new(0),
-        })
+        }
+    }
+
+    /// Whether `node` answers.
+    pub fn standing(&self, node: u64) -> PeerLink {
+        self.conns.standing(node)
     }
 
     /// Where to dial `node`: a test override, else its vSwitch address when both sides have one
@@ -472,36 +468,38 @@ impl Client {
         ))
     }
 
-    fn url(&self, node: u64, path: &str) -> Result<String, ClusterError> {
-        let addr = self.addr_of(node).ok_or(ClusterError::UnknownNode(node))?;
-        Ok(format!("{}://{addr}{path}", self.scheme))
-    }
-
+    /// Sends one request and reads its answer within `timeout`. An answer that is no 200 is an error with
+    /// its status.
     async fn send(
         &self,
-        req: reqwest::RequestBuilder,
+        node: u64,
+        method: Method,
+        path: &str,
+        headers: &[(&'static str, String)],
+        body: Bytes,
         timeout: Duration,
     ) -> Result<Bytes, ClusterError> {
+        let by = Instant::now() + timeout;
+        let addr = self.addr_of(node).ok_or(ClusterError::UnknownNode(node))?;
         if self.blackhole.load(std::sync::atomic::Ordering::Relaxed) {
             self.blackholed
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Err(ClusterError::Unreachable("blackhole".into()));
         }
-        let resp = match tokio::time::timeout(timeout, req.timeout(timeout).send()).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) if e.is_timeout() => return Err(ClusterError::Timeout(e.to_string())),
-            // no connection: nothing of the request reached the peer
-            Ok(Err(e)) if e.is_connect() => return Err(ClusterError::Unsent(e.to_string())),
-            Ok(Err(e)) => return Err(ClusterError::Unreachable(e.to_string())),
-            Err(_) => return Err(ClusterError::Timeout("rpc".into())),
-        };
-        let status = resp.status().as_u16();
-        let body = read_capped(resp, RPC_BODY_MAX)
-            .await
-            .map_err(ClusterError::Unreachable)?;
-        if status != 200 {
+        // the name in the address is for a reader of a log: who is there was proved on the link
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("http://n{node}{path}"));
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let request = request
+            .body(Full::new(body))
+            .map_err(|e| ClusterError::Unsent(e.to_string()))?;
+        let (status, body) = self.conns.ask(node, &addr, request, by).await?;
+        if status != StatusCode::OK {
             return Err(ClusterError::Remote(
-                status,
+                status.as_u16(),
                 String::from_utf8_lossy(&body).chars().take(200).collect(),
             ));
         }
@@ -516,18 +514,18 @@ impl Client {
         req: &Req,
         timeout: Duration,
     ) -> Result<Resp, ClusterError> {
-        let url = self.url(node, path)?;
-        let body = self
-            .send(self.http.post(url).body(rpc::encode(req)), timeout)
+        let body = Bytes::from(rpc::encode(req));
+        let answer = self
+            .send(node, Method::POST, path, &[], body, timeout)
             .await?;
-        rpc::decode(&body).map_err(ClusterError::Decode)
+        rpc::decode(&answer).map_err(ClusterError::Decode)
     }
 
     /// `/rpc/ping`: the peer's readiness, role and release (the upgrade gate reads them).
     pub async fn ping(&self, node: u64) -> Result<rpc::Ping, ClusterError> {
-        let url = self.url(node, "/rpc/ping")?;
+        let wait = Duration::from_secs(3);
         let body = self
-            .send(self.http.get(url), Duration::from_secs(3))
+            .send(node, Method::GET, "/rpc/ping", &[], Bytes::new(), wait)
             .await?;
         // any release's answer: one from before the protocol field speaks the base protocol
         rpc::Ping::decode(&body).map_err(ClusterError::Decode)
@@ -536,38 +534,39 @@ impl Client {
     /// `/rpc/gc`: the leader time before which the peer's last clean sweep of the delete queues
     /// had seen every row (none: no clean sweep yet). An old release answers 404.
     pub async fn gc_swept(&self, node: u64) -> Result<Option<i64>, ClusterError> {
-        let url = self.url(node, "/rpc/gc")?;
+        let wait = Duration::from_secs(3);
         let body = self
-            .send(self.http.get(url), Duration::from_secs(3))
+            .send(node, Method::GET, "/rpc/gc", &[], Bytes::new(), wait)
             .await?;
         rpc::decode(&body).map_err(ClusterError::Decode)
     }
 
+    /// Puts a piece on `node`'s disks: its place there when it is stored.
     pub async fn put_piece(
         &self,
         node: u64,
         chunk_id: [u8; 16],
         data: Bytes,
         cold: bool,
-    ) -> Result<Locator, ClusterError> {
-        let url = self.url(node, "/rpc/piece")?;
-        let req = self
-            .http
-            .put(url)
-            .header("x-chunk", azlin_proto::hex(&chunk_id))
-            .header("x-cold", if cold { "1" } else { "0" })
-            .body(data);
-        let body = self.send(req, Duration::from_secs(5)).await?;
-        rpc::decode(&body).map_err(ClusterError::Decode)
+    ) -> Wrote<Locator> {
+        let headers = [
+            ("x-chunk", azlin_proto::hex(&chunk_id)),
+            ("x-cold", if cold { "1" } else { "0" }.to_string()),
+        ];
+        let wait = Duration::from_secs(5);
+        let answer = self
+            .send(node, Method::PUT, "/rpc/piece", &headers, data, wait)
+            .await;
+        match answer.and_then(|body| rpc::decode(&body).map_err(ClusterError::Decode)) {
+            Ok(place) => Wrote::Stored(place),
+            Err(error) => Wrote::failed(error),
+        }
     }
 
     pub async fn get_piece(&self, node: u64, loc: &Locator) -> Result<Bytes, ClusterError> {
-        let url = self.url(node, "/rpc/piece/get")?;
-        self.send(
-            self.http.post(url).body(rpc::encode(loc)),
-            Duration::from_secs(10),
-        )
-        .await
+        let (body, wait) = (Bytes::from(rpc::encode(loc)), Duration::from_secs(10));
+        self.send(node, Method::POST, "/rpc/piece/get", &[], body, wait)
+            .await
     }
 }
 
@@ -577,9 +576,10 @@ pub async fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 }
 
 #[cfg(test)]
+#[path = "links_tests.rs"]
+mod links_tests;
+#[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     use super::*;
 
     #[tokio::test]
@@ -635,159 +635,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_handler_learns_which_node_of_the_block_called_from_its_certificate_s_key() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let seed = || azlin_proto::keys::Seed::generate().identity();
-        let (server_id, caller_id) = (seed(), seed());
-        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let caller_key = caller_id.verifying_key().to_bytes();
-        let pins = Arc::new(Pins::default());
-        pins.set_nodes(vec![
-            (1, addr.to_string(), server_id.verifying_key().to_bytes()),
-            (2, "127.0.0.2:7000".into(), caller_key),
-        ]);
-        let (cert, key) = tls::node_identity(&server_id, "n1").unwrap();
-        let server_cfg = tls::server_config(cert, key, pins.clone()).unwrap();
-        let seen = Arc::new(Recorder::default());
-        let handler: Arc<dyn RpcHandler> = seen.clone();
-        let door = Door {
-            tls: server_cfg,
-            pins: pins.clone(),
-        };
-        tokio::spawn(serve(listener, Some(door), handler));
-        let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
-        let client_cfg = tls::client_config(cert, key, pins.clone()).unwrap();
-        let http = reqwest::Client::builder()
-            .use_preconfigured_tls((*client_cfg).clone())
-            .build()
-            .unwrap();
-        let r = http
-            .get(format!("https://{addr}/rpc/ping"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 200);
-        let peers = seen.0.lock().unwrap().clone();
-        assert_eq!(peers, vec![Peer::Key(caller_key)], "the handshake's key");
-        assert_eq!(pins.node_of(&caller_key), Some(2), "and its node");
-    }
-
-    /// A node that is taken out of the block while it is connected gets nothing more on that
-    /// connection, whatever it asks for: its key was checked in the handshake only, and the RPCs that
-    /// name no sender (a piece, a name, a ping) never looked at it again. The 403 shows that it is the
-    /// old connection: a new one ends in the handshake. The connection is closed after it, and a node
-    /// that is put back is served again.
-    #[tokio::test]
-    async fn a_node_taken_out_while_it_is_connected_is_refused_on_that_connection() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let seed = || azlin_proto::keys::Seed::generate().identity();
-        let (server_id, caller_id) = (seed(), seed());
-        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server_row = (1, addr.to_string(), server_id.verifying_key().to_bytes());
-        let caller_row = (
-            2,
-            "127.0.0.2:7000".to_string(),
-            caller_id.verifying_key().to_bytes(),
-        );
-        let pins = Arc::new(Pins::default());
-        pins.set_nodes(vec![server_row.clone(), caller_row.clone()]);
-        let (cert, key) = tls::node_identity(&server_id, "n1").unwrap();
-        let door = Door {
-            tls: tls::server_config(cert, key, pins.clone()).unwrap(),
-            pins: pins.clone(),
-        };
-        let seen = Arc::new(Recorder::default());
-        let handler: Arc<dyn RpcHandler> = seen.clone();
-        tokio::spawn(serve(listener, Some(door), handler));
-        // the caller's own pins do not change: what refuses it is the server
-        let callers = Arc::new(Pins::default());
-        callers.set_nodes(vec![server_row.clone()]);
-        let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
-        let client_cfg = tls::client_config(cert, key, callers).unwrap();
-        let http = reqwest::Client::builder()
-            .use_preconfigured_tls((*client_cfg).clone())
-            .build()
-            .unwrap();
-        let get = || http.get(format!("https://{addr}/rpc/ping")).send();
-        let put = || {
-            http.put(format!("https://{addr}/rpc/piece"))
-                .body(vec![7u8; 1 << 20])
-                .send()
-        };
-        assert_eq!(get().await.unwrap().status(), 200, "a node of the block");
-
-        // a body that is half here when its sender is taken out (HTTP/1.1: its bytes are easy to stop)
-        let mut plain = (*client_cfg).clone();
-        plain.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(plain));
-        let name = rustls::pki_types::ServerName::from(addr.ip());
-        let mut half = connector
-            .connect(name, tokio::net::TcpStream::connect(addr).await.unwrap())
-            .await
-            .unwrap();
-        half.write_all(b"PUT /rpc/piece HTTP/1.1\r\nhost: n1\r\ncontent-length: 8\r\n\r\nhalf")
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-
-        pins.set_nodes(vec![server_row.clone()]);
-        assert_eq!(get().await.unwrap().status(), 403, "taken out: a question");
-        // the refusal of a large body may come before all of it was sent
-        if let Ok(answer) = put().await {
-            assert_eq!(answer.status(), 403, "taken out: a piece");
-        }
-        half.write_all(b"more").await.unwrap();
-        let mut head = [0u8; 12];
-        half.read_exact(&mut head).await.unwrap();
-        assert_eq!(&head, b"HTTP/1.1 403", "taken out: the rest of a body");
-        assert_eq!(
-            seen.0.lock().unwrap().len(),
-            1,
-            "the handler saw nothing of it"
-        );
-
-        tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
-        assert!(
-            get().await.is_err(),
-            "the connection is closed, and no new one opens"
-        );
-
-        pins.set_nodes(vec![server_row, caller_row]);
-        assert_eq!(get().await.unwrap().status(), 200, "put back");
-        assert_eq!(seen.0.lock().unwrap().len(), 2);
-        assert_eq!(
-            CONN.life,
-            Some(CONNECTION_LIFE),
-            "and no connection is for ever"
-        );
-        assert!(RPC_BODY.total.unwrap().get() < CONNECTION_LIFE.ends.as_secs());
-    }
-
-    /// A peer that was taken out and asks nothing does not keep its place among the connections; one
-    /// that is a node of the block keeps it.
-    #[tokio::test(start_paused = true)]
-    async fn a_node_taken_out_that_asks_nothing_loses_its_connection_too() {
-        let (out, pins, key) = (Notify::new(), Pins::default(), [7u8; 32]);
-        pins.set_nodes(vec![(2, "127.0.0.2:7000".to_string(), key)]);
-        let mut open = std::pin::pin!(turned_out(&out, &pins, &key));
-        let hours = Duration::from_secs(10 * 3600);
-        let stays = tokio::time::timeout(hours, open.as_mut()).await;
-        assert!(stays.is_err(), "a node of the block");
-        pins.set_nodes(Vec::new());
-        let ended = tokio::time::timeout(LOOK_AGAIN, open).await;
-        assert!(ended.is_ok(), "taken out");
-    }
-
-    #[tokio::test]
-    async fn a_peer_s_answer_is_read_up_to_the_cap() {
-        let resp = |n: usize| reqwest::Response::from(http::Response::new(vec![1u8; n]));
-        assert_eq!(read_capped(resp(10), 10).await.unwrap().len(), 10);
-        assert!(read_capped(resp(11), 10).await.is_err());
-    }
-
     /// ARCH28 RF13 step 4: a cluster failure is sorted once, by `Classified`, and the three
     /// questions every consumer asks follow from the sorting: may it have applied
     /// (`MayHaveApplied`, which asks the classifier), may a compensation run (`Undoable`), may a
@@ -824,7 +671,7 @@ mod tests {
             // not now
             (remote(408), Failure::Busy, false),
             (remote(429), Failure::Busy, false),
-            // the caller (a key the peer does not pin), a route the release lacks, an answer
+            // the caller (one that the peer does not let in), a route the release lacks, an answer
             // of another class: nothing was judged about the payload
             (remote(401), Failure::Denied, false),
             (remote(403), Failure::Denied, false),

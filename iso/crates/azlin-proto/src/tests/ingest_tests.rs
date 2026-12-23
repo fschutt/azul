@@ -39,6 +39,7 @@ fn cluster(n_dc: u32, n_srv: u32, n_disk: u32, rule: Rule) -> ClusterMap {
                 dc: d,
                 name: format!("s{sid}"),
                 sign_pubkey: crate::b64(key_of(sid).verifying_key().as_bytes()),
+                state: Default::default(),
                 cluster_addr: format!("10.0.0.{sid}:9001"),
                 public_url: String::new(),
             });

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use crate::{
     account::{self, Account, AuthKind, Protocol, Security, Server},
-    message, sample_showcase,
+    message, sample_de, sample_showcase,
     send::{SendRoute, SendSettings, TlsPolicy},
     store::{self, DriveFolder, FolderState, IndexEntry, MailStore},
 };
@@ -86,8 +86,8 @@ pub fn sample_account() -> Account {
 }
 
 /// Writes the sample account and its mail under the AzMail folder `root`, through its drive
-/// (nothing when the account is there already). Returns the account's folder.
-pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
+/// (nothing when the account is there already), in `language` (a tag; its German is in `sample_de.rs`). Returns the account's folder.
+pub fn install(root: &DriveFolder, language: &str) -> std::io::Result<PathBuf> {
     let account = sample_account();
     let dir = account::account_dir(root, &account.id).path();
     if account::load(root, &account.id).is_some() {
@@ -97,6 +97,8 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
     // The test server's messages are old; a folder other than the Inbox is read already.
     let seen = [String::from("\\Seen")];
     for (key, server_name, display, messages) in MAIL {
+        let display = &azul_appkit::sample::content(language, display, sample_de::FOLDERS);
+        let messages: Vec<Vec<u8>> = messages.iter().map(|bytes| said(language, bytes)).collect();
         // a test build can swap the Inbox for a long mailbox (the list's scroll scenarios)
         #[cfg(feature = "test-hooks")]
         if *key == "inbox" {
@@ -108,16 +110,16 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
         }
         if *key == "inbox" {
             // the showcase first (a clock time of each day back from today), then the four of the test server, unread
-            let showcase = sample_showcase::mails(chrono::Local::now().date_naive(), &chrono::Local);
+            let showcase = sample_showcase::mails(chrono::Local::now().date_naive(), &chrono::Local, language);
             let mut filed: Vec<Filed<'_>> = showcase
                 .iter()
                 .map(|mail| (mail.bytes.as_slice(), mail.flags.as_slice()))
                 .collect();
-            filed.extend(messages.iter().map(|bytes| (*bytes, &NO_FLAGS[..])));
+            filed.extend(messages.iter().map(|bytes| (bytes.as_slice(), &NO_FLAGS[..])));
             file_folder(&store, key, server_name, display, &filed)?;
             continue;
         }
-        let filed: Vec<Filed<'_>> = messages.iter().map(|bytes| (*bytes, &seen[..])).collect();
+        let filed: Vec<Filed<'_>> = messages.iter().map(|bytes| (bytes.as_slice(), &seen[..])).collect();
         file_folder(&store, key, server_name, display, &filed)?;
     }
     file_held(&store)?;
@@ -132,6 +134,16 @@ pub fn install(root: &DriveFolder) -> std::io::Result<PathBuf> {
     };
     settings.save(root, &account.id)?;
     Ok(dir)
+}
+
+/// The mail `bytes` of the test server in `language`: its words are said in German, a mail in another encoding stays.
+fn said(language: &str, bytes: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if azul_appkit::sample::is_german(language) => {
+            sample_de::MAILS.iter().fold(text.replace("\r\n", "\n"), |text, (english, german)| text.replace(english, german)).into_bytes()
+        }
+        Ok(_) | Err(_) => bytes.to_vec(),
+    }
 }
 
 /// What a Send/Receive of yesterday took out of the Inbox: File > Info > Restore Mail has something to show.
@@ -257,7 +269,7 @@ mod tests {
     #[test]
     fn the_sample_account_is_filed_like_a_synced_one_once() {
         let dir = TempDir::new("sample");
-        let at = install(&dir.folder()).unwrap();
+        let at = install(&dir.folder(), "en").unwrap();
         assert_eq!(at, dir.0.join(SAMPLE_EMAIL));
         let (accounts, skipped) = account::load_all(&dir.folder());
         assert!(skipped.is_empty());
@@ -285,7 +297,7 @@ mod tests {
         assert_eq!(settings.tls, TlsPolicy::Off);
         // A second run leaves it alone.
         std::fs::write(at.join("marker"), b"x").unwrap();
-        install(&dir.folder()).unwrap();
+        install(&dir.folder(), "en").unwrap();
         assert!(at.join("marker").is_file());
     }
 }

@@ -200,6 +200,7 @@ mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;
 mod ws_person;
+mod ws_sample_de;
 mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
@@ -1034,9 +1035,11 @@ pub fn start() {
     let sample = args.sample;
     // `--sample`: the invented workspace of the core crate, in a folder of its own, nothing real asked.
     let mut ws = if sample {
+        let mut workspace = azworkspace_core::admin_model::sample();
+        ws_sample_de::say(&azul_appkit::l10n::locale(), &mut workspace);
         ws::Ws::with(
             ws_e2e::scratch(),
-            azworkspace_core::admin_model::sample(),
+            workspace,
             azworkspace_core::limits::Limits::default(),
             ws::Services::sample(),
             None,

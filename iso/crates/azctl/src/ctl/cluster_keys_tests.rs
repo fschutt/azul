@@ -190,7 +190,7 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
         let warned = super::super::map::seal_keys(&ctl, &row).await;
         assert!(warned.is_empty(), "{warned:?}");
         let ids: Vec<i64> = [&n1, &n2, &n3].iter().map(|n| n.id).collect();
-        let again = ctl.seal_cluster_keys(&ids).await.unwrap();
+        let again = ctl.seal_cluster_keys(&ids, &ids).await.unwrap();
         assert!(again.sealed.is_empty(), "sealed already: {again:?}");
 
         // n3, in the second block, fronts the first block's bucket: its long-lived key, its
@@ -341,7 +341,8 @@ fn a_fence_rekeys_every_block_the_node_held() {
         let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
         let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
         let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
-        ctl.seal_cluster_keys(&[n1.id, n2.id, n3.id]).await.unwrap();
+        let all = [n1.id, n2.id, n3.id];
+        ctl.seal_cluster_keys(&all, &all).await.unwrap();
         let holders = |block: i64| {
             let c = ctl.client.clone();
             async move {
@@ -457,7 +458,8 @@ fn a_fence_missing_a_key_it_needs_removes_nothing() {
         let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
         let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
         let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
-        ctl.seal_cluster_keys(&[n1.id, n2.id, n3.id]).await.unwrap();
+        let all = [n1.id, n2.id, n3.id];
+        ctl.seal_cluster_keys(&all, &all).await.unwrap();
         // b2's key, which the fence must rekey (n1 holds it), is not in this keychain
         let name = super::super::config::secret_name("trial", "block/b2/box-secret");
         super::super::keychain::delete(&name).unwrap();
@@ -582,5 +584,106 @@ fn x_delta_ops_cmd_18_a_removal_the_database_refused_is_no_unknown_outcome() {
         let nodes = ctl.nodes(None).await.unwrap();
         assert!(nodes.iter().any(|n| n.id == n1.id), "nothing was removed");
         op.end().await;
+    });
+}
+
+/// A server that `node replace` fenced stays out of the others' lists although somebody who can write the database puts its signed row
+/// back: the removal is signed too, and the nodes keep it when its own row is deleted as well.
+#[test]
+fn a_fenced_server_does_not_come_back_with_its_old_row() {
+    use super::super::fleet::Fence;
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.ensure_generations(&master).await.unwrap();
+        let (b1, k1) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (b2, k2) = ctl
+            .block_create("b2", "http://b2.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (n1, t1) = add(&ctl, &b1, &k1, 0, "n1").await;
+        let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
+        let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
+        let (n4, _) = add(&ctl, &b2, &k2, 1, "n4").await;
+        let (map, _) = map_of(&[&n1, &n2, &n3, &n4], &MapKey::generate(0), 1_760_000_000);
+        let client = azinit::util::http::control_client(&ctl.url, None);
+        let control = Control::new(
+            t1.node_id as i64,
+            Some(client),
+            None,
+            t1.seed.box_key(),
+            Duration::from_secs(3600),
+            86_400,
+        )
+        .with_map(map);
+        let servers = || async {
+            control.poll_once().await.unwrap();
+            let snap = control.get().snap.clone();
+            let of = |rows: &[Node]| rows.iter().map(|n| n.id).collect::<Vec<i64>>();
+            (of(&snap.nodes), of(&snap.cluster_nodes))
+        };
+        assert_eq!(servers().await, (vec![n1.id, n2.id], vec![n3.id, n4.id]));
+        ctl.client
+            .execute("create table kept as select * from nodes", args![])
+            .await
+            .unwrap();
+        for (node, block) in [(&n2, &b1), (&n3, &b2)] {
+            let fence = Fence {
+                node: node.clone(),
+                block: block.clone(),
+                others: Vec::new(),
+            };
+            let mut p = super::super::out::Progress::new();
+            fence.remove_under(&ctl, &mut p, None).await.unwrap();
+        }
+        assert_eq!(servers().await, (vec![n1.id], vec![n4.id]), "removed");
+        for undo in [
+            "insert into nodes select * from kept where id not in (select id from nodes)",
+            "delete from node_config where key like 'node_removed:%'",
+        ] {
+            assert_eq!(ctl.client.execute(undo, args![]).await.unwrap(), 2);
+            assert_eq!(servers().await, (vec![n1.id], vec![n4.id]), "{undo}");
+        }
+    });
+}
+
+/// `server adopt` copies the keys of a row into the map, which the map key signs: only from a row that a token master signed.
+#[test]
+fn a_row_that_nobody_of_ours_signed_does_not_reach_the_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let master = MasterKey::new(0, [3; 32]);
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.ensure_generations(&master).await.unwrap();
+        let (b1, k1) = ctl
+            .block_create("b1", "http://b1.test", 2, 1, "local")
+            .await
+            .unwrap();
+        let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
+        assert_eq!(ctl.signed_node(n1.id).await.unwrap(), n1);
+        let kind =
+            |refused: anyhow::Result<Node>| super::super::out::kind_of(&refused.unwrap_err());
+        assert_eq!(
+            kind(ctl.signed_node(n1.id + 1).await),
+            super::super::out::NOT_FOUND
+        );
+        let key = azlin_proto::keys::Seed::generate().public_keys().0;
+        ctl.client
+            .execute(
+                "update nodes set sign_pubkey = ? where id = ?",
+                args![key, n1.id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            kind(ctl.signed_node(n1.id).await),
+            super::super::out::REFUSED
+        );
     });
 }

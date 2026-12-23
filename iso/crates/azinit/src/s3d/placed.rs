@@ -33,7 +33,7 @@ use azlin_proto::ingest::{bucket_id, AckRefusal};
 use azlin_proto::node_toml::MetaToml;
 use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
-use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState};
+use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, ServerState};
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
     SESSION_SECS,
@@ -150,13 +150,13 @@ fn first_holding<'a>(
 }
 
 /// The metadata group's voters as the map names them, at their servers' cluster addresses; when
-/// it names none, every server it lists. So a server added after the first map waits for the
+/// it names none, every server of the cluster. So a server added after the first map waits for the
 /// group's leader to add it, and never forms a group of its own from its one-node block. None
 /// when the map lists no server (the block's rows decide then) or names a voter it does not
 /// list: a voter set with a member nobody can reach would never elect a leader.
 pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
     let named: Vec<u32> = if map.meta_voters.is_empty() {
-        map.servers.iter().map(|s| s.id).collect()
+        map.members().map(|s| s.id).collect()
     } else {
         map.meta_voters.clone()
     };
@@ -185,23 +185,30 @@ pub fn map_dial(map: &ClusterMap, node: u64) -> Option<String> {
         .filter(|a| !a.is_empty())
 }
 
-/// The cluster TLS's trust in the map's servers: each at its address with its own key. The map is
-/// signed with the operator's map key, so it vouches for a server's key as the node rows do. A
-/// server whose key does not parse is left out.
-pub fn map_pins(map: &ClusterMap) -> Vec<(u64, String, [u8; 32])> {
-    // A retired server (it has disks, and every one is out: `server remove`, a replace) is not
-    // trusted any more, so a lost server that comes back cannot dial its peers. A server whose
-    // disks are not confirmed yet has none and stays trusted.
-    let retired = |id: u32| {
-        let mut disks = map.disks.iter().filter(|d| d.server == id).peekable();
-        disks.peek().is_some() && disks.all(|d| d.state == DiskState::Out)
-    };
-    map.servers
-        .iter()
-        .filter(|s| !retired(s.id))
+/// Whether the map says that a server was removed. One that it does not list was not: the block's rows
+/// speak for it.
+pub fn map_removed(map: &ClusterMap, node: u64) -> bool {
+    let id = u32::try_from(node).ok();
+    match id.and_then(|id| map.server(id)).map(|s| s.state) {
+        Some(ServerState::Removed) => true,
+        Some(ServerState::Member) | None => false,
+    }
+}
+
+/// Whether a node that knows its voters or not may vote for `candidate`. One that knows none has no log to hold against the
+/// candidate's: it would make a server that was removed the leader, and take over what the group decided before the removal. A
+/// removed leader that sends a new server the log needs no vote of it.
+pub fn may_vote_for(map: Option<&ClusterMap>, knows_voters: bool, candidate: u64) -> bool {
+    knows_voters || !map.is_some_and(|map| map_removed(map, candidate))
+}
+
+/// The signing keys of the map's servers, by server: the map is signed with the operator's map key, so
+/// it vouches for them as the node rows do. One whose key does not parse is left out.
+pub fn map_keys(map: &ClusterMap) -> Vec<(u64, [u8; 32])> {
+    map.members()
         .filter_map(|s| {
-            let k = azlin_proto::keys::ed::verifying_key_from_b64(&s.sign_pubkey).ok()?;
-            Some((u64::from(s.id), s.cluster_addr.clone(), k.to_bytes()))
+            let key = azlin_proto::keys::ed::verifying_key_from_b64(&s.sign_pubkey).ok()?;
+            Some((u64::from(s.id), key.to_bytes()))
         })
         .collect()
 }
@@ -297,7 +304,7 @@ pub fn judge_servers(
     let mut out = Vec::new();
     let mut dc_down: BTreeMap<u32, (usize, usize, i64)> = BTreeMap::new();
     let leader_dc = map.server(leader).map(|s| s.dc);
-    for s in map.servers.iter().filter(|s| s.id != leader) {
+    for s in map.members().filter(|s| s.id != leader) {
         let answered = reach
             .iter()
             .find(|(id, _)| *id == s.id)
@@ -1945,8 +1952,7 @@ pub(crate) async fn liveness_turn<S: LivenessSide + ?Sized>(
     if side.is_leader().await {
         let others: Vec<u32> = cur
             .map
-            .servers
-            .iter()
+            .members()
             .map(|s| s.id)
             .filter(|id| *id != me)
             .collect();

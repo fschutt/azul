@@ -171,7 +171,12 @@ fn health(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         rows.push(line_row(&id, line.level, &line.source, &text, end.into_iter().collect()));
     }
     if rows.is_empty() {
-        rows.push(card("workspace-health-fine", vec![plain(&t("azworkspace-overview-nothing"))]));
+        // where no mail is set up, nothing is fine yet
+        let state = mail_state(&m.ws.workspace);
+        rows.push(match state {
+            MailState::NotSet => card("workspace-health-not-set", vec![plain(&t(state.words()))]),
+            MailState::SettingUp | MailState::Works | MailState::Trouble => card("workspace-health-fine", vec![plain(&t("azworkspace-overview-nothing"))]),
+        });
     }
     let mut children = vec![pieces::column("gap: 8px;", rows)];
     children.extend(on_the_server(m, app));

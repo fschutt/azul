@@ -107,16 +107,16 @@ fn load_sample(events: &mut Vec<Event>, calendars: &mut Vec<Calendar>, today: Na
     if !events.is_empty() {
         return 0;
     }
-    let work = calendars
-        .iter()
-        .find(|c| c.name == "Work")
-        .map(|c| c.id.clone())
-        .unwrap_or_else(|| {
-            let id = crate::calendars::new_calendar_id();
-            calendars.push(sample::work_calendar(&id));
-            id
-        });
-    let made = sample::sample_events(today, &work, event::new_event_id);
+    let language = azul_appkit::l10n::locale();
+    let mut wanted = sample::work_calendar(&crate::calendars::new_calendar_id());
+    sample::say(&language, std::slice::from_mut(&mut wanted), &mut []);
+    let work = calendars.iter().find(|c| c.name == wanted.name).map(|c| c.id.clone()).unwrap_or_else(|| {
+        let id = wanted.id.clone();
+        calendars.push(wanted);
+        id
+    });
+    let mut made = sample::sample_events(today, &work, event::new_event_id);
+    sample::say(&language, &mut [], &mut made);
     let count = made.len();
     events.extend(made);
     count
@@ -128,8 +128,9 @@ fn load_showcase(events: &mut Vec<Event>, calendars: &mut Vec<Calendar>, today: 
     if !events.is_empty() {
         return 0;
     }
-    let made = sample::showcase_calendars(crate::calendars::new_calendar_id);
-    let week = sample::showcase(today, &made, event::new_event_id);
+    let mut made = sample::showcase_calendars(crate::calendars::new_calendar_id);
+    let mut week = sample::showcase(today, &made, event::new_event_id);
+    sample::say(&azul_appkit::l10n::locale(), &mut made, &mut week);
     calendars.extend(made);
     let count = week.len();
     events.extend(week);

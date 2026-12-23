@@ -12,7 +12,7 @@ app-workspace-s2-text-1 = Rollen und Zustand der Server im Blick. Server melden 
 app-workspace-s2-alt-1 = Die Serveransicht mit den registrierten Rechnern, ihren Rollen und Verbindungszuständen.
 app-workspace-s3-title = Domains und DNS-Prüfungen
 app-workspace-s3-text-1 = Die erforderlichen DNS-Einträge je Domain prüfen und bei Ihrem Registrar anwenden, mit Schritt-für-Schritt-Checklisten, kopierten Zonentabellen oder der Cloudflare-Anbindung.
-    Mit „Check now“ lassen sich die aktuellen DNS-Einträge direkt prüfen.
+    Mit „Jetzt prüfen“ lassen sich die aktuellen DNS-Einträge direkt prüfen.
 app-workspace-s3-alt-1 = Die Domainseite mit Registrar-Angaben, dem Status der DNS-Checkliste und ausstehenden Einträgen.
 app-workspace-s4-title = Mail-Einrichtung und Postfächer
 app-workspace-s4-text-1 = Die Bereitschaft des Mailservers Schritt für Schritt verfolgen, neben den Postfächern der Nutzer des Workspace, mit direkten Links zu unvollständigen Schritten.

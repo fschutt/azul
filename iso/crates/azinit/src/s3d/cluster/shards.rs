@@ -1,10 +1,10 @@
 //! The shard RPCs between servers: an ingest server, a repairing disk or a reader puts, gets and
-//! checks shards on another server's disks over the cluster's mutual TLS. The paths and bodies are
+//! checks shards on another server's disks over the cluster's links. The paths and bodies are
 //! in [`azlin_proto::shard`]; [`handle`] answers them for this server's disks, and the calls on
 //! [`Client`] send them. The repair's survey asks for many digests at once and peeks at keys
 //! before it rebuilds or deletes anything.
 //!
-//! Every request names its sender, which must be the node the TLS handshake proved, so a server can
+//! Every request names its sender, which must be the node that the link proved, so a server can
 //! only ever speak for itself (a refusal is a `cluster_identity` event). A put is also checked
 //! against the map: it must come under the server's current epoch, name its chunk's own placement
 //! group, and go to a disk that may hold that position now. Reads are not checked against the map:
@@ -21,10 +21,10 @@ use azlin_proto::shard::{
     Peek, PeekReply, PgDigest, PutReply, PutShard, ShardInfo, MAX_DIGESTS, MAX_PEEK,
 };
 use bytes::Bytes;
-use http::StatusCode;
+use http::{Method, StatusCode};
 
 use super::caller::{admit, Refusals};
-use super::{Client, ClusterError};
+use super::{Client, ClusterError, Wrote};
 use crate::s3d::store::shard::{GetError, PutError, ShardStore};
 
 /// How long a put may take: a 4 MiB shard over a slow link, a full write queue, one batch.
@@ -253,23 +253,19 @@ impl Client {
         u64::try_from(self.control.node_id).unwrap_or(0)
     }
 
-    /// Puts a shard on `node`'s disk `req.disk`; `from` is filled in with this node's id.
-    pub async fn put_shard(
-        &self,
-        node: u64,
-        mut req: PutShard,
-        payload: &[u8],
-    ) -> Result<PutReply, ClusterError> {
+    /// Puts a shard on `node`'s disk `req.disk`: its receipt when it is stored. `from` is filled in with
+    /// this node's id.
+    pub async fn put_shard(&self, node: u64, mut req: PutShard, payload: &[u8]) -> Wrote<Receipt> {
         req.from = self.me();
-        let url = self.url(node, shard::PUT)?;
-        let body = shard::frame(&req, payload);
+        let body = Bytes::from(shard::frame(&req, payload));
+        let wait = Duration::from_secs(PUT_SECS);
         let answer = self
-            .send(
-                self.http.post(url).body(body),
-                Duration::from_secs(PUT_SECS),
-            )
-            .await?;
-        rpc::decode(&answer).map_err(ClusterError::Decode)
+            .send(node, Method::POST, shard::PUT, &[], body, wait)
+            .await;
+        match answer.and_then(|body| rpc::decode(&body).map_err(ClusterError::Decode)) {
+            Ok(reply) => Wrote::answered(reply),
+            Err(error) => Wrote::failed(error),
+        }
     }
 
     /// Reads a shard (or a range of it) from `node`: the answer's head, and the bytes when found.
@@ -279,12 +275,10 @@ impl Client {
         mut req: GetShard,
     ) -> Result<(GetReply, Bytes), ClusterError> {
         req.from = self.me();
-        let url = self.url(node, shard::GET)?;
+        let body = Bytes::from(rpc::encode(&req));
+        let wait = Duration::from_secs(GET_SECS);
         let answer = self
-            .send(
-                self.http.post(url).body(rpc::encode(&req)),
-                Duration::from_secs(GET_SECS),
-            )
+            .send(node, Method::POST, shard::GET, &[], body, wait)
             .await?;
         let (head, at) = shard::unframe(&answer).map_err(ClusterError::Decode)?;
         let reply: GetReply = rpc::decode(head).map_err(ClusterError::Decode)?;

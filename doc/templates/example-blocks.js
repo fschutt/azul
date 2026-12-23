@@ -148,12 +148,12 @@
         if (step.type === 'command') {
           html += '<div class="install-step">' +
             '<span class="command">' + escHtml(step.content) + '</span>' +
-            '<button class="copy-btn" onclick="copyText(\'' + escHtml(escJs(step.content)) + '\')">Copy</button>' +
+            '<button class="copy-btn" data-i18n="shell-copy" onclick="copyText(\'' + escHtml(escJs(step.content)) + '\')">' + copyLabel() + '</button>' +
             '</div>';
         } else if (step.type === 'code') {
           html += '<div class="install-step">' +
             '<pre style="margin:0;flex:1;">' + escHtml(step.content) + '</pre>' +
-            '<button class="copy-btn" onclick="copyText(\'' + escHtml(escJs(step.content)) + '\')">Copy</button>' +
+            '<button class="copy-btn" data-i18n="shell-copy" onclick="copyText(\'' + escHtml(escJs(step.content)) + '\')">' + copyLabel() + '</button>' +
             '</div>';
         } else if (step.type === 'text') {
           html += '<div class="install-step"><span class="command note" style="color:#888;">' + escHtml(step.content) + '</span></div>';
@@ -161,6 +161,12 @@
       });
 
       container.innerHTML = html;
+    }
+
+    // The word on a Copy button. The buttons are made anew with each choice, so they ask for the word of the page's language.
+    function copyLabel() {
+      var i = window.AzulI18n;
+      return i && i.t ? i.t('shell-copy', 'Copy') : 'Copy';
     }
 
     function updateExampleCode(id) {
@@ -196,7 +202,7 @@
         // A language without a program shows the empty frame: no Copy button, no text.
         el.classList.toggle('is-empty', !code);
         if (code) {
-          el.insertAdjacentHTML('beforeend', '<button class="copy-btn" onclick="copyExampleCode(\'' + id + '\')">Copy</button>');
+          el.insertAdjacentHTML('beforeend', '<button class="copy-btn" data-i18n="shell-copy" onclick="copyExampleCode(\'' + id + '\')">' + copyLabel() + '</button>');
         }
 
         // Apply Prism highlighting

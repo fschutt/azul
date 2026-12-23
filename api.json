@@ -8925,11 +8925,6 @@
                                 "scene": "touchpad",
                                 "device": "mobile",
                                 "alt": "AzCompanion mobile interface showing touchpad area and four quick buttons."
-                            },
-                            {
-                                "scene": "touchpad",
-                                "device": "desktop",
-                                "alt": "AzCompanion remote layout beside the AzReview page frame."
                             }
                         ]
                     },
@@ -8941,9 +8936,9 @@
                         ],
                         "shots": [
                             {
-                                "scene": "touchpad",
-                                "device": "desktop",
-                                "alt": "AzCompanion remote layout beside the AzReview page frame."
+                                "scene": "files",
+                                "device": "mobile",
+                                "alt": "The files of a folder on a phone, the open one marked, with signs for what is reviewed."
                             }
                         ]
                     }

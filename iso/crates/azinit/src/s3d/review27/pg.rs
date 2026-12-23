@@ -247,6 +247,7 @@ fn map3() -> ClusterMap {
             dc: id,
             name: format!("s{id}"),
             sign_pubkey: String::new(),
+            state: Default::default(),
             cluster_addr: String::new(),
             public_url: String::new(),
         });

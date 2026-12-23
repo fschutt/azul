@@ -117,8 +117,9 @@ pub fn rules_of(map: &ClusterMap, subject: Subject) -> Subject {
         return subject;
     };
     match map.server(id) {
-        Some(s) if map.servers.iter().filter(|o| o.dc == s.dc).count() == 1 => Subject::Dc(s.dc),
-        _ => subject,
+        // a removed server that the map goes on listing is no second one
+        Some(s) if !map.members().any(|o| o.dc == s.dc && o.id != s.id) => Subject::Dc(s.dc),
+        Some(_) | None => subject,
     }
 }
 
