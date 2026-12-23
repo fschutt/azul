@@ -48,6 +48,7 @@ mod ws_buy_sheets;
 mod ws_cli;
 mod ws_cloudflare;
 mod ws_connect;
+mod ws_claims;
 mod ws_close;
 mod ws_connect_real;
 #[cfg(test)]

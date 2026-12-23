@@ -799,9 +799,13 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
     }
 }
 
-/// Puts an answer into the state.
-#[allow(clippy::too_many_lines)] // one match: an answer, its effect
+/// Puts an answer into the state. The jobs that follow are counted by the one that starts them, not here.
 pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
+    ws.uncounted(|ws| put_in(ws, result))
+}
+
+#[allow(clippy::too_many_lines)] // one match: an answer, its effect
+fn put_in(ws: &mut Ws, result: WsResult) -> Next {
     match result {
         WsResult::Saved(result) => {
             ws.saving = false;
@@ -1307,34 +1311,38 @@ pub(crate) fn host_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
 
 /// What a job takes with it to its thread.
 struct JobInit {
-    job: Option<WsJob>,
+    job: WsJob,
     limits: Limits,
     turn: Option<u64>,
+    claim: Option<Claim>,
 }
 
-/// What a job sends back, and for the workspace of which account it was started ([`Ws::turn`]).
+/// What a job sends back, for the workspace of which account it was started ([`Ws::turn`]), and whether the job goes on.
 struct Said {
     turn: Option<u64>,
     result: WsResult,
+    word: Word,
 }
 
 /// Starts `job` on a thread; its answer arrives at [`on_result`].
 pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, job: WsJob, limits: Limits) {
-    let turn = app.clone().downcast_ref::<crate::Manager>().map(|m| m.ws.turn);
-    info.add_thread(
-        ThreadId::unique(),
-        Thread::create(RefAny::new(JobInit { job: Some(job), limits, turn }), app.clone(), worker),
-    );
+    let (turn, claim) = app.clone().downcast_mut::<crate::Manager>().map_or((None, None), |mut m| (Some(m.ws.turn), m.ws.claim_for(&job)));
+    let init = JobInit { job, limits, turn, claim };
+    info.add_thread(ThreadId::unique(), Thread::create(RefAny::new(Some(init)), app.clone(), worker));
 }
 
 extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((job, limits, turn)) = init.downcast_mut::<JobInit>().and_then(|mut i| Some((i.job.take()?, i.limits.clone(), i.turn))) else {
+    let Some(JobInit { job, limits, turn, mut claim }) = init.downcast_mut::<Option<JobInit>>().and_then(|mut init| init.take()) else {
         return;
     };
+    let mut say = |result: WsResult, word: Word| {
+        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(Some(Said { turn, result, word })))));
+    };
     let result = run_with(job, &limits, &mut |said| {
-        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(Said { turn, result: said }))));
+        let word = ws_claims::on_the_way(&said, &mut claim);
+        say(said, word);
     });
-    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(Said { turn, result }))));
+    say(result, ws_claims::at_the_end(claim));
 }
 
 /// Somebody signed out while the work ran: what it found is kept and written down, and nothing else follows it.
@@ -1359,22 +1367,28 @@ pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
     next
 }
 
-/// The window after the answer of work that began in its turn `turn`: what was found for the workspace of another account is not put into
+/// The window after the last word of work that began in its turn `turn`: what was found for the workspace of another account is not put into
 /// this one, and the window is free when nothing runs any more.
 pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next {
-    // a save is no work the window shows, and neither is the monitor's or a look at the runs: only the other answers end a "running"
-    let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
-        || matches!(&result, WsResult::File(answer) if crate::ws_openfile::is_progress(answer) || crate::ws_openfile::is_quiet(answer))
-        || matches!(&result, WsResult::Fleet(answer) if crate::ws_fleet::is_progress(answer))
-        || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
-        || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
-        || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer))
-        || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer))
-        // the window went on without it already
-        || matches!(&result, WsResult::Login(answer) if answer.stop.is_set())
-        || matches!(&result, WsResult::Account(answer) if answer.is_stopped());
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
-        ws.running = ws.running.saturating_sub(1);
+    heard(ws, Said { turn, result, word: ws_claims::at_the_end(Some(Claim::default())) })
+}
+
+fn heard(ws: &mut Ws, said: Said) -> Next {
+    let Said { turn, result, word } = said;
+    // the window went on without it already
+    let is_stopped = match &result {
+        WsResult::Login(answer) => answer.stop.is_set(),
+        WsResult::Account(answer) => answer.is_stopped(),
+        _ => false,
+    };
+    match word {
+        Word::Last(claim) => {
+            drop(claim);
+            if !is_stopped {
+                ws.one_less();
+            }
+        }
+        Word::Step | Word::Quiet => {}
     }
     let next = if turn.is_none_or(|turn| turn == ws.turn) {
         settle(ws, result)
@@ -1385,26 +1399,21 @@ pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next
         }
         Next::nothing()
     };
-    ws.running += next.jobs.len();
-    ws.holds |= next.jobs.iter().any(|job| crate::ws_close::holds(job, None));
-    if ws.running == 0 {
-        ws.busy = None;
-        ws.holds = false;
-    }
+    ws.waits_for_all(&next.jobs);
     next
 }
 
 /// An answer came back from the worker.
 pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
-    let Some((result, turn)) = msg.downcast_ref::<Said>().map(|said| (said.result.clone(), said.turn)) else {
+    let Some(said) = msg.downcast_mut::<Option<Said>>().and_then(|mut said| said.take()) else {
         return Update::DoNothing;
     };
     let Some(mut guard) = data.downcast_mut::<crate::Manager>() else {
         return Update::DoNothing;
     };
     let m = &mut *guard;
-    let next = answered(&mut m.ws, turn, result);
+    let next = heard(&mut m.ws, said);
     let save = if next.save { m.ws.take_save() } else { None };
     let limits = m.ws.limits.clone();
     let alerts = std::mem::take(&mut m.ws.monitor.to_notify);

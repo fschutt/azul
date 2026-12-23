@@ -120,11 +120,6 @@ pub(crate) enum SshAnswer {
     Agent(crate::ws_sshagent::AgentAnswer),
 }
 
-/// Whether an answer is a step of a job that goes on (the agent's start and its questions).
-pub(crate) fn is_progress(answer: &SshAnswer) -> bool {
-    matches!(answer, SshAnswer::Agent(a) if crate::ws_sshagent::is_progress(a))
-}
-
 /// The home folder of the person, from azul's file facade (the one reader of the environment).
 fn home_dir() -> Option<PathBuf> {
     azul::file::FilePath::get_home_dir().into_option().map(|p| PathBuf::from(p.inner.as_str()))

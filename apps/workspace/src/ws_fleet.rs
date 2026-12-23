@@ -252,11 +252,6 @@ pub(crate) enum Answer {
     Listed { network: String, result: Result<(u64, Vec<String>), FleetError>, seen: Looks, at: u64 },
 }
 
-/// Whether the answer is a message while the job runs.
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Step { .. })
-}
-
 impl Job {
     /// Whether it changes the programs of servers: while it runs, or is about to, the screen says so.
     pub(crate) const fn changes(&self) -> bool {

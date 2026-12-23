@@ -249,11 +249,6 @@ pub(crate) enum Answer {
     Ended { server: String, plan: Plan, steps: Vec<(UpStep, Mark)>, result: Result<Box<Finish>, Words> },
 }
 
-/// Whether the answer is a message while the job runs (it does not end the work).
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Step { .. })
-}
-
 /// Keeps how `step` went: the mark of a step that is in the list is replaced.
 fn put(steps: &mut Vec<(UpStep, Mark)>, step: UpStep, mark: Mark) {
     match steps.iter_mut().find(|(known, _)| *known == step) {

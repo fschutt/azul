@@ -7,7 +7,7 @@ use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, Effect},
     ws_deploy::DeployAct,
-    ws_host::{carry, facts, next_counted, Pre},
+    ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
     ws_requests::{self, Out, RequestsAct},
@@ -97,7 +97,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let cmds: Vec<ws_requests::Cmd> = cmds.into_iter().filter(|cmd| mine || !matches!(cmd, ws_requests::Cmd::Close)).collect();
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Requests, carry_out, &mut out);
-    next_counted(ws, out)
+    next_of(out)
 }
 
 /// The timer.

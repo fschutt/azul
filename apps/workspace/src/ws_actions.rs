@@ -295,16 +295,14 @@ pub(crate) fn current_domain(ws: &Ws) -> Option<String> {
 }
 
 pub(crate) fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) {
-    ws.running += 1;
-    ws.holds |= crate::ws_close::holds(&job, Some(words));
+    ws.waits_for(&job, Some(words));
     ws.busy = Some(Busy { words: Words::new(words) });
     out.push(Effect::Job(Box::new(job)));
 }
 
 /// Work without words at the foot: something is kept that nobody waits for. It counts, and it holds the window, as every other work does.
 pub(crate) fn work_quietly(ws: &mut Ws, job: WsJob, out: &mut Vec<Effect>) {
-    ws.running += 1;
-    ws.holds |= crate::ws_close::holds(&job, None);
+    ws.waits_for(&job, None);
     out.push(Effect::Job(Box::new(job)));
 }
 

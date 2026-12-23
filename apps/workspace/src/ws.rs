@@ -809,8 +809,10 @@ pub(crate) struct Ws {
     /// The Sending tab of Mail: port 25 and what comes with it.
     pub(crate) mail_ui: crate::ws_mail_work::MailUi,
     pub(crate) busy: Option<Busy>,
-    /// How many jobs the window waits for.
+    /// How many jobs the window waits for. Only `ws_claims` writes it.
     pub(crate) running: usize,
+    /// One claim for each of them that is on its thread.
+    pub(crate) claims: crate::ws_claims::Claims,
     /// One of them changes something: a window that closes now would stop it in the middle.
     pub(crate) holds: bool,
     /// The last thing to tell the user, in words.
@@ -1021,7 +1023,7 @@ impl Ws {
         (next.login_art, next.login_art_tried) = (self.login_art.take(), self.login_art_tried);
         (next.watch, next.started, next.updates_ready) = (std::mem::take(&mut self.watch), self.started, self.updates_ready);
         // what still runs of the workspace before ends by itself; a window that closes now waits for it
-        (next.running, next.holds) = (self.running, self.holds);
+        (next.running, next.holds, next.claims) = (self.running, self.holds, std::mem::take(&mut self.claims));
         *self = next;
     }
 
@@ -1124,6 +1126,7 @@ impl Ws {
             mail_ui: crate::ws_mail_work::MailUi::default(),
             busy: None,
             running: 0,
+            claims: crate::ws_claims::Claims::default(),
             holds: false,
             notice: None,
             updates_ready: 0,

@@ -410,11 +410,6 @@ pub(crate) enum Answer {
     Told(crate::ws_team_mail::Told),
 }
 
-/// Whether `answer` is sent while the job still runs.
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Back(crate::ws_mail_back::BackAnswer::Going(..)))
-}
-
 /// Whether the lines of `domain` are all in the zone, read from the zone's own name servers. The
 /// step does not write them: the Names page does, by the way the user chose.
 fn names_there(services: &Services, domain: &str, records: &[Expected]) -> Outcome<Option<StepState>> {
