@@ -1,0 +1,725 @@
+From aab3ebe48e11b4725d7f1f8b93ac2e5956a1a3ac Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Felix=20Sch=C3=BCtt?= <felix.schuett@maps4print.com>
+Date: Wed, 23 Dec 2026 16:30:49 +0100
+Subject: [PATCH 69/69] expected: the symbols and macros of shared memory and
+ the call stack
+
+---
+ expected/wasm32-wasi-eh/defined-symbols.txt   | 21 ++++++++-
+ expected/wasm32-wasi-eh/include-all.c         |  2 +
+ expected/wasm32-wasi-eh/predefined-macros.txt | 47 +++++++++++++++++++
+ expected/wasm32-wasi-eh/undefined-symbols.txt | 11 +++++
+ .../wasm32-wasi-ehpic/defined-symbols.txt     | 21 ++++++++-
+ expected/wasm32-wasi-ehpic/include-all.c      |  2 +
+ .../wasm32-wasi-ehpic/predefined-macros.txt   | 47 +++++++++++++++++++
+ .../wasm32-wasi-ehpic/undefined-symbols.txt   | 11 +++++
+ expected/wasm32-wasi/defined-symbols.txt      | 17 ++++++-
+ expected/wasm32-wasi/include-all.c            |  2 +
+ expected/wasm32-wasi/predefined-macros.txt    | 47 +++++++++++++++++++
+ expected/wasm32-wasi/undefined-symbols.txt    | 11 +++++
+ 12 files changed, 236 insertions(+), 3 deletions(-)
+
+diff --git a/expected/wasm32-wasi-eh/defined-symbols.txt b/expected/wasm32-wasi-eh/defined-symbols.txt
+index 971cef7..daad4ab 100644
+--- a/expected/wasm32-wasi-eh/defined-symbols.txt
++++ b/expected/wasm32-wasi-eh/defined-symbols.txt
+@@ -1,6 +1,7 @@
+ _CLOCK_MONOTONIC
+ _CLOCK_REALTIME
+ _Exit
++_Fork
+ _IO_feof_unlocked
+ _IO_ferror_unlocked
+ _IO_getc
+@@ -13,6 +14,7 @@ __SIG_ERR
+ __SIG_IGN
+ __abort_lock
+ __acquire_ptc
++__aio_atfork
+ __aio_close
+ __asctime_r
+ __assert_fail
+@@ -435,6 +437,11 @@ __wasi_futex_wake_all
+ __wasi_getcwd
+ __wasi_init_signals
+ __wasi_init_tp
++__wasi_madvise
++__wasi_mmap
++__wasi_mprotect
++__wasi_msync
++__wasi_munmap
+ __wasi_path_chmod
+ __wasi_path_create_directory
+ __wasi_path_create_directory2
+@@ -499,6 +506,10 @@ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+ __wasi_sched_yield
++__wasi_shm_at
++__wasi_shm_ctl
++__wasi_shm_dt
++__wasi_shm_get
+ __wasi_sock_accept
+ __wasi_sock_accept_v2
+ __wasi_sock_addr_local
+@@ -539,6 +550,8 @@ __wasi_thread_signal
+ __wasi_thread_sleep
+ __wasi_thread_spawn
+ __wasi_thread_spawn_v2
++__wasi_thread_stack_left
++__wasi_thread_stack_size
+ __wasi_thread_start_C
+ __wasi_tty_get
+ __wasi_tty_set
+@@ -573,7 +586,6 @@ __wasilibc_link_newat
+ __wasilibc_link_oldat
+ __wasilibc_longjmp
+ __wasilibc_maybe_reinitialize_environ_eagerly
+-__wasilibc_mman_query
+ __wasilibc_nocwd___wasilibc_rmdirat
+ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+@@ -632,6 +644,7 @@ __year_to_secs
+ _environ
+ _exit
+ _flushlbf
++_fork_internal
+ _initialize
+ _pthread_cleanup_pop
+ _pthread_cleanup_push
+@@ -958,6 +971,7 @@ fnmatch
+ fopen
+ fopen64
+ fopencookie
++fork
+ fpathconf
+ fprintf
+ fpurge
+@@ -995,6 +1009,7 @@ ftell
+ ftello
+ ftello64
+ ftime
++ftok
+ ftruncate
+ ftrylockfile
+ funlockfile
+@@ -1628,6 +1643,10 @@ setutxent
+ setvbuf
+ shm_open
+ shm_unlink
++shmat
++shmctl
++shmdt
++shmget
+ shutdown
+ sigaction
+ sigaction_external_default
+diff --git a/expected/wasm32-wasi-eh/include-all.c b/expected/wasm32-wasi-eh/include-all.c
+index 94af881..3064bf7 100644
+--- a/expected/wasm32-wasi-eh/include-all.c
++++ b/expected/wasm32-wasi-eh/include-all.c
+@@ -159,12 +159,14 @@
+ #include <sys/fcntl.h>
+ #include <sys/file.h>
+ #include <sys/ioctl.h>
++#include <sys/ipc.h>
+ #include <sys/param.h>
+ #include <sys/poll.h>
+ #include <sys/random.h>
+ #include <sys/reg.h>
+ #include <sys/select.h>
+ #include <sys/sendfile.h>
++#include <sys/shm.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/statfs.h>
+diff --git a/expected/wasm32-wasi-eh/predefined-macros.txt b/expected/wasm32-wasi-eh/predefined-macros.txt
+index 8bb122b..fbbb2c5 100644
+--- a/expected/wasm32-wasi-eh/predefined-macros.txt
++++ b/expected/wasm32-wasi-eh/predefined-macros.txt
+@@ -1559,6 +1559,14 @@
+ #define IP6_ALERT_AN 0x0200
+ #define IP6_ALERT_MLD 0x0000
+ #define IP6_ALERT_RSVP 0x0100
++#define IPC_CREAT 01000
++#define IPC_EXCL 02000
++#define IPC_INFO 3
++#define IPC_NOWAIT 04000
++#define IPC_PRIVATE ((key_t) 0)
++#define IPC_RMID 0
++#define IPC_SET 1
++#define IPC_STAT 2
+ #define IPDEFTTL 64
+ #define IPFRAGTTL 60
+ #define IPOPT_CLASS(o) ((o) & IPOPT_CLASS_MASK)
+@@ -4297,6 +4305,36 @@
+ #define SHF_STRINGS (1 << 5)
+ #define SHF_TLS (1 << 10)
+ #define SHF_WRITE (1 << 0)
++#define SHMLBA 65536
++#define SHM_DEST 01000
++#define SHM_EXEC 0100000
++#define SHM_HUGETLB 04000
++#define SHM_HUGE_16GB (34U << 26)
++#define SHM_HUGE_16MB (24 << 26)
++#define SHM_HUGE_1GB (30 << 26)
++#define SHM_HUGE_1MB (20 << 26)
++#define SHM_HUGE_256MB (28 << 26)
++#define SHM_HUGE_2GB (31 << 26)
++#define SHM_HUGE_2MB (21 << 26)
++#define SHM_HUGE_32MB (25 << 26)
++#define SHM_HUGE_512KB (19 << 26)
++#define SHM_HUGE_512MB (29 << 26)
++#define SHM_HUGE_64KB (16 << 26)
++#define SHM_HUGE_8MB (23 << 26)
++#define SHM_HUGE_MASK 0x3f
++#define SHM_HUGE_SHIFT 26
++#define SHM_INFO 14
++#define SHM_LOCK 11
++#define SHM_LOCKED 02000
++#define SHM_NORESERVE 010000
++#define SHM_R 0400
++#define SHM_RDONLY 010000
++#define SHM_REMAP 040000
++#define SHM_RND 020000
++#define SHM_STAT (13 | (IPC_STAT & 0x100))
++#define SHM_STAT_ANY (15 | (IPC_STAT & 0x100))
++#define SHM_UNLOCK 12
++#define SHM_W 0200
+ #define SHN_ABS 0xfff1
+ #define SHN_AFTER 0xff01
+ #define SHN_BEFORE 0xff00
+@@ -5444,12 +5482,14 @@
+ #define _SYS_EVENTFD_H 
+ #define _SYS_FILE_H 
+ #define _SYS_IOCTL_H 
++#define _SYS_IPC_H 
+ #define _SYS_PARAM_H 
+ #define _SYS_RANDOM_H 
+ #define _SYS_REG_H 
+ #define _SYS_RESOURCE_H 
+ #define _SYS_SELECT_H 
+ #define _SYS_SENDFILE_H 
++#define _SYS_SHM_H 
+ #define _SYS_SOCKET_H 
+ #define _SYS_STATFS_H 
+ #define _SYS_STATVFS_H 
+@@ -6591,8 +6631,14 @@
+ #define __bitop(x,i,o) ((x)[(i)/8] o (1<<(i)%8))
+ #define __bool_true_false_are_defined 1
+ #define __inline inline
++#define __ipc_perm_key __key
++#define __ipc_perm_seq __seq
++#define __key key
+ #define __need_STDDEF_H_misc 
+ #define __restrict restrict
++#define __seq seq
++#define __swap_attempts swap_attempts
++#define __swap_successes swap_successes
+ #define __tg_complex(fun,x) (__RETCAST_CX(x)( __FLTCX((x)+I) && __IS_FP(x) ? fun ## f (x) : __LDBLCX((x)+I) ? fun ## l (x) : fun(x) ))
+ #define __tg_complex_retreal(fun,x) (__RETCAST_REAL(x)( __FLTCX((x)+I) && __IS_FP(x) ? fun ## f (x) : __LDBLCX((x)+I) ? fun ## l (x) : fun(x) ))
+ #define __tg_real(fun,x) (__RETCAST(x)__tg_real_nocast(fun, x))
+@@ -6606,6 +6652,7 @@
+ #define __tg_real_remquo(x,y,z) (__RETCAST_2(x, y)( __FLT(x) && __FLT(y) ? remquof(x, y, z) : __LDBL((x)+(y)) ? remquol(x, y, z) : remquo(x, y, z) ))
+ #define __tm_gmtoff tm_gmtoff
+ #define __tm_zone tm_zone
++#define __used_ids used_ids
+ #define __va_copy(d,s) __builtin_va_copy(d, s)
+ #define __wasi__ 1
+ #define __wasi_api_h 
+diff --git a/expected/wasm32-wasi-eh/undefined-symbols.txt b/expected/wasm32-wasi-eh/undefined-symbols.txt
+index da9a6f7..80520a7 100644
+--- a/expected/wasm32-wasi-eh/undefined-symbols.txt
++++ b/expected/wasm32-wasi-eh/undefined-symbols.txt
+@@ -89,6 +89,11 @@ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+ __imported_wasix_32v1_getcwd
++__imported_wasix_32v1_madvise
++__imported_wasix_32v1_mmap
++__imported_wasix_32v1_mprotect
++__imported_wasix_32v1_msync
++__imported_wasix_32v1_munmap
+ __imported_wasix_32v1_path_chmod
+ __imported_wasix_32v1_path_create_directory2
+ __imported_wasix_32v1_path_filestat_get2
+@@ -138,6 +143,10 @@ __imported_wasix_32v1_proc_spawn4
+ __imported_wasix_32v1_proc_umask
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
++__imported_wasix_32v1_shm_at
++__imported_wasix_32v1_shm_ctl
++__imported_wasix_32v1_shm_dt
++__imported_wasix_32v1_shm_get
+ __imported_wasix_32v1_sock_accept_v2
+ __imported_wasix_32v1_sock_addr_local
+ __imported_wasix_32v1_sock_addr_local_path
+@@ -173,6 +182,8 @@ __imported_wasix_32v1_thread_parallelism
+ __imported_wasix_32v1_thread_signal
+ __imported_wasix_32v1_thread_sleep
+ __imported_wasix_32v1_thread_spawn_v2
++__imported_wasix_32v1_thread_stack_left
++__imported_wasix_32v1_thread_stack_size
+ __imported_wasix_32v1_tty_get
+ __imported_wasix_32v1_tty_set
+ __indirect_function_table
+diff --git a/expected/wasm32-wasi-ehpic/defined-symbols.txt b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+index 5726c86..0ec12d3 100644
+--- a/expected/wasm32-wasi-ehpic/defined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/defined-symbols.txt
+@@ -1,6 +1,7 @@
+ _CLOCK_MONOTONIC
+ _CLOCK_REALTIME
+ _Exit
++_Fork
+ _IO_feof_unlocked
+ _IO_ferror_unlocked
+ _IO_getc
+@@ -13,6 +14,7 @@ __SIG_ERR
+ __SIG_IGN
+ __abort_lock
+ __acquire_ptc
++__aio_atfork
+ __aio_close
+ __asctime_r
+ __assert_fail
+@@ -438,6 +440,11 @@ __wasi_futex_wake_all
+ __wasi_getcwd
+ __wasi_init_signals
+ __wasi_init_tp
++__wasi_madvise
++__wasi_mmap
++__wasi_mprotect
++__wasi_msync
++__wasi_munmap
+ __wasi_path_chmod
+ __wasi_path_create_directory
+ __wasi_path_create_directory2
+@@ -502,6 +509,10 @@ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+ __wasi_sched_yield
++__wasi_shm_at
++__wasi_shm_ctl
++__wasi_shm_dt
++__wasi_shm_get
+ __wasi_sock_accept
+ __wasi_sock_accept_v2
+ __wasi_sock_addr_local
+@@ -542,6 +553,8 @@ __wasi_thread_signal
+ __wasi_thread_sleep
+ __wasi_thread_spawn
+ __wasi_thread_spawn_v2
++__wasi_thread_stack_left
++__wasi_thread_stack_size
+ __wasi_thread_start_C
+ __wasi_tty_get
+ __wasi_tty_set
+@@ -576,7 +589,6 @@ __wasilibc_link_newat
+ __wasilibc_link_oldat
+ __wasilibc_longjmp
+ __wasilibc_maybe_reinitialize_environ_eagerly
+-__wasilibc_mman_query
+ __wasilibc_nocwd___wasilibc_rmdirat
+ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+@@ -635,6 +647,7 @@ __year_to_secs
+ _environ
+ _exit
+ _flushlbf
++_fork_internal
+ _initialize
+ _pthread_cleanup_pop
+ _pthread_cleanup_push
+@@ -966,6 +979,7 @@ fnmatch
+ fopen
+ fopen64
+ fopencookie
++fork
+ fpathconf
+ fprintf
+ fpurge
+@@ -1003,6 +1017,7 @@ ftell
+ ftello
+ ftello64
+ ftime
++ftok
+ ftruncate
+ ftrylockfile
+ funlockfile
+@@ -1636,6 +1651,10 @@ setutxent
+ setvbuf
+ shm_open
+ shm_unlink
++shmat
++shmctl
++shmdt
++shmget
+ shutdown
+ sigaction
+ sigaction_external_default
+diff --git a/expected/wasm32-wasi-ehpic/include-all.c b/expected/wasm32-wasi-ehpic/include-all.c
+index 5660f9a..f396537 100644
+--- a/expected/wasm32-wasi-ehpic/include-all.c
++++ b/expected/wasm32-wasi-ehpic/include-all.c
+@@ -160,12 +160,14 @@
+ #include <sys/fcntl.h>
+ #include <sys/file.h>
+ #include <sys/ioctl.h>
++#include <sys/ipc.h>
+ #include <sys/param.h>
+ #include <sys/poll.h>
+ #include <sys/random.h>
+ #include <sys/reg.h>
+ #include <sys/select.h>
+ #include <sys/sendfile.h>
++#include <sys/shm.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/statfs.h>
+diff --git a/expected/wasm32-wasi-ehpic/predefined-macros.txt b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+index 59c4098..8e1127c 100644
+--- a/expected/wasm32-wasi-ehpic/predefined-macros.txt
++++ b/expected/wasm32-wasi-ehpic/predefined-macros.txt
+@@ -1559,6 +1559,14 @@
+ #define IP6_ALERT_AN 0x0200
+ #define IP6_ALERT_MLD 0x0000
+ #define IP6_ALERT_RSVP 0x0100
++#define IPC_CREAT 01000
++#define IPC_EXCL 02000
++#define IPC_INFO 3
++#define IPC_NOWAIT 04000
++#define IPC_PRIVATE ((key_t) 0)
++#define IPC_RMID 0
++#define IPC_SET 1
++#define IPC_STAT 2
+ #define IPDEFTTL 64
+ #define IPFRAGTTL 60
+ #define IPOPT_CLASS(o) ((o) & IPOPT_CLASS_MASK)
+@@ -4304,6 +4312,36 @@
+ #define SHF_STRINGS (1 << 5)
+ #define SHF_TLS (1 << 10)
+ #define SHF_WRITE (1 << 0)
++#define SHMLBA 65536
++#define SHM_DEST 01000
++#define SHM_EXEC 0100000
++#define SHM_HUGETLB 04000
++#define SHM_HUGE_16GB (34U << 26)
++#define SHM_HUGE_16MB (24 << 26)
++#define SHM_HUGE_1GB (30 << 26)
++#define SHM_HUGE_1MB (20 << 26)
++#define SHM_HUGE_256MB (28 << 26)
++#define SHM_HUGE_2GB (31 << 26)
++#define SHM_HUGE_2MB (21 << 26)
++#define SHM_HUGE_32MB (25 << 26)
++#define SHM_HUGE_512KB (19 << 26)
++#define SHM_HUGE_512MB (29 << 26)
++#define SHM_HUGE_64KB (16 << 26)
++#define SHM_HUGE_8MB (23 << 26)
++#define SHM_HUGE_MASK 0x3f
++#define SHM_HUGE_SHIFT 26
++#define SHM_INFO 14
++#define SHM_LOCK 11
++#define SHM_LOCKED 02000
++#define SHM_NORESERVE 010000
++#define SHM_R 0400
++#define SHM_RDONLY 010000
++#define SHM_REMAP 040000
++#define SHM_RND 020000
++#define SHM_STAT (13 | (IPC_STAT & 0x100))
++#define SHM_STAT_ANY (15 | (IPC_STAT & 0x100))
++#define SHM_UNLOCK 12
++#define SHM_W 0200
+ #define SHN_ABS 0xfff1
+ #define SHN_AFTER 0xff01
+ #define SHN_BEFORE 0xff00
+@@ -5452,12 +5490,14 @@
+ #define _SYS_EVENTFD_H 
+ #define _SYS_FILE_H 
+ #define _SYS_IOCTL_H 
++#define _SYS_IPC_H 
+ #define _SYS_PARAM_H 
+ #define _SYS_RANDOM_H 
+ #define _SYS_REG_H 
+ #define _SYS_RESOURCE_H 
+ #define _SYS_SELECT_H 
+ #define _SYS_SENDFILE_H 
++#define _SYS_SHM_H 
+ #define _SYS_SOCKET_H 
+ #define _SYS_STATFS_H 
+ #define _SYS_STATVFS_H 
+@@ -6600,9 +6640,15 @@
+ #define __bitop(x,i,o) ((x)[(i)/8] o (1<<(i)%8))
+ #define __bool_true_false_are_defined 1
+ #define __inline inline
++#define __ipc_perm_key __key
++#define __ipc_perm_seq __seq
++#define __key key
+ #define __need_STDDEF_H_misc 
+ #define __pic__ 2
+ #define __restrict restrict
++#define __seq seq
++#define __swap_attempts swap_attempts
++#define __swap_successes swap_successes
+ #define __tg_complex(fun,x) (__RETCAST_CX(x)( __FLTCX((x)+I) && __IS_FP(x) ? fun ## f (x) : __LDBLCX((x)+I) ? fun ## l (x) : fun(x) ))
+ #define __tg_complex_retreal(fun,x) (__RETCAST_REAL(x)( __FLTCX((x)+I) && __IS_FP(x) ? fun ## f (x) : __LDBLCX((x)+I) ? fun ## l (x) : fun(x) ))
+ #define __tg_real(fun,x) (__RETCAST(x)__tg_real_nocast(fun, x))
+@@ -6616,6 +6662,7 @@
+ #define __tg_real_remquo(x,y,z) (__RETCAST_2(x, y)( __FLT(x) && __FLT(y) ? remquof(x, y, z) : __LDBL((x)+(y)) ? remquol(x, y, z) : remquo(x, y, z) ))
+ #define __tm_gmtoff tm_gmtoff
+ #define __tm_zone tm_zone
++#define __used_ids used_ids
+ #define __va_copy(d,s) __builtin_va_copy(d, s)
+ #define __wasi__ 1
+ #define __wasi_api_h 
+diff --git a/expected/wasm32-wasi-ehpic/undefined-symbols.txt b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+index 6bc8769..242e622 100644
+--- a/expected/wasm32-wasi-ehpic/undefined-symbols.txt
++++ b/expected/wasm32-wasi-ehpic/undefined-symbols.txt
+@@ -90,6 +90,11 @@ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+ __imported_wasix_32v1_getcwd
++__imported_wasix_32v1_madvise
++__imported_wasix_32v1_mmap
++__imported_wasix_32v1_mprotect
++__imported_wasix_32v1_msync
++__imported_wasix_32v1_munmap
+ __imported_wasix_32v1_path_chmod
+ __imported_wasix_32v1_path_create_directory2
+ __imported_wasix_32v1_path_filestat_get2
+@@ -139,6 +144,10 @@ __imported_wasix_32v1_proc_spawn4
+ __imported_wasix_32v1_proc_umask
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
++__imported_wasix_32v1_shm_at
++__imported_wasix_32v1_shm_ctl
++__imported_wasix_32v1_shm_dt
++__imported_wasix_32v1_shm_get
+ __imported_wasix_32v1_sock_accept_v2
+ __imported_wasix_32v1_sock_addr_local
+ __imported_wasix_32v1_sock_addr_local_path
+@@ -174,6 +183,8 @@ __imported_wasix_32v1_thread_parallelism
+ __imported_wasix_32v1_thread_signal
+ __imported_wasix_32v1_thread_sleep
+ __imported_wasix_32v1_thread_spawn_v2
++__imported_wasix_32v1_thread_stack_left
++__imported_wasix_32v1_thread_stack_size
+ __imported_wasix_32v1_tty_get
+ __imported_wasix_32v1_tty_set
+ __indirect_function_table
+diff --git a/expected/wasm32-wasi/defined-symbols.txt b/expected/wasm32-wasi/defined-symbols.txt
+index b267f7c..dec78d9 100644
+--- a/expected/wasm32-wasi/defined-symbols.txt
++++ b/expected/wasm32-wasi/defined-symbols.txt
+@@ -436,6 +436,11 @@ __wasi_futex_wake_all
+ __wasi_getcwd
+ __wasi_init_signals
+ __wasi_init_tp
++__wasi_madvise
++__wasi_mmap
++__wasi_mprotect
++__wasi_msync
++__wasi_munmap
+ __wasi_path_chmod
+ __wasi_path_create_directory
+ __wasi_path_create_directory2
+@@ -500,6 +505,10 @@ __wasi_random_get
+ __wasi_reflect_signature
+ __wasi_resolve
+ __wasi_sched_yield
++__wasi_shm_at
++__wasi_shm_ctl
++__wasi_shm_dt
++__wasi_shm_get
+ __wasi_sock_accept
+ __wasi_sock_accept_v2
+ __wasi_sock_addr_local
+@@ -540,6 +549,8 @@ __wasi_thread_signal
+ __wasi_thread_sleep
+ __wasi_thread_spawn
+ __wasi_thread_spawn_v2
++__wasi_thread_stack_left
++__wasi_thread_stack_size
+ __wasi_thread_start_C
+ __wasi_tty_get
+ __wasi_tty_set
+@@ -574,7 +585,6 @@ __wasilibc_link_newat
+ __wasilibc_link_oldat
+ __wasilibc_longjmp
+ __wasilibc_maybe_reinitialize_environ_eagerly
+-__wasilibc_mman_query
+ __wasilibc_nocwd___wasilibc_rmdirat
+ __wasilibc_nocwd___wasilibc_unlinkat
+ __wasilibc_nocwd_faccessat
+@@ -1000,6 +1010,7 @@ ftell
+ ftello
+ ftello64
+ ftime
++ftok
+ ftruncate
+ ftrylockfile
+ funlockfile
+@@ -1635,6 +1646,10 @@ setutxent
+ setvbuf
+ shm_open
+ shm_unlink
++shmat
++shmctl
++shmdt
++shmget
+ shutdown
+ sigaction
+ sigaction_external_default
+diff --git a/expected/wasm32-wasi/include-all.c b/expected/wasm32-wasi/include-all.c
+index 5660f9a..f396537 100644
+--- a/expected/wasm32-wasi/include-all.c
++++ b/expected/wasm32-wasi/include-all.c
+@@ -160,12 +160,14 @@
+ #include <sys/fcntl.h>
+ #include <sys/file.h>
+ #include <sys/ioctl.h>
++#include <sys/ipc.h>
+ #include <sys/param.h>
+ #include <sys/poll.h>
+ #include <sys/random.h>
+ #include <sys/reg.h>
+ #include <sys/select.h>
+ #include <sys/sendfile.h>
++#include <sys/shm.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/statfs.h>
+diff --git a/expected/wasm32-wasi/predefined-macros.txt b/expected/wasm32-wasi/predefined-macros.txt
+index 6c1c3ab..91c0556 100644
+--- a/expected/wasm32-wasi/predefined-macros.txt
++++ b/expected/wasm32-wasi/predefined-macros.txt
+@@ -1559,6 +1559,14 @@
+ #define IP6_ALERT_AN 0x0200
+ #define IP6_ALERT_MLD 0x0000
+ #define IP6_ALERT_RSVP 0x0100
++#define IPC_CREAT 01000
++#define IPC_EXCL 02000
++#define IPC_INFO 3
++#define IPC_NOWAIT 04000
++#define IPC_PRIVATE ((key_t) 0)
++#define IPC_RMID 0
++#define IPC_SET 1
++#define IPC_STAT 2
+ #define IPDEFTTL 64
+ #define IPFRAGTTL 60
+ #define IPOPT_CLASS(o) ((o) & IPOPT_CLASS_MASK)
+@@ -4304,6 +4312,36 @@
+ #define SHF_STRINGS (1 << 5)
+ #define SHF_TLS (1 << 10)
+ #define SHF_WRITE (1 << 0)
++#define SHMLBA 65536
++#define SHM_DEST 01000
++#define SHM_EXEC 0100000
++#define SHM_HUGETLB 04000
++#define SHM_HUGE_16GB (34U << 26)
++#define SHM_HUGE_16MB (24 << 26)
++#define SHM_HUGE_1GB (30 << 26)
++#define SHM_HUGE_1MB (20 << 26)
++#define SHM_HUGE_256MB (28 << 26)
++#define SHM_HUGE_2GB (31 << 26)
++#define SHM_HUGE_2MB (21 << 26)
++#define SHM_HUGE_32MB (25 << 26)
++#define SHM_HUGE_512KB (19 << 26)
++#define SHM_HUGE_512MB (29 << 26)
++#define SHM_HUGE_64KB (16 << 26)
++#define SHM_HUGE_8MB (23 << 26)
++#define SHM_HUGE_MASK 0x3f
++#define SHM_HUGE_SHIFT 26
++#define SHM_INFO 14
++#define SHM_LOCK 11
++#define SHM_LOCKED 02000
++#define SHM_NORESERVE 010000
++#define SHM_R 0400
++#define SHM_RDONLY 010000
++#define SHM_REMAP 040000
++#define SHM_RND 020000
++#define SHM_STAT (13 | (IPC_STAT & 0x100))
++#define SHM_STAT_ANY (15 | (IPC_STAT & 0x100))
++#define SHM_UNLOCK 12
++#define SHM_W 0200
+ #define SHN_ABS 0xfff1
+ #define SHN_AFTER 0xff01
+ #define SHN_BEFORE 0xff00
+@@ -5452,12 +5490,14 @@
+ #define _SYS_EVENTFD_H 
+ #define _SYS_FILE_H 
+ #define _SYS_IOCTL_H 
++#define _SYS_IPC_H 
+ #define _SYS_PARAM_H 
+ #define _SYS_RANDOM_H 
+ #define _SYS_REG_H 
+ #define _SYS_RESOURCE_H 
+ #define _SYS_SELECT_H 
+ #define _SYS_SENDFILE_H 
++#define _SYS_SHM_H 
+ #define _SYS_SOCKET_H 
+ #define _SYS_STATFS_H 
+ #define _SYS_STATVFS_H 
+@@ -6598,8 +6638,14 @@
+ #define __bitop(x,i,o) ((x)[(i)/8] o (1<<(i)%8))
+ #define __bool_true_false_are_defined 1
+ #define __inline inline
++#define __ipc_perm_key __key
++#define __ipc_perm_seq __seq
++#define __key key
+ #define __need_STDDEF_H_misc 
+ #define __restrict restrict
++#define __seq seq
++#define __swap_attempts swap_attempts
++#define __swap_successes swap_successes
+ #define __tg_complex(fun,x) (__RETCAST_CX(x)( __FLTCX((x)+I) && __IS_FP(x) ? fun ## f (x) : __LDBLCX((x)+I) ? fun ## l (x) : fun(x) ))
+ #define __tg_complex_retreal(fun,x) (__RETCAST_REAL(x)( __FLTCX((x)+I) && __IS_FP(x) ? fun ## f (x) : __LDBLCX((x)+I) ? fun ## l (x) : fun(x) ))
+ #define __tg_real(fun,x) (__RETCAST(x)__tg_real_nocast(fun, x))
+@@ -6613,6 +6659,7 @@
+ #define __tg_real_remquo(x,y,z) (__RETCAST_2(x, y)( __FLT(x) && __FLT(y) ? remquof(x, y, z) : __LDBL((x)+(y)) ? remquol(x, y, z) : remquo(x, y, z) ))
+ #define __tm_gmtoff tm_gmtoff
+ #define __tm_zone tm_zone
++#define __used_ids used_ids
+ #define __va_copy(d,s) __builtin_va_copy(d, s)
+ #define __wasi__ 1
+ #define __wasi_api_h 
+diff --git a/expected/wasm32-wasi/undefined-symbols.txt b/expected/wasm32-wasi/undefined-symbols.txt
+index da9a6f7..80520a7 100644
+--- a/expected/wasm32-wasi/undefined-symbols.txt
++++ b/expected/wasm32-wasi/undefined-symbols.txt
+@@ -89,6 +89,11 @@ __imported_wasix_32v1_futex_wait
+ __imported_wasix_32v1_futex_wake
+ __imported_wasix_32v1_futex_wake_all
+ __imported_wasix_32v1_getcwd
++__imported_wasix_32v1_madvise
++__imported_wasix_32v1_mmap
++__imported_wasix_32v1_mprotect
++__imported_wasix_32v1_msync
++__imported_wasix_32v1_munmap
+ __imported_wasix_32v1_path_chmod
+ __imported_wasix_32v1_path_create_directory2
+ __imported_wasix_32v1_path_filestat_get2
+@@ -138,6 +143,10 @@ __imported_wasix_32v1_proc_spawn4
+ __imported_wasix_32v1_proc_umask
+ __imported_wasix_32v1_reflect_signature
+ __imported_wasix_32v1_resolve
++__imported_wasix_32v1_shm_at
++__imported_wasix_32v1_shm_ctl
++__imported_wasix_32v1_shm_dt
++__imported_wasix_32v1_shm_get
+ __imported_wasix_32v1_sock_accept_v2
+ __imported_wasix_32v1_sock_addr_local
+ __imported_wasix_32v1_sock_addr_local_path
+@@ -173,6 +182,8 @@ __imported_wasix_32v1_thread_parallelism
+ __imported_wasix_32v1_thread_signal
+ __imported_wasix_32v1_thread_sleep
+ __imported_wasix_32v1_thread_spawn_v2
++__imported_wasix_32v1_thread_stack_left
++__imported_wasix_32v1_thread_stack_size
+ __imported_wasix_32v1_tty_get
+ __imported_wasix_32v1_tty_set
+ __indirect_function_table
+-- 
+2.39.5 (Apple Git-154)
+
