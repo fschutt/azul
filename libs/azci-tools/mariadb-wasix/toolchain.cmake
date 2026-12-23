@@ -1,0 +1,13 @@
+# WASIX as CMake sees it: a Unix system. CMake has no platform of this name, and MariaDB asks for Linux in few places (all of them fit).
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR wasm32)
+set(CMAKE_C_COMPILER wasixcc)
+set(CMAKE_CXX_COMPILER wasix++)
+set(CMAKE_AR wasixar CACHE STRING "")
+set(CMAKE_RANLIB wasixranlib CACHE STRING "")
+set(CMAKE_NM wasixnm CACHE STRING "")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE NEVER)
+set(CMAKE_POSITION_INDEPENDENT_CODE OFF)
+set(BUILD_SHARED_LIBS OFF)
