@@ -98,7 +98,7 @@ impl Site {
         let answer: Value = serde_json::from_str(out.trim()).unwrap_or(Value::Null);
         let of = |name: &str| answer[name].as_str().map(|text| crate::textfmt::one_line(text, MOST_SAID)).filter(|text| !text.is_empty());
         if !good || !answer.is_object() {
-            return Err(of("message").or_else(|| of("error")).unwrap_or_else(|| format!("azproxy deploy: {}", crate::textfmt::one_line(errors, MOST_SAID))));
+            return Err(of("message").or_else(|| of("error")).unwrap_or_else(|| format!("azproxy deploy: {}", reason(errors))));
         }
         let version = answer["version"].as_u64().map(|number| format!("version {number}")).or_else(|| of("version").map(|name| format!("version {name}"))).unwrap_or_else(|| "a version".to_string());
         match (self.how, answer["did"].as_str()) {
@@ -193,12 +193,22 @@ fn with_notes(said: String, errors: &str) -> String {
     out.join("; ")
 }
 
+/// Why a deploy failed. azproxy prints its notes first and the reason last: here the reason comes first, so that no note takes its place.
+fn reason(errors: &str) -> String {
+    const MARK: &str = "azproxy: ";
+    let starts_line = |at: &usize| *at == 0 || errors.as_bytes()[*at - 1] == b'\n';
+    match errors.rmatch_indices(MARK).map(|(at, _)| at).find(starts_line) {
+        Some(at) => with_notes(crate::textfmt::one_line(&errors[at + MARK.len()..], MOST_SAID), &errors[..at]),
+        None => crate::textfmt::one_line(errors, MOST_SAID),
+    }
+}
+
 /// Starts azproxy with these arguments. The error is what it said.
 pub fn azproxy(arguments: &[String]) -> Result<String, String> {
     let program = program();
     let out = Command::new(&program).args(arguments).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
-    let said = |bytes: &[u8]| crate::textfmt::one_line(&String::from_utf8_lossy(bytes), MOST_SAID);
-    if out.status.success() { Ok(with_notes(said(&out.stdout), &String::from_utf8_lossy(&out.stderr))) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
+    let errors = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() { Ok(with_notes(crate::textfmt::one_line(&String::from_utf8_lossy(&out.stdout), MOST_SAID), &errors)) } else { Err(format!("{program} deploy: {}", reason(&errors))) }
 }
 
 /// Deploys the pages of every job of the run whose deploy step was left out for it, and judges the job again without that step. `files`: the
