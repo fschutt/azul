@@ -637,9 +637,8 @@ fn a_modal_button_that_changes_app_state_rebuilds_its_parent_window() {
     );
 }
 
-/// The record page under `layout` with its question open in a window of its own, after a
-/// script's click on the question's Delete and six turns of the loop.
-fn click_the_questions_delete(
+/// The record page under `layout` with its question open in a window of its own.
+fn the_open_question(
     layout: azul_core::callbacks::LayoutCallbackType,
 ) -> (Arc<RefCell<RefAny>>, HeadlessWindow) {
     let state = Arc::new(RefCell::new(RefAny::new(RecordPage { deleted: false })));
@@ -661,6 +660,14 @@ fn click_the_questions_delete(
         "azul-transient",
         "harness: the question's window is the transient window"
     );
+    (state, root)
+}
+
+/// [`the_open_question`] after a script's click on the question's Delete and six turns of the loop.
+fn click_the_questions_delete(
+    layout: azul_core::callbacks::LayoutCallbackType,
+) -> (Arc<RefCell<RefAny>>, HeadlessWindow) {
+    let (state, mut root) = the_open_question(layout);
 
     let get_time = azul_core::task::GetSystemTimeCallback {
         cb: azul_core::task::get_system_time_libstd,
@@ -678,6 +685,85 @@ fn click_the_questions_delete(
         root.pump_once(true);
     }
     (state, root)
+}
+
+/// A scene presses the button of a question (`in_window`): the question is a window of its own, with a debug timer of
+/// its own, and it goes with the answer.
+#[cfg(feature = "debug-server")]
+#[test]
+fn a_scene_presses_the_button_of_a_question_in_the_questions_window() {
+    use std::sync::{mpsc, Mutex};
+
+    use azul_layout::e2e::{
+        create_debug_timer, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData, TargetHints,
+        DEBUG_TIMER_ID,
+    };
+
+    // The process's registry of windows is shared by every test of the binary: ids nobody else has.
+    const SCENE: &str = "the scene that presses a button";
+    const QUESTION: &str = "the question whose button is pressed";
+
+    let (state, mut root) = the_open_question(record_page_layout);
+    let (mut request_tx, request_rx) = spmc::channel();
+    let get_time = azul_core::task::GetSystemTimeCallback {
+        cb: azul_core::task::get_system_time_libstd,
+    };
+    let timer = |id: &str| {
+        create_debug_timer(
+            RefAny::new(()),
+            get_time,
+            request_rx.clone(),
+            Arc::new(Mutex::new(azul_core::xml::ComponentMap::default())),
+            id.to_string(),
+        )
+    };
+    root.start_timer(DEBUG_TIMER_ID, timer(SCENE));
+    root.children[0].start_timer(DEBUG_TIMER_ID, timer(QUESTION));
+
+    let scene: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "the question is answered",
+        "steps": [{
+            "op": "in_window",
+            "window_id": QUESTION,
+            "closes": true,
+            "steps": [{ "op": "wait_frame" }, { "op": "click", "x": 60, "y": 20 }],
+        }],
+    }))
+    .expect("the scene can be read");
+    let (response_tx, answers) = mpsc::channel();
+    request_tx
+        .send(DebugRequest {
+            request_id: 1,
+            event: DebugEvent::RunE2eTests { tests: vec![scene], snapshots: None, frozen_clock: false },
+            window_id: Some(SCENE.to_string()),
+            wait_for_render: false,
+            dom_id: None,
+            hints: TargetHints::default(),
+            response_tx,
+            answered: Mutex::new(None),
+        })
+        .expect("the channel has a receiver");
+
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let answer = loop {
+        root.pump_children();
+        root.pump_once(true);
+        if let Ok(answer) = answers.try_recv() {
+            break answer;
+        }
+        assert!(std::time::Instant::now() < until, "the scene gave no answer");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let DebugResponseData::Ok { data: Some(ResponseData::E2eResults(answer)), .. } = answer else {
+        panic!("the scene's results, not {answer:?}");
+    };
+    let step = &answer.results[0].steps[0];
+    assert_eq!((step.status.as_str(), step.error.as_deref()), ("pass", None));
+    assert!(
+        state.borrow_mut().downcast_ref::<RecordPage>().is_some_and(|page| page.deleted),
+        "the click ran the question's Delete"
+    );
+    assert!(root.children.is_empty(), "and the question is gone");
 }
 
 /// A "Don't Save" in a close guard's question: the edits go, and so does the window.
