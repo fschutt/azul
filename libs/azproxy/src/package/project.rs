@@ -434,7 +434,8 @@ pub fn says(folder: &Path, limits: &SdtLimits) -> Result<Says, Failure> {
     let meta = site_of(folder, limits)?.meta;
     let is_wordpress = folder.join(&meta.package.root).join("wp-login.php").is_file();
     let has_setup = meta.run.as_ref().is_some_and(|run| run.setup.is_some());
-    Ok(Says { host: named_hosts(&meta).next(), setup: (is_wordpress && has_setup).then(|| values_of(folder)) })
+    let host = named_hosts(&meta).next();
+    Ok(Says { host, setup: (is_wordpress && has_setup).then(|| values_of(folder)) })
 }
 
 /// The addresses that `site.hosts` names, without the example of the template.
