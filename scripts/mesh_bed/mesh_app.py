@@ -34,11 +34,11 @@ def runner(node, verb="start"):
 
 def site(version):
     d = os.path.join(OWNER, "sites", HOST)
-    os.makedirs(os.path.join(d, "tree"), exist_ok=True)
+    os.makedirs(os.path.join(d, "tree", "static"), exist_ok=True)
     bed = "/home/" + os.environ.get("USER", "azbuild") + "/mesh-bed"
     with open(os.path.join(d, "tree", "app.py"), "w") as f:
         f.write(open(os.path.join(BED, "app.py")).read())
-    with open(os.path.join(d, "tree", "static.txt"), "w") as f:
+    with open(os.path.join(d, "tree", "static", "version.txt"), "w") as f:
         f.write(f"mesh v{version}\n")
     app = {
         "format": 3,
@@ -54,7 +54,7 @@ def site(version):
             "mounts": [{"guest": "/app", "from": "tree"}, {"guest": "/data/uploads", "persist": "uploads", "quota_mb": 512}],
             "jobs": [{"name": "tick", "command": ["python3", f"{bed}/app.py", "job"], "every": "15s", "timeout_seconds": 10}],
         },
-        "routes": {"static": [{"prefix": "/static.txt", "from": "tree"}]},
+        "routes": {"static": [{"prefix": "/static/", "from": "tree"}]},
         "app_cache": {"ttl": "60s", "bypass": ["/work", "/do", "/file/*", "/up/*", "/secret"]},
         "health": {"path": "/ok", "expect": [200], "interval_seconds": 5, "fail_after": 2},
     }
@@ -211,7 +211,7 @@ def t_runner(rows):
     runner("n1", "stop")
     took = until(lambda: ask("n1", "/work?id=0&n=1")[0] == 200, 30)
     s = visitors(12, 8, ["n1"])
-    static = ask("n1", "/static.txt")
+    static = ask("n1", "/static/version.txt")
     runner("n1")
     rows.add("n1 has no runner: app requests are passed on, files are its own", "none lost", f"answers again after {took} s; {words(s)}; static {static}", took is not None and s["lost_get"] + s["lost_post"] + s["post_twice"] == 0 and static[0] == 200)
 
