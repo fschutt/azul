@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+#[cfg(feature = "look")]
 use azul::file::{RiceFileState, RiceFileStatus};
 
 /// The facts of one app.
@@ -38,6 +39,7 @@ pub static ICON_CREDITS: &[(&str, &str)] = &[MATERIAL_ICONS_CREDIT];
 
 /// The style files of this person that change how the app looks, each as its theme and version, or as its file; empty: none does. Text of the
 /// files' own, shown as it is.
+#[cfg(feature = "look")]
 #[must_use]
 pub fn look_changed_by(files: &[RiceFileStatus]) -> String {
     let mut names: Vec<String> = Vec::new();

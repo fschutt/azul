@@ -92,7 +92,7 @@ extern "C" fn close_when_told(mut data: RefAny, mut info: TimerCallbackInfo) -> 
     if !go {
         return TimerCallbackReturn::continue_unchanged();
     }
-    info.close_window();
+    info.callback_info.close_window();
     TimerCallbackReturn::terminate_unchanged()
 }
 

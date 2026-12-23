@@ -46,6 +46,7 @@ fn the_fonts_an_app_ships_are_one_row_after_the_icons() {
 }
 
 /// A style file of this person: its theme, version, path, and how many of its rules hold.
+#[cfg(feature = "look")]
 fn style_file(theme: &str, version: &str, path: &str, state: RiceFileState, live_rules: usize) -> RiceFileStatus {
     RiceFileStatus {
         path: path.into(),
@@ -67,6 +68,7 @@ fn style_file(theme: &str, version: &str, path: &str, state: RiceFileState, live
     }
 }
 
+#[cfg(feature = "look")]
 #[test]
 fn the_about_rows_name_the_style_files_that_changed_the_look_and_no_others() {
     let files = [
