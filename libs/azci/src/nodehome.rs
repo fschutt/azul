@@ -63,6 +63,18 @@ pub fn wasmer_env_in(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str,
     }
 }
 
+/// [`wasmer_env_in`], with the node folder made before Wasmer can make it. Wasmer works with the umask of the user, and azci refuses a node
+/// folder that other accounts can write in: with a umask of 002 one question to the engine would shut azci out of its own folder.
+pub fn wasmer_env_ready_in(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, PathBuf)> {
+    let env = wasmer_env_in(get);
+    if let Some(node) = env.first().and_then(|(_, folder)| folder.parent()) {
+        if let Err(why) = crate::private::make_folder(node) {
+            eprintln!("AzCI: {}: {why}", node.display());
+        }
+    }
+    env
+}
+
 /// The variables a program that azci starts gets, so that it finds the same node folder and the same cache of Wasmer as the one
 /// that started it.
 pub fn pairs() -> Vec<(&'static str, PathBuf)> {

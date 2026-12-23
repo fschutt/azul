@@ -290,7 +290,8 @@ impl Source for Patient<'_> {
 }
 
 fn short(text: &str) -> String {
-    crate::textfmt::one_line(&plain(text), LONGEST)
+    // one more than there is room for: then the end is dots
+    crate::textfmt::cut(&crate::textfmt::one_line(&plain(text), LONGEST + 1), LONGEST)
 }
 
 /// Whether the file is named like a workflow file.

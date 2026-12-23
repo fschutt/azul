@@ -113,6 +113,19 @@ pub fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Makes a folder and the folders above it that are missing, each for this user alone: azci refuses a node folder that other accounts can
+/// write in, and a window has the umask of the user, often 002.
+fn make_folder(folder: &Path) -> std::io::Result<()> {
+    let mut maker = fs::DirBuilder::new();
+    maker.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        maker.mode(0o700);
+    }
+    maker.create(folder)
+}
+
 /// Writes `bytes` to `file` whole, readable by its owner only: a part file renamed over it, so a reader sees the old bytes or the
 /// new ones. The folder is made when it is missing.
 ///
@@ -121,7 +134,7 @@ pub fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
 /// When the folder or the file cannot be written.
 pub fn write_private(file: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = file.parent().ok_or_else(|| format!("{}: no folder", file.display()))?;
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     let name = file.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("{}: no file name", file.display()))?;
     let part = parent.join(format!(".{name}.part"));
     let mut options = fs::OpenOptions::new();

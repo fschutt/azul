@@ -25,6 +25,18 @@ fn mirror(requests: &Requests, handle: &str, expires: u64) {
     write_private(&requests.file(handle, "json"), &serde_json::to_vec(&value).unwrap()).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_made_is_for_this_user_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = Folder::new("modes");
+    let node = folder.0.join("ci");
+    write_private(&node.join("requests").join("laptop.accept"), b"x").unwrap();
+    for made in [node.clone(), node.join("requests")] {
+        assert_eq!(fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700, "{}", made.display());
+    }
+}
+
 #[test]
 fn the_open_requests_are_read_the_ended_and_the_broken_ones_are_not() {
     let folder = Folder::new("open");
