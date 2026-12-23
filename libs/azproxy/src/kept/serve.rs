@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::{
-    ask::{address, Ask, Class, Door},
+    ask::{address, Ask, Class},
     copy::{Copy, DateLine, Kind},
     flight::Join,
     render::{self, App, Haste, Times},

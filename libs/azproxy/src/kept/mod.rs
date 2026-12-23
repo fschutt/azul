@@ -7,7 +7,8 @@
 //! - [`marks`]: which tables were written, and which ones a page reads.
 //! - [`flight`]: one render of a page at a time. [`render`]: the render itself. [`run`]: the thread that starts them. [`serve`]: the way of a request.
 //! - [`deploy`] and [`pick`]: the pages that are made before a new version goes live. [`fixed`]: the files that stay in memory.
-//! - [`disk`]: the copies on the disk, so that a restart begins with them. [`word`]: what the servers of a network tell each other.
+//! - [`disk`]: the copies on the disk, so that a restart begins with them. [`near`]: a page that another server of the network has. [`word`]: what
+//!   the servers of a network tell each other.
 //!
 //! **What keeps one visitor's page from another.** The app is asked by the server with a request of its own: nothing that a visitor sends is
 //! in it but the address, and that only when the rules say that it makes a page. An answer that sets a cookie, or says `private`, `no-store`
@@ -35,6 +36,7 @@ pub mod disk;
 pub mod fixed;
 pub mod flight;
 pub mod marks;
+pub mod near;
 pub mod pick;
 pub mod render;
 pub mod rules;
@@ -295,6 +297,8 @@ pub struct Due {
 pub struct Counts {
     pub renders: AtomicU64,
     pub unchanged: AtomicU64,
+    /// The pages that another server had ([`near`]).
+    pub came: AtomicU64,
     pub failed: AtomicU64,
     pub refused: AtomicU64,
     pub evicted: AtomicU64,
@@ -733,6 +737,18 @@ impl Kept {
 
     /// Notes that the render of a page begins; the tick stands for the moment before the app is asked.
     pub(crate) fn started(&self, id: &Id, class: Class, now_ms: u64) -> u64 {
+        self.pace(id, class, now_ms);
+        self.counts.renders.fetch_add(1, Ordering::Relaxed);
+        self.marks.now()
+    }
+
+    /// Notes that a page came from another server: the pauses between two of them are the ones between two renders.
+    pub(crate) fn came(&self, id: &Id, class: Class, now_ms: u64) {
+        self.pace(id, class, now_ms);
+        self.counts.came.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn pace(&self, id: &Id, class: Class, now_ms: u64) {
         let mut inner = self.lock();
         if let Some(set) = inner.set_mut(&id.root) {
             if set.states.len() >= MOST_STATES {
@@ -743,9 +759,14 @@ impl Kept {
             state.rush = if now_ms.saturating_sub(state.started_ms) >= CALM_MS { 0 } else { state.rush.saturating_add(1).min(MOST_RUSH) };
             state.started_ms = now_ms;
         }
-        drop(inner);
-        self.counts.renders.fetch_add(1, Ordering::Relaxed);
-        self.marks.now()
+    }
+
+    /// Whether a copy is right by all that is known here: its time is not over, and nothing was written since that it may show.
+    #[must_use]
+    pub(crate) fn is_right(&self, copy: &Copy, now: u64) -> bool {
+        let rests = *self.rests.read().unwrap_or_else(PoisonError::into_inner);
+        let is_written = copy.made.on_write && self.marks.written_since(copy.made.reads, copy.made.tick) != 0;
+        !is_written && !copy.is_old() && now < rests.times_of(copy, now).0
     }
 
     /// The copy that a render is to replace.

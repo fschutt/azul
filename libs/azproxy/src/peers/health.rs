@@ -59,6 +59,16 @@ impl App {
     }
 }
 
+/// How a server tells the others what changed on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tells {
+    /// By a count of the writes to each site ([`SiteLine::writes`]).
+    #[default]
+    Counts,
+    /// By numbers, and this is the last one since its start ([`super::told`]).
+    Numbers(u64),
+}
+
 /// One site of a report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SiteLine {
@@ -99,6 +109,7 @@ pub struct Report {
     pub runner: Option<String>,
     /// A number made at the start of the server.
     pub boot: u64,
+    pub tells: Tells,
     pub cores: u32,
     /// The requests of all apps that run now.
     pub running: u32,
@@ -152,6 +163,11 @@ impl Report {
     #[must_use]
     pub fn to_text(&self) -> String {
         let mut text = format!("{HEADER}\nversion {}\nrunner {}\nboot {}\ncores {}\nrunning {}\n", self.version, optional(self.runner.clone()), self.boot, self.cores, self.running);
+        match self.tells {
+            // As before there were numbers.
+            Tells::Counts => {}
+            Tells::Numbers(last) => text.push_str(&format!("changes {last}\n")),
+        }
         let lists = self.lists.iter().map(|(network, serial)| format!("list {network} {serial}\n"));
         let seats = self.seats.iter().map(|(host, seat)| format!("seat {host} {}\n", seat.to_word()));
         let sites = self.sites.iter().map(|site| {
@@ -196,6 +212,7 @@ impl Report {
                 ["version", version] if plain(version) => report.version = (*version).to_string(),
                 ["runner", runner] if plain(runner) => report.runner = (*runner != "-").then(|| (*runner).to_string()),
                 ["boot", boot] => report.boot = boot.parse().ok()?,
+                ["changes", last] => report.tells = Tells::Numbers(last.parse().ok()?),
                 ["cores", cores] => report.cores = cores.parse().ok()?,
                 ["running", running] => report.running = running.parse().ok()?,
                 ["list", network, serial] if crate::home::valid_name(network) => report.lists.push(((*network).to_string(), serial.parse().ok()?)),

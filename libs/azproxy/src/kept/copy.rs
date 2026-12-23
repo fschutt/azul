@@ -448,22 +448,9 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
     let theirs = head.headers.len().saturating_sub(added.len());
     for (name, value) in &head.headers[..theirs] {
         let lower = name.to_ascii_lowercase();
+        private = of_one_visitor(&lower, value).or(private);
         match lower.as_str() {
-            "set-cookie" => private = Some("sets a cookie"),
-            "content-encoding" if !value.eq_ignore_ascii_case("identity") => private = Some("is packed by the app"),
-            "cache-control" | "pragma" => {
-                let low = value.to_ascii_lowercase();
-                let words = || low.split(',').map(|word| word.split('=').next().unwrap_or("").trim());
-                if words().any(|word| word == "private") {
-                    private = Some("is private");
-                } else if words().any(|word| word == "no-store") {
-                    private = Some("sends no-store");
-                } else if words().any(|word| word == "no-cache") {
-                    private = Some("sends no-cache");
-                } else if lower == "cache-control" {
-                    parts.cache_control = if parts.cache_control.is_empty() { value.clone() } else { format!("{}, {value}", parts.cache_control) };
-                }
-            }
+            "cache-control" => parts.cache_control = if parts.cache_control.is_empty() { value.clone() } else { format!("{}, {value}", parts.cache_control) },
             "vary" => {
                 for what in value.split(',').map(|what| what.trim().to_ascii_lowercase()) {
                     match what.as_str() {
@@ -477,7 +464,7 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
             }
             "content-type" => parts.content_type.clone_from(value),
             // Written new, or true of one connection only.
-            "connection" | "keep-alive" | "transfer-encoding" | "content-length" | "content-encoding" | "etag" | "last-modified" | "date" | "age" | "expires" | "accept-ranges" | "x-request-id" | "x-runtime" | "server-timing" => {}
+            "set-cookie" | "pragma" | "connection" | "keep-alive" | "transfer-encoding" | "content-length" | "content-encoding" | "etag" | "last-modified" | "date" | "age" | "expires" | "accept-ranges" | "x-request-id" | "x-runtime" | "server-timing" => {}
             _ => parts.headers.push((name.clone(), value.clone())),
         }
     }
@@ -505,6 +492,30 @@ pub fn read(answer: &[u8], added: &[(String, String)]) -> Result<Parts, Not> {
         return Err(Not::Doubt(Box::new(Doubt { parts, has_length })));
     }
     Ok(parts)
+}
+
+/// Why an answer with this header is for one visitor alone, when it is. `lower` is the name in small letters.
+fn of_one_visitor(lower: &str, value: &str) -> Option<&'static str> {
+    match lower {
+        "set-cookie" => Some("sets a cookie"),
+        "content-encoding" if !value.eq_ignore_ascii_case("identity") => Some("is packed by the app"),
+        "cache-control" | "pragma" => {
+            let low = value.to_ascii_lowercase();
+            let says = |word: &str| low.split(',').any(|part| part.split('=').next().unwrap_or("").trim() == word);
+            [("private", "is private"), ("no-store", "sends no-store"), ("no-cache", "sends no-cache")].into_iter().find(|(word, _)| says(word)).map(|(_, why)| why)
+        }
+        _ => None,
+    }
+}
+
+impl Parts {
+    /// Whether a page that another server judged already is one for everybody by the judgement of this one too.
+    #[must_use]
+    pub fn is_for_everybody(&self) -> bool {
+        let headers = self.headers.iter().map(|(name, value)| (name.to_ascii_lowercase(), value));
+        let is_html = self.content_type.to_ascii_lowercase().starts_with("text/html");
+        of_one_visitor("cache-control", &self.cache_control).is_none() && headers.clone().all(|(name, value)| of_one_visitor(&name, value).is_none()) && !(is_html && (self.plain.is_empty() || is_broken(&self.plain) || has_form_token(&self.plain)))
+    }
 }
 
 /// Whether an answer that did not say its length looks whole: the runner ends the connection behind an answer that broke off as behind one

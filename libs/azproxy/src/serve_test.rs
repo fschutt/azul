@@ -285,7 +285,7 @@ fn the_previews_are_open_when_the_ports_are_and_a_slow_site_holds_up_nothing() {
     let run = fleet.run("pages.test").unwrap();
     let slow = run.shared.loads.lock().unwrap();
     let began = std::time::Instant::now();
-    let _ready = opening::load(fleet, Some(Duration::from_millis(100)), &mut |_| {}).place(&clock, &mut |_| {}).settle(&mut |_| {});
+    let _ready = opening::load(fleet, Some(Duration::from_millis(100)), &mut |_| {}).place(crate::config::NetworkPages::USUAL, &clock, &mut |_| {}).settle(&mut |_| {});
     assert!(run.shared.get().is_none() && began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
     drop(slow);
 }
