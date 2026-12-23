@@ -223,6 +223,8 @@ fn a_wordpress_whose_command_names_its_own_folders_or_file_runs_without_ours() {
         let command = ["php", "-d", own, "-S", "127.0.0.1:1"].map(str::to_string);
         let (words, _) = argv(&plan, scratch.path(), &command);
         assert!(words.contains(&format!("-d {own}")) && !words.contains("azl-prepend.php"), "{words}");
+        let (words, _) = argv(&plan, scratch.path(), &["php".to_string(), format!("-d{own}"), "x.php".to_string()]);
+        assert!(!words.contains("azl-prepend.php"), "{words}");
     }
     let (words, _) = argv(&plan, scratch.path(), &["php", "-c", "/etc/php.ini", "x.php"].map(str::to_string));
     assert!(!words.contains("azl-prepend.php"), "nobody knows what that file says: {words}");

@@ -166,7 +166,8 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
     // A command with folders or a first file of its own takes the last word of each. Without a database behind the relay it runs without this
     // file: its mail is not set up for it, and its pages are there.
     let names = |setting: &str| ["open_basedir=", "auto_prepend_file="].iter().any(|name| setting.trim_start().starts_with(name));
-    let has_own = words.iter().zip(words.iter().skip(1)).any(|(word, setting)| word == "-d" && names(setting));
+    // `-d NAME=...` and `-dNAME=...`.
+    let has_own = words.iter().enumerate().any(|(at, word)| word.strip_prefix("-d").is_some_and(|rest| names(if rest.is_empty() { words.get(at + 1).map_or("", String::as_str) } else { rest })));
     if plan.relay.is_none() && (has_own || settings(&words, plan).is_none()) {
         return words;
     }

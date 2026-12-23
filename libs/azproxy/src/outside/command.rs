@@ -9,7 +9,7 @@ use azul_crypto::rng::{OsRng, Rng};
 use serde_json::{json, Value};
 
 use super::{
-    outcome::Outcome,
+    outcome::{Kind, Outcome},
     settings::{self, MailSettings, Stand},
 };
 use crate::{
@@ -84,7 +84,10 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             say(out, &format!("{}\n", Value::Array(rows)))?;
             return Ok(done.iter().find_map(|one| one.result.as_ref().err().map(|failure| failure.exit)).unwrap_or(exit::OK));
         }
-        return crate::relay::remote::report(&done, false, out, &mut |value: &Value| value["message"].as_str().unwrap_or("done").to_string());
+        let code = crate::relay::remote::report(&done, false, out, &mut |value: &Value| value["message"].as_str().unwrap_or("done").to_string())?;
+        let not_sent = |value: &Value| Kind::of_word(value["outcome"]["is"].as_str().unwrap_or("")) != Some(Kind::Sent);
+        let missed = verb == Verb::Test && done.iter().any(|one| one.result.as_ref().is_ok_and(not_sent));
+        return Ok(if code == exit::OK && missed { exit::FAILED } else { code });
     }
     let _ = words;
     let proxy = Store::new(&root_of(parsed, "mail")?);

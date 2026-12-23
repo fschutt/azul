@@ -142,12 +142,12 @@ fn a_server_that_does_not_answer_is_shown() {
     });
     let mut st = opened(&backend);
     let held = st.held.clone().unwrap();
-    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: "no route".to_string() }), 1));
+    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: NoAnswer::Server("no route".to_string()) }), 1));
     st.set(OutField::To, "me@example.org");
     let call = update(&mut st, OutAct::Test, true).unwrap().unwrap();
     assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
     let Told::Tried(all) = &st.told[HOST] else { panic!() };
-    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked("no route".to_string())));
+    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked(NoAnswer::Server("no route".to_string()))));
 }
 
 #[test]

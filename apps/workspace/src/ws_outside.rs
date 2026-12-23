@@ -45,7 +45,7 @@ pub(crate) enum Stand {
     /// Its azproxy says it with a word that this program does not know.
     NotKnown,
     /// The server, or the network with this name, did not say.
-    Silent { why: String },
+    Silent { why: NoAnswer },
 }
 
 /// What became of a mail, as the word of a server says it.
@@ -163,13 +163,22 @@ pub(crate) enum Told {
     Tried(Vec<(String, Tried)>),
 }
 
+/// Why nothing is known of a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoAnswer {
+    /// What the server said, or the way to it.
+    Server(String),
+    /// Its whole network could not be asked.
+    Network(Words),
+}
+
 /// The test mail of one server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Tried {
     /// What became of it, with the words of the mail server.
     Became(Became, String),
     /// The server, or the network with this name, did not take the call.
-    NotAsked(String),
+    NotAsked(NoAnswer),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -366,14 +375,14 @@ fn look(backend: &dyn SiteBackend, networks: &[String], host: &str) -> Result<He
         let answer = match &one.result {
             Ok(answer) => answer,
             Err(why) => {
-                held.stands.push((one.server.clone(), Stand::Silent { why: why.clone() }));
+                held.stands.push((one.server.clone(), Stand::Silent { why: NoAnswer::Server(why.clone()) }));
                 continue;
             }
         };
         held.stands.push((one.server.clone(), stand_of(answer)));
         held.last.extend(answer["last"].as_array().into_iter().flatten().take(64).map(|line| Line { at: line["at"].as_u64().unwrap_or(0), became: Became::of(&line["is"]), to: line["to"].as_str().unwrap_or("").chars().take(200).collect(), refused: line["refused"].as_u64().unwrap_or(0) }));
     }
-    held.stands.extend(heard.silent.into_iter().map(|(network, _)| (network, Stand::Silent { why: String::new() })));
+    held.stands.extend(heard.silent.into_iter().map(|(network, words)| (network, Stand::Silent { why: NoAnswer::Network(words) })));
     held.last.sort_by(|a, b| b.at.cmp(&a.at));
     held.last.truncate(LAST);
     Ok(held)
@@ -390,7 +399,7 @@ fn changed(heard: &Heard, done: &str) -> End {
 fn tried(one: Said) -> (String, Tried) {
     let tried = match one.result {
         Ok(answer) => Tried::Became(Became::of(&answer["outcome"]["is"]), answer["outcome"]["words"].as_str().unwrap_or("").chars().take(300).collect()),
-        Err(why) => Tried::NotAsked(why),
+        Err(why) => Tried::NotAsked(NoAnswer::Server(why)),
     };
     (one.server, tried)
 }
@@ -409,7 +418,7 @@ pub(crate) fn run(backend: &dyn SiteBackend, networks: &[String], host: &str, ca
             match (heard.said.is_empty(), heard.why()) {
                 (true, Some(why)) => End::Refused(why),
                 (true, None) | (false, _) => {
-                    let silent = heard.silent.into_iter().map(|(network, _)| (network, Tried::NotAsked(String::new())));
+                    let silent = heard.silent.into_iter().map(|(network, words)| (network, Tried::NotAsked(NoAnswer::Network(words))));
                     End::Tried(heard.said.into_iter().map(tried).chain(silent).collect())
                 }
             }
