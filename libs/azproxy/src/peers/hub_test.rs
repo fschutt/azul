@@ -108,7 +108,7 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                     if request.header(azrun::bridge::PATIENT).is_some() {
                         seen.lock().unwrap().push(format!("{} would wait", request.target));
                     }
-                    let _ = raw::write_answer(&mut stream, 503, &[("X-Azrun-Refusal", "yes".to_string()), ("Retry-After", "5".to_string())], b"the app is starting\n");
+                    let _ = raw::write_answer(&mut stream, 503, &[("X-Azrun-Refusal", "starting".to_string()), ("Retry-After", "5".to_string())], b"the app is starting\n");
                     return;
                 }
                 // An app that keeps what it is sent, and takes it away again.
@@ -509,6 +509,24 @@ fn has_a_file(node: &Node) {
 /// The seat that `node` has written down.
 fn seat_of(node: &Node) -> Option<Seat> {
     Seat::read(node.store.root(), HOST).unwrap()
+}
+
+#[test]
+fn a_server_whose_app_starts_lets_a_request_of_another_server_wait_and_one_whose_app_failed_does_not() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    *b.runner.as_ref().unwrap().refuses.lock().unwrap() = true;
+    // Its runner is asked as long as the app may come: also when b does not know yet how it stands.
+    for (word, asked) in [("starting", true), ("failed", false), ("just started", true), ("stopped", false)] {
+        *b.runner.as_ref().unwrap().word.lock().unwrap() = word.to_string();
+        look_around(&[&a, &b]);
+        let before = b.seen().len();
+        let answer = get(&a, "/x");
+        assert!(answer.starts_with("HTTP/1.1 503") && answer.contains("Retry-After: 5"), "{word}: {answer}");
+        assert_eq!(answer.contains("the app is starting"), asked, "{word}: {answer}");
+        assert_eq!(b.seen()[before..].iter().any(|line| line == "/x would wait"), asked, "{word}: {:?}", b.seen());
+    }
 }
 
 #[test]

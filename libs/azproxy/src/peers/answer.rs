@@ -12,6 +12,7 @@ use std::{
 use azrun::{
     bridge::Visit,
     http::{self as raw, Request},
+    stands::Stands,
 };
 use azul_crypto::rng::OsRng;
 
@@ -21,7 +22,6 @@ use super::{
     hub::Hub,
     pass::{run_here, status_of, Refused},
     peer::{lock, HANDSHAKE_TIME},
-    seat::Place,
 };
 use crate::{app::Reach, http, limits::Limits, server::Wire};
 
@@ -181,6 +181,8 @@ struct Passed {
     wait: Duration,
     add: Vec<(String, String)>,
     signed_in: bool,
+    /// Nobody else is asked after this server: the request may wait here for an app that starts.
+    patient: bool,
     request: Request,
 }
 
@@ -192,12 +194,13 @@ fn is_offer(text: &str) -> bool {
 fn read_pass(text: &str) -> Option<Passed> {
     let (lines, head) = text.split_once("\n\n")?;
     let request = raw::read_request(&mut Cursor::new(head), MOST_QUESTION).ok()?;
-    let mut passed = Passed { version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), add: Vec::new(), signed_in: false, request };
+    let mut passed = Passed { version: None, address: IpAddr::V4(Ipv4Addr::LOCALHOST), https: false, body_cap: 0, wait: Duration::from_secs(60), add: Vec::new(), signed_in: false, patient: false, request };
     for line in lines.lines() {
         match line.split_once(' ').unwrap_or((line, "")) {
             ("version", number) => passed.version = Some(number.parse().ok()?),
             ("address", address) => passed.address = address.parse().ok()?,
             ("signed-in", "") => passed.signed_in = true,
+            ("patient", "") => passed.patient = true,
             ("https", word) => passed.https = word == "1",
             ("body", bytes) => passed.body_cap = bytes.parse().ok()?,
             ("wait", seconds) => passed.wait = Duration::from_secs(seconds.parse::<u64>().ok()?.min(MOST_WAIT)),
@@ -266,12 +269,12 @@ impl Write for Back<'_, '_> {
 
 fn refuse(channel: &mut Channel, refused: &Refused, load: &str) -> io::Result<()> {
     let retry = refused.retry_after.map_or_else(|| "-".to_string(), |seconds| seconds.to_string());
-    say(channel, &format!("refused {} {retry} {}\n{}", refused.status, u8::from(refused.again), refused.text), b"", load)
+    say(channel, &format!("refused {} {retry} {} {}\n{}", refused.status, u8::from(refused.again), refused.app.word(), refused.text), b"", load)
 }
 
 /// Whether this server runs the request, or with what it refuses it. The caps are the lower ones of both sides: the site here has its own.
 fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
-    let refused = |status: u16, text: &str, again: bool| Refused { status, text: text.to_string(), retry_after: again.then_some(5), again };
+    let refused = |status: u16, text: &str, again: bool| Refused { status, text: text.to_string(), retry_after: again.then_some(5), again, app: Stands::NotKnown };
     let Some(mut passed) = read_pass(text) else { return Err(refused(431, "the request cannot be read on the other server", true)) };
     let not_here = || refused(503, "the app is not ready here", true);
     let shared = hub.site(app).filter(|_| hub.shares_apps()).ok_or_else(not_here)?;
@@ -288,11 +291,13 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
         return Err(not_here());
     }
     let (state, runs_here) = (hub.app(app).state(), hub.app(app).runs_here());
-    let version = match passed.version.or(state.live).filter(|version| state.is_ready(*version)) {
-        Some(version) => Some(version),
-        // Nobody else may run the app, so its runner is asked as for a visitor of this server: the request waits there while the app starts.
-        None if hub.place(app) == Place::Here => passed.version,
-        None => return Err(not_here()),
+    let version = match state.stands(passed.version) {
+        Stands::Started => passed.version.or(state.live),
+        // The one who asks has nobody else: the runner lets the request wait for the app, as one of a visitor of this server. It may also know
+        // more than the last look at it.
+        Stands::Starting | Stands::NotKnown if passed.patient => passed.version,
+        Stands::Starting => return Err(Refused { app: Stands::Starting, ..refused(503, "the app is starting: try again in a moment", true) }),
+        gone @ (Stands::Stopped | Stands::Failed | Stands::NotKnown) => return Err(Refused { app: gone, ..not_here() }),
     };
     // An app that keeps files runs on one server. The one that asks may not have heard that this one is it no more.
     if !runs_here {
@@ -336,7 +341,7 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
     let mut back = Back { channel: &link, started: false, failed: false };
     let outcome = match &mut admitted {
         Ok(passed) => {
-            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None, patient: hub.place(app) == Place::Here };
+            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None, patient: passed.patient };
             hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
             let missed = hub.missed(app);
             let ran = run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused);
@@ -370,7 +375,7 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
         Err(refused) => refuse(channel, &refused, &load),
         Ok(_) if started => channel.send(Kind::End, load.as_bytes()),
         // The app gave no byte at all.
-        Ok(_) => refuse(channel, &Refused { status: 502, text: "the app gave no answer".to_string(), retry_after: Some(5), again: false }, &load),
+        Ok(_) => refuse(channel, &Refused { status: 502, text: "the app gave no answer".to_string(), retry_after: Some(5), again: false, app: Stands::NotKnown }, &load),
     }
 }
 

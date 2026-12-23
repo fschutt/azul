@@ -25,7 +25,6 @@ use crate::{
     follow::LinkSyncer,
     limits::Limits,
     place::Source,
-    rollout,
     server::{Clock, Shared},
     site::Site,
     status::{State, Status},
@@ -201,11 +200,10 @@ impl Runner<'_> {
     }
 
     /// Applies the plan of the site: the picture of a rollout and the previews, and, at 0 or 100 percent, the live version
-    /// ([`crate::rollout::take_with_memory`]). Gives a sentence while something waits.
+    /// ([`crate::serve::take_plan`]). Gives a sentence while something waits.
     #[must_use]
     pub fn take_plan(&self) -> Option<String> {
-        let note = rollout::take_with_memory(self.store, self.limits, self.shared, self.memory);
-        self.shared.desk.set_switch(crate::webclient::switch::load(self.store));
+        let note = crate::serve::take_plan(self.store, self.limits, self.shared, self.memory);
         self.note_memory();
         note
     }
@@ -244,7 +242,7 @@ impl Runner<'_> {
         let mut refresh = crate::refresh::Refresh::default();
         let mut functions = crate::functions::service::Service::default();
         let mut mark = crate::app::runner_mark(self.store.proxy_root());
-        // A site that is new, or that was not loaded when the ports opened ([`crate::serve::start_with`]).
+        // A site that is new, or that was not loaded when the ports opened ([`crate::serve::load_first`]).
         crate::serve::load_first(self.store, self.limits, self.shared, self.memory, log);
         self.note_memory();
         // The version this server answers with, for `azproxy accept` to wait on ([`crate::serving`]).

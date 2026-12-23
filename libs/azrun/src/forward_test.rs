@@ -171,7 +171,7 @@ fn a_file_that_every_server_has_and_this_one_not_yet_is_left_to_another_server()
     let ask = |target: &str| visit(&runner, &request("GET", target, &[]), b"");
     assert!(ask("/files/here.png").1 == b"abc");
     let (head, _, _) = ask("/files/2026/12/new.png");
-    assert!(status_of(&head) == 404 && header_of(&head, REFUSAL_HEADER) == Some("yes"), "the mark lets the proxy ask the next server: {head}");
+    assert!(status_of(&head) == 404 && header_of(&head, REFUSAL_HEADER) == Some("started"), "the mark lets the proxy ask the next server: {head}");
     for target in ["/files/", "/files/dir/", "/files/run.php", "/other.png"] {
         let (head, body, _) = ask(target);
         assert!(body == b"no such path" && header_of(&head, REFUSAL_HEADER).is_none(), "{target} is for the app: {head}");

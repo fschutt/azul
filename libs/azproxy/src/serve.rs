@@ -10,18 +10,17 @@
 //! The listeners: the plain one on this computer's own address, always; and, when the config says HTTPS, the HTTPS
 //! listener on the public address and, if there is a redirect port, a plain listener there that sends every visitor
 //! to HTTPS. All are bound before any of them starts, so a port that is taken is a failure at the start, not a
-//! listener that is missing. They open when the live versions of the sites are loaded ([`start_with`]).
+//! listener that is missing. What comes before they open, and in which order, is in [`opening`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Write as _,
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc,
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use azdrive_cli::{
@@ -53,6 +52,10 @@ use crate::{
     store::Store,
     tls::{self, Certificates, Policy},
 };
+
+mod opening;
+pub use opening::{load_first, take_plan, CLOSED_AT_MOST};
+use opening::Ready;
 
 /// Something that is tried again and again: its failure is said when it begins, and once more when it is over, so a full disk does not
 /// fill its own journal.
@@ -100,7 +103,7 @@ pub struct Fleet {
     pub runs: BTreeMap<String, Arc<SiteRun>>,
     /// The folders that were left alone because there is no room, so that the log says it once.
     noted: BTreeSet<String>,
-    /// Whether [`Fleet::open`] leaves the live versions to [`load_all`] and the threads of the sites (a proxy that serves).
+    /// Whether [`Fleet::open`] leaves the live versions to [`opening::load`] and the threads of the sites (a proxy that serves).
     lazy: bool,
     /// The pinned site list loaded from `control/pinned.txt`.
     pinned: PinnedList,
@@ -233,6 +236,13 @@ impl Fleet {
                 added.push(run);
             }
         }
+        self.settle_pauses(log);
+        self.sites.http2().look(self.proxy.root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
+        (added, gone)
+    }
+
+    /// Which sites are paused now: as the pauses on this server say, and the other names in the versions that are loaded.
+    fn settle_pauses(&self, log: &mut dyn FnMut(&str)) {
         let paused: Vec<bool> = self.runs.iter().map(|(host, run)| self.is_paused(host, &run.store, &run.shared)).collect();
         if paused.contains(&true) {
             self.sites.set_has_paused(true);
@@ -245,8 +255,6 @@ impl Fleet {
             self.sites.line().switch(host, line::command::is_on(&run.store) && !paused);
         }
         self.sites.set_has_paused(paused.contains(&true));
-        self.sites.http2().look(self.proxy.root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
-        (added, gone)
     }
 
     /// The site of a host that runs.
@@ -337,73 +345,6 @@ pub fn load_current_with_pool(store: &Store, limits: &Limits, host: &str, pinned
     }
 }
 
-/// Loads the live version of a site that has none in memory yet. A second caller waits for the first and finds it done.
-pub fn load_first(store: &Store, limits: &Limits, shared: &Shared, memory: Option<&MemoryPool>, log: &mut dyn FnMut(&str)) {
-    let _loads = shared.loads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if shared.get().is_some() {
-        return;
-    }
-    let loaded = match memory {
-        Some(pool) => load_current_with_pool(store, limits, &store.site_name().unwrap_or_default(), shared.is_pinned(), pool, log),
-        None => load_current(store, limits, log),
-    };
-    if let Some(site) = loaded {
-        log(&format!("live at the start: version {} ({} files)", site.version, site.files().len()));
-        shared.set(site);
-    }
-}
-
-/// How long the ports stay closed after a start while the live versions are loaded. A closed port sends a browser to the next address of
-/// the name, which is another server of the network; a 503 does not.
-pub const CLOSED_AT_MOST: Duration = Duration::from_secs(20);
-
-/// What a thread of [`load_all`] says about its site.
-enum Loading {
-    Line(String),
-    Done,
-}
-
-/// Loads the live versions of all sites, each in a thread of its own, and waits for them, `patience` at most. A thread that is not done
-/// by then goes on, and its site answers 503 with Retry-After until it is.
-fn load_all(fleet: &Fleet, patience: Duration, log: &mut dyn FnMut(&str)) {
-    let until = Instant::now() + patience;
-    let (tx, rx) = mpsc::channel::<(String, Loading)>();
-    let mut open: BTreeSet<String> = BTreeSet::new();
-    for run in fleet.runs.values() {
-        let (tx, run, limits, memory) = (tx.clone(), Arc::clone(run), fleet.limits.clone(), Arc::clone(fleet.sites.memory()));
-        open.insert(run.host.clone());
-        let host = run.host.clone();
-        let started = thread::Builder::new().name("azproxy-load".to_string()).spawn(move || {
-            load_first(&run.store, &limits, &run.shared, Some(memory.as_ref()), &mut |line| {
-                // Nobody listens any more once the ports are open: the line of a late site goes to the log by itself.
-                if tx.send((run.host.clone(), Loading::Line(line.to_string()))).is_err() {
-                    // drop: not `eprintln!`, which panics when nobody reads the standard error any more
-                    let _ = writeln!(std::io::stderr(), "{}: {line}", run.host);
-                }
-            });
-            memory.refresh_from_shared();
-            // drop: once the ports are open nobody waits for the end of a late site
-            let _ = tx.send((run.host.clone(), Loading::Done));
-        });
-        if started.is_err() {
-            open.remove(&host);
-        }
-    }
-    drop(tx);
-    while !open.is_empty() {
-        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok((host, Loading::Line(line))) => log(&format!("{host}: {line}")),
-            Ok((host, Loading::Done)) => {
-                open.remove(&host);
-            }
-            Err(_) => break,
-        }
-    }
-    if !open.is_empty() {
-        log(&format!("the ports open now, and these sites answer 503 until they are loaded: {}", open.into_iter().collect::<Vec<_>>().join(", ")));
-    }
-}
-
 /// Makes the folders, moves the files of the first version into the folder of their site, loads the live versions and
 /// the certificates of the sites there are, and starts listening.
 ///
@@ -441,9 +382,12 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
         fleet.sites.uploads().wait_for_the_others(clock());
     }
     let _ = fleet.scan(log);
-    if let Some(patience) = patience.filter(|patience| !patience.is_zero()) {
-        load_all(&fleet, patience, log);
-    }
+    open_ports(opening::load(fleet, patience, log).place(clock, log).plan(log), store, config, limits, clock, log)
+}
+
+/// Opens the ports of a proxy that is [`Ready`].
+fn open_ports(ready: Ready, store: &Store, config: &Config, limits: &Limits, clock: &Clock, log: &mut dyn FnMut(&str)) -> Result<Started, Failure> {
+    let fleet = ready.into_fleet();
     if fleet.runs.is_empty() {
         log("no site yet: run azproxy follow LINK --site HOST");
     }
@@ -493,16 +437,6 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
     let mut started = start_with(store, config, limits, clock, log, Some(CLOSED_AT_MOST))?;
     let memory_pool = Arc::clone(started.fleet.sites.memory());
-    match crate::peers::hub::Hub::new(store, &started.fleet.sites, clock) {
-        Ok(hub) => {
-            // The apps that run already go on without a pause: what the runner has and where they run is known before the first request.
-            hub.look_at_runner();
-            hub.settle_seats();
-            started.fleet.sites.set_hub(Arc::new(hub));
-        }
-        // A proxy with no key yet is in no network.
-        Err(failure) => log(&format!("network: not started: {}", failure.message)),
-    }
     let (tx, rx) = mpsc::channel::<String>();
     let restart = Arc::new(AtomicBool::new(false));
     let control_stop = Arc::new(AtomicBool::new(false));

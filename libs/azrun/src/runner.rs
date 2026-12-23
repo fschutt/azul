@@ -37,6 +37,7 @@ use crate::{
     logs::Logs,
     mounts,
     plan::{Announce, Mode, Plan, RelayLink},
+    stands::Stands,
     walls::Kept,
 };
 
@@ -498,13 +499,23 @@ impl Runner {
     pub fn lookup(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
         let sites = locked(&self.sites);
         let Some(site) = sites.get(site_name) else {
-            return Err(Refusal { status: 503, retry_after: Some(5), text: format!("{site_name} is not announced to the runner yet: try again in a moment") });
+            return Err(Refusal { status: 503, retry_after: Some(5), text: format!("{site_name} is not announced to the runner yet: try again in a moment"), app: Stands::NotKnown });
         };
         match version {
-            Some(number) => site.versions.get(&number).map(Arc::clone).ok_or_else(|| Refusal { status: 404, retry_after: None, text: format!("{site_name} has no version {number}") }),
+            Some(number) => site.versions.get(&number).map(Arc::clone).ok_or_else(|| Refusal { status: 404, retry_after: None, text: format!("{site_name} has no version {number}"), app: Stands::NotKnown }),
             None => match site.live.and_then(|number| site.versions.get(&number)) {
                 Some(instance) => Ok(Arc::clone(instance)),
-                None => Err(Refusal { status: 503, retry_after: Some(5), text: format!("no version of {site_name} is live yet: it is starting or its first start failed") }),
+                None => {
+                    let has = |stands: Stands| site.versions.values().any(|instance| instance.state().stands() == stands);
+                    let (app, text) = if has(Stands::Starting) {
+                        (Stands::Starting, format!("the app of {site_name} is starting: try again in a moment"))
+                    } else if has(Stands::Failed) {
+                        (Stands::Failed, format!("no version of {site_name} is live: its first start failed"))
+                    } else {
+                        (Stands::Stopped, format!("no version of {site_name} is live yet"))
+                    };
+                    Err(Refusal { status: 503, retry_after: Some(5), text, app })
+                }
             },
         }
     }
@@ -535,13 +546,15 @@ impl Runner {
 
     /// Whether what [`Runner::lookup`] found will soon be an app that answers.
     fn is_coming(&self, site_name: &str, found: &Result<Arc<Instance>, Refusal>) -> bool {
-        match found {
-            Ok(instance) => instance.state() == State::Starting,
-            Err(refusal) if refusal.status != 503 => false,
-            Err(_) => match locked(&self.sites).get(site_name) {
-                Some(site) => site.versions.values().any(|instance| instance.state() == State::Starting),
-                None => self.began.elapsed() < ANNOUNCED_BY,
-            },
+        let stands = match found {
+            Ok(instance) => instance.state().stands(),
+            Err(refusal) => refusal.app,
+        };
+        match stands {
+            Stands::Starting => true,
+            // A runner that has just started is told of its sites one after the other.
+            Stands::NotKnown => self.began.elapsed() < ANNOUNCED_BY && !locked(&self.sites).contains_key(site_name),
+            Stands::Started | Stands::Stopped | Stands::Failed => false,
         }
     }
 
