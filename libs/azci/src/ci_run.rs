@@ -1951,6 +1951,9 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         let (workflow, _) = check::read_for(&read, event.as_ref(), at, true)?;
         let reach = if doors { crate::door_reach::Reach::new(opened.rules.clone()) } else { crate::door_reach::Reach::none() };
         let mut report = check::check_reaching(&workflow, &catalogue, Some(root), reach.with_pages(listing.has_pages()).with_services(loopback));
+        if report.is_cut {
+            return Err(format!("{}: too large for a check, and a job of it that cannot run here would start", of_file(file)));
+        }
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
             let given = d.kind == crate::ready::Ask::Secret && !opened.rules.keys.contains(&d.what) && ((own_door && d.what == crate::action_context::TOKEN) || options.wanted.names.contains(&d.what) || from_stores.iter().any(|(name, ..)| *name == d.what));

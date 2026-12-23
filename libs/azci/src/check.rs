@@ -485,8 +485,8 @@ struct Checker<'a> {
     walked: BTreeMap<(String, String, Option<usize>, String), (usize, usize)>,
     /// How many calls of scripts each job has followed.
     script_calls: BTreeMap<String, usize>,
-    /// The jobs and cells that called a script after the bound: each has one finding for it.
-    scripts_cut: BTreeSet<(String, String)>,
+    /// The steps of the jobs and cells that called a script after the bound: each has one finding for it.
+    scripts_cut: BTreeSet<(String, String, Option<usize>)>,
     /// How many local composite actions each job has opened.
     action_walks: BTreeMap<String, usize>,
     /// The local actions that are being read, the outermost first.
@@ -882,7 +882,7 @@ impl Checker<'_> {
             if *calls == MOST_SCRIPT_CALLS + 1 {
                 self.tell(format!("{}: scripts were called more than {MOST_SCRIPT_CALLS} times: the calls after that stay unread", site.job));
             }
-            if self.scripts_cut.insert((site.job.clone(), site.cell.clone())) {
+            if self.scripts_cut.insert((site.job.clone(), site.cell.clone(), site.step)) {
                 self.add(site, Need::Script, path, Verdict::Unsure, format!("the job calls scripts more than {MOST_SCRIPT_CALLS} times, and this call was not read"));
             }
             return;
