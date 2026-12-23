@@ -22,7 +22,7 @@ use crate::{
     home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     install::default_name,
     machines::{networks_of, remove, How},
-    proxylist::{self, Kept, ProxyList, MAX_LISTS, MAX_PROXIES},
+    proxylist::{self, About, Kept, ProxyList, MAX_LISTS, MAX_PROXIES},
     records::MAX_SIGNATURE_HEX,
     remote::{pick, pick_key, trust_host, Remote, SCRIPT_SECONDS},
     server_program::{Part, Release},
@@ -37,8 +37,8 @@ pub const FOUND_MOST: usize = 16;
 
 /// The longest line of a proxy list that a script hands back: the signature.
 const LIST_LINE_MAX: usize = MAX_SIGNATURE_HEX + 8;
-/// The line before each list in the answer of [`adopt_script`]; no list has such a line.
-const LIST_MARK: &str = "--";
+/// The line before each list in the answer of [`adopt_script`] and [`list_script`]; no list has such a line.
+pub(crate) const LIST_MARK: &str = "--";
 
 /// A program on a server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -202,7 +202,7 @@ done
 echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
 $SUDO ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
 for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
-  echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^serial //p' "$ROOT/proxylist/$F" | head -n 1)"
+  echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^issued //p' "$ROOT/proxylist/$F" | head -n 1)"
 done
 "#,
         privilege = instance.privilege(),
@@ -391,10 +391,8 @@ done
     )
 }
 
-/// The lists in the answer of [`adopt_script`] that `owner` signed. A list says who is in a network and gets its pages, its records in
-/// DNS and its token: the word of a server about itself is worth nothing. One that is no list is left out, and the ones beside it stay.
-fn lists_in(output: &Output, owner: Option<&VerifyKeys>, now: u64) -> Vec<ProxyList> {
-    let Some(owner) = owner else { return Vec::new() };
+/// The texts of the lists in the answer of [`adopt_script`] and [`list_script`], as the server has them.
+fn texts_in(output: &Output) -> Vec<String> {
     let mut texts: Vec<String> = Vec::new();
     for line in values(&output.stdout, "LISTED", LIST_LINE_MAX) {
         if line == LIST_MARK {
@@ -404,7 +402,63 @@ fn lists_in(output: &Output, owner: Option<&VerifyKeys>, now: u64) -> Vec<ProxyL
             text.push('\n');
         }
     }
-    texts.iter().take(MAX_LISTS).filter_map(|text| proxylist::open(owner, text, now).ok()).collect()
+    texts.truncate(MAX_LISTS);
+    texts
+}
+
+/// The script that reads which list of the servers of `network` (a valid name) a server holds.
+#[must_use]
+pub fn list_script(instance: &Instance, network: &str) -> String {
+    format!(
+        r#"set -u
+{privilege}ROOT={root}
+if ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
+F="$ROOT/proxylist/{network}.txt"
+if $SUDO test -f "$F"; then
+  echo 'LISTED={LIST_MARK}'
+  $SUDO sed 's/^/LISTED=/' "$F" | head -n {lines}
+fi
+printf '\nLIST_READ=yes\n'
+"#,
+        privilege = instance.privilege(),
+        root = instance.root_word(),
+        lines = MAX_PROXIES + 5,
+    )
+}
+
+/// What a server of a network holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// No list, or one that says nothing here: it is damaged, or another owner signed it. The server says so when it is given the next one.
+    NoList,
+    List { text: String, list: ProxyList },
+}
+
+/// Asks the server `name` for its list of `network`, and checks it with `owner`, the key of this computer.
+///
+/// # Errors
+///
+/// A server that this computer does not know (2) or that does not answer, and one where no azproxy is.
+pub fn read_list(ssh: &dyn SshTransport, home: &Home, name: &str, network: &str, owner: &VerifyKeys, now: u64) -> Result<Holding, Failure> {
+    let record = home.record(name)?;
+    let (user, host) = split_login(&record.login)?;
+    let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
+    let remote = Remote::new(ssh, target);
+    remote.validate()?;
+    trust_host(ssh, home, host, record.ssh_port, None, &mut |_| false)?;
+    let output = remote.run_ok(&list_script(&record.server()?, network), SCRIPT_SECONDS, "reading the server list")?;
+    if pick(&output, "LIST_READ").is_none() {
+        return Err(Failure::new(exit::FAILED, "list-raw", "its answer was cut short"));
+    }
+    let listed = texts_in(&output).into_iter().find_map(|text| proxylist::open(owner, &text, now).ok().map(|list| (text, list)));
+    Ok(listed.filter(|(_, list)| list.network == network).map_or(Holding::NoList, |(text, list)| Holding::List { text, list }))
+}
+
+/// The lists in the answer of [`adopt_script`] that `owner` signed. A list says who is in a network and gets its pages, its records in
+/// DNS and its token: the word of a server about itself is worth nothing. One that is no list is left out, and the ones beside it stay.
+fn lists_in(output: &Output, owner: Option<&VerifyKeys>, now: u64) -> Vec<ProxyList> {
+    let Some(owner) = owner else { return Vec::new() };
+    texts_in(output).iter().filter_map(|text| proxylist::open(owner, text, now).ok()).collect()
 }
 
 /// Makes the record of a proxy that is on a server already: it is not installed again, and nothing on the server changes. The
@@ -500,7 +554,7 @@ pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
 
 /// Takes the proxy `name` out of the care of this computer: it leaves its networks, so that no page, no record in DNS and no token
 /// goes to it any more, the servers that stay get the list without it, and its record is put away (`removed-proxies`). The server is
-/// not asked and nothing on it changes. Gives the servers that did not get the new list.
+/// not asked and nothing on it changes; the ones that stay are asked for their lists first. Gives the servers that did not get the new list.
 ///
 /// # Errors
 ///
@@ -509,18 +563,19 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
     let record = home.record(name)?;
     let mut missed = Vec::new();
     for network in networks_of(home, name) {
+        let caught = proxylist::catch_up(ssh, home, &network, About::Without(name), now, &mut std::io::sink(), &mut std::io::sink())?;
         let mut members = home.network(&network)?;
         if members.remove(name).map_err(|error| proxy_failure(&error))? {
             home.save_network(&members)?;
         }
-        // a list that was never signed here is known to no server
+        // a list that was never signed is known to no server
         if !members.members.is_empty() && proxylist::saved(home, &network)? != Kept::Nothing {
             // without the key of the network nothing is signed, and no other key is made in its place
             if home.control_keys(false).is_err() {
                 missed.extend(members.members);
                 continue;
             }
-            match proxylist::publish_now(ssh, home, &members) {
+            match proxylist::publish_quietly(ssh, home, &members, caught, &[name]) {
                 Ok(done) => missed.extend(done.failed.into_iter().map(|(server, _)| server)),
                 Err(_) => missed.extend(members.members),
             }

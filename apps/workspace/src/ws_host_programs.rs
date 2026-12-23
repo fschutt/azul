@@ -32,8 +32,8 @@ pub(crate) fn closed(ws: &mut Ws) {
 fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { busy, job } => work(ws, busy, WsJob::Programs(Box::new(job)), out),
-        Out::Sync(network) => {
-            if let Some(job) = crate::ws_host_networks::sync_job(ws, &network) {
+        Out::Sync(network, change) => {
+            if let Some(job) = crate::ws_host_networks::sync_job(ws, &network, change) {
                 work(ws, "azworkspace-busy-network", job, out);
             }
         }
@@ -47,7 +47,7 @@ fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
 fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { job, .. } => out.push(Effect::Job(Box::new(WsJob::Programs(Box::new(job))))),
-        Out::Sync(network) => out.extend(crate::ws_host_networks::sync_job(ws, &network).map(|job| Effect::Job(Box::new(job)))),
+        Out::Sync(network, change) => out.extend(crate::ws_host_networks::sync_job(ws, &network, change).map(|job| Effect::Job(Box::new(job)))),
         Out::OpenNetworks(kind) => crate::ws_host_networks::open_networks(ws, kind),
         Out::Leave(left) => ws.leave(left),
     }

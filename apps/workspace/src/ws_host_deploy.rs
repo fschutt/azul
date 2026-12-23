@@ -3,6 +3,7 @@
 //! [`apply`].
 
 use azul::prelude::*;
+use azworkspace_core::networks::MemberChange;
 
 use crate::{
     ws::{Sheet, Ws},
@@ -30,9 +31,9 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     }
 }
 
-/// The job that makes the machines of a Pages network match the model, then looks at them.
-pub(crate) fn sync_job(ws: &Ws, network: &str) -> Option<WsJob> {
-    ws_deploy::sync_job(&ws.workspace, &ws.services.backends, network).map(|job| WsJob::Pages(Box::new(job)))
+/// The job that carries a change of a Pages network to its machines, then looks at them.
+pub(crate) fn sync_job(ws: &Ws, network: &str, change: MemberChange) -> Option<WsJob> {
+    ws_deploy::sync_job(&ws.workspace, &ws.services.backends, network, change).map(|job| WsJob::Pages(Box::new(job)))
 }
 
 /// The looks that run by themselves: at the folder in the form as soon as it stands there, at the machines once a minute.

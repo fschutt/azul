@@ -12,7 +12,7 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
-    fleet::{newer, FleetBackend, FleetError, Newest, Reach, ServerSeen, Step, TakeOver},
+    fleet::{newer, FleetBackend, FleetError, ListSent, Newest, Reach, ServerSeen, Step, TakeOver},
     mesh::{Machine, UpdateState},
     networks::NetworkKind,
     pages::PagesCtx,
@@ -21,6 +21,7 @@ use azworkspace_core::{
 
 use crate::{
     screen::{self, Facts},
+    ws_changes_ui::day_and_clock,
     ws_lines::{Line, Place},
     ws_mesh::Named,
     ws_sign_out::{Kind, Left},
@@ -271,7 +272,7 @@ pub(crate) enum Answer {
     Found { server: Id, result: Result<TakeOver, FleetError>, at: u64 },
     KeysDeleted(Result<(), FleetError>),
     Forgot(Result<Vec<String>, FleetError>),
-    Listed { network: String, result: Result<(u64, Vec<String>), FleetError>, seen: Looks, at: u64 },
+    Listed { network: String, result: Result<ListSent, FleetError>, seen: Looks, at: u64 },
 }
 
 impl Job {
@@ -327,7 +328,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         Call::Import { folder } => Answer::Taken { server: None, result: backend.import(&folder), at: now() },
         Call::Forget { proxy, host, port } => Answer::Forgot(backend.forget(proxy.as_deref(), &host, port)),
         Call::DeleteKeys { files } => Answer::KeysDeleted(backend.delete_key_files(&files)),
-        Call::Publish { network: _, name, proxies } => Answer::Listed { result: backend.publish_list(&name), network: name, seen: backend.look(&proxies), at: now() },
+        Call::Publish { network: _, name, proxies } => Answer::Listed { result: backend.publish_list(&name, &proxies), network: name, seen: backend.look(&proxies), at: now() },
     }
 }
 
@@ -767,8 +768,20 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
         Answer::Listed { network, result, seen, at } => {
             keep_looks(st, model, seen, at);
             match result {
-                Ok((serial, missed)) if missed.is_empty() => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-list-done").arg("network", network).arg("serial", serial)))),
-                Ok((serial, missed)) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-list-missed").arg("serial", serial).arg("servers", missed.join(", "))))),
+                Ok(ListSent { signed, missed, learned }) => {
+                    let learned = model.learn(NetworkKind::Pages, &network, &learned, f.limits);
+                    if let Some(words) = &learned {
+                        cmds.push(Cmd::Save);
+                        cmds.push(Cmd::Log(at, words.clone()));
+                    }
+                    let (day, clock) = day_and_clock(signed);
+                    let date = format!("{day} {clock}");
+                    cmds.push(Cmd::Notice(Some(if missed.is_empty() {
+                        learned.unwrap_or_else(|| Words::new("azworkspace-fleet-list-done").arg("network", network).arg("date", date))
+                    } else {
+                        Words::new("azworkspace-fleet-list-missed").arg("date", date).arg("servers", missed.join(", "))
+                    })));
+                }
                 Err(error) => failed(&error, at, &mut cmds),
             }
         }

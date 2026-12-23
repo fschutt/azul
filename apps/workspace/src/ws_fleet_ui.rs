@@ -18,6 +18,7 @@ use azworkspace_core::{
 };
 
 use crate::{
+    ws_changes_ui::day_and_clock,
     screen::Facts,
     ws_actions::Act,
     ws_fleet::{group_name, groups, outdated_machines, proxies_of, tally, FleetAct, FleetSheet, FleetUi, Run},
@@ -95,8 +96,9 @@ fn server_row(st: &FleetUi, model: &Workspace, app: &RefAny, network: Option<&Ne
     let mut tags = Vec::new();
     if let Some(Ok(seen)) = seen {
         tags.extend(seen.nodes.iter().map(node_tag));
-        if let Some((_, serial)) = seen.lists.iter().find(|(list, _)| network.is_some_and(|network| *list == network.name)) {
-            tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("serial", Arg::from(*serial as usize))]), GREY));
+        if let Some((_, signed)) = seen.lists.iter().find(|(list, _)| network.is_some_and(|network| *list == network.name)) {
+            let (day, clock) = day_and_clock(*signed);
+            tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("date", Arg::from(format!("{day} {clock}")))]), GREY));
         }
         if seen.runs_apps() {
             tags.push(tag(&t("azworkspace-fleet-runs-apps"), GREEN).with_id(format!("{id}-apps").as_str()));

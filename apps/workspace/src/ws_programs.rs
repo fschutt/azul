@@ -17,7 +17,7 @@ use std::sync::Arc;
 use azworkspace_core::{
     admin_model::Workspace,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program},
-    networks::NetworkKind,
+    networks::{MemberChange, NetworkKind},
     pages::PagesCtx,
     words::Words,
 };
@@ -124,8 +124,8 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
 pub(crate) enum Out {
     /// An install goes to a worker. `busy` is the key of the words the window shows while it runs.
     Job { busy: &'static str, job: Job },
-    /// The machines of this network (of pages) are to be made to match the model: a server joined it.
-    Sync(String),
+    /// This change of a network of pages (its id) goes to its machines: a server joined it.
+    Sync(String, MemberChange),
     /// The networks of a kind are shown.
     OpenNetworks(NetworkKind),
     /// This is not done, and the next sign-in tells it.
@@ -282,8 +282,8 @@ fn join_first_network(model: &mut Workspace, f: &Facts<'_>, plan: &InstallPlan, 
     }
     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
     let id = model.ensure_main_network(&c, kind).ok()?;
-    model.set_network_member(&c, &id, &plan.server, true).ok()?;
-    cmds.push(Cmd::Out(Out::Sync(id.clone())));
+    let joined = model.set_network_member(&c, &id, &plan.server, true).ok()??;
+    cmds.push(Cmd::Out(Out::Sync(id.clone(), MemberChange::Joined(joined))));
     model.network(&id).map(|n| n.name.clone())
 }
 
