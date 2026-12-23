@@ -76,7 +76,7 @@ impl Default for Limits {
             port_first: 20_000,
             port_last: 29_999,
             idle_minutes: 15,
-            connections: 520,
+            connections: 864,
             head_bytes: 16 * 1024,
             read_seconds: 30,
             memory_body_bytes: 1024 * 1024,

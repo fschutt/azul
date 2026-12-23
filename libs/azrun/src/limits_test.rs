@@ -34,5 +34,5 @@ fn the_share_of_a_site_holds_its_queues_and_its_processes() {
     let queue = azlin_sdt::sitemeta_run::RunLimits::default().queue as usize;
     assert!(queue * (crate::forward::PERSONS + 1) + limits.workers <= limits.share_of_a_site(), "{}", limits.share_of_a_site());
     assert!(limits.share_of_a_site() * limits.instances + limits.start_waiting <= limits.connections);
-    assert_eq!(Limits { connections: 2, instances: 4, ..limits }.share_of_a_site(), 1);
+    assert_eq!((limits.share_of_a_site(), Limits { connections: 2, instances: 4, ..limits }.share_of_a_site()), (200, 1));
 }

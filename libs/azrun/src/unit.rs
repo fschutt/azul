@@ -202,7 +202,9 @@ OOMPolicy=continue
 # each one), then the runner, and the proxy last.
 OOMScoreAdjust=200
 Environment={UNIT_ENV}={UNIT_NUMBER}
-TasksMax=2048
+# The threads of the runner, one for each open request, and the ones of the engine in
+# each process of an app, which grow with the processors of the server.
+TasksMax=4096
 KillMode=control-group
 TimeoutStopSec=30
 Restart=on-failure
