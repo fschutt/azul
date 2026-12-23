@@ -7,6 +7,7 @@ use azul_storage::transport::{HttpCall, HttpReply, Method};
 use azworkspace_core::{
     mesh::{Found, JoinRequest, Machines, Removed},
     mesh_fake::FakeMesh,
+    runner_rules::{Rules, RunnerList},
 };
 use serde_json::json;
 use azworkspace_core::secret_stores::Zeroizing;
@@ -266,6 +267,15 @@ impl MeshBackend for Partly {
     }
     fn remove(&self, name: &str, kind: MachineKind) -> Result<Removed, MeshError> {
         self.0.remove(name, kind)
+    }
+    fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
+        self.0.rules()
+    }
+    fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
+        self.0.save_rules(id, was, rules)
+    }
+    fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {
+        self.0.set_agent(id, on)
     }
 }
 

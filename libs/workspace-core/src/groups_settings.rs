@@ -1,10 +1,10 @@
 //! The groups as a signed file in the folder of the drive: written by one computer of the
 //! workspace, read by another, or by the same one after the saved file was lost.
 //!
-//! The file is made like the settings of the runners (`runner_settings`): a plain header, the
+//! The file is a signed document (`signed_doc`): a plain header, the
 //! document as base64, and the signature sets over exactly those bytes, under a domain of its own
-//! so that a signature of one file can never stand for the other. The key is the workspace's
-//! signing key (`runner_publish`), and its public half sits next to the file.
+//! so that a signature of another document can never stand for it. The key is the workspace's
+//! signing key (`signed_doc`), and its public half sits next to the file.
 //!
 //! What the file holds is the saved model of the groups: names, addresses, roles and days. No
 //! secret. Reading it never changes anything. The signature is checked first, then the person sees
@@ -35,8 +35,7 @@ use crate::{
     groups::{GroupAction, GroupCtx, Groups},
     key_store::KeyStore,
     limits::cap_text,
-    runner_publish::{signing_keys, stored_signing_keys, write_whole, PublicKeyFile, KEY_FILE},
-    runner_settings::{open_document, sign_document, SignedSettings, MAX_SETTINGS_BYTES},
+    signed_doc::{open_document, sign_document, signing_keys, stored_signing_keys, write_whole, PublicKeyFile, SignedSettings, KEY_FILE, MAX_SETTINGS_BYTES},
     words::{Outcome, Words},
 };
 
@@ -44,7 +43,7 @@ use crate::{
 pub const GROUPS_FMT: u8 = 1;
 
 /// The domain the signature is made under: it keeps a signature of this document from being used
-/// for anything else, the settings of the runners included.
+/// for anything else.
 pub const GROUPS_DOMAIN: &str = "azlin-groups-settings-v1";
 
 /// The signed groups, in the folder of the drive.

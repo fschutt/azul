@@ -3,13 +3,12 @@
 
 use super::*;
 use crate::{
-    admin_model::{Person, Role, ServerRole},
+    admin_model::{Person, Role},
     runners_sample::sample_with_runners,
     secret_stores::CheckError,
     secret_stores_fake::{account_token, database_token, FakeCheck, FakeStores, NoStores, BUILT_IN_STORE},
 };
 
-const TODAY: u32 = 20_833;
 
 fn key(scope: Scope, name: &str) -> SecretKey {
     SecretKey { store: BUILT_IN_STORE.to_string(), scope, name: name.to_string() }
@@ -426,25 +425,12 @@ fn only_those_who_may_change_the_runners_may_change_secrets() {
 
 // ---- the runners and the names ----
 
-/// The sample with runners, plus the name NPM_TOKEN that the first two runners may see.
+/// The sample with runners, plus the name NPM_TOKEN.
 fn with_npm_token() -> (Workspace, String) {
     let mut ws = sample_with_runners();
     let actor = owner(&ws);
-    let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
-    let id = ws.add_secret(&c, "NPM_TOKEN").expect("a name").id;
-    for server in ws.runner_servers().into_iter().take(2).map(|s| s.id.clone()).collect::<Vec<_>>() {
-        ws.set_secret_access(&c, &server, &id, true).expect("access");
-    }
+    ws.add_secret(&RunnersCtx { actor: &actor, limits: &Limits::default() }, "NPM_TOKEN").expect("a name");
     (ws, actor)
-}
-
-#[test]
-fn the_runners_that_may_see_a_secret_are_found_by_its_name_without_regard_to_case() {
-    let (ws, _) = with_npm_token();
-    assert_eq!(ws.runners_seeing_secret("NPM_TOKEN"), vec!["Build runner 1".to_string(), "Build runner 2".to_string()]);
-    assert_eq!(ws.runners_seeing_secret("npm_token"), vec!["Build runner 1".to_string(), "Build runner 2".to_string()]);
-    assert!(ws.runners_seeing_secret("OTHER_TOKEN").is_empty());
 }
 
 #[test]
@@ -452,14 +438,11 @@ fn a_saved_name_is_put_into_the_list_of_the_runners_once() {
     let mut ws = sample_with_runners();
     let actor = owner(&ws);
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let before = ws.runners.secrets.len();
     assert_eq!(ws.link_secret_name(&c, "NPM_TOKEN"), Ok(true));
     assert_eq!(ws.link_secret_name(&c, "npm_token"), Ok(false), "it is there");
     assert_eq!(ws.runners.secrets.len(), before + 1);
-    let rev = ws.runners.rev;
-    assert_eq!(ws.link_secret_name(&c, "NPM_TOKEN"), Ok(false));
-    assert_eq!(ws.runners.rev, rev, "nothing changed");
 }
 
 // ---- deleting a secret ----
@@ -472,48 +455,33 @@ fn stored() -> FakeStores {
 }
 
 #[test]
-fn the_plan_of_a_delete_lists_the_runners_that_may_see_the_secret() {
-    let (ws, _) = with_npm_token();
-    let fake = stored();
-    let plan = plan_delete(&ws, &fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
-    assert!(plan.last_of_name);
-    assert_eq!(plan.runners, vec!["Build runner 1".to_string(), "Build runner 2".to_string()]);
-}
-
-#[test]
-fn a_delete_takes_the_name_from_every_runner_then_deletes_and_says_how_many_versions_went() {
+fn a_delete_takes_the_name_out_of_the_list_then_deletes_and_says_how_many_versions_went() {
     let (mut ws, actor) = with_npm_token();
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let fake = stored();
-    let plan = plan_delete(&ws, &fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
-    let rev = ws.runners.rev;
+    let plan = plan_delete(&fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
     let ticket = begin_delete(&mut ws, &c, &plan).expect("begun");
     assert!(ws.runners.secrets.iter().all(|s| s.name != "NPM_TOKEN"), "the name is not in the list any more");
-    assert!(ws.runners_seeing_secret("NPM_TOKEN").is_empty());
-    assert!(ws.runners.settings.iter().all(|setting| setting.secrets.iter().all(|id| ws.runners.secret(id).is_some())), "no runner lists an id that is not a name");
-    assert!(ws.runners.rev > rev, "the signed settings change");
     let done = finish_delete(&mut ws, ticket, fake.delete_secret(&org("NPM_TOKEN"))).expect("done");
-    assert_eq!(done, Deleted { key: org("NPM_TOKEN"), versions: 2, runners: 2 });
+    assert_eq!(done, Deleted { key: org("NPM_TOKEN"), versions: 2 });
     assert_eq!(fake.list(BUILT_IN_STORE), Ok(Vec::new()), "it is gone");
-    assert!(ws.runners_seeing_secret("NPM_TOKEN").is_empty());
 }
 
 #[test]
 fn when_the_library_does_not_delete_the_lists_of_the_runners_are_as_they_were() {
     let (mut ws, actor) = with_npm_token();
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let fake = stored();
     fake.fail_once("delete_secret", StoreError::Unreachable);
     let before = ws.runners.clone();
-    let plan = plan_delete(&ws, &fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
+    let plan = plan_delete(&fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
     let ticket = begin_delete(&mut ws, &c, &plan).expect("begun");
     assert_ne!(ws.runners, before, "the lists were changed for the call");
     let refused = finish_delete(&mut ws, ticket, fake.delete_secret(&org("NPM_TOKEN")));
     assert_eq!(words_key(refused), "azworkspace-store-err-unreachable");
-    assert_eq!(ws.runners, before, "every field is back: names, switches, the counter and the revision");
-    assert_eq!(ws.runners_seeing_secret("NPM_TOKEN").len(), 2);
+    assert_eq!(ws.runners, before, "the names and the counter are back");
     assert_eq!(fake.list(BUILT_IN_STORE).expect("list").len(), 1, "the secret is still there");
 }
 
@@ -521,12 +489,12 @@ fn when_the_library_does_not_delete_the_lists_of_the_runners_are_as_they_were() 
 fn a_read_only_store_does_not_delete_and_the_lists_come_back() {
     let (mut ws, actor) = with_npm_token();
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let fake = FakeStores::new();
     fake.connect("Mirror", StoreKind::Libsql, TEAM, Some(database_token(Access::ReadOnly))).expect("connect");
     let secret = SecretKey { store: "Mirror".to_string(), scope: Scope::org(), name: "NPM_TOKEN".to_string() };
     let before = ws.runners.clone();
-    let plan = plan_delete(&ws, &[SecretInfo { name: "NPM_TOKEN".to_string(), scope: Scope::org(), version: 1, created_at: 1 }], &secret);
+    let plan = plan_delete(&[SecretInfo { name: "NPM_TOKEN".to_string(), scope: Scope::org(), version: 1, created_at: 1 }], &secret);
     let ticket = begin_delete(&mut ws, &c, &plan).expect("begun");
     let refused = finish_delete(&mut ws, ticket, fake.delete_secret(&secret));
     assert_eq!(words_key(refused), "azworkspace-store-err-read-only");
@@ -534,34 +502,33 @@ fn a_read_only_store_does_not_delete_and_the_lists_come_back() {
 }
 
 #[test]
-fn a_secret_whose_name_is_also_kept_in_another_scope_leaves_the_runners_alone() {
+fn a_secret_whose_name_is_also_kept_in_another_scope_keeps_the_name_in_the_list() {
     let (mut ws, actor) = with_npm_token();
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let fake = stored();
     fake.put(&key(Scope::of(ScopeKind::Env, "production"), "NPM_TOKEN"), "env-value").expect("put");
     let listed = fake.list(BUILT_IN_STORE).expect("list");
-    let plan = plan_delete(&ws, &listed, &org("NPM_TOKEN"));
+    let plan = plan_delete(&listed, &org("NPM_TOKEN"));
     assert!(!plan.last_of_name, "the environment's secret still has the name");
-    assert!(plan.runners.is_empty(), "nothing changes for a runner");
     let before = ws.runners.clone();
     let ticket = begin_delete(&mut ws, &c, &plan).expect("begun");
     assert_eq!(ws.runners, before);
     let done = finish_delete(&mut ws, ticket, fake.delete_secret(&org("NPM_TOKEN"))).expect("done");
-    assert_eq!((done.versions, done.runners), (2, 0));
-    assert_eq!(ws.runners_seeing_secret("NPM_TOKEN").len(), 2, "they still see the name, now of the environment's secret");
+    assert_eq!(done.versions, 2);
+    assert!(ws.lists_secret("npm_token"), "the name is still of the environment's secret");
 }
 
 #[test]
-fn a_secret_that_no_runner_sees_is_deleted_without_touching_the_lists() {
+fn a_secret_whose_name_is_not_listed_is_deleted_without_touching_the_lists() {
     let mut ws = sample_with_runners();
     let actor = owner(&ws);
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let fake = stored();
     let before = ws.runners.clone();
-    let plan = plan_delete(&ws, &fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
-    assert!(plan.last_of_name && plan.runners.is_empty());
+    let plan = plan_delete(&fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
+    assert!(plan.last_of_name);
     let ticket = begin_delete(&mut ws, &c, &plan).expect("begun");
     assert_eq!(ws.runners, before);
     assert!(finish_delete(&mut ws, ticket, fake.delete_secret(&org("NPM_TOKEN"))).is_ok());
@@ -572,10 +539,10 @@ fn a_person_who_may_not_changes_nothing_and_the_library_is_not_asked() {
     let (mut ws, _) = with_npm_token();
     let actor = member(&ws);
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let fake = stored();
     let before = ws.runners.clone();
-    let plan = plan_delete(&ws, &fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
+    let plan = plan_delete(&fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
     assert_eq!(words_key(begin_delete(&mut ws, &c, &plan)), "azworkspace-kept-not-allowed");
     assert_eq!(ws.runners, before);
     assert_eq!(fake.count("delete_secret"), 0);
@@ -585,10 +552,10 @@ fn a_person_who_may_not_changes_nothing_and_the_library_is_not_asked() {
 fn a_secret_that_was_deleted_meanwhile_is_not_found_and_the_lists_come_back() {
     let (mut ws, actor) = with_npm_token();
     let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
+    let c = RunnersCtx { actor: &actor, limits: &limits };
     let fake = stored();
     let before = ws.runners.clone();
-    let plan = plan_delete(&ws, &fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
+    let plan = plan_delete(&fake.list(BUILT_IN_STORE).expect("list"), &org("NPM_TOKEN"));
     fake.delete_secret(&org("NPM_TOKEN")).expect("somebody else deleted it");
     let ticket = begin_delete(&mut ws, &c, &plan).expect("begun");
     let refused = finish_delete(&mut ws, ticket, fake.delete_secret(&org("NPM_TOKEN")));
@@ -627,46 +594,4 @@ fn a_secret_is_kept_for_a_runner_under_the_name_its_azci_goes_by() {
     for (name, target) in &targets {
         assert!(valid_target(ScopeKind::Runner, target, &caps), "{name}: {target}");
     }
-}
-
-#[test]
-fn a_runner_is_refused_a_secret_until_it_may_see_it() {
-    let mut ws = sample_with_runners();
-    let actor = owner(&ws);
-    let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
-    let (name, target) = ws.runner_targets().remove(0);
-    let not_ticked = Some(Unseen::NotTicked(name));
-    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), not_ticked, "no list names it");
-    let added = ws.add_secret(&c, "GH_TOKEN").expect("a name");
-    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), not_ticked, "a new name is seen by nobody");
-    let server = ws.runner_servers()[0].id.clone();
-    ws.set_secret_access(&c, &server, &added.id, true).expect("access");
-    assert_eq!(ws.runner_refused(&target, "gh_token"), None);
-    assert_eq!(ws.runner_refused(LOCAL_RUNNER, "OTHER"), None, "this computer");
-    assert_eq!(ws.runner_refused(LOCAL_RUNNER, "GH_TOKEN"), None, "this computer");
-}
-
-#[test]
-fn a_machine_that_is_no_runner_gets_nothing_the_workspace_decides_about() {
-    let mut ws = sample_with_runners();
-    let actor = owner(&ws);
-    let limits = Limits::default();
-    let c = RunnersCtx { actor: &actor, today: TODAY, limits: &limits };
-    let (_, target) = ws.runner_targets().remove(0);
-    let added = ws.add_secret(&c, "GH_TOKEN").expect("a name");
-    let server = ws.runner_servers()[0].id.clone();
-    ws.set_secret_access(&c, &server, &added.id, true).expect("access");
-    // the runner may see it; the same runner under another name of the network, and a machine of the terminal, may not
-    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), None);
-    for other in [format!("{target}-2"), "a-machine-of-the-terminal".to_string()] {
-        assert_eq!(ws.runner_refused(&other, "GH_TOKEN"), Some(Unseen::NoRunner), "{other}");
-        assert_eq!(ws.runner_refused(&other, "NOT_IN_THE_LIST"), Some(Unseen::NoRunner), "{other}");
-    }
-    // the last runner is gone: the names the workspace has are still its to decide
-    for server in &mut ws.servers {
-        server.roles.retain(|role| *role != ServerRole::Runner);
-    }
-    assert_eq!(ws.runner_refused(&target, "GH_TOKEN"), Some(Unseen::NoRunner));
-    assert_eq!(ws.runner_refused(&target, "NOT_IN_THE_LIST"), None, "neither the machine nor the secret is of this workspace");
 }
