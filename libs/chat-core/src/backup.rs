@@ -6,15 +6,18 @@
 //! ```
 //!
 //! Each device writes its own folder only, so two devices never write the same file and a sync tool has no conflict to
-//! solve. A segment is written once, unless the folder is not known to be under this key ([`Backup::already`]). The history key is one secret per person (kept in the drive's vault and in the
+//! solve. A segment is written once, unless the folder is not known to be under this key ([`Backup::already`]). The index is written over,
+//! with what the one before listed and this device neither has nor let go ([`Index::take_back`]): a device that lost its data does not take
+//! the last list of its conversations away. The history key is one secret per person (kept in the drive's vault and in the
 //! devices' keyrings), so a new device that has it reads every device's folders: `restore` lists all writer folders
 //! and takes every id once. Without a drive nothing here runs and the chat works as before.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use azul_crypto::header::HeaderError;
 use azul_crypto::rng::{OsRng, Rng};
-use azul_crypto::Secret;
+use azul_crypto::{CryptoError, Secret};
 use azul_storage::{Drive, DriveError, ListRequest};
 
 use crate::record::Record;
@@ -145,6 +148,8 @@ pub struct Pushed {
     pub segments: usize,
     /// Segments of the store that were on the drive already.
     pub there: usize,
+    /// Segments of the store that do not read here: they are in no copy.
+    pub unread: usize,
 }
 
 /// What this device's folder in the drive holds from earlier copies.
@@ -165,17 +170,71 @@ pub struct Found {
     pub index: Index,
     /// The conversations, each with every record once, oldest first.
     pub rooms: Vec<(String, Vec<Record>)>,
-    /// Pieces of the devices under this key that did not open or read (a cut upload).
+    /// What the devices under this key let go: a conversation of these is missing in the index on purpose.
+    pub gone: BTreeSet<String>,
+    /// Devices this key opens something of.
+    pub opened: usize,
+    /// Pieces that did not read or are damaged (a cut upload).
     pub skipped: usize,
+    /// Pieces that a newer version wrote.
+    pub newer: usize,
     /// Devices of which this key opens nothing: another person's, or under a key of before.
     pub others: usize,
 }
 
-/// How many pieces of a device opened, and how many did not.
+/// What the pieces of a device were.
 #[derive(Debug, Default, Clone, Copy)]
 struct Tally {
     opened: usize,
-    skipped: usize,
+    damaged: usize,
+    newer: usize,
+    /// Under another key.
+    foreign: usize,
+}
+
+/// Why a piece gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shut {
+    OtherKey,
+    Newer,
+    Damaged,
+}
+
+impl From<&SealError> for Shut {
+    fn from(e: &SealError) -> Shut {
+        match e {
+            SealError::OtherKey => Shut::OtherKey,
+            SealError::Header(HeaderError::TooNew { .. } | HeaderError::UnknownSuite(_)) | SealError::Crypto(CryptoError::UnknownSuite(_)) => Shut::Newer,
+            SealError::Header(_) | SealError::Crypto(_) | SealError::NoSuite => Shut::Damaged,
+        }
+    }
+}
+
+impl From<&StoreError> for Shut {
+    fn from(e: &StoreError) -> Shut {
+        match e {
+            StoreError::Seal(e) => Shut::from(e),
+            StoreError::BadName(_) | StoreError::Io(_) | StoreError::Json(_) => Shut::Damaged,
+        }
+    }
+}
+
+impl Tally {
+    fn shut(&mut self, why: Shut) {
+        match why {
+            Shut::OtherKey => self.foreign += 1,
+            Shut::Newer => self.newer += 1,
+            Shut::Damaged => self.damaged += 1,
+        }
+    }
+}
+
+/// This device's own index in the drive.
+enum OwnIndex {
+    None,
+    /// It does not open: another key, or damage.
+    Shut,
+    Here(Index),
 }
 
 /// The backup of one device into one drive.
@@ -231,20 +290,29 @@ impl<'a> Backup<'a> {
         format!("{ROOT}/spaces/{}.sealed", self.writer)
     }
 
-    /// Under which key this device's folder is: its index is written last, so one that opens speaks for the segments.
-    pub fn already(&self) -> Result<Already, BackupError> {
+    fn own_index(&self) -> Result<OwnIndex, BackupError> {
         match self.drive.get(&self.index_key()) {
-            Ok(bytes) => Ok(match seal::open(&self.key, &format!("{ROOT}/spaces/{}", self.writer), &bytes) {
-                Ok(_) => Already::Ours,
-                Err(_) => Already::Unproven,
-            }),
-            Err(DriveError::NotFound { .. }) => Ok(Already::Unproven),
+            Ok(bytes) => Ok(self.open_index(&self.writer, &bytes).map_or(OwnIndex::Shut, OwnIndex::Here)),
+            Err(DriveError::NotFound { .. }) => Ok(OwnIndex::None),
             Err(e) => Err(drive(e)),
         }
     }
 
+    fn open_index(&self, writer: &str, bytes: &[u8]) -> Result<Index, StoreError> {
+        let json = seal::open(&self.key, &format!("{ROOT}/spaces/{writer}"), bytes)?;
+        serde_json::from_slice(&json).map_err(|e| StoreError::Json(e.to_string()))
+    }
+
+    /// Under which key this device's folder is: its index is written last, so one that opens speaks for the segments.
+    pub fn already(&self) -> Result<Already, BackupError> {
+        Ok(match self.own_index()? {
+            OwnIndex::Here(_) => Already::Ours,
+            OwnIndex::None | OwnIndex::Shut => Already::Unproven,
+        })
+    }
+
     /// Copies the segments of `room` this device wrote that the drive does not have yet. Each is read from the store, and
-    /// sealed again under the history key.
+    /// sealed again under the history key. One that does not read is counted and passed over.
     pub fn push_room(&self, store: &Store, room: &str, already: Already) -> Result<Pushed, BackupError> {
         if !is_room_name(room) {
             return Err(BackupError::Store(StoreError::BadName(room.to_string())));
@@ -259,7 +327,10 @@ impl<'a> Backup<'a> {
                 out.there += 1;
                 continue;
             }
-            let records = store.read_own_segment(room, seq)?;
+            let Ok(records) = store.read_own_segment(room, seq) else {
+                out.unread += 1;
+                continue;
+            };
             let context = segment_context(room, &self.writer, seq);
             let bytes = encode_segment(&self.key, &context, &records)?;
             self.drive.put(&self.key_of(room, &self.writer, seq), &bytes).map_err(drive)?;
@@ -268,9 +339,14 @@ impl<'a> Backup<'a> {
         Ok(out)
     }
 
-    /// The device's index of spaces, sealed, into the drive.
+    /// The device's index of spaces, sealed, into the drive, with what the one there lists and `index` has lost.
     pub fn push_index(&self, index: &Index) -> Result<(), BackupError> {
-        let json = serde_json::to_vec(index).map_err(|e| BackupError::Store(StoreError::Json(e.to_string())))?;
+        let mut whole = index.clone();
+        match self.own_index()? {
+            OwnIndex::Here(before) => whole.take_back(&before),
+            OwnIndex::None | OwnIndex::Shut => {}
+        }
+        let json = serde_json::to_vec(&whole).map_err(|e| BackupError::Store(StoreError::Json(e.to_string())))?;
         let bytes = seal::seal(&self.key, &format!("{ROOT}/spaces/{}", self.writer), &json)?;
         self.drive.put(&self.index_key(), &bytes).map_err(drive)
     }
@@ -278,7 +354,8 @@ impl<'a> Backup<'a> {
     /// Everything in the drive that this key opens, from every device's folder.
     pub fn restore(&self) -> Result<Found, BackupError> {
         let mut devices: BTreeMap<String, Tally> = BTreeMap::new();
-        let mut found = Found { index: self.read_indexes(&mut devices)?, ..Found::default() };
+        let mut found = Found::default();
+        self.read_indexes(&mut devices, &mut found)?;
         let (folders, _) = self.names_in(&format!("{ROOT}/"))?;
         let mut rooms: Vec<String> = folders.into_iter().filter(|f| is_room_name(f)).collect();
         rooms.sort();
@@ -287,9 +364,12 @@ impl<'a> Backup<'a> {
             found.rooms.push((room, records));
         }
         for device in devices.values() {
+            found.skipped += device.damaged;
+            found.newer += device.newer;
             if device.opened > 0 {
-                found.skipped += device.skipped;
-            } else {
+                found.opened += 1;
+                found.skipped += device.foreign;
+            } else if device.foreign > 0 {
                 found.others += 1;
             }
         }
@@ -304,37 +384,43 @@ impl<'a> Backup<'a> {
             let mut seqs: Vec<u64> = files.iter().filter_map(|n| segment_seq(n)).collect();
             seqs.sort_unstable();
             for seq in seqs {
-                let bytes = self.drive.get(&self.key_of(room, writer, seq)).map_err(drive)?;
                 let device = devices.entry(writer.clone()).or_default();
+                // one piece that does not read is no reason to give the rest up
+                let Ok(bytes) = self.drive.get(&self.key_of(room, writer, seq)) else {
+                    device.shut(Shut::Damaged);
+                    continue;
+                };
                 match decode_segment(&self.key, &segment_context(room, writer, seq), &bytes) {
                     Ok(records) => {
                         device.opened += 1;
                         parts.push(records);
                     }
-                    Err(_) => device.skipped += 1,
+                    Err(e) => device.shut(Shut::from(&e)),
                 }
             }
         }
         Ok(merged(parts))
     }
 
-    fn read_indexes(&self, devices: &mut BTreeMap<String, Tally>) -> Result<Index, BackupError> {
+    fn read_indexes(&self, devices: &mut BTreeMap<String, Tally>, found: &mut Found) -> Result<(), BackupError> {
         let (_, files) = self.names_in(&format!("{ROOT}/spaces/"))?;
-        let mut index = Index::default();
         for file in files {
             let Some(writer) = file.strip_suffix(".sealed").filter(|w| is_writer_name(w)) else { continue };
-            let bytes = self.drive.get(&format!("{ROOT}/spaces/{file}")).map_err(drive)?;
             let device = devices.entry(writer.to_string()).or_default();
-            let read = seal::open(&self.key, &format!("{ROOT}/spaces/{writer}"), &bytes).ok().and_then(|json| serde_json::from_slice::<Index>(&json).ok());
-            match read {
-                Some(theirs) => {
+            let Ok(bytes) = self.drive.get(&format!("{ROOT}/spaces/{file}")) else {
+                device.shut(Shut::Damaged);
+                continue;
+            };
+            match self.open_index(writer, &bytes) {
+                Ok(theirs) => {
                     device.opened += 1;
-                    index.merge(&theirs);
+                    found.index.merge(&theirs);
+                    found.gone.extend(theirs.gone);
                 }
-                None => device.skipped += 1,
+                Err(e) => device.shut(Shut::from(&e)),
             }
         }
-        Ok(index)
+        Ok(())
     }
 }
 
