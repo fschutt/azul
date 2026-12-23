@@ -1,5 +1,5 @@
 //! The connection of a phone that has no network layer yet: it never finds a Mac and says so instead of pretending to. The
-//! screens run on it as they run on the real client (the same [`PhoneApi`]); "Try it without a Mac" is the way to see the rest.
+//! screens run on it as they run on the real client (the same [`PhoneApi`]); "Try without Mac" is the way to see the rest.
 
 use azul_review_link::frame::{ButtonSet, Focus, Phase};
 use azul_review_link::limits::Capped;

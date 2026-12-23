@@ -246,11 +246,11 @@ iroh = true
 e2e = true   # the QA variant too (with the debug server the press of its keys can be scripted): the iroh twin of the QA library
 e2e_lib = "mobile-e2e-iroh"
 needs = ["AzReview on a Mac in the same network (the first build has a demo mode without one)"]
-# The first build has no network layer: its first screen offers "Try it without a Mac" (a stand-in Mac inside the
+# The first build has no network layer: its first screen offers "Try without Mac" (a stand-in Mac inside the
 # app); the boot test presses it (by its accessibility name) and looks again: the remote must come up, no crash.
 [app.smoke]
 expect = "Connect to AzReview"
-tap = "Try it without a Mac"
+tap = "Try without Mac"
 # After the press the REMOTE is on: its header names the pretend Mac ("Demo Mac", with its latency), and the pairing screen is gone.
 # (The names of the keys, from the companion's own screens: "Remote" and "Files" in the tab bar, "Settings", the quick buttons "Tone",
 # "Explain", "Shorter" and "Doc"; "Demo Mac" is the safest single text.)

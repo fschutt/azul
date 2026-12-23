@@ -1107,7 +1107,7 @@ class SmokeLogCheckTest(unittest.TestCase):
 
     def test_a_log_with_the_line_and_without_the_bind_passes(self):
         wanted = self.wanted(demo_apps.load())
-        passed, reason = smoke_verdict.judge(self.facts(wanted, "I azul: " + self.NO_MAC + "\nI azul: tap Try it without a Mac\n"))
+        passed, reason = smoke_verdict.judge(self.facts(wanted, "I azul: " + self.NO_MAC + "\nI azul: tap Try without Mac\n"))
         self.assertTrue(passed, reason)
 
     def test_the_bind_that_comes_back_fails_the_boot_test(self):
@@ -2598,7 +2598,7 @@ class AfterTapTest(unittest.TestCase):
     BASE = {"alive": True, "alive_after": True, "screen_nonblank": True, "home_similarity": 0.2, "differs_from_home": True}
 
     def tap(self, **kw):
-        return {**self.BASE, "tap": {"label": "Try it without a Mac", "alive": True, "fatal": None, "changed_screen": True, **kw}}
+        return {**self.BASE, "tap": {"label": "Try without Mac", "alive": True, "fatal": None, "changed_screen": True, **kw}}
 
     def test_the_remote_is_there_and_the_pairing_screen_is_gone(self):
         facts = self.tap(after_found={"Demo Mac": True}, after_present={"Connect to AzReview": False})
@@ -2607,7 +2607,7 @@ class AfterTapTest(unittest.TestCase):
     def test_a_text_that_does_not_come_up_fails_the_app_and_says_which(self):
         passed, reason = smoke_verdict.judge(self.tap(after_found={"Demo Mac": False}, after_present={"Connect to AzReview": False}))
         self.assertFalse(passed)
-        self.assertIn('"Try it without a Mac"', reason)
+        self.assertIn('"Try without Mac"', reason)
         self.assertIn('"Demo Mac"', reason)
         self.assertIn("does not show", reason)
 

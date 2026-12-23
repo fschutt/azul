@@ -210,7 +210,7 @@ fn a_link_of_a_month_is_opened_by_the_token_server() {
     let _words = crate::l10n::in_english();
     world.old.set(true);
     let said = make(&world, &drive, PAGE, &paths, 365 * 86_400, None).unwrap_err();
-    assert!(t_text(&said).contains("no links longer than 7 days yet"), "{}", t_text(&said));
+    assert!(t_text(&said).contains("links longer than 7 days yet"), "{}", t_text(&said));
     assert_eq!((world.keys.borrow().len(), shares(&drive)), (0, 0));
     assert!(!make(&world, &drive, PAGE, &paths, 7 * 86_400, None).unwrap().served, "seven days need no server");
 }

@@ -46,7 +46,7 @@ const HELP: &str = "companion_sim: the AzReview phone companion in a window\n\
   --list-scenes                         the scenes and what they show\n";
 
 /// The phone's app: the screens in the shape the phone is held, on the connection to AzReview over the local network (what the phone
-/// keeps, and the client over azul's iroh endpoint: [`net`]). "Try it without a Mac" shows the rest of the screens. Runs until the app
+/// keeps, and the client over azul's iroh endpoint: [`net`]). "Try without Mac" shows the rest of the screens. Runs until the app
 /// is closed.
 pub fn start() {
     let mut config = AppConfig::create();
