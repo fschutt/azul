@@ -37,6 +37,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_jobs::{self, Next, WsJob, WsResult},
     ws_nav::Section,
+    ws_sign_out::Kind,
 };
 
 /// The list of programs the repository pins: one entry of `azdrive` for each CPU, with its address
@@ -395,6 +396,17 @@ pub(crate) enum Job {
     Back(Box<crate::ws_mail_back::BackJob>),
     /// The mail server and the mailboxes, into the drive for the AzMail of the team.
     Tell(Box<crate::ws_team_mail::TellJob>),
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            // every look at the copy makes the settings for the team anew
+            Job::Tell(_) => Kind::Looks,
+            Job::Steps(_) | Job::Key(_) | Job::Back(_) => Kind::Changes,
+        }
+    }
 }
 
 /// What a piece of work found.

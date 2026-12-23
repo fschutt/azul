@@ -332,6 +332,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.claim();
         ws.drafts.recovery_code.clear();
         ws.accounts_ui = crate::ws_accounts::AccountsUi::default();
+        ws.tell_left();
     } else {
         // the page holds no key between two presses
         ws.close_keyring();

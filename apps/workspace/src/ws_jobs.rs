@@ -46,8 +46,10 @@ use azworkspace_core::{
 
 use crate::{
     ws::{DriftLook, MailTest, Releases, Services, Sheet, VersionsLook, Ws},
+    ws_claims::{self, Claim, Word},
     ws_keystore::KeyringKeys,
     ws_onboard::Quick,
+    ws_sign_out,
 };
 
 /// One piece of work.
@@ -175,17 +177,6 @@ pub(crate) enum WsJob {
 }
 
 impl WsJob {
-    /// Whether the job only writes down what a server was told just now (the relay of a domain, a ticket that was sent). It needs no key
-    /// and asks nobody, so it runs also when somebody signed out in the meantime: without it the file would say something else than
-    /// the server does.
-    pub(crate) fn only_writes(&self) -> bool {
-        match self {
-            WsJob::Save { .. } => true,
-            WsJob::Mail(job) => job.only_writes(),
-            _ => false,
-        }
-    }
-
     /// What the job is, for a log and a test: it never holds a secret.
     pub(crate) fn name(&self) -> &'static str {
         match self {
@@ -1345,24 +1336,11 @@ extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: Thre
     say(result, ws_claims::at_the_end(claim));
 }
 
-/// Somebody signed out while the work ran: what it found is kept and written down, and nothing else follows it.
-fn hold_back(ws: &mut Ws, next: &mut Next) {
-    if next.jobs.iter().any(|job| matches!(job, WsJob::Fleet(job) if job.changes())) {
-        ws.fleet_ui.never_began();
-    }
-    // a sign-in and the removal of an account go on: the second read, which lets the system ask the person, follows the first one's answer
-    next.jobs.retain(|job| job.only_writes() || matches!(job, WsJob::Login(_) | WsJob::Account(_)));
-    next.open_urls.clear();
-    next.copy.clear();
-    next.act = None;
-    ws.let_go();
-}
-
-/// Puts an answer into the window, and says what follows it: behind the page that signs in only what may follow there ([`hold_back`]).
+/// Puts an answer into the window, and says what follows it: behind the page that signs in only what may follow there ([`ws_sign_out::hold_back`]).
 pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
     let mut next = apply(ws, result);
     if ws.login.shown() {
-        hold_back(ws, &mut next);
+        ws_sign_out::hold_back(ws, &mut next);
     }
     next
 }
@@ -1414,6 +1392,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     };
     let m = &mut *guard;
     let next = heard(&mut m.ws, said);
+    let _counted = m.ws.recount(&next.jobs);
     let save = if next.save { m.ws.take_save() } else { None };
     let limits = m.ws.limits.clone();
     let alerts = std::mem::take(&mut m.ws.monitor.to_notify);

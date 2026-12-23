@@ -813,6 +813,8 @@ pub(crate) struct Ws {
     pub(crate) running: usize,
     /// One claim for each of them that is on its thread.
     pub(crate) claims: crate::ws_claims::Claims,
+    /// What a sign-out ended before it was done, until somebody signs in.
+    pub(crate) left_off: Vec<crate::ws_sign_out::Left>,
     /// One of them changes something: a window that closes now would stop it in the middle.
     pub(crate) holds: bool,
     /// The last thing to tell the user, in words.
@@ -985,6 +987,9 @@ impl Ws {
     /// Nobody is signed in any more: the keyring is closed for everything that still runs, and what was typed or shown of a
     /// secret is gone.
     pub(crate) fn lock(&mut self) {
+        if self.connect_ui.is_going() {
+            self.leave(crate::ws_sign_out::Left::Page);
+        }
         self.close_sheet();
         self.drafts = Drafts::default();
         self.field = Field::None;
@@ -1127,6 +1132,7 @@ impl Ws {
             busy: None,
             running: 0,
             claims: crate::ws_claims::Claims::default(),
+            left_off: Vec::new(),
             holds: false,
             notice: None,
             updates_ready: 0,

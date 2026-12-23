@@ -34,6 +34,7 @@ use crate::{
     ws::{Services, Sheet, Ws},
     ws_actions::{work, Act, Effect},
     ws_jobs::{self, Next, WsJob},
+    ws_sign_out::Kind,
     ws_upgrade_sheets::UpSheet,
 };
 
@@ -237,6 +238,16 @@ pub(crate) enum Job {
     Look { server: String, target: Target, services: Services },
     /// Do `plan`. The one call that changes the server; it is never repeated by the app.
     Run { plan: Plan, server: String, target: Target, domain: String, release: Release, services: Services },
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Job::Look { .. } => Kind::Looks,
+            Job::Run { .. } => Kind::Changes,
+        }
+    }
 }
 
 /// What a job found.

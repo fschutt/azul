@@ -13,6 +13,7 @@ use crate::{
     ws_requests::{self, Out, RequestsAct},
     ws_requests_ui,
     ws_requests_work::{Answer, Work, World},
+    ws_sign_out::Kind,
 };
 
 /// A job of the requests.
@@ -20,6 +21,16 @@ use crate::{
 pub(crate) struct Job {
     world: World,
     work: Work,
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.work {
+            Work::Look | Work::Read { .. } => Kind::Looks,
+            Work::Take { .. } | Work::Stop | Work::Answer { .. } | Work::Place { .. } | Work::AskAgain { .. } => Kind::Changes,
+        }
+    }
 }
 
 /// Runs `job`. Blocking: a worker calls it.

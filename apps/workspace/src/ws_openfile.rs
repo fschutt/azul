@@ -17,7 +17,10 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::screen::{self, Facts};
+use crate::{
+    screen::{self, Facts},
+    ws_sign_out::Kind,
+};
 
 /// How often the files of the pages are looked at on the disk, in seconds.
 pub(crate) const STAMP_EVERY_SECS: u64 = 10;
@@ -90,6 +93,14 @@ impl Job {
         match &self.call {
             Call::Stamps { .. } => true,
             Call::Read { .. } | Call::Push { .. } => false,
+        }
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Read { .. } | Call::Stamps { .. } => Kind::Looks,
+            Call::Push { .. } => Kind::Changes,
         }
     }
 }

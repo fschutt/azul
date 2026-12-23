@@ -38,6 +38,7 @@ use crate::{
     ws_actions::{work, Act, Effect},
     ws_jobs::{Next, WsJob},
     ws_move_dns_sheets::MoveSheet,
+    ws_sign_out::Kind,
 };
 
 /// The name of the entry of the key store that holds the Cloudflare key of the moves.
@@ -292,6 +293,17 @@ pub(crate) enum Job {
     Verify { session: Box<MoveSession>, dir: std::path::PathBuf, services: Services },
     /// Keep the saved state.
     Keep { session: Box<MoveSession>, dir: std::path::PathBuf, services: Services },
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            Job::Keep { .. } => Kind::Writes,
+            Job::Open { .. } | Job::Refresh { .. } | Job::Look { .. } | Job::Verify { .. } => Kind::Looks,
+            Job::Start { .. } | Job::Key { .. } | Job::Paste { .. } | Job::Copy { .. } => Kind::Changes,
+        }
+    }
 }
 
 /// What a job found.

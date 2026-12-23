@@ -24,6 +24,7 @@ use crate::{
     ws_groups::GroupSheet,
     ws_jobs::{Next, WsJob},
     ws_keystore::KeyringKeys,
+    ws_sign_out::Kind,
 };
 
 /// A button of the card and of the sheet.
@@ -130,6 +131,16 @@ pub(crate) struct Job {
     pub(crate) task: Task,
     pub(crate) folder: PathBuf,
     pub(crate) keyring: Arc<dyn KeyringStore>,
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.task {
+            Task::Read => Kind::Looks,
+            Task::Write(_) => Kind::Changes,
+        }
+    }
 }
 
 /// What the work found.

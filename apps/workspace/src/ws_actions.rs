@@ -1530,6 +1530,9 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         if signed_out_by_time(ws) || crate::ws_host_login::tick(ws, std::time::Instant::now()) {
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
+        if ws.services.is_real() && ws.miss_lost_work(now()) == crate::ws_claims::Counted::Lost {
+            return TimerCallbackReturn::continue_and_refresh_dom();
+        }
         // what is not on the disk is tried again, whoever sits there
         let save = if crate::ws_access::save_due(ws, now()) { ws.take_save() } else { None };
         if save.is_none() && nobody_acts(ws) {

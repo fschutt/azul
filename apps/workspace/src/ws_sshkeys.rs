@@ -26,6 +26,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
+    ws_sign_out::Kind,
 };
 
 /// What the window holds of the SSH keys.
@@ -109,6 +110,16 @@ pub(crate) enum SshJob {
     /// Takes the line of `old` off `server`, signed in with `keep`, then forgets `old`.
     RemoveClassical { server: String, target: Target, old: KeyRef, keep: KeyRef, services: Services, keyring: Option<Arc<dyn KeyringStore>> },
     Agent(Box<crate::ws_sshagent::AgentJob>),
+}
+
+impl SshJob {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            SshJob::Audit { .. } => Kind::Looks,
+            SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } | SshJob::Agent(_) => Kind::Changes,
+        }
+    }
 }
 
 /// What the work came to.

@@ -201,8 +201,9 @@ impl Ws {
         Some(claim)
     }
 
-    /// The count is what the claims say, and `coming` jobs that start next.
-    pub(crate) fn recount(&mut self, coming: usize) -> Counted {
+    /// The count is what the claims say, and the jobs of `coming`, which start next.
+    pub(crate) fn recount(&mut self, coming: &[WsJob]) -> Counted {
+        let coming = coming.iter().filter(|job| !matches!(waits(job), Waits::Not)).count();
         let said = std::mem::replace(&mut self.running, self.claims.count() + coming);
         self.is_free();
         match self.running.cmp(&said) {
@@ -214,7 +215,7 @@ impl Ws {
 
     /// A step of the timer: work that ended without a word is told, and the buttons work again.
     pub(crate) fn miss_lost_work(&mut self, now: u64) -> Counted {
-        let counted = self.recount(0);
+        let counted = self.recount(&[]);
         match counted {
             Counted::Lost => {
                 let words = Words::new("azworkspace-work-lost");
