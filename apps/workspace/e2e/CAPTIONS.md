@@ -358,6 +358,14 @@ What lies over the Pages section on a desktop window (1280 x 800, flora), as dia
 9. Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only
 10. Add a web server: the form of a server with Web pages chosen, its name and address in it
 
+## workspace_desktop_deploy_folder
+
+Deploy to AzPages of AzDrive on a desktop window (1280 x 800, flora), as dialogs: the folder that was sent, the page it goes to, a page of its own, and a WordPress that is not set up yet.
+
+1. A folder from AzDrive: the pages that can take it, and New page
+2. New page for the folder: a name and an address
+3. The folder of a WordPress that is not set up yet: its title, address and admin
+
 ## workspace_desktop_first_setup
 
 The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
@@ -705,6 +713,14 @@ What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flor
 8. The versions of a page, newest first: the live one is marked, the others have Make live
 9. Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only
 10. Add a web server: the form of a server with Web pages chosen, its name and address in it
+
+## workspace_phone_deploy_folder
+
+Deploy to AzPages of AzDrive on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the folder that was sent, the page it goes to, a page of its own, and a WordPress that is not set up yet.
+
+1. A folder from AzDrive: the pages that can take it, and New page
+2. New page for the folder: a name and an address
+3. The folder of a WordPress that is not set up yet: its title, address and admin
 
 ## workspace_phone_first_setup
 

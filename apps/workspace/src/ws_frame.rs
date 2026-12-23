@@ -82,7 +82,7 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(content);
-    if let Some(line) = not_saved(ws, None).filter(|_| ws.onboarding_open) {
+    for line in below_setup(ws) {
         column.add_child(line);
     }
     if !ws.phone {
@@ -95,6 +95,15 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
         column.add_child(modal);
     }
     held(m, app, column)
+}
+
+/// What stands below the first setup: work that could not be saved, and what another program sent, which opens after the setup.
+fn below_setup(ws: &Ws) -> Vec<Dom> {
+    if !ws.onboarding_open {
+        return vec![];
+    }
+    let waits = crate::ws_waiting::line(ws).map(|line| pieces::block("padding: 8px 16px; flex-shrink: 0;", line));
+    not_saved(ws, None).into_iter().chain(waits).collect()
 }
 
 /// The body of the window. On a desktop the question before it closes stands around it, also while the sign-in is shown: work that was

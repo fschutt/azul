@@ -33,6 +33,9 @@ static SCENES: &[&str] = &[
     "net-pages",
     "net-page-detail",
     "net-sheet-deploy",
+    "net-sheet-folder-pages",
+    "net-sheet-folder-new",
+    "net-sheet-folder-wordpress",
     "net-sheet-rollout",
     "net-sheet-rollback",
     "net-sheet-preview",
@@ -46,6 +49,12 @@ static SCENES: &[&str] = &[
     "net-runners",
     "net-sheet-request",
 ];
+
+/// The folder of a website that AzDrive sends in the scenes.
+const FOLDER: &str = "/home/anna/Sites/Garden shop";
+
+/// The folder of a WordPress that is not set up yet: the stand-in servers know it by the word in its name.
+const WORDPRESS: &str = "/home/anna/Sites/garden-wordpress";
 
 /// Whether `name` is one of them.
 pub(crate) fn is_scene(name: &str) -> bool {
@@ -109,6 +118,21 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.pages_ui.page = Some(id.clone());
             open(ws, DeploySheet::Deploy { page: id });
             ws.deploy_ui.drafts.path = "./site".to_string();
+        }
+        // a folder that AzDrive sent: which page it goes to, a page of its own, and a WordPress that is not set up yet
+        "net-sheet-folder-pages" => {
+            start(ws, Section::Pages, 0);
+            press(ws, Act::Deploy(DeployAct::Folder(FOLDER.to_string())));
+        }
+        "net-sheet-folder-new" => {
+            start(ws, Section::Pages, 0);
+            press(ws, Act::Deploy(DeployAct::Folder(FOLDER.to_string())));
+            press(ws, Act::Deploy(DeployAct::NewPage(FOLDER.to_string())));
+        }
+        "net-sheet-folder-wordpress" => {
+            start(ws, Section::Pages, 0);
+            press(ws, Act::Deploy(DeployAct::Folder(WORDPRESS.to_string())));
+            press(ws, Act::Deploy(DeployAct::NewPage(WORDPRESS.to_string())));
         }
         "net-sheet-rollout" => {
             start(ws, Section::Pages, 0);
