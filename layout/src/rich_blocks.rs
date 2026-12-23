@@ -47,6 +47,24 @@ enum InlineNode {
     Break,
 }
 
+/// `block`, a copy of a block's element, becomes the element of one more block after it: an id names one block, and
+/// after a heading comes a paragraph.
+#[cfg(feature = "a11y")]
+pub(crate) fn make_one_more_like(block: &mut NodeData) {
+    use azul_core::dom::IdOrClass;
+
+    let names = block.get_ids_and_classes();
+    let classes: Vec<IdOrClass> =
+        names.as_ref().iter().filter(|name| matches!(name, IdOrClass::Class(_))).cloned().collect();
+    block.set_ids_and_classes(classes.into());
+    if matches!(
+        block.get_node_type(),
+        NodeType::H1 | NodeType::H2 | NodeType::H3 | NodeType::H4 | NodeType::H5 | NodeType::H6
+    ) {
+        block.set_node_type(NodeType::P);
+    }
+}
+
 /// Where a position stands in an [`InlineTree`]: inside a text node (the
 /// child-index path to it and the byte in it), or between the children of
 /// an element (the path to the element and the child index).
