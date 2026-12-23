@@ -142,6 +142,34 @@ impl Page {
         let (paused, answered) = self.paused_on();
         paused > 0 && paused == answered
     }
+
+    /// A page that nothing serves yet.
+    pub(crate) fn named(id: &str, name: &str, mode: PageMode) -> Page {
+        Page {
+            id: id.to_string(),
+            name: name.to_string(),
+            file: String::new(),
+            mode,
+            address: String::new(),
+            vms: Vec::new(),
+            link: None,
+            versions: Vec::new(),
+            live: None,
+            follow_newest: true,
+            next_version: 1,
+            added_on: 0,
+            cert_until: None,
+            checks: Vec::new(),
+            checked_at: 0,
+            networks: Vec::new(),
+            rollout: None,
+            history: Vec::new(),
+            previews: Vec::new(),
+            reports: Vec::new(),
+            pin_in_memory: false,
+            source: None,
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -502,30 +530,7 @@ impl Workspace {
             return Err(limit("azworkspace-pages-limit-pages", c.limits.pages));
         }
         let id = self.pages.next_id();
-        self.pages.list.push(Page {
-            id: id.clone(),
-            name,
-            file,
-            mode,
-            address: String::new(),
-            vms: Vec::new(),
-            link: None,
-            versions: Vec::new(),
-            live: None,
-            follow_newest: true,
-            next_version: 1,
-            added_on: c.today,
-            cert_until: None,
-            checks: Vec::new(),
-            checked_at: 0,
-            networks: Vec::new(),
-            rollout: None,
-            history: Vec::new(),
-            previews: Vec::new(),
-            reports: Vec::new(),
-            pin_in_memory: false,
-            source: None,
-        });
+        self.pages.list.push(Page { file, added_on: c.today, ..Page::named(&id, &name, mode) });
         self.pages.rev += 1;
         Ok(Added { id, notes: cut.into_iter().collect() })
     }
