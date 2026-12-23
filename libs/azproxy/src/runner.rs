@@ -337,6 +337,8 @@ impl Runner<'_> {
                     // A version that the runner is starting is looked at once a second, so that it is live when it is ready and not at
                     // the end of the wait.
                     if hurry {
+                        // The doors know which version still answers: a preview gets its own as soon as the live one is ready.
+                        outside.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
                         hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
                     }
                     if hurry_functions || self.shared.functions().is_some_and(|functions| functions.take_lost()) {

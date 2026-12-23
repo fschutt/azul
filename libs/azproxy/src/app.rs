@@ -69,7 +69,7 @@ use crate::{
         store::{load_config, relay_dir_for, RelayMode},
     },
     rollout::{self, Chosen, Visit},
-    server::{AppOf, Mode, Shared, Stands, Wire},
+    server::{Mode, Shared, Stands, WhoseApp, Wire},
     service_state::{ServiceState, Word},
     site::{Route as FileRoute, Site},
     sites::{Route, Sites},
@@ -1174,14 +1174,20 @@ impl App for OwnApp {
         let Some(host) = self.shared.app_name().or_else(|| own.clone()) else { return Answer::default() };
         let mut added: Vec<(String, String)> = site.always().to_vec();
         added.extend(crate::webclient::head_lines(site).into_iter().map(|(name, value)| (name.to_string(), value)));
-        // The version is named, also when it is the live one: the runner may still have the one before, and its page would be kept as one of
-        // this version. The app of another site has numbers of its own.
-        let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
+        let now = crate::clock::now();
+        let stands = stands_now(&self.shared, site, now);
+        let version = match asks(&self.shared, site, stands, now) {
+            // It is named: the runner may still have the one before, and its page would be kept as one of this version.
+            Asks::Live if own.as_deref() == Some(host.as_str()) => Some(site.version),
+            // The app of another site has numbers of its own.
+            Asks::Live => None,
+            Asks::Version(version) => Some(version),
+            Asks::Nobody => return Answer::default(),
+        };
         let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None, patient: false };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
         let began = Instant::now();
-        let stands = stands_now(&self.shared, site, crate::clock::now());
         let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, stands, request, false, &mut io::empty(), &mut answer, &passed);
         let why = answer.why.take();
         if missed != self::missed(&self.shared) {
@@ -1457,8 +1463,8 @@ enum Asks {
 fn asks(shared: &Shared, site: &Site, stands: Stands, now: u64) -> Asks {
     let of_live = |live: Option<Arc<Site>>| if live.is_some_and(|live| live.version == site.version) { Asks::Live } else { Asks::Version(site.version) };
     let there = match shared.app_of() {
-        AppOf::Own => return of_live(shared.get()),
-        AppOf::Other(other) => {
+        WhoseApp::Own => return of_live(shared.get()),
+        WhoseApp::Other(other) => {
             let has = other.held().iter().any(|one| one.version == site.version && one.root == site.root);
             let there = other.on_show().stands(site.version, now).filter(|_| has);
             if (there, stands) == (Some(Stands::OnSite), Stands::OnSite) {
@@ -1466,7 +1472,7 @@ fn asks(shared: &Shared, site: &Site, stands: Stands, now: u64) -> Asks {
             }
             there
         }
-        AppOf::NotHere => None,
+        WhoseApp::NotHere => None,
     };
     match (stands, there) {
         (Stands::OnSite, Some(Stands::OnSite | Stands::Preview) | None) => Asks::Live,

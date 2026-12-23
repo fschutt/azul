@@ -127,7 +127,7 @@ pub(crate) enum Stands {
 }
 
 /// Whose app answers for a site ([`crate::app::name_for`]).
-pub(crate) enum AppOf {
+pub(crate) enum WhoseApp {
     Own,
     /// Another site of the same publisher.
     Other(Arc<Shared>),
@@ -313,18 +313,18 @@ impl Shared {
     }
 
     /// Whose app answers for this site.
-    pub(crate) fn app_of(&self) -> AppOf {
-        let Some(name) = self.app_name().filter(|name| **name != *self.kept.host()) else { return AppOf::Own };
+    pub(crate) fn app_of(&self) -> WhoseApp {
+        let Some(name) = self.app_name().filter(|name| **name != *self.kept.host()) else { return WhoseApp::Own };
         let other = self.table.get().and_then(Weak::upgrade).and_then(|table| table.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&name).cloned());
-        other.map_or(AppOf::NotHere, AppOf::Other)
+        other.map_or(WhoseApp::NotHere, WhoseApp::Other)
     }
 
     /// The counts for the limits of the site: the ones of its app, for all hosts that the app answers.
     #[must_use]
     pub(crate) fn rates(&self) -> Arc<crate::rates::Asked> {
         match self.app_of() {
-            AppOf::Other(other) => Arc::clone(&other.rates),
-            AppOf::Own | AppOf::NotHere => Arc::clone(&self.rates),
+            WhoseApp::Other(other) => Arc::clone(&other.rates),
+            WhoseApp::Own | WhoseApp::NotHere => Arc::clone(&self.rates),
         }
     }
 
