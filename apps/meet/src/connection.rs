@@ -50,6 +50,15 @@ pub(crate) extern "C" fn on_server_blur(
     state: TextInputState,
 ) -> Update {
     let text = state.get_text().as_str().to_string();
+    if text.trim().is_empty() {
+        // An empty field says "none" with Enter only: leaving it puts the address back.
+        if let Some(mut s) = data.downcast_mut::<MeetState>() {
+            if let Some(room) = s.room.as_mut() {
+                room.server_text = room.worker.clone();
+            }
+        }
+        return Update::RefreshDom;
+    }
     commit_server(&mut data, &mut info, &text)
 }
 
@@ -69,7 +78,7 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
             return Update::DoNothing;
         }
         room.server_text = text.to_string();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || text.trim().eq_ignore_ascii_case(rooms::SERVER_OFF) {
             return take_server_out(s, info);
         }
         let Some(server) = rooms::normalize_server(text) else {
@@ -83,6 +92,8 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
         }
         room.server_text = server.clone();
         room.worker = server;
+        room.server_typed = true;
+        room.server_out = false;
         room.checks = room.checks.wrapping_add(1);
         room.server_ok = false;
         room.server_pending = true;
@@ -95,7 +106,7 @@ pub(crate) fn commit_server(data: &mut RefAny, info: &mut CallbackInfo, text: &s
     Update::RefreshDom
 }
 
-/// The field was left empty: no meetings service is used from now on, also after a restart, until an address is typed.
+/// Enter in the emptied field (or `off` in it): no meetings service is used from now on, also after a restart, until an address is typed.
 fn take_server_out(s: &mut MeetState, info: &mut CallbackInfo) -> Update {
     if !without_server(s) {
         return Update::DoNothing;
@@ -110,6 +121,9 @@ pub(crate) fn without_server(s: &mut MeetState) -> bool {
         return false;
     };
     room.worker.clear();
+    room.server_text.clear();
+    room.server_typed = false;
+    room.server_out = true;
     // an answer that is still on its way is of the service that went
     room.checks = room.checks.wrapping_add(1);
     room.server_ok = false;
@@ -428,7 +442,7 @@ pub(crate) fn forget_no_server_notice(notice: &mut Text) {
 }
 
 /// The answer to a meeting server check: the line under the field says whether it answers, and a
-/// server that answers is remembered in `meet/settings.json` (`flush_files`).
+/// typed one that answers is remembered in `meet/settings.json` (`flush_files`).
 pub(crate) extern "C" fn on_health(data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
     let Some((mut data, check)) = reply_parts(data) else {
         return Update::DoNothing;
@@ -453,10 +467,13 @@ pub(crate) extern "C" fn on_health(data: RefAny, mut info: CallbackInfo, result:
     }
     room.server_ok = true;
     room.server_status = Text::key("azmeet-server-answers");
+    let typed = std::mem::take(&mut room.server_typed);
     let worker = room.worker.clone();
     forget_no_server_notice(&mut s.notice);
-    remember(s, |prefs| prefs.server = Some(worker));
-    save_prefs(s, &mut info);
+    if typed {
+        remember(s, |prefs| prefs.server = Some(worker));
+        save_prefs(s, &mut info);
+    }
     Update::RefreshDom
 }
 

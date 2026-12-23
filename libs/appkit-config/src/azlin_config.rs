@@ -1329,6 +1329,13 @@ impl EffectiveEndpoints {
         &self.endpoints[endpoint as usize]
     }
 
+    /// Whether somebody took `endpoint` out ([`OFF`]): no address, and none may be put in its place.
+    #[must_use]
+    pub fn is_off(&self, endpoint: Endpoint) -> bool {
+        let setting = self.get(endpoint);
+        setting.value.is_none() && setting.source != Source::Unset
+    }
+
     /// The value of `endpoint`; `None` when nothing set it.
     #[must_use]
     pub fn url(&self, endpoint: Endpoint) -> Option<&str> {
@@ -1743,6 +1750,7 @@ mod tests {
         assert!(problem.is_none(), "{problem:?}");
         let out = resolve_layers(Profile::Production, Some((path, &config.endpoints)), &none, &EndpointFlags::default());
         assert_eq!(out.url(Endpoint::Meet), None);
+        assert!(out.is_off(Endpoint::Meet) && !shipped.is_off(Endpoint::Meet));
         assert_eq!(out.get(Endpoint::Meet).source, Source::File(path.to_path_buf()), "the file says so");
         let flags = EndpointFlags { meet: Some(String::from("https://meet.example")), ..EndpointFlags::default() };
         let back = resolve_layers(Profile::Production, Some((path, &config.endpoints)), &none, &flags);
@@ -1754,6 +1762,7 @@ mod tests {
         let scene = |name: &str| (name == SCENE_VAR).then(|| String::from("scene.json"));
         let e = resolve_layers(Profile::Production, None, &scene, &EndpointFlags::default());
         assert_eq!(e.url(Endpoint::Meet), None);
+        assert!(!e.is_off(Endpoint::Meet), "nobody took it out");
         assert_eq!(e.url(Endpoint::Token), Some(crate::anchors::TOKEN_SERVER));
         let named = |name: &str| match name {
             SCENE_VAR => Some(String::from("scene.json")),

@@ -76,6 +76,10 @@ pub struct Space {
     pub team: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub topic: String,
+    /// The meetings service has its room: registered from here, or made by somebody else who did. False for one that was made while no
+    /// service was set or reached.
+    #[serde(default)]
+    pub registered: bool,
 }
 
 /// A voice channel of a team: a meeting that is always there.
@@ -113,6 +117,7 @@ impl Space {
             people: Vec::new(),
             team: String::new(),
             topic: String::new(),
+            registered: false,
         }
     }
 
@@ -200,6 +205,8 @@ impl Index {
                 }
                 None => {
                     let mut sp = Space::new(&id, SpaceKind::Channel, &place.name);
+                    // the device that made the channel registers it
+                    sp.registered = true;
                     sp.link = chat_link(&id, &secret);
                     sp.team = home.to_string();
                     if self.put(sp) {

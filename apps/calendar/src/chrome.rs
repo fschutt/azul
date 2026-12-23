@@ -1471,27 +1471,23 @@ extern "C" fn on_calendar_add(mut data: RefAny, _info: CallbackInfo) -> Update {
 extern "C" fn on_server_save(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     with_state(&mut data, |s| {
+        let typed = s.server_text.trim();
+        if typed.is_empty() || typed.eq_ignore_ascii_case(meet_rooms::SERVER_OFF) {
+            // none from now on; the links that wait stay as they are
+            s.save_setting(&settings::meeting_server_line(meet_rooms::SERVER_OFF));
+            eprintln!("[azcalendar] meeting server: none");
+            s.server.clear();
+            s.server_text.clear();
+            s.server_error.clear();
+            return Update::RefreshDom;
+        }
         let Some(server) = meet_rooms::normalize_server(&s.server_text) else {
             s.server_error = t("azcalendar-server-give-address");
             return Update::RefreshDom;
         };
         s.save_setting(&settings::meeting_server_line(&server));
         eprintln!("[azcalendar] meeting server: {server}");
-        let moving: Vec<event::Event> = s
-            .events
-            .iter()
-            // in a server's calendar: those of this app only, no stranger's
-            .filter(|e| s.link_to_register(e).is_some_and(|m| m.server != server))
-            .cloned()
-            .collect();
-        for mut e in moving {
-            if let Some(m) = e.meeting.as_mut() {
-                m.server = server.clone();
-            }
-            if let Err(message) = s.store_event(e) {
-                eprintln!("[azcalendar] {message}");
-            }
-        }
+        crate::move_links(s, &server, |_| true);
         s.server = server.clone();
         s.server_text = server;
         s.server_error.clear();
