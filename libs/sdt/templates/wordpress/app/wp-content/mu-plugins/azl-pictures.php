@@ -130,7 +130,9 @@ function azl_pictures_make(string $name): AzlPicture
     if (!is_file($from)) {
         return AzlPicture::Missing;
     }
-    if (is_file($to) && filemtime($to) >= filemtime($from)) {
+    // The copy gets the time of the picture that it was made of, taken before the picture is read: one that is replaced meanwhile has another.
+    $time = filemtime($from);
+    if (is_file($to) && filemtime($to) === $time) {
         return AzlPicture::AlreadyMade;
     }
     $info = @getimagesize($from);
@@ -172,5 +174,5 @@ function azl_pictures_make(string $name): AzlPicture
         unlink($part);
         return AzlPicture::NotSmaller;
     }
-    return rename($part, $to) ? AzlPicture::Made : AzlPicture::Failed;
+    return $time !== false && touch($part, $time) && rename($part, $to) ? AzlPicture::Made : AzlPicture::Failed;
 }
