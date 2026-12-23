@@ -212,6 +212,11 @@ pub(crate) struct ConnectUi {
 }
 
 impl ConnectUi {
+    /// Whether the steps are on their way: one runs, or DNS is asked again later.
+    pub(crate) fn is_going(&self) -> bool {
+        self.next_at.is_some() || self.rows.contains(&Row::Running)
+    }
+
     /// The sheet was closed: the token, the fields and the flow are gone.
     pub(crate) fn forget(&mut self) {
         *self = ConnectUi { flow: self.flow + 1, kinds: std::mem::take(&mut self.kinds), ..ConnectUi::default() };

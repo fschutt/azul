@@ -44,7 +44,7 @@ fn role_words(role: ServerRole) -> &'static str {
 
 /// How a server stands: its worst level and the words that say it.
 fn standing(server: &Server) -> (Level, String) {
-    if server.checked_at == 0 && server.checks.is_empty() {
+    if ws_lines::never_looked(server) {
         return (Level::Warn, t("azworkspace-server-not-looked"));
     }
     let worst = server.checks.iter().map(|c| c.level).max().unwrap_or(Level::Ok);

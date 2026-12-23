@@ -66,6 +66,10 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let status = pieces::flex_row("gap: 10px;", status)
     .with_id("workspace-overview-status");
     let mut children = vec![status];
+    if let Some(at) = ws_lines::oldest_look(&ws.workspace) {
+        let ago = crate::ws_domains::ago(at);
+        children.push(muted(&t_args("azworkspace-versions-last-checked", &[("ago", Arg::from(ago.as_str()))])).with_id("workspace-overview-looked"));
+    }
     // a computer with no Azlin app: one card whose button starts the install (a phone installs none)
     if crate::install_way(m) == crate::InstallWay::Open && !crate::any_app(m) {
         children.push(cards("workspace-install", vec![install_card(app)]));

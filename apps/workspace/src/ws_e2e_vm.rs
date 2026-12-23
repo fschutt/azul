@@ -139,7 +139,7 @@ pub(crate) fn order_only(ws: &mut Ws) -> Vec<WsJob> {
     let mut left = Vec::new();
     for job in jobs {
         let answer = ws_jobs::run(job, &ws.limits);
-        ws.running = ws.running.saturating_sub(1);
+        ws.one_less();
         left.extend(ws_jobs::apply(ws, answer).jobs);
     }
     ws.busy = None;

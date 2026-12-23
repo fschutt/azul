@@ -193,7 +193,7 @@ fn act_now(ws: &mut Ws, act: Act) {
             queue.extend(next.jobs);
         }
     }
-    ws.running = 0;
+    let _none = ws.recount(&[]);
     ws.busy = None;
 }
 

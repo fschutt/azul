@@ -128,5 +128,17 @@ fn the_welcome_page_asks_where_the_storage_is_and_a_failed_write_is_told_under_t
     assert!(crate::has_id(&dom, "workspace-storage-drive"));
     assert!(crate::has_id(&dom, "workspace-storage-help"));
     storage::saved(&mut m, Err("could not write".to_string()));
-    assert_eq!(m.storage_problem, "could not write");
+    assert_eq!(m.storage_save, storage::Save::Failed("could not write".to_string()));
+}
+
+/// The disk was full; there is room again, and Enter in the same field took the error away and wrote nothing.
+#[test]
+fn an_answer_that_could_not_be_written_is_written_with_the_next_enter() {
+    use storage::{taken, Save, Taken};
+    let (kept, other) = (answer(None, Some("team-1")), answer(None, Some("team-2")));
+    assert_eq!(taken(&kept, &Save::Failed("no room".to_string()), &kept), Taken::Write);
+    for save in [Save::Nothing, Save::Runs, Save::Done] {
+        assert_eq!(taken(&kept, &save, &kept), Taken::Same, "{save:?}");
+        assert_eq!(taken(&kept, &save, &other), Taken::Write, "{save:?}");
+    }
 }

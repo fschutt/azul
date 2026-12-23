@@ -23,6 +23,7 @@ use crate::{
     screen::{self, Facts},
     ws_lines::{Line, Place},
     ws_mesh::Named,
+    ws_sign_out::Kind,
 };
 
 /// How often the servers and the release are looked at while the app runs, in seconds.
@@ -252,15 +253,18 @@ pub(crate) enum Answer {
     Listed { network: String, result: Result<(u64, Vec<String>), FleetError>, seen: Looks, at: u64 },
 }
 
-/// Whether the answer is a message while the job runs.
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Step { .. })
-}
-
 impl Job {
     /// Whether it changes the programs of servers: while it runs, or is about to, the screen says so.
     pub(crate) const fn changes(&self) -> bool {
         matches!(self.call, Call::Update { .. } | Call::Back { .. } | Call::Runner { .. })
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Look { .. } | Call::Find { .. } => Kind::Looks,
+            Call::Update { .. } | Call::Back { .. } | Call::Runner { .. } | Call::Adopt { .. } | Call::Import { .. } | Call::Forget { .. } | Call::DeleteKeys { .. } | Call::Publish { .. } => Kind::Changes,
+        }
     }
 }
 
