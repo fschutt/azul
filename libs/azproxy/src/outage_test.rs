@@ -34,11 +34,14 @@ fn a_page_without_a_place_for_the_line_is_not_given_and_a_feed_goes_as_it_is() {
 
 #[test]
 fn what_needs_the_database_is_a_503_that_nothing_keeps() {
-    let read = refusal(Some("de"), Sent::unasked("GET"), false, 0);
+    let read = refusal(Some("de"), &Sent::Nothing, false, 0);
     assert_eq!((read.status, read.header("Cache-Control"), read.header("Retry-After")), (503, Some("no-store"), Some("30")));
     assert!(text(&read).contains("lang=\"de\"") && !text(&read).contains("abgeschickt"));
-    let write = refusal(None, Sent::unasked("POST"), true, 0);
-    assert!(text(&write).contains("What you sent was not saved.") && !write.send_body);
+    let write = refusal(None, &Sent::NotSaved(Typed::NotShown), true, 0);
+    assert!(text(&write).contains("What you sent was not saved.") && !text(&write).contains("<form") && !write.send_body);
+    let form = Typed::Form { target: "/a".to_string(), fields: vec![("comment".to_string(), "two words".to_string())] };
+    let again = text(&refusal(Some("de"), &Sent::NotSaved(form), false, 0));
+    assert!(again.contains("Es steht noch hier.") && again.contains("two words</textarea>") && again.contains("<button>Noch einmal absenden</button>"), "{again}");
 }
 
 /// What a visitor gets for `answer` of the app; `loses`: a question of the app got no answer meanwhile.

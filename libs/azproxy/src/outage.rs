@@ -7,11 +7,14 @@
 //!
 //! Nothing of this is kept, by the proxy or by a browser. When the database is back every page is made again.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use azrun::{bridge::Relayed, http::Request};
 
-use crate::http::{self, Response};
+use crate::{
+    http::{self, Response},
+    typed::{self, Typed},
+};
 
 /// The seconds after which a browser may ask again.
 const RETRY_S: u64 = 30;
@@ -23,24 +26,25 @@ struct Words {
     page: &'static str,
     lost: &'static str,
     unsure: &'static str,
+    again: &'static str,
+    send: &'static str,
 }
 
 /// What became of what a visitor sent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sent {
     /// He only looked at a page.
     Nothing,
-    /// The app did not get it.
-    NotSaved,
+    /// The app did not get it. It stands on the page when it may.
+    NotSaved(Typed),
     /// The app got it, and lost its database somewhere on the way.
     Unsure,
 }
 
 impl Sent {
-    /// For a request that the app does not get.
-    #[must_use]
-    pub fn unasked(method: &str) -> Sent {
-        if crate::kept::changes(method) { Sent::NotSaved } else { Sent::Nothing }
+    /// For a request that the app does not get; `body` is what comes behind its head.
+    pub fn unasked(request: &Request, is_secure: bool, body: &mut impl Read) -> Sent {
+        if crate::kept::changes(&request.method) { Sent::NotSaved(typed::read(request, is_secure, body)) } else { Sent::Nothing }
     }
 }
 
@@ -50,6 +54,8 @@ static ENGLISH: Words = Words {
     page: "This site cannot reach its database at the moment. Please try again in a few minutes.",
     lost: "What you sent was not saved.",
     unsure: "It is not certain that what you sent was saved. Please check before you send it again.",
+    again: "It is still here. Send it again when the site is back.",
+    send: "Send again",
 };
 static GERMAN: Words = Words {
     banner: "Diese Website erreicht ihre Datenbank gerade nicht. Sie sehen eine frühere Fassung der Seite. Bis die Datenbank wieder da ist, lässt sich nichts speichern, absenden oder bestellen.",
@@ -57,6 +63,8 @@ static GERMAN: Words = Words {
     page: "Diese Website erreicht ihre Datenbank gerade nicht. Bitte versuchen Sie es in einigen Minuten noch einmal.",
     lost: "Was Sie abgeschickt haben, wurde nicht gespeichert.",
     unsure: "Es ist nicht sicher, ob gespeichert wurde, was Sie abgeschickt haben. Bitte sehen Sie nach, bevor Sie es noch einmal absenden.",
+    again: "Es steht noch hier. Schicken Sie es noch einmal ab, sobald die Website wieder da ist.",
+    send: "Noch einmal absenden",
 };
 
 fn words(accept_language: Option<&str>) -> (&'static str, &'static Words) {
@@ -110,14 +118,14 @@ pub fn copy(plain: &[u8], content_type: &str, headers: &[(String, String)], acce
 
 /// The page for everything that needs the database.
 #[must_use]
-pub fn refusal(accept_language: Option<&str>, sent: Sent, head_only: bool, now: u64) -> Response {
+pub fn refusal(accept_language: Option<&str>, sent: &Sent, head_only: bool, now: u64) -> Response {
     let (language, words) = words(accept_language);
     let lost = match sent {
         Sent::Nothing => String::new(),
-        Sent::NotSaved => format!("<p>{}</p>", words.lost),
+        Sent::NotSaved(typed) => format!("<p>{}</p>{}", words.lost, typed::form(typed, words.again, words.send)),
         Sent::Unsure => format!("<p>{}</p>", words.unsure),
     };
-    let page = format!("<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{0}</title><style>body{{font:1.1rem/1.5 system-ui,sans-serif;max-width:34rem;margin:18vh auto;padding:0 1.5rem}}h1{{font-size:1.5rem}}</style></head><body><h1>{0}</h1><p>{1}</p>{lost}</body></html>", words.title, words.page);
+    let page = format!("<!doctype html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{0}</title><style>body{{font:1.1rem/1.5 system-ui,sans-serif;max-width:34rem;margin:18vh auto;padding:0 1.5rem}}h1{{font-size:1.5rem}}textarea,button{{font:inherit;padding:.5rem}}textarea:not([hidden]){{display:block;box-sizing:border-box;width:100%;margin:0 0 1rem}}</style></head><body><h1>{0}</h1><p>{1}</p>{lost}</body></html>", words.title, words.page);
     let mut response = http::html(503, page.into_bytes(), now);
     response.headers.push(("Retry-After", RETRY_S.to_string()));
     response.send_body = !head_only;
@@ -188,7 +196,7 @@ impl<M: Fn() -> u64> Write for Outlet<'_, M> {
             Passage::NotYet if is_lost(buffer) && (self.missed)() != self.before => {
                 self.passage = Passage::Held;
                 let sent = if crate::kept::changes(&self.request.method) { Sent::Unsure } else { Sent::Nothing };
-                let mut page = refusal(self.request.header("Accept-Language"), sent, self.request.method == "HEAD", crate::clock::now());
+                let mut page = refusal(self.request.header("Accept-Language"), &sent, self.request.method == "HEAD", crate::clock::now());
                 page.extra.extend(self.added.iter().filter(|(name, _)| name.eq_ignore_ascii_case("Strict-Transport-Security")).cloned());
                 http::write_response(&mut *self.inner, &page, None)?;
                 return Ok(buffer.len());

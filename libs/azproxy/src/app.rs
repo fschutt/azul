@@ -761,7 +761,7 @@ pub(crate) fn is_away(shared: &Shared) -> bool {
 
 /// The answer to a visitor while the database of the site does not answer ([`crate::outage`]). Whoever is signed in gets the page of everybody: his own
 /// cannot be made.
-fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, now: u64) -> http::Response {
+fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, now: u64) -> http::Response {
     let kept = &claim.shared.kept;
     let language = claim.request.header("Accept-Language");
     let head_only = claim.request.method == "HEAD";
@@ -776,7 +776,7 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
     });
     let headers = |copy: &kept::copy::Copy| copy.parts.headers.iter().chain(&copy.parts.added).cloned().collect::<Vec<_>>();
     copy.and_then(|copy| outage::copy(&copy.parts.plain, &copy.parts.content_type, &headers(&copy), language, head_only, now))
-        .unwrap_or_else(|| outage::refusal(language, Sent::unasked(&claim.request.method), head_only, now))
+        .unwrap_or_else(|| outage::refusal(language, sent, head_only, now))
 }
 
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
@@ -1081,7 +1081,9 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         true
     };
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
-        return refuse(in_outage(claim, &site, head, private, secure, now), wire);
+        let cell = RefCell::new(&mut *wire);
+        let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
+        return refuse(in_outage(claim, &site, head, private, secure, &sent, now), wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
@@ -1120,7 +1122,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 return true;
             }
             // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
-            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), Sent::Nothing, ask.head_only, now), wire),
+            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), wire),
             Found::Bytes(_) | Found::Ask => {}
         }
     }
