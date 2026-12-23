@@ -127,7 +127,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             if let Some(change) = &change {
                 return access_change(&home, env, &names, site, change, trust, out, err);
             }
-            access_read(&home, env, &names, site, trust)?
+            access_read(&home, env, &names, site, trust, err)?
         }
     };
     if word == "invite" {
@@ -179,7 +179,7 @@ fn trust_of((adopt, replace): (bool, bool)) -> owner::Trust {
 }
 
 #[cfg(feature = "install")]
-fn access_read(home: &Home, env: &Env, names: &[String], site: &str, trust: (bool, bool)) -> Result<AccessRead, Failure> {
+fn access_read(home: &Home, env: &Env, names: &[String], site: &str, trust: (bool, bool), err: &mut dyn Write) -> Result<AccessRead, Failure> {
     let read = owner::read(&CliSsh::of(env), home, names, site, trust_of(trust), env.now)?;
     let mut servers: Vec<serde_json::Value> = read
         .servers
@@ -196,11 +196,19 @@ fn access_read(home: &Home, env: &Env, names: &[String], site: &str, trust: (boo
         serde_json::json!({"proxy": id.get(..12).unwrap_or(id), "state": "not-known", "why": outcome::Cause::Stranger.word(), "error": "the settings name this server and this computer does not know it"})
     }));
     let end = if read.unknown.is_empty() { read.servers.end() } else { read.servers.end().and(End::NotKnown) };
+    let end = match &read.latest {
+        owner::Latest::Read => end,
+        owner::Latest::Elsewhere(silent) => {
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: these settings of {site} are older than the ones this computer has seen, and there is no word from {}", silent.join(", "));
+            end.and(End::NotKnown)
+        }
+    };
     Ok((read.held, servers, end))
 }
 
 #[cfg(not(feature = "install"))]
-fn access_read(_home: &Home, _env: &Env, _names: &[String], _site: &str, _trust: (bool, bool)) -> Result<AccessRead, Failure> {
+fn access_read(_home: &Home, _env: &Env, _names: &[String], _site: &str, _trust: (bool, bool), _err: &mut dyn Write) -> Result<AccessRead, Failure> {
     Err(no_ssh())
 }
 

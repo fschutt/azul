@@ -490,8 +490,9 @@ pub struct Access {
     pub site: String,
     /// The fingerprints ([`crate::records::fingerprint`]) of the servers that the file is for.
     pub servers: Vec<String>,
-    /// The time it was made, or one more than the one before when that is higher. So settings that a server holds which did not answer are older
-    /// than these ones, however often they were changed.
+    /// For new settings the time they were made, or one more than the serial before when that is higher: settings that a server holds which did
+    /// not answer are older, however often they were changed. A change that leaves the settings as they are (a new key, a new server, a sign-out)
+    /// has one more than the file it was made from, so that it never puts old settings over newer ones that a silent server holds.
     pub serial: u64,
     pub issued: u64,
     /// When the owner last signed everybody out. The sessions of before are over because their keys are gone, and each server notes the time with
@@ -520,10 +521,15 @@ impl Access {
         Access { serial: self.serial.saturating_add(1).max(now), issued: now, settings, ..self.clone() }
     }
 
+    /// The next one with the same settings.
+    fn following(&self, now: u64) -> Access {
+        Access { serial: self.serial.saturating_add(1), issued: now, ..self.clone() }
+    }
+
     /// The next one, for other servers. The settings and the keys stay.
     #[must_use]
     pub fn for_servers(&self, servers: Vec<String>, now: u64) -> Access {
-        Access { servers, ..self.with_settings(self.settings.clone(), now) }
+        Access { servers, ..self.following(now) }
     }
 
     /// Whether this one takes the place of `other`: by the serial, the last sign-out for everybody, the time and the hash, so that every server
@@ -543,7 +549,7 @@ impl Access {
         if self.keys.last().is_some_and(|last| last.from > now) {
             return Err(Refusal::new("access-rotation", "the last new key is not in use yet: rotate again in an hour"));
         }
-        let mut next = self.with_settings(self.settings.clone(), now);
+        let mut next = self.following(now);
         next.keys = self.keys.iter().enumerate().filter(|(at, _)| self.alive(*at, now)).map(|(_, key)| key.clone()).collect();
         if next.keys.len() >= MAX_KEYS {
             return Err(Refusal::new("access-rotation", format!("{MAX_KEYS} keys still have sessions: rotate again later, or sign everybody out")));
@@ -552,13 +558,14 @@ impl Access {
         Ok(next)
     }
 
-    /// The next one with everybody signed out: every session of before is over and the old keys are gone at once.
+    /// The next one with everybody signed out: every session of before is over and the old keys are gone at once. A server with newer settings
+    /// keeps those, and notes the sign-out all the same ([`accept`]).
     ///
     /// # Errors
     ///
     /// `entropy` when the random source does not answer.
     pub fn signed_out(&self, now: u64, rng: &mut dyn Rng) -> Result<Access, Refusal> {
-        let mut next = self.with_settings(self.settings.clone(), now);
+        let mut next = self.following(now);
         next.signed_out = now;
         next.keys = vec![SiteKey { from: 0, secret: fresh(rng)? }];
         Ok(next)
@@ -796,7 +803,8 @@ pub fn accept(proxy: &Store, text: &str, from: From<'_>, now: u64) -> Result<Tak
     }
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     // The sign-out counts whatever comes of the settings: the owner signed it, and newer ones may have been made without it.
-    if access.signed_out > 0 {
+    // When no session of before it can be left, there is nothing to note.
+    if access.signed_out > 0 && access.signed_out.saturating_add(MAX_SESSION_HOURS * 3_600) >= now {
         super::journal::end_everybody(&site, access.signed_out, now)?;
     }
     // A file that cannot be read is replaced by any that the owner signed; one that is good is replaced by a newer one only.

@@ -461,7 +461,7 @@ pub(crate) mod owner_side {
         assert!(code == 75 && text.contains("not-reached"), "{code}: {text}");
         let (code, text, heard) = bed.go(&format!("access sign-out {at}"));
         assert_eq!((code, heard), (75, rows(&[("a", "done"), ("b", "not-reached")])), "{text}");
-        assert_eq!([serial_on(&bed.ssh, "a"), serial_on(&bed.ssh, "b")], [bed.net.now(), before]);
+        assert_eq!([serial_on(&bed.ssh, "a"), serial_on(&bed.ssh, "b")], [before + 1, before]);
     }
 
     fn names(list: &[&str]) -> Vec<String> {
@@ -800,6 +800,52 @@ pub(crate) mod owner_side {
         owner::before_push(&ssh, &home, "a", HOST, NOW, &mut OsRng, &mut Vec::new()).unwrap();
         let held = access::held(&ssh.servers[0].1.site(HOST).unwrap(), NOW).unwrap().unwrap();
         assert_eq!(held.settings.mode, access::Mode::Users, "with everybody there it goes out closed");
+    }
+
+    /// Bob is taken out while b is off. Then a, which knows it, is off, and b is back with the settings of before.
+    #[test]
+    fn a_server_that_missed_that_somebody_was_taken_out_does_not_bring_him_back() {
+        let net = Net::new();
+        let (home, ssh) = owner(&net, &["a", "b", "c", "d"], &["a", "b"]);
+        let titled = |title: &str| {
+            let mut value = users();
+            value["title"] = json!(title);
+            Change::Settings(value)
+        };
+        let title_on = |name: &str| {
+            let (_, proxy) = ssh.servers.iter().find(|(known, _)| known == name).unwrap();
+            access::held(&proxy.site(HOST).unwrap(), net.now()).unwrap().map_or_else(String::new, |held| held.settings.title)
+        };
+        change(&ssh, &home, &["a", "b"], &titled("with Bob"), Trust::Own).unwrap();
+        *ssh.off.lock().unwrap() = names(&["b"]);
+        net.clock.fetch_add(60, Ordering::SeqCst);
+        change(&ssh, &home, &["a", "b"], &titled("without Bob"), Trust::Own).unwrap();
+        *ssh.off.lock().unwrap() = names(&["a"]);
+        // A look says that there is something newer.
+        let read = owner::read(&ssh, &home, &names(&["b"]), HOST, Trust::Own, net.now()).unwrap();
+        assert!(matches!(&read.latest, owner::Latest::Elsewhere(silent) if silent.len() == 1 && silent[0].starts_with("a (")), "{read:?}");
+        for what in [titled("from the old ones"), Change::Rotate] {
+            let refused = change(&ssh, &home, &["b"], &what, Trust::Own).unwrap_err();
+            assert_eq!((refused.exit, refused.code.as_str()), (75, "access-unsure"), "{}", refused.message);
+            assert!(refused.message.contains("a (") && refused.message.contains("--replace"), "{}", refused.message);
+        }
+        // Nor does the site go to a new server with them.
+        let refused = owner::before_push(&ssh, &home, "c", HOST, net.now(), &mut OsRng, &mut Vec::new()).unwrap_err();
+        assert_eq!((refused.code.as_str(), serial_on(&ssh, "c")), ("access-unsure", 0), "{}", refused.message);
+        // A sign-out waits for nobody, and the settings of a stay the newer ones.
+        let report = change(&ssh, &home, &["a", "b"], &Change::SignOutAll, Trust::Own).unwrap();
+        assert_eq!((words(&report.answers), report.answers.end()), (vec![("a", "not-reached"), ("b", "done")], End::NotKnown));
+        assert!(serial_on(&ssh, "b") < serial_on(&ssh, "a"));
+        assert_eq!(change(&ssh, &home, &["b"], &Change::Rotate, Trust::Own).unwrap_err().code, "access-unsure", "the sign-out did not make this computer forget");
+        ssh.off.lock().unwrap().clear();
+        change(&ssh, &home, &["a", "b"], &Change::SignOutAll, Trust::Own).unwrap();
+        assert_eq!(["a", "b"].map(title_on), ["without Bob", "without Bob"]);
+        // Everybody answers and nobody has what was seen: it is lost, and what there is counts.
+        known::note_serial(&home, HOST, net.now() + 1_000).unwrap();
+        change(&ssh, &home, &["a", "b"], &Change::Rotate, Trust::Own).unwrap();
+        assert_eq!(known::serial(&home, HOST).unwrap(), serial_on(&ssh, "a"));
+        // Neither a look nor a change gave anything to servers that do not have the site.
+        assert_eq!(["c", "d"].map(|name| serial_on(&ssh, name)), [0, 0]);
     }
 
     #[test]
