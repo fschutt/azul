@@ -212,6 +212,11 @@ pub(crate) struct ConnectUi {
 }
 
 impl ConnectUi {
+    /// Whether the steps are on their way: one runs, or DNS is asked again later.
+    pub(crate) fn is_going(&self) -> bool {
+        self.next_at.is_some() || self.rows.contains(&Row::Running)
+    }
+
     /// The sheet was closed: the token, the fields and the flow are gone.
     pub(crate) fn forget(&mut self) {
         *self = ConnectUi { flow: self.flow + 1, kinds: std::mem::take(&mut self.kinds), ..ConnectUi::default() };
@@ -327,6 +332,27 @@ pub(crate) enum Answer {
     Certificate(Result<Kinds, Stop>),
     KeySaved(Result<(), Words>),
     KeyImported(Result<(), Words>),
+}
+
+impl Answer {
+    /// What a person has to know who closed the sheet, or signed out: a key or a change that did not come to its place.
+    pub(crate) fn not_done(self) -> Option<Words> {
+        match self {
+            Answer::KeySaved(Err(words)) | Answer::KeyImported(Err(words)) => Some(words),
+            Answer::Records(Err(stop)) | Answer::Registered(Err(stop)) => Some(stop.words),
+            Answer::KeySaved(Ok(()))
+            | Answer::KeyImported(Ok(()))
+            | Answer::Records(Ok(_))
+            | Answer::Registered(Ok(_))
+            | Answer::Found { .. }
+            | Answer::Versions(_)
+            | Answer::Looked { .. }
+            | Answer::Token(_)
+            | Answer::DcLink(_)
+            | Answer::Resolves(_)
+            | Answer::Certificate(_) => None,
+        }
+    }
 }
 
 fn token_stop(words: Words) -> Stop {

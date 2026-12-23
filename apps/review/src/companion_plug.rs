@@ -1045,8 +1045,7 @@ pub fn settings_section(s: &AppState, app: &RefAny) -> kit::AppSection {
             Dom::create_span_with_text(status_text(&status).as_str())
                 .with_id(ids::COMPANION_STATUS)
                 .with_css("padding: 8px 0px 0px 0px; font-size: 11px; color: system:secondary-text;"),
-        )
-        .with_child(kit::note("azreview-companion-note").with_id(ids::COMPANION_NOTE));
+        );
     let mut content = content;
     for block in [crate::companion_ui::phones_block(s, app), crate::companion_ui::prefs_block(s, app), crate::companion_ui::buttons_block(s, app)].into_iter().flatten() {
         content.add_child(block);

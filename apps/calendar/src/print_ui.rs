@@ -5,7 +5,7 @@
 //! The printout is a PDF that azul's PDF writer makes from a DOM laid out for paper
 //! ([`paper`]: A4 sheets, one page of the style a sheet, light paper with the calendars' own
 //! colours whatever mode the window is in), saved through the system's save dialog
-//! (`FileDialog::save_bytes`). The preview is that same PDF, made on an azul `Thread` and drawn
+//! (azlin-appkit's `save_as`). The preview is that same PDF, made on an azul `Thread` and drawn
 //! back page by page (PDF -> SVG -> picture, as AzDrive previews a PDF), so it shows what Print
 //! saves: Print saves the preview's own bytes when they are of the printout the page shows (and
 //! makes them in the callback, with the window's fonts, when they are not yet).
@@ -20,7 +20,6 @@
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, DatePickerOnChangeCallbackType},
-    dialog::FileDialog,
     error::ResultParsedSvgSvgParseError,
     font::FontCacheSnapshot,
     image::{ImageCacheSnapshot, ImageRef},
@@ -32,7 +31,10 @@ use azul::{
     vec::U8VecRef,
     widgets::{ButtonType, DatePicker, DatePickerState},
 };
-use azul_appkit::l10n::{label, t, t_args, t_label, Arg, DateStyle};
+use azul_appkit::{
+    l10n::{label, t, t_args, t_label, Arg, DateStyle},
+    share::{self, CopyAnswer},
+};
 use chrono::{Datelike, NaiveDate, Weekday};
 
 use crate::{
@@ -130,17 +132,13 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
             .with_id(ids::PRINT_RUN)
             .with_css("margin-top: 16px;"),
     );
-    if !s.print_message.is_empty() {
-        let css = if s.print_failed {
-            ERROR.to_string()
-        } else {
-            format!("font-size: 0.8125rem; margin-top: 12px; {SECONDARY}")
-        };
-        left.add_child(
-            Dom::create_span_with_text(s.print_message.as_str())
-                .with_id(ids::PRINT_MESSAGE)
-                .with_css(css),
-        );
+    let said = match &s.print_note {
+        PrintNote::Quiet => None,
+        PrintNote::Said(text) => Some((text, format!("font-size: 0.8125rem; margin-top: 12px; {SECONDARY}"))),
+        PrintNote::Failed(text) => Some((text, ERROR.to_string())),
+    };
+    if let Some((text, css)) = said {
+        left.add_child(Dom::create_span_with_text(text.as_str()).with_id(ids::PRINT_MESSAGE).with_css(css));
     }
     Dom::create_div()
         .with_css(
@@ -435,8 +433,7 @@ fn set_print(
     };
     let s = &mut *guard;
     s.print = change(s.print);
-    s.print_message.clear();
-    s.print_failed = false;
+    s.print_note = PrintNote::Quiet;
     pump(s, info, &app);
     Update::RefreshDom
 }
@@ -478,6 +475,18 @@ extern "C" fn on_end(mut data: RefAny, mut info: CallbackInfo, state: DatePicker
     set_print(&mut data, &mut info, |p| p.with_end(day))
 }
 
+/// What the Print page says under its button.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) enum PrintNote {
+    /// Nothing was printed yet, or the person closed the dialog.
+    #[default]
+    Quiet,
+    /// The printout is saved: where.
+    Said(String),
+    /// There is no printout: why.
+    Failed(String),
+}
+
 /// Print: the printout as a PDF, through the system's save dialog. The preview's own PDF when
 /// it is of the printout the page shows, else one made now with the window's fonts; the app's
 /// state is let go before the dialog.
@@ -499,46 +508,49 @@ extern "C" fn on_print(mut data: RefAny, info: CallbackInfo) -> Update {
     }) else {
         return Update::DoNothing;
     };
-    let (message, failed) = if bytes.is_empty() {
+    let note = if bytes.is_empty() {
         eprintln!("[azcalendar] {NO_PDF}");
-        (t(NO_PDF), true)
+        PrintNote::Failed(t(NO_PDF))
     } else {
         let len = bytes.len();
         let name = settings.file_name();
-        // a phone has no save dialog (`save_bytes` answers false there): the printout is kept in
-        // the data tree's exports folder, which is where a share sheet takes it from
-        let kept = bytes.clone();
-        if FileDialog::save_bytes(name.as_str(), "application/pdf", bytes) {
-            println!("AZCAL_PRINTED {} {len}", settings.style.name());
-            (
-                t_args(
-                    "azcalendar-print-saved",
-                    &[("name", Arg::from(name)), ("what", Arg::from(settings.describe()))],
-                ),
-                false,
-            )
-        } else if let Some(mut s) = data.downcast_mut::<CalState>() {
+        if azul_appkit::form::touch_platform() {
+            // a phone: the printout is kept in the data tree's exports folder, which is where the share sheet takes it from
+            let Some(mut s) = data.downcast_mut::<CalState>() else {
+                return Update::DoNothing;
+            };
             let key = crate::store::export_key(name.as_str());
             let path = s.data_dir.join(&key);
-            s.data_writes.put(key.clone(), kept);
+            s.data_writes.put(key.clone(), bytes);
             s.announce_on_landing(&key, format!("AZCAL_PRINTED {} {len}", settings.style.name()));
-            s.share_on_landing(&key, name.clone());
-            (
-                t_args(
-                    "azcalendar-print-kept",
-                    &[("path", Arg::from(path.display().to_string()))],
-                ),
-                false,
-            )
+            s.share_on_landing(&key, name);
+            PrintNote::Said(t_args("azcalendar-print-kept", &[("path", Arg::from(path.display().to_string()))]))
         } else {
-            (t("azcalendar-print-not-saved"), false)
+            share::save_as(&data, name.as_str(), "application/pdf", bytes, move |app, _info, answer| {
+                let failed = answer.sentence().unwrap_or_default();
+                let note = match answer {
+                    CopyAnswer::Saved(name) => {
+                        println!("AZCAL_PRINTED {} {len}", settings.style.name());
+                        PrintNote::Said(t_args(
+                            "azcalendar-print-saved",
+                            &[("name", Arg::from(name)), ("what", Arg::from(settings.describe()))],
+                        ))
+                    }
+                    CopyAnswer::Cancelled => PrintNote::Quiet,
+                    CopyAnswer::Failed(_) => PrintNote::Failed(failed),
+                };
+                if let Some(mut s) = app.downcast_mut::<CalState>() {
+                    s.print_note = note;
+                }
+                Update::RefreshDom
+            });
+            PrintNote::Quiet
         }
     };
     let Some(mut s) = data.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
-    s.print_message = message;
-    s.print_failed = failed;
+    s.print_note = note;
     Update::RefreshDom
 }
 

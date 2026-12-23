@@ -451,7 +451,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The ticket text"
+        "text": "Ticket text"
       },
       {
         "op": "assert_response",
@@ -459,7 +459,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Send this ticket for me"
+        "text": "Send ticket"
       },
       {
         "op": "assert_response",
@@ -467,7 +467,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "I filed it"
+        "text": "I sent it"
       },
       {
         "op": "assert_response",
@@ -535,7 +535,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "I filed it"
+        "text": "I sent it"
       },
       {
         "op": "assert_response",

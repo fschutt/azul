@@ -1203,7 +1203,7 @@ pub(crate) enum Popup {
     /// Encrypting a drive, its recovery sheet, unlocking it with the recovery code.
     #[cfg(feature = "encryption")]
     Encryption(encryption::Dialog),
-    /// Options > Drives' "Redeem a voucher" of an Azlin drive: the code, why not, a redemption
+    /// Options > Drives' "Redeem voucher" of an Azlin drive: the code, why not, a redemption
     /// on its way.
     Voucher {
         drive_id: String,

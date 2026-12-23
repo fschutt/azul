@@ -114,7 +114,7 @@
       },
       {
         "op": "click",
-        "text": "Open the sample"
+        "text": "Open sample"
       },
       {
         "op": "wait_frame"

@@ -118,7 +118,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "What is the server for?"
+        "text": "Purpose"
       },
       {
         "op": "assert_response",
@@ -203,7 +203,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "What is the server for?"
+        "text": "Purpose"
       },
       {
         "op": "assert_response",
@@ -302,7 +302,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The token is in the key store of this computer."
+        "text": "The token is in the keychain of this computer."
       },
       {
         "op": "assert_response",

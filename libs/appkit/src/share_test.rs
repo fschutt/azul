@@ -1,7 +1,7 @@
 //! What the person is told after an export was offered to the share sheet, and which files an open request brings in.
 
 use azul::{
-    dialog::{OpenAction, OpenedItem, OpenedKind},
+    dialog::{ExportResult, OpenAction, OpenedItem, OpenedKind},
     option::{OptionString, OptionU64},
     vec::OpenedItemVec,
 };
@@ -72,4 +72,22 @@ fn a_file_that_did_not_arrive_says_its_name_and_why() {
 #[test]
 fn a_request_with_nothing_in_it_brings_no_file() {
     assert!(arrived_files(&request(Vec::new())).is_empty());
+}
+
+#[test]
+fn a_cancel_and_a_copy_that_was_not_written_are_two_answers() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
+    let answer = |saved_as: Option<&str>, error: Option<&str>| {
+        let text = |t: Option<&str>| t.map_or(OptionString::None, |t| OptionString::Some(t.into()));
+        copy_answer(RefAny::new(ExportResult { saved_as: text(saved_as), error: text(error) }))
+    };
+    assert_eq!(answer(Some("a.pdf"), None), CopyAnswer::Saved("a.pdf".into()));
+    assert_eq!(answer(None, None), CopyAnswer::Cancelled);
+    assert_eq!(answer(None, Some("the disk is full")), CopyAnswer::Failed("the disk is full".into()));
+
+    assert_eq!(answer(None, None).sentence(), None, "a cancel says nothing");
+    assert!(answer(Some("a.pdf"), None).sentence().is_some_and(|said| said.contains("a.pdf")));
+    assert!(answer(None, Some("the disk is full")).sentence().is_some_and(|said| said.contains("the disk is full")));
+    // something else than the dialog's answer is no cancel
+    assert!(matches!(copy_answer(RefAny::new(1_u8)), CopyAnswer::Failed(_)));
 }

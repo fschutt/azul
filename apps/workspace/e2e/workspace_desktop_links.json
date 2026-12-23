@@ -121,7 +121,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The key ends in 1111"
+        "text": "Key ends in 1111"
       },
       {
         "op": "assert_response",

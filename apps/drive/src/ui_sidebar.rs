@@ -46,7 +46,7 @@ use azul_storage::key;
 
 use crate::{
     actions::{self, Action},
-    browse::Place,
+    browse::{self, Place},
     go, ids,
     model::{Pinned, SidebarMode},
     save_settings, start_tree_listing, with_state, DriveState, Popup, TreeKey, TreeState,
@@ -370,7 +370,7 @@ pub(crate) fn rows(src: &Sources) -> Vec<Row> {
     out.push(section_row(Section::Locations, src.open[1]));
     if src.open[1] {
         out.push(
-            Row::new(RowKind::Go(Place::ThisPc), "azdrive-this-pc", "computer")
+            Row::new(RowKind::Go(Place::ThisPc), browse::THIS_COMPUTER_KEY, "computer")
                 .with_dom_id(&ids::SIDE_THIS_PC),
         );
         for (i, drive) in src.drives.iter().enumerate().filter(|(_, d)| d.local) {
@@ -1243,7 +1243,7 @@ mod tests {
                 "Pictures",
                 "mail",
                 "Locations",
-                "This PC",
+                browse::this_pc().as_str(),
                 "Home",
                 "Azlin",
                 "Cloud",
@@ -1300,7 +1300,7 @@ mod tests {
         let rows = rows(&src);
         assert_eq!(
             labels(&rows),
-            vec!["Favorites", "Locations", "This PC", "Home", "Code", "src", "Empty", "Azlin", "Cloud"]
+            vec!["Favorites", "Locations", browse::this_pc().as_str(), "Home", "Code", "src", "Empty", "Azlin", "Cloud"]
         );
         assert_eq!(rows[0].open, Some(false));
         assert_eq!((rows[4].depth, rows[5].depth), (1, 2));

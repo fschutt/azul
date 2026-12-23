@@ -342,7 +342,7 @@ fn now_secs() -> i64 {
     i64::try_from(azul_appkit::update::unix_now()).unwrap_or(0)
 }
 
-fn env(ws: &Ws) -> Env {
+pub(crate) fn env(ws: &Ws) -> Env {
     Env {
         http: ws.services.http.clone(),
         buy: ws.services.buy.clone(),
@@ -365,8 +365,7 @@ fn start(ws: &mut Ws, words: &str, job: Job, out: &mut Vec<Effect>) {
 
 /// Starts `job` on a worker without a line at the foot: the timer's looks are not work the user asked for.
 fn start_quietly(ws: &mut Ws, job: Job, out: &mut Vec<Effect>) {
-    ws.running += 1;
-    out.push(Effect::Job(Box::new(job_of(job))));
+    crate::ws_actions::work_quietly(ws, job_of(job), out);
 }
 
 /// Why this person may not buy, when they may not. Somebody who is not in the workspace yet is the

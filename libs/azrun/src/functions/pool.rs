@@ -48,6 +48,8 @@ const RECENT_MOST: usize = 1024;
 const BUSY_START: Duration = Duration::from_secs(2);
 /// The most bytes of the JSON of an answer: read as values it takes many times its size. The raw body of a webhook may be larger.
 const MOST_JSON: usize = 1024 * 1024;
+/// How long the word about the end of a sandbox may take.
+const LAST_WORD: Duration = Duration::from_millis(200);
 /// How often the memory of a program that runs is looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(25);
 /// The waits after a start that failed, by how many failed in a row.
@@ -248,6 +250,16 @@ struct State {
 }
 
 impl State {
+    /// One call of `site` runs no more.
+    fn runs_no_more(&mut self, site: &str) {
+        if let Some(count) = self.running.get_mut(site) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.running.remove(site);
+            }
+        }
+    }
+
     fn alive(&self) -> usize {
         self.sets.values().map(|entry| entry.ready.len() + entry.starting.len()).sum::<usize>() + self.running.values().sum::<usize>() + self.ending.len()
     }
@@ -450,7 +462,7 @@ impl Pools {
             Denied::Waited => Failure::Busy { retry_after_s: 1 + (gate.waiting() / gate.total()) as u64 },
         })?;
         let (mut cell, set, logs, cold) = self.take(key, queue_until)?;
-        let running = Running { pools: self, site: &key.0 };
+        let mut running = Running { pools: self, site: &key.0, counts: true };
         let Some(function) = set.function(call.name) else { return Err(Failure::Gone) };
         let started = Instant::now();
         let until = call.until.min(started + Duration::from_millis(function.time_ms));
@@ -461,6 +473,9 @@ impl Pools {
                 // What the program registered for its end runs now, while the visitor has the answer already.
                 let mut state = self.lock();
                 if !state.stopped {
+                    // Under one lock, so that nobody sees the sandbox twice.
+                    running.counts = false;
+                    state.runs_no_more(&key.0);
                     state.ending.push(Ending { cell, until: Instant::now() + END_GRACE });
                 }
             }
@@ -646,7 +661,7 @@ impl Pools {
         let made = self.starter.start(set, logs).and_then(|mut cell| match prepare(cell.as_mut(), set, logs, Instant::now() + self.limits.start_wait) {
             Ok(()) => Ok(cell),
             Err(why) => {
-                let how = cell.ended().map_or_else(String::new, |how| format!(" ({how})"));
+                let how = last_word(cell.as_mut());
                 cell.kill();
                 Err(format!("{why}{how}"))
             }
@@ -705,16 +720,15 @@ type Taken = (Box<dyn Cell>, Arc<FunctionSet>, Arc<Logs>, bool);
 struct Running<'a> {
     pools: &'a Pools,
     site: &'a str,
+    /// Whether the call is still in the count.
+    counts: bool,
 }
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         let mut state = self.pools.lock();
-        if let Some(count) = state.running.get_mut(self.site) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                state.running.remove(self.site);
-            }
+        if self.counts {
+            state.runs_no_more(self.site);
         }
         self.pools.tell(state);
     }
@@ -827,6 +841,20 @@ impl Write for Patient<'_> {
     }
 }
 
+/// How a sandbox ended whose stream broke, in brackets; empty when it has not. The word of its host comes a moment after the end of the stream.
+fn last_word(cell: &mut dyn Cell) -> String {
+    let until = Instant::now() + LAST_WORD;
+    loop {
+        if let Some(how) = cell.ended() {
+            return format!(" ({how})");
+        }
+        if Instant::now() >= until {
+            return String::new();
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Gives the call to the program and waits for its answer: the JSON, and the raw body for a webhook.
 fn run(cell: &mut dyn Cell, function: &Function, set: &FunctionSet, call: &Call<'_>, until: Instant, logs: &Logs) -> Result<(Value, Vec<u8>), Failure> {
     let secrets = set.secret_values();
@@ -878,7 +906,7 @@ fn run(cell: &mut dyn Cell, function: &Function, set: &FunctionSet, call: &Call<
         Err(Broken::TooLarge(_)) => Err(Failure::TooLarge),
         Err(_) if over => Err(Failure::Memory),
         Err(broken) => {
-            let how = cell.ended().map_or_else(String::new, |how| format!(" ({how})"));
+            let how = last_word(cell);
             Err(wrong(&format!("{broken}{how}")))
         }
     }

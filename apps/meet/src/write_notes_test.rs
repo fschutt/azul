@@ -76,7 +76,7 @@ fn written_notes_go_into_the_meetings_folder_and_the_line_names_the_file() {
     let (key, bytes) = done.file.expect("a file to write");
     assert_eq!(key, "meet/room-1/notes.md");
     assert_eq!(bytes, b"# Title\n\nA line.\n");
-    assert_eq!(t_text(&done.status), "Notes saved: meet/room-1/notes.md");
+    assert_eq!(t_text(&done.status), "Writing notes...", "it is not on the disk yet");
     assert_eq!(done.excerpt, vec!["# Title".to_string(), "A line.".to_string()]);
 }
 
@@ -314,4 +314,30 @@ fn a_stop_ends_a_provider_run_before_anything_leaves_the_device() {
 fn no_choice_on_the_page_means_this_device_writes_the_notes() {
     let s = MeetState::new("Ada", make_kit());
     assert_eq!(ai_remote::chosen_of(&s.kit, Use::Meet), None, "nothing is sent until the person allows a provider");
+}
+
+/// "Notes saved" stood there before the write, and stayed when the write failed.
+#[test]
+fn notes_are_saved_when_their_file_is_on_the_disk() {
+    let _words = crate::l10n::in_english();
+    let dir = azul_storage::testing::TempDir::new("meet-notes-land");
+    let full = dir.path().join("a-file");
+    std::fs::write(&full, "x").unwrap();
+    let mut s = MeetState::new("Ada", make_kit());
+    let done = finished("room-1", Ok(output("# Title\n")), true);
+    let (key, bytes) = done.file.expect("a file to write");
+    s.notes.begin("room-1");
+    s.notes.end("room-1", done.status, done.excerpt);
+    s.notes.writes(&key);
+    s.files.put(vec![(key, bytes).into()]);
+    let batch = s.files.take().expect("a batch");
+    assert!(data_tree::batch_landed(&mut s, store::write(&full, batch)));
+    assert!(view(&s, "room-1").status.starts_with("Failed to write notes: "), "{}", view(&s, "room-1").status);
+    assert!(data_tree::notice_shown(&s).starts_with("1 file could not be saved: "));
+    // the next file takes it along
+    s.files.put(Vec::new());
+    let batch = s.files.take().expect("a second try");
+    assert!(data_tree::batch_landed(&mut s, store::write(dir.path(), batch)));
+    assert_eq!(view(&s, "room-1").status, "Notes saved: meet/room-1/notes.md");
+    assert_eq!(data_tree::notice_shown(&s), "", "the line goes when the file is there");
 }

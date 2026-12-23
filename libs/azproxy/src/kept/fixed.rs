@@ -76,7 +76,7 @@ pub fn is_runtime(path: &str) -> bool {
 #[must_use]
 pub fn outlives(live: &Site, address: &str) -> bool {
     let named = address.starts_with("/_azl/rt/") || address.starts_with("/_azl/app/") || azlin_sdt::hashed::is_hashed_name(address);
-    named && matches!(live.route(address, None), Route::Missing | Route::File { status: 404, .. })
+    named && matches!(live.route(address, None), Route::Missing | Route::MissingFile(_) | Route::File { status: 404, .. })
 }
 
 /// A path that is written in an address as it is.

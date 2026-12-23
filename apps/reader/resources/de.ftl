@@ -112,8 +112,6 @@ azreader-seek = Stelle im Buch
 azreader-toggle-controls = Bedienelemente ein- oder ausblenden
 azreader-shelves = Regale
 azreader-this-book = Dieses Buch
-azreader-saved-a-copy = { $name } gespeichert
-azreader-copy-not-saved = Änderungen konnten nicht gespeichert werden.
 azreader-copy-failed = Die Kopie konnte nicht gespeichert werden: { $why }
 azreader-pdf-failed = Das PDF konnte nicht erstellt werden.
 

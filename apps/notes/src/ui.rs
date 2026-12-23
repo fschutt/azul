@@ -30,9 +30,11 @@ use azul::{
 
 use azul_appkit::{
     args::{ModePref, Theme},
+    help::with_help,
     l10n::{label, t, t_args, Arg},
     pages_view::{found_pages, pages_view, Page as PageRow, SETTINGS_TERMS},
     settings::AppSettings,
+    share::CopyAnswer,
     ui::{self as kit, AppSection},
 };
 
@@ -540,7 +542,10 @@ pub(crate) fn export_pdf(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         .to_vec();
     if bytes.is_empty() {
         eprintln!("[aznotes] the PDF export produced no bytes");
-        return Update::DoNothing;
+        return with_state(data, info, |s, _info, _| {
+            s.notice = t("aznotes-pdf-failed");
+            Update::RefreshDom
+        });
     }
     export_bytes(data, info, name.as_str(), "application/pdf", bytes, "pdf")
 }
@@ -580,16 +585,23 @@ pub(crate) fn export_text(data: &mut RefAny, info: &mut CallbackInfo) -> Update 
 }
 
 /// How an export reaches the user: ONE function, so that every export does the same. A desktop shows
-/// the save dialog. A phone has none (`FileDialog::save_bytes` answers false there): the file is
+/// the save dialog, and the status line says what came of it (a cancel: nothing). On a phone the file is
 /// written into `<data>/exports` and handed to the system's share sheet (`azul_appkit::handover`), from which the
 /// person saves it to Files, mails it or sends it on; where the platform has no sheet the status line says where
 /// the file is, and where the sheet could not be shown it says why.
 fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &str, mime: &str, bytes: Vec<u8>, kind: &str) -> Update {
     let len = bytes.len();
     if !azul_appkit::form::touch_platform() {
-        if FileDialog::save_bytes(name, mime, bytes) {
-            println!("AZNOTES_EXPORTED {kind} {len}");
-        }
+        let kind = kind.to_string();
+        azul_appkit::share::save_as(data, name, mime, bytes, move |app, _info, answer| {
+            if matches!(answer, CopyAnswer::Saved(_)) {
+                println!("AZNOTES_EXPORTED {kind} {len}");
+            }
+            if let Some(mut s) = app.downcast_mut::<AppState>() {
+                s.notice = answer.sentence().unwrap_or_default();
+            }
+            Update::RefreshDom
+        });
         return Update::DoNothing;
     }
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
@@ -623,7 +635,12 @@ fn export_bytes(data: &mut RefAny, info: &mut CallbackInfo, name: &str, mime: &s
 // ==== Sheets over the window ====
 
 /// A sheet: a panel centered over a backdrop, `id` on the panel.
-fn sheet(look: &Look, id: AzString, title: &str, body: Dom, buttons: Dom) -> Dom {
+fn sheet(look: &Look, id: AzString, title: &str, help: Option<&str>, body: Dom, buttons: Dom) -> Dom {
+    let head = text_line(title, "font-size: 16px; font-weight: bold;");
+    let head = match help {
+        Some(words) => with_help(head, words),
+        None => head,
+    };
     Dom::create_div()
         .with_id(ids::SHEET_BACKDROP)
         .with_css(format!(
@@ -641,7 +658,7 @@ fn sheet(look: &Look, id: AzString, title: &str, body: Dom, buttons: Dom) -> Dom
                      border-radius: {}; border: 1px solid {}; display: flex; flex-direction: column;",
                     look.sheet, look.text, look.sheet_radius, look.line
                 ))
-                .with_child(text_line(title, "font-size: 16px; font-weight: bold; margin-bottom: 12px;"))
+                .with_child(Dom::create_div().with_css("margin-bottom: 12px;").with_child(head))
                 .with_child(body)
                 .with_child(
                     buttons.with_css(
@@ -668,9 +685,6 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
         Overlay::NewNotebook { name, error } => {
             let mut body = Dom::create_div()
                 .with_css("display: flex; flex-direction: column;")
-                .with_child(text_line("aznotes-name-path-notebook-inside",
-                    &format!("font-size: 12px; color: {}; margin-bottom: 8px;", look.muted),
-                ))
                 .with_child(
                     TextInput::create()
                         .with_text(name.as_str())
@@ -688,7 +702,7 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             let buttons = Dom::create_div()
                 .with_child(sheet_button(app, ids::SHEET_CANCEL, "kit-button-cancel", ButtonType::Default, on_sheet_cancel))
                 .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-create", ButtonType::Primary, on_sheet_ok));
-            sheet(look, ids::SHEET_NEW_NOTEBOOK, "aznotes-new-notebook", body, buttons)
+            sheet(look, ids::SHEET_NEW_NOTEBOOK, "aznotes-new-notebook", Some("aznotes-name-path-notebook-inside"), body, buttons)
         }
         Overlay::Link { url, spans, .. } => {
             let hint = if spans.is_empty() {
@@ -698,7 +712,6 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             };
             let body = Dom::create_div()
                 .with_css("display: flex; flex-direction: column;")
-                .with_child(text_line(hint, &format!("font-size: 12px; color: {}; margin-bottom: 8px;", look.muted)))
                 .with_child(
                     TextInput::create_url()
                         .with_text(url.as_str())
@@ -718,7 +731,7 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                 .with_child(sheet_button(app, ids::SHEET_REMOVE, "aznotes-remove-link", ButtonType::Default, on_link_remove))
                 .with_child(sheet_button(app, ids::SHEET_CANCEL, "kit-button-cancel", ButtonType::Default, on_sheet_cancel))
                 .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-link", ButtonType::Primary, on_sheet_ok));
-            sheet(look, ids::SHEET_LINK, "aznotes-link", body, buttons)
+            sheet(look, ids::SHEET_LINK, "aznotes-link", Some(hint), body, buttons)
         }
         Overlay::ConfirmDelete { id } => {
             let title = s.library.get(id).map(model::Note::shown_title).unwrap_or_default();
@@ -729,14 +742,11 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             let buttons = Dom::create_div()
                 .with_child(sheet_button(app, ids::SHEET_CANCEL, "kit-button-cancel", ButtonType::Default, on_sheet_cancel))
                 .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-delete-forever", ButtonType::Danger, on_sheet_ok));
-            sheet(look, ids::SHEET_DELETE, "aznotes-delete-forever-ask", body, buttons)
+            sheet(look, ids::SHEET_DELETE, "aznotes-delete-forever-ask", None, body, buttons)
         }
         Overlay::RenameNotebook { name, error, .. } => {
             let mut body = Dom::create_div()
                 .with_css("display: flex; flex-direction: column;")
-                .with_child(text_line("aznotes-rename-notebook-hint",
-                    &format!("font-size: 12px; color: {}; margin-bottom: 8px;", look.muted),
-                ))
                 .with_child(
                     TextInput::create()
                         .with_text(name.as_str())
@@ -754,7 +764,7 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             let buttons = Dom::create_div()
                 .with_child(sheet_button(app, ids::SHEET_CANCEL, "kit-button-cancel", ButtonType::Default, on_sheet_cancel))
                 .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-rename", ButtonType::Primary, on_sheet_ok));
-            sheet(look, ids::SHEET_RENAME_NOTEBOOK, "aznotes-rename-notebook", body, buttons)
+            sheet(look, ids::SHEET_RENAME_NOTEBOOK, "aznotes-rename-notebook", Some("aznotes-rename-notebook-hint"), body, buttons)
         }
         Overlay::ConfirmTrashNotebook { path } => {
             let body = text_line(
@@ -770,7 +780,7 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             let buttons = Dom::create_div()
                 .with_child(sheet_button(app, ids::SHEET_CANCEL, "kit-button-cancel", ButtonType::Default, on_sheet_cancel))
                 .with_child(sheet_button(app, ids::SHEET_OK, "aznotes-trash-notebook", ButtonType::Danger, on_sheet_ok));
-            sheet(look, ids::SHEET_TRASH_NOTEBOOK, "aznotes-trash-notebook", body, buttons)
+            sheet(look, ids::SHEET_TRASH_NOTEBOOK, "aznotes-trash-notebook", None, body, buttons)
         }
     }
 }
@@ -1088,10 +1098,6 @@ fn app_sections(s: &AppState, app: &RefAny, look: &Look) -> Vec<AppSection> {
                     info_text(&t_args("aznotes-notes-folder", &[("folder", Arg::from(folder.display().to_string()))]), look)
                         .with_id(ids::SETTING_FOLDER),
                 )
-                .with_child(info_text(
-                    "aznotes-every-note-file",
-                    look,
-                ))
                 .with_child(
                     Button::create(label("aznotes-read-folder-again"))
                         .with_icon("refresh")

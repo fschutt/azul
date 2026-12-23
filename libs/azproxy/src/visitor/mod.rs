@@ -766,6 +766,19 @@ pub struct Pages {
     app: bool,
 }
 
+/// The page whose data the file at `file` holds, by the names that the builds of the frameworks give it: Next.js and React Router write it beside
+/// the page (`/members.txt`, `/members.data`), SvelteKit, Nuxt and Next.js into its folder, Gatsby under `/page-data`.
+fn page_of_data(file: &str) -> Option<&str> {
+    let (folder, name) = file.rsplit_once('/')?;
+    if ["__data.json", "_payload.json"].contains(&name) || name.starts_with("__next.") {
+        return Some(folder);
+    }
+    let gatsby = file.strip_prefix("/page-data").and_then(|rest| rest.strip_suffix("/page-data.json"));
+    let page = gatsby.or_else(|| file.strip_suffix(".txt")).or_else(|| file.strip_suffix(".data"))?;
+    // The page of a folder has a name of its own there: `/index.txt`, `/_root.data`.
+    Some(["/index", "/_root", "/_"].iter().find_map(|name| page.strip_suffix(name)).unwrap_or(page))
+}
+
 /// Whether one of `patterns` (written in small letters) names the page at `path`.
 fn covers(patterns: &[Pattern], path: &str, pages: &Pages) -> bool {
     let path = path.to_lowercase();
@@ -785,7 +798,9 @@ fn covers(patterns: &[Pattern], path: &str, pages: &Pages) -> bool {
     found.push(&path);
     found.iter().any(|page| {
         let folder = page.rsplit_once('/').filter(|(_, name)| index(name)).map(|(folder, _)| folder);
-        (pages.app && named_index(page)) || [Some(*page), folder].into_iter().flatten().any(|page| named(page) || named(&format!("{page}/")) || named(page.trim_end_matches('/')))
+        // `/members` may be answered with `/members.html` (a rewrite of `/*` to `/*.html`): who closes the one closes the other.
+        let bare = page.strip_suffix(".html").or_else(|| page.strip_suffix(".htm"));
+        (pages.app && named_index(page)) || [Some(*page), folder, bare, page_of_data(page)].into_iter().flatten().any(|page| named(page) || named(&format!("{page}/")) || named(page.trim_end_matches('/')))
     })
 }
 

@@ -1703,6 +1703,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         instance: parsed.value("instance").map(str::to_string),
         runner: parsed.has("runner"),
         runner_files: parsed.value("runner-files").map(PathBuf::from),
+        runner_memory: parsed.value("runner-memory").map(|share| azrun::unit::percent(share).map_err(|why| Failure::usage(format!("--runner-memory: {why}")))).transpose()?,
         mode: parsed.value("mode").map(mode_of).transpose()?,
         server_source: Some(server_source(&home, env)),
     };

@@ -31,6 +31,7 @@ kit-exported = Exportiert nach { $path }
 kit-open-too-big = Diese Datei ist { $size } MiB groß. Mehr als { $cap } MiB öffnet diese App nicht.
 kit-copy-saved = Kopie als { $name } gespeichert.
 kit-copy-failed = Die Kopie ließ sich nicht speichern: { $why }
+kit-copy-no-answer = das System hat nicht geantwortet
 kit-share-failed = Die Datei wurde unter { $path } gespeichert, konnte aber nicht geteilt werden: { $why }
 kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 
@@ -117,7 +118,7 @@ kit-background-always = Immer
 kit-background-until = Bis { $app } geschlossen wird.
 kit-background-connected = Verbunden
 kit-background-stop = Beenden
-kit-background-ended = Das Telefon hat { $app } beendet. Öffnen Sie { $app }, um wieder von Neuem zu erfahren.
+kit-background-ended = Das Telefon hat { $app } beendet. Öffnen Sie { $app }, um wieder Benachrichtigungen zu erhalten.
 
 ## Daten
 kit-section-data = Daten
@@ -151,8 +152,8 @@ kit-shortcut-undo = Rückgängig / wiederholen
 kit-shortcut-bold = Fett / kursiv / unterstrichen
 kit-shortcut-headings = Normaler Text / Überschrift 1 - 3
 kit-shortcut-lists = Nummerierte / Aufzählungs- / Checkliste
-kit-shortcut-tick = Einen Checklisteneintrag abhaken
-kit-shortcut-indent = Einen Listeneintrag einrücken / ausrücken
+kit-shortcut-tick = Checklisteneintrag abhaken
+kit-shortcut-indent = Listeneintrag einrücken / ausrücken
 kit-key-ctrl = Strg
 kit-key-cmd = Befehl
 kit-key-shift = Umschalt
@@ -502,8 +503,13 @@ kit-bar-announce-results = { $count ->
     [one] 1 Ergebnis
    *[other] { $count } Ergebnisse
  }
-kit-bar-help-title = Die Befehle auflisten
-kit-bar-shortcuts-title = Die Tastenkürzel zeigen
+kit-help = Hilfe
+kit-this-mac = Dieser Mac
+kit-this-pc = Dieser PC
+kit-this-device = Dieses Gerät
+kit-this-computer = Dieser Computer
+kit-bar-help-title = Befehle auflisten
+kit-bar-shortcuts-title = Tastenkombinationen anzeigen
 kit-arrive-too-large = { $name } ist zu groß ({ $size } MiB; erlaubt sind { $limit } MiB)
 kit-arrive-not-text = { $name } ist keine Textdatei
 kit-arrive-missing = { $name } gibt es nicht mehr

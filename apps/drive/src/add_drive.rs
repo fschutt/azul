@@ -60,7 +60,7 @@ pub(crate) enum AddPage {
     Sources,
     /// One source's form.
     Form,
-    /// Buy storage's "I have a voucher": its code, then the new drive it buys.
+    /// Buy storage's "Redeem voucher": its code, then the new drive it buys.
     Voucher,
     /// "Pick up a paid drive with a claim code" (cash by post, on another computer than the
     /// one that bought it): the code, the drive's name.
@@ -185,7 +185,7 @@ pub(crate) struct AddDialog {
     pub cash_order: bool,
     /// The look the fields page should take (`flora-light`, `flat-dark`).
     pub look_name: String,
-    /// "I have a voucher"'s code, as typed.
+    /// "Redeem voucher"'s code, as typed.
     pub voucher_code: String,
     /// "Pick up a paid drive with a claim code"'s code, as typed (a secret: never printed).
     pub claim_code: String,
@@ -201,7 +201,7 @@ pub(crate) struct AddDialog {
     /// Renew: the drive whose next months (or another tier) Buy storage orders; `None` for a
     /// new drive.
     pub renew: Option<crate::renewals::RenewFor>,
-    /// The tiers closed for now (the list's `unavailable`): each with "Tell me when it is back".
+    /// The tiers closed for now (the list's `unavailable`): each with "Notify me".
     pub closed: Vec<String>,
 }
 
@@ -421,7 +421,7 @@ impl AddDialog {
         self.page = AddPage::Sources;
     }
 
-    /// Buy storage's "I have a voucher".
+    /// Buy storage's "Redeem voucher".
     pub(crate) fn choose_voucher(&mut self) {
         self.page = AddPage::Voucher;
         self.notice.clear();

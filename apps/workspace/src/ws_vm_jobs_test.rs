@@ -1,4 +1,4 @@
-//! The jobs of "Get a server" against the simulators: what each one sends, what it keeps, and that
+//! The jobs of "Order server" against the simulators: what each one sends, what it keeps, and that
 //! the call that makes a server is sent once. No test reaches a real provider.
 
 use std::path::PathBuf;

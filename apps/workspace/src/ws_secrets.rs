@@ -34,6 +34,7 @@ use crate::{
     ws_jobs::{Next, WsJob},
     ws_nav::{Section, View},
     ws_person::{Begun, SystemCheck},
+    ws_sign_out::Kind,
 };
 
 // ---- what the window reaches ----
@@ -346,6 +347,16 @@ pub(crate) struct Job {
     keeper: Option<PathBuf>,
     visit: u64,
     call: Call,
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Refresh | Call::CheckStore(_) | Call::Reveal(..) => Kind::Looks,
+            Call::Connect(_) | Call::Switch(_) | Call::DeleteStore(_) | Call::Put(..) | Call::MakeRandom(..) | Call::Rotate(_) | Call::Edit { .. } | Call::DeleteSecret(_) => Kind::Changes,
+        }
+    }
 }
 
 #[derive(Clone)]

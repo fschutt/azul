@@ -80,7 +80,7 @@
       },
       {
         "op": "click",
-        "text": "Sync with a folder"
+        "text": "Sync with folder"
       },
       {
         "op": "wait_frame"

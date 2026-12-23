@@ -39,6 +39,8 @@ struct Maildrop {
     quits: u32,
     /// The connection breaks when this message number is asked for.
     break_at_retr: Option<usize>,
+    /// The server says no when this message number is asked for.
+    refuse_retr: Option<usize>,
     uidl: bool,
 }
 
@@ -124,6 +126,7 @@ impl Session {
                     return;
                 }
                 match found {
+                    _ if verb == "RETR" && number.is_some() && number == state.refuse_retr => reply.push_str("-ERR [SYS/TEMP] try again\r\n"),
                     None => reply.push_str("-ERR no such message\r\n"),
                     Some(bytes) => {
                         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -390,6 +393,37 @@ fn a_message_over_the_limit_stays_on_the_server_and_the_rest_comes() {
     assert_eq!(report.folders[0].fetched, 1);
     let left: Vec<String> = server.borrow().messages.iter().map(|m| m.0.clone()).collect();
     assert_eq!(left, vec![String::from("id-1")], "the big one is still there, the small one went");
+    assert_eq!(pop.left_there(), LeftThere { refused: 0, too_large: 1 });
+    // said again as long as it is there, and it comes when it may
+    let mut again = source(&server, &store, true).unwrap();
+    again.limit_message_size(1000);
+    assert_eq!(sync_account(&mut again, &store, &options(), &mut |_| true).unwrap().folders[0].fetched, 0);
+    assert_eq!(again.left_there(), LeftThere { refused: 0, too_large: 1 });
+    again.close();
+    let mut last = source(&server, &store, true).unwrap();
+    assert_eq!(sync_account(&mut last, &store, &options(), &mut |_| true).unwrap().folders[0].fetched, 1);
+    last.close();
+    assert!(server.borrow().messages.is_empty());
+}
+
+/// The server said no once: the sync went past the message, and no later one asked for it again.
+#[test]
+fn a_message_the_server_refuses_once_comes_with_the_next_sync() {
+    let dir = TempDir::new("pop3-refused");
+    let store = MailStore::new(dir.folder());
+    let server = Maildrop::with(&[1, 2]);
+    server.borrow_mut().refuse_retr = Some(1);
+    let mut pop = source(&server, &store, false).unwrap();
+    let report = sync_account(&mut pop, &store, &options(), &mut |_| true).unwrap();
+    assert_eq!((report.folders[0].fetched, pop.left_there()), (1, LeftThere { refused: 1, too_large: 0 }));
+    pop.close();
+    server.borrow_mut().refuse_retr = None;
+    for fetched in [1, 0] {
+        let mut pop = source(&server, &store, false).unwrap();
+        let report = sync_account(&mut pop, &store, &options(), &mut |_| true).unwrap();
+        assert_eq!((report.folders[0].fetched, pop.left_there()), (fetched, LeftThere::default()));
+        pop.close();
+    }
 }
 
 #[test]

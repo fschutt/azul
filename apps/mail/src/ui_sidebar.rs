@@ -12,7 +12,7 @@
 use azul::{
     callbacks::SidebarOnEventCallbackType,
     prelude::*,
-    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface, StatusBarSyncKind},
+    widgets::{Sidebar, SidebarEvent, SidebarEventKind, SidebarState, SidebarSurface},
 };
 use azul_appkit::{
     l10n::{t, t_args, Arg},
@@ -25,7 +25,7 @@ use crate::{
     listing,
     nav::{self, NavRow, NavTarget, Quick, QuickState},
     ids, ui_backstage, ui_frame,
-    ui_main::{self, Action},
+    ui_main::{self, Action, SyncKind},
     with_app, MailApp, SyncState,
 };
 
@@ -102,29 +102,31 @@ fn row(row: &NavRow) -> Row {
 /// The pie of a Send / Receive in state `kind`: how far it is and what that means; `None` with no
 /// account (nothing is connected, there is nothing to say). `percent` is the running one's.
 #[must_use]
-pub(crate) fn sync_pie(kind: StatusBarSyncKind, percent: Option<f32>) -> Option<(f32, Tone)> {
+pub(crate) fn sync_pie(kind: SyncKind, percent: Option<f32>) -> Option<(f32, Tone)> {
     match kind {
-        StatusBarSyncKind::Syncing => {
+        SyncKind::Syncing => {
             let fraction = percent.filter(|p| p.is_finite()).map_or(0.5, |p| (p / 100.0).clamp(0.0, 1.0));
             Some((fraction, Tone::Busy))
         }
-        StatusBarSyncKind::Connected => Some((1.0, Tone::Good)),
-        StatusBarSyncKind::Error => Some((1.0, Tone::Danger)),
-        StatusBarSyncKind::Offline => None,
+        SyncKind::Connected => Some((1.0, Tone::Good)),
+        SyncKind::Partly => Some((1.0, Tone::Warning)),
+        SyncKind::Error => Some((1.0, Tone::Danger)),
+        SyncKind::Offline => None,
     }
 }
 
 /// The short text beside the pie in the expanded sidebar ("42 %", "Up to date"): the long line is
 /// the popover's detail. Empty with no pie.
 #[must_use]
-pub(crate) fn sync_text(kind: StatusBarSyncKind, percent: Option<f32>) -> String {
+pub(crate) fn sync_text(kind: SyncKind, percent: Option<f32>) -> String {
     match kind {
-        StatusBarSyncKind::Syncing => percent
+        SyncKind::Syncing => percent
             .filter(|p| p.is_finite())
             .map_or_else(String::new, |p| format!("{:.0} %", p.clamp(0.0, 100.0))),
-        StatusBarSyncKind::Connected => t("azmail-sidebar-up-to-date"),
-        StatusBarSyncKind::Error => t("azmail-sidebar-failed"),
-        StatusBarSyncKind::Offline => String::new(),
+        SyncKind::Connected => t("azmail-sidebar-up-to-date"),
+        SyncKind::Partly => t("azmail-sidebar-partly"),
+        SyncKind::Error => t("azmail-sidebar-failed"),
+        SyncKind::Offline => String::new(),
     }
 }
 
@@ -143,7 +145,7 @@ pub(crate) fn unread_total(s: &MailApp) -> usize {
 /// data: nothing here is the widget's.
 fn statuses(s: &MailApp) -> Vec<Status> {
     let mut out = Vec::new();
-    let (line, kind) = ui_main::sync_line(&s.sync, s.accounts.is_empty(), || ui_main::up_to_date(s));
+    let (line, kind) = ui_main::line_of_sync(s);
     let percent = match &s.sync {
         SyncState::Running { percent, .. } => Some(*percent),
         _ => None,

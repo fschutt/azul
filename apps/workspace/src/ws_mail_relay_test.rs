@@ -675,7 +675,7 @@ fn the_sheet_of_a_service_has_where_to_get_the_key_its_pages_the_ports_and_the_l
     let (mut ws, _) = window();
     fill(&mut ws, "example.org", Some("mailgun"));
     let dom = sheet_dom(&ws);
-    has(&dom, &["workspace-relay-get-key", "workspace-relay-signup", "workspace-relay-docs", "workspace-relay-host-us", "workspace-relay-host-eu", "workspace-relay-port-587", "workspace-relay-user", "workspace-relay-secret", "workspace-relay-note", "workspace-relay-test", "workspace-relay-switch-on", "workspace-relay-close"]);
+    has(&dom, &["workspace-relay-get-key", "workspace-relay-signup", "workspace-relay-docs", "workspace-relay-host-us", "workspace-relay-host-eu", "workspace-relay-port-587", "workspace-relay-user", "workspace-relay-secret", "workspace-relay-test", "workspace-relay-switch-on", "workspace-relay-close"]);
     has_not(&dom, &["workspace-relay-host", "workspace-relay-said", "workspace-relay-failed"]);
     // a service with a fixed user name shows it instead of a field
     fill(&mut ws, "example.org", Some("sendgrid"));

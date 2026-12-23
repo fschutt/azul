@@ -67,7 +67,10 @@ pub struct Job {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunLimits {
+    /// The memory of one process of the app.
     pub memory_mb: u64,
+    /// The memory of all processes of the app together; without it only the share of the server for all apps counts.
+    pub site_memory_mb: Option<u64>,
     pub request_seconds: u64,
     pub body_mb: u64,
     pub concurrency: u64,
@@ -79,7 +82,7 @@ pub struct RunLimits {
 
 impl Default for RunLimits {
     fn default() -> RunLimits {
-        RunLimits { memory_mb: 512, request_seconds: 60, body_mb: 64, concurrency: 1, queue: 32, queue_seconds: 10, start_seconds: 60, drain_seconds: 30 }
+        RunLimits { memory_mb: 512, site_memory_mb: None, request_seconds: 60, body_mb: 64, concurrency: 1, queue: 32, queue_seconds: 10, start_seconds: 60, drain_seconds: 30 }
     }
 }
 
@@ -222,8 +225,9 @@ pub(crate) static RUN_KEYS: [(&str, &str); 14] = [
     ("job", "job = [{ name = \"cron\", command = [\"php\", \"cron.php\"], every = \"5m\" }]"),
 ];
 static RUNTIME_KEYS: [(&str, &str); 3] = [("tool", "tool = \"php\""), ("version", "version = \"8.3.2102\""), ("sha256", "sha256 = \"sha256-<64 hex digits>\"")];
-static LIMITS_KEYS: [(&str, &str); 8] = [
+static LIMITS_KEYS: [(&str, &str); 9] = [
     ("memory_mb", "memory_mb = 512"),
+    ("site_memory_mb", "site_memory_mb = 2048"),
     ("request_seconds", "request_seconds = 60"),
     ("body_mb", "body_mb = 64"),
     ("concurrency", "concurrency = 1"),
@@ -503,6 +507,10 @@ fn parse_limits(rd: &Rd<'_>) -> Result<RunLimits> {
         if let Some(number) = table.int_opt(key, least, most)? {
             *slot = number;
         }
+    }
+    limits.site_memory_mb = table.int_opt("site_memory_mb", 16, 1_048_576)?;
+    if let Some(all) = limits.site_memory_mb.filter(|all| *all < limits.memory_mb) {
+        return Err(table.fail("sdt-toml-value", "site_memory_mb", format!("site_memory_mb = {all} is less than memory_mb = {}: it is the memory of all processes of the app together, and the first one needs its own", limits.memory_mb)));
     }
     Ok(limits)
 }

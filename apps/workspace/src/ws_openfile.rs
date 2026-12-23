@@ -17,7 +17,10 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::screen::{self, Facts};
+use crate::{
+    screen::{self, Facts},
+    ws_sign_out::Kind,
+};
 
 /// How often the files of the pages are looked at on the disk, in seconds.
 pub(crate) const STAMP_EVERY_SECS: u64 = 10;
@@ -84,6 +87,24 @@ enum Call {
     Stamps { pages: Vec<(Id, String)> },
 }
 
+impl Job {
+    /// Whether it runs beside the window: no page is busy while the timer looks at the files.
+    pub(crate) const fn is_quiet(&self) -> bool {
+        match &self.call {
+            Call::Stamps { .. } => true,
+            Call::Read { .. } | Call::Push { .. } => false,
+        }
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Read { .. } | Call::Stamps { .. } => Kind::Looks,
+            Call::Push { .. } => Kind::Changes,
+        }
+    }
+}
+
 /// What the work found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
@@ -92,16 +113,6 @@ pub(crate) enum Answer {
     Step { proxy: String, step: PushStep },
     Pushed { file: PageFile, host: String, network: Id, result: Result<Delivery, PagesError>, at: u64 },
     Stamps { found: Vec<(Id, Option<(u64, u64)>)>, at: u64 },
-}
-
-/// Whether the answer is a message while the job runs.
-pub(crate) fn is_progress(answer: &Answer) -> bool {
-    matches!(answer, Answer::Step { .. })
-}
-
-/// Whether the answer ends work that the window never showed.
-pub(crate) fn is_quiet(answer: &Answer) -> bool {
-    matches!(answer, Answer::Stamps { .. })
 }
 
 /// Runs `job`. Blocking: a worker calls it.

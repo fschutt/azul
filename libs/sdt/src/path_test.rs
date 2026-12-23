@@ -103,3 +103,15 @@ fn text_types_carry_the_charset_and_wasm_is_wasm() {
     assert_eq!(content_type("/noextension"), "application/octet-stream");
     assert_eq!(content_type("/.hidden"), "application/octet-stream");
 }
+
+#[test]
+fn an_address_names_a_file_by_an_ending_that_is_known_and_no_page() {
+    for file in ["/assets/app.js", "/APP.CSS", "/app.js.map", "/logo.png", "/a/font.woff2", "/run.wasm", "/robots.txt", "/data.json", "/favicon.ico", "/old.eot", "/blog.data", "/assets/model.GLB", "/setup.7z"] {
+        assert!(names_file(file, &[]), "{file}");
+    }
+    for page in ["/", "/about", "/about/", "/about.html", "/a.HTM", "/user/jane.doe", "/v1.2", "/assets/42", "/.well-known", "/a.js/b", "/.json"] {
+        assert!(!names_file(page, &[]), "{page}");
+    }
+    let types = [("doe".to_string(), "application/x-doe".to_string()), ("txt".to_string(), "Text/HTML".to_string())];
+    assert!(names_file("/user/jane.doe", &types) && !names_file("/robots.txt", &types), "the types of the site come first");
+}

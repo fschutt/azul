@@ -103,10 +103,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-move-switched-note"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-move-to-lines"
       },
       {
@@ -299,7 +295,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Look now"
+        "text": "Check now"
       },
       {
         "op": "assert_response",
@@ -527,7 +523,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The zone is active. The app now asks the new name servers for every line."
+        "text": "The zone is active. The app checks every DNS record at the new name servers."
       },
       {
         "op": "assert_response",
@@ -635,7 +631,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Cloudflare looks after the DNS of shop.example. Every line is there."
+        "text": "The DNS of shop.example is at Cloudflare. All DNS records are there."
       },
       {
         "op": "assert_response",
@@ -643,7 +639,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The old zone at your seller is unchanged."
+        "text": "The old zone at your registrar is unchanged."
       },
       {
         "op": "assert_response",
@@ -867,7 +863,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Enter these name servers for shop.example at your seller:"
+        "text": "Enter these name servers for shop.example at your registrar:"
       },
       {
         "op": "assert_response",
@@ -983,7 +979,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Look now"
+        "text": "Check now"
       },
       {
         "op": "assert_response",

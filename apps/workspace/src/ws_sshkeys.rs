@@ -26,6 +26,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_jobs::{target_of, Next, WsJob},
     ws_keystore::KeyringKeys,
+    ws_sign_out::Kind,
 };
 
 /// What the window holds of the SSH keys.
@@ -111,6 +112,16 @@ pub(crate) enum SshJob {
     Agent(Box<crate::ws_sshagent::AgentJob>),
 }
 
+impl SshJob {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match self {
+            SshJob::Audit { .. } => Kind::Looks,
+            SshJob::Upgrade { .. } | SshJob::RemoveClassical { .. } | SshJob::Agent(_) => Kind::Changes,
+        }
+    }
+}
+
 /// What the work came to.
 #[derive(Clone, Debug)]
 pub(crate) enum SshAnswer {
@@ -118,11 +129,6 @@ pub(crate) enum SshAnswer {
     Upgraded { server: String, result: Result<KeyRef, Words> },
     Removed { server: String, result: Result<(), Words> },
     Agent(crate::ws_sshagent::AgentAnswer),
-}
-
-/// Whether an answer is a step of a job that goes on (the agent's start and its questions).
-pub(crate) fn is_progress(answer: &SshAnswer) -> bool {
-    matches!(answer, SshAnswer::Agent(a) if crate::ws_sshagent::is_progress(a))
 }
 
 /// The home folder of the person, from azul's file facade (the one reader of the environment).

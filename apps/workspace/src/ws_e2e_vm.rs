@@ -1,4 +1,4 @@
-//! The scenes of "Get a server" (the last tab of the Servers section): the providers with their
+//! The scenes of "Order server" (the last tab of the Servers section): the providers with their
 //! lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits,
 //! an order whose answer was lost, a server that is ready, and the three sheets (a light, the
 //! confirmation, the confirmation after the price changed). The scenes of the other sections are in
@@ -74,7 +74,7 @@ pub(crate) fn role_name(role: Role) -> &'static str {
     }
 }
 
-/// The keys "Get a server" adds to the state op.
+/// The keys "Order server" adds to the state op.
 pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     let vm = &ws.vm;
     let keys = serde_json::json!({
@@ -91,7 +91,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     }
 }
 
-/// The window on the sample workspace, on the tab "Get a server", for a server that is for `role`.
+/// The window on the sample workspace, on the tab "Order server", for a server that is for `role`.
 /// The scene has a folder of its own, and no key is left in it from an earlier look.
 pub(crate) fn start(ws: &mut Ws, name: &str, role: Role) {
     reset(ws, admin_model::sample());
@@ -139,7 +139,7 @@ pub(crate) fn order_only(ws: &mut Ws) -> Vec<WsJob> {
     let mut left = Vec::new();
     for job in jobs {
         let answer = ws_jobs::run(job, &ws.limits);
-        ws.running = ws.running.saturating_sub(1);
+        ws.one_less();
         left.extend(ws_jobs::apply(ws, answer).jobs);
     }
     ws.busy = None;

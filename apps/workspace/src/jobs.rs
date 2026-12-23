@@ -241,10 +241,18 @@ pub(crate) fn run(
                     c.updates.install_dir = Some(dir.clone());
                 }
             });
-            if let Err(e) = kept {
-                eprintln!("[workspace] {}: {e}", fetching.places.config.display());
+            match kept {
+                Ok(_) => install(engine, fetching, &apps, channel, send),
+                // the choices of the wizard are not kept: apps in a folder and with updates that nobody chose are worse than none
+                Err(e) => {
+                    let why = format!("{}: {e}", fetching.places.config.display());
+                    for app in apps {
+                        let key = app.key.to_string();
+                        send(Progress::Started { key: key.clone() });
+                        send(Progress::Installed { key, result: Err(why.clone()), problems: Vec::new() });
+                    }
+                }
             }
-            install(engine, fetching, &apps, channel, send);
         }
         Job::Load => send(Progress::Loaded {
             apps: model::installed(engine, &fetching.places, &fetching.updates),

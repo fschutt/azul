@@ -16,6 +16,13 @@ fn rec(n: u64, text: &str) -> Record {
     Record { id: format!("m{n:04}"), sender: String::from("dev-a"), entry }
 }
 
+/// The segments of `writer` in `room`, the oldest first.
+fn files_of(dir: &TempDir, room: &str, writer: &str) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(dir.0.join("chat").join(room).join(writer)).unwrap().flatten().map(|e| e.path()).collect();
+    files.sort();
+    files
+}
+
 #[test]
 fn what_is_appended_loads_back_in_order_after_a_restart() {
     let dir = TempDir::create();
@@ -48,8 +55,7 @@ fn nothing_readable_is_on_the_disk() {
     let dir = TempDir::create();
     let mut store = Store::open(&dir.0, key(), "dev-a").unwrap();
     store.append(ROOM, &[rec(1, "a secret plan")]).unwrap();
-    let file = dir.0.join("chat").join(ROOM).join("dev-a").join("00000001.seg");
-    let bytes = std::fs::read(file).unwrap();
+    let bytes = std::fs::read(&files_of(&dir, ROOM, "dev-a")[0]).unwrap();
     assert!(!bytes.windows(6).any(|w| w == b"secret"));
 }
 
@@ -60,9 +66,9 @@ fn a_segment_of_another_key_or_a_cut_one_is_counted_and_the_rest_loads() {
     store.append(ROOM, &[rec(1, "one")]).unwrap();
     store.append(ROOM, &[rec(2, "two")]).unwrap();
     store.append(ROOM, &[rec(3, "three")]).unwrap();
-    let folder = dir.0.join("chat").join(ROOM).join("dev-a");
-    let cut = std::fs::read(folder.join("00000002.seg")).unwrap();
-    std::fs::write(folder.join("00000002.seg"), &cut[..30]).unwrap();
+    let second = &files_of(&dir, ROOM, "dev-a")[1];
+    let cut = std::fs::read(second).unwrap();
+    std::fs::write(second, &cut[..30]).unwrap();
     let loaded = store.load(ROOM).unwrap();
     assert_eq!(loaded.records.len(), 2);
     assert_eq!(loaded.skipped, 1);
@@ -76,10 +82,10 @@ fn a_segment_copied_to_another_place_does_not_open_there() {
     let dir = TempDir::create();
     let mut store = Store::open(&dir.0, key(), "dev-a").unwrap();
     store.append(ROOM, &[rec(1, "one")]).unwrap();
-    let from = dir.0.join("chat").join(ROOM).join("dev-a").join("00000001.seg");
+    let from = &files_of(&dir, ROOM, "dev-a")[0];
     let to_dir = dir.0.join("chat").join(OTHER).join("dev-a");
     std::fs::create_dir_all(&to_dir).unwrap();
-    std::fs::copy(&from, to_dir.join("00000001.seg")).unwrap();
+    std::fs::copy(from, to_dir.join(from.file_name().unwrap())).unwrap();
     let loaded = store.load(OTHER).unwrap();
     assert_eq!((loaded.records.len(), loaded.skipped), (0, 1));
 }
@@ -133,11 +139,27 @@ fn the_rooms_are_listed_and_a_forgotten_one_is_gone() {
 }
 
 #[test]
-fn segment_names_count_in_eight_digits() {
-    assert_eq!(segment_name(7), "00000007.seg");
-    assert_eq!(segment_seq("00000007.seg"), Some(7));
+fn segment_names_have_thirteen_digits() {
+    assert_eq!(segment_name(7), "0000000000007.seg");
+    assert_eq!(segment_seq("0000000000007.seg"), Some(7));
     assert_eq!(segment_seq("7.seg"), None);
-    assert_eq!(segment_seq("00000007.tmp"), None);
+    assert_eq!(segment_seq("0000000000007.tmp"), None);
+}
+
+/// They were counted from 1: a conversation that was left and joined again had the numbers of before, which the drive "has already".
+#[test]
+fn a_folder_that_starts_again_never_uses_a_number_twice() {
+    let dir = TempDir::create();
+    let mut store = Store::open(&dir.0, key(), "dev-a").unwrap();
+    for n in 1..=3 {
+        store.append(ROOM, &[rec(n, "before")]).unwrap();
+    }
+    let before = store.own_segments(ROOM).unwrap();
+    assert_eq!(before.len(), 3, "three in one tick of the clock have three numbers");
+    store.forget(ROOM).unwrap();
+    store.append(ROOM, &[rec(4, "after")]).unwrap();
+    let after = store.own_segments(ROOM).unwrap();
+    assert!(after.iter().all(|n| n > before.last().unwrap()), "{before:?} {after:?}");
 }
 
 #[test]

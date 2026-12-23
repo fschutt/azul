@@ -1,4 +1,4 @@
-//! The stand-ins of "Get a domain": the simulators answer only the calls of the two registrars and the
+//! The stand-ins of "Buy domain": the simulators answer only the calls of the two registrars and the
 //! registry names a scene taught, the journals of a sample run are in memory, and no call leaves the
 //! computer.
 
