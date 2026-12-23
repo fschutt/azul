@@ -156,6 +156,19 @@ azchat-backup-key-invalid = This is not a backup key. It has 64 characters: 0 to
 azchat-backup-cannot = The backup cannot start now. It needs the team drive and a key, and no other backup may be running.
 azchat-backup-failed = The backup failed: { $why }
 azchat-restored = Restored { $spaces } conversations and { $records } messages.
+azchat-restore-pieces = { $count ->
+    [one] 1 piece could not be read.
+   *[other] { $count } pieces could not be read.
+ }
+azchat-restore-others = { $count ->
+    [one] 1 device is under another key.
+   *[other] { $count } devices are under another key.
+ }
+azchat-restore-wrong-key = This key does not open the backup on the team drive.
+azchat-restore-nothing = There is no backup on the team drive.
+azchat-backup-why-drive = the team drive folder: { $detail }
+azchat-backup-why-store = the chats on this device: { $detail }
+azchat-backup-why-key = the key does not fit
 azchat-history-unreadable = The backup key in the keyring cannot be read.
 azchat-set-drive-dir = Team drive folder
 azchat-drive-dir-placeholder = The folder AzDrive keeps in sync
@@ -166,7 +179,8 @@ azchat-backup-waiting = { $count ->
    *[other] { $count } pieces wait for the team drive
  }
 azchat-backup-last = Last copy at { $time }
-azchat-backup-never = Not copied yet
+azchat-backup-not-looked = Not checked yet
+azchat-backup-no-key = The backup has no key yet
 azchat-status-local = On this device only
 azchat-status-backup-off = Backup is off
 azchat-status-backup-ok-words = Backed up

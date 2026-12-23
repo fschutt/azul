@@ -1451,7 +1451,7 @@ fn backup_start_new(s: &mut ChatApp, info: &mut CallbackInfo) {
             s.backup.entering = None;
             s.notice = t("azchat-backup-started");
         }
-        Err(e) => s.notice = t_args("azchat-backup-failed", &[("why", Arg::from(e.to_string()))]),
+        Err(e) => s.notice = backup_run::Why::from(e).words(),
     }
 }
 
@@ -1462,15 +1462,19 @@ fn backup_use_key(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny) {
         s.notice = t("azchat-backup-key-invalid");
         return;
     };
-    keep_history_key(s, info, key);
     s.backup.entering = None;
-    if !backup_run::begin(s, info, app, backup_run::Work::Restore) {
+    s.history = Some(key);
+    // it is kept when the restore is done, unless the drive's backup is under another one
+    if !backup_run::begin(s, info, app, backup_run::Work::TryKey) {
+        if let Some(key) = s.history.take() {
+            keep_history_key(s, info, key);
+        }
         s.notice = t("azchat-backup-cannot");
     }
 }
 
 /// `key` is this device's history key from now on: it stays in the keyring (a device without one keeps it for this run).
-fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
+pub(crate) fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
     if s.keyring_step.is_none()
         && matches!(s.identity_source, Some(azul_room_core::identity::Source::Keyring))
         && s.gate.admit("store").is_ok()
@@ -1481,4 +1485,5 @@ fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
     s.history = Some(key);
     s.backup.has_key = true;
     s.backup.on = true;
+    s.backup.forget_copy();
 }

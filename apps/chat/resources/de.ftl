@@ -156,6 +156,19 @@ azchat-backup-key-invalid = Das ist kein Sicherungsschlüssel. Er hat 64 Zeichen
 azchat-backup-cannot = Die Sicherung kann jetzt nicht starten. Sie braucht das Team-Laufwerk und einen Schlüssel, und es darf keine andere laufen.
 azchat-backup-failed = Die Sicherung ist fehlgeschlagen: { $why }
 azchat-restored = { $spaces } Unterhaltungen und { $records } Nachrichten wiederhergestellt.
+azchat-restore-pieces = { $count ->
+    [one] 1 Teil war nicht lesbar.
+   *[other] { $count } Teile waren nicht lesbar.
+ }
+azchat-restore-others = { $count ->
+    [one] 1 Gerät hat einen anderen Schlüssel.
+   *[other] { $count } Geräte haben einen anderen Schlüssel.
+ }
+azchat-restore-wrong-key = Dieser Schlüssel öffnet die Sicherung auf dem Team-Laufwerk nicht.
+azchat-restore-nothing = Auf dem Team-Laufwerk ist keine Sicherung.
+azchat-backup-why-drive = der Ordner des Team-Laufwerks: { $detail }
+azchat-backup-why-store = die Chats auf diesem Gerät: { $detail }
+azchat-backup-why-key = der Schlüssel passt nicht
 azchat-history-unreadable = Der Sicherungsschlüssel im Schlüsselbund ist nicht lesbar.
 azchat-set-drive-dir = Ordner des Team-Laufwerks
 azchat-drive-dir-placeholder = Der Ordner, den AzDrive abgleicht
@@ -166,7 +179,8 @@ azchat-backup-waiting = { $count ->
    *[other] { $count } Teile warten auf das Team-Laufwerk
  }
 azchat-backup-last = Letzte Kopie um { $time }
-azchat-backup-never = Noch nicht kopiert
+azchat-backup-not-looked = Noch nicht geprüft
+azchat-backup-no-key = Der Sicherung fehlt der Schlüssel
 azchat-status-local = Nur auf diesem Gerät
 azchat-status-backup-off = Sicherung ist ausgeschaltet
 azchat-status-backup-ok-words = Gesichert
