@@ -1,3 +1,9 @@
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+use azul_storage::transport::{HttpCall, HttpReply, Method};
 use azworkspace_core::{admin_model::sample, limits::Limits};
 
 use super::*;
@@ -41,24 +47,30 @@ fn a_key_is_one_word_of_a_sane_length() {
     let mut ws = window();
     for bad in ["", "   ", "two words", "a\nb", &"x".repeat(300)] {
         ws.drafts.cf_token = bad.to_string();
-        assert!(token(&ws).is_err(), "{bad:?}");
+        assert!(token(&ws, None).is_err(), "{bad:?}");
     }
     ws.drafts.cf_token = format!("  {SAMPLE_CF_TOKEN}  ");
-    assert_eq!(token(&ws).map(|s| s.expose().to_string()), Ok(SAMPLE_CF_TOKEN.to_string()));
+    assert_eq!(token(&ws, None).map(|s| s.expose().to_string()), Ok(SAMPLE_CF_TOKEN.to_string()));
 }
 
 #[test]
-fn a_domain_whose_names_are_at_cloudflare_is_offered_the_key_and_one_at_godaddy_is_not() {
+fn a_domain_at_a_company_the_app_can_write_to_is_offered_the_key_and_one_elsewhere_is_not() {
     let ws = window();
     let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
     assert_eq!(native_preset(&ws, view).map(|p| p.id), Some("cloudflare"));
+    assert_eq!(company_of(&ws, CASE_CONNECT), None);
     let mut other = window();
     let services = other.services.clone();
     let _added = other.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
     let answer = ws_jobs::run(WsJob::Discover { domain: CASE_NO_TEMPLATE.to_string(), services }, &Limits::default());
     ws_jobs::apply(&mut other, answer);
     let view = other.domain_view_of(CASE_NO_TEMPLATE).expect("a view");
-    assert_eq!(native_preset(&other, view), None);
+    assert_eq!(native_preset(&other, view).map(|p| p.id), Some("godaddy"));
+    assert_eq!(company_of(&other, CASE_NO_TEMPLATE), Some(ProviderId::GoDaddy));
+    // Strato has no way in for a program: the checklist stays the page
+    let mut by_hand = at("Strato");
+    let view = by_hand.domain_view(CASE_NO_TEMPLATE).clone();
+    assert_eq!(native_preset(&by_hand, &view), None);
 }
 
 #[test]
@@ -104,6 +116,7 @@ fn the_lines_are_written_a_line_of_the_user_in_the_way_is_left_and_replacing_is_
     let Cf::Done(first) = ws.domain_view_of(CASE_CONNECT).expect("a view").cf.clone() else {
         panic!("the lines should be written");
     };
+    let first = first.written;
     assert!(!first.created.is_empty());
     assert_eq!(first.conflicts.len(), 1, "the old SPF line of the user is in the way: {first:?}");
     assert!(first.replaced.is_empty());
@@ -111,6 +124,7 @@ fn the_lines_are_written_a_line_of_the_user_in_the_way_is_left_and_replacing_is_
     let Cf::Done(second) = ws.domain_view_of(CASE_CONNECT).expect("a view").cf.clone() else {
         panic!("the lines should be written");
     };
+    let second = second.written;
     assert!(second.conflicts.is_empty());
     assert_eq!(second.replaced.len(), 1);
 }
@@ -180,4 +194,120 @@ fn a_zone_that_is_not_active_yet_is_a_calm_line_and_not_a_green_one() {
         account_name: "Acme".to_string(),
     };
     assert!(matches!(checked(Ok(pending)), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
+}
+
+/// The window with a domain whose names are kept at the company `name`, with the lines of the mail server to add.
+fn at(name: &str) -> Ws {
+    let mut ws = window();
+    let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
+    let server = crate::ws_lines::mail_server(&ws.workspace).map(|s| s.id.clone()).expect("a mail server");
+    ws.workspace.plan_mail_records(CASE_NO_TEMPLATE, &server).expect("the lines");
+    ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some(name.to_string());
+    ws.domain_view(CASE_NO_TEMPLATE);
+    open(&mut ws, Some(CASE_NO_TEMPLATE.to_string()));
+    ws
+}
+
+/// The key the stand-in for Gandi knows.
+const GANDI_KEY: &str = "gandi-sample-key-0000";
+
+/// Gandi, one domain of it: the sets of lines by `name/TYPE`.
+#[derive(Default)]
+struct Gandi {
+    sets: Mutex<BTreeMap<String, Vec<String>>>,
+}
+
+impl Transport for Gandi {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        let reply = |status: u16, body: serde_json::Value| HttpReply { status, headers: Vec::new(), body: body.to_string().into_bytes() };
+        let base = format!("https://api.gandi.net/v5/livedns/domains/{CASE_NO_TEMPLATE}");
+        let Some(path) = call.url.strip_prefix(base.as_str()) else { return Err(format!("asked {}", call.url)) };
+        if !call.headers.iter().any(|(name, value)| name == "Authorization" && value == &format!("Bearer {GANDI_KEY}")) {
+            return Ok(reply(401, serde_json::json!({ "message": "no" })));
+        }
+        let mut sets = self.sets.lock().expect("the sets");
+        let path = path.split('?').next().unwrap_or_default();
+        let body = serde_json::from_slice::<serde_json::Value>(&call.body).unwrap_or_default();
+        let values = || body["rrset_values"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>();
+        Ok(match (&call.method, path) {
+            (Method::Get, "") => reply(200, serde_json::json!({ "fqdn": CASE_NO_TEMPLATE })),
+            (Method::Get, "/records") => {
+                let all: Vec<serde_json::Value> = sets
+                    .iter()
+                    .filter_map(|(key, values)| key.rsplit_once('/').map(|(name, kind)| serde_json::json!({ "rrset_name": name, "rrset_type": kind, "rrset_ttl": 300, "rrset_values": values })))
+                    .collect();
+                reply(200, serde_json::Value::Array(all))
+            }
+            (Method::Post, "/records") => {
+                sets.insert(format!("{}/{}", body["rrset_name"].as_str().unwrap_or_default(), body["rrset_type"].as_str().unwrap_or_default()), values());
+                reply(201, serde_json::json!({ "message": "made" }))
+            }
+            (method, path) => {
+                let key = path.trim_start_matches("/records/").to_string();
+                match (method, sets.get(&key).cloned()) {
+                    (Method::Get, Some(values)) => reply(200, serde_json::json!({ "rrset_ttl": 300, "rrset_values": values })),
+                    (Method::Put, _) => {
+                        sets.insert(key, values());
+                        reply(201, serde_json::json!({ "message": "made" }))
+                    }
+                    (Method::Delete, Some(_)) => {
+                        sets.remove(&key);
+                        reply(204, serde_json::Value::Null)
+                    }
+                    _ => reply(404, serde_json::json!({ "message": "not here" })),
+                }
+            }
+        })
+    }
+}
+
+#[test]
+fn the_lines_of_a_domain_at_gandi_are_written_with_the_key_of_gandi() {
+    let mut ws = at("Gandi");
+    let gandi = Arc::new(Gandi::default());
+    gandi.sets.lock().expect("the sets").insert("@/TXT".to_string(), vec!["\"v=spf1 include:_spf.old.example -all\"".to_string()]);
+    ws.services.http = gandi.clone();
+    ws.drafts.cf_token = "another-key".to_string();
+    press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
+    assert!(matches!(&ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Problem(words) if words.get("provider") == Some("Gandi")), "the wrong key");
+    ws.drafts.cf_token = GANDI_KEY.to_string();
+    press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
+    assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Ready { zone: CASE_NO_TEMPLATE.to_string(), account: String::new() });
+    press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: false });
+    let Cf::Done(first) = ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf.clone() else {
+        panic!("the lines should be written, not {:?}", ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf);
+    };
+    assert_eq!(first.written.conflicts.len(), 1, "the user's own SPF line is in the way: {first:?}");
+    assert!(first.written.created.len() > 1, "{first:?}");
+    assert!(gandi.sets.lock().expect("the sets")["@/TXT"].iter().any(|v| v.contains("_spf.old.example")), "it is left alone");
+    press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: true });
+    let Cf::Done(second) = ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf.clone() else {
+        panic!("the lines should be written");
+    };
+    assert!(second.written.conflicts.is_empty() && second.written.kept.len() >= first.written.created.len(), "{second:?}");
+    assert!(!gandi.sets.lock().expect("the sets")["@/TXT"].iter().any(|v| v.contains("_spf.old.example")), "it was replaced");
+}
+
+#[test]
+fn a_company_with_a_key_of_several_parts_says_which_one_is_missing() {
+    let mut ws = at("OVHcloud");
+    assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(ProviderId::Ovh));
+    ws.drafts.cf_token = "app-key app-secret".to_string();
+    assert_eq!(token(&ws, Some(ProviderId::Ovh)).map_err(|words| words.key.clone()).err().as_deref(), Some("azworkspace-prov-key-missing"));
+    ws.drafts.cf_token = "app-key app-secret consumer-key".to_string();
+    assert!(token(&ws, Some(ProviderId::Ovh)).is_ok(), "the region has a default");
+}
+
+#[test]
+fn a_key_pasted_for_one_domain_is_not_in_the_field_of_the_next_one() {
+    let mut ws = window();
+    press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
+    ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
+    assert_eq!(ws.drafts.cf_token, SAMPLE_CF_TOKEN, "the same domain once more");
+    let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
+    press(&mut ws, Act::OpenDomain(CASE_NO_TEMPLATE.to_string()));
+    assert!(ws.drafts.cf_token.is_empty(), "the key of Cloudflare is not sent to GoDaddy");
+    assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle, "without its key it is to be checked again");
 }

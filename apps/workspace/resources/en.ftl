@@ -1353,7 +1353,9 @@ azworkspace-cf-check = Check the key
 azworkspace-cf-write = Add the lines
 azworkspace-cf-need-check = Check the key first.
 azworkspace-cf-forget = Take the key away
+azworkspace-cf-parts = In this order, with a space between them: { $names }
 azworkspace-cf-ready = The key works. { $domain } is at Cloudflare, in the account { $account }. { $count } lines will be added.
+azworkspace-cf-ready-plain = The key works. { $domain } is at { $host }. { $count } lines will be added.
 azworkspace-cf-done = { $created } lines added, { $kept } were already right.
 azworkspace-cf-replaced = { $count } of your lines were replaced: { $names }
 azworkspace-cf-conflicts = { $count ->
@@ -1363,6 +1365,7 @@ azworkspace-cf-conflicts = { $count ->
 azworkspace-cf-replace = Replace them
 azworkspace-cf-replace-note = Replace removes the existing line.
 azworkspace-busy-cf = Talking to Cloudflare
+azworkspace-busy-company = Talking to { $host }
 
 ## The Versions tab of the servers (read only)
 azworkspace-view-versions = Versions

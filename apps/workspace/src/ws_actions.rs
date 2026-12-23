@@ -684,7 +684,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         crate::ws_lines::Place::Domain(name) => {
             ws.open_section(Section::Domains);
             ws.tab = 1;
-            ws.domain_open = Some(name.clone());
+            ws_cloudflare::open(ws, Some(name.clone()));
             if line.fix == Some(Fix::AddDnsRecords) {
                 look_at(ws, name, out);
             }
@@ -850,7 +850,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             match ws.workspace.add_domain(&typed, &ws.limits) {
                 Ok(added) => {
                     ws.drafts.domain.clear();
-                    ws.domain_open = Some(added.id.clone());
+                    ws_cloudflare::open(ws, Some(added.id.clone()));
                     ws.domain_view(&added.id);
                     ws.tab = 1;
                     ws.notice = added.notes.into_iter().next();
@@ -866,7 +866,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::OpenDomain(name) => {
-            ws.domain_open = Some(name.clone());
+            ws_cloudflare::open(ws, Some(name.clone()));
             ws.tab = 1;
             let known = ws.domain_view_of(&name).is_some_and(|v| v.discovery.is_some());
             if !known {
@@ -875,7 +875,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::BackToDomains => {
-            ws.domain_open = None;
+            ws_cloudflare::open(ws, None);
             ws.tab = 0;
         }
         Act::Discover(name) => {
@@ -1014,20 +1014,26 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
         Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
-        Act::CfCheck(domain) => match ws_cloudflare::token(ws) {
-            Ok(token) => {
-                let services = ws.services.clone();
-                work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, token, services }, &mut out);
+        Act::CfCheck(domain) => {
+            let company = ws_cloudflare::company_of(ws, &domain);
+            match ws_cloudflare::token(ws, company) {
+                Ok(token) => {
+                    let services = ws.services.clone();
+                    work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, company, token, services }, &mut out);
+                    ws_cloudflare::name_company(ws, company);
+                }
+                Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
-            Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
-        },
+        }
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
-            match ws_cloudflare::token(ws) {
+            let company = ws_cloudflare::company_of(ws, &domain);
+            match ws_cloudflare::token(ws, company) {
                 Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
                 Ok(token) => {
                     let services = ws.services.clone();
-                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, token, records, replace, services }, &mut out);
+                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, company, token, records, replace, services }, &mut out);
+                    ws_cloudflare::name_company(ws, company);
                 }
                 Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
             }
@@ -1191,7 +1197,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
-                ws.domain_open = None;
+                ws.drafts.cf_token.clear();
+                ws_cloudflare::open(ws, None);
                 out.push(Effect::Save);
             }
             Err(words) => ws.notice = Some(words),

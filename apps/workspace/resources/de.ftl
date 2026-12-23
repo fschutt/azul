@@ -1353,7 +1353,9 @@ azworkspace-cf-check = Schlüssel prüfen
 azworkspace-cf-write = Einträge hinzufügen
 azworkspace-cf-need-check = Zuerst den Schlüssel prüfen.
 azworkspace-cf-forget = Schlüssel wegnehmen
+azworkspace-cf-parts = In dieser Reihenfolge, mit einem Leerzeichen dazwischen: { $names }
 azworkspace-cf-ready = Der Schlüssel funktioniert. { $domain } liegt bei Cloudflare, im Konto { $account }. { $count } Einträge werden hinzugefügt.
+azworkspace-cf-ready-plain = Der Schlüssel funktioniert. { $domain } liegt bei { $host }. { $count } Einträge werden hinzugefügt.
 azworkspace-cf-done = { $created } Einträge hinzugefügt, { $kept } waren schon richtig.
 azworkspace-cf-replaced = { $count } eigene Einträge wurden ersetzt: { $names }
 azworkspace-cf-conflicts = { $count ->
@@ -1363,6 +1365,7 @@ azworkspace-cf-conflicts = { $count ->
 azworkspace-cf-replace = Ersetzen
 azworkspace-cf-replace-note = Ersetzen entfernt den vorhandenen Eintrag.
 azworkspace-busy-cf = Cloudflare wird gefragt
+azworkspace-busy-company = { $host } wird gefragt
 
 ## Der Reiter Versionen der Server (nur lesen)
 azworkspace-view-versions = Versionen
