@@ -7,6 +7,8 @@
 //! no setting moves, or whose files have their address from it (uploads), stays in the app folder ([`Writable::moved`] is false): its
 //! files are read, a write to it fails, and the report names it.
 
+use azlin_sdt::setups::{self, Ready};
+
 use super::{
     detect::{Detection, Framework},
     secrets::{Class, Finding},
@@ -67,6 +69,8 @@ pub struct Platform {
     pub install: &'static [&'static str],
     /// Files of the installer, left out of the package once the site has its settings.
     pub install_files: &'static [&'static str],
+    /// Whether the ready-made setup calls code of the installer, so that its files stay in the package (its pages are refused all the same).
+    pub setup_needs_installer: bool,
     /// Pages that change the database after an update: only for the holder of a preview link.
     pub upkeep: &'static [&'static str],
     /// The pages where people sign in or administer: `[[header]]` rows ask search engines not to list them (the proxy adds a header to its
@@ -110,6 +114,7 @@ const NOTHING: Platform = Platform {
     settings: &[],
     install: &[],
     install_files: &[],
+    setup_needs_installer: false,
     upkeep: &[],
     admin: &[],
     login: &[],
@@ -396,6 +401,19 @@ impl Framework {
     }
 }
 
+/// The setup step that is ready made for the framework: the site is closed until it has run, and its installer is never reached.
+#[must_use]
+pub fn setup_of(framework: &Framework) -> Option<&'static Ready> {
+    match framework {
+        Framework::WordPress => Some(&setups::WORDPRESS),
+        Framework::Laravel { .. } => Some(&setups::LARAVEL),
+        _ => None,
+    }
+}
+
+/// The installer of WordPress, its pages and their files, in whatever folder of a site it lies: whoever reaches it first owns the site.
+pub static WORDPRESS_INSTALL: [&str; 2] = ["*/wp-admin/install.php", "*/wp-admin/setup-config.php"];
+
 /// `dir/path`, or `path` when `dir` is the top.
 #[must_use]
 pub fn under(dir: &str, path: &str) -> String {
@@ -512,6 +530,12 @@ pub fn fronts_in(tree: &Tree, detection: &Detection) -> Vec<(String, String)> {
     out
 }
 
+/// The path of the folder `dir` of the tree from the served folder; none when it lies outside.
+#[must_use]
+pub fn served_folder<'a>(detection: &Detection, dir: &'a str) -> Option<&'a str> {
+    dir.strip_prefix(&place(detection, "", false))
+}
+
 /// The front controllers of a site whose `.htaccess` is not there (it ran on another server, or the file was never committed): every address
 /// of WordPress goes to its `index.php`, and so it is for a composer app with a `public/` folder, and for a CMS in a folder of a site.
 #[must_use]
@@ -523,8 +547,7 @@ pub fn fronts_without_rules(tree: &Tree, detection: &Detection) -> Vec<(String, 
         out.push(("/".to_string(), "/index.php".to_string()));
     }
     if let Some((dir, framework)) = &detection.inner {
-        let served = place(detection, "", false);
-        if let Some(folder) = dir.strip_prefix(&served) {
+        if let Some(folder) = served_folder(detection, dir) {
             let scripts = framework.platform().map_or(&[("/", "/index.php")][..], |platform| platform.fronts);
             for (under, script) in scripts.iter().filter(|(_, script)| has(&format!("/{folder}{script}"))) {
                 out.push((format!("/{folder}{under}"), format!("/{folder}{script}")));

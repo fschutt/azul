@@ -52,6 +52,9 @@ pub struct Announce {
     pub relay: Option<RelayLink>,
     /// The other ways out of the sandbox; `None` for an app that is not behind a proxy.
     pub outside: Option<Outside>,
+    /// A preview that a deploy key brought: it never works on the folders of the site, also while nothing is live yet. Whoever may only show a
+    /// preview would else leave an admin of their own behind for the first version.
+    pub apart: bool,
 }
 
 /// The way of an app to its database: a socket of the proxy that speaks the MySQL protocol, and the sign-in that is for this app alone.
@@ -176,7 +179,11 @@ impl Announce {
             None | Some(serde_json::Value::Null) => None,
             Some(value) => Some(Outside::from_json(value)?),
         };
-        Ok(Announce { site: site.to_string(), version, dir, mode, secrets, relay, outside })
+        let apart = match object.get("apart") {
+            None => false,
+            Some(value) => value.as_bool().ok_or("\"apart\" is true or false")?,
+        };
+        Ok(Announce { site: site.to_string(), version, dir, mode, secrets, relay, outside, apart })
     }
 
     /// The JSON of the call, as the proxy writes it.
@@ -184,6 +191,9 @@ impl Announce {
     pub fn to_json(&self) -> String {
         let secrets: serde_json::Map<String, serde_json::Value> = self.secrets.iter().map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone()))).collect();
         let mut obj = serde_json::json!({ "site": self.site, "version": self.version, "dir": self.dir.display().to_string(), "mode": self.mode.word(), "secrets": secrets });
+        if self.apart {
+            obj["apart"] = serde_json::Value::Bool(true);
+        }
         if let Some(relay) = &self.relay {
             obj["relay"] = relay.to_json();
         }
@@ -221,6 +231,8 @@ pub struct Plan {
     pub relay: Option<RelayLink>,
     /// The other ways out of the sandbox.
     pub outside: Option<Outside>,
+    /// As in [`Announce`].
+    pub apart: bool,
 }
 
 impl Plan {
@@ -285,7 +297,7 @@ impl Plan {
             Source::Tree => None,
         });
         let statics: Vec<MountRoute> = statics.collect();
-        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay: announce.relay.clone(), outside: announce.outside.clone() })
+        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay: announce.relay.clone(), outside: announce.outside.clone(), apart: announce.apart })
     }
 
     /// The values of the secrets, for the lines of a log to be cleaned of them.

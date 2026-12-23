@@ -318,7 +318,7 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
         // more than the last look at it.
         Stands::Starting | Stands::NotKnown if passed.patient => passed.version,
         Stands::Starting => return Err(Refused { app: Stands::Starting, ..refused(503, "the app is starting: try again in a moment", true) }),
-        gone @ (Stands::Stopped | Stands::Failed | Stands::NotKnown) => return Err(Refused { app: gone, ..not_here() }),
+        gone @ (Stands::Unset | Stands::Stopped | Stands::Failed | Stands::NotKnown) => return Err(Refused { app: gone, ..not_here() }),
     };
     // An app that keeps files runs on one server. The one that asks may not have heard that this one is it no more.
     if !runs_here {

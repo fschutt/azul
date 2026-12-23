@@ -93,7 +93,6 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::KeepShare { .. }
         | WsJob::Mail(_)
         | WsJob::Drive(_)
-        | WsJob::Publish(_)
         | WsJob::GroupsFile(_)
         | WsJob::Vm(_)
         | WsJob::Upgrade(_)
@@ -102,6 +101,7 @@ fn waits(job: &WsJob) -> Waits {
         | WsJob::Secrets(_)
         | WsJob::Programs(_)
         | WsJob::Pages(_)
+        | WsJob::NewSite(_)
         | WsJob::Ssh(_)
         | WsJob::Mesh(_)
         | WsJob::Fleet(_)

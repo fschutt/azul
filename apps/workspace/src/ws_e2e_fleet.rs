@@ -12,6 +12,7 @@ use crate::{
     ws_connect::{ConnectAct, ConnectField, ConnectSheet},
     ws_e2e::reset,
     ws_fleet::FleetAct,
+    ws_newsite::{NewAct, NewField, Pick},
     ws_openfile::FileAct,
 };
 
@@ -29,6 +30,9 @@ static SCENES: &[&str] = &[
     "file",
     "file-pushed",
     "file-changed",
+    "new-site",
+    "new-site-database",
+    "new-site-made",
     "connect-old",
     "connect-new",
     "connect-first",
@@ -145,6 +149,23 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
                 if ws.phone {
                     ws.sheet = Sheet::Pages(crate::ws_pages::PageSheet::Page { id });
                 }
+            }
+        }
+        "new-site" | "new-site-database" | "new-site-made" => {
+            scene(ws, "fleet");
+            ws.services.backends.pages = Arc::new(FakePages::new(azul_appkit::update::unix_now()));
+            press(ws, Act::NewSite(NewAct::Open));
+            for (field, text) in [(NewField::Title, "Kaffee am Kanal"), (NewField::Address, "shop.example.org"), (NewField::Admin, "ada"), (NewField::Email, "ada@example.org")] {
+                ws.keep_draft(&Field::NewSite(field), text);
+            }
+            // a database that is not in the list yet
+            if name != "new-site" {
+                press(ws, Act::NewSite(NewAct::Data(Pick::New)));
+                ws.keep_draft(&Field::NewSite(NewField::DbAddress), "mysql://wp@db.example.org/wp");
+                ws.keep_draft(&Field::NewSite(NewField::DbPassword), "Kestrel-Lagoon-7");
+            }
+            if name == "new-site-made" {
+                press(ws, Act::NewSite(NewAct::Make));
             }
         }
         // the first server of a new owner: the key was made, the code of the server is shown, the server is in the list

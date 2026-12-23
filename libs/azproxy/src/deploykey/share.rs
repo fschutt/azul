@@ -126,7 +126,7 @@ pub fn wants(site: &Store, signed: &Signed, now: u64) -> Result<bool, Failure> {
     // A version that was live here once does not come back from another server, and one server does not use up the numbers of the others.
     let top = site.floor()?.max(site.current()?.and_then(|dir| Live::read(&dir).ok()).map_or(0, |live| live.version));
     let of_now = match ticket.what {
-        Do::Look => false,
+        Do::Look | Do::Setup => false,
         Do::Preview => ticket.link.as_ref().is_some_and(|link| link.until > now),
         Do::Ask | Do::Live => ticket.version > top,
     };

@@ -40,6 +40,7 @@ use crate::{
     answers::Answers,
     app_jobs::{self, JobState},
     config::{Config, NetworkPages, DEFAULT_ROOT},
+    firstrun,
     http,
     kept::{
         self,
@@ -325,6 +326,15 @@ struct Known {
     dir: Option<PathBuf>,
     /// How its jobs stand; `None` from a runner of an earlier version.
     jobs: Option<Vec<serde_json::Value>>,
+    /// The order it knows of, how far it is, and the sentence; `None` for a version without a setup step.
+    setup: Option<(String, firstrun::Stage, String)>,
+}
+
+impl Known {
+    /// Whether it has, or is about to have, a process.
+    fn is_up(&self) -> bool {
+        matches!(self.state.as_str(), "starting" | "unset" | "ready")
+    }
 }
 
 /// The other ways out that the runner started a version with.
@@ -629,6 +639,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             outside: Ways::read(entry),
             dir: entry["dir"].as_str().map(PathBuf::from),
             jobs: entry["jobs"].as_array().cloned(),
+            setup: entry["setup"]["state"].as_str().map(firstrun::Stage::from_word).map(|state| (entry["setup"]["id"].as_str().unwrap_or("").to_string(), state, entry["setup"]["said"].as_str().unwrap_or("").to_string())),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
@@ -672,6 +683,8 @@ struct Done {
     live_ready: Option<u64>,
     /// The live version that the runner gave up, and why.
     failed: Option<(u64, String)>,
+    /// The live version that waits for its setup, and what its step says.
+    unset: Option<(u64, String)>,
     /// The versions that were announced in this look: their apps start.
     started: Vec<u64>,
     /// How the jobs of the live version stand, as the runner said it. `None` while none is live, and from a runner of an earlier version.
@@ -680,7 +693,7 @@ struct Done {
 
 impl Done {
     fn new() -> Done {
-        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new(), jobs: None }
+        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, unset: None, started: Vec::new(), jobs: None }
     }
 }
 
@@ -703,7 +716,7 @@ pub(crate) fn relay_for(store: &Store, shared: &Shared) -> Result<Option<RelayLi
     }
 }
 
-fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
+fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMode)], now: u64) -> Result<Done, String> {
     let mut done = Done::new();
     let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
     let relay = relay_for(store, shared)?;
@@ -725,7 +738,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         let version = site.version;
         let have = running.iter().find(|known| known.version == version);
         // A program of another version that had this number (a preview of a deploy key that made room for it): it never answers for this one.
-        if have.is_some_and(|known| known.dir.as_deref().is_some_and(|dir| dir != site.dir()) && matches!(known.state.as_str(), "starting" | "ready")) {
+        if have.is_some_and(|known| known.dir.as_deref().is_some_and(|dir| dir != site.dir()) && known.is_up()) {
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
             done.lines.push(format!("app: another version {version} of {host} is stopped: its files are not the ones of this one"));
@@ -736,7 +749,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
         let other_database = have.is_some_and(|known| known.relay != wanted_relay);
         let other = other_database || other_ways;
-        if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
+        if other && have.is_some_and(Known::is_up) {
             // It was started with another database, or before there was one: its environment is fixed, so it starts again.
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
@@ -757,11 +770,27 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             Some(false) => *mode == AppMode::Preview && beside_live,
             None => false,
         };
+        if let Some(known) = have.filter(|_| *mode == AppMode::Live) {
+            let setup = known.setup.as_ref().map(|(id, state, said)| (id.as_str(), *state, said.as_str()));
+            done.lines.extend(firstrun::follow(store, &host, link, &firstrun::Stand { version, state: &known.state, setup, has_relay: relay.is_some() }, now));
+        }
         // It was called live, and before it was ready the owner took that back: announced again, it does not go live by itself.
         let moves = moves || (*mode != AppMode::Live && next == Some(version));
-        match have.filter(|known| !(moves && matches!(known.state.as_str(), "starting" | "ready"))).map(|known| known.state.as_str()) {
+        match have.filter(|known| !(moves && known.is_up())).map(|known| known.state.as_str()) {
             Some("starting") => {
                 done.starting = true;
+                continue;
+            }
+            // Closed, whatever comes to it: its files hold an installer, or an admin whom nobody made yet.
+            Some("unset") => {
+                // One that is held back beside a live version waits for no pages: its setup is ordered for the version that is live.
+                if shared.kept.next().is_some_and(|(held, _)| held.root == site.root) {
+                    shared.kept.app_is(&site.root, false);
+                }
+                done.starting = true;
+                if *mode == AppMode::Live {
+                    done.unset = have.map(|known| (version, known.setup.as_ref().map(|(_, _, said)| said.clone()).unwrap_or_default()));
+                }
                 continue;
             }
             Some("draining") => continue,
@@ -800,7 +829,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         if let Err(why) = &outside {
             done.lines.push(format!("app: version {version} of {host} starts without a way to its mail and its hosts: {why}"));
         }
-        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok() };
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok(), apart: *mode == AppMode::Preview && crate::deploykey::take::is_beside(site.dir()) };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);
@@ -817,9 +846,10 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
 
 /// Stops the versions of `host` that the runner starts or runs and that no visitor is shown (`shown` holds the versions that are).
 fn stop_unshown(link: &Link, host: &str, running: &[Known], shown: &BTreeSet<u64>, lines: &mut Vec<String>) -> Result<(), String> {
-    for Known { version: number, state, .. } in running {
-        if !shown.contains(number) && matches!(state.as_str(), "starting" | "ready") {
-            link.stop(host, *number).map_err(|note| format!("app runner: {note}"))?;
+    for known in running {
+        let number = known.version;
+        if !shown.contains(&number) && known.is_up() {
+            link.stop(host, number).map_err(|note| format!("app runner: {note}"))?;
             lines.push(format!("app: version {number} of {host} is shown to no visitor and is stopped"));
         }
     }
@@ -878,10 +908,14 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             }
         }
     }
-    let result = if let Some(why) = stuck { Err(why) } else if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.proxy_root())), &list) };
+    let result = if let Some(why) = stuck { Err(why) } else if list.is_empty() { release(store, shared) } else { pass(store, shared, &Link::new(socket_for(store.proxy_root())), &list, now) };
+    if let Some(line) = firstrun::expire(store, now) {
+        log(&line);
+    }
     let state = match &result {
         Ok(_) if list.is_empty() => None,
         Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
+        Ok(Done { unset: Some((version, said)), .. }) => Some(ServiceState::new(now, Word::Unset, *version, said)),
         Ok(Done { live_ready: Some(version), .. }) => Some(ServiceState::new(now, Word::Ready, *version, "")),
         Ok(_) => Some(ServiceState::new(now, Word::Starting, live, "")),
         Err(why) => Some(ServiceState::new(now, Word::Failed, live, why)),

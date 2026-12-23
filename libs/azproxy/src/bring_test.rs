@@ -11,7 +11,7 @@ fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str
         mode: mode.to_string(),
         live: live.map(|(version, byte)| VersionRef { version, root: root(byte) }),
         staged: Vec::new(),
-        older: Vec::new(), highest: 0,
+        older: Vec::new(), highest: 0, with_setup: Vec::new(),
         rollout: None,
         previews: PreviewInfo::default(),
         bytes: 0,

@@ -113,7 +113,7 @@ fn stopping_the_server_removes_the_socket_and_ends_the_loop() {
 fn a_version_is_announced_with_the_call_the_proxy_makes() {
     let running = running(test_limits());
     let dir = version_dir(&running.rig, 4, "memory_mb = 64", "", "");
-    let call = Announce { site: "blog.test".to_string(), version: 4, dir, mode: crate::plan::Mode::Candidate, secrets: vec![("APP_SECRET".to_string(), "abc".to_string())], relay: None, outside: None };
+    let call = Announce { site: "blog.test".to_string(), version: 4, dir, mode: crate::plan::Mode::Candidate, secrets: vec![("APP_SECRET".to_string(), "abc".to_string())], relay: None, outside: None, apart: false };
     let reply = client::post_json(&running.socket, "/v1/version", &call.to_json()).unwrap();
     assert_eq!(reply.status, 200, "{}", reply.text());
     assert_eq!(reply.json().unwrap()["version"], 4);

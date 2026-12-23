@@ -138,8 +138,6 @@ pub(crate) enum Act {
     Mail(crate::ws_mail_work::MailAct),
     /// A button of the copy to the drive (on the Sync tab).
     Drive(crate::ws_drive::DriveAct),
-    /// A button of the card that publishes the settings of the runners.
-    Publish(crate::ws_publish::PublishAct),
     /// A button of the groups file: the card of the Groups tab and the sheet of an import.
     GroupsFile(crate::ws_groups_file::FileAct),
     /// A button of "Get a server".
@@ -188,6 +186,8 @@ pub(crate) enum Act {
     Mesh(crate::ws_mesh::MeshAct),
     /// "Open .sdt file".
     File(crate::ws_openfile::FileAct),
+    /// A button of "New site".
+    NewSite(crate::ws_newsite::NewAct),
     /// The updates of the servers, and what is taken over.
     Fleet(crate::ws_fleet::FleetAct),
     /// A button of the login screen: "Create new account", "Log in".
@@ -608,9 +608,6 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
             ws.drafts.server_role = None;
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
-            if role == ServerRole::Runner {
-                ws.runners_ui.runner = Some(added.id.clone());
-            }
             ws.notice = added.notes.into_iter().next();
             out.push(Effect::Save);
             work(ws, "azworkspace-busy-server", WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services }, out);
@@ -860,7 +857,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::Mail(act) => crate::ws_mail_work::reduce(ws, act, &mut out),
         Act::Drive(act) => crate::ws_drive::reduce(ws, act, &mut out),
-        Act::Publish(act) => crate::ws_publish::reduce(ws, act, &mut out),
         Act::GroupsFile(act) => crate::ws_groups_file::reduce(ws, act, &mut out),
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
         Act::Runners(act) => crate::ws_host_runners::reduce(ws, act, &mut out),
@@ -884,6 +880,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Times(act) => crate::ws_host_times::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
+        Act::NewSite(act) => crate::ws_host_newsite::reduce(ws, act, &mut out),
         Act::File(act) => crate::ws_host_openfile::reduce(ws, act, &mut out),
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
@@ -1350,8 +1347,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         },
         Field::RecoveryPath if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::SaveCopy)),
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
-        Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
+        Field::NewSite(_) => Some(Act::NewSite(crate::ws_newsite::NewAct::Enter)),
         Field::File(_) => Some(Act::File(crate::ws_openfile::FileAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
         Field::Drive(field) => crate::ws_drive::enter(*field),

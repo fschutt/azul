@@ -21,6 +21,7 @@ use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
     mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError, Removed},
+    runner_rules::{Rules, RunnerList},
     mesh_fake::FakeMesh,
     networks::NetworkSync,
     ssh::SshTransport,
@@ -187,6 +188,18 @@ impl MeshBackend for Unbuilt {
     }
 
     fn remove(&self, _name: &str, _kind: MachineKind) -> Result<Removed, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn save_rules(&self, _id: &str, _was: &Rules, _rules: &Rules) -> Result<RunnerList, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn set_agent(&self, _id: &str, _on: bool) -> Result<RunnerList, MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 }

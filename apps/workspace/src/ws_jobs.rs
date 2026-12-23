@@ -135,8 +135,6 @@ pub(crate) enum WsJob {
     Mail(Box<crate::ws_mail_work::Job>),
     /// The steps of the copy to the drive.
     Drive(Box<crate::ws_drive::Job>),
-    /// The signing and writing of the settings of the runners.
-    Publish(Box<crate::ws_publish::Job>),
     /// The signing and writing of the groups file, or the reading of it.
     GroupsFile(Box<crate::ws_groups_file::Job>),
     /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
@@ -164,6 +162,8 @@ pub(crate) enum WsJob {
     /// Calls to the mesh of the runners: the look, accept, refuse, ask, update, remove.
     Mesh(Box<crate::ws_mesh::Job>),
     Fleet(Box<crate::ws_fleet::Job>),
+    /// Work of "New site": the making of a site, a new password for its admin. A password is in this job and nowhere else.
+    NewSite(Box<crate::ws_newsite::Job>),
     File(Box<crate::ws_openfile::Job>),
     /// The work of a press of the login screen: the key made or read, and proven. The key store is in it.
     Login(Box<crate::ws_login::Job>),
@@ -222,7 +222,6 @@ impl WsJob {
             WsJob::KeepShare { .. } => "keep-share",
             WsJob::Mail(_) => "mail",
             WsJob::Drive(_) => "drive",
-            WsJob::Publish(_) => "publish",
             WsJob::GroupsFile(_) => "groups-file",
             WsJob::Vm(_) => "vm",
             WsJob::Upgrade(_) => "upgrade",
@@ -235,6 +234,7 @@ impl WsJob {
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
             WsJob::Fleet(_) => "fleet",
+            WsJob::NewSite(_) => "new-site",
             WsJob::File(_) => "file",
             WsJob::Login(_) => "login",
             WsJob::Ssh(_) => "ssh-keys",
@@ -313,8 +313,6 @@ pub(crate) enum WsResult {
     Mail(Box<crate::ws_mail_work::Answer>),
     /// What the steps of the copy to the drive found.
     Drive(Box<crate::ws_drive::Answer>),
-    /// What the publish of the settings of the runners wrote.
-    Publish(Box<crate::ws_publish::Answer>),
     /// What the groups file work wrote or read.
     GroupsFile(Box<crate::ws_groups_file::Answer>),
     /// What the work of "Get a server" found.
@@ -339,6 +337,7 @@ pub(crate) enum WsResult {
     /// What the mesh of the runners answered.
     Mesh(Box<crate::ws_mesh::Answer>),
     Fleet(Box<crate::ws_fleet::Answer>),
+    NewSite(Box<crate::ws_newsite::Answer>),
     File(Box<crate::ws_openfile::Answer>),
     /// What a press of the login screen came to.
     Login(Box<crate::ws_login::Answer>),
@@ -777,7 +776,6 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, limits))),
         WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
         WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
-        WsJob::Publish(job) => WsResult::Publish(Box::new(crate::ws_publish::run(*job))),
         WsJob::GroupsFile(job) => WsResult::GroupsFile(Box::new(crate::ws_groups_file::run(*job))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
         WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
@@ -789,6 +787,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
         WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
+        WsJob::NewSite(job) => WsResult::NewSite(Box::new(crate::ws_newsite::run(*job, &mut |said| emit(WsResult::NewSite(Box::new(said)))))),
         WsJob::File(job) => WsResult::File(Box::new(crate::ws_openfile::run(*job, &mut |said| emit(WsResult::File(Box::new(said)))))),
         WsJob::Fleet(job) => WsResult::Fleet(Box::new(crate::ws_fleet::run(*job, &mut |said| emit(WsResult::Fleet(Box::new(said)))))),
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
@@ -1106,7 +1105,6 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Sync(answer) => crate::ws_sync::apply(ws, *answer),
         WsResult::Mail(answer) => crate::ws_mail_work::apply(ws, *answer),
         WsResult::Drive(answer) => crate::ws_drive::apply(ws, *answer),
-        WsResult::Publish(answer) => crate::ws_publish::apply(ws, *answer),
         WsResult::GroupsFile(answer) => crate::ws_groups_file::apply(ws, *answer),
         WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
         WsResult::Upgrade(answer) => crate::ws_upgrade::apply(ws, *answer),
@@ -1118,6 +1116,7 @@ fn put_in(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
+        WsResult::NewSite(answer) => crate::ws_host_newsite::apply(ws, *answer),
         WsResult::File(answer) => crate::ws_host_openfile::apply(ws, *answer),
         WsResult::Fleet(answer) => crate::ws_host_fleet::apply(ws, *answer),
         WsResult::Mesh(answer) => crate::ws_host_mesh::apply(ws, *answer),

@@ -221,7 +221,7 @@ pub fn plan_full(rig: &Rig, version: u64, mode: Mode, limits_toml: &str, run_ext
     let dir = version_dir(rig, version, limits_toml, run_extra, env_extra);
     let text = std::fs::read_to_string(dir.join("sdt.toml")).unwrap();
     let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
-    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None, outside: None }, &meta).unwrap()
+    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None, outside: None, apart: false }, &meta).unwrap()
 }
 
 /// A live plan whose `sdt.toml` has `extra` after its tables (a route, for example).
@@ -231,7 +231,7 @@ pub fn plan_with_toml(rig: &Rig, version: u64, limits_toml: &str, extra: &str) -
     let text = author_toml_full("blog.test", limits_toml, "", "", extra);
     std::fs::write(dir.join("sdt.toml"), &text).unwrap();
     let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
-    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None, outside: None }, &meta).unwrap()
+    Plan::from_meta(&Announce { site: "blog.test".to_string(), version, dir, mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "test-secret-value".to_string())], relay: None, outside: None, apart: false }, &meta).unwrap()
 }
 
 /// Writes the folder of a version (`sdt.toml` in the author's form and an empty `tree/`) and returns it.

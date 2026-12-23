@@ -5,13 +5,14 @@
 //! The browser mode (`kind = "client-php"`, the relay and the service worker) needs the new tables of DESIGN 2.5 in `sitemeta`;
 //! until they are there, the server mode is what the packager writes, and the modes of DESIGN 3A go to `.azproxy/relay/mode.toml`.
 
-use azlin_sdt::{browser_check, pack::AZPROXY_VERSION, sitefile, sitemeta_run::Program, templates};
+use azlin_sdt::{browser_check, pack::AZPROXY_VERSION, setups, sitefile, sitemeta_run::Program, templates};
 
 use crate::sqlgate::allowlist::toml_string;
 
 use super::{
     compat::php_string,
     detect::Detection,
+    frameworks,
     htaccess::{ttl_text, Effect, Rules},
 };
 
@@ -80,9 +81,13 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     let own = |items: &[&str]| items.iter().map(|item| (*item).to_string()).collect::<Vec<String>>();
     if let Some(platform) = platform {
         exclude.extend(own(platform.exclude));
-        if spec.set_up {
+        if spec.set_up || (frameworks::setup_of(&detection.framework).is_some() && !platform.setup_needs_installer) {
             exclude.extend(own(platform.install_files).iter().map(|item| if detection.docroot.is_empty() { item.clone() } else { format!("{}/{item}", detection.docroot) }));
         }
+    }
+    let ready = frameworks::setup_of(&detection.framework);
+    if detection.framework.is_php() {
+        exclude.extend(own(&frameworks::WORDPRESS_INSTALL));
     }
     let baseline: Vec<String> = browser_check::server_baseline().iter().map(|name| (*name).to_string()).collect();
     text.push_str(&format!(
@@ -106,11 +111,18 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
         let closed = own(platform.install);
         let known = own(platform.deny);
         deny.extend(known.into_iter().filter(|pattern| !spec.rules.deny.contains(pattern)));
-        if spec.set_up {
+        if spec.set_up || ready.is_some() {
             deny.extend(closed);
         } else {
             preview_only.extend(closed);
         }
+    }
+    if detection.framework.is_php() {
+        deny.extend(own(&frameworks::WORDPRESS_INSTALL).into_iter().filter(|path| !spec.rules.deny.contains(path)));
+    }
+    // The installer of a framework in a folder of the site is as open as one at the top.
+    if let Some((folder, platform)) = detection.inner.as_ref().and_then(|(dir, framework)| Some((frameworks::served_folder(detection, dir)?, framework.platform()?))) {
+        preview_only.extend(platform.install.iter().map(|path| format!("/{folder}{path}")));
     }
     text.push_str(&format!("[routes]\ndeny = {}\n", list(&deny)));
     if !preview_only.is_empty() {
@@ -161,6 +173,13 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     }
     for (name, value) in &env {
         text.push_str(&format!("{name} = {}\n", toml_string(value)));
+    }
+    if let Some(ready) = ready {
+        text.push_str(&format!(
+            "\n# Makes the site and its admin before the first visitor, once: azproxy deploy --setup setup.json. A database with a site in it is left as it is.\n[run.setup]\ncommand = {}\ntimeout_seconds = 300\nvalues = {}\nsecrets = [\"password\"]\n",
+            list(&own(&setups::COMMAND)),
+            list(&own(ready.values))
+        ));
     }
     text.push_str("\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n");
     for folder in platform.iter().flat_map(|platform| platform.writable).filter(|folder| folder.moved) {

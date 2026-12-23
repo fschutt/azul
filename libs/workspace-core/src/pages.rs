@@ -126,6 +126,9 @@ pub struct Page {
     /// The `.sdt` file on this computer that the page comes from, when it was opened from one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::page_file::PageSource>,
+    /// The app of a site that this program made, and the name of its admin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<crate::new_site::PageApp>,
 }
 
 impl Page {
@@ -168,6 +171,7 @@ impl Page {
             reports: Vec::new(),
             pin_in_memory: false,
             source: None,
+            app: None,
         }
     }
 }
