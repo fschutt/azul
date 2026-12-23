@@ -13,7 +13,7 @@ use std::{
 
 use azlin_sdt::sitemeta_run::{Job, When};
 
-use crate::{child, host_panic, instance::Instance, logs::redact, mounts};
+use crate::{child, host_panic, instance::Instance, logs::redact, mounts, setup::Talk};
 
 /// The time a new process has to be ready while the requests wait at the gate.
 pub(crate) const NEW_START: Duration = Duration::from_secs(30);
@@ -114,6 +114,11 @@ pub fn places_of(instance: &Instance) -> usize {
 
 /// Runs one job to its end. `cancelled` is asked while the job runs; true ends it.
 pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancelled: &dyn Fn() -> bool) -> JobResult {
+    run_with(instance, job, kill_after, cancelled, None)
+}
+
+/// [`run_job`] for a process that is told something ([`crate::setup`]).
+pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancelled: &dyn Fn() -> bool, talk: Option<&Talk>) -> JobResult {
     let name = job.name.clone();
     let logs = instance.logs();
     let wait = Duration::from_secs(job.timeout_seconds.max(instance.plan.run.limits.queue_seconds));
@@ -143,7 +148,7 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
     let databases = (job.when != When::BeforeSwitch).then(|| mounts::databases(instance.mounts()));
     let caps = &instance.ctx.caps;
     let place = caps.job(&instance.allowance, &|refused| logs.line("job", &format!("{name}: {refused}")));
-    let mut spawned = match child::spawn(&line, logs, &secrets, 8192, place, caps) {
+    let mut spawned = match child::spawn_with(&line, logs, &secrets, 8192, place, caps, talk) {
         Ok(spawned) => spawned.noted_in(instance.run_dir()),
         Err(error) => {
             logs.line("job", &format!("{name}: the engine cannot be started: {error}"));

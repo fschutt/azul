@@ -629,7 +629,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
                     match stands() {
                         // Its process is about to be another one.
                         Stands::Started | Stands::Starting => Stands::Starting,
-                        ended @ (Stands::Stopped | Stands::Failed | Stands::NotKnown) => ended,
+                        closed @ (Stands::Unset | Stands::Stopped | Stands::Failed | Stands::NotKnown) => closed,
                     },
                 ),
             };

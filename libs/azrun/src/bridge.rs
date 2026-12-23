@@ -218,6 +218,20 @@ fn checked(reply: &Reply) -> Result<Value, String> {
     Err(format!("the runner answered {}: {sentence}", reply.status))
 }
 
+/// What became of an order that was handed to the runner; the sentences hold no value of it.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Handed {
+    /// The runner has it: its state says how it goes on. An order that comes twice is one.
+    Taken,
+    /// It is no order for this version, and will never be.
+    Refused(String),
+    /// The runner has no version that takes it now.
+    NotNow(String),
+    /// The call did not come through, or its answer did not: the order is given again.
+    NoAnswer(String),
+}
+
 impl Link {
     #[must_use]
     pub fn new(socket: impl Into<PathBuf>) -> Link {
@@ -242,6 +256,19 @@ impl Link {
     /// The sentence of the runner or of the socket.
     pub fn announce(&self, call: &Announce) -> Result<Value, String> {
         checked(&client::post_json(&self.socket, "/v1/version", &call.to_json())?)
+    }
+
+    /// Hands over an order of the owner: the setup of a site, or a new password.
+    pub fn set_up(&self, order: &crate::setup::Order) -> Handed {
+        let reply = match client::post_json(&self.socket, "/v1/setup", &order.to_json()) {
+            Ok(reply) => reply,
+            Err(why) => return Handed::NoAnswer(why),
+        };
+        match (reply.status, checked(&reply)) {
+            (_, Ok(_)) => Handed::Taken,
+            (400, Err(why)) => Handed::Refused(why),
+            (_, Err(why)) => Handed::NotNow(why),
+        }
     }
 
     /// Announces the server functions of a version.
