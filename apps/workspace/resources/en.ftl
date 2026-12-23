@@ -225,6 +225,7 @@ azworkspace-dns-answer-malformed = The name server's answer could not be read.
 
 ## Problems of the administration core: the link to your name provider
 azworkspace-dc-no-zone = { $name } is a top-level domain ending. Enter your full domain name, such as example.org.
+azworkspace-dc-no-servers = No name servers were found for { $name }. Check the spelling, or buy the domain first.
 azworkspace-dc-endpoint-invalid = The provider gave an address that cannot be used.
 azworkspace-dc-url-not-https = The provider's page is not an https address. It was not opened.
 azworkspace-dc-settings-unreadable = The provider's answer could not be read.
