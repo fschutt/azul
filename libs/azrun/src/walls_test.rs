@@ -20,7 +20,7 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
     for folder in ["run", "own", "tree", "other"] {
         fs::create_dir(dir.join(folder)).unwrap();
     }
-    fs::write(dir.join("tree/index.php"), "the-page").unwrap();
+    fs::write(dir.join("tree/index.php"), "the-page\n").unwrap();
     fs::write(dir.join("other/secret"), "of-another-site").unwrap();
     let shell = fs::canonicalize("/bin/sh").unwrap();
     let walls = Walls { run: vec![shell], read: vec![dir.join("tree")], write: vec![dir.join("run"), dir.join("own")], bind: vec![], connect: vec![] };
@@ -36,7 +36,7 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
     for never in ["stolen", "spoiled", "changed", "environment", "started"] {
         assert!(!said.contains(never), "{never}: {said}");
     }
-    assert_eq!(fs::read_to_string(dir.join("tree/index.php")).unwrap(), "the-page");
+    assert_eq!(fs::read_to_string(dir.join("tree/index.php")).unwrap(), "the-page\n");
     // The walls are the ones of the child: this process goes on without any.
     assert_eq!(fs::read_to_string(dir.join("other/secret")).unwrap(), "of-another-site");
     assert!(Command::new("/bin/true").status().unwrap().success());
