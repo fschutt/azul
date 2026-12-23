@@ -700,7 +700,7 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/fork-where-asked.patch",
-          "sha384": "785fc34958f22d11d2bfbec9dc7b03cdd14c6b9e15f4455e4ec46a7d0e710d02585e8f2688cd39a1be3b0e2a7a2849ff",
+          "sha384": "f2d5c6b271c20a552a09cdd17a8bffd76cb6375650f419ddf585554fdee9216bd157e5cef5ba2a98940e9628f61f19ac",
           "upstream": null,
           "why": "The code that unwinds the stack for fork went into every program that imports proc_fork, also into those that never fork: the first compile of clang took 7.7 GB instead of 2.5. A program asks for it now with the custom section wasix.engine_fork, and a fork with neither that nor asyncify gives ENOSYS instead of ending the program."
         },

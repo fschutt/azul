@@ -5,7 +5,7 @@ also into those that never fork: the first compile of clang took 7.7 GB instead 
 program asks for it now with the custom section wasix.engine_fork, and a fork with neither
 that nor asyncify gives ENOSYS instead of ending the program.
 
-Fork branch ci-wip/azci-engine-23 at 298cdbd92a56, commits 298cdbd.
+Fork branch ci-wip/azci-engine-23 at 064d4f7b0e5d, commits 298cdbd, 064d4f7.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after path-without-a-name.patch.
 
 diff --git a/lib/cli/src/backend.rs b/lib/cli/src/backend.rs
@@ -336,7 +336,7 @@ index 9384456..a6ff759 100644
      assert!(!engine_unwinds_through(&module, "proc_fork"));
  }
 diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
-index 020ff04..5cf29c7 100644
+index 020ff04..70e612f 100644
 --- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
 +++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
 @@ -6,7 +6,8 @@ use crate::{
@@ -355,7 +355,7 @@ index 020ff04..5cf29c7 100644
          .is_some_and(|handles| engine_unwinds_through(&handles.module_clone(), "proc_fork"));
 +    if !engine_unwinds && static_module_asyncify(ctx.data()).is_none() {
 +        warn!(
-+            "fork: this program was built without asyncify and does not ask the engine for fork. Add the custom section {ENGINE_FORK_SECTION} to its wasm file, or run it with --engine-fork=all"
++            "fork: this program has neither asyncify nor code of the engine for fork. Cranelift adds that code to a program with the custom section {ENGINE_FORK_SECTION}, and with --engine-fork=all to every one"
 +        );
 +        return Ok(Errno::Nosys);
 +    }
@@ -364,10 +364,10 @@ index 020ff04..5cf29c7 100644
          // the stack of the parent. Its libc builds `vfork` on
 diff --git a/lib/wasix/tests/engine_fork.rs b/lib/wasix/tests/engine_fork.rs
 new file mode 100644
-index 0000000..5d09a28
+index 0000000..5d3dd2f
 --- /dev/null
 +++ b/lib/wasix/tests/engine_fork.rs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,118 @@
 +#![cfg(target_os = "linux")]
 +
 +//! `fork` in a program without asyncify: the engine does it for the programs that ask for it
@@ -397,7 +397,8 @@ index 0000000..5d09a28
 +            {section}
 +            (import "wasix_32v1" "proc_fork" (func $fork (param i32 i32) (result i32)))
 +            (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
-+            (memory (export "memory") 1)
++            (import "env" "memory" (memory $memory 2 2 shared))
++            (export "memory" (memory $memory))
 +            (global $sp (export "__stack_pointer") (mut i32) (i32.const 65536))
 +            (func (export "_start") (local $errno i32)
 +                (local.set $errno (call $fork (i32.const {copy_memory}) (i32.const 64)))
