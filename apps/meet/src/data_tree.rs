@@ -238,7 +238,7 @@ pub(crate) fn is_held_back(s: &MeetState, meeting: &str) -> bool {
 }
 
 /// What was not written because of a file of an earlier visit ([`flush_files`] and `transcribe::flush` ran before).
-fn held_back(s: &MeetState) -> store::HeldBack {
+pub(crate) fn held_back(s: &MeetState) -> store::HeldBack {
     let meeting = meeting_name(s);
     let record = s.unsaved.record.then_some(meeting.as_str());
     let transcript = s.transcription.has_unsaved().then(|| s.transcription.meeting());
@@ -380,38 +380,15 @@ extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
     };
     let s = &mut *guard;
     let mut changed = batch_landed(s, batch);
-    if let Some(root) = files_root() {
-        s.files.start(&mut info, root, &app, on_saved);
-    }
+    write_on(s, &mut info, &app);
     changed |= close_goes_on(s, &mut info, wall_ms());
     if changed { Update::RefreshDom } else { Update::DoNothing }
 }
 
-/// The window is asked to close: the chat, the record and the transcript as they stand are written first, and the window goes once they
-/// landed ([`on_saved`]). What cannot be written is said; the next close goes without it.
-pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let app = data.clone();
-    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
-        return Update::DoNothing;
-    };
-    let s = &mut *guard;
-    flush_files(s, &mut info, &app);
-    transcribe::flush(s, &mut info, &app);
-    match s.files.close(wall_ms(), held_back(s)) {
-        MainClose::Close => Update::DoNothing,
-        MainClose::Wait => {
-            println!("AZMEET_CLOSE_WAITS");
-            if let Some(root) = files_root() {
-                s.files.start(&mut info, root, &app, on_saved);
-            }
-            // Last: the veto rides on whatever this callback queued.
-            info.prevent_window_close();
-            Update::RefreshDom
-        }
-        MainClose::Tell => {
-            info.prevent_window_close();
-            Update::RefreshDom
-        }
+/// Starts what waits in the queue, or what is tried once more.
+pub(crate) fn write_on(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
+    if let Some(root) = files_root() {
+        s.files.start(info, root, app, on_saved);
     }
 }
 

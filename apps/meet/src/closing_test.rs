@@ -13,18 +13,20 @@ fn in_a_call() -> MeetState {
 #[test]
 fn the_window_closes_at_once_outside_a_call() {
     let mut s = MeetState::new("Ada", make_kit());
-    assert!(matches!(ask(&mut s, 0), OnClose::Go));
+    assert!(matches!(ask(&mut s, 0, 0), OnClose::Go));
     assert_eq!(s.closing, Closing::No);
 }
 
 #[test]
-fn during_a_call_it_leaves_first_and_a_second_wish_closes_at_once() {
+fn during_a_call_it_leaves_first_and_a_second_wish_does_not_wait_for_the_service() {
     let mut s = in_a_call();
-    assert!(matches!(ask(&mut s, 1_000), OnClose::Wait(_)));
+    assert!(matches!(ask(&mut s, 1_000, 0), OnClose::Leave(_)));
     assert!(s.remotes.is_empty() && !accepts_peers(&s), "the call is left");
     let Closing::Telling { until_ms } = s.closing else { panic!("{:?}", s.closing) };
-    assert!(!s.closing.may_go(1_000) && s.closing.may_go(until_ms) && until_ms <= 1_000 + AT_MOST_MS);
-    assert!(matches!(ask(&mut s, 1_100), OnClose::Go));
+    assert_eq!((s.closing.look(1_000), s.closing.look(until_ms)), (Look::Wait, Look::Close));
+    assert!(until_ms <= 1_000 + AT_MOST_MS);
+    assert!(matches!(ask(&mut s, 1_100, 0), OnClose::Go));
+    assert_eq!(s.closing.look(1_100), Look::Over, "the look at the clock closes nothing any more");
 }
 
 #[test]
@@ -32,7 +34,21 @@ fn the_answer_of_the_service_lets_it_go() {
     let mut s = in_a_call();
     told(&mut s);
     assert_eq!(s.closing, Closing::No, "the button Leave closes no window");
-    drop(ask(&mut s, 0));
+    drop(ask(&mut s, 0, 0));
     told(&mut s);
-    assert!(s.closing.may_go(0));
+    assert_eq!(s.closing.look(0), Look::Close);
+}
+
+/// Once the call was left the window went, with the last lines of the chat still in the queue.
+#[test]
+fn the_files_are_waited_for_after_the_call_was_left() {
+    let mut s = in_a_call();
+    s.files.put(vec![(String::from("meet/a/chat.jsonl"), b"1".to_vec()).into()]);
+    assert!(matches!(ask(&mut s, 0, 0), OnClose::Leave(_)));
+    told(&mut s);
+    assert!(matches!(ask(&mut s, 10, 10), OnClose::Save));
+    // the window stayed, and the person is in a call again: it is left like the first one
+    s.room.as_mut().expect("the room stays on the list").stage = Stage::InRoom;
+    assert!(accepts_peers(&s));
+    assert!(matches!(ask(&mut s, 20, 20), OnClose::Leave(_)));
 }
