@@ -118,7 +118,6 @@ pub enum PageState {
     Live,
     /// The mode staged: a new verified file is kept, and goes live when a rollout names it.
     Staged,
-    Paused,
     Removed,
 }
 
@@ -128,7 +127,6 @@ impl PageState {
         match self {
             PageState::Live => "live",
             PageState::Staged => "staged",
-            PageState::Paused => "paused",
             PageState::Removed => "removed",
         }
     }
@@ -322,7 +320,6 @@ impl Record {
                 let state = match text("state")? {
                     "live" => PageState::Live,
                     "staged" => PageState::Staged,
-                    "paused" => PageState::Paused,
                     "removed" => PageState::Removed,
                     other => return Err(Refusal::malformed(format!("the state {other:?} of a page is live, staged, paused or removed"))),
                 };
