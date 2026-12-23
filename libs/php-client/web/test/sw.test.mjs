@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import vm from "node:vm";
 
-import { Browser, closePorts, ORIGIN, Server, sha } from "./browser.mjs";
+import { Browser, closeAll, ORIGIN, Server, sha } from "./browser.mjs";
 
-after(closePorts);
+after(closeAll);
 
 const SITE = { "/css/a.css": "a one", "/css/b.css": "b one", "/big.png": "picture" };
 const wasm = (server, version = server.current) => JSON.parse(server.versions.get(version).text).start[0];
