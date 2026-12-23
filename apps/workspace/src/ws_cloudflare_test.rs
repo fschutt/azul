@@ -200,6 +200,7 @@ fn a_zone_that_is_not_active_yet_is_a_calm_line_and_not_a_green_one() {
         name_servers: Vec::new(),
         account_id: String::new(),
         account_name: "Acme".to_string(),
+        permissions: Vec::new(),
     };
     assert!(matches!(checked(Ok(Works::Cloudflare(pending))), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
 }

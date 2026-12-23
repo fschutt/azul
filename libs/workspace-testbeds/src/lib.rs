@@ -62,6 +62,8 @@ mod agent_ssh_tests;
 #[cfg(test)]
 mod buyvm_stock_tests;
 #[cfg(test)]
+mod cf_one_record_test;
+#[cfg(test)]
 mod cloudflare_sim_tests;
 #[cfg(test)]
 mod connect_sim_test;
