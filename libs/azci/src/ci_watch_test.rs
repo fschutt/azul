@@ -154,6 +154,8 @@ struct FakeRuns {
     refs: RefCell<Vec<RunRef>>,
     going: RefCell<BTreeSet<Code>>,
     stopped: RefCell<Vec<Code>>,
+    /// The runs whose process ended without a summary.
+    died: RefCell<BTreeMap<Code, WentAway>>,
 }
 
 fn c(n: u64) -> Code {
@@ -176,6 +178,10 @@ impl Runs for FakeRuns {
     fn stop(&self, run: Code) {
         self.stopped.borrow_mut().push(run);
         self.going.borrow_mut().remove(&run);
+    }
+
+    fn ending(&self, run: Code) -> Ending {
+        self.died.borrow().get(&run).cloned().map_or(Ending::Told, Ending::Died)
     }
 }
 
@@ -920,8 +926,9 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
         std::thread::sleep(Duration::from_millis(20));
     }
     for run in &dead {
-        assert!(runs.folder(*run).join("cancelled").exists(), "the folder of a dead run says so, azci status lists it as cancelled");
+        assert!(runs.folder(*run).join("cancelled").exists(), "no job of a dead run starts any more");
     }
+    assert!(dead.iter().all(|run| ci_run::run_state(&runs.folder(*run)) == ci_run::RunState::Lost), "nobody cancelled them");
     // a run without a result is no answer about its commit: the two run once more, and only once
     let second = look(&w, &mut state).unwrap();
     assert_eq!(second.iter().filter(|l| l.contains("ended without a result: it runs once more")).count(), 2, "{second:?}");
@@ -939,7 +946,49 @@ fn a_run_that_dies_before_it_writes_its_summary_frees_its_place_among_the_two() 
     // a run that was stopped is no dead run
     let stopped = state.active[&pull(3)].run;
     runs.stop(stopped);
-    assert!(!runs.died(stopped));
+    assert_eq!(runs.ending(stopped), Ending::Told);
+}
+
+/// The jobs of a run on another machine go on when the process of the run dies: a second run would begin them a second time.
+#[test]
+fn a_run_that_died_runs_once_more_only_when_no_job_of_it_was_given_to_another_machine() {
+    let away = WentAway::Job { id: "build".to_string(), machine: "build-1".to_string() };
+    for (left, starts, says) in [(WentAway::NoJob, 2, "it runs once more"), (away, 1, "its job build may have begun on build-1: it is not run again"), (WentAway::NotKnown("a note".to_string()), 1, "is not known (a note): it is not run again")] {
+        let (git, runs) = (FakeGit::default(), FakeRuns::default());
+        let main = "refs/heads/main";
+        git.set(main, sha(1));
+        let mut state = State::default();
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        git.set(main, sha(2));
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        let run = state.active[main].run;
+        runs.going.borrow_mut().remove(&run);
+        runs.died.borrow_mut().insert(run, left);
+        let lines = look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        assert!(lines.iter().any(|line| line.contains(says)), "{lines:?}");
+        assert_eq!(runs.started.borrow().len(), starts, "{lines:?}");
+        // a service that starts again reads the same from its file
+        let mut state = State::parse(&state.to_text());
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        assert_eq!(runs.started.borrow().len(), starts);
+        git.set(main, sha(3));
+        look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+        assert_eq!(runs.started.borrow().last().unwrap().1, sha(3), "a new commit runs");
+    }
+}
+
+#[test]
+fn the_notes_of_a_run_say_whether_a_job_went_to_another_machine() {
+    let root = scratch("notes");
+    assert!(matches!(ci_run::went_away(&root.join("none")), WentAway::NotKnown(_)));
+    fs::create_dir_all(&root).unwrap();
+    assert_eq!(ci_run::went_away(&root), WentAway::NoJob);
+    ci_run::note_place(&root, "lint", "here").unwrap();
+    assert_eq!(ci_run::went_away(&root), WentAway::NoJob);
+    fs::write(root.join("a.on"), "half a no").unwrap();
+    assert!(matches!(ci_run::went_away(&root), WentAway::NotKnown(why) if why.contains("a.on")));
+    ci_run::note_place(&root, "test", "build-1").unwrap();
+    assert_eq!(ci_run::went_away(&root), WentAway::Job { id: "test".to_string(), machine: "build-1".to_string() });
 }
 
 #[test]
