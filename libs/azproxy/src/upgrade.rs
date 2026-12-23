@@ -41,6 +41,7 @@ use crate::{
     fleet::{look, look_at, query_of, sign_in, Standing, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
+    outcome,
     random::hex_token,
     remote::{pick, Remote},
     server_program::{newest, program, Listed, Part, Release, ServerSource, TRIPLES},
@@ -597,7 +598,8 @@ fn change(remote: &Remote<'_>, stage: &str, text: &str, pause: &mut dyn FnMut())
         Ok(output) => outcome_of(&output),
         Err(lost) => match settled(remote, stage, pause) {
             Settled::Ended(output) => outcome_of(&output),
-            Settled::NeverBegan => return Err(lost),
+            // nothing was done, and nothing will be: that is a server that was not reached
+            Settled::NeverBegan => return Err(Failure { code: outcome::SSH_UNREACHABLE.to_string(), ..lost }),
             Settled::Unknown => return Ok(Outcome::Unknown { why: lost.message }),
         },
     };
