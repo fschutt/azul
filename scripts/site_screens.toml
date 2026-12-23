@@ -1149,6 +1149,17 @@ app_bytes = 1500000
 
 [[app.scene]]
 platform = "desktop"
+name = "Install apps"
+key = "welcome"
+strip = false
+alt = "The first page of the wizard that installs the apps, with two fields for a storage server and a team drive ID of your own."
+steps = [
+  { op = "azworkspace_scene", name = "install-open" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
 name = "Apps"
 key = "apps"
 alt = "The step of the apps to install, in groups, with a box to tick for each app."

@@ -4765,8 +4765,20 @@ pub enum DebugEvent {
         /// Path relative to the project root.
         path: String,
     },
-    /// Save the builder document and every user component into the project.
-    ProjectSave,
+    /// Save the builder document, every user component and `files` into the project, all of them or none. Answers
+    /// `{written, files, errors, tree}`, `files` with what `project_write_file` answers for each.
+    ProjectSave {
+        /// What the page has of its own, open tabs first: `{path, content, was?}`, `was` the text it loaded or saved last.
+        #[serde(default)]
+        files: Vec<super::project::PageFile>,
+        /// Only `files`, and nothing of the window.
+        #[serde(default)]
+        only_files: bool,
+        /// Whether files of the project go that are not what this window loaded or saved last, and changes in the window that a tab
+        /// replaces. Without it nothing is written then, and the answer is `would_replace` with the names.
+        #[serde(default)]
+        replace: bool,
+    },
     /// Load the project's components, stylesheets and document into the builder.
     ProjectLoad {
         /// Whether components and a document of the window go that have something else in them. Without it nothing changes then, and the
@@ -27870,7 +27882,11 @@ fn serve_debug_event(
         }
 
         DebugEvent::BuilderReset => {
-            let reply = scratch(callback_info).builder.reset();
+            let reply = {
+                let mut scratch = scratch(callback_info);
+                scratch.project.forget_the_document();
+                scratch.builder.reset()
+            };
             if finish_builder_op(request, callback_info, Ok(reply)) {
                 needs_update = true;
             }
@@ -28035,12 +28051,16 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::ProjectSave => {
+        DebugEvent::ProjectSave { files, only_files, replace } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::Save,
+                super::project::ProjectOp::Save {
+                    files,
+                    only_files: *only_files,
+                    replace: (*replace).into(),
+                },
             );
         }
 

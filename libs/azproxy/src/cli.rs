@@ -50,7 +50,7 @@ use crate::{
     store::Store,
     tls::Policy,
     unit::{Instance, Mode, CONFIG_PATH},
-    webclient::switch::Switch,
+    webclient::switch::Order,
 };
 
 #[cfg(feature = "install")]
@@ -3940,16 +3940,16 @@ fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err:
     Ok(send_records_all(parsed, env, &aims, &home, &[Body::Pin { host: host.to_string(), pinned }], false, out, err)?.end().code())
 }
 
-/// `site client HOST on|reload|off`: the owner's word to the browsers that keep the site.
+/// `site client HOST on|reload|off|clean`: the owner's word to the browsers that keep the site.
 fn site_client(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let [host, word] = rest else {
-        return Err(Failure::usage("site client: say the host and on, reload or off: site client HOST off. Try: azproxy help site"));
+        return Err(Failure::usage("site client: say the host and on, reload, off or clean: site client HOST off. Try: azproxy help site"));
     };
     let host = host_of_site("site client", host)?;
-    let switch = Switch::of_word(word).ok_or_else(|| Failure::usage(format!("site client: {word:?} is not a choice: on, reload or off")))?;
+    let order = Order::of_word(word).ok_or_else(|| Failure::usage(format!("site client: {word:?} is not a choice: on, reload, off or clean")))?;
     let home = home_of(env)?;
     let aims = aims_of("site client", parsed, &home)?;
-    Ok(send_records_all(parsed, env, &aims, &home, &[Body::Client { host: host.to_string(), switch }], false, out, err)?.end().code())
+    Ok(send_records_all(parsed, env, &aims, &home, &[Body::Client { host: host.to_string(), order }], false, out, err)?.end().code())
 }
 
 fn site_pinned(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {

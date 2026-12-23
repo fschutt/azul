@@ -105,7 +105,7 @@ impl Ready {
 #[must_use]
 pub fn take_plan(store: &Store, limits: &Limits, shared: &Shared, memory: Option<&MemoryPool>) -> Option<String> {
     let note = rollout::take_with_memory(store, limits, shared, memory);
-    shared.desk.set_switch(crate::webclient::switch::load(store));
+    shared.desk.tell(crate::webclient::switch::load(store));
     note
 }
 
@@ -147,6 +147,8 @@ pub fn load_first(store: &Store, limits: &Limits, shared: &Shared, memory: Optio
     if shared.get().is_some() {
         return;
     }
+    // The ports are open meanwhile. A browser that asks as soon as the site is there must not hear for a moment that it was never started clean.
+    shared.desk.tell(crate::webclient::switch::load(store));
     match named(store) {
         Named::Held { .. } | Named::Shared => {
             if let Some(note) = take_plan(store, limits, shared, memory) {

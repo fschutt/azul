@@ -151,6 +151,7 @@ With `"php": { "runs": "browser" }` the first page comes from the server. The br
 - `env` in `php` names the variables of `run.env` that every visitor can read.
 - PHP in the browser needs its runtime: the folder `php-browser` in the folder of azproxy, or `--php-runtime DIR`. Without it the site runs on the server.
 - `azproxy site client HOST off` ends it for every browser.
+- `azproxy site client HOST clean` has every browser delete what it kept and load the site again. Use it when somebody could run a script on a page of the site, after the hole is closed.
 
 ## Server functions
 

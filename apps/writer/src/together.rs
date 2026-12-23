@@ -14,6 +14,19 @@ use crate::{
     commands, storage,
 };
 
+impl AppState {
+    /// Whether the shown document may only be read, because its host says so.
+    #[must_use]
+    pub fn may_only_read(&self) -> bool {
+        self.doc().is_some_and(|doc| self.shared.reads_only(&doc.id))
+    }
+
+    /// The open documents whose files do not say yet from which text they were made. (After a write that failed they wait like the others.)
+    pub(crate) fn unmarked_files(&self) -> Vec<usize> {
+        self.open.iter().enumerate().filter(|(_, doc)| doc.is_mark_old && !doc.save_failed).map(|(at, _)| at).collect()
+    }
+}
+
 impl Program for AppState {
     const NAME: &'static str = "AzWriter";
 
@@ -34,8 +47,21 @@ impl Program for AppState {
         self.doc_by_id(id).map(|d| d.doc().clone())
     }
 
+    fn older_file(&self, id: &str) -> Option<RichTextDoc> {
+        self.doc_by_id(id).filter(|d| d.is_dirty() && !d.saved.is_empty()).map(|d| RichTextDoc::create_from_markdown(d.saved.as_str()))
+    }
+
     fn text_mark(&self, id: &str) -> Option<TextMark> {
         self.text_marks.get(id).copied()
+    }
+
+    fn set_text_mark(&mut self, id: &str, mark: TextMark) {
+        self.text_marks.insert(id.to_string(), mark);
+        // (A document without a file, and with none on its way, has nothing that says anything.)
+        let is_on_its_way = self.is_saving_doc(id);
+        if let Some(doc) = self.open.iter_mut().find(|d| d.id == id && (is_on_its_way || !d.saved.is_empty())) {
+            doc.is_mark_old = true;
+        }
     }
 
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R> {
@@ -55,11 +81,21 @@ impl Program for AppState {
                 self.screen = Screen::Editor;
                 Show::Here
             }
-            // (What this device had of it is in its file. When there is none, `on_files_done` shows an empty one.)
-            None => {
-                commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
-                Show::Coming
+            // (What this device had of it is in its file, or on its way there. When there is none, `on_files_done` shows an empty one.)
+            None if !self.can_open_more() => {
+                commands::say_too_many(self);
+                Show::No
             }
+            None => match self.reopened(id) {
+                Some(model) => {
+                    commands::show_document(self, model);
+                    Show::Here
+                }
+                None => {
+                    commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
+                    Show::Coming
+                }
+            },
         }
     }
 

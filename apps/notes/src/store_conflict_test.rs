@@ -190,3 +190,55 @@ fn an_empty_folder_takes_no_page_out_of_the_window() {
     let seen = run_job(&drive, Job::Rescan { known });
     assert!(matches!(&seen, Outcome::Rescanned { removed, .. } if removed.is_empty()), "{seen:?}");
 }
+
+/// The page was opened to others: its file says from which text it was made, but not over what a phone wrote in the meantime.
+#[test]
+fn a_file_is_written_again_only_while_it_has_the_text_that_was_read() {
+    let temp = Temp::new("mark");
+    let drive = LocalDrive::new(&temp.0);
+    let mark = |base: &str, text: &str| {
+        let job = Job::Mark { id: "a".to_string(), key: KEY.to_string(), base: base.to_string(), text: text.to_string() };
+        match run_job(&drive, job) {
+            Outcome::Marked { result, .. } => result,
+            other => panic!("a mark answers Marked: {other:?}"),
+        }
+    };
+    assert_eq!(mark("one", "one and its mark"), Ok(Marking::ChangedElsewhere), "there is no such file");
+    drive.put(KEY, b"one").expect("the page");
+    assert_eq!(mark("one", "one and its mark"), Ok(Marking::Written));
+    assert_eq!(drive.get(KEY).expect("the page"), b"one and its mark");
+    drive.put(KEY, b"from the phone").expect("another device's edit");
+    assert_eq!(mark("one and its mark", "one and another mark"), Ok(Marking::ChangedElsewhere));
+    assert_eq!(drive.get(KEY).expect("the page"), b"from the phone");
+    assert!(versions(&drive).is_empty());
+}
+
+/// The laptop opened the page to others, and its file says so. The phone had the page open since before, and writes in it.
+#[test]
+fn a_file_that_only_says_now_from_which_text_it_was_made_is_no_text_of_another_device() {
+    let temp = Temp::new("marked");
+    let drive = LocalDrive::new(&temp.0);
+    let mark = azlin_together_ui::TextMark::read(&"a".repeat(32)).expect("a mark");
+    let page = |text: &str| format!("---\ntitle: a\n---\n\n{text}\n");
+    drive.put(KEY, markdown::with_mark(&page("teh page"), mark).as_bytes()).expect("the page");
+    let saved = run_job(&drive, save(&page("teh page"), &page("the page")));
+    let wanted = markdown::with_mark(&page("the page"), mark);
+    let Outcome::Saved { result: Ok(()), other_kept: false, text, .. } = &saved else { panic!("{saved:?}") };
+    assert_eq!((text, drive.get(KEY).expect("the page")), (&wanted, wanted.clone().into_bytes()));
+    assert!(versions(&drive).is_empty());
+}
+
+/// The page is written together here, too: the file of the other laptop says from which text that one was made, and this one says its own.
+#[test]
+fn a_page_that_is_written_together_here_keeps_its_own_mark() {
+    let temp = Temp::new("both-marked");
+    let drive = LocalDrive::new(&temp.0);
+    let mark = |letter: &str| azlin_together_ui::TextMark::read(&letter.repeat(32)).expect("a mark");
+    let page = |text: &str| format!("---\ntitle: a\n---\n\n{text}\n");
+    drive.put(KEY, markdown::with_mark(&page("teh page"), mark("a")).as_bytes()).expect("the page");
+    let wanted = markdown::with_mark(&page("the page"), mark("b"));
+    let saved = run_job(&drive, save(&page("teh page"), &wanted));
+    assert!(matches!(&saved, Outcome::Saved { result: Ok(()), other_kept: false, text, .. } if *text == wanted), "{saved:?}");
+    assert_eq!(drive.get(KEY).expect("the page"), wanted.into_bytes());
+    assert!(versions(&drive).is_empty());
+}

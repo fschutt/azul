@@ -324,6 +324,8 @@ pub struct AppState {
     pub about_open: bool,
     /// Notes with a save on the way.
     pub saving: BTreeSet<String>,
+    /// The pages whose files do not say yet from which text they were made (`together`).
+    pub unmarked: BTreeSet<String>,
     /// When the last edit happened (the autosave waits for a pause).
     pub last_edit: Option<Instant>,
     /// What the window showed around the text when it was built last ([`ui_sidebar::Around`]): a save builds it again only when that is
@@ -476,6 +478,7 @@ pub fn start(args: Args) {
         settings,
         about_open: false,
         saving: BTreeSet::new(),
+        unmarked: BTreeSet::new(),
         last_edit: None,
         around: None,
         behind_since: None,

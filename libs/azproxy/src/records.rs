@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 use crate::{
     firstrun::Sealed,
     plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
-    webclient::switch::Switch,
+    webclient::switch::Order,
 };
 
 /// The first line of a bundle.
@@ -150,7 +150,7 @@ pub enum Body {
     /// Whether a site is pinned in memory (static index and body buffers kept hot and exempt from eviction).
     Pin { host: String, pinned: bool },
     /// What the browsers that keep a site are told ([`crate::webclient::switch`]).
-    Client { host: String, switch: Switch },
+    Client { host: String, order: Order },
     /// The build of a site that an admin approved ([`crate::approval`]). `None`: the site needs no approval.
     Approval { host: String, build: Option<ApprovedBuild> },
     /// Nothing new of this publisher goes live on the site without an approval: what is live stays ([`crate::approval::ask_again`]). It names
@@ -263,9 +263,9 @@ impl Record {
                 members.push(("host".to_string(), Json::Str(host.clone())));
                 members.push(("pinned".to_string(), Json::Bool(*pinned)));
             }
-            Body::Client { host, switch } => {
+            Body::Client { host, order } => {
                 members.push(("host".to_string(), Json::Str(host.clone())));
-                members.push(("switch".to_string(), Json::Str(switch.word().to_string())));
+                members.push(("switch".to_string(), Json::Str(order.word().to_string())));
             }
             Body::Approval { host, build } => {
                 let digits = |pick: fn(&ApprovedBuild) -> &[u8; 32]| Json::Str(build.as_ref().map_or_else(String::new, |build| hex(pick(build))));
@@ -398,8 +398,8 @@ impl Record {
             }
             "client" => {
                 let host = host_of(text("host")?)?;
-                let switch = Switch::of_word(text("switch")?).ok_or_else(|| Refusal::malformed("the switch of a client record is on, reload or off"))?;
-                Body::Client { host, switch }
+                let order = Order::of_word(text("switch")?).ok_or_else(|| Refusal::malformed("the switch of a client record is on, reload, off or clean"))?;
+                Body::Client { host, order }
             }
             "approval" => {
                 let host = host_of(text("host")?)?;

@@ -13,7 +13,7 @@ use std::{
 
 use azul_storage::{BatchDelete, Drive, DriveError, ObjectInfo, Precondition};
 
-use crate::model;
+use crate::{markdown, model};
 
 /// A file read from the drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +67,9 @@ pub enum Job {
     /// notes that are gone, the markers - edits made outside AzNotes.
     Rescan { known: Vec<(String, u64)> },
     Save(SaveJob),
+    /// Writes the note file `key` again, whose text is `base`: `text` is the same page and says from which text it was made. A file with
+    /// another text stays as it is.
+    Mark { id: String, key: String, base: String, text: String },
     /// Removes the keys and everything under the prefixes (a note forever:
     /// its file, its images, its versions).
     Delete {
@@ -100,6 +103,14 @@ pub enum Job {
     Seed { files: Vec<(String, String)> },
 }
 
+/// What became of a file that was to say from which text it was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Marking {
+    Written,
+    /// Another device wrote the file, or deleted it: it is to be read.
+    ChangedElsewhere,
+}
+
 /// What a job answers, on the UI thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -125,6 +136,13 @@ pub enum Outcome {
         /// The file has `text`, whatever failed after it was written (its version, the old file of a move).
         written: bool,
         result: Result<(), String>,
+    },
+    /// What a [`Job::Mark`] did; `modified`: the date of the file with `text`.
+    Marked {
+        id: String,
+        text: String,
+        modified: u64,
+        result: Result<Marking, String>,
     },
     Deleted {
         id: String,
@@ -430,6 +448,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             },
         },
         Job::Save(save) => {
+            let save = with_new_mark(drive, save);
             let result = save_note(drive, &save);
             let other_kept = matches!(result, Ok(true));
             let result = result.map(|_| ());
@@ -445,6 +464,11 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 written,
                 result,
             }
+        }
+        Job::Mark { id, key, base, text } => {
+            let result = mark(drive, &key, &base, text.as_bytes()).map_err(|e| e.to_string());
+            let modified = drive.head(&key).ok().and_then(|i| i.modified).unwrap_or(0);
+            Outcome::Marked { id, text, modified, result }
         }
         Job::Delete { id, keys, prefixes } => {
             let mut result = Ok(());
@@ -590,6 +614,23 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
     }
 }
 
+/// Another device opened the page to others, and its file, which has the text of `base`, says only that: what is written now was made from the
+/// same text, and says so, too. (Unless it was written together here: it says from which text.)
+fn with_new_mark(drive: &dyn Drive, save: SaveJob) -> SaveJob {
+    if save.old_key.as_ref().is_some_and(|old| *old != save.key) {
+        return save;
+    }
+    // (A file that cannot be read is an error of the save itself.)
+    let there = drive.get(&save.key).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    match markdown::new_mark(&save.base, &there) {
+        Some(mark) if markdown::mark_in(&save.text) == markdown::mark_in(&save.base) => {
+            SaveJob { text: markdown::with_mark(&save.text, mark), base: there, ..save }
+        }
+        Some(_) => SaveJob { base: there, ..save },
+        None => save,
+    }
+}
+
 /// How often a save starts over because the file changed under it.
 const ROUNDS: usize = 16;
 
@@ -640,6 +681,30 @@ fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
         put_version(drive, &save.id, time, text)?;
     }
     Ok(other_kept)
+}
+
+/// Writes `text` to the note file `key` if that has the text `base`.
+fn mark(drive: &dyn Drive, key: &str, base: &str, text: &[u8]) -> Result<Marking, DriveError> {
+    let there = drive.head(key).and_then(|info| Ok((drive.get(key)?, info.etag)));
+    let (bytes, tag) = match there {
+        Ok(there) => there,
+        Err(DriveError::NotFound { .. }) => return Ok(Marking::ChangedElsewhere),
+        Err(e) => return Err(e),
+    };
+    if String::from_utf8_lossy(&bytes) != base {
+        return Ok(Marking::ChangedElsewhere);
+    }
+    let written = match tag {
+        Some(tag) => drive.put_if(key, text, &Precondition::Matches(tag)).map(|_| ()),
+        None => drive.put(key, text),
+    };
+    match written {
+        Ok(()) => Ok(Marking::Written),
+        Err(DriveError::Conflict { .. } | DriveError::NotFound { .. }) => Ok(Marking::ChangedElsewhere),
+        // A drive that cannot ask: written as a save is.
+        Err(DriveError::Unsupported(_)) => drive.put(key, text).map(|()| Marking::Written),
+        Err(e) => Err(e),
+    }
 }
 
 /// Writes `text` to the note file `key` (`None`: deletes it), in one step that holds only for the

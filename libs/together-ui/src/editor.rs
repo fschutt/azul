@@ -65,6 +65,7 @@ impl LiveDoc {
             self.typed_behind(before, &editor.doc);
         }
         let mut looked = Looked { update: Update::DoNothing, changed: typed, people: false };
+        self.not_open_yet(&editor.doc);
         if said == Says::Over {
             // The text belongs to the person now: nothing is put into it or taken out.
             self.part(now);
@@ -83,9 +84,6 @@ impl LiveDoc {
         // A page nobody looks at has no number of its own: its text says whether it was changed.
         let is_other = if is_shown { editor.revision != self.revision } else { self.is_not_shown(&editor.doc) };
         let is_mine = !was_apart && (is_other || self.unsaid);
-        if is_mine {
-            self.not_open_yet(&editor.doc);
-        }
         // What this person wrote goes in first, so that the others' document that comes back has it.
         let taken = if is_mine && self.is_open() { self.mine(&editor.doc, now) } else { Taken::Yes };
         let refused = taken == Taken::No;

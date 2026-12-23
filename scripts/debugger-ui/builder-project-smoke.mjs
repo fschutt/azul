@@ -284,19 +284,29 @@ function projectOp(msg) {
         case 'project_save': {
             needOpen();
             const written = [];
+            const files = [];
+            for (const f of msg.files || []) {
+                const p = rel(f.path);
+                writeFile(p, f.content);
+                written.push(p);
+                files.push(Object.assign({ path: p, size: f.content.length, written: true }, applyWritten(p, f.content)));
+            }
+            if (msg.only_files) return { written, files, errors: [], tree: treeOf() };
+            const write = (p, content) => {
+                if (written.includes(p)) return;
+                writeFile(p, content);
+                written.push(p);
+            };
             const d = mock.doc || newDoc();
-            writeFile('document.json', JSON.stringify({ format: 'azul-builder-document', version: 1, root: stripUids(d.root) }, null, 2));
-            written.push('document.json');
+            write('document.json', JSON.stringify({ format: 'azul-builder-document', version: 1, root: stripUids(d.root) }, null, 2));
             for (const l of mock.registry.libraries) {
                 if (!l.modifiable) continue;
                 for (const c of l.components) {
-                    const p = `components/${l.name}/${c.tag}.json`;
-                    writeFile(p, JSON.stringify({ format: 'azul-component', version: 1, library: l.name, name: c.tag,
+                    write(`components/${l.name}/${c.tag}.json`, JSON.stringify({ format: 'azul-component', version: 1, library: l.name, name: c.tag,
                         display_name: c.display_name, description: '', fields: [], css: '', template: '<div class="x">{text}</div>' }, null, 2));
-                    written.push(p);
                 }
             }
-            return { written, errors: [], tree: treeOf() };
+            return { written, files, errors: [], tree: treeOf() };
         }
         case 'project_load': {
             needOpen();
@@ -562,9 +572,10 @@ async function main() {
             await waitFor(cdp, `!!document.querySelector('#azp-editor-code .azp-tok-prop')`));
         await cdp.eval(`__t.save(); true`);
         await waitFor(cdp, `!document.querySelector('.azp-tab.active').classList.contains('azp-dirty')`);
-        const wrote = lastSent('project_write_file');
-        check('Ctrl+S sends project_write_file with the editor text',
-            wrote && wrote.path === 'styles/app.css' && wrote.content === '.card { color: #ff0000; width: 10px; }', wrote);
+        const wrote = lastSent('project_save');
+        check('Ctrl+S sends project_save with the editor text and nothing else',
+            wrote && wrote.only_files === true && wrote.files.length === 1 && wrote.files[0].path === 'styles/app.css'
+            && wrote.files[0].content === '.card { color: #ff0000; width: 10px; }' && wrote.files[0].was !== undefined, wrote);
         check('...and the status says the stylesheet was applied to the window',
             await waitFor(cdp, `/applied/i.test(document.getElementById('azp-status').textContent)
                 && /stylesheet/i.test(document.getElementById('azp-status').textContent)`),
@@ -615,7 +626,7 @@ async function main() {
         await waitFor(cdp, `!!__t.row('components/user/card.json', '#azp-mini-tree')`);
         check('Save Project sends project_save',
             sentSince(mark, 'project_save').length === 1);
-        const testWrites = sentSince(mark, 'project_write_file').filter((m) => m.path.startsWith('tests/'));
+        const testWrites = sentSince(mark, 'project_save').flatMap((m) => m.files).filter((f) => f.path.startsWith('tests/'));
         check('...and writes every E2E test as tests/<name>.json (CLI format)',
             testWrites.length >= 1 && testWrites[0].path === 'tests/test-1.json'
             && JSON.parse(testWrites[0].content).steps[0].op === 'get_state', testWrites);
@@ -660,7 +671,7 @@ async function main() {
         const compStatus = await waitFor(cdp, `/component/i.test(document.getElementById('azp-status').textContent)`);
         await new Promise((res) => setTimeout(res, 300));
         check('saving a component file re-registers it and reloads the palette',
-            compStatus && sentSince(mark, 'project_write_file').length === 1
+            compStatus && sentSince(mark, 'project_save').length === 1
             && sentSince(mark, 'get_component_registry').length >= 1,
             { status: await cdp.eval(`document.getElementById('azp-status').textContent`), sent: mock.sent.slice(mark).map((m) => m.op) });
 
@@ -714,8 +725,8 @@ async function main() {
             await waitFor(cdp, `JSON.stringify(app.state.snapshots['snap one']) === '{"count":5}'`));
         await new Promise((res) => setTimeout(res, 300));
         check('...into the open project as well',
-            sentSince(mark, 'project_write_file').some((m) => m.path === 'snapshots/snap-one.json'
-                && JSON.parse(m.content).alias === 'snap one'), sentSince(mark, 'project_write_file'));
+            sentSince(mark, 'project_save').some((m) => m.only_files && m.files.some((f) => f.path === 'snapshots/snap-one.json'
+                && JSON.parse(f.content).alias === 'snap one')), sentSince(mark, 'project_save'));
 
         // 17. The app restarted (no project open on the server): a reload
         //     re-opens the last project without creating anything...

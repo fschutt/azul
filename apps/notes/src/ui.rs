@@ -236,7 +236,7 @@ extern "C" fn on_dropped_file(mut data: RefAny, mut info: CallbackInfo) -> Updat
             // the pages are the main view: a phone's drawer gives way to them
             s.sidebar = azul_appkit::form::after_choice(s.sidebar, ui_frame::phone_now(s));
         }
-        if images.is_empty() {
+        if images.is_empty() || s.may_only_read() {
             return Update::RefreshDom;
         }
         let Some(note) = s.open_note() else {
@@ -794,6 +794,9 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
 /// field takes the focus); its address field starts with the link the
 /// selection (or the caret) is on.
 pub fn open_link_sheet(s: &mut AppState, info: &mut CallbackInfo) {
+    if s.may_only_read() {
+        return;
+    }
     let _ = editor::sync(s, info);
     let spans = editor::selection(s, info);
     let (block, at) = spans

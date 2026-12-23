@@ -1,6 +1,6 @@
 // Runs the PHP of one tab. start.js starts it as a module worker from /_azl/rt/HASH/host.js; beside it lie php.js and php.wasm of the runtime.
 //
-//   in   { start: list.php, files: list.files, version, origin }                 out  { ready: true }
+//   in   { start: list.php, files: list.files, version, cache, origin }          out  { ready: true }
 //   in   { id, url, referrer, cookies, agent, languages }                        out  { id, status, headers, body } or { id, no: true }
 //
 // `no` means: the server gives this page. It is the answer for a path that is no page of the site's PHP, for a run that broke, for a page that sets a
@@ -32,25 +32,25 @@ function inside(pak, path) {
 }
 
 /** A file that the archive only names: a script lies under the name of the archive; a style or a picture is one of the site, kept by its hash. */
-async function later(path, { pak, files, version }) {
+async function later(path, { pak, files, version, cache }) {
   const at = path.slice(site.root.length + 1).split("/").map(encodeURIComponent).join("/");
   const own = `${pak.replace(/\.pak$/, "/")}${at}`;
   const open = path.startsWith(`${site.docroot}/`) ? path.slice(site.docroot.length) : null;
   const file = open && Object.hasOwn(files, open) ? files[open] : null;
   if (!file) return (await get(own).catch(() => get(open.split("/").map(encodeURIComponent).join("/"), { "Azl-Version": version }))).arrayBuffer();
-  const kept = await caches.open("azl-files").catch(() => null);
+  const right = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) => byte.toString(16).padStart(2, "0")).join("") === file[0];
+  const kept = await caches.open(cache).catch(() => null);
   const name = `/_azl/f/${file[0]}`;
-  const have = await kept?.match(name).catch(() => null);
-  if (have) return have.arrayBuffer();
-  const answer = await get(open.split("/").map(encodeURIComponent).join("/"), { "Azl-Version": version });
-  const bytes = await answer.arrayBuffer();
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  if (hash !== file[0]) throw new Error(`${path} is not the file of this version`);
-  await kept?.put(name, new Response(bytes, { headers: { "Content-Type": answer.headers.get("Content-Type") || "application/octet-stream" } })).catch(() => {});
+  // Every script of the site can write into the cache, so its bytes count when they are the ones of the list.
+  const have = await kept?.match(name).then((found) => found?.blob()).then((body) => (body?.size === file[1] ? body.arrayBuffer() : null)).catch(() => null);
+  if (have && (await right(have))) return have;
+  const bytes = await (await get(open.split("/").map(encodeURIComponent).join("/"), { "Azl-Version": version })).arrayBuffer();
+  if (!(await right(bytes))) throw new Error(`${path} is not the file of this version`);
+  await kept?.put(name, new Response(bytes)).catch(() => {});
   return bytes;
 }
 
-async function start({ start: list, files, version, origin }) {
+async function start({ start: list, files, version, cache, origin }) {
   const host = new URL(origin).host;
   // Only the line reaches the network. It is loaded by the worker, so the page itself never holds it.
   await import("/_azl/line.js").catch((error) => console.debug("azl php: no line,", error?.message));
@@ -70,7 +70,7 @@ async function start({ start: list, files, version, origin }) {
       if (!self.azl?.line) throw new Error("This site has no line to its server.");
       return self.azl.line.php(kind, name, port);
     },
-    file: (path) => later(path, { pak: list.pak, files, version }),
+    file: (path) => later(path, { pak: list.pak, files, version, cache }),
   });
   self.postMessage({ ready: true });
 }

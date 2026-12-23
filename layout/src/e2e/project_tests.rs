@@ -1057,6 +1057,258 @@ fn loading_a_project_names_what_it_would_replace_in_the_window() {
     assert!(answer(4).contains("In the window") && !answer(4).contains("\"other\"") && answer(5).contains("mine"), "nothing has changed");
     assert_eq!(would_replace(&result, 6), [""; 0]);
     assert!(answer(7).contains("On the disk") && answer(8).contains("from-disk"));
+    assert_eq!(would_replace(&result, 10), [""; 0], "the files are the ones that it loaded");
     assert_eq!(would_replace(&result, 11), [""; 0]);
     assert!(answer(13).contains("from-disk") && !answer(13).contains("second"), "undone after the load");
+}
+
+/// The answer of step `i`.
+fn value(result: &E2eTestResult, i: usize) -> serde_json::Value {
+    let step = result.steps.iter().find(|s| s.step_index == i).expect("the step ran");
+    step.response.clone().unwrap_or_else(|| panic!("step {i} answered nothing: {:?}", step.error))["value"].clone()
+}
+
+fn read_step(path: &str) -> serde_json::Value {
+    serde_json::json!({ "op": "project_read_file", "path": path })
+}
+
+fn paragraph(id: &str) -> serde_json::Value {
+    serde_json::json!({ "op": "builder_insert", "parent": 0, "component": "p", "attrs": { "id": id, "text": "x" } })
+}
+
+#[test]
+fn saving_asks_about_a_file_that_was_changed_outside_the_window() {
+    let root = TempDir::new("save-changed");
+    let save = |replace: bool| serde_json::json!({ "op": "project_save", "replace": replace });
+    let result = run(
+        "project_save_asks",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str(), "create": true }),
+            paragraph("first"),
+            save(false),
+            paragraph("second"),
+            save(false),
+            /* 5, 6: another program writes it (these two do not tell the window what is in the file) */
+            serde_json::json!({ "op": "project_delete", "path": "document.json" }),
+            serde_json::json!({ "op": "project_create", "path": "document.json", "content": "{ by hand" }),
+            save(false),
+            read_step("document.json"),
+            save(true),
+            read_step("document.json"),
+            paragraph("third"),
+            save(false),
+        ],
+    );
+    assert_passes(&result);
+    assert_eq!((would_replace(&result, 2), would_replace(&result, 4)), (Vec::new(), Vec::new()), "a new file, and its own");
+    assert_eq!(would_replace(&result, 7), ["document.json"]);
+    assert_eq!(value(&result, 8)["content"], "{ by hand", "nothing is written before the yes");
+    assert!(value(&result, 10)["content"].as_str().expect("a text").contains("second"));
+    assert_eq!(would_replace(&result, 12), [""; 0], "it is its own again");
+}
+
+#[test]
+fn saving_into_another_project_writes_nothing_before_the_yes() {
+    let root = TempDir::new("save-other");
+    write(&root.path().join("document.json"), "their document");
+    write(&root.path().join("components/user/card.json"), "their card");
+    write(&root.path().join("tests/login.json"), "their test");
+    write(&root.path().join("tests/same.json"), "the same");
+    let before = files_of(&root);
+    let save = |replace: bool| {
+        run(
+            "project_save_other",
+            true,
+            vec![
+                serde_json::json!({ "op": "project_open", "path": root.str() }),
+                serde_json::json!({ "op": "import_component_library", "library": {
+                    "name": "user", "version": "1.0", "description": "", "components": [{ "name": "card", "display_name": "Mine" }]
+                } }),
+                paragraph("mine"),
+                serde_json::json!({ "op": "project_save", "replace": replace, "files": [
+                    { "path": "tests/login.json", "content": "my test" },
+                    { "path": "tests/new.json", "content": "a new one" },
+                    { "path": "tests/same.json", "content": "the same" },
+                ] }),
+            ],
+        )
+    };
+
+    let asked = save(false);
+    assert_passes(&asked);
+    assert_eq!(would_replace(&asked, 3), ["tests/login.json", "document.json", "components/user/card.json"]);
+    assert_eq!(files_of(&root), before);
+    assert!(!root.path().join("azul-project.json").exists(), "nor the files that are new");
+
+    let done = save(true);
+    assert_passes(&done);
+    assert_eq!(would_replace(&done, 3), [""; 0]);
+    assert_eq!((read(&root.path().join("tests/login.json")).as_str(), read(&root.path().join("tests/new.json")).as_str()), ("my test", "a new one"));
+    assert!(read(&root.path().join("document.json")).contains("mine"));
+    assert!(read(&root.path().join("components/user/card.json")).contains("Mine"));
+    assert!(root.path().join("azul-project.json").exists());
+}
+
+/// What is typed in a tab is not JSON yet: it goes into the file, and the document of the window does not go over it.
+#[test]
+fn saving_does_not_write_the_window_over_what_was_typed_into_the_same_file() {
+    let root = TempDir::new("save-typed");
+    write(&root.path().join("styles/a.css"), "old");
+    write(&root.path().join("styles/b.css"), "by another program");
+    let tab = |path: &str, was: &str| serde_json::json!({ "path": path, "content": "p { color: red; }", "was": was });
+    let result = run(
+        "project_save_typed",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str(), "create": true }),
+            paragraph("mine"),
+            serde_json::json!({ "op": "project_save", "files": [
+                { "path": "document.json", "content": "{ typed" }, { "path": "document.json", "content": "another" },
+            ] }),
+            read_step("document.json"),
+            serde_json::json!({ "op": "project_save" }),
+            read_step("document.json"),
+            /* 6: two tabs, one of them on a text that is gone */
+            serde_json::json!({ "op": "project_save", "only_files": true, "files": [tab("styles/a.css", "old"), tab("styles/b.css", "old")] }),
+            read_step("styles/a.css"),
+            serde_json::json!({ "op": "project_save", "only_files": true, "files": [tab("styles/a.css", "old")] }),
+            read_step("styles/a.css"),
+        ],
+    );
+    assert_passes(&result);
+    let saved = value(&result, 2);
+    assert!(saved["files"][0]["apply_error"].as_str().expect("it is no document").contains("not JSON"), "{saved}");
+    assert_eq!(saved["errors"].as_array().expect("a list").len(), 1, "of two texts for one file one is written: {saved}");
+    assert_eq!(value(&result, 3)["content"], "{ typed");
+    assert_eq!(would_replace(&result, 4), ["document.json"]);
+    assert_eq!(value(&result, 5)["content"], "{ typed");
+    assert_eq!(would_replace(&result, 6), ["styles/b.css"]);
+    assert_eq!(value(&result, 7)["content"], "old", "all of them or none");
+    assert_eq!(value(&result, 8)["files"][0]["applied"], "stylesheet");
+    assert_eq!(value(&result, 9)["content"], "p { color: red; }");
+}
+
+/// A copy of a component file still has the name of the first one in it: the window has one of the two.
+#[test]
+fn saving_does_not_write_a_copied_component_over_the_one_it_was_copied_from() {
+    let root = TempDir::new("save-copy");
+    let card = |shown: &str| serde_json::json!({ "library": "user", "name": "card", "display_name": shown }).to_string();
+    write(&root.path().join("components/user/card.json"), &card("The first"));
+    write(&root.path().join("components/user/cardb.json"), &card("The copy"));
+    let result = run(
+        "project_save_copy",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str() }),
+            serde_json::json!({ "op": "project_load" }),
+            serde_json::json!({ "op": "project_save" }),
+        ],
+    );
+    assert_passes(&result);
+    assert!(value(&result, 1)["errors"][0].as_str().expect("it is said").contains("user:card"), "{}", value(&result, 1));
+    assert_eq!(would_replace(&result, 2), ["components/user/card.json"]);
+    assert!(read(&root.path().join("components/user/card.json")).contains("The first"));
+}
+
+/// The window of one project is saved into the next one: what it knows of the first says nothing about the second, nor after coming back.
+#[test]
+fn a_window_that_opens_another_project_forgets_what_it_loaded() {
+    let (one, two) = (TempDir::new("save-one"), TempDir::new("save-two"));
+    let open = |root: &TempDir| serde_json::json!({ "op": "project_open", "path": root.str(), "create": true });
+    let save = || serde_json::json!({ "op": "project_save" });
+    let result = run(
+        "project_save_forgets",
+        true,
+        vec![open(&one), paragraph("one"), save(), open(&one), paragraph("more"), save(), open(&two), paragraph("two"), save(), open(&one), save()],
+    );
+    assert_passes(&result);
+    for own in [2, 5, 8] {
+        assert_eq!(would_replace(&result, own), [""; 0], "step {own}");
+    }
+    assert_eq!(would_replace(&result, 10), ["document.json"], "the window has the document of the second one now");
+    assert!(!read(&one.path().join("document.json")).contains("two"));
+}
+
+/// The same by hand: a copy is made in the Project editor, and its name inside is still that of the first one.
+#[test]
+fn saving_does_not_write_a_copy_made_in_a_tab_over_the_first_component() {
+    let root = TempDir::new("save-copy-tab");
+    let card = |shown: &str| serde_json::json!({ "library": "user", "name": "card", "display_name": shown }).to_string();
+    write(&root.path().join("components/user/card.json"), &card("The first"));
+    let result = run(
+        "project_save_copy_tab",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str() }),
+            serde_json::json!({ "op": "project_load" }),
+            serde_json::json!({ "op": "project_save", "only_files": true, "files": [
+                { "path": "components/user/card2.json", "content": card("The copy") },
+            ] }),
+            serde_json::json!({ "op": "project_save" }),
+        ],
+    );
+    assert_passes(&result);
+    assert_eq!(would_replace(&result, 2), [""; 0], "a new file, and nothing was changed in the window");
+    assert_eq!(would_replace(&result, 3), ["components/user/card.json"]);
+    assert!(read(&root.path().join("components/user/card.json")).contains("The first"));
+}
+
+/// "Discard the builder document" gives the window back to the program. What is made after that is another document.
+#[test]
+fn saving_after_the_document_was_discarded_asks_about_the_saved_one() {
+    let root = TempDir::new("save-discarded");
+    let result = run(
+        "project_save_discarded",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str(), "create": true }),
+            paragraph("first"),
+            serde_json::json!({ "op": "project_save" }),
+            serde_json::json!({ "op": "builder_reset" }),
+            paragraph("another"),
+            serde_json::json!({ "op": "project_save" }),
+        ],
+    );
+    assert_passes(&result);
+    assert_eq!(would_replace(&result, 5), ["document.json"]);
+    assert!(read(&root.path().join("document.json")).contains("first"));
+}
+
+/// A tab goes into the window when it is saved: what was changed there in the meantime would be gone.
+#[test]
+fn saving_a_tab_asks_about_what_was_changed_in_the_window() {
+    let root = TempDir::new("save-tab-window");
+    let document = |id: &str| {
+        serde_json::json!({ "format": "azul-builder-document", "version": 1, "root": { "kind": "element", "tag": "body", "attrs": {}, "children": [
+            { "kind": "element", "tag": "p", "attrs": { "id": id, "text": "Hi" }, "children": [] } ] } })
+        .to_string()
+    };
+    write(&root.path().join("document.json"), &document("from-disk"));
+    let tab = |typed: &str, was: &str, replace: bool| {
+        serde_json::json!({ "op": "project_save", "only_files": true, "replace": replace, "files": [
+            { "path": "document.json", "content": document(typed), "was": document(was) },
+        ] })
+    };
+    let result = run(
+        "project_save_tab_window",
+        true,
+        vec![
+            serde_json::json!({ "op": "project_open", "path": root.str() }),
+            serde_json::json!({ "op": "project_load" }),
+            tab("typed", "from-disk", false),
+            paragraph("in-the-window"),
+            tab("typed-again", "typed", false),
+            serde_json::json!({ "op": "builder_get_document" }),
+            tab("typed-again", "typed", true),
+            serde_json::json!({ "op": "builder_get_document" }),
+        ],
+    );
+    assert_passes(&result);
+    assert_eq!(would_replace(&result, 2), [""; 0], "the window has what it loaded");
+    assert_eq!(would_replace(&result, 4), ["the document in the window"]);
+    assert!(value(&result, 5).to_string().contains("in-the-window"), "nothing has changed");
+    assert_eq!(would_replace(&result, 6), [""; 0]);
+    let now = value(&result, 7).to_string();
+    assert!(now.contains("typed-again") && !now.contains("in-the-window"), "{now}");
 }

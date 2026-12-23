@@ -470,7 +470,9 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 let id = storage::id_of_key(&key).unwrap_or_default().to_string();
                 if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
                     let (_, markdown) = st.pending_saves.remove(at);
-                    if commands::changed_with_others(st, &mut info, &handle, &id, &theirs) {
+                    if commands::changed_with_others(st, &mut info, &handle, &id, &theirs)
+                        || commands::go_on_with_file(st, &mut info, &handle, &id, &markdown, &theirs)
+                    {
                         close = true;
                     } else {
                         commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);
@@ -508,7 +510,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     if let Some(mark) = together {
                         st.text_marks.insert(id.clone(), mark);
                     }
-                    let mut doc = DocumentModel::from_markdown(id, markdown);
+                    let mut doc = DocumentModel::from_markdown(id, &markdown);
                     doc.docx_missing = original.is_none() && from_word;
                     if let Some(own) = own {
                         doc.mark_own(own.to_string());
@@ -549,32 +551,35 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             if let Some(mark) = st.sent.remove(&id) {
                                 st.on_disk.insert(id.clone(), mark);
                             }
+                            let waits = st.queued_text(&id).is_some();
                             // the document may have been closed while its write was on the way
                             if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
-                                doc.saved = markdown;
+                                // (The mark is that of the text that waits: for a shared one that was opened again, this text is no older file.)
+                                if !(waits && doc.saved.is_empty()) {
+                                    doc.saved = markdown;
+                                }
                                 doc.save_failed = false;
+                            } else if let Some(known) = st.closed_files.get_mut(&id) {
+                                known.text = markdown;
                             }
                         }
                         println!("AZWRITER_SAVED {id}");
                         close = true;
                         commands::after_write(st, &mut info, &handle, &id);
                         if !st.is_saving_doc(&id) {
-                            st.closed_origins.remove(&id);
-                            st.closed_marks.remove(&id);
+                            st.forget_closed(&id);
                         }
                     }
                     (Some(id), Err(e)) => {
                         let unwritten = st.pending_saves.iter().position(|(i, _)| *i == id).map(|at| st.pending_saves.remove(at).1);
                         if let Some(markdown) = unwritten {
                             st.keep_unwritten(&id, &markdown);
-                            // opened again while the write was on its way: the file has not got this text
-                            if let Some(doc) = st.open.iter_mut().find(|d| d.id == id && d.saved == markdown) {
-                                doc.saved.clear();
-                            }
                         }
                         st.close_after_save = false;
                         if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
                             doc.save_failed = true;
+                            // (It is tried again, also when only its mark was new.)
+                            doc.is_mark_old = !doc.saved.is_empty();
                         }
                         st.notice = azul_appkit::l10n::t_args(
                             "azwriter-doc-unsaved",
@@ -631,6 +636,7 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
     match event.kind {
         CloseGuardEventKind::Ask => {
             commands::sync_doc(st, &mut info);
+            commands::write_undone(st, &mut info, &handle);
             // everything is on its way to its file: the window goes when the last write lands
             if st.has_unwritten_changes() {
                 st.asking_close = true;

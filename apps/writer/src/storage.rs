@@ -4,6 +4,8 @@
 //! on an azul `Thread` against the data root's azlin-storage drive (a
 //! `LocalDrive` today, the user's bucket later) - never from a callback.
 
+use std::borrow::Cow;
+
 use azlin_together_ui::TextMark;
 use azul_appkit::{safe_write::Was, FileJob};
 
@@ -79,9 +81,9 @@ pub fn file_text(markdown: &str, from_word: bool, own: Option<&str>) -> String {
 }
 
 /// The file of a document, read: its Markdown and what its last lines say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileText<'a> {
-    pub markdown: &'a str,
+    pub markdown: Cow<'a, str>,
     /// The document was made from a Word file.
     pub from_word: bool,
     /// Where and when it became a version of its own.
@@ -93,21 +95,39 @@ pub struct FileText<'a> {
 /// The parts of a document's file.
 #[must_use]
 pub fn from_file_text(text: &str) -> FileText<'_> {
-    let last = text.trim_end().strip_suffix(MARK_END).and_then(|t| t.rsplit_once(TOGETHER_MARK));
-    let (text, together) = match last.and_then(|(before, mark)| Some((before, TextMark::read(mark)?))) {
-        Some((before, mark)) => (before.strip_suffix('\n').unwrap_or(before), Some(mark)),
-        None => (text, None),
+    let (text, together, behind) = match together_line(text) {
+        Some((before, mark, behind)) => (before.strip_suffix('\n').unwrap_or(before), Some(mark), behind.trim_matches('\n')),
+        None => (text, None, ""),
     };
     let (text, from_word) = match text.trim_end().strip_suffix(WORD_MARK) {
         Some(markdown) => (markdown, true),
         None => (text, false),
     };
     let own = text.trim_end().strip_suffix(MARK_END).and_then(|t| t.rsplit_once(OWN_MARK)).filter(|(_, own)| !own.contains('\n'));
-    match own {
+    let (markdown, own) = match own {
         // a version of the program that does not know the line writes it back as text, with a backslash before it
-        Some((markdown, own)) => FileText { markdown: markdown.strip_suffix('\\').unwrap_or(markdown), from_word, own: Some(own), together },
-        None => FileText { markdown: text, from_word, own: None, together },
-    }
+        Some((markdown, own)) => (markdown.strip_suffix('\\').unwrap_or(markdown), Some(own)),
+        None => (text, None),
+    };
+    let markdown = if behind.trim().is_empty() {
+        Cow::Borrowed(markdown)
+    } else {
+        Cow::Owned(format!("{}\n\n{behind}\n", markdown.trim_end_matches('\n')))
+    };
+    FileText { markdown, from_word, own, together }
+}
+
+/// The line that says which text of several people the file was written from: what stands before it, the mark, and what somebody wrote behind it
+/// with another program.
+fn together_line(text: &str) -> Option<(&str, TextMark, &str)> {
+    let mut end = text.len();
+    text.split_inclusive('\n').rev().find_map(|line| {
+        let behind = text.get(end..)?;
+        end -= line.len();
+        // (Another program may write the line back as text, with a backslash before it.)
+        let mark = line.trim().trim_start_matches('\\').strip_prefix(TOGETHER_MARK)?.strip_suffix(MARK_END)?;
+        Some((text.get(..end)?, TextMark::read(mark)?, behind))
+    })
 }
 
 /// The title of a document as a person sees it: the one its text has, and for a device's own version where and when it became one.
@@ -265,7 +285,7 @@ mod tests {
         let text = file_text("# Report\n\nWords\n", true, None);
         let FileText { markdown, from_word, .. } = from_file_text(&text);
         assert!(from_word && !markdown.contains("<!--") && markdown.starts_with("# Report"));
-        assert_eq!(from_file_text("# Report\n"), FileText { markdown: "# Report\n", from_word: false, own: None, together: None });
+        assert_eq!(from_file_text("# Report\n"), FileText { markdown: "# Report\n".into(), from_word: false, own: None, together: None });
         assert_eq!(file_text("a\n", false, None), "a\n");
         let entries = entries_from(&[("writer/a.md".to_string(), text.into_bytes())]);
         assert_eq!((entries[0].title.as_str(), entries[0].words), ("Report", 2));
@@ -280,6 +300,15 @@ mod tests {
             let text = with_text_mark(plain.clone(), mark);
             assert_eq!(from_file_text(&text), FileText { together: mark, ..from_file_text(&plain) });
             assert_eq!(with_text_mark(plain.clone(), None), plain);
+        }
+        for (from_word, own) in [(false, None), (true, Some("14:05"))] {
+            // Somebody wrote below the line, with another program: all the lines are still lines of the file, and theirs is text.
+            let text = with_text_mark(file_text("# Report\n\nWords\n", from_word, own), mark);
+            for text in [format!("{text}\nMore\n\nand more\n"), format!("{text}More\n\nand more"), text.replace("<!-- written", "\\<!-- written") + "More\n\nand more\n"] {
+                let read = from_file_text(&text);
+                assert_eq!((read.together, read.from_word, read.own), (mark, from_word, own));
+                assert_eq!(read.markdown, "# Report\n\nWords\n\nMore\n\nand more\n");
+            }
         }
         let own_words = "# Report\n\n<!-- written together: us -->\n";
         assert_eq!(from_file_text(own_words).markdown, own_words);
