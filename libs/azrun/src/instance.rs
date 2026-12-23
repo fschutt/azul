@@ -38,6 +38,7 @@ use crate::{
     logs::Logs,
     mounts::{self, MountPath},
     outside::Outside,
+    people::People,
     phpwire::{self, FULL_HEADER, PROBE_HEADER},
     plan::Plan,
     ports::PortPool,
@@ -191,6 +192,8 @@ pub struct Instance {
     /// Whether more processes of this version may work beside the first one, and the ones that do.
     pub(crate) many: bool,
     pub(crate) workers: Arc<Workers>,
+    /// Whom the app knows.
+    pub(crate) people: People,
     /// The log has the word that there is no memory for one more.
     pub(crate) no_room: AtomicBool,
     /// Somebody waits for a moment without a request to have the process started anew.
@@ -300,6 +303,7 @@ impl Instance {
         let allowance = ctx.caps.allowance(&plan.run.limits);
         let now = Instant::now();
         let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_for_memory: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let people = People::new(&plan.run.cookies);
         let instance = Arc::new(Instance {
             plan,
             ctx: Arc::clone(ctx),
@@ -311,6 +315,7 @@ impl Instance {
             secrets_dir,
             many,
             workers: Arc::default(),
+            people,
             no_room: AtomicBool::new(false),
             waits_for_rest: AtomicBool::new(false),
             _doors: doors,

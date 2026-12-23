@@ -425,7 +425,8 @@ pub const RENDERER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
 /// The header that says so to the app ([`crate::phpwire`]). A visitor who sends it does not get through with it.
 pub static EVERYBODY: &str = "X-Azproxy-Everybody";
 
-/// The header with the name of a request that the relay asks ahead for: letters and digits.
+/// The header with the name of a request: 20 letters and digits that are drawn by lot and good until it ends. The relay knows from it whose answers the
+/// app gets ([`crate::phpwire`]).
 pub static AHEAD: &str = "X-Azproxy-Ahead";
 /// Says that the request may wait for an app that starts ([`Visit::patient`]).
 pub static PATIENT: &str = "X-Azrun-Patient";

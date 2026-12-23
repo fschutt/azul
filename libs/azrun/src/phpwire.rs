@@ -1,11 +1,14 @@
-//! WordPress on the database of the relay and with the mail of the owner, without a change of its files. PHP reads one more file before each script
-//! (`auto_prepend_file`): it defines `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` before `wp-config.php` does, and a constant that is
-//! defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step aside. The same file leads `wp_mail` to
-//! the mail door, and says at the pages for updates that an update is a new version. It stands beside the
-//! secrets of the app, so it is written new at each start and is part of no version.
+//! The file that PHP reads before each script (`auto_prepend_file`), without a change of the files of an app. It stands beside the secrets of the
+//! app, so it is written new at each start and is part of no version.
 //!
-//! Every app gets `AZL_DB_HOST`, `AZL_DB_NAME`, `AZL_DB_USER` and the secret `AZL_DB_PASSWORD`, whatever it is written in; this module is
-//! for the one that is known.
+//! Every app gets `AZL_DB_HOST`, `AZL_DB_NAME`, `AZL_DB_USER` and the secret `AZL_DB_PASSWORD`, whatever it is written in. The relay knows a
+//! request by the user that its connection signs in with, and gives it the answers that were asked ahead for it or that are kept for everybody
+//! ([`END`]): the file gives the variables with the user this name for the request that runs. An app that takes the user from one of them needs
+//! nothing else.
+//!
+//! WordPress has its database in constants and not in variables. For it the file defines `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` before
+//! `wp-config.php` does, and a constant that is defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step
+//! aside. The same file leads `wp_mail` to the mail door, and says at the pages for updates that an update is a new version.
 //!
 //! [`tuned`] gives every PHP app what a server needs. PHP keeps the files that it compiled in a cache of fixed size, and when that is full it
 //! compiles the rest again at each page (a shop with 21 plugins needs 180 MB for 5,900 files, PHP takes 128 by itself). The engine takes the
@@ -19,7 +22,11 @@ use std::{fs, path::Path};
 
 use azlin_sdt::sitemeta_run::MountSource;
 
-use crate::{engine::Engine, outside::AUTHORITIES_FILE, plan::Plan};
+use crate::{
+    engine::{Engine, DB_USER_ENV, URL_NAME, USER_NAMES},
+    outside::AUTHORITIES_FILE,
+    plan::Plan,
+};
 
 /// The name of the file in the folder of the secrets.
 pub static PREPEND_FILE: &str = "azl-prepend.php";
@@ -58,6 +65,12 @@ fn has_fixed_program(plan: &Plan) -> bool {
     !plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. }) && kept(&mount.guest))
 }
 
+/// Whether this is a WordPress whose database is the one of the relay: without the file it would open the one of its settings, so it never starts
+/// without it. Any other app has all its variables without it.
+fn is_wordpress_on_the_relay(plan: &Plan) -> bool {
+    plan.relay.is_some() && runs_php(plan) && is_wordpress(&plan.tree)
+}
+
 /// The folder of the PHP sessions as the guest sees it, for an app with workers: the next request of a visitor may go to another one.
 pub static SESSIONS: &str = "/run/sessions";
 
@@ -66,9 +79,7 @@ pub static SESSIONS: &str = "/run/sessions";
 /// process, and any other app has the one it was made for.
 #[must_use]
 pub fn may_have_workers(plan: &Plan) -> bool {
-    // An app without a relay has the file of the runner as well, for its mail.
-    plan.relay.is_some()
-        && prepend_for(plan).is_some()
+    is_wordpress_on_the_relay(plan)
         && match settings(&plan.run.command, plan).map(|found| found.sessions(plan)) {
             Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
             Some(Sessions::OfEachProcess) | None => false,
@@ -85,28 +96,39 @@ enum Sessions {
     OfEachProcess,
 }
 
-/// Whether somebody waits for this request who writes, or who is signed in or has a cart. A reader gets most pages from the memory of the proxy.
-#[must_use]
-pub fn is_from_a_person(request: &crate::http::Request) -> bool {
-    static PEOPLE: [&str; 5] = ["wordpress_logged_in_", "wp_woocommerce_session_", "woocommerce_items_in_cart", "PHPSESSID", "laravel_session"];
-    !matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS")
-        || request.target.split_once('?').is_some_and(|(_, query)| query.split('&').any(|part| part.starts_with("add-to-cart=")))
-        || request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cookie")).flat_map(|(_, value)| value.split(';')).any(|cookie| PEOPLE.iter().any(|name| cookie.trim_start().starts_with(name)))
-}
-
-/// The file for this version; `None` for an app that is not WordPress, and for one that has no way out of its sandbox.
+/// The file for this version; `None` for an app that needs none.
 #[must_use]
 pub fn prepend_for(plan: &Plan) -> Option<String> {
-    if (plan.relay.is_none() && plan.outside.is_none()) || !runs_php(plan) || !is_wordpress(&plan.tree) {
+    if !runs_php(plan) {
         return None;
     }
+    // `PHPRC` and `PHP_INI_SCAN_DIR` name more settings files.
+    let has_others = plan.run.env.iter().any(|(name, _)| name == "PHPRC" || name == "PHP_INI_SCAN_DIR");
+    let found = settings(&plan.run.command, plan);
     let mut text = HEAD.to_string();
-    let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
-    let parts = [plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS), has_fixed_program(plan).then_some(PROGRAM)];
-    for part in parts.into_iter().flatten() {
-        text.push_str(part.trim_start_matches("<?php\n"));
+    if is_wordpress(&plan.tree) {
+        if plan.relay.is_none() && plan.outside.is_none() {
+            return None;
+        }
+        text.push_str(CONSTANTS);
+        let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
+        let database = plan.relay.is_some().then(|| DATABASE.replace("END_OF_THE_USER", &format!("({END}) ?: ({END_FOR_EVERYBODY})")));
+        let parts = [database.as_deref(), plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS), has_fixed_program(plan).then_some(PROGRAM)];
+        for part in parts.into_iter().flatten() {
+            text.push_str(part.trim_start_matches("<?php\n"));
+        }
+    } else {
+        let user = plan.relay.as_ref().map(|relay| relay.user.as_str()).filter(|user| !user.is_empty() && user.bytes().all(|byte| byte.is_ascii_alphanumeric()))?;
+        // What nobody can read here may name a first file of its own, and a list of folders without the one of the secrets is there for a reason:
+        // such an app stays as it is, and each of its questions is asked when it asks it.
+        let own = found.as_ref().filter(|_| !has_others)?;
+        if own.basedir.as_ref().is_some_and(|dirs| !covers(dirs, GUEST_SECRETS)) || own.prepend.as_ref().is_some_and(|path| path.contains(['\'', '\\', '$'])) {
+            return None;
+        }
+        let names: Vec<String> = [DB_USER_ENV].into_iter().chain(USER_NAMES).chain([URL_NAME]).map(|name| format!("'{name}'")).collect();
+        text.push_str(&NAME.replace("THE_USER_OF_THE_RELAY", user).replace("END_OF_THE_USER", END).replace("NAMES_WITH_THE_USER", &names.join(", ")));
     }
-    let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
+    let chain = found.unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
     Some(format!("{text}{chain}"))
 }
 
@@ -115,17 +137,57 @@ static HOSTS: &str = include_str!("wordpress_hosts.php");
 static PROGRAM: &str = include_str!("wordpress_program.php");
 
 static HEAD: &str = r"<?php
-// Written by the app runner for this start. A constant that is defined here keeps its value: it stands before the one of wp-config.php.
+// Written by the app runner for this start.
 (static function (): void {
     if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
         if ($cache['cache_full']) {
             header('X-Azrun-Cache: full');
         }
     }
+})();
+";
+
+static CONSTANTS: &str = r"// A constant that is defined here keeps its value: it stands before the one of wp-config.php.
+(static function (): void {
     // wp-config.php defines the same names again, and PHP warns about each at every request. Every other message goes its usual way.
     set_error_handler(static function (int $level, string $text): bool {
         return preg_match('/^Constant (DB_(ENGINE|HOST|NAME|USER|PASSWORD)|DISALLOW_FILE_MODS|AUTOMATIC_UPDATER_DISABLED|WP_AUTO_UPDATE_CORE|WP_PROXY_(HOST|PORT|USERNAME|PASSWORD|BYPASS_HOSTS)|WP_HTTP_BLOCK_EXTERNAL|WP_ACCESSIBLE_HOSTS) already defined/', $text) === 1;
     }, E_WARNING | E_NOTICE);
+})();
+";
+
+/// The end of the user for the request that runs, as PHP says it: the name that the proxy has drawn for this request. The relay knows from it whether
+/// kept answers or the ones that were asked ahead are for it, and once the request is over the name says nothing any more.
+static END: &str = r"preg_match('/^[0-9a-f]{20}$/D', $_SERVER['HTTP_X_AZPROXY_AHEAD'] ?? '') === 1 ? '.' . $_SERVER['HTTP_X_AZPROXY_AHEAD'] : ''";
+
+/// The end for a page of a WordPress that is made for everybody and has no name, as the one that warms it up. This one is always the same, so no app gets
+/// it that may write its settings down.
+static END_FOR_EVERYBODY: &str = r"($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e' : ''";
+
+/// The variables with the user get the name of the request. PHP gives them their old values when the request ends; here they never keep the name of an
+/// earlier one, whatever it does. An app that may not call these functions stays as it is.
+static NAME: &str = r"// The relay of the database knows the request by its user.
+(static function (): void {
+    foreach (['getenv', 'putenv', 'preg_match', 'preg_replace'] as $needed) {
+        if (!function_exists($needed)) {
+            return;
+        }
+    }
+    $end = END_OF_THE_USER;
+    foreach ([NAMES_WITH_THE_USER] as $name) {
+        $value = getenv($name);
+        $named = $value === false ? null : preg_replace('~^((?:mysql://)?THE_USER_OF_THE_RELAY)(?:\.[0-9a-z]+)?(?=:|$)~D', '${1}' . $end, $value);
+        if ($named === null || $named === $value) {
+            continue;
+        }
+        putenv($name . '=' . $named);
+        if (isset($_ENV[$name])) {
+            $_ENV[$name] = $named;
+        }
+        if (isset($_SERVER[$name])) {
+            $_SERVER[$name] = $named;
+        }
+    }
 })();
 ";
 
@@ -136,8 +198,7 @@ static DATABASE: &str = r"// The database of the site is behind the relay of the
         'DB_ENGINE' => 'mysql',
         'DB_HOST' => (string) getenv('AZL_DB_HOST'),
         'DB_NAME' => (string) getenv('AZL_DB_NAME'),
-        // A page that is made for everybody gets the kept answers of the relay, and a request that has a name there the ones that were asked for it.
-        'DB_USER' => (string) getenv('AZL_DB_USER') . (($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e' : (preg_match('/^[0-9a-f]{20}$/D', $_SERVER['HTTP_X_AZPROXY_AHEAD'] ?? '') === 1 ? '.' . $_SERVER['HTTP_X_AZPROXY_AHEAD'] : '')),
+        'DB_USER' => (string) getenv('AZL_DB_USER') . (END_OF_THE_USER),
         'DB_PASSWORD' => $password === false ? (string) getenv('AZL_DB_PASSWORD') : trim($password),
     ];
     foreach ($values as $name => $value) {
@@ -215,19 +276,23 @@ fn read_settings(text: &str) -> Settings {
     found
 }
 
-/// The words of a command of this version, with the settings that make PHP read the file. A command that is not PHP, and an app that has no
+/// The words of a command of this version, with the settings that make PHP read the file; `serves` is false for a job. A command that is not PHP, and an app that has no
 /// such file, stay as they are.
 #[must_use]
-pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> Vec<String> {
+pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path, serves: bool) -> Vec<String> {
     if words.first().is_none_or(|word| word != "php") || !secrets_dir.join(PREPEND_FILE).is_file() {
         return words;
     }
+    // A job has no request that the relay could know. WordPress has more in the file than that.
+    if !serves && !is_wordpress(&plan.tree) {
+        return words;
+    }
     // A command with folders or a first file of its own takes the last word of each. Without a database behind the relay it runs without this
-    // file: its mail is not set up for it, and its pages are there.
+    // file: its mail is not set up for it, or its questions are not asked ahead, and its pages are there.
     let names = |setting: &str| ["open_basedir=", "auto_prepend_file="].iter().any(|name| setting.trim_start().starts_with(name));
     // `-d NAME=...` and `-dNAME=...`.
     let has_own = words.iter().enumerate().any(|(at, word)| word.strip_prefix("-d").is_some_and(|rest| names(if rest.is_empty() { words.get(at + 1).map_or("", String::as_str) } else { rest })));
-    if plan.relay.is_none() && (has_own || settings(&words, plan).is_none()) {
+    if !is_wordpress_on_the_relay(plan) && (has_own || settings(&words, plan).is_none()) {
         return words;
     }
     let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];

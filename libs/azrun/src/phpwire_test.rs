@@ -72,6 +72,7 @@ fn another_app_gets_the_address_and_its_settings_stay() {
     let plan = plan_in(scratch.path(), false, "open_basedir = /app\n");
     let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(!words.contains("auto_prepend_file") && !words.contains("open_basedir") && words.contains("AZL_DB_HOST=127.0.0.1:20009"), "{words}");
+    assert_eq!(prepend_for(&plan), None, "PHP may not read the folder of the file, and the list is there for a reason");
     let mut without = plan_in(scratch.path(), true, "");
     without.relay = None;
     let (words, env) = argv(&without, scratch.path(), &without.run.command.clone());
@@ -292,13 +293,47 @@ fn only_wordpress_on_the_database_of_the_relay_may_have_workers() {
     assert!(!may_have_workers(&plan_in(other.path(), false, "")));
 }
 
+/// Any app that takes the user from its variables is known to the relay by its request, without a change of the app.
 #[test]
-fn who_writes_or_is_signed_in_or_buys_is_a_person_who_waits() {
-    let request = |method: &str, target: &str, cookie: &str| crate::http::Request { method: method.to_string(), target: target.to_string(), version: "HTTP/1.1".to_string(), headers: vec![("cookie".to_string(), cookie.to_string())] };
-    for (method, target, cookie) in [("POST", "/", ""), ("GET", "/", "a=1; wordpress_logged_in_0a=x"), ("GET", "/?add-to-cart=7", ""), ("GET", "/cart", "woocommerce_items_in_cart=1")] {
-        assert!(is_from_a_person(&request(method, target, cookie)), "{method} {target} {cookie}");
+fn another_app_signs_in_at_the_relay_with_the_name_of_its_request() {
+    let scratch = Scratch::new("app-named");
+    let mut plan = plan_in(scratch.path(), false, "open_basedir = /app:/run/secrets\nauto_prepend_file = /app/first.php\n");
+    let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    assert!(words.contains("-d auto_prepend_file=/run/secrets/azl-prepend.php -c /app/azrun.ini") && !words.contains("-d open_basedir="), "{words}");
+    let text = prepend_for(&plan).unwrap();
+    assert!(text.contains("foreach (['AZL_DB_USER', 'DB_USER', 'DB_USERNAME', 'DATABASE_URL'] as $name)") && text.contains("~^((?:mysql://)?azl)(?:"), "{text}");
+    assert!(text.contains(&format!("$end = {END};")) && text.ends_with("require '/app/first.php';\n"), "{text}");
+    assert!(!text.contains("'.e'"), "that name is good for ever, and an app may write its settings down: {text}");
+    for part in ["DB_ENGINE", "wp-config", "phpmailer", "set_error_handler", "define(", "THE_", "NAMES_WITH"] {
+        assert!(!text.contains(part), "{part} is for another app, or was not filled in: {text}");
     }
-    for (method, target, cookie) in [("GET", "/?p=7", "_ga=1; x=wordpress_logged_in_"), ("HEAD", "/", ""), ("GET", "/?s=add-to-cart=", "")] {
-        assert!(!is_from_a_person(&request(method, target, cookie)), "{method} {target} {cookie}");
+    assert!(!may_have_workers(&plan), "one process, as it was");
+    // What it asks for is the same for a WordPress, whose user is a constant.
+    let wordpress = prepend_for(&plan_in(&scratch.path().join("wp"), true, "")).unwrap();
+    assert!(wordpress.contains(&format!("'DB_USER' => (string) getenv('AZL_DB_USER') . (({END}) ?: ({END_FOR_EVERYBODY})),")) && !wordpress.contains("putenv"), "{wordpress}");
+    // A command of its own: its first file, its list of folders and settings that nobody can read here stay as they are, and a job has no request.
+    let run = plan.run.command.clone();
+    for own in ["open_basedir=/app", "auto_prepend_file=/app/other.php"] {
+        plan.run.command = ["php", "-d", own, "-S", "127.0.0.1:1"].map(str::to_string).to_vec();
+        assert!(!argv(&plan, scratch.path(), &plan.run.command.clone()).0.contains("azl-prepend.php"), "{own}");
     }
+    plan.run.command = ["php", "-c", "/etc/php.ini", "-S", "127.0.0.1:1"].map(str::to_string).to_vec();
+    assert_eq!(prepend_for(&plan), None, "that file may name a first one");
+    plan.run.command = run.clone();
+    plan.run.env.push(("PHPRC".to_string(), "/app/php.ini".to_string()));
+    assert_eq!(prepend_for(&plan), None, "so may this one");
+    plan.run.env.pop();
+    let other = plan_in(&scratch.path().join("variable"), false, "auto_prepend_file = ${HOME}/first.php\n");
+    assert_eq!(prepend_for(&other), None, "PHP fills in the variable, and nobody else");
+    plan.run.command = ["php", "-c", "/etc/php.ini", "-S", "127.0.0.1:1"].map(str::to_string).to_vec();
+    assert!(!argv(&plan, scratch.path(), &plan.run.command.clone()).0.contains("azl-prepend.php"));
+    plan.run.command = run;
+    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
+    let job = ["php", "job.php"].map(str::to_string).to_vec();
+    assert_eq!(with_prepend(job.clone(), &plan, &secrets, false), job);
+    plan.relay = None;
+    assert_eq!(prepend_for(&plan), None, "no database behind a relay");
+    plan.run.command[0] = "node".to_string();
+    plan.relay = Some(link());
+    assert_eq!(prepend_for(&plan), None, "no PHP");
 }
