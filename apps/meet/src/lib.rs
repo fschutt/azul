@@ -247,6 +247,7 @@ mod write_notes;
 mod call_audio;
 mod call_proof;
 mod call_video;
+mod closing;
 mod connection;
 mod controls;
 mod commands;
@@ -1023,6 +1024,8 @@ struct MeetState {
     notes: write_notes::Notes,
     /// The model that writes notes on this device, kept between two notes for the idle time of the settings.
     kept_writer: write_notes::KeptWriter,
+    /// The window is being closed during a call (`closing.rs`).
+    closing: closing::Closing,
 }
 
 /// What the keyring was asked (`identity.rs`).
