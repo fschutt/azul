@@ -112,7 +112,9 @@ install)
   S="$D$PRE/share"
   mkdir -p "$S/extension" "$S/tsearch_data" "$D$PRE/lib"
   cp src/pl/plpgsql/src/plpgsql.control src/pl/plpgsql/src/plpgsql--1.0.sql "$S/extension/"
-  for d in $CONTRIB $SQL_ONLY spi intarray dblink postgres_fdw; do cp $(ls contrib/"$d"/*.control contrib/"$d"/*--*.sql 2> "$TOP/none.log") "$S/extension/" 2>> "$TOP/none.log" || true; done
+  for d in $CONTRIB $SQL_ONLY spi intarray dblink postgres_fdw; do   # a module that is only loaded has neither file
+    for f in contrib/"$d"/*.control contrib/"$d"/*--*.sql; do [ ! -f "$f" ] || cp "$f" "$S/extension/"; done
+  done
   cp contrib/unaccent/unaccent.rules contrib/dict_xsyn/xsyn_sample.rules "$S/tsearch_data/"
   cp src/backend/snowball/snowball_create.sql "$S/"
   cp src/backend/snowball/stopwords/*.stop "$S/tsearch_data/"
