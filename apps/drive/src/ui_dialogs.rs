@@ -455,6 +455,7 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
         Popup::Receipts { records, error } => crate::receipt::dialog_parts(s, app, records, error),
         Popup::Presence(check) => crate::presence::dialog_parts(check, s, app),
         Popup::PageSend(dialog) => crate::page_send::dialog_parts(dialog, app),
+        Popup::NewWebsite(dialog) => crate::new_website::dialog_parts(dialog, app),
         #[cfg(feature = "encryption")]
         Popup::Encryption(dialog) => crate::encryption::dialog_parts(dialog, s, app),
         Popup::Sync(dialog) => crate::sync_view::dialog_parts(dialog, s, app),

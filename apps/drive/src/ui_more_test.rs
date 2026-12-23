@@ -50,6 +50,7 @@ fn the_phones_sheet_is_the_list_flat() {
     assert_eq!(
         labels,
         [
+            "azdrive-menu-new-website",
             "azdrive-loctab-new",
             "azdrive-file-new-window",
             "azdrive-file-terminal",

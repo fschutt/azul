@@ -8,7 +8,7 @@
 //! a starter stands in [`NOT_OFFERED`] with the reason, and a test wants each framework in one of the two.
 
 use crate::{
-    framework::Framework,
+    framework::{Build, Framework},
     parts::{self, OWN_LANGUAGE},
     templates::{self, Template},
 };
@@ -111,6 +111,12 @@ impl Starter {
             MadeWith::Php => "php",
             MadeWith::WordPress => "wordpress",
         }
+    }
+
+    /// Whether its pages are finished as they lie. The others come with a `README.md` that names the commands of their tools.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        matches!(self.with, MadeWith::Framework(framework) if framework.row().build == Build::Nothing)
     }
 
     /// The template that serves it; `None` when the starter has an `azproxy.json` of its own.
