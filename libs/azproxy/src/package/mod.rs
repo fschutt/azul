@@ -13,6 +13,7 @@
 pub mod browser;
 pub mod charset;
 pub mod cleanup;
+pub mod closed;
 pub mod compat;
 pub mod detect;
 pub mod facts;
@@ -186,7 +187,7 @@ pub struct OldPhp {
 }
 
 /// The marker of a build folder that this program wrote; a build folder without it is never removed.
-const BUILD_MARKER: &str = ".azproxy-build";
+pub(super) const BUILD_MARKER: &str = ".azproxy-build";
 
 fn io(path: &Path, error: &std::io::Error) -> Failure {
     Failure::io(&path.display().to_string(), error)
