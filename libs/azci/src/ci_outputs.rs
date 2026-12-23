@@ -153,6 +153,7 @@ pub fn write_list(dir: &Path, run: Code, event: &str, entries: &[Entry], done: &
             | Final::TimedOut(_)
             | Final::Cancelled
             | Final::Lost(_)
+            | Final::StoppedAnswering(_)
             | Final::Skipped(_)
             | Final::LeftOut(..)
             | Final::Blocked(_) => None,

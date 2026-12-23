@@ -203,6 +203,8 @@ mod ws_runner_sheets;
 mod ws_runners;
 mod ws_runners_ui;
 mod ws_secret_sheets;
+mod ws_ci;
+mod ws_ci_ui;
 mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;

@@ -24,6 +24,6 @@ fn only_plain_relative_paths_pass() {
 fn the_home_is_the_variable_or_below_the_user() {
     let home = Home::at(std::path::PathBuf::from("/x"));
     assert_eq!(home.key_file(), std::path::PathBuf::from("/x/node.key"));
-    assert_eq!(home.members_file(), std::path::PathBuf::from("/x/members.json"));
+    assert_eq!(home.members_file(), std::path::PathBuf::from("/x/members.list"));
     assert_eq!(home.requests_dir(), std::path::PathBuf::from("/x/requests"));
 }

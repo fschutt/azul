@@ -874,6 +874,8 @@ pub(crate) struct Ws {
     pub(crate) secrets_ui: crate::ws_secrets::SecretsUi,
     /// What the Runs tab holds: the runs that were read, and the one that is open.
     pub(crate) runs_ui: crate::ws_runs::RunsUi,
+    /// The repository or the workflow that is open on the CI jobs tab.
+    pub(crate) ci_ui: crate::ws_ci::CiUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// A save runs on a worker, and the workspace changed since it started.
@@ -1050,6 +1052,8 @@ impl Ws {
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::signed_out(self);
+        // a check that goes on is stopped, and the tab starts over at the next sign-in
+        self.ci_ui = crate::ws_ci::CiUi::default();
         crate::ws_team::locked(self);
         self.let_go();
         self.close_keyring();
@@ -1203,6 +1207,7 @@ impl Ws {
             buy: crate::ws_buy::BuyUi::default(),
             secrets_ui: crate::ws_secrets::SecretsUi::default(),
             runs_ui: crate::ws_runs::RunsUi::default(),
+            ci_ui: crate::ws_ci::CiUi::default(),
             unreadable,
             saving: false,
             watch: crate::ws_suspend::Watch::default(),
@@ -1250,13 +1255,16 @@ impl Ws {
         views[self.tab.min(views.len() - 1)]
     }
 
-    /// One step back on a phone: the open server closes, then the overview shows. False on the overview: the phone leaves the app. An
+    /// One step back on a phone: the open server or the open workflow closes, then the overview shows. False on the overview: the phone leaves the app. An
     /// open drawer closes itself (`AppFrame`).
     pub(crate) fn step_back(&mut self) -> bool {
         if self.phone && self.sidebar == azul::widgets::SidebarState::Expanded {
             return false;
         }
         if self.view() == View::Servers && self.server_open.take().is_some() {
+            return true;
+        }
+        if self.phone && self.view() == View::CiJobs && self.ci_ui.flow.take().is_some() {
             return true;
         }
         let elsewhere = self.section != Section::Overview;

@@ -14,7 +14,7 @@ use crate::{
     ci_cache::Recalled,
     dircache::Hit,
     end::tests::{report, report_with},
-    end::{Agreed, Cause, StepEnd},
+    end::{Agreed, Cause, HadBegun, StepEnd},
     job::{Spec, State, Status},
     workflow::{self, Options},
 };
@@ -1601,6 +1601,10 @@ struct Machine {
     secrets: ci_secrets::Held,
 }
 
+fn silent(began: HadBegun) -> Silent {
+    Silent { machine: "box".to_string(), last_ms: Some(5_000), began, why: String::new() }
+}
+
 struct OneTry {
     word: &'static str,
     fault: Option<Fault>,
@@ -1615,6 +1619,8 @@ impl Running for OneTry {
         };
         self.fault = match self.word {
             "lost" => Some(Fault::Lost("no answer".to_string())),
+            "silent" => Some(Fault::StoppedAnswering(silent(HadBegun::Yes))),
+            "maybe" => Some(Fault::StoppedAnswering(silent(HadBegun::NotKnown))),
             "busy" => Some(Fault::TurnedAway("it runs 4 jobs already".to_string())),
             _ => None,
         };
@@ -1666,38 +1672,37 @@ fn quick() -> Limits {
     Limits { patience: Duration::from_millis(40), rest: Duration::from_millis(5), at_once: usize::MAX }
 }
 
+/// A second start would do twice what the job does outside: publish, deploy, send. So a machine that is free and would pass it does not get it.
 #[test]
-fn a_job_whose_machine_is_lost_runs_once_more_elsewhere_and_the_second_result_counts() {
-    let log = Rc::default();
-    let memo = Memo::default();
-    let done = spread_with(&[printed("a", &[]), entry("b", &["a"])], &mut [machine("box", &log, &["lost"]), machine("pc", &log, &["passes"])], 1, quick(), &memo);
-    assert_eq!(*log.borrow(), ["a on box", "a on pc", "b on box", "b on pc"], "each job once more, on the other machine");
-    assert_eq!((done[0].end.clone(), done[0].node.as_str()), (Final::Passed, "pc"));
-    assert!(done[0].note.contains("second try: box: no answer"), "{}", done[0].note);
-    assert!(memo.recall("box", &printed("a", &[])).is_none(), "the machine that lost it has not passed it");
+fn a_job_that_had_begun_never_starts_a_second_time_by_itself() {
+    for word in ["lost", "silent", "maybe"] {
+        let log = Rc::default();
+        let memo = Memo::default();
+        let mut machines = [machine("box", &log, &[word, "passes"]), machine("pc", &log, &["passes"])];
+        let done = spread_with(&[printed("a", &[]), entry("b", &["a"])], &mut machines, 1, quick(), &memo);
+        assert_eq!(*log.borrow(), ["a on box"], "{word}: neither the job again nor the one that needs it");
+        assert_eq!((done[0].end.word(), done[0].node.as_str(), done[1].end.word()), ("lost", "box", "skipped"), "{word}");
+        assert_eq!(code_of(&done), 1, "{word}");
+        assert!(memo.recall("box", &printed("a", &[])).is_none(), "{word}: it has not passed");
+    }
 }
 
 #[test]
-fn a_job_that_is_lost_twice_is_red_and_is_not_tried_again() {
+fn the_end_of_a_job_names_the_machine_that_stopped_answering_and_its_last_contact() {
     let log = Rc::default();
-    let mut machines = [machine("box", &log, &["lost"]), machine("pc", &log, &["lost"]), machine("mac", &log, &["passes"])];
-    let done = spread_with(&[entry("a", &[])], &mut machines, 1, quick(), &Memo::default());
-    assert_eq!(log.borrow().len(), 2);
-    assert!(matches!(&done[0].end, Final::Lost(why) if why.contains("two machines lost it: box: no answer; pc: no answer")), "{:?}", done[0]);
-    assert_eq!(code_of(&done), 1);
-}
-
-#[test]
-fn a_lost_job_with_no_other_machine_is_red_and_never_goes_back() {
-    let log = Rc::default();
-    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost", "passes"])], 4, quick(), &Memo::default());
-    assert_eq!(*log.borrow(), ["a on box"]);
-    assert!(matches!(&done[0].end, Final::Lost(why) if why.contains("no other machine takes it")), "{:?}", done[0]);
-    // the other machine is there and closed: the wait ends, and the run is red
-    let mut pc = machine("pc", &log, &["passes"]);
-    pc.open = false;
-    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost"]), pc], 1, quick(), &Memo::default());
-    assert_eq!(code_of(&done), 1, "{:?}", done[0]);
+    let entries = [entry("a", &[])];
+    for (word, began, text) in [("silent", HadBegun::Yes, "The job had begun there"), ("maybe", HadBegun::NotKnown, "It is not known whether the job began there")] {
+        let done = spread_with(&entries, &mut [machine("box", &log, &[word])], 1, quick(), &Memo::default());
+        assert_eq!(done[0].end, Final::StoppedAnswering(silent(began)));
+        let verdict = verdict_of(&entries, &done, None);
+        let said = summary_json(c(1), "push", &entries, &done, &verdict, &[], &[], 3);
+        let row = &said["jobs"][0];
+        assert_eq!(row["stopped_answering"], serde_json::json!({"machine": "box", "last_ms": 5_000, "began": began.word(), "why": ""}));
+        assert_eq!((row["state"].as_str(), said["exit"].as_u64()), (Some("lost"), Some(1)));
+        assert_eq!(Final::of_row(row).unwrap().0, done[0].end, "whoever reads the summary reads the same end");
+        let lines = summary(c(1), "push", &entries, &done, 1, 3);
+        assert!(lines.contains("box stopped answering, its last contact was at 1970-01-01T00:00:05Z") && lines.contains(text), "{lines}");
+    }
 }
 
 #[test]
@@ -1711,7 +1716,7 @@ fn a_job_that_fails_is_not_run_again() {
 #[test]
 fn a_job_that_is_turned_away_goes_on_and_uses_no_try() {
     let log = Rc::default();
-    let mut machines = [machine("box", &log, &["busy", "busy", "lost"]), machine("pc", &log, &["passes"])];
+    let mut machines = [machine("box", &log, &["busy", "busy", "passes"]), machine("pc", &log, &["passes"])];
     machines[1].load = 5.0;
     let done = spread_with(&[entry("a", &[])], &mut machines, 1, quick(), &Memo::default());
     assert_eq!(done[0].end, Final::Passed);
@@ -1733,11 +1738,11 @@ fn that_may_not_see(mut machine: Machine) -> Machine {
 
 #[test]
 fn a_job_that_moves_or_is_tried_again_goes_to_no_machine_that_may_not_see_its_secret() {
-    // its machine dies: it moves past `bad`, which has the most room, to the one that may
+    // its machine is full: it moves past `bad`, which has the most room, to the one that may
     let log = Rc::default();
     let mut good = machine("good", &log, &["passes"]);
     good.load = 9.0;
-    let mut machines = [machine("box", &log, &["lost"]), that_may_not_see(machine("bad", &log, &["passes"])), good];
+    let mut machines = [machine("box", &log, &["busy"]), that_may_not_see(machine("bad", &log, &["passes"])), good];
     let done = spread_with(&[with_a_secret()], &mut machines, 1, quick(), &Memo::default());
     assert_eq!(*log.borrow(), ["a on box", "a on good"]);
     assert_eq!(done[0].end, Final::Passed);
@@ -1755,11 +1760,11 @@ fn a_job_that_only_a_machine_without_its_secret_could_take_does_not_start_and_na
     let done = spread_with(&[with_a_secret()], &mut [that_may_not_see(machine("bad", &log, &["passes"]))], 1, quick(), &Memo::default());
     assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("may not see the secret GH_TOKEN")), "{:?}", done[0]);
     assert!(log.borrow().is_empty(), "it never started");
-    // the machine that could died, and this one is left
+    // the machine that could lost it, and this one is left
     let mut machines = [machine("box", &log, &["lost"]), that_may_not_see(machine("bad", &log, &["passes"]))];
     let done = spread_with(&[with_a_secret()], &mut machines, 1, quick(), &Memo::default());
     assert_eq!(*log.borrow(), ["a on box"]);
-    assert!(matches!(&done[0].end, Final::Lost(why) if why.contains("no other machine takes it") && why.contains("GH_TOKEN")), "{:?}", done[0]);
+    assert!(matches!(&done[0].end, Final::Lost(why) if why.contains("not started again by itself")), "{:?}", done[0]);
     // a job that reads none runs there
     let done = spread_with(&[entry("b", &[])], &mut [that_may_not_see(machine("bad", &log, &["passes"]))], 1, quick(), &Memo::default());
     assert_eq!(done[0].end, Final::Passed);
@@ -1938,6 +1943,12 @@ fn a_run_that_a_job_starts_is_told_only_when_it_has_begun() {
         start(begin, Some(&run)).unwrap();
     }
     assert!(start(begin, Some(&run)).unwrap_err().contains("at most"));
+    // a person at this computer: the same words as in a terminal, and nothing of a call
+    crate::scratch::write_exe(&exe, &format!("#!/bin/sh\necho \"$@ $PWD\" > '{0}/said'; echo '{{}}' > \"$AZCI_HOME/ci/$4/about.json\"\n", dir.display())).unwrap();
+    let run = start_file(&exe, &store, &dir, ".github/workflows/second.yml").unwrap();
+    let said = fs::read_to_string(dir.join("said")).unwrap();
+    assert!(said.starts_with(&format!("run .github/workflows/second.yml --run {run} /")), "{said}");
+    assert_eq!(given_inputs(&store.root.join("ci").join(&run)).unwrap(), None, "it is no dispatch");
 }
 
 #[test]

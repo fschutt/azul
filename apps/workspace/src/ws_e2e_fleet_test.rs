@@ -31,7 +31,7 @@ fn confirm(ws: &mut Ws) {
 
 #[test]
 fn every_scene_is_in_the_list_and_has_its_sheet() {
-    for name in SCENES {
+    for &name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name}");
         scene(&mut empty().1, name);
     }

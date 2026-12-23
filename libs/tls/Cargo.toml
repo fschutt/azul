@@ -23,6 +23,8 @@ run-ca = ["azlin-crypto/os-rng"]
 # `trust::Trust::of_this_person` (with `ureq`) and `trust::Blocked::of_this_person`: the roots and the blocked keys of the shared
 # config of the Azlin apps.
 shared-config = ["dep:azlin-trust"]
+# `quic::quic_provider`: the hybrid groups for an endpoint of iroh. ring seals the packets of QUIC, as it does in every program with iroh.
+quic = ["rustls/ring"]
 
 [dependencies]
 # The policy, the peer rules and the diagnostic: no TLS library, no I/O.

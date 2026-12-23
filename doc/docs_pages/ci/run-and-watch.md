@@ -72,7 +72,7 @@ Run every new commit as it arrives:
 azci run ci:push --on-push
 ```
 
-The first run installs a service of your user (a systemd unit, a launchd agent or a scheduled task) and says in one line how to remove it. It asks the remote with `git ls-remote` every 60 seconds. A new commit of a branch runs `ci:push`, and a run of the same ref that is still going is stopped. For the pull requests, start a second service with `azci run ci:pr --on-push`. The commits that exist when the service starts are left alone. Remove it with:
+The first run installs a service of your user (a systemd unit, a launchd agent or a scheduled task) and says in one line how to remove it. It asks the remote with `git ls-remote` every 60 seconds. A new commit of a branch runs `ci:push`, and a run of the same ref that is still going is stopped. When the machine goes down in the middle of a run, the commit runs once more. When a job of that run was on another machine, it does not: `azci status` names the job and the machine, and `azci run ci:push --ref COMMIT` starts the commit again. For the pull requests, start a second service with `azci run ci:pr --on-push`. The commits that exist when the service starts are left alone. Remove it with:
 
 ```bash
 azci uninstall --watcher

@@ -14,6 +14,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::{
+    ci_run::{went_away, WentAway, DIED},
     end::{self, Final, Left, Part, Standing, Verdict},
     forge_source::{number_of, plain_letters, Host, Mark, Status, There, Trouble},
     job::Code,
@@ -177,8 +178,8 @@ pub enum Seen {
     /// With its summary.
     Done(Value),
     Cancelled,
-    /// It ended without a summary that can be read.
-    Lost,
+    /// Its process ended without a summary that can be read. A job of it may be on another machine.
+    Lost(WentAway),
     /// Its folder is not there.
     Gone,
 }
@@ -193,7 +194,11 @@ pub fn seen_in(folder: &Path, alive: bool) -> Seen {
     }
     let file = folder.join("run.json");
     let summary = || crate::fsio::read_text_capped(&file, 64 << 20).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(|document| document["jobs"].is_array());
-    // the mark `cancelled` is also put on a run that ended without a word
+    let lost = || Seen::Lost(went_away(folder));
+    // a run that ended without a word has the mark `cancelled` too
+    if folder.join(DIED).exists() {
+        return summary().map_or_else(lost, Seen::Done);
+    }
     if folder.join("cancelled").exists() {
         return Seen::Cancelled;
     }
@@ -205,7 +210,7 @@ pub fn seen_in(folder: &Path, alive: bool) -> Seen {
         return Seen::Going;
     }
     // the process ended between the two looks, perhaps with a summary
-    summary().map_or(Seen::Lost, Seen::Done)
+    summary().map_or_else(lost, Seen::Done)
 }
 
 fn plural(count: usize, word: &str) -> String {
@@ -285,8 +290,8 @@ fn wanted(open: &Open, line: &Line, seen: &Seen) -> (Mark, String, bool) {
         Seen::Going => return (Mark::Pending, format!("run {run} goes on"), false),
         Seen::Gone => (Verdict::Lost.mark(), "its files are gone, so nothing is known of it".to_string()),
         Seen::Done(document) => verdict(document, &line.file),
-        Seen::Cancelled => (Verdict::Cancelled.mark(), "it was cancelled, or ended without a summary".to_string()),
-        Seen::Lost => (Verdict::Lost.mark(), "it was lost: azci or the machine ended before it".to_string()),
+        Seen::Cancelled => (Verdict::Cancelled.mark(), "it was cancelled".to_string()),
+        Seen::Lost(away) => (Verdict::Lost.mark(), format!("it was lost: azci or the machine ended before it{}", away.text())),
     };
     (mark, format!("run {run}: {text}"), true)
 }

@@ -128,7 +128,7 @@ fn a_private_file_is_whole_and_closed_to_others() {
 #[test]
 fn threads_that_write_one_private_file_at_once_all_succeed_and_leave_one_whole_file() {
     let dir = folder("private-race");
-    let file = dir.join("members.json");
+    let file = dir.join("member-keys.json");
     let writers: Vec<_> = (0..8u8)
         .map(|n| {
             let file = file.clone();

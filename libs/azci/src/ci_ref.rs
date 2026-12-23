@@ -2,7 +2,10 @@
 //! branch and on a tag), and a workflow that is meant for one branch must not start for another. So the ref is given in full, or found without a
 //! doubt, or it is not known; and what is not known starts nothing that asks for it.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     ci_watch::ref_name_is_fine,
@@ -253,15 +256,43 @@ fn branch_of(repo: &Path, full: &str) -> Option<String> {
     (!other).then(|| branch.to_string())
 }
 
+/// The most bytes of the file that names the branch, and of the one that names the folder of a worktree.
+const LARGEST_HEAD: u64 = 4 << 10;
+
+/// Where the `.git` of a checkout leads.
+pub enum GitFolder {
+    Here(PathBuf),
+    /// To another computer, or the file that names the folder cannot be read. A repository can name any computer, and Windows signs in there at the
+    /// first look: so nothing looks, git neither.
+    NotFollowed,
+    /// There is no `.git`.
+    None,
+}
+
+pub fn git_folder(root: &Path) -> GitFolder {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return GitFolder::Here(dot);
+    }
+    // a second worktree of a repository has a file there that names its folder
+    let Ok(text) = crate::fsio::read_text_capped(&dot, LARGEST_HEAD) else {
+        return if fs::symlink_metadata(&dot).is_ok() { GitFolder::NotFollowed } else { GitFolder::None };
+    };
+    match text.trim().strip_prefix("gitdir:").map(str::trim) {
+        // Windows takes any two slashes at the start for the name of a computer
+        Some(named) if named.chars().take_while(|c| matches!(c, '/' | '\\')).count() > 1 => GitFolder::NotFollowed,
+        Some(named) => GitFolder::Here(root.join(named)),
+        None => GitFolder::NotFollowed,
+    }
+}
+
 /// The branch that a checkout is on, read from its files. `None` for a head that is on no branch.
 pub fn of_checkout(root: &Path) -> Option<RunRef> {
-    let dot = root.join(".git");
-    // a second worktree of a repository has a file there that names its folder
-    let folder = match fs::read_to_string(&dot) {
-        Ok(text) => root.join(text.trim().strip_prefix("gitdir:")?.trim()),
-        Err(_) => dot,
+    let folder = match git_folder(root) {
+        GitFolder::Here(folder) => folder,
+        GitFolder::NotFollowed | GitFolder::None => return None,
     };
-    let head = fs::read_to_string(folder.join("HEAD")).ok()?;
+    let head = crate::fsio::read_text_capped(&folder.join("HEAD"), LARGEST_HEAD).ok()?;
     RunRef::parse(head.trim().strip_prefix("ref: ")?).ok()
 }
 

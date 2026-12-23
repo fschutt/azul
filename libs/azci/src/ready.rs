@@ -189,9 +189,22 @@ impl Scope {
         expr::fill(text, &self.context())
     }
 
-    /// The `with` of a step, filled.
+    /// The `with` of a step, filled. What would make it longer than a text may be stays as written.
     pub fn fill_all(&self, with: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-        with.iter().map(|(k, v)| (k.clone(), self.fill(v))).collect()
+        let mut size = 0;
+        let mut one = |text: &String| {
+            let filled = if size > expr::LONGEST_MADE { text.clone() } else { self.fill(text) };
+            size += filled.len();
+            filled
+        };
+        with.iter().map(|(name, text)| (name.clone(), one(text))).collect()
+    }
+
+    /// The bytes that a copy of it takes.
+    pub(crate) fn size(&self) -> usize {
+        let texts = |(name, text): (&String, &String)| 64 + name.len() + text.len();
+        let pairs = |list: &[(String, String)]| list.iter().map(|(name, text)| texts((name, text))).sum::<usize>();
+        pairs(&self.matrix) + pairs(&self.outputs) + self.inputs.iter().flatten().map(texts).sum::<usize>() + self.run.as_ref().map_or(0, Context::size)
     }
 
     /// The inputs a local action gets from the step that uses it.

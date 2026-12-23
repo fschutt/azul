@@ -23,7 +23,7 @@ const DEEPEST: usize = 64;
 /// More `${{ }}` in one text than this are not read.
 const MOST_PARTS: usize = 256;
 /// A text that a function puts together is not longer than this.
-const LONGEST_MADE: usize = 4 << 20;
+pub(crate) const LONGEST_MADE: usize = 4 << 20;
 
 /// The marks around the name of a secret in a value. No YAML text holds these control characters.
 pub const SECRET_OPEN: char = '\u{1}';
@@ -73,6 +73,17 @@ pub enum Value {
 impl Value {
     pub fn unknown() -> Value {
         Value::Unknown(None)
+    }
+
+    /// The bytes it takes.
+    pub(crate) fn size(&self) -> usize {
+        let own = match self {
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::Unknown(_) => 0,
+            Value::Text(text) => text.len(),
+            Value::List(list) => list.iter().map(Value::size).sum(),
+            Value::Object(map) => map.iter().map(|(name, value)| name.len() + value.size()).sum(),
+        };
+        own + size_of::<Value>()
     }
 
     /// A value from YAML. A mapping is not a value an expression can compare.
@@ -236,6 +247,11 @@ pub struct Context {
 impl Context {
     pub fn new() -> Context {
         Context::default()
+    }
+
+    /// The bytes that its names and values take.
+    pub(crate) fn size(&self) -> usize {
+        self.names.iter().map(|(name, value)| name.len() + value.size()).sum()
     }
 
     pub fn set(&mut self, name: &str, value: Value) {
@@ -1013,7 +1029,7 @@ pub fn evaluate(source: &str, context: &Context) -> Value {
     }
 }
 
-/// A text with `${{ }}` in it, as the text it becomes. Unknown when a part is.
+/// A text with `${{ }}` in it, as the text it becomes. Unknown when a part is, and when it would be longer than [`LONGEST_MADE`].
 pub fn interpolate(template: &str, context: &Context) -> Value {
     let mut out = String::new();
     let mut rest = template;
@@ -1029,8 +1045,8 @@ pub fn interpolate(template: &str, context: &Context) -> Value {
             return Value::unknown();
         };
         match evaluate(&after[..end], context).text() {
-            Some(text) => out.push_str(&text),
-            None => return Value::unknown(),
+            Some(text) if out.len() + text.len() <= LONGEST_MADE => out.push_str(&text),
+            _ => return Value::unknown(),
         }
         rest = &after[end + 2..];
     }
@@ -1038,7 +1054,8 @@ pub fn interpolate(template: &str, context: &Context) -> Value {
     Value::Text(out)
 }
 
-/// A text with the `${{ }}` that are known put in. A part that is not known stays as written.
+/// A text with the `${{ }}` that are known put in. A part that is not known stays as written, and so does one that would make the text longer
+/// than [`LONGEST_MADE`].
 pub fn fill(template: &str, context: &Context) -> String {
     let mut out = String::new();
     let mut rest = template;
@@ -1050,8 +1067,8 @@ pub fn fill(template: &str, context: &Context) -> String {
         let (Some(end), true) = (end, parts <= MOST_PARTS) else { break };
         out.push_str(&rest[..start]);
         match evaluate(&after[..end], context).text() {
-            Some(text) => out.push_str(&text),
-            None => out.push_str(&rest[start..start + 3 + end + 2]),
+            Some(text) if out.len() + text.len() <= LONGEST_MADE => out.push_str(&text),
+            _ => out.push_str(&rest[start..start + 3 + end + 2]),
         }
         rest = &after[end + 2..];
     }

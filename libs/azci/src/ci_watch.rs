@@ -33,7 +33,7 @@ use crate::{
     ci_files,
     ci_hook_in::{self, Bell},
     ci_ref::{self, RunRef},
-    ci_run,
+    ci_run::{self, WentAway},
     forge_source::{number_of, Door, Gh, Host, Kind, Place, Pull, Rest, Trouble},
     forge_status::{self, Around, Book, Open, Story},
     git::Repository,
@@ -305,10 +305,20 @@ pub trait Runs {
     fn going(&self, run: Code) -> bool;
     /// Stops the run and the jobs it started.
     fn stop(&self, run: Code);
-    /// Whether the run ended without a summary, and nobody stopped it.
-    fn died(&self, _run: Code) -> bool {
-        false
+    /// How the run ended, once it does not go any more.
+    fn ending(&self, _run: Code) -> Ending {
+        Ending::Told
     }
+}
+
+/// How a run ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Ending {
+    /// It has a summary, or somebody stopped it.
+    Told,
+    /// Its process ended before it wrote a summary.
+    Died(WentAway),
 }
 
 pub struct Watch<'a> {
@@ -520,13 +530,18 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
     let mut before = before;
     for (reference, active) in ended {
         state.active.remove(&reference);
-        if !watch.runs.died(active.run) {
-            continue;
-        }
-        // a run that says nothing about its commit is no result: the commit runs once more, and after that a person has to look
-        let again = state.again.get(&reference) != Some(&active.sha) && current.contains_key(&reference);
+        let away = match watch.runs.ending(active.run) {
+            Ending::Told => continue,
+            Ending::Died(away) => away,
+        };
+        // a run that says nothing about its commit is no result: the commit runs once more, and after that a person has to look. A job that may
+        // have begun on another machine never begins a second time by itself, and so its run does not: a person starts it
+        let again = match &away {
+            WentAway::NoJob => state.again.get(&reference) != Some(&active.sha) && current.contains_key(&reference),
+            WentAway::Job { .. } | WentAway::NotKnown(_) => false,
+        };
         let next = if again { "it runs once more" } else { "it is not run again" };
-        lines.push(format!("{reference}: run {} of {} ended without a result: {next}", active.run, id8(&active.sha)));
+        lines.push(format!("{reference}: run {} of {} ended without a result{}: {next}", active.run, id8(&active.sha), away.text()));
         if again {
             state.again.insert(reference.clone(), active.sha.clone());
             before.remove(&reference);
@@ -1077,9 +1092,6 @@ pub struct RealRuns {
     event: RefCell<Option<Value>>,
 }
 
-/// The mark in the folder of a run whose process ended before it wrote a summary.
-const DIED: &str = "died";
-
 impl RealRuns {
     pub fn new(exe: PathBuf, repo: PathBuf, store: Store, extra: Vec<String>) -> RealRuns {
         RealRuns { exe, repo, store, extra, children: RefCell::new(BTreeMap::new()), event: RefCell::new(None) }
@@ -1107,16 +1119,19 @@ impl RealRuns {
     }
 
     /// Takes the children that ended out of the list. A run that ended while its run.json is missing died on the way (a workflow file
-    /// that the event skips, a killed process): its folder gets the mark `cancelled`, so that `azci status` and the count of runs
-    /// that go drop it.
+    /// that the event skips, a killed process): its folder gets the marks `died` and `cancelled`, so that `azci status` says that it was lost, the
+    /// count of runs that go drops it, and none of its jobs starts any more.
     fn reap(&self) {
         let mut children = self.children.borrow_mut();
         let ended: Vec<Code> = children.iter_mut().filter_map(|(run, child)| child.try_wait().ok().flatten().map(|_| *run)).collect();
         for run in ended {
             children.remove(&run);
             if ci_run::is_going(&self.store, run) {
-                let _ = crate::private::write(&self.folder(run).join(DIED), "");
-                let _ = crate::private::write(&self.folder(run).join("cancelled"), "");
+                for mark in [ci_run::DIED, "cancelled"] {
+                    if let Err(why) = crate::private::write(&self.folder(run).join(mark), "") {
+                        eprintln!("AzCI: run {run} ended without a summary, and its folder cannot say so: {why}");
+                    }
+                }
             }
         }
     }
@@ -1216,9 +1231,10 @@ impl Runs for RealRuns {
         let _ = ci_run::cancel_run(&self.store, run);
     }
 
-    fn died(&self, run: Code) -> bool {
+    fn ending(&self, run: Code) -> Ending {
         let folder = self.folder(run);
-        folder.is_dir() && !folder.join("run.json").exists() && (folder.join(DIED).exists() || !folder.join("cancelled").exists())
+        let died = folder.is_dir() && !folder.join("run.json").exists() && (folder.join(ci_run::DIED).exists() || !folder.join("cancelled").exists());
+        if died { Ending::Died(ci_run::went_away(&folder)) } else { Ending::Told }
     }
 }
 

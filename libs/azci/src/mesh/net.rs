@@ -11,21 +11,21 @@
 //! A secret crosses it only when the person names it for a job (`--secret NAME`), and then sealed to a key that the machine makes
 //! for that one job (`seal.rs`, post-quantum and classical together). Nothing else of a keyring crosses it.
 //!
-//! Cryptography, stated plainly (ledger row M-PQ): the connections are iroh's, QUIC with TLS 1.3 and the ed25519 id of each
-//! machine. That key exchange and that identity are CLASSICAL (ed25519, X25519), not post-quantum, and they sit outside
-//! azlin-crypto's roles. What the machines sign themselves goes through azlin-crypto at suite 3, the hardest one (a
-//! classical and a post-quantum signature, both must verify): the jobs, the list of members, the requests to join. The
-//! files and the log travel inside the iroh connection and have only its protection, so a person who records the traffic
-//! today could read it with a quantum computer later. That is fine between a person's own machines for jobs and tools, and
-//! it is the reason the secrets of a job are sealed by themselves; the fix for the rest (a suite-3 handshake of azlin-crypto inside
-//! the stream, or iroh's own hybrid group once it has one) is due before the mesh carries more.
+//! Cryptography, stated plainly (ledger row M-PQ): the connections are iroh's, QUIC with TLS 1.3 and a hybrid key exchange (a classical and a
+//! post-quantum group together); a machine that offers only a classical one gets no connection. iroh knows a machine by an ed25519 key, which is
+//! classical and says only where it is dialed. Who a machine is, both ends prove inside each stream with their keys of suite 3 (a classical and a
+//! post-quantum signature, both must verify) over the exporter of that connection: `azlin-mesh` does it, for every program of ours. The jobs, the list of
+//! members, the settings and the requests to join are signed with the same suite.
 //!
 //! Privacy: no public relay and no DNS or pkarr lookup (those hand ids and connection times to a third party). The machines
 //! find each other by mDNS on the local network. A relay is used only when the person names one (`azci mesh set relay`).
 //! No port is open and no endpoint is made until a mesh command asks for it; nothing runs at program start.
 //!
-//! Modules: `keys` (the key of a machine, the owner key), `devices` (the signed list of members), `rights` (what each machine may do, signed by the owner), `pair` (the join protocol),
-//! `signed` (a signed job, and a signed message about one), `remote` (the machine that sent a job follows it), `endpoint` (the iroh endpoint), `wire` (frames), `blobs` (files by hash), `seal` (the secrets of a job),
+//! The list of members, the proof, the records of a stream and the transfer of files are those of the crate `azlin-mesh`.
+//!
+//! Modules: `keys` (the key of a machine, the owner key), `members` (the list of members as azci reads it), `rights` (what each machine may do, signed by the owner), `pair` (the join protocol),
+//! `signed` (a signed job, and a signed message about one), `remote` (the machine that sent a job follows it), `endpoint` (the iroh endpoint), `link` (a proven link to a member), `talk` (what is said on it),
+//! `stranger` (what a machine that is no member may say), `relay` (whether the relay is reachable), `blobs` (the files of a job by hash), `seal` (the secrets of a job),
 //! `ci_net` (the members a workflow run spreads over), `exec` (the runner
 //! behind a seam), `serve` (the serving machine), `client` (this machine's side), `cli` (the words), `limits` (every cap).
 
@@ -34,15 +34,17 @@ pub mod ci_net;
 pub mod cli;
 pub mod client;
 pub mod custody;
-pub mod devices;
 pub mod endpoint;
 pub mod exec;
 pub mod keys;
 pub mod leave;
 pub mod limits;
+pub mod link;
+pub mod members;
 pub mod names;
 pub mod network;
 pub mod pair;
+pub mod relay;
 pub mod release;
 pub mod remote;
 pub mod rights;
@@ -51,8 +53,9 @@ pub mod seal;
 pub mod serve;
 pub mod signed;
 pub mod stats_net;
+pub mod stranger;
+pub mod talk;
 pub mod util;
-pub mod wire;
 
 /// A fresh folder for a test, below the workspace's target folder.
 #[cfg(test)]

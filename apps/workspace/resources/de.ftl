@@ -1914,6 +1914,7 @@ azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
 azworkspace-view-compute = Rechnen
 azworkspace-view-times = Zeit
+azworkspace-view-ci-jobs = CI-Jobs
 azworkspace-server-role = Zweck
 azworkspace-runners-add = Runner hinzufügen
 azworkspace-runners-empty = Noch kein Runner
@@ -3535,6 +3536,8 @@ azworkspace-mesh-not-built = { $what } ist mit diesem Fenster noch nicht verbund
 azworkspace-mesh-failed = Das hat nicht geklappt. Der Grund steht im Protokoll.
 azworkspace-mesh-no-machine = Es gibt keinen Rechner namens { $name }.
 azworkspace-mesh-members-unread = Runner des Netzwerks fehlen in der Liste: { $why }
+azworkspace-mesh-relay-no-hybrid = Das Relay { $relay } ist nicht erreichbar: Es bietet keinen hybriden Schlüsselaustausch.
+azworkspace-mesh-relay-silent = Das Relay { $relay } antwortet nicht: { $why }
 azworkspace-mesh-host-key-new = Der Host-Schlüssel von { $host } ist noch nicht bestätigt. Es wurde nichts gesendet.
 azworkspace-mesh-limit = Nur die ersten { $max } Einträge werden angezeigt.
 azworkspace-mesh-notify-title = Runner möchte beitreten
@@ -3746,6 +3749,7 @@ azworkspace-mesh-done-refused = { $name } wurde abgelehnt
 azworkspace-mesh-done-asked = Die Anfrage von { $name } wurde weitergeleitet.
 azworkspace-mesh-done-updated = { $name } aktualisiert
 azworkspace-mesh-done-removed = { $name } wurde aus den Runnern entfernt.
+azworkspace-mesh-done-removed-not-yet = { $name } wurde aus den Runnern entfernt. Ohne Antwort, noch mit der alten Liste: { $machines }.
 azworkspace-mesh-done-trusted = Der Host-Schlüssel von { $name } ist bestätigt.
 azworkspace-mesh-line-request = Ein Runner möchte beitreten. Die Seite Runner zeigt die Anfrage.
 azworkspace-mesh-line-silent = Ein Runner antwortet seit { $minutes } Minuten nicht.
@@ -3815,6 +3819,7 @@ azworkspace-forget-needs-login = Ein Konto wird nur nach seiner Anmeldung entfer
 azworkspace-forget-files = { $path } ließ sich nicht entfernen. AzWorkspace versucht es beim nächsten Start erneut.
 azworkspace-forget-key-left = Das Konto wurde entfernt. Sein Schlüssel liegt vielleicht noch auf diesem Computer. AzWorkspace entfernt ihn bei der nächsten Anmeldung.
 azworkspace-forget-key-unknown = Ihr Computer hat nicht gemeldet, ob der Schlüssel entfernt wurde. Die Dateien des Kontos sind noch da.
+azworkspace-forget-mark-left = Der Schlüssel ließ sich nicht entfernen, und die Liste der Konten ließ sich nicht schreiben. Beim nächsten Start werden die Dateien dieses Kontos entfernt.
 azworkspace-login-signed-out = Abgemeldet
 azworkspace-login-session-expired = Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an.
 azworkspace-login-sign-out-failed = Abmelden fehlgeschlagen: Die Datei in { $path } ließ sich nicht löschen.
@@ -5232,6 +5237,73 @@ azworkspace-runs-empty = Noch keine Läufe
 azworkspace-runs-log-empty = Keine Ausgabe
 azworkspace-runs-failed = Läufe nicht lesbar: { $why }
 azworkspace-runs-stop-failed = Lauf nicht gestoppt: { $why }
+
+## CI-Jobs (ws_ci.rs)
+
+azworkspace-ci-open-repository-button = Repository öffnen
+azworkspace-ci-open-file-button = Datei öffnen
+azworkspace-ci-again-button = Neu lesen
+azworkspace-ci-close-button = Schließen
+azworkspace-ci-back-button = Alle Workflows
+azworkspace-ci-last-heading = Zuletzt geöffnet
+azworkspace-ci-list-not-kept = Die Liste der zuletzt geöffneten Orte wurde nicht gespeichert: { $why }
+azworkspace-ci-reading-label = Workflows werden gelesen …
+azworkspace-ci-gone-label = Nicht mehr vorhanden
+azworkspace-ci-no-access-label = Keine Leseberechtigung
+azworkspace-ci-none-label = Keine Workflows in diesem Ordner
+azworkspace-ci-other-file-label = Keine Workflow-Datei
+azworkspace-ci-open-failed = Kann nicht geöffnet werden: { $why }
+azworkspace-ci-broken-label = Kann nicht gelesen werden: { $why }
+azworkspace-ci-job-count = { $count ->
+    [one] 1 Job
+   *[other] { $count } Jobs
+}
+azworkspace-ci-step-count = { $count ->
+    [one] 1 Schritt
+   *[other] { $count } Schritte
+}
+# What starts a workflow: a row lists them, separated by commas
+azworkspace-ci-start-push-label = Push
+azworkspace-ci-start-pull-request-label = Pull Request
+azworkspace-ci-start-schedule-label = Zeitplan
+azworkspace-ci-start-by-hand-label = Von Hand
+azworkspace-ci-start-called-label = Anderer Workflow
+azworkspace-ci-checking-label = Jobs werden geprüft …
+azworkspace-ci-check-failed = Die Jobs konnten nicht geprüft werden: { $why }
+azworkspace-ci-run-button = Ausführen
+azworkspace-ci-install-button = azci installieren
+azworkspace-ci-starting-label = Wird gestartet …
+azworkspace-ci-no-repository-label = Die Datei liegt in keinem Repository
+azworkspace-ci-not-started = Nicht gestartet: { $why }
+# $jobs: the names of the jobs that this one waits for
+azworkspace-ci-after-label = Nach { $jobs }
+# Where a job runs. $why: one of the azworkspace-ci-why texts
+azworkspace-ci-here-label = Läuft hier
+# $steps: the names of the steps that publish something
+azworkspace-ci-part-label = Läuft hier, ausgelassen: { $steps }
+azworkspace-ci-own-machine-label = Auf eigenem Rechner: { $why }
+azworkspace-ci-nowhere-label = Kann nicht laufen: { $why }
+azworkspace-ci-left-condition-label = Ausgelassen: Bedingung nicht erfüllt
+azworkspace-ci-left-needs-label = Ausgelassen: braucht { $job }
+azworkspace-ci-no-engine-label = Nicht auf diesem Rechner
+azworkspace-ci-not-known-label = Nicht bekannt: { $why }
+# $count: how many jobs, steps or files there are beside the ones in the list
+azworkspace-ci-more-label = { $count } weitere
+azworkspace-ci-system-unknown-label = ein System, das erst im Lauf feststeht
+azworkspace-ci-why-needs = braucht { $name }
+azworkspace-ci-why-no-tool = kein Werkzeug für { $name }
+azworkspace-ci-why-made-up = ein Programm steht erst im Lauf fest
+azworkspace-ci-why-line-break = { $name } bekommt ein mehrzeiliges Argument
+azworkspace-ci-why-container = braucht einen Container
+azworkspace-ci-why-services = braucht Service-Container
+azworkspace-ci-why-not-read = { $name } wurde nicht gelesen
+azworkspace-ci-why-packages = braucht die Pakete { $names }
+azworkspace-ci-why-secret = braucht das Secret { $name }
+azworkspace-ci-why-context = braucht { $name } von GitHub
+azworkspace-ci-why-network = { $name } braucht das Netz
+azworkspace-ci-why-closed = { $name } greift auf { $hosts } zu
+azworkspace-ci-why-artifact = braucht das Artefakt { $name }
+azworkspace-ci-why-output = braucht { $name } aus einem anderen Job
 
 # "Advanced" of a domain: Cloudflare token and DNS records
 azworkspace-zone-open = Erweitert

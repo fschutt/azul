@@ -366,7 +366,8 @@ impl DeviceKey {
 #[cfg(feature = "mesh")]
 impl Signer for DeviceKey {
     fn device(&self) -> String {
-        self.0.id_hex()
+        // the name that the account knows the machine by
+        self.0.dial().to_string()
     }
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
         crate::mesh::net::keys::sign(&self.0, azlin_contract::credits::SIGN_DOMAIN, message)

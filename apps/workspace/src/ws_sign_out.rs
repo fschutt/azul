@@ -97,6 +97,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         | WsJob::Releases { .. }
         | WsJob::LookInstall { .. }
         | WsJob::Runs(_)
+        | WsJob::Ci(_)
         | WsJob::Monitor(_)
         | WsJob::Times(_)
         // the copies of the keys are made with every sign-in
@@ -214,6 +215,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Buy(_)
         | WsJob::Secrets(_)
         | WsJob::Runs(_)
+        | WsJob::Ci(_)
         | WsJob::Monitor(_)
         | WsJob::Pages(_)
         | WsJob::Mesh(_)

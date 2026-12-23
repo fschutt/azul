@@ -1914,6 +1914,7 @@ azworkspace-view-secrets = Secrets
 azworkspace-view-agents = Agents
 azworkspace-view-compute = Compute
 azworkspace-view-times = Time
+azworkspace-view-ci-jobs = CI jobs
 azworkspace-server-role = Purpose
 azworkspace-runners-add = Add runner
 azworkspace-runners-empty = No runner yet
@@ -3535,6 +3536,8 @@ azworkspace-mesh-not-built = { $what } is not connected to this window yet.
 azworkspace-mesh-failed = That did not work. The log has the reason.
 azworkspace-mesh-no-machine = There is no machine called { $name }.
 azworkspace-mesh-members-unread = Runners of the network not shown: { $why }
+azworkspace-mesh-relay-no-hybrid = The relay { $relay } is not reachable: it offers no hybrid key exchange.
+azworkspace-mesh-relay-silent = The relay { $relay } does not answer: { $why }
 azworkspace-mesh-host-key-new = The host key of { $host } is not confirmed yet. Nothing was sent.
 azworkspace-mesh-limit = Only the first { $max } entries are shown.
 azworkspace-mesh-notify-title = Runner wants to join
@@ -3746,6 +3749,7 @@ azworkspace-mesh-done-refused = { $name } was refused
 azworkspace-mesh-done-asked = The creator of the network was asked about { $name }.
 azworkspace-mesh-done-updated = { $name } updated
 azworkspace-mesh-done-removed = { $name } was removed from the runners.
+azworkspace-mesh-done-removed-not-yet = { $name } was removed from the runners. No answer, still with the old list: { $machines }.
 azworkspace-mesh-done-trusted = The host key of { $name } is confirmed.
 azworkspace-mesh-line-request = A runner wants to join. The Runners page has the request.
 azworkspace-mesh-line-silent = A runner has not answered for { $minutes } minutes.
@@ -3815,6 +3819,7 @@ azworkspace-forget-needs-login = An account is removed only after its login. You
 azworkspace-forget-files = { $path } could not be removed. AzWorkspace tries again at its next start.
 azworkspace-forget-key-left = The account was removed. Its key may still be on this computer. AzWorkspace removes it at the next login.
 azworkspace-forget-key-unknown = Your computer did not say whether the key was removed. The files of the account are still here.
+azworkspace-forget-mark-left = The key could not be removed, and the list of the accounts could not be written. The next start removes the files of this account.
 azworkspace-login-signed-out = Signed out
 azworkspace-login-session-expired = Your session expired. Log in again.
 azworkspace-login-sign-out-failed = Could not sign out: the file in { $path } could not be deleted.
@@ -5232,6 +5237,73 @@ azworkspace-runs-empty = No runs yet
 azworkspace-runs-log-empty = No output
 azworkspace-runs-failed = Runs not readable: { $why }
 azworkspace-runs-stop-failed = Run not stopped: { $why }
+
+## CI jobs (ws_ci.rs)
+
+azworkspace-ci-open-repository-button = Open repository
+azworkspace-ci-open-file-button = Open file
+azworkspace-ci-again-button = Read again
+azworkspace-ci-close-button = Close
+azworkspace-ci-back-button = All workflows
+azworkspace-ci-last-heading = Last opened
+azworkspace-ci-list-not-kept = The list of what was opened last was not saved: { $why }
+azworkspace-ci-reading-label = Reading the workflows…
+azworkspace-ci-gone-label = Not there any more
+azworkspace-ci-no-access-label = No permission to read it
+azworkspace-ci-none-label = No workflows in this folder
+azworkspace-ci-other-file-label = Not a workflow file
+azworkspace-ci-open-failed = Cannot be opened: { $why }
+azworkspace-ci-broken-label = Cannot be read: { $why }
+azworkspace-ci-job-count = { $count ->
+    [one] 1 job
+   *[other] { $count } jobs
+}
+azworkspace-ci-step-count = { $count ->
+    [one] 1 step
+   *[other] { $count } steps
+}
+# What starts a workflow: a row lists them, separated by commas
+azworkspace-ci-start-push-label = Push
+azworkspace-ci-start-pull-request-label = Pull request
+azworkspace-ci-start-schedule-label = Schedule
+azworkspace-ci-start-by-hand-label = By hand
+azworkspace-ci-start-called-label = Another workflow
+azworkspace-ci-checking-label = Checking the jobs…
+azworkspace-ci-check-failed = The jobs could not be checked: { $why }
+azworkspace-ci-run-button = Run
+azworkspace-ci-install-button = Install azci
+azworkspace-ci-starting-label = Starting…
+azworkspace-ci-no-repository-label = The file is in no repository
+azworkspace-ci-not-started = Not started: { $why }
+# $jobs: the names of the jobs that this one waits for
+azworkspace-ci-after-label = After { $jobs }
+# Where a job runs. $why: one of the azworkspace-ci-why texts
+azworkspace-ci-here-label = Runs here
+# $steps: the names of the steps that publish something
+azworkspace-ci-part-label = Runs here, left out: { $steps }
+azworkspace-ci-own-machine-label = On its own machine: { $why }
+azworkspace-ci-nowhere-label = Cannot run: { $why }
+azworkspace-ci-left-condition-label = Left out: condition not met
+azworkspace-ci-left-needs-label = Left out: needs { $job }
+azworkspace-ci-no-engine-label = Not on this computer
+azworkspace-ci-not-known-label = Not known: { $why }
+# $count: how many jobs, steps or files there are beside the ones in the list
+azworkspace-ci-more-label = { $count } more
+azworkspace-ci-system-unknown-label = a system that is known only during the run
+azworkspace-ci-why-needs = needs { $name }
+azworkspace-ci-why-no-tool = no tool for { $name }
+azworkspace-ci-why-made-up = a program is named only during the run
+azworkspace-ci-why-line-break = { $name } gets an argument of several lines
+azworkspace-ci-why-container = needs a container
+azworkspace-ci-why-services = needs service containers
+azworkspace-ci-why-not-read = { $name } was not read
+azworkspace-ci-why-packages = needs the packages { $names }
+azworkspace-ci-why-secret = needs the secret { $name }
+azworkspace-ci-why-context = needs { $name } from GitHub
+azworkspace-ci-why-network = { $name } needs the network
+azworkspace-ci-why-closed = { $name } reaches { $hosts }
+azworkspace-ci-why-artifact = needs the artifact { $name }
+azworkspace-ci-why-output = needs { $name } from another job
 
 # "Advanced" of a domain: Cloudflare token and DNS records
 azworkspace-zone-open = Advanced

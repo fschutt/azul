@@ -924,8 +924,10 @@ pub(crate) fn renewals_seen(
             println!("AZDRIVE_TIER_CHANGED {drive_id} {tier}");
             s.success(change_text(&name, change));
         }
+        // The news are Azlin's: a tier of the same name at another operator has prices of its own.
+        let azlins = s.slots.iter().any(|slot| slot.entry.azlin() == Some(drive_id.as_str()) && slot.entry.operator().is_none());
         let notices = match (&s.tier_news, &renewal.lock) {
-            (Some(news), Some((tier, version))) => price_notices(&news.changes, tier, *version),
+            (Some(news), Some((tier, version))) if azlins => price_notices(&news.changes, tier, *version),
             _ => Vec::new(),
         };
         save_notices(info, app, s, &drive_id, notices);

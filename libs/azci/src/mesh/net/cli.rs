@@ -34,15 +34,13 @@ use crate::{
 
 use super::{
     blobs::BlobStore,
-    network,
-    client, custody,
-    devices::{self, clean_name},
+    client::{self, Caller},
+    custody,
     endpoint::{self, Lan},
     exec::{Executor, RunnerExecutor},
     keys::{self, Identity, Owner},
-    names,
-    limits::*,
-    pair, release,
+    members::{self, clean_name, Role},
+    names, network, pair, relay, release,
     serve::{self, Config, Server},
     util::{s, Home},
 };
@@ -186,8 +184,13 @@ fn found_here(home: &Home, identity: &Identity, name: &str) -> Result<Owner, Str
     if home.owner_key_file().is_file() {
         return Err(format!("{} exists, but this machine has no list of members; move the file away to found a new mesh", home.owner_key_file().display()));
     }
+    // before the key is made: a machine with an owner key counts as the owner
+    match network::Unnamed::of(home)? {
+        network::Unnamed::Nothing => {}
+        network::Unnamed::Rest => return Err(network::name_lost(home)),
+    }
     let owner = keys::create_owner(home)?;
-    devices::found_named(home, &owner, identity, name, names::DEFAULT_NAME)?;
+    members::found(home, &owner, identity, name, names::DEFAULT_NAME)?;
     Ok(owner)
 }
 
@@ -196,21 +199,21 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
     let identity = keys::load_or_create(&home)?;
     let conf = settings::load(store);
     let wanted_name = clean_name(&how.name.clone().unwrap_or_else(client::hostname));
-    let (owner, founded) = match devices::load(&home)? {
+    let (owner, founded) = match members::load(&home)? {
         Some(_) => (keys::load_owner(&home)?, false),
-        None if !how.found => return Err("this machine is in no network: `azci network create NAME` on the first machine, `azci join NAME` on the others".to_string()),
+        None if !how.found => return Err(client::NO_NETWORK.to_string()),
         None => (Some(found_here(&home, &identity, &wanted_name)?), true),
     };
-    let signed = client::my_list(&home)?;
-    let name = signed.list.find(&identity.id_hex()).map_or(wanted_name, |d| d.name.clone());
+    let view = client::my_view(&home)?;
+    let name = view.find(&identity.id()).map_or(wanted_name, |member| member.name.clone());
     let limit = crate::cache::default_limit(&home.dir);
     let exec: Arc<dyn Executor> = Arc::new(RunnerExecutor { store: store.clone() });
-    let id = identity.id_hex();
+    let (id, dial) = (identity.id_text(), identity.dial().to_string());
     let lifetime = Duration::from_secs(conf.request_minutes() * 60);
-    let role = if owner.is_some() { "the machine that holds the owner key".to_string() } else { format!("a member of {}", signed.list.name) };
-    let owner_note = pair::owner_fingerprint(&signed.list.owner_keys);
-    let epoch = signed.list.epoch;
-    let (net_name, net_id) = (signed.list.name.clone(), signed.list.short_id());
+    let role = if owner.is_some() { "the machine that holds the owner key".to_string() } else { format!("a member of {}", view.name) };
+    let owner_note = pair::owner_fingerprint(&view.owner);
+    let epoch = view.serial;
+    let (net_name, net_id) = (view.name.clone(), view.short_id());
     let disk_source = settings::disk_max_source(store);
     let server = Server::new(Config { home, identity, owner, name: name.clone(), exec, store: Some(store.clone()), limit_bytes: limit, request_lifetime: lifetime, quiet: false })?;
     let for_bind = keys::load_or_create(&server.home)?;
@@ -231,10 +234,11 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         let beating = how.beat.then(|| {
-            let home = server.home.clone();
+            let server = server.clone();
             tokio::spawn(async move {
                 loop {
-                    let _ = listener::write_beat(&home, port);
+                    // drop: a listener whose sign of life is not written is shown as one that does not run
+                    let _ = listener::write_beat(&server.home, port, &server.lets_in());
                     tokio::time::sleep(Duration::from_secs(listener::BEAT_S)).await;
                 }
             })
@@ -245,7 +249,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
         server.say(&format!("AzCI machine \"{name}\" is serving as {role}; the list of members is at epoch {epoch}, owner fingerprint {owner_note}."));
         server.say(&format!("  id {id}, port {port}, disk maximum {} MiB ({disk_source})", limit >> 20));
         server.say(&format!("  another machine on this network joins with:  azci join {net_name} --lan"));
-        server.say(&format!("  without multicast:                         azci join {net_name} --at {id}@{at}:{port}"));
+        server.say(&format!("  without multicast:                         azci join {net_name} --at {dial}@{at}:{port}"));
         server.say(&format!("A request to join shows here and in `azci node requests`; it stays open {} minutes and is never accepted by itself.", lifetime.as_secs() / 60));
         let stop = Arc::new(tokio::sync::Notify::new());
         if how.console {
@@ -384,8 +388,8 @@ fn requests_command(rest: &[String]) -> Result<u8, String> {
 fn release_hint(home: &Home, open: &[Value], handle: &str) -> Option<String> {
     let asked = open.iter().find(|r| text_of(r, "handle") == handle)?;
     let (os, arch, azci) = (text_of(asked, "os"), text_of(asked, "arch"), text_of(asked, "azci"));
-    let signed = devices::load(home).ok()??;
-    let held = release::summary(home, &signed.list.owner_keys);
+    let (_, view) = members::load(home).ok()??;
+    let held = release::summary(home, &view.owner);
     held.as_object()?
         .iter()
         .filter(|(target, _)| release::target_fits(os, arch, target))
@@ -465,26 +469,21 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
 
 /// The mesh rooted at `home`, or `None` when it is in no mesh (nothing is made then: no key, no endpoint).
 pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
-    let Some(signed) = devices::load(home)? else { return Ok(None) };
-    let me = match keys::own_id(home)? {
-        Some(id) => id,
-        None => keys::load_or_create(home)?.id_hex(),
-    };
-    let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
-    let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
+    let Some((_, list)) = members::load(home)? else { return Ok(None) };
+    let me = members::own_id(home, &list)?;
+    let founder = list.founder().map_or("?".to_string(), |member| member.name.clone());
+    let fingerprint = pair::owner_fingerprint(&list.owner);
     let mut machines: Vec<Value> = Vec::new();
-    let listening = listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port}));
+    let listening = listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port, "lets_nobody_in": l.lets_in.trouble()}));
     let here = crate::kvm::probe();
-    for d in &signed.list.devices {
-        if d.id == me {
-            machines.push(json!({
-                "kind": "mesh", "name": d.name, "id": d.id, "role": d.role, "this_machine": true, "online": true, "listener": listening,
-                "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
-                "target": release::target(), "releases": release::summary(home, &signed.list.owner_keys),
-                "epoch": signed.list.epoch, "why": Value::Null, "kvm": here.usable, "kvm_why": here.why,
-                "settings": super::rights::pong_part(home, &me),
-            }));
-        }
+    if let Some(own) = list.find(&me) {
+        machines.push(json!({
+            "kind": "mesh", "name": own.name, "id": own.id_text(), "role": own.role.word(), "this_machine": true, "online": true, "listener": listening,
+            "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
+            "target": release::target(), "releases": release::summary(home, &list.owner),
+            "epoch": list.serial, "why": Value::Null, "kvm": here.usable, "kvm_why": here.why,
+            "settings": super::rights::pong_part(home, &own.id_text()),
+        }));
     }
     let targets = client::targets(home, &me)?;
     if !targets.is_empty() {
@@ -493,34 +492,32 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
             Ok(identity) => identity,
             Err(why) => {
                 machines.extend(targets.iter().map(|target| json!({
-                    "kind": "mesh", "name": target.name, "id": target.id, "role": target.role, "this_machine": false, "online": false, "why": why,
+                    "kind": "mesh", "name": target.name, "id": target.id, "role": target.role.word(), "this_machine": false, "online": false, "why": why,
                 })));
-                return Ok(Some(View { founder, epoch: signed.list.epoch, fingerprint, machines }));
+                return Ok(Some(View { founder, epoch: list.serial, fingerprint, machines }));
             }
         };
         let relay = settings::load(store).relay;
         let rt = runtime()?;
         let asked = rt.block_on(async {
             let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+            let caller = Caller::new(&bound.endpoint, home, &identity)?;
             let mut answers: Vec<(client::Target, Result<(Value, Option<String>), String>)> = Vec::new();
-            for target in &targets {
+            for target in targets {
+                // the addresses kept so far: an earlier answer of this loop may have told one
+                let target = client::Target { hints: client::hints_of(home, &target.id), ..target };
                 let answer = async {
-                    // the addresses kept so far: an earlier answer of this loop may have told one
-                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &client::hints_of(home, &target.id)).await?;
-                    let pong = client::ping(&conn).await;
+                    let link = caller.call(&target).await?;
+                    let pong = caller.ping(&link).await;
                     let moved = match &pong {
-                        Ok(pong) => {
-                            let moved = client::sync_list(&conn, home, pong).await;
-                            client::keep_pong_hints(home, &me, pong);
-                            moved
-                        }
+                        Ok(pong) => caller.sync(&link, pong).await,
                         Err(_) => None,
                     };
-                    conn.close(0u32.into(), b"ls");
-                    pong.map(|pong| (pong, moved))
+                    link.close();
+                    pong.map(|pong| (pong.about, moved))
                 }
                 .await;
-                answers.push((target.clone(), answer));
+                answers.push((target, answer));
             }
             bound.endpoint.close().await;
             Ok::<_, String>(answers)
@@ -531,7 +528,7 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
                     let number = |key: &str| pong.get(key).and_then(Value::as_u64).unwrap_or(0);
                     let word = |key: &str| pong.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
                     machines.push(json!({
-                        "kind": "mesh", "name": target.name, "id": target.id, "role": target.role, "this_machine": false, "online": true,
+                        "kind": "mesh", "name": target.name, "id": target.id, "role": target.role.word(), "this_machine": false, "online": true,
                         "os": word("os"), "arch": word("arch"), "cores": number("cores"), "disk_max_mb": number("disk_max_mb"),
                         "free_mb": number("free_mb"), "jobs": number("jobs"), "azci": word("azci"), "epoch": number("epoch"),
                         "target": pong.get("target").cloned().unwrap_or(Value::Null), "releases": pong.get("releases").cloned().unwrap_or(Value::Null),
@@ -540,12 +537,12 @@ pub fn view_at(store: &Store, home: &Home) -> Result<Option<View>, String> {
                     }));
                 }
                 Err(why) => machines.push(json!({
-                    "kind": "mesh", "name": target.name, "id": target.id, "role": target.role, "this_machine": false, "online": false, "why": why,
+                    "kind": "mesh", "name": target.name, "id": target.id, "role": target.role.word(), "this_machine": false, "online": false, "why": why,
                 })),
             }
         }
     }
-    Ok(Some(View { founder, epoch: signed.list.epoch, fingerprint, machines }))
+    Ok(Some(View { founder, epoch: list.serial, fingerprint, machines }))
 }
 
 /// The lines of a view, as `mesh ls` and `list` show them.
@@ -562,9 +559,10 @@ fn print_machines(machines: &[Value]) {
     let text = |m: &Value, key: &str| m.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
     let number = |m: &Value, key: &str| m.get(key).and_then(Value::as_u64).unwrap_or(0);
     for m in machines {
-        let (name, role) = (text(m, "name"), role_word(&text(m, "role")).to_string());
+        let (name, role) = (text(m, "name"), role_word(Role::parse(&text(m, "role"))));
         if m.get("this_machine").and_then(Value::as_bool) == Some(true) {
             let listening = match m.get("listener").filter(|l| !l.is_null()) {
+                Some(l) if l.get("lets_nobody_in").is_some_and(Value::is_string) => format!(", listener lets nobody in: {}", text(l, "lets_nobody_in")),
                 Some(l) if l.get("running_port").and_then(Value::as_u64).is_some() => format!(", listener on UDP port {}", l["running_port"]),
                 Some(l) if l.get("installed").and_then(Value::as_bool) == Some(true) => ", listener installed, not running".to_string(),
                 Some(_) => ", no listener: azci join NAME starts it".to_string(),
@@ -604,38 +602,36 @@ pub(super) fn kvm_word(machine: &Value) -> String {
 }
 
 /// The word a person reads for a role of the list: the machine that holds the owner key is shown by that.
-pub(super) fn role_word(role: &str) -> &str {
-    if role == devices::ROLE_FOUNDER {
-        "owner key"
-    } else {
-        role
+pub(super) const fn role_word(role: Role) -> &'static str {
+    match role {
+        Role::Founder => "owner key",
+        Role::Member | Role::Agent | Role::NotKnown => role.word(),
     }
 }
 
 /// The names of the other members of the mesh of this machine, read from the file (the network is not asked).
 pub fn member_names() -> Vec<String> {
     let Ok(home) = Home::open() else { return Vec::new() };
-    let Ok(Some(signed)) = devices::load(&home) else { return Vec::new() };
-    let me = keys::own_id(&home).ok().flatten().unwrap_or_default();
-    signed.list.devices.iter().filter(|d| d.id != me).map(|d| d.name.clone()).collect()
+    let Ok(Some((_, view))) = members::load(&home) else { return Vec::new() };
+    let me = members::own(&home, &view).ok().flatten().map(|own| own.id);
+    view.members.iter().filter(|member| Some(member.id) != me).map(|member| member.name.clone()).collect()
 }
 
 /// The name of this machine in its mesh, when it is in one.
 pub fn own_name() -> Option<String> {
     let home = Home::open().ok()?;
-    let signed = devices::load(&home).ok()??;
-    let me = keys::own_id(&home).ok()??;
-    signed.list.devices.iter().find(|d| d.id == me).map(|d| d.name.clone())
+    let (_, view) = members::load(&home).ok()??;
+    members::own(&home, &view).ok()?.map(|own| own.name.clone())
 }
 
 /// Whether the list of members in `home` (read from the file; nothing is asked on the network) has a member of that name.
 pub fn is_member_at(home: &Home, name: &str) -> bool {
-    matches!(devices::load(home), Ok(Some(signed)) if signed.list.devices.iter().any(|d| d.name == name || d.id == name))
+    member_name_at(home, name).is_some()
 }
 
 /// The name of the member whose name or id is `key`, from the list of members in `home`.
 pub fn member_name_at(home: &Home, key: &str) -> Option<String> {
-    devices::load(home).ok()??.list.devices.into_iter().find(|d| d.id == key || d.name == key).map(|d| d.name)
+    members::load(home).ok()??.1.named(key).map(|member| member.name.clone())
 }
 
 /// Whether the list of members of this machine (read from the file; nothing is asked on the network) has a member of that name.
@@ -656,7 +652,7 @@ fn ls_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("`ls` takes --json only, not {extra:?}"));
     }
     let Some(view) = view(store)? else {
-        return Err("this machine is in no network: `azci network create NAME` on the first machine, `azci join NAME` on the others".to_string());
+        return Err(client::NO_NETWORK.to_string());
     };
     if json_out {
         // version 1: {"v":1,"mesh":{...},"machines":[...]}; a machine that did not answer has "online":false and "why"
@@ -866,30 +862,32 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("`status` takes --json only, not {extra:?}"));
     }
     let home = Home::open()?;
-    let id = keys::own_id(&home)?;
+    let dial = keys::own_dial(&home)?;
     let custody = custody::state(&home);
-    let signed = devices::load(&home)?;
+    let view = members::load(&home)?.map(|(_, view)| view);
+    // read from the list: the key stays in its keyring for a question like this
+    let id = view.as_ref().map(|view| members::own(&home, view)).transpose()?.flatten().map(members::Member::id_text);
     let founder_here = home.owner_key_file().is_file();
     let limit = crate::cache::default_limit(&home.dir);
     let source = settings::disk_max_source(store);
     let conf = settings::load(store);
+    let relay = relay::look(conf.relay.as_deref());
     let kept = storage_json(store);
     let (storage, logs) = (&kept["storage"], &kept["logs"]);
     if json_out {
         let role = if founder_here { "founder" } else { "member" };
-        let mesh = signed.as_ref().map(|signed| {
-            let founder: Option<String> = signed.list.founder().map(|d| d.name.clone());
-            let members = signed.list.devices.len();
-            let owner_fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
-            json!({"founder": founder, "role": role, "members": members, "epoch": signed.list.epoch, "owner_fingerprint": owner_fingerprint})
+        let mesh = view.as_ref().map(|view| {
+            let founder: Option<String> = view.founder().map(|member| member.name.clone());
+            let owner_fingerprint = pair::owner_fingerprint(&view.owner);
+            json!({"founder": founder, "role": role, "members": view.members.len(), "epoch": view.serial, "owner_fingerprint": owner_fingerprint})
         });
         crate::say(&json!({
-            "v": 1, "folder": home.dir.display().to_string(), "id": id, "mesh": mesh,
-            "settings": signed.is_some().then(|| super::rights::status_json(&home)),
+            "v": 1, "folder": home.dir.display().to_string(), "id": id, "dial": dial, "mesh": mesh,
+            "settings": view.is_some().then(|| super::rights::status_json(&home)),
             "keys": custody.as_ref().map(|(word, sentence)| json!({"in": word, "text": sentence})),
             "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
-            "relay": conf.relay, "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
-            "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port})),
+            "relay": conf.relay, "relay_state": relay.json(), "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
+            "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port, "lets_nobody_in": l.lets_in.trouble()})),
             "firewall": listener::firewall_json(store),
             "storage": storage, "logs": logs,
         }).to_string());
@@ -900,29 +898,35 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         Some(id) => crate::say(&format!("id of this machine:  {id}")),
         None => crate::say("id of this machine:  none yet (made by the first `mesh serve` or `join`)"),
     }
+    if let Some(dial) = &dial {
+        crate::say(&format!("dialed at:           {dial}"));
+    }
     if let Some((_, sentence)) = &custody {
         crate::say(&format!("key of this machine: {sentence}"));
     }
-    match &signed {
-        Some(signed) => {
-            let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
+    match &view {
+        Some(view) => {
+            let founder = view.founder().map_or("?".to_string(), |member| member.name.clone());
             let role = if founder_here { "holds the owner key" } else { "is a member" };
             crate::say(&format!(
                 "network:             the owner key is on {founder}, this machine {role}; {} members, epoch {}, owner fingerprint {}",
-                signed.list.devices.len(),
-                signed.list.epoch,
-                pair::owner_fingerprint(&signed.list.owner_keys)
+                view.members.len(),
+                view.serial,
+                pair::owner_fingerprint(&view.owner)
             ));
         }
         None => crate::say("network:             none (`azci network create NAME` makes one, `azci join NAME` asks to join one)"),
     }
-    if signed.is_some() {
+    if view.is_some() {
         for line in super::rights::status_lines(&home) {
             crate::say(&format!("settings:            {line}"));
         }
     }
     crate::say(&format!("disk maximum:        {} MiB, from {source} (floor {} MiB, ceiling {} percent of the disk)", limit >> 20, settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
     crate::say(&format!("relay:               {}", conf.relay.clone().unwrap_or_else(|| "none (local network only)".to_string())));
+    if let Some(text) = relay.text() {
+        crate::say(&format!("                     {text}"));
+    }
     crate::say(&format!("requests stay open:  {} minutes", conf.request_minutes()));
     crate::say(&format!("listener port:       UDP {}", conf.listener_port()));
     let list = |value: &Value| value.as_array().map_or_else(String::new, |items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
@@ -1025,14 +1029,14 @@ fn publish_release(file: &str, version: Option<String>, target: Option<String>, 
 /// `azci update --apply`: asks every member, takes the newest release for this machine that is newer than this program, checks it and swaps.
 fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let home = Home::open()?;
-    let Some(signed) = devices::load(&home)? else {
+    let Some((_, list)) = members::load(&home)? else {
         return crate::update_host::take(store, json_out);
     };
-    let pinned = signed.list.owner_keys.clone();
+    let owner = list.owner;
     let identity = keys::load_or_create(&home)?;
     let (mine, current) = (release::target(), env!("CARGO_PKG_VERSION"));
     let exe = std::env::current_exe().and_then(std::fs::canonicalize).map_err(s)?;
-    let targets = client::targets(&home, &identity.id_hex())?;
+    let targets = client::targets(&home, &identity.id())?;
     if targets.is_empty() {
         return crate::update_host::take(store, json_out);
     }
@@ -1044,6 +1048,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let kinds = crate::artifact::release_kinds(mine, &baselines);
     let (got, notes) = rt.block_on(async {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+        let caller = Caller::new(&bound.endpoint, &home, &identity)?;
         let blob_store = BlobStore::open(home.blobs_dir())?;
         let mut got: Option<(release::Release, Value, String, std::path::PathBuf)> = None;
         let mut notes: Vec<String> = Vec::new();
@@ -1054,13 +1059,11 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
             let mut offers: Vec<(release::Release, (Value, usize))> = Vec::new();
             for (index, target) in targets.iter().enumerate() {
                 let asked = async {
-                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
-                    let Some(envelope) = client::ask_release(&conn, kind).await? else {
-                        conn.close(0u32.into(), b"none");
-                        return Ok::<_, String>(None);
-                    };
-                    let found = release::Release::open(&envelope, &pinned)?;
-                    conn.close(0u32.into(), b"done");
+                    let link = caller.call(target).await?;
+                    let told = client::ask_release(&link, kind).await;
+                    link.close();
+                    let Some(envelope) = told? else { return Ok::<_, String>(None) };
+                    let found = release::Release::open(&envelope, &owner)?;
                     Ok(Some((found, envelope)))
                 }
                 .await;
@@ -1073,10 +1076,10 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
             for (found, (envelope, index)) in release::newest_first(offers) {
                 let target = &targets[index];
                 let fetched = async {
-                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
-                    client::fetch_release(&conn, &blob_store, &found).await?;
-                    conn.close(0u32.into(), b"done");
-                    Ok::<_, String>(())
+                    let link = caller.call(target).await?;
+                    let fetched = client::fetch_release(&link, &blob_store, &found).await;
+                    link.close();
+                    fetched
                 }
                 .await;
                 if let Err(why) = fetched {
@@ -1143,7 +1146,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
 /// `azci status --node NAME` for a member of the mesh: how it is, from the box itself.
 pub fn member_status(store: &Store, name: &str) -> Result<u8, String> {
     let Some(view) = view(store)? else {
-        return Err("this machine is in no network: `azci network create NAME` on the first machine, `azci join NAME` on the others".to_string());
+        return Err(client::NO_NETWORK.to_string());
     };
     let machines: Vec<Value> = view.machines.iter().filter(|m| m.get("name").and_then(Value::as_str) == Some(name)).cloned().collect();
     if machines.is_empty() {

@@ -309,6 +309,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Runs => crate::ws_runs_ui::page(m, app),
         View::Stores => crate::ws_secrets_ui::page(m, app),
         View::Times => crate::ws_host_times::page(m, app),
+        View::CiJobs => crate::ws_ci_ui::page(m, app),
         View::Pages | View::PagesVms | View::Links => crate::ws_host_pages::page(m, app),
         View::SiteVisitors | View::SiteLoad | View::SiteMonitor | View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys => crate::ws_host_site::page(m, app),
         View::Requests => crate::ws_host_requests::page(&m.ws, app),

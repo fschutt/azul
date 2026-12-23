@@ -246,6 +246,7 @@ mod upload_paths;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
+pub mod workflows_view;
 mod yaml_read;
 
 use std::{
@@ -477,6 +478,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 say(&format!("runs on: {}{}", record.node, record.job.map_or(String::new(), |code| format!(" (job {code} there)"))));
                 if !record.note.is_empty() {
                     say(&format!("note: {}", record.note));
+                }
+                if let Some(late) = record.late {
+                    say(&late.line(&record.node));
                 }
                 if let Some(how) = remote::box_says(&store, &job) {
                     say(&format!("the box says: {how}"));

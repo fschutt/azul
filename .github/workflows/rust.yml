@@ -1484,12 +1484,12 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azlin-azproxy-server-tests.txt
 
       # AzCI as a node runs it: the command line only, without azul (`--no-default-features`), with the database of
-      # a run's measurements (`metrics-db`) and the test hooks (the keyring in a file). The e2e-dll profile is the
+      # a run's measurements (`metrics-db`), the network of its machines (`mesh`) and the test hooks (the keyring in a file). The e2e-dll profile is the
       # one the proofs of the tool ran in.
       - name: Run azlin-azci tests (the command line build)
         run: |
           set -o pipefail
-          cargo test --profile e2e-dll -p azlin-azci --no-default-features --features test-hooks,metrics-db \
+          cargo test --profile e2e-dll -p azlin-azci --no-default-features --features test-hooks,metrics-db,mesh \
             --no-fail-fast 2>&1 | tee azlin-azci-headless-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-azci-headless-tests.txt
 

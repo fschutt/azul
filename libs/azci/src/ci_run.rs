@@ -15,7 +15,7 @@
 //! end, and the exit code of each end, is said in `end.rs`.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt,
     fs::{self, File},
     io::{BufRead, BufReader, Read},
@@ -37,7 +37,7 @@ use crate::{
     ci_cache::{self, Memory},
     ci_pages, ci_secrets, own_lane,
     dircache::Listing,
-    end::{self, Basis, Cause, Judged, Left, Part, Standing, Verdict},
+    end::{self, Basis, Cause, Judged, Left, Part, Silent, Standing, Verdict},
     job::{Code, Status, Store},
     job_run::{self, Act},
     refusal::Refusal,
@@ -191,7 +191,7 @@ pub fn first_blocker(verdict: &JobVerdict) -> String {
 /// The reason of a job whose own `if:` leaves it out.
 static NOT_FOR_THE_EVENT: &str = "its `if:` is false for this event";
 /// Whether a step only sends something out and does not run here: it needs no tool, no secret and no host.
-fn stays_out(act: &Act, listing: &Listing) -> bool {
+pub(crate) fn stays_out(act: &Act, listing: &Listing) -> bool {
     match act {
         Act::LeftOut(cause, _) => cause.sends(),
         // azci answers for GitHub: the step runs
@@ -411,13 +411,26 @@ impl Done {
     }
 }
 
-/// What the node had to do with the end of a job that has no result of its own.
+/// What the node had to do with the end of a job that has no result of its own. Only a job that never began goes to a machine again: every other one waits for
+/// a person who starts it again.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
 pub enum Fault {
     /// The job never began there (the node is full, its disk is low): it goes to a node again, and that does not count as a try.
     TurnedAway(String),
-    /// The node went away with the job, or its answer cannot be used: the job runs once more, on another node.
+    /// The job began there, and its end cannot be used: the node lost it, stopped it, or gave an answer that does not hold.
     Lost(String),
+    /// The job began there or may have begun, and the node has not answered for a while.
+    StoppedAnswering(Silent),
+}
+
+impl Fault {
+    pub fn text(&self) -> String {
+        match self {
+            Fault::TurnedAway(why) | Fault::Lost(why) => why.clone(),
+            Fault::StoppedAnswering(silent) => silent.text(),
+        }
+    }
 }
 
 /// A job that has been started.
@@ -610,10 +623,7 @@ pub fn chains(entries: &[Entry]) -> Vec<usize> {
 /// What happened to a job before the try that counts.
 #[derive(Default)]
 struct Tries {
-    /// The nodes that lost it: it does not go there again.
-    avoid: Vec<usize>,
-    /// How it was lost the first time. A job is lost once at most: the second time it has failed.
-    lost: Option<String>,
+    /// How often a node turned it away.
     turns: u32,
     /// The memory was asked for it.
     asked: bool,
@@ -624,8 +634,8 @@ struct Tries {
 /// [`drive_with`] with its limits named: the wait for a node that opens, the wait before a node that turned a job away is asked again,
 /// and the jobs at one time.
 ///
-/// Every job ends in exactly one [`Done`], and the only way to `Passed` is a `Running` that says so without a fault. A job whose node
-/// was lost starts once more on another node; the first try is given up before the second starts, and nothing it says later is heard.
+/// Every job ends in exactly one [`Done`], and the only way to `Passed` is a `Running` that says so without a fault. A job that a node turned
+/// away goes to a node again. A job that began, or may have begun, never starts a second time by itself: a person starts it again.
 pub fn drive_patient(
     entries: &[Entry],
     nodes: &mut [Node],
@@ -659,9 +669,6 @@ pub fn drive_patient(
             done.node = name.clone();
             state[at] = match fault {
                 None => {
-                    if let Some(first) = &tries[at].lost {
-                        done.note = [done.note.as_str(), &format!("(second try: {first})")].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                    }
                     // what GitHub or a host answered can be another thing the next time
                     if use_memory && done.end.may_be_remembered() && done.without.is_empty() && !done.basis.asked {
                         memory.remember(&name, &entries[at], &done);
@@ -679,18 +686,12 @@ pub fn drive_patient(
                     }
                 }
                 Some(Fault::Lost(why)) => {
-                    let said = format!("{name}: {why}");
-                    match tries[at].lost.take() {
-                        Some(first) => {
-                            done.end = Final::Lost(format!("two machines lost it: {first}; {said}"));
-                            State::Done(done)
-                        }
-                        None => {
-                            tries[at].lost = Some(said);
-                            tries[at].avoid.push(node);
-                            State::Waiting
-                        }
-                    }
+                    done.end = Final::Lost(format!("{name}: {why}. The job had begun there and is not started again by itself"));
+                    State::Done(done)
+                }
+                Some(Fault::StoppedAnswering(silent)) => {
+                    done.end = Final::StoppedAnswering(silent);
+                    State::Done(done)
                 }
             };
         }
@@ -728,19 +729,14 @@ pub fn drive_patient(
                 }
             }
             let (mut able, mut refused) = (Vec::new(), Vec::new());
-            for k in (0..nodes.len()).filter(|k| !tries[at].avoid.contains(k)) {
-                match nodes[k].launcher.takes(&entries[at]) {
+            for (k, node) in nodes.iter().enumerate() {
+                match node.launcher.takes(&entries[at]) {
                     Ok(()) => able.push(k),
-                    Err(why) => refused.push(format!("{}: {why}", nodes[k].name)),
+                    Err(why) => refused.push(format!("{}: {why}", node.name)),
                 }
             }
             if able.is_empty() {
-                let end = match &tries[at].lost {
-                    Some(why) if refused.is_empty() => Final::Lost(format!("{why}; no other machine takes it")),
-                    Some(why) => Final::Lost(format!("{why}; no other machine takes it: {}", refused.join("; "))),
-                    None => Final::Blocked(format!("no machine takes it: {}", refused.join("; "))),
-                };
-                state[at] = State::Done(Done::without_running(end));
+                state[at] = State::Done(Done::without_running(Final::Blocked(format!("no machine takes it: {}", refused.join("; ")))));
                 moved = true;
                 continue;
             }
@@ -770,11 +766,7 @@ pub fn drive_patient(
                     continue;
                 }
                 let why = format!("no machine took a job for {}: {}", clock(patience.as_secs()), shut.join("; "));
-                let end = match &tries[at].lost {
-                    Some(first) => Final::Lost(format!("{first}; {why}")),
-                    None => Final::Blocked(why),
-                };
-                state[at] = State::Done(Done::without_running(end));
+                state[at] = State::Done(Done::without_running(Final::Blocked(why)));
                 moved = true;
                 continue;
             }
@@ -855,6 +847,7 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
             Final::Unchanged(since) => vec![format!("unchanged since run {since}{node}"), done.basis.text()],
             Final::Partly(_) => vec![done.end.reason(), log, done.basis.text(), done.note.clone(), cache],
             Final::Failed(why) | Final::TimedOut(why) | Final::Lost(why) | Final::Blocked(why) => vec![why.clone(), log, done.note.clone(), cache],
+            Final::StoppedAnswering(_) => vec![done.end.reason(), log, done.note.clone(), cache],
             Final::Cancelled => vec![log],
             Final::Skipped(why) | Final::LeftOut(_, why) => vec![why.clone()],
         };
@@ -905,20 +898,36 @@ pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], ve
 /// The version of the summary of a run.
 const SUMMARY: u64 = 2;
 
+/// A job as the others wait for it.
+pub struct Waits<'a> {
+    pub id: &'a str,
+    pub needs: &'a [String],
+    pub always: bool,
+}
+
 /// What becomes of each job once the jobs it needs are counted: a job goes the way of the first one that it needs and that does not run.
 pub fn effective(entries: &[Entry]) -> Vec<Fate> {
-    let mut fates: Vec<Fate> = entries.iter().map(|e| e.fate.clone()).collect();
+    let waits: Vec<Waits<'_>> = entries.iter().map(|e| Waits { id: &e.id, needs: &e.needs, always: e.always }).collect();
+    settled(&waits, entries.iter().map(|e| e.fate.clone()).collect())
+}
+
+/// [`effective`] for the jobs `waits`, whose fates alone are `fates`.
+pub fn settled(waits: &[Waits<'_>], mut fates: Vec<Fate>) -> Vec<Fate> {
+    let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+    for (at, job) in waits.iter().enumerate() {
+        places.entry(job.id).or_insert(at);
+    }
     loop {
         let mut changed = false;
-        for at in 0..entries.len() {
+        for (at, job) in waits.iter().enumerate() {
             if fates[at] != Fate::Run {
                 continue;
             }
-            for need in &entries[at].needs {
-                let broken = match entries.iter().position(|e| e.id == *need).map(|i| &fates[i]) {
+            for need in job.needs {
+                let broken = match places.get(need.as_str()).map(|i| &fates[*i]) {
                     None => Some(Fate::Block(format!("it needs {need}, which is not in this run"))),
                     Some(Fate::Run) => None,
-                    Some(Fate::Skip(_) | Fate::LeaveOut(..) | Fate::Block(_)) if entries[at].always => None,
+                    Some(Fate::Skip(_) | Fate::LeaveOut(..) | Fate::Block(_)) if job.always => None,
                     Some(Fate::Skip(_)) => Some(Fate::Skip(format!("it needs {need}, which was skipped"))),
                     Some(Fate::LeaveOut(..)) => Some(Fate::LeaveOut(Cause::NeedsLeftOut, format!("it needs {need}, which was left out"))),
                     Some(Fate::Block(_)) => Some(Fate::Block(format!("it needs {need}, which could not run"))),
@@ -1293,6 +1302,53 @@ pub fn note_place(dir: &Path, id: &str, node: &str) -> Result<(), String> {
     crate::fsio::write_whole(&dir.join(format!("{}.on", slug(id))), json!({"id": id, "node": node}).to_string())
 }
 
+/// The name of this machine in the notes of a run. No other machine of the network can have it.
+const HERE: &str = "here";
+
+/// Whether a job of a run was given to another machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WentAway {
+    /// Every job that started did so on this machine.
+    NoJob,
+    /// This one was given to this machine, and it may have begun there.
+    Job { id: String, machine: String },
+    /// The notes of the run cannot be read, and why.
+    NotKnown(String),
+}
+
+impl WentAway {
+    /// What follows after "azci ended before the run": empty when no job is on another machine.
+    pub fn text(&self) -> String {
+        match self {
+            WentAway::NoJob => String::new(),
+            WentAway::Job { id, machine } => format!(", and its job {id} may have begun on {machine}"),
+            WentAway::NotKnown(why) => format!(", and whether a job of it began on another machine is not known ({why})"),
+        }
+    }
+}
+
+/// Whether a job of the run in `dir` was given to another machine ([`note_place`]). One that every machine turned away counts too when the run ended
+/// before it found another place for it.
+pub fn went_away(dir: &Path) -> WentAway {
+    let read = || -> Result<Vec<PathBuf>, std::io::Error> { fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path())).collect() };
+    let mut notes = match read() {
+        Ok(files) => files,
+        Err(why) => return WentAway::NotKnown(why.to_string()),
+    };
+    notes.retain(|file| file.extension().is_some_and(|end| end == "on"));
+    notes.sort();
+    let mut found = WentAway::NoJob;
+    for file in notes {
+        let place: Value = serde_json::from_str(&read_capped(&file, 4096)).unwrap_or(Value::Null);
+        match (place["id"].as_str(), place["node"].as_str()) {
+            (Some(_), Some(HERE)) => {}
+            (Some(id), Some(machine)) => return WentAway::Job { id: plain(id), machine: plain(machine) },
+            (None, _) | (_, None) => found = WentAway::NotKnown(format!("{} cannot be read", file.display())),
+        }
+    }
+    found
+}
+
 impl Launcher for Spawner {
     fn takes(&self, entry: &Entry) -> Result<(), NotHere> {
         self.judge.here(&entry.file, &entry.key, &self.root)?;
@@ -1324,7 +1380,7 @@ impl Launcher for Spawner {
         let (log, report) = (create("log")?, create("json")?);
         let code = self.dir.join(format!("{name}.code"));
         let _ = fs::remove_file(&code);
-        note_place(&self.dir, &entry.id, "here")?;
+        note_place(&self.dir, &entry.id, HERE)?;
         let secrets = self.secrets.pack_for(entry);
         let ran: Vec<String> = needed.iter().map(|need| name_in_file(entry, need).to_string()).collect();
         let given: Vec<(String, PathBuf)> = ran.iter().cloned().zip(needed.iter().map(|need| self.art(need))).filter(|(_, dir)| dir.is_dir()).collect();
@@ -1609,33 +1665,81 @@ fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &st
     // said before anything starts
     Event::from_args(Some("workflow_dispatch"), &list)?;
     let (run, dir) = new_run(store)?;
-    let failed = |e: std::io::Error| format!("the run {run}: {e}");
-    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).map_err(failed)?;
-    let log = crate::private::create(&dir.join("dispatch.log")).map_err(failed)?;
+    crate::private::write(&dir.join(INPUTS_FILE), json!(list).to_string()).map_err(|e| format!("the run {run}: {e}"))?;
     // the worktree of this run goes when this run ends: the new one starts in the repository itself
     let root = &main_worktree(root);
+    let branch = crate::github::ref_name(reference);
+    let more = json!({"event_name": "workflow_dispatch"});
+    let env = [("AZCI_HOME", store.root.clone().into_os_string()), (crate::door_guest::DEPTH, depth.to_string().into()), (FAMILY, family.unwrap_or(&run.to_string()).into())];
+    launch(exe, root, file, (run, &dir), Some(branch.trim_start_matches("refs/remotes/origin/")), more, &["--ref", reference], &env, Patience::HalfAMinute)
+}
+
+/// How long the start of a run is waited for. Before its plan a run fetches what this computer does not have yet: the engine, the list of the tools.
+#[derive(Clone, Copy)]
+enum Patience {
+    /// The job that asked goes on; what is not known by then is taken for begun.
+    HalfAMinute,
+    /// Until it has a plan or has ended.
+    WhileItLives,
+}
+
+/// Starts `exe run FILE` in the repository `root`, as a person at this computer types it, and does not wait for its end. The answer is the code
+/// of the run, once it has a plan.
+///
+/// # Errors
+///
+/// The run did not start, and what it said.
+pub fn start_file(exe: &Path, store: &Store, root: &Path, file: &str) -> Result<String, String> {
+    let (run, dir) = new_run(store)?;
+    // the run starts in the repository: a store that is not named in full would be another one there
+    let home = std::path::absolute(&store.root).map_err(|e| crate::fsio::io_error(&store.root, &e))?;
+    launch(exe, root, file, (run, &dir), None, json!({}), &[], &[("AZCI_HOME", home.into_os_string())], Patience::WhileItLives)
+}
+
+/// Starts `exe run FILE` for the run whose folder is made already, and waits with `patience` until it has a plan.
+#[allow(clippy::too_many_arguments)]
+fn launch(exe: &Path, root: &Path, file: &str, (run, dir): (Code, &Path), branch: Option<&str>, more: Value, args: &[&str], env: &[(&str, std::ffi::OsString)], patience: Patience) -> Result<String, String> {
+    let failed = |e: std::io::Error| format!("the run {run}: {e}");
+    let log = crate::private::create(&dir.join("dispatch.log")).map_err(failed)?;
     // whoever looks for the run finds it from now on
-    let about = json!({"origin": crate::github::origin(root), "event_name": "workflow_dispatch", "files": [file], "name": job_run::workflow_name(&root.join(file).display().to_string()), "starting": true});
-    crate::runs_view::note_run(&dir, file, root, Some(&crate::github::ref_name(reference)).map(|name| name.trim_start_matches("refs/remotes/origin/")), &[], about);
-    let begun = || crate::runs_view::about(&dir)["starting"] != true;
+    let mut about = json!({"origin": crate::github::origin(root), "files": [file], "name": job_run::workflow_name(&root.join(file).display().to_string()), "starting": true});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        about[key] = value.clone();
+    }
+    crate::runs_view::note_run(dir, file, root, branch, &[], about);
+    // a note that cannot be read says nothing
+    let begun = || {
+        let about = crate::runs_view::about(dir);
+        about.is_object() && about["starting"] != true
+    };
     let mut command = Command::new(exe);
     // the file first: by it `azci run` knows a run of workflows from a job of one command
-    command.args(["run", file, "--run", &run.to_string(), "--ref", reference]);
+    command.args(["run", file, "--run", &run.to_string()]).args(args);
     // what this process knows of its own run is not about the new one
     for (name, _) in crate::environment::variables() {
         if name.starts_with("GITHUB_") || name.starts_with("AZCI_CI_") || name == crate::github::EVENT_FILE || name == crate::sched::JOBSERVER_VARIABLE || name == crate::stats::READY_VARIABLE {
             command.env_remove(&name);
         }
     }
-    command.env("AZCI_HOME", &store.root).env(crate::door_guest::DEPTH, depth.to_string()).env(FAMILY, family.unwrap_or(&run.to_string())).current_dir(root).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
+    command.envs(env.iter().map(|(name, value)| (name, value))).current_dir(root).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(failed)?;
+    // no console window of its own beside the window that started it
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let mut child = command.spawn().map_err(|e| {
+        crate::runs_view::forget(dir);
+        format!("{}: {e}", exe.display())
+    })?;
     // a run that ends before it has a plan did not start, and nobody is told that it did
     let began = Instant::now();
-    while !begun() && began.elapsed() < Duration::from_secs(30) {
+    let waits = || match patience {
+        Patience::HalfAMinute => began.elapsed() < Duration::from_secs(30),
+        Patience::WhileItLives => true,
+    };
+    while !begun() && waits() {
         if child.try_wait().map_err(failed)?.is_some() && !begun() {
-            crate::runs_view::forget(&dir);
+            crate::runs_view::forget(dir);
             let log = read_capped(&dir.join("dispatch.log"), 1 << 20);
             let why = log.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or("it said nothing");
             return Err(format!("the run {run} did not start: {}", plain(&crate::textfmt::cut(why, 300))));
@@ -2168,6 +2272,9 @@ fn about_event(event: Option<&Event>, at: Option<&RunRef>) -> String {
 
 /// The file that the process of a run holds locked.
 const LOCK: &str = "run.lock";
+/// The mark in the folder of a run whose process ended before it wrote a summary. The watcher that started the run puts it there, together with
+/// `cancelled`: no job of the run starts any more.
+pub const DIED: &str = "died";
 
 /// How many jobs a machine of the network takes at once. One that has not answered yet gets one place until it does.
 fn places_of(member: &ci_remote::Member) -> usize {
@@ -2235,10 +2342,13 @@ pub fn run_state(dir: &Path) -> RunState {
         Err(_) => None,
         Ok(text) => Some(serde_json::from_str::<Value>(&text).ok().filter(|doc| doc["jobs"].is_array())),
     };
+    let of = |found: Option<Value>| found.map_or(RunState::Lost, RunState::Done);
+    if dir.join(DIED).exists() {
+        return summary().map_or(RunState::Lost, of);
+    }
     if dir.join("cancelled").exists() {
         return RunState::Cancelled(summary().flatten().unwrap_or(Value::Null));
     }
-    let of = |found: Option<Value>| found.map_or(RunState::Lost, RunState::Done);
     if let Some(found) = summary() {
         return of(found);
     }
@@ -2330,7 +2440,7 @@ pub fn status_text(store: &Store, run: Option<Code>) -> Result<String, String> {
         match run_state(dir) {
             RunState::Done(doc) => (end::of_run(&doc).map_or_else(|why| format!("{} ({why})", Standing::Lost.word()), |verdict| verdict.word().to_string()), doc),
             RunState::Cancelled(doc) => (Standing::Cancelled.word().to_string(), doc),
-            RunState::Lost => (format!("{} (the azci that drove it ended without a summary)", Standing::Lost.word()), Value::Null),
+            RunState::Lost => (format!("{} (the azci that drove it ended without a summary{})", Standing::Lost.word(), went_away(dir).text()), Value::Null),
             RunState::Running => (Standing::Running.word().to_string(), Value::Null),
         }
     };

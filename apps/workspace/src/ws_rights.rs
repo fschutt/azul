@@ -85,8 +85,8 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Move(_) => servers(ANY),
         Act::Buy(act) => buy(act),
         Act::Secrets(act) => secrets(act),
-        // the runs of this computer: whoever sits at it started them, as `azci cancel` asks for no role
-        Act::Runs(_) | Act::Times(_) => Need::Person,
+        // the runs and the files of this computer: whoever sits at it started them, as `azci cancel` asks for no role
+        Act::Runs(_) | Act::Ci(_) | Act::Times(_) => Need::Person,
         // the keys of this computer, for the one who has them
         Act::Recovery(_) => Need::Person,
         Act::Team(act) => team(act),

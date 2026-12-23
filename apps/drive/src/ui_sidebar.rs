@@ -645,6 +645,7 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: SideAc
         SideAction::Rotate(drive_id) => crate::encryption::ask_rotate(s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::RecoveryLockdown(drive_id) => {
+            crate::add_flow::read_cards(info, app, s, &drive_id);
             crate::encryption::ask_recovery_lockdown(s, &drive_id);
         }
         SideAction::Sync(drive_id, what) => {
@@ -656,6 +657,7 @@ fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: SideAc
         SideAction::Links(drive_id) => crate::links::open_mine(info, app, s, &drive_id),
         #[cfg(feature = "encryption")]
         SideAction::ContactsRecover(drive_id) => {
+            crate::add_flow::read_cards(info, app, s, &drive_id);
             crate::recovery_contacts::ask_recover(info, app, s, &drive_id, false);
         }
     }

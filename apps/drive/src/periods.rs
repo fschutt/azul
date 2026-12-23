@@ -199,8 +199,12 @@ pub(crate) fn store_through(
 /// resolver chooses ([`azcloud_kit::azlin_target`], X-DELTA-AZDRIVE-KEYS-9: it was this function's own
 /// reading of the entry's `account_url`, a file any process of the user can write). A pair, for the
 /// callers that look at the drive's id and the address one after the other. `None` for every other
-/// drive, and for one with no server to name.
+/// drive, and for one with no server to name. The server of a drive of another storage operator is named by its operator
+/// ([`crate::way`]).
 pub(crate) fn azlin_drive(entry: &DriveEntry, fallback: Option<&str>) -> Option<(String, String)> {
+    if let (Some(operator), Some(drive_id)) = (entry.operator(), entry.azlin()) {
+        return Some((drive_id.to_string(), crate::way::place_of(operator)));
+    }
     azcloud_kit::azlin_target(entry, fallback).map(|target| (target.drive_id, target.token_url))
 }
 
@@ -477,23 +481,25 @@ struct LockdownRef {
 /// F12 ("the recovery code always wins"): the cancel asks for the recovery code, whose key
 /// signs it ([`crate::encryption::ask_cancel_lockdown`]); this computer's drive token alone
 /// cancels nothing.
-extern "C" fn on_cancel_lockdown(mut data: RefAny, _info: CallbackInfo) -> Update {
+#[cfg_attr(not(feature = "encryption"), allow(unused_variables, unused_mut))]
+extern "C" fn on_cancel_lockdown(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, drive_id)) = data
         .downcast_ref::<LockdownRef>()
         .map(|r| (r.app.clone(), r.drive_id.clone()))
     else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut s) = app.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
     #[cfg(feature = "encryption")]
-    crate::encryption::ask_cancel_lockdown(&mut s, &drive_id);
-    #[cfg(not(feature = "encryption"))]
     {
-        let _ = drive_id;
-        s.error(Text::key("azdrive-lockdown-needs-encryption"));
+        crate::add_flow::read_cards(&mut info, &handle, &mut s, &drive_id);
+        crate::encryption::ask_cancel_lockdown(&mut s, &drive_id);
     }
+    #[cfg(not(feature = "encryption"))]
+    s.error(Text::key("azdrive-lockdown-needs-encryption"));
     Update::RefreshDom
 }
 

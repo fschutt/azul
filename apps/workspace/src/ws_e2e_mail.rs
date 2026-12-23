@@ -58,7 +58,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 31] = [
+static SCENES: &[&str] = &[
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",

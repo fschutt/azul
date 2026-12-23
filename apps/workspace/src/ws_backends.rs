@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use azci::workflows_view::Sources;
 use azworkspace_core::{
     connect::ConnectBackend,
     connect_fake::FakeConnect,
@@ -19,7 +20,7 @@ use azworkspace_core::{
     fleet_fake::FakeFleet,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
-    mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError},
+    mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError, Removed},
     mesh_fake::FakeMesh,
     networks::NetworkSync,
     ssh::SshTransport,
@@ -53,6 +54,8 @@ pub(crate) struct Backends {
     pub(crate) runs: Arc<dyn RunsBackend>,
     /// What the jobs of the runners cost: the sums of azci on this computer.
     pub(crate) times: Arc<dyn crate::ws_times::TimesBackend>,
+    /// Where the check of a workflow takes the list of the tools and the actions of others from.
+    pub(crate) ci: Sources,
 }
 
 impl Backends {
@@ -72,18 +75,19 @@ impl Backends {
             site: Arc::new(crate::ws_site_backend::AzproxySite(azproxy())),
             runs: Arc::new(AzciRuns::of_this_computer()),
             times: Arc::new(crate::ws_times::AzciTimes(crate::ws_mesh_real::store_root())),
+            ci: Sources::Asked,
         }
     }
 
     /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
     #[cfg(test)]
     pub(crate) fn unbuilt() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt), times: Arc::new(crate::ws_times::AzciTimes(None)) }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt), times: Arc::new(crate::ws_times::AzciTimes(None)), ci: Sources::Kept }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)), ci: Sources::Kept }
     }
 }
 
@@ -182,7 +186,7 @@ impl MeshBackend for Unbuilt {
         Err(MeshError::NotBuilt(MESH))
     }
 
-    fn remove(&self, _name: &str, _kind: MachineKind) -> Result<(), MeshError> {
+    fn remove(&self, _name: &str, _kind: MachineKind) -> Result<Removed, MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 }

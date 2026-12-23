@@ -64,7 +64,7 @@ fn waits(job: &WsJob) -> Waits {
     match job {
         WsJob::Login(job) => Waits::UntilStopped(job.stop.clone()),
         WsJob::Account(job) => Waits::UntilStopped(job.stop().clone()),
-        WsJob::Save { .. } | WsJob::Monitor(_) | WsJob::Runs(_) | WsJob::Team(_) => Waits::Not,
+        WsJob::Save { .. } | WsJob::Monitor(_) | WsJob::Runs(_) | WsJob::Team(_) | WsJob::Ci(_) => Waits::Not,
         WsJob::File(job) if job.is_quiet() => Waits::Not,
         WsJob::File(_)
         | WsJob::Discover { .. }

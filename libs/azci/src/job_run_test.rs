@@ -450,6 +450,9 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
 #[test]
 fn patterns_with_a_star_and_the_reasons_of_failures() {
     assert!(glob_match("e2e-shard-*", "e2e-shard-3") && glob_match("*", "") && glob_match("a*c*e", "abcde"));
+    assert!(glob_match("a*b*c", "abbbxc") && !glob_match("*ab*ab", "abxa") && glob_match("**", "ü") && glob_match("*ü*", "für"));
+    // a pattern of a stranger's file ends, and does not end the program
+    assert!(!glob_match(&format!("{}b", "*a".repeat(50_000)), &"a".repeat(3_000)));
     assert!(!glob_match("e2e-*", "other") && !glob_match("a*c", "abd") && glob_match("exact", "exact") && !glob_match("exact", "exactly"));
     let lines = |l: &str| vec![l.to_string()];
     assert_eq!(reason_of_failure(&lines("bash: line 3: git: command not found"), Place::Guest), "the program git is not in the guest");
@@ -1993,4 +1996,18 @@ fn sudo_in_a_guest_runs_what_follows() {
         assert_eq!(run(script), (Some(0), says.to_string()), "{script}");
     }
     assert_eq!(run("sudo false").0, Some(1));
+}
+
+#[test]
+fn a_job_whose_steps_would_fill_the_memory_is_refused() {
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-large-steps-{}", std::process::id())));
+    fs::create_dir_all(top.join("large")).unwrap();
+    fs::write(top.join("large/action.yml"), format!("runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: 'echo {}'\n", "x".repeat(200_000))).unwrap();
+    let planned = |uses: usize| {
+        let text = format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n{}", "      - uses: ./large\n".repeat(uses));
+        let workflow = workflow::read(&text, "t.yml", &ReadOptions { root: Some(top.to_path_buf()), ..ReadOptions::default() }).unwrap();
+        plan(&workflow, &workflow.jobs[0], Unknown::Skip, &top).map(|plan| plan.steps.len())
+    };
+    assert_eq!(planned(2), Ok(4));
+    assert!(planned(200).unwrap_err().contains("too large"));
 }

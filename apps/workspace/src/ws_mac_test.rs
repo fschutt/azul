@@ -9,7 +9,7 @@ use std::{
 
 use azul::prelude::{Dom, RefAny};
 use azul_storage::{
-    keyring::{GatedKeyring, KeyringError, KeyringGate, KeyringStore},
+    keyring::{GatedKeyring, KeyringError, KeyringGate, KeyringStore, Remake},
     testing::TempDir,
 };
 use azworkspace_core::account::ACCOUNT_KEY_NAME;
@@ -54,6 +54,8 @@ struct State {
     /// An entry that goes, and an error is said all the same.
     complains: bool,
     questions: usize,
+    /// What another window does while the system stores a key once more.
+    meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// One service of the keychain.
@@ -95,6 +97,10 @@ impl Mac {
 
     pub(crate) fn complains(&self, complains: bool) {
         self.state().complains = complains;
+    }
+
+    pub(crate) fn meanwhile(&self, does: impl FnOnce() + Send + 'static) {
+        self.state().meanwhile = Some(Box::new(does));
     }
 
     /// The entry `key` is one of another build of the program from now on.
@@ -202,6 +208,15 @@ impl KeyringStore for Mac {
         }
         if self.state().complains {
             return Err(KeyringError::Failed(String::from("the note beside the key could not be removed")));
+        }
+        Ok(())
+    }
+
+    fn remake(&self, key: &str, _secret: &str, _how: Remake) -> Result<(), KeyringError> {
+        self.admits(key)?;
+        let does = self.state().meanwhile.take();
+        if let Some(does) = does {
+            does();
         }
         Ok(())
     }

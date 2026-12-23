@@ -50,8 +50,12 @@ fn files_below(root: &Path) -> Vec<String> {
         let Ok(read) = fs::read_dir(root.join(&folder)) else { continue };
         for entry in read.flatten() {
             let name = entry.file_name();
-            if SKIPPED_FOLDERS.iter().any(|s| name == **s) || out.len() >= MOST_FILES {
+            if SKIPPED_FOLDERS.iter().any(|s| name == **s) {
                 continue;
+            }
+            if out.len() >= MOST_FILES {
+                out.sort();
+                return out;
             }
             let relative = folder.join(&name);
             match entry.file_type() {
@@ -78,9 +82,34 @@ fn quoted_words(text: &str) -> Vec<String> {
     out
 }
 
+/// The longest pattern of `hashFiles`: a longer one matches nothing.
+const LONGEST_PATTERN: usize = 512;
+
 /// A pattern matches a name as `*` does; a pattern that starts with `**/` matches the files of the top folder too.
 fn matches_pattern(pattern: &str, name: &str) -> bool {
-    glob_match(pattern, name) || pattern.strip_prefix("**/").is_some_and(|rest| matches_pattern(rest, name))
+    let mut rest = Some(pattern).filter(|pattern| pattern.len() <= LONGEST_PATTERN);
+    while let Some(pattern) = rest {
+        if glob_match(pattern, name) {
+            return true;
+        }
+        rest = pattern.strip_prefix("**/");
+    }
+    false
+}
+
+/// The digest of a file, read in pieces: a file of any size goes through a small buffer.
+fn hex_of_file(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Hasher::new(HashAlg::Sha256);
+    let mut piece = vec![0; 64 << 10];
+    loop {
+        match std::io::Read::read(&mut file, &mut piece) {
+            Ok(0) => return Ok(azul_crypto::vectors::encode_hex(&hasher.finalize().bytes)),
+            Ok(read) => hasher.update(&piece[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// The files of a checkout, listed once, and the digests of `hashFiles` worked out from them: the jobs of a run read the same
@@ -97,6 +126,13 @@ pub struct Listing {
 impl Listing {
     pub fn new(root: &Path) -> Listing {
         Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false, gh: false, pages: false }
+    }
+
+    /// The files of a workflow that is in no repository: there are none.
+    pub fn none() -> Listing {
+        let listing = Listing::new(Path::new(""));
+        let _first = listing.files.set(Vec::new());
+        listing
     }
 
     /// For the jobs of a machine where azci answers for GitHub (`door.rs`): a step that writes there is one that runs.
@@ -134,11 +170,11 @@ impl Listing {
         let mut hasher = Hasher::new(HashAlg::Sha256);
         let mut any = false;
         for name in all.iter().filter(|name| patterns.iter().any(|p| matches_pattern(p, name))) {
-            let Ok(bytes) = fs::read(self.root.join(name)) else { continue };
+            let Ok(digest) = hex_of_file(&self.root.join(name)) else { continue };
             any = true;
             hasher.update(name.as_bytes());
             hasher.update(&[0]);
-            hasher.update(hex_of(&bytes).as_bytes());
+            hasher.update(digest.as_bytes());
         }
         let digest = if any { azul_crypto::vectors::encode_hex(&hasher.finalize().bytes) } else { String::new() };
         self.digests.borrow_mut().insert(patterns.to_vec(), digest.clone());

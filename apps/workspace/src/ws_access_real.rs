@@ -223,7 +223,8 @@ impl RealSystems {
     fn take_mesh(&self, take: &Take) -> Result<Taken, Off> {
         let before = self.mesh.machines().map_err(|e| mesh_off(&e))?;
         for machine in before.list.iter().filter(|m| take.items.iter().any(|i| m.whole_name().eq_ignore_ascii_case(&i.id))) {
-            self.mesh.remove(&machine.id, machine.kind).map_err(|e| mesh_off(&e))?;
+            // drop: the look below asks every machine again, and the ones that are silent then are the ones to name
+            let _ = self.mesh.remove(&machine.id, machine.kind).map_err(|e| mesh_off(&e))?;
         }
         // the look hands the new list to every member that answers; one that is silent has the old list and still takes the
         // removed machine
