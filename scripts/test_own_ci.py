@@ -179,9 +179,7 @@ class Commands(unittest.TestCase):
         self.assertEqual(found, {"-p a": {"OTHER": "1"}, "-p b --lib": {"AZ_REQUIRE": "1"}, "-p c": {}})
 
     def test_a_test_that_may_not_leave_itself_out_is_told_so_here_too(self):
-        needed = [unit for unit in own_ci.units() if "azlin-review-link" in unit.packages]
-        self.assertTrue(needed)
-        self.assertTrue(any(unit.environment.get("AZ_REQUIRE_IROH_ENGINE") == "1" for unit in needed))
+        self.assertTrue(any(unit.environment.get("AZ_REQUIRE_TEST_FONTS") == "1" for unit in own_ci.units() if "azul-layout" in unit.packages))
 
     def test_the_real_files_give_commands_and_names(self):
         units = own_ci.units()

@@ -5,6 +5,10 @@
 //!
 //! It needs two built programs, so it runs only where `scripts/ci/workspace_ci_secrets.sh` names them.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{path::PathBuf, process::Command};
 
 use azul_storage::testing::TempDir;
@@ -43,7 +47,7 @@ fn save(ws: &mut Ws, scope: ScopeKind, target: &str, value: &str) {
 #[test]
 fn a_secret_typed_into_the_window_reaches_a_job_of_azci_and_goes_when_it_is_deleted() {
     let (Ok(azci), Ok(program)) = (std::env::var("AZWORKSPACE_TEST_AZCI"), std::env::var("AZWORKSPACE_TEST_PROGRAM")) else {
-        eprintln!("not run: AZWORKSPACE_TEST_AZCI and AZWORKSPACE_TEST_PROGRAM name no programs");
+        leave_out(Needs::BuiltPrograms, "AZWORKSPACE_TEST_AZCI and AZWORKSPACE_TEST_PROGRAM name no programs");
         return;
     };
     let dir = TempDir::new("secrets-job");

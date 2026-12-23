@@ -20,5 +20,5 @@ case "$target" in /*)
 esac
 cargo test --locked -p azlin-workspace --lib a_secret_typed_into_the_window -- --nocapture | tee "$work/said.txt"
 # the test says so when it had no programs: that is no pass here
-if grep "not run:" "$work/said.txt"; then exit 1; fi
+if grep "LEFT OUT" "$work/said.txt"; then exit 1; fi
 grep -q "1 passed" "$work/said.txt"

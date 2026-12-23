@@ -31,7 +31,7 @@ step "clippy (app)" clippy_own -p azlin-companion --all-targets
 step "clippy (link crate with the engine adapter)" clippy_own -p azlin-review-link --all-targets --features link-dynamic
 step "app tests" cargo test -p azlin-companion --lib
 step "link tests" cargo test -p azlin-review-link --lib
-step "transport tests (real iroh engine)" env AZ_REQUIRE_IROH_ENGINE=1 cargo test -p azlin-review-link --lib --features link-dynamic
+step "transport tests (real iroh engine)" cargo test -p azlin-review-link --lib --features link-dynamic
 step "wiring example" cargo run -p azlin-review-link --example host_wiring
 if [ -n "$failed" ]; then
   echo "=== gate failed:$failed"

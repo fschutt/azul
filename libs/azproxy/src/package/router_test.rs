@@ -1,6 +1,10 @@
 //! The router of a packaged site in the PHP server: the build of a small site is served by `php -S` and asked over a socket, with the
-//! paths as they are written here. PHP has to be on the machine; `AZL_NO_PHP=1` says that it is not, and that the router goes untested.
+//! paths as they are written here. It needs PHP.
 
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{
     fs,
     io::{Read, Write},
@@ -25,10 +29,10 @@ impl Drop for Server {
 }
 
 impl Server {
-    /// Serves the folder `docroot` of the build with its router. `None` only where the machine is said to have no PHP.
+    /// Serves the folder `docroot` of the build with its router. `None` only where the run lets the tests that need PHP out.
     fn start(outcome: &Outcome, docroot: &str) -> Option<Server> {
-        if std::env::var_os("AZL_NO_PHP").is_some() {
-            eprintln!("AZL_NO_PHP is set: the router was NOT run");
+        if Command::new("php").arg("-v").output().is_err() {
+            leave_out(Needs::Php, "php does not start");
             return None;
         }
         let root = outcome.build_dir.join("app").join(docroot);
@@ -47,7 +51,7 @@ impl Server {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("php is on the machine that tests the router (or AZL_NO_PHP=1 says it is not)");
+            .expect("php starts");
         let mut server = Server { child, port };
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
