@@ -15,7 +15,7 @@ const HOST: &str = "site.example.org";
 const DAYS: u64 = 30;
 
 fn sample() -> Release {
-    Release { network: "main".to_string(), host: HOST.to_string(), new: [0xaa; 32], old: Some([0xbb; 32]), percent: 5, issued: NOW }
+    Release { network: "main".to_string(), host: HOST.to_string(), new: [0xaa; 32], old: Some([0xbb; 32]), percent: 5, database: Database::NotOnAFile, issued: NOW }
 }
 
 /// A server that trusts the owner and is in the network `main`, with a site in the mode staged.
@@ -83,7 +83,7 @@ impl Bench {
 }
 
 fn release(new: [u8; 32], old: Option<[u8; 32]>, percent: u8, issued: u64) -> Release {
-    Release { network: "main".to_string(), host: HOST.to_string(), new, old, percent, issued }
+    Release { network: "main".to_string(), host: HOST.to_string(), new, old, percent, database: Database::NotOnAFile, issued }
 }
 
 #[test]
@@ -92,12 +92,15 @@ fn a_release_is_written_the_one_way_and_anything_else_is_refused() {
     let text = one.body();
     assert_eq!(Release::parse_body(&text).unwrap(), one);
     let all = Release { old: None, percent: 100, ..sample() };
-    assert!(all.body().contains("\nold -\npercent 100\n"));
+    assert!(all.body().contains("\nold -\npercent 100\ndatabase -\n"));
+    let on_a_file = Release { database: Database::OnAFile, ..sample() };
+    assert_eq!(Release::parse_body(&on_a_file.body()).unwrap(), on_a_file);
     assert_eq!(Release::parse_body(&all.body()).unwrap(), all);
     for (what, bad) in [
         ("another header", text.replace("azproxy-release 1", "azproxy-release 2")),
         ("a share over 100", text.replace("percent 5", "percent 101")),
         ("a zero in front", text.replace("percent 5", "percent 05")),
+        ("another word for the database", text.replace("database -", "database none")),
         ("a line more", format!("{text}note x\n")),
         ("no line break at the end", text.trim_end().to_string()),
         ("a capital digit", text.replace(&"aa".repeat(32), &"AA".repeat(32))),

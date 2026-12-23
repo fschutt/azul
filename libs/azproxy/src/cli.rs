@@ -22,7 +22,9 @@ use azlin_sdt::{
 
 use crate::{
     args::{self, Parsed},
-    acme, acme_dns, acme_owner, builds, certs,
+    acme, acme_dns, acme_owner,
+    app_database::Answer,
+    builds, certs,
     changes::{self, Change},
     clock, commands,
     config::{valid_bind, Config},
@@ -1649,10 +1651,10 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
                 .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
-            Step::Push { host, file, version, from, staged, shares, .. } => {
+            Step::Push { host, file, version, from, staged, shares, put, .. } => {
                 let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
-                let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], push::Put::Known, env, &mut quiet, err)).and_then(|_| {
+                let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], *put, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
                         let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
                         stage_site(env, home, &scoped, host, err)?;
@@ -1664,9 +1666,14 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                         let _ = writeln!(err, "azproxy: {host}: {new} did not get the deploy keys: {}", failure.message);
                     }
                 }
-                pushed.map(|()| {
+                let keeps_back = crate::app_database::keeps_back(&String::from_utf8_lossy(&quiet));
+                pushed.and_then(|()| {
+                    if keeps_back {
+                        let scope = format!(" --proxy {new}");
+                        return Err(Failure::new(exit::TRY_LATER, crate::app_database::NEEDS_ONE, format!("version {version} is on {new} and stays a preview, because {new} does not have the database address that {from} has: {}, and then azproxy deploy --percent 100 --site {host}{scope}", crate::app_database::advice(host, &scope))));
+                    }
                     let shared = shares.as_ref().map_or_else(String::new, |with| format!("; its certificate comes with the one of {with}"));
-                    format!("{host}: version {version} is live on {new}, as on {from}{}{shared}", if *staged { ", in the mode staged" } else { "" })
+                    Ok(format!("{host}: version {version} is live on {new}, as on {from}{}{shared}", if *staged { ", in the mode staged" } else { "" }))
                 })
             }
         };
@@ -2184,7 +2191,7 @@ fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodie
 
 #[allow(clippy::too_many_arguments)]
 fn send_records_each(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    send_records_done(parsed, env, aims, home, bodies, restart, out, err).map(|(status, _)| status)
+    send_records_done(parsed, env, aims, home, bodies, restart, out, err).map(|did| status_of(&did))
 }
 
 /// What came of a rollout that was sent.
@@ -2205,24 +2212,44 @@ struct Sent {
 fn send_rollout(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, host: &str, new: [u8; 32], old: Option<[u8; 32]>, gone: Option<[u8; 32]>, percent: u8, out: &mut dyn Write, err: &mut dyn Write) -> Result<Sent, Failure> {
     let bodies = [Body::Rollout { host: host.to_string(), new, old, percent }];
     let dated = dated_for(home, &bodies, env.now);
-    let sent = send_records_done(parsed, env, aims, home, &bodies, false, out, err);
-    let told = match parsed.value("network") {
-        Some(network) if parsed.value("out").is_none() && sent.as_ref().is_ok_and(|(_, done)| !done.is_empty()) => {
-            let done = sent.as_ref().map(|(_, done)| done.clone()).unwrap_or_default();
-            tell_network(env, home, &crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, issued: dated }, &done, err)
+    let mut sent = send_records_done(parsed, env, aims, home, &bodies, false, out, err);
+    let mut told = None;
+    if let (Some(network), Ok(did), None) = (parsed.value("network"), &mut sent, parsed.value("out")) {
+        let answers: Vec<(String, Answer)> = did.iter().map(|one| (one.label.clone(), one.answer)).collect();
+        let (database, servers) = crate::app_database::release_for(&answers);
+        if !servers.is_empty() {
+            let release = crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, database, issued: dated };
+            if let Some((release, holders)) = tell_network(env, home, &release, &servers, err).filter(|(_, holders)| !holders.is_empty()) {
+                told = Some(release.percent < 100 || release.old.is_some());
+                for one in did.iter_mut().filter(|one| one.answer == Answer::NeedsAddress && holders.contains(&one.label)) {
+                    let _ = writeln!(out, "{}: {}", one.label, crate::app_database::FOLLOWS);
+                    one.status = exit::OK;
+                }
+            }
         }
-        _ => None,
-    };
+    }
     note_dated(home, host, dated);
-    let (status, done) = sent?;
-    Ok(Sent { status, done, told })
+    let did = sent?;
+    Ok(Sent { status: status_of(&did), done: did.into_iter().filter(|one| one.status == exit::OK).map(|one| one.label).collect(), told })
 }
 
-/// Gives the release to the servers that took the rollout, for [`Sent::told`]: a failure is a line and does not undo the rollout.
+/// What a proxy did with the records for it.
+struct Did {
+    label: String,
+    status: i32,
+    answer: Answer,
+}
+
+/// The status of the first proxy that did not take the records.
+fn status_of(did: &[Did]) -> i32 {
+    did.iter().map(|one| one.status).find(|status| *status != exit::OK).unwrap_or(exit::OK)
+}
+
+/// Gives the release to `servers`: a failure is a line and does not undo the rollout. The release as it was signed, and the servers that hold it.
 #[cfg(feature = "install")]
-fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, servers: &[String], err: &mut dyn Write) -> Option<bool> {
+fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, servers: &[String], err: &mut dyn Write) -> Option<(crate::released::Release, Vec<String>)> {
     match crate::released::tell(&CliSsh::of(env), home, release, servers, env.now, &mut azul_crypto::rng::OsRng, err) {
-        Ok((release, told)) => (!told.is_empty()).then_some(release.percent < 100 || release.old.is_some()),
+        Ok(told) => Some(told),
         Err(failure) => {
             let _ = writeln!(err, "azproxy: a server that was off does not hear of this release: {}", failure.message);
             None
@@ -2231,39 +2258,38 @@ fn tell_network(env: &Env, home: &Home, release: &crate::released::Release, serv
 }
 
 #[cfg(not(feature = "install"))]
-fn tell_network(_env: &Env, _home: &Home, _release: &crate::released::Release, _servers: &[String], _err: &mut dyn Write) -> Option<bool> {
+fn tell_network(_env: &Env, _home: &Home, _release: &crate::released::Release, _servers: &[String], _err: &mut dyn Write) -> Option<(crate::released::Release, Vec<String>)> {
     None
 }
 
-/// [`send_records_each`], with the names of the proxies that took the records.
+/// [`send_records_each`], with what each proxy did.
 #[allow(clippy::too_many_arguments)]
-fn send_records_done(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<(i32, Vec<String>), Failure> {
+fn send_records_done(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<Did>, Failure> {
+    // What a proxy says is read once it is said, and goes on to the person as it is.
+    let ask = |file: Option<&str>, aim: &Aim, out: &mut dyn Write, err: &mut dyn Write| -> (Result<i32, Failure>, Answer) {
+        let mut said: Vec<u8> = Vec::new();
+        let status = send_records_to(file, env, aim, home, bodies.to_vec(), restart, &mut said, err);
+        let answer = Answer::of(matches!(status, Ok(exit::OK)), &String::from_utf8_lossy(&said));
+        (out.write_all(&said).map_err(|error| Failure::io("the output", &error)).and(status), answer)
+    };
     if let [aim] = aims {
-        let status = send_records_to(parsed.value("out"), env, aim, home, bodies.to_vec(), restart, out, err)?;
-        return Ok((status, if status == exit::OK { vec![aim.label.clone()] } else { Vec::new() }));
+        let (status, answer) = ask(parsed.value("out"), aim, out, err);
+        return Ok(vec![Did { label: aim.label.clone(), status: status?, answer }]);
     }
-    let mut first_failure = exit::OK;
-    let mut failed: Vec<&str> = Vec::new();
+    let mut did: Vec<Did> = Vec::new();
     for aim in aims {
         let file = parsed.value("out").map(|file| member_file(file, &aim.label));
         say(out, &format!("== {} ==\n", aim.label))?;
-        let status = match send_records_to(file.as_deref(), env, aim, home, bodies.to_vec(), restart, out, err) {
-            Ok(status) => status,
-            Err(failure) => {
-                let _ = writeln!(err, "azproxy: {}: {}", aim.label, failure.message);
-                failure.exit
-            }
-        };
-        if status != exit::OK {
-            failed.push(&aim.label);
-            if first_failure == exit::OK {
-                first_failure = status;
-            }
-        }
+        let (status, answer) = ask(file.as_deref(), aim, out, err);
+        let status = status.unwrap_or_else(|failure| {
+            let _ = writeln!(err, "azproxy: {}: {}", aim.label, failure.message);
+            failure.exit
+        });
+        did.push(Did { label: aim.label.clone(), status, answer });
     }
-    let total = aims.len();
-    say(out, &format!("{} of {total} proxies took the records{}\n", total - failed.len(), networks::not_done(&failed)))?;
-    Ok((first_failure, aims.iter().map(|aim| aim.label.clone()).filter(|label| !failed.contains(&label.as_str())).collect()))
+    let failed: Vec<&str> = did.iter().filter(|one| one.status != exit::OK).map(|one| one.label.as_str()).collect();
+    say(out, &format!("{} of {} proxies took the records{}\n", aims.len() - failed.len(), aims.len(), networks::not_done(&failed)))?;
+    Ok(did)
 }
 
 /// Signs `bodies` for the proxy of `aim` and puts the bundle where the flags say: in a file (`--out`), in the proxy of this

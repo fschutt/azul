@@ -8,7 +8,11 @@ use azlin_sdt::{
     sitemeta_run::{Mount, MountSource},
 };
 
-use crate::{released, site::Site, store::Store};
+use crate::{
+    released::{self, Database},
+    site::Site,
+    store::Store,
+};
 
 /// The code of a deploy whose version stays a preview because the site has no database address.
 pub static NEEDS_ONE: &str = "site-needs-database";
@@ -82,7 +86,9 @@ impl std::fmt::Display for Holds {
 pub fn holds(site: &Store, meta: Option<&SiteMeta>) -> Holds {
     // A folder that is served without the name of a host has no place for an address.
     let (Some(meta), Some(host)) = (meta, site.site_name()) else { return Holds::Nothing };
-    if !is_in_a_file(meta) || has_address(site) || released::held(site.proxy_root(), &host).is_some() {
+    // What the owner released says how the other servers of the network keep it. One that has the address somewhere else does not count: this server
+    // would begin with an empty file.
+    if !is_in_a_file(meta) || has_address(site) || released::held(site.proxy_root(), &host).is_some_and(|release| release.database == Database::OnAFile) {
         return Holds::Nothing;
     }
     match lives(site) {
@@ -98,6 +104,61 @@ pub fn holds(site: &Store, meta: Option<&SiteMeta>) -> Holds {
 /// The failure of a version that does not load.
 pub fn holds_version(site: &Store, version: &std::path::Path) -> Result<Holds, Failure> {
     Ok(holds(site, Site::load(version)?.meta.as_deref()))
+}
+
+/// Where the app of `version` keeps its database when that goes live on `site`.
+#[must_use]
+pub fn database_of(site: &Store, version: &std::path::Path) -> Database {
+    match Site::load(version) {
+        Ok(new) if new.meta.as_deref().is_some_and(is_in_a_file) && !has_address(site) => Database::OnAFile,
+        Ok(_) | Err(_) => Database::NotOnAFile,
+    }
+}
+
+/// The word by which a server that took a rollout says [`Database::OnAFile`].
+pub static ON_A_FILE: &str = "(database-on-a-file)";
+/// What is said of a server that needed an address and got the release instead.
+pub static FOLLOWS: &str = "the site lives on a file on another server of the network, so this server follows the release";
+
+/// What a server did with a rollout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Answer {
+    Took(Database),
+    /// It keeps the version back, because it has no database address.
+    NeedsAddress,
+    /// It refused for another reason, or was not reached.
+    NotDone,
+}
+
+impl Answer {
+    /// Reads the lines of a server; `is_done` when it took the rollout.
+    pub fn of(is_done: bool, said: &str) -> Answer {
+        match is_done {
+            true if said.contains(ON_A_FILE) => Answer::Took(Database::OnAFile),
+            true => Answer::Took(Database::NotOnAFile),
+            false if keeps_back(said) => Answer::NeedsAddress,
+            false => Answer::NotDone,
+        }
+    }
+}
+
+/// Whether a server said that it keeps a version back because it has no database address.
+#[must_use]
+pub fn keeps_back(said: &str) -> bool {
+    said.contains(&format!("({NEEDS_ONE})"))
+}
+
+/// Who gets the signed release after a rollout, and what it says about the database. The servers that took the rollout do. When the site lives on a
+/// file there, one that has no address gets it too, for it goes on as they do.
+#[must_use]
+pub fn release_for(answers: &[(String, Answer)]) -> (Database, Vec<String>) {
+    let database = if answers.iter().any(|(_, answer)| *answer == Answer::Took(Database::OnAFile)) { Database::OnAFile } else { Database::NotOnAFile };
+    let gets_it = |answer: Answer| match (answer, database) {
+        (Answer::Took(_), _) | (Answer::NeedsAddress, Database::OnAFile) => true,
+        (Answer::NeedsAddress, Database::NotOnAFile) | (Answer::NotDone, _) => false,
+    };
+    (database, answers.iter().filter(|(_, answer)| gets_it(*answer)).map(|(name, _)| name.clone()).collect())
 }
 
 /// The line of `azproxy status` for a site that lives on such a file.

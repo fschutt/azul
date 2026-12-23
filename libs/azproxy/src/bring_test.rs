@@ -51,7 +51,7 @@ fn a_new_server_follows_links_gets_the_live_build_and_is_told_what_is_left_out()
     ]);
     let steps = plan(&picture, "new1", "main", &kept, &|_| None);
     assert_eq!(steps[0], Step::Follow { host: "link.test".to_string(), link: "https://drive.example.org/l/abc#pk=00".to_string(), from: "fra1".to_string() });
-    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None });
+    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None, put: Put::Known });
     let Step::Skip { why, .. } = &steps[2] else { panic!("{steps:?}") };
     assert_eq!(why, "version 2 is live on fra1, and the build of it is not on this computer: azproxy deploy FOLDER --site old.test --network main");
     let Step::Skip { why, .. } = &steps[3] else { panic!("{steps:?}") };
@@ -157,4 +157,13 @@ fn a_site_with_an_approval_is_brought_only_with_the_one_of_this_computer() {
     let two = |ours: Option<&str>| plan(&listing(vec![("fra1", Ok(vec![approved(None)])), ("sfo1", Ok(vec![approved(Some(&word))])), ("new1", Ok(Vec::new()))]), "new1", "main", &kept, &|_| ours.map(str::to_string)).remove(0);
     assert!(matches!(two(None), Step::Skip { why, .. } if why.contains("what sfo1 holds")));
     assert!(matches!(two(Some(&word)), Step::Follow { .. }));
+}
+
+/// A site with a database address: the new server does not have it, and would begin with an empty file.
+#[test]
+fn a_site_with_a_database_address_is_not_told_to_be_live_elsewhere() {
+    let mut there = site("files.test", Some((7, 'a')), None, "staged", false);
+    there.services.relay = Some(crate::service_state::ServiceState::new(1, crate::service_state::Word::Ready, 0, "mysql"));
+    let steps = plan(&listing(vec![("fra1", Ok(vec![there])), ("new1", Ok(Vec::new()))]), "new1", "main", &kept, &|_| None);
+    assert!(matches!(&steps[..], [Step::Push { put: Put::AsSet, .. }]), "{steps:?}");
 }

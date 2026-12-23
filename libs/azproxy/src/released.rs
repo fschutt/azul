@@ -62,6 +62,29 @@ pub const MAX_RELEASE_BYTES: usize = 40 * 1024;
 /// The most releases that a server names to a peer, and that it reads from one.
 pub const MOST_RELEASES: usize = 256;
 
+/// Where the app of a site keeps its database, by the servers that took a rollout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Database {
+    /// In a file on a server, as it did before. A server that gets the site for the first time goes on with that.
+    OnAFile,
+    /// At an address, or the app has none. A server without the address keeps the version back ([`crate::app_database`]).
+    NotOnAFile,
+}
+
+impl Database {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Database::OnAFile => "file",
+            Database::NotOnAFile => "-",
+        }
+    }
+
+    fn of(word: &str) -> Option<Database> {
+        [Database::OnAFile, Database::NotOnAFile].into_iter().find(|database| database.word() == word)
+    }
+}
+
 /// What the visitors of a site get, for every server of a network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -72,6 +95,7 @@ pub struct Release {
     pub old: Option<[u8; 32]>,
     /// The share of the visitors that gets the new version.
     pub percent: u8,
+    pub database: Database,
     /// Seconds since 1970 when the owner signed it, or one second after the release before it, when the clock was ahead then.
     pub issued: u64,
 }
@@ -85,12 +109,13 @@ impl Release {
     #[must_use]
     pub fn body(&self) -> String {
         format!(
-            "{RELEASE_HEADER}\nnetwork {}\nsite {}\nnew {}\nold {}\npercent {}\nissued {}\n",
+            "{RELEASE_HEADER}\nnetwork {}\nsite {}\nnew {}\nold {}\npercent {}\ndatabase {}\nissued {}\n",
             self.network,
             self.host,
             hex(&self.new),
             self.old.as_ref().map_or_else(|| "-".to_string(), |old| hex(old)),
             self.percent,
+            self.database.word(),
             self.issued
         )
     }
@@ -115,6 +140,7 @@ impl Release {
             text => Some(root(text)?),
         };
         let percent = field("percent")?.parse::<u8>().ok().filter(|percent| *percent <= 100).ok_or_else(|| malformed("the share is a whole number from 0 to 100"))?;
+        let database = Database::of(field("database")?).ok_or_else(|| malformed("the database is \"file\" or \"-\""))?;
         let issued = field("issued")?.parse::<u64>().map_err(|_| malformed("the time of signing is a whole number"))?;
         if !crate::home::valid_name(&network) {
             return Err(malformed(format!("{network:?} cannot name a network")));
@@ -128,7 +154,7 @@ impl Release {
         if old.is_none() && percent != 100 {
             return Err(malformed("a release with no old version is at 100 percent"));
         }
-        let release = Release { network, host, new, old, percent, issued };
+        let release = Release { network, host, new, old, percent, database, issued };
         // The one way to write it: a number with a zero in front, a line more or a capital digit is refused.
         if release.body() != text {
             return Err(malformed("the release is not written the one way a release is written"));

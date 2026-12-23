@@ -7,7 +7,10 @@
 
 use std::path::PathBuf;
 
-use crate::sitelist::{Listing, SiteInfo};
+use crate::{
+    push::Put,
+    sitelist::{Listing, SiteInfo},
+};
 
 /// The most sites that one install brings (the cap of the sites of a proxy, so never more than a server holds).
 pub const MOST_SITES: usize = 64;
@@ -19,8 +22,9 @@ pub enum Step {
     Follow { host: String, link: String, from: String },
     /// The build of this computer goes to the new server and is live there; `staged` keeps the site in the mode staged, `acme` brings
     /// the certificate that the authority gave the network. A site that has the certificate of another one (`shares`) is not asked for: it
-    /// comes with that one, on the new server too.
-    Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String> },
+    /// comes with that one, on the new server too. `put` says what is known there of the database of its app: a site that has an address on
+    /// `from` does not begin with an empty file on the new server.
+    Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String>, put: Put },
     /// The new server has this version live already. `acme` names a server that has the certificate of the authority which this one lacks.
     Have { host: String, version: u64, acme: Option<String> },
     /// Not brought, with the reason.
@@ -111,7 +115,7 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
                 (Some(link), _) if link.starts_with("https://") || link.starts_with("http://") => Step::Follow { host, link: link.clone(), from },
                 (Some(object), _) => Step::Skip { why: format!("{from} follows {object}, a place of a drive: connect the new server to it with azproxy connect"), host },
                 (None, Some((file, root))) if root == live.root => {
-                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares }
+                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares, put: if site.services.relay.is_some() { Put::AsSet } else { Put::Known } }
                 }
                 (None, Some(_)) => Step::Skip { why: format!("version {} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
                 (None, None) => Step::Skip { why: format!("version {} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
