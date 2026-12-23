@@ -225,7 +225,7 @@ impl Hub {
     /// last answer is not waited for: its next look at this server says what it missed.
     fn tell_all(&self, word: &str) {
         let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Numbers).collect();
-        let tell = |peer: &Arc<Peer>| match peer.ask(self.key(), word, 1024, WORD_TIME) {
+        let tell = |peer: &Arc<Peer>| match peer.ask(self.me(), word, 1024, WORD_TIME) {
             Ok((said, _)) if said == "ok" => {}
             // Also one that was started again meanwhile with a version that knows no numbers: it is told by counts from now on, and first that it
             // missed something.
@@ -307,7 +307,7 @@ impl Hub {
         let mut gap = gap;
         for _ in 0..MOST_PIECES {
             let question = format!("missed {} {} {}", gap.boot, gap.first, gap.last);
-            let Ok((said, body)) = peer.ask(self.key(), &question, MOST_LINES * MOST_LINE_BYTES, WORD_TIME) else { return Filled::Lost };
+            let Ok((said, body)) = peer.ask(self.me(), &question, MOST_LINES * MOST_LINE_BYTES, WORD_TIME) else { return Filled::Lost };
             let word = String::from_utf8(body).ok().filter(|_| said == "ok").and_then(|text| Word::parse(&text));
             let Some(word) = word.filter(|word| *word.origin == *peer.id && word.boot == gap.boot && word.first == gap.first) else { return Filled::Lost };
             self.hear(&word);

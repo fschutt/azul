@@ -118,7 +118,7 @@ impl Other for Linked<'_> {
     }
 
     fn ask(&self, question: &str) -> Result<(String, Vec<u8>), String> {
-        self.peer.ask(self.hub.key(), &format!("numbers {question}"), MOST_ANSWER, ANSWER_TIME).map_err(|error| error.to_string())
+        self.peer.ask(self.hub.me(), &format!("numbers {question}"), MOST_ANSWER, ANSWER_TIME).map_err(|error| error.to_string())
     }
 }
 
