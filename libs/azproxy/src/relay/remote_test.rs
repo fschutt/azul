@@ -317,8 +317,3 @@ fn a_first_server_that_does_not_say_how_it_ended_keeps_the_others_as_they_are() 
     assert_eq!((states(&done), done.end().code()), (vec![("one", "not-known"), ("two", "left-out")], 75));
     assert!(!dir.path().join("two/args").exists());
 }
-    let done = set_seat(&ssh, &home, &to, SITE, "one").unwrap();
-    assert!(of(&done, "one").is_ok() && !done.iter().any(|one| one.proxy == "two"), "two has nothing to run");
-    assert_eq!(of(&done, "gone").as_ref().unwrap_err().exit, exit::TRY_LATER);
-    assert_eq!(set_seat(&ssh, &home, &Servers::Proxy("two".to_string()), SITE, "here").unwrap()[0].result.as_ref().unwrap_err().code, crate::peers::seat::NO_SITE);
-}

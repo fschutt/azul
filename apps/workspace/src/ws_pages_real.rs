@@ -103,10 +103,10 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
                 match reason.why {
                     Cause::PinBudget => refused = Some("azworkspace-pages-backend-pin-budget"),
                     Cause::MemoryFull => refused = Some("azworkspace-pages-backend-memory-full"),
-                    // a server of an older azproxy does not know the record
-                    Cause::Unsupported => refused = Some("azworkspace-requests-old-server"),
+                    // a server of an older azproxy does not know the record, or the command
+                    Cause::Unsupported | Cause::TooOld => refused = Some("azworkspace-requests-old-server"),
                     // Every other cause has its sentence, and no words of its own in this window.
-                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::Busy | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
+                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::Busy | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
                 }
                 delivery.missed.push(server.clone());
             }
