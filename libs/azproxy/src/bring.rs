@@ -48,6 +48,11 @@ pub enum Skipped {
     TooMany,
     /// No server has a version of it live, so the new one lacks nothing.
     NowhereLive,
+    /// The owner took it away from the network. The server `from` was off then, or a stranger took it over, and shows it still. `other`: it has the site
+    /// for that network too.
+    TakenAway { from: String, other: Option<String> },
+    /// What this computer noted of it cannot be read, with the reason: nobody knows whether the owner took it away.
+    NoteUnread { why: String },
 }
 
 impl Skipped {
@@ -61,13 +66,17 @@ impl Skipped {
             Skipped::NoBuild { from, version } => format!("version {version} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}"),
             Skipped::TooMany => format!("one run brings {MOST_SITES} sites, and the next run of azproxy install brings the next ones; for this one alone: azproxy deploy FOLDER --site {host} --network {network}"),
             Skipped::NowhereLive => "no server of the network has a version of it live".to_string(),
+            Skipped::TakenAway { from, other: None } => format!("it was taken away from the network {network}, and {from} still shows it (azproxy site remove {host} --proxy {from} takes it away there too)"),
+            Skipped::TakenAway { from, other: Some(other) } => format!("it was taken away from the network {network}, and {from} has it for the network {other}"),
+            Skipped::NoteUnread { why } => why.clone(),
         }
     }
 
     /// Whether the new server lacks something that the others have.
     pub const fn end(&self) -> End {
         match self {
-            Skipped::NowhereLive => End::Done,
+            Skipped::NowhereLive | Skipped::TakenAway { .. } => End::Done,
+            Skipped::NoteUnread { .. } => End::NotKnown,
             Skipped::Approval { .. } | Skipped::PlaceOfDrive { .. } | Skipped::OtherBuild { .. } | Skipped::NoBuild { .. } | Skipped::TooMany => End::NotDone,
         }
     }

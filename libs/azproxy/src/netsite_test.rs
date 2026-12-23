@@ -183,6 +183,27 @@ fn a_site_stays_as_long_as_a_text_or_a_mark_cannot_be_read() {
     assert!(look()[0].contains("took it away") && store.site_names().is_empty());
 }
 
+/// The order of the owner to this server holds, whatever lies in its files, and a text that can be read again later does not bring the site back.
+#[test]
+fn an_order_to_this_server_holds_when_its_files_cannot_be_read() {
+    let dir = TempDir::new("azproxy-netsite");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &public, &dir);
+    let signed = sign(&text(&keyset(), NOW), &owner, NOW, &mut OsRng).unwrap();
+    apply(&store, &signed, NOW).unwrap();
+    let main = file(store.root(), "main", HOST);
+    fs::remove_file(&main).unwrap();
+    fs::create_dir(&main).unwrap();
+    fs::create_dir_all(marks_file(store.root(), HOST).parent().unwrap()).unwrap();
+    fs::write(marks_file(store.root(), HOST), "take 5\n").unwrap();
+    control::remove_site(&store, HOST, NOW + 9, NOW + 9).unwrap();
+    assert!(store.site_names().is_empty() && main.is_dir());
+    assert_eq!(super::marks(store.root(), HOST).unwrap().take, NOW + 10);
+    fs::remove_dir(&main).unwrap();
+    fs::write(&main, &signed).unwrap();
+    assert!(settle_all(&store, &Limits::default(), NOW + 20).is_empty() && store.site_names().is_empty());
+}
+
 /// More texts than one answer holds: the sites that are there come first.
 #[test]
 fn the_sites_that_are_there_are_told_before_those_that_are_gone() {
@@ -292,6 +313,13 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     forget_last(&home, "main", HOST).unwrap();
     assert_eq!(say(&text(&keys, NOW + 81), NOW + 81), Some(servers.to_vec()));
     assert_eq!(store.site_names(), [HOST]);
+    // No server takes the word that the site is gone: it is noted, and said again at the next try.
+    let gone = NetworkSite { gone: true, ..text(&keys, NOW + 82) };
+    assert_eq!(tell(&ssh, &home, &gone, &[], NOW + 82, &mut OsRng, &mut Vec::new()).unwrap(), Some(Vec::new()));
+    assert_eq!(last(&home, "main", HOST).unwrap().map(|site| site.gone), Some(true));
+    assert_eq!(say(&gone, NOW + 83), Some(servers.to_vec()));
+    assert!(store.site_names().is_empty());
+    assert_eq!(say(&text(&keys, NOW + 84), NOW + 84), Some(servers.to_vec()));
     // Another computer of the owner has a clock that is ahead: this command is the last word all the same.
     accept(&store, &sign(&NetworkSite { closed: true, ..text(&keys, NOW + 3_600) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     assert_eq!(say(&NetworkSite { mode: Mode::Auto, ..text(&keys, NOW + 90) }, NOW + 90), Some(servers.to_vec()));

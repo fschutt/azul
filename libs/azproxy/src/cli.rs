@@ -859,7 +859,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             next_line(out, &format!("azproxy site list{scope}"))?;
             seen
         }
-        folders::Staging::Staged => {
+        folders::Staging::Staged => 'staged: {
             // A server that gets the site for the first time took the version live, in the mode auto. It holds new versions back as the others
             // do from now on, and gets the share with them.
             let pushed = if target.newcomer { shows::joined(pushed, &stage(err)) } else { pushed };
@@ -873,8 +873,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
                     (None, None) => say(out, &shows::words_of(host, &seen))?,
                 }
                 next_line(out, &format!("azproxy site list{scope}"))?;
-                job.env.heard.note(&seen);
-                return Ok(seen.end().code());
+                break 'staged seen;
             }
             let (old_number, old) = if share == 100 { (None, None) } else { old_root_of(job, target).map(|(number, root)| (number, Some(root)))? };
             if old == Some(job.build) {
@@ -997,13 +996,17 @@ pub(crate) fn site_changed(env: &Env, home: &Home, network: Option<&str>, host: 
 pub(crate) fn site_changed(_env: &Env, _home: &Home, _network: Option<&str>, _host: &str, _change: &dyn Fn(&mut crate::netsite::NetworkSite), _err: &mut dyn Write) {}
 
 /// The site is out of `network`: a server that was off must not keep it, and must not bring it back to one that joins later. Taken away from
-/// one server only, the text on this computer goes, so that the next deploy to a network of that server says again that the site is there.
+/// one server only, the text on this computer goes, so that the next deploy to a network of that server says again that the site is there. With
+/// `--out` the order waits in a file and nothing is sent: only the note is written, so that no install brings the site.
 #[cfg(feature = "install")]
 fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn Write) {
     let Some(network) = parsed.value("network") else {
+        if parsed.value("out").is_some() {
+            return;
+        }
         for network in parsed.value("proxy").map(|name| machines::networks_of(home, name)).unwrap_or_default() {
             if let Err(failure) = crate::netsite::forget_last(home, &network, host) {
-                let _ = writeln!(err, "azproxy: the next deploy of {host} does not tell the servers of {network} that it is there again: {}", failure.message);
+                let _ = writeln!(err, "azproxy: the note of {host} for the network {network} stays: {}", failure.message);
             }
         }
         return;
@@ -1021,6 +1024,12 @@ fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn 
         gone: true,
         issued: env.now,
     };
+    if parsed.value("out").is_some() {
+        if let Err(failure) = crate::netsite::note(home, &gone) {
+            let _ = writeln!(err, "azproxy: a server that joins {network} may get {host} from the others: {}", failure.message);
+        }
+        return;
+    }
     // drop: as in site_changed
     let _ = say_site(env, home, &gone, &members, err);
 }
@@ -1876,8 +1885,10 @@ fn dns_token(parsed: &Parsed, env: &Env) -> Result<Option<azworkspace_core::stal
 fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     use crate::bring::Step;
     let mut listing = sitelist::listing(ssh, home, &sitelist::Scope::Network(network.to_string()), None, env.now)?;
-    for line in leave_out_gone(home, &mut listing, network, new) {
-        say(out, &format!("{line}\n"))?;
+    let mut whole = End::Done;
+    for (host, why) in leave_out_gone(home, &mut listing, network, new) {
+        say(out, &format!("{host}: not brought to {new}: {}\n", why.words(&host, network)))?;
+        whole = whole.and(why.end());
     }
     let limits = Limits::default();
     let build = |kept_for: &str| -> Option<crate::bring::Build> {
@@ -1893,7 +1904,6 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     let hosts = listing.hosts();
     let kept = |host: &str| crate::bring::build_for(host, &hosts, &build);
     let deploy = help::find("deploy").ok_or_else(|| Failure::usage("deploy is no command of this program"))?;
-    let mut whole = End::Done;
     // The certificates come after all the sites: one with several names is proven by the sites of all of them.
     let mut orders: Vec<(String, String)> = Vec::new();
     let approved = |host: &str| crate::approval::remembered(home, host);
@@ -2010,25 +2020,28 @@ fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, h
 }
 
 /// Takes the sites out of `listing` that the owner took away from `network`. A server that was off, or that a stranger took over, shows them still:
-/// they must not come to the new server, nor back to the others. A line for each.
+/// they must not come to the new server, nor back to the others. Each with the reason.
 #[cfg(feature = "install")]
-fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, new: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
+fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, new: &str) -> Vec<(String, crate::bring::Skipped)> {
+    use crate::bring::Skipped;
+    let mut left: Vec<(String, Skipped)> = Vec::new();
     for proxy in listing.proxies.iter_mut().filter(|proxy| proxy.proxy != new) {
         let name = &proxy.proxy;
+        // a network whose note says that the site is there, or cannot be read
+        let other = |host: &str| machines::networks_of(home, name).into_iter().filter(|other| other != network).find(|other| crate::netsite::last(home, other, host).map_or(true, |last| last.is_some_and(|text| !text.gone)));
         let Ok(sites) = proxy.sites.as_mut() else { continue };
         sites.retain(|site| {
             let host = &site.host;
             let why = match crate::netsite::last(home, network, host) {
-                Ok(Some(text)) if text.gone => format!("it was taken away from the network {network}, and {name} still shows it (azproxy site remove {host} --proxy {name} takes it away there too)"),
+                Ok(Some(text)) if text.gone => Skipped::TakenAway { from: name.clone(), other: other(host) },
                 Ok(Some(_) | None) => return true,
-                Err(failure) => failure.message,
+                Err(failure) => Skipped::NoteUnread { why: failure.message },
             };
-            lines.push(format!("{host}: not brought to {new}: {why}"));
+            left.push((host.clone(), why));
             false
         });
     }
-    lines
+    left
 }
 
 /// Signs the sites of `listing` that the servers of `network` do not know as sites of the network (they were put there by an earlier azproxy).
@@ -2861,9 +2874,7 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)?;
     env.heard.note(&answers);
     let mut whole = answers.end();
-    if parsed.value("out").is_none() {
-        site_gone(env, &home, parsed, host, err);
-    }
+    site_gone(env, &home, parsed, host, err);
     // The site is new again when it comes back: the folder is not remembered for it.
     if answers.all_done().is_some() && parsed.value("out").is_none() {
         if let Err(failure) = folders::forget(&home, host) {

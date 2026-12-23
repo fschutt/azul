@@ -249,7 +249,7 @@ fn whole(root: &Path, network: &str, host: &str) -> Result<Option<(String, Netwo
     match look(root, network, host)? {
         Found::Nothing => Ok(None),
         Found::Good(both) => Ok(Some(both)),
-        Found::Damaged => Err(damaged(&file(root, network, host), "the next text of the owner, or of another server, takes its place")),
+        Found::Damaged => Err(damaged(&file(root, network, host), "the next text of the owner, or of another server, takes its place. When none comes: azproxy site remove HOST --proxy NAME, with the name of this server, and then a deploy")),
     }
 }
 
@@ -370,19 +370,28 @@ pub fn marks(root: &Path, host: &str) -> Result<Marks, Failure> {
     match look_marks(root, host)? {
         Found::Nothing => Ok(Marks::default()),
         Found::Good(marks) => Ok(marks),
-        Found::Damaged => Err(damaged(&marks_file(root, host), "no word of a network changes the site until the owner takes it away from this server or puts it there")),
+        Found::Damaged => Err(damaged(&marks_file(root, host), "no word of a network changes the site until the owner takes it away from this server: azproxy site remove HOST --proxy NAME, with the name of this server")),
     }
 }
 
+/// Who raises the marks of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// The word of a network: marks that cannot be read stay as they are, and it is not followed.
+    Network,
+    /// An order of the owner to this server. It is later than all that was noted, so marks that cannot be read are written anew.
+    Order,
+}
+
 /// Raises the marks of `host`: they never go down.
-fn raise(root: &Path, host: &str, to: Marks) -> Result<(), Failure> {
+fn raise(root: &Path, host: &str, to: Marks, by: By) -> Result<(), Failure> {
     let path = marks_file(root, host);
     perm::make_private_dir(&root.join("network-site-marks"))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-    let before = match look_marks(root, host)? {
-        Found::Good(marks) => marks,
-        // damaged: what is written now is an order of the owner, later than all that was noted
-        Found::Nothing | Found::Damaged => Marks::default(),
+    let before = match (look_marks(root, host), by) {
+        (Ok(Found::Good(marks)), By::Network | By::Order) => marks,
+        (Ok(Found::Nothing | Found::Damaged), By::Network | By::Order) | (Err(_), By::Order) => Marks::default(),
+        (Err(failure), By::Network) => return Err(failure),
     };
     let after = Marks { take: before.take.max(to.take), done: before.done.max(to.done) };
     if after == before {
@@ -475,7 +484,12 @@ pub fn waits_for_first(site: &Store) -> bool {
 ///
 /// The refusal of [`crate::sites::room_for`]; an IO failure (74), also for a text or a mark that cannot be read: nothing was changed then.
 pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Option<String>, Failure> {
-    let texts = held_everywhere(store.root(), host)?;
+    let mut texts = held_everywhere(store.root(), host)?;
+    if texts.iter().any(|text| !text.gone) {
+        // One that could not be read when the owner took the site away from this server lies there still.
+        let take = marks(store.root(), host)?.take;
+        texts.retain(|text| text.gone || text.issued >= take);
+    }
     let Some(last) = texts.first() else { return Ok(None) };
     let site = store.site(host)?;
     let there = site.root().is_dir();
@@ -580,7 +594,8 @@ pub fn apply(store: &Store, text: &str, now: u64) -> Result<Vec<String>, Failure
 }
 
 /// The site is taken away from this server by an order of the time `issued`: no text from before brings it back. The word that it is gone from
-/// a network stays, for the servers that did not hear it. Called before the folder of the site goes, [`followed`] after it.
+/// a network stays, for the servers that did not hear it, and so does a text that cannot be read: it may be such a word, and the order holds all the
+/// same. Called before the folder of the site goes, [`followed`] after it.
 ///
 /// # Errors
 ///
@@ -593,16 +608,19 @@ pub fn forget(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
     let networks = networks(root)?;
     let mut last = issued;
     for network in &networks {
-        if let Found::Good((_, text)) = look(root, network, host)? {
-            last = last.max(text.issued);
+        match look(root, network, host) {
+            Ok(Found::Good((_, text))) => last = last.max(text.issued),
+            Ok(Found::Nothing | Found::Damaged) | Err(_) => {}
         }
     }
-    raise(root, host, Marks { take: last.saturating_add(1), done: 0 })?;
+    raise(root, host, Marks { take: last.saturating_add(1), done: 0 }, By::Order)?;
     for network in networks {
         let path = file(root, &network, host);
         let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-        if matches!(look(root, &network, host)?, Found::Good((_, text)) if text.gone) {
-            continue;
+        match look(root, &network, host) {
+            Ok(Found::Good((_, text))) if text.gone => continue,
+            Err(_) => continue,
+            Ok(Found::Good(_) | Found::Nothing | Found::Damaged) => {}
         }
         match fs::remove_file(&path) {
             Ok(()) => {}
@@ -623,17 +641,18 @@ pub fn followed(store: &Store, host: &str) -> Result<(), Failure> {
     let root = store.root();
     let mut last = None;
     for network in networks(root)? {
-        match look(root, &network, host)? {
-            Found::Good((_, text)) if text.gone => last = last.max(Some(text.issued)),
-            Found::Good(_) | Found::Nothing | Found::Damaged => {}
+        match look(root, &network, host) {
+            Ok(Found::Good((_, text))) if text.gone => last = last.max(Some(text.issued)),
+            // one that cannot be read is followed once it can be
+            Ok(Found::Good(_) | Found::Nothing | Found::Damaged) | Err(_) => {}
         }
     }
     let Some(last) = last else { return Ok(()) };
-    raise(root, host, Marks { done: last.saturating_add(1), take: 0 })
+    raise(root, host, Marks { done: last.saturating_add(1), take: 0 }, By::Network)
 }
 
 #[cfg(feature = "install")]
-pub use owner::{forget_last, last, tell};
+pub use owner::{forget_last, last, note, tell};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -653,7 +672,8 @@ mod owner {
         home.dir().join("network-sites").join(network).join(format!("{host}.txt"))
     }
 
-    /// The text of `host` for `network` that this computer signed last and that a server took.
+    /// The text of `host` for `network` that this computer signed last and that a server took. The word that the site is gone is noted when no server
+    /// took it too.
     ///
     /// # Errors
     ///
@@ -673,10 +693,10 @@ mod owner {
     ///
     /// # Errors
     ///
-    /// An IO failure (74): the note stays, and a deploy that says the same as it signs nothing.
+    /// A failure (74) for a note that cannot be read, which may say that the site is gone, and for one that cannot be removed.
     pub fn forget_last(home: &Home, network: &str, host: &str) -> Result<(), Failure> {
         let path = last_file(home, network, host);
-        if matches!(last(home, network, host), Ok(Some(site)) if site.gone) {
+        if last(home, network, host)?.is_some_and(|site| site.gone) {
             return Ok(());
         }
         match std::fs::remove_file(&path) {
@@ -685,8 +705,20 @@ mod owner {
         }
     }
 
+    /// Writes down what this computer said last of a site.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn note(home: &Home, site: &NetworkSite) -> Result<(), Failure> {
+        for folder in [home.dir().join("network-sites"), home.dir().join("network-sites").join(&site.network)] {
+            perm::make_private_dir(&folder)?;
+        }
+        perm::write_file(&last_file(home, &site.network, &site.host), site.body().as_bytes(), 0o600, true)
+    }
+
     /// Signs `site` with the control key of this computer and gives it to `servers`; they tell the others. Nothing is signed when the servers
-    /// hold a text that says the same. Its time is after the one of the text before it and after every order of this second.
+    /// hold a text that says the same. That a site is gone is said each time: the note of it does not say that a server took it. Its time is after the one of the text before it and after every order of this second.
     ///
     /// `None`: nothing was to be said. Else the servers that hold it now; a server that does not take it is a line on `err`.
     ///
@@ -699,7 +731,7 @@ mod owner {
             let _ = writeln!(err, "azproxy: {}", failure.message);
             None
         });
-        if before.as_ref().is_some_and(|before| site.says_the_same(before)) {
+        if !site.gone && before.as_ref().is_some_and(|before| site.says_the_same(before)) {
             return Ok(None);
         }
         let keys = home.control_keys(false)?;
@@ -714,12 +746,8 @@ mod owner {
         for (name, why) in &told.not {
             let _ = writeln!(err, "azproxy: {name} does not tell the others of this site ({why})");
         }
-        if !told.names.is_empty() {
-            let path = last_file(home, &site.network, &site.host);
-            for folder in [home.dir().join("network-sites"), home.dir().join("network-sites").join(&site.network)] {
-                perm::make_private_dir(&folder)?;
-            }
-            perm::write_file(&path, site.body().as_bytes(), 0o600, true)?;
+        if !told.names.is_empty() || site.gone {
+            note(home, &site)?;
         }
         Ok(Some(told.names))
     }
