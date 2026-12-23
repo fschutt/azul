@@ -23,7 +23,7 @@ use crate::{
     ws_certificate, ws_dns,
     ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_nav::{Section, View},
-    ws_onboard::{self, Quick},
+    ws_onboard::{self, Beside, Quick},
     ws_servers, ws_sheet, Manager,
 };
 

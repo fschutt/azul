@@ -20,7 +20,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_groups::{self, group_name, person_name, GroupSheet, PeopleAct},
-    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, plain, pressable, primary_text},
+    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, pressable, primary_text},
     Manager,
 };
 

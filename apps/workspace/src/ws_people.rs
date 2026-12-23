@@ -20,7 +20,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_groups::{group_name, person_name, GroupSheet, PeopleAct},
-    ws_groups_ui::{act, chip, gbutton, icon_in, pill, tag, GREEN, GREY, PICKED, YELLOW},
+    ws_groups_ui::{act, chip, gbutton, icon_in, pill, tag, GREEN, GREY, PICKED},
     ws_look::{self, card, code, controls, dot, frame_page, heading, muted, plain, pressable, primary},
     ws_mail::role_words,
     ws_nav::{Section, View},
