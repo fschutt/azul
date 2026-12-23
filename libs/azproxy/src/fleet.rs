@@ -37,6 +37,8 @@ pub const FOUND_MOST: usize = 16;
 
 /// The longest line of a proxy list that a script hands back: the signature.
 const LIST_LINE_MAX: usize = MAX_SIGNATURE_HEX + 8;
+/// The line before each list in the answer of [`adopt_script`]; no list has such a line.
+const LIST_MARK: &str = "--";
 
 /// A program on a server.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -377,6 +379,7 @@ $AS "$BIN" keygen --root "$ROOT" | grep -E '^(BRIDGE_PUBLIC|LINK_ID)='
 $SUDO cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
 echo
 for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  printf '\nLISTED=%s\n' '{LIST_MARK}'
   $SUDO sed 's/^/LISTED=/' "$ROOT/proxylist/$F" | head -n {lines}
 done
 "#,
@@ -389,15 +392,14 @@ done
 }
 
 /// The lists in the answer of [`adopt_script`] that `owner` signed. A list says who is in a network and gets its pages, its records in
-/// DNS and its token: the word of a server about itself is worth nothing. One that is no list is left out.
+/// DNS and its token: the word of a server about itself is worth nothing. One that is no list is left out, and the ones beside it stay.
 fn lists_in(output: &Output, owner: Option<&VerifyKeys>, now: u64) -> Vec<ProxyList> {
     let Some(owner) = owner else { return Vec::new() };
     let mut texts: Vec<String> = Vec::new();
     for line in values(&output.stdout, "LISTED", LIST_LINE_MAX) {
-        if line == crate::proxylist::LIST_HEADER {
+        if line == LIST_MARK {
             texts.push(String::new());
-        }
-        if let Some(text) = texts.last_mut() {
+        } else if let Some(text) = texts.last_mut() {
             text.push_str(line);
             text.push('\n');
         }

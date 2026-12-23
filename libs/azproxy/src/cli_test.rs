@@ -2441,18 +2441,18 @@ mod deploy_acme {
         assert_eq!(run("create main").0, 0);
         assert!(held(&bed.home).is_none() && ssh.scripts().is_empty(), "an empty network has no list");
         assert_eq!(run("add main web1").0, 0);
-        assert_eq!(held(&bed.home), Some((1, vec!["web1".to_string()])));
+        assert_eq!(held(&bed.home), Some((bed.env.now, vec!["web1".to_string()])));
         assert_eq!(run("add main web1").0, 0);
-        assert_eq!((held(&bed.home).unwrap().0, ssh.scripts().len()), (1, 1), "a member that is one already signs nothing");
+        assert_eq!((held(&bed.home).unwrap().0, ssh.scripts().len()), (bed.env.now, 1), "a member that is one already signs nothing");
         // web2 joins: its host key is not known here, so it hears of the list from web1.
         let (status, out, err) = run("add main web2");
-        assert_eq!((status, held(&bed.home)), (exit::TRY_LATER, Some((2, vec!["web1".to_string(), "web2".to_string()]))), "{out}{err}");
-        assert!(out.contains("proxy list of main: serial 2, 2 servers; given to web1; web2 did not take it"), "{out}");
+        assert_eq!((status, held(&bed.home)), (exit::TRY_LATER, Some((bed.env.now + 1, vec!["web1".to_string(), "web2".to_string()]))), "{out}{err}");
+        assert!(out.contains(&format!("proxy list of main: serial {}, 2 servers; given to web1; web2 did not take it", bed.env.now + 1)), "{out}");
         let (status, out, err) = run("remove main web2");
-        assert_eq!((status, held(&bed.home)), (0, Some((3, vec!["web1".to_string()]))), "{out}{err}");
-        assert!(out.contains("proxy list of main: serial 3, 1 server; given to web1"), "{out}");
+        assert_eq!((status, held(&bed.home)), (0, Some((bed.env.now + 2, vec!["web1".to_string()]))), "{out}{err}");
+        assert!(out.contains(&format!("proxy list of main: serial {}, 1 server; given to web1", bed.env.now + 2)), "{out}");
         let scripts = ssh.scripts();
-        assert!(scripts.len() == 3 && scripts[1].contains("proxy web2 ") && scripts[2].contains("serial 3\n") && !scripts[2].contains("proxy web2 "), "the server that stays gets the list without the one that left");
+        assert!(scripts.len() == 3 && scripts[1].contains("proxy web2 ") && scripts[2].contains(&format!("serial {}\n", bed.env.now + 2)) && !scripts[2].contains("proxy web2 "), "the server that stays gets the list without the one that left");
     }
 
     /// The owner takes a server out while no server can be reached. The list is signed and lies on this computer only: the command must not

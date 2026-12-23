@@ -88,7 +88,7 @@ fn public() -> Vec<u8> {
 
 /// What a server says of itself: its key, whom it takes orders from, and the text of a list it holds.
 fn answer(bridge: &[u8], owner: &str, list: &str) -> String {
-    let listed: String = list.lines().map(|line| format!("LISTED={line}\n")).collect();
+    let listed: String = [LIST_MARK].into_iter().chain(list.lines()).map(|line| format!("LISTED={line}\n")).collect();
     format!("VERSION=azproxy 0.2.0\nbind=127.0.0.1\nport=8080\nhttps-bind=0.0.0.0\nredirect-port=80\nBRIDGE_PUBLIC={}\nLINK_ID={}\nOWNER={owner}\n\n{listed}", azlin_sdt::text::hex(bridge), link(bridge))
 }
 
@@ -114,7 +114,8 @@ fn a_proxy_that_is_there_gets_its_name_and_networks_from_the_list_this_computer_
     let (public, other) = (public(), public());
     let text = proxylist::sign(&list_of(&[("vps1", &public, "203.0.113.10"), ("vps2", &other, "203.0.113.11")]), &keys, NOW, &mut OsRng).unwrap();
     let mine = crate::records::public_text(&keys.verify_keys()).split_whitespace().collect::<Vec<_>>().join(" ");
-    let ssh = Scripted::new(7).answering(vec![output(0, &answer(&public, &mine, &text), "")]);
+    // The server has a damaged list beside it, before and after: the good one is read all the same.
+    let ssh = Scripted::new(7).answering(vec![output(0, &answer(&public, &mine, &format!("torn\n{LIST_MARK}\n{text}{LIST_MARK}\nserial 9\n")), "")]);
     let adopted = adopt_at(&ssh, &home, &address(&ssh), &Instance::default(), Some("web"), NOW).unwrap();
     assert_eq!((adopted.record.name.as_str(), adopted.record.port, adopted.owner), ("vps1", 8080, Owner::Mine));
     assert_eq!(home.record("vps1").unwrap().bridge_public, public);
