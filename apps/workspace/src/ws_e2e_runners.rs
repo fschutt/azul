@@ -235,7 +235,9 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Ci(CiAct::Open(file)));
         }
         "ci-jobs-none" => {
-            let empty = ci_repository(ws)?.join("docs");
+            // beside the repository: a folder in it opens the repository
+            ci_repository(ws)?;
+            let empty = ws.dir.join("notes");
             std::fs::create_dir_all(&empty).map_err(|error| error.to_string())?;
             press(ws, Act::Ci(CiAct::Open(empty)));
         }
