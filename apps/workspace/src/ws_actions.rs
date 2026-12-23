@@ -274,6 +274,8 @@ pub(crate) enum Effect {
     PickSdt,
     /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
     Browse(PathKind),
+    /// The question of the system to the person at this computer (Touch ID, the password), with the reason it shows.
+    AskPerson(Words),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -1420,6 +1422,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let title = azul_appkit::l10n::label("azworkspace-fleet-import");
                 let _request = azul::dialog::FileDialog::open_directory(title, azul::option::OptionString::None, handle.clone(), crate::ws_host_fleet::on_folder);
             }
+            Effect::AskPerson(why) => crate::ws_person::ask(info, &why),
             Effect::Say(line) => println!("{line}"),
         }
     }
