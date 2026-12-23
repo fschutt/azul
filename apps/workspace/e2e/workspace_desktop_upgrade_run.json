@@ -657,7 +657,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go back to v1.2.4"
+        "text": "Roll back to v1.2.4"
       },
       {
         "op": "assert_response",

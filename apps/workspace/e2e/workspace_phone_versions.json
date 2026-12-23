@@ -99,7 +99,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "What changed"
+        "text": "Release notes"
       },
       {
         "op": "assert_response",

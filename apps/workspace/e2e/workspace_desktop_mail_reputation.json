@@ -109,7 +109,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Reputation of example.org"
+        "text": "Deliverability of example.org"
       },
       {
         "op": "assert_response",

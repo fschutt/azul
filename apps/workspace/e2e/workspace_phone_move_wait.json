@@ -303,7 +303,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go back"
+        "text": "Undo move"
       },
       {
         "op": "assert_response",
@@ -755,7 +755,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Go back for shop.example"
+        "text": "Undo move of shop.example?"
       },
       {
         "op": "assert_response",
