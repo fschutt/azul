@@ -20,7 +20,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     installs::Program,
-    mesh::{clean_text, machine_list, notify_due, prune_notified, request_list, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, NAME_CHARS},
+    mesh::{clean_text, machine_list, notify_due, prune_notified, request_list, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, NAME_CHARS},
     networks::NetworkKind,
     words::Words,
 };
@@ -164,6 +164,8 @@ pub(crate) enum What {
     Updated(String),
     Trusted(String),
     Removed(String),
+    /// Taken out, and these machines still have the old list.
+    RemovedNotYetAt(String, Vec<String>),
 }
 
 /// What the work found.
@@ -230,8 +232,11 @@ pub(crate) fn run(job: Job) -> Answer {
             (What::Trusted(machine.name), result)
         }
         Call::Remove { machine, kind } => {
-            let result = backend.remove(&machine.id, kind).map_err(|e| e.words());
-            (What::Removed(machine.name), result)
+            match backend.remove(&machine.id, kind) {
+                Ok(Removed::Everywhere) => (What::Removed(machine.name), Ok(())),
+                Ok(Removed::NotYetAt(others)) => (What::RemovedNotYetAt(machine.name, others), Ok(())),
+                Err(e) => (What::Removed(machine.name), Err(e.words())),
+            }
         }
     };
     look_after(what, result, question, found, backend, asks, at)
@@ -450,6 +455,7 @@ fn done_words(what: &What) -> Option<Words> {
         What::Updated(name) => Some(Words::new("azworkspace-mesh-done-updated").arg("name", name)),
         What::Trusted(name) => Some(Words::new("azworkspace-mesh-done-trusted").arg("name", name)),
         What::Removed(name) => Some(Words::new("azworkspace-mesh-done-removed").arg("name", name)),
+        What::RemovedNotYetAt(name, others) => Some(Words::new("azworkspace-mesh-done-removed-not-yet").arg("name", name).arg("machines", others.join(", "))),
     }
 }
 
@@ -475,7 +481,7 @@ pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Op
             let (list, note) = machine_list(found.list, f.limits);
             st.machines = list;
             // that machines are missing says more than that the list was cut
-            st.error = found.missing.or(note);
+            st.error = found.missing.or(found.relay).or(note);
         }
         Err(words) => st.error = Some(words),
     }
