@@ -44,7 +44,7 @@ fn the_thirteen_of_the_first_group_have_a_template_and_an_output_folder() {
         let root = meta.package.root.clone();
         assert!(framework.row().outputs.contains(&root.as_str()), "{id}: the template has the root {root}");
         assert_eq!(meta.routes.not_found, "/404.html", "{id}");
-        assert_ne!(meta.optimize.hashed_names, crate::hashed::Hashed::Detect, "{id}: which files carry a hash is written down, never guessed");
+        assert_ne!(meta.optimize.hashed_names, crate::sitemeta::Hashed::Detect, "{id}: which files carry a hash is written down, never guessed");
     }
 }
 

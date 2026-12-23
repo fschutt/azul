@@ -328,7 +328,8 @@ fn settle(found: Vec<Framework>) -> Vec<Framework> {
 /// The project file of a Blazor app that runs in the browser, and the framework it is built for (`net10.0`).
 fn blazor_project(tree: &Tree, dir: &str) -> Option<Option<String>> {
     let start = if dir.is_empty() { String::new() } else { format!("{dir}/") };
-    tree.starting(&start).filter(|file| walk::parent(&file.path) == dir && file.path.ends_with(".csproj")).find_map(|file| {
+    let mut files = tree.starting(&start).filter(|file| walk::parent(&file.path) == dir && file.path.ends_with(".csproj"));
+    files.find_map(|file| {
         let text = text_of(tree, &file.path)?;
         text.contains("Microsoft.NET.Sdk.BlazorWebAssembly").then(|| text.split_once("<TargetFramework>").and_then(|(_, rest)| rest.split_once("</TargetFramework>")).map(|(name, _)| name.trim().to_string()))
     })
