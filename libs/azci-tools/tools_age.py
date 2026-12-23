@@ -10,12 +10,14 @@ ours mends or does not concern the version that we have. For each version it ask
   ADVISORY   NVD names an advisory with --score or more for this version, and no patch of the row mends it
   LINE ENDS  the makers do not mend this line of versions any more
   UNKNOWN    a question had no answer, or a tool has no address to ask: this is no "all right"
-Both sites are public; nothing of ours goes there but the names and versions. NVD answers five questions in 30 seconds, so a whole run takes about ten
+Both sites are public; nothing of ours goes there but the names and versions. NVD answers five questions in 30 seconds, so a whole run takes about fifteen
 minutes. Exit codes: 0 it ran to its end, whatever it found (with --strict: 1 when it found something); 2 wrong use, or a file that cannot be read.
 """
 import argparse
 import datetime
+import http.client
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -26,7 +28,8 @@ import urllib.parse
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
-NVD = "https://services.nvd.nist.gov/rest/json/cves/2.0?"
+NVD = "https://services.nvd.nist.gov/rest/json/"
+PAUSE = 6.5  # NVD answers five questions in 30 seconds
 NUMBERS = r"\d+(?:[._]\d+)*"
 
 
@@ -63,77 +66,105 @@ def project_of(url, version, projects):
 
 
 def collect(tools, table):
-    """({(project, version): {project, tools}}, [what nobody can ask for])."""
-    found, unknown = {}, []
+    """({(project, version): {project, tools}}, [what nobody can ask for], [what is left out, and why])."""
+    found, unknown, left_out = {}, [], []
     for tool in tools:
         name = tool["name"]
-        if tool["get"] == "no" or name in table["not_asked"] or isinstance(tool.get("sysroot"), dict):
+        if tool["get"] == "no":
+            continue  # it is not in the store
+        if name in table["not_asked"] or isinstance(tool.get("sysroot"), dict):
+            left_out.append(f"{name} ({table['not_asked'].get(name, 'the C library of our fork')})")
             continue
-        projects = [{**next(p for p in table["projects"] if p["name"] == own["project"]), "version": own["version"]} for own in table["tools"].get(name, [])]
+        projects = [{**next(p for p in table["projects"] if p["name"] == own["project"]), **own} for own in table["tools"].get(name, [])]
         asked_for = name in table["tools"]
         for url, version in [] if asked_for else sources(tool):
             project = project_of(url, version, table["projects"])
             asked_for = asked_for or project is not None
             if project is None:
                 unknown.append(f"{name}: tools-age.json has no project for {url}")
-            elif not project.get("old_on_purpose"):
+            elif project.get("old_on_purpose"):
+                left_out.append(f"{project['name']} ({project['old_on_purpose']})")
+            else:
                 projects.append(project)
         if not asked_for and not any(u.startswith(f"{name}: ") for u in unknown):
             unknown.append(f"{name}: no source with a version in its row, and tools-age.json does not name it")
         for project in projects:
             found.setdefault((project["name"], project["version"]), {**project, "tools": []})["tools"].append(name)
-    return found, unknown
+    return found, unknown, left_out
 
 
-def ask(url):
-    """The text at an address; three tries."""
+def ask(url, body=None):
+    """The text at an address; three tries. An answer that breaks off is no answer."""
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "tool-check/1"}), timeout=60) as answer:
+            with urllib.request.urlopen(urllib.request.Request(url, body, {"User-Agent": "tool-check/1", **({"Content-Type": "application/json"} if body else {})}), timeout=60) as answer:
                 return answer.read().decode("utf-8", "replace")
-        except OSError:
+        except (OSError, http.client.HTTPException) as why:
             if attempt == 2:
-                raise
+                raise OSError(f"{type(why).__name__}: {why}") from why
             time.sleep(8)
+
+
+def git(*args):
+    """No login of this machine goes to a site that has lost a repository and asks for one."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS": "true"}
+    return subprocess.run(["git", "-c", "credential.helper=", *args], capture_output=True, text=True, timeout=180, check=True, env=env).stdout
+
+
+def day_of_tag(address, tag):
+    with tempfile.TemporaryDirectory() as folder:
+        git("init", "-q", "--bare", folder)
+        git("-C", folder, "fetch", "-q", "--depth=1", "--filter=tree:0", address, f"refs/tags/{tag}")
+        return git("-C", folder, "log", "-1", "--format=%cs", "FETCH_HEAD").strip()
+
+
+def releases(project):
+    """{version: its day, or how to ask for it}: all that the makers show."""
+    if "listing" in project:
+        rows = re.findall(rf">{re.escape(project['name'])}-({NUMBERS})\.tar\.[a-z0-9]+<.*?(\d{{4}}-\d\d-\d\d)", ask(project["listing"]))
+        return {version: lambda day=day: day for version, day in rows}
+    if "registry" in project:
+        query = json.dumps({"query": "query($name:String!){getPackage(name:$name){versions{version createdAt}}}", "variables": {"name": project["registry"]}})
+        rows = json.loads(ask("https://registry.wasmer.io/graphql", query.encode()))["data"]["getPackage"]["versions"]
+        return {row["version"]: lambda day=row["createdAt"][:10]: day for row in rows if re.fullmatch(NUMBERS, row["version"])}
+    out = {}
+    for tag in re.findall(r"refs/tags/(.+)$", git("ls-remote", "--tags", "--refs", project["git"]), re.M):
+        number = re.fullmatch(project["tag"], tag)
+        if number:
+            out[".".join(g for g in number.groups() if g).replace("_", ".")] = lambda tag=tag: day_of_tag(project["git"], tag)
+    return out
 
 
 def newer(project):
     """[(version, date)] of the releases after ours in the line that we follow: the first of them and the newest, with the days they came out."""
-    follow = lambda v: order(v) > order(project["version"]) and re.match(re.escape(project.get("line", "")) + r"(\.|$)" if project.get("line") else "", v)
-    if "listing" in project:
-        rows = re.findall(rf">{re.escape(project['name'])}-({NUMBERS})\.tar\.[a-z0-9]+<.*?(\d{{4}}-\d\d-\d\d)", ask(project["listing"]))
-        dates = {v: d for v, d in rows if follow(v)}
-        chosen = sorted(dates, key=order)
-        return [(v, dates[v]) for v in dict.fromkeys(chosen[:1] + chosen[-1:])]
-    run = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True, timeout=180, check=True).stdout
-    tags = {}
-    for tag in re.findall(r"refs/tags/(.+)$", run("ls-remote", "--tags", "--refs", project["git"]), re.M):
-        number = re.fullmatch(project["tag"], tag)
-        if number:
-            version = ".".join(g for g in number.groups() if g).replace("_", ".")
-            if follow(version) and (len(order(version)) > 1 or len(order(project["version"])) == 1):  # 696 is no version after 0.700
-                tags[version] = tag
-    chosen, out = sorted(tags, key=order), []
-    for version in dict.fromkeys(chosen[:1] + chosen[-1:]):
-        with tempfile.TemporaryDirectory() as folder:
-            run("init", "-q", "--bare", folder)
-            run("-C", folder, "fetch", "-q", "--depth=1", "--filter=tree:0", project["git"], f"refs/tags/{tags[version]}")
-            out.append((version, run("-C", folder, "log", "-1", "--format=%cs", "FETCH_HEAD").strip()))
-    return out
+    ours, line = project["version"], project.get("line", "")
+    in_line = lambda v: not line or re.match(re.escape(line) + r"(\.|$)", v)
+    if not in_line(ours):
+        raise ValueError(f"it is not of the line {line} that tools-age.json follows")
+    shown = releases(project)
+    if not any(in_line(v) for v in shown):
+        raise ValueError("no release was found where tools-age.json looks for them")
+    # 696 is no version after 0.700
+    after = sorted((v for v in shown if in_line(v) and order(v) > order(ours) and (len(order(v)) > 1 or len(order(ours)) == 1)), key=order)
+    return [(v, shown[v]()) for v in dict.fromkeys(after[:1] + after[-1:])]
 
 
 def advisories(project, least):
-    """[(score, id)] of the advisories that NVD names for this version, the worst first."""
+    """[(score, id)] of the advisories that NVD names for this version, the worst first; None is one without a score yet. No list: NVD does not know the program."""
     vendor, product = project["cpe"].split(":")
     version, _, update = project["version"].partition("-")
     asked = f"cpe:2.3:a:{vendor}:{product}:{project.get('cpe_version', version)}:{update or '*'}:*:*:*:*:*:*"
+    rows = json.loads(ask(NVD + "cves/2.0?" + urllib.parse.urlencode({"cpeName": asked, "resultsPerPage": 500}) + "&isVulnerable"))["vulnerabilities"]
+    if not rows:
+        time.sleep(PAUSE)
+        known = ask(NVD + "cpes/2.0?" + urllib.parse.urlencode({"cpeMatchString": f"cpe:2.3:a:{vendor}:{product}", "resultsPerPage": 1}))
+        return [] if json.loads(known)["totalResults"] else None
     out = []
-    for row in json.loads(ask(NVD + urllib.parse.urlencode({"cpeName": asked, "resultsPerPage": 500}) + "&isVulnerable"))["vulnerabilities"]:
-        metrics = row["cve"].get("metrics", {})
-        score = max((m.get("cvssData", {}).get("baseScore", 0) for kind in metrics.values() for m in kind), default=0)
-        if score >= least:
-            out.append((score, row["cve"]["id"]))
-    return sorted(out, reverse=True)
+    for row in rows:
+        scores = [m["cvssData"]["baseScore"] for kind in row["cve"].get("metrics", {}).values() for m in kind if "baseScore" in m.get("cvssData", {})]
+        if not scores or max(scores) >= least:
+            out.append((max(scores, default=None), row["cve"]["id"]))
+    return sorted(out, key=lambda one: (one[0] is None, -(one[0] or 0), one[1]))
 
 
 def mended(tools, table):
@@ -144,7 +175,7 @@ def mended(tools, table):
     return {(e["tool"], e["id"]) for e in table["mended"] if e["patch"] in patches.get(e["tool"], ())} | in_release
 
 
-def judge(project, fixed, today, days, least, pause):
+def judge(project, fixed, today, days, least):
     """The lines about one version."""
     who = f"{project['name']} {project['version']} ({', '.join(sorted(set(project['tools'])))})"
     lines = []
@@ -152,20 +183,24 @@ def judge(project, fixed, today, days, least, pause):
         after = newer(project)
         if after and (today - datetime.date.fromisoformat(after[0][1])).days > days:
             lines.append(("BEHIND", f"{who}: {after[0][0]} is out since {after[0][1]}, the newest is {after[-1][0]} of {after[-1][1]}"))
-    except (OSError, subprocess.SubprocessError, ValueError) as why:
-        lines.append(("UNKNOWN", f"{who}: its releases could not be read: {type(why).__name__}"))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as why:
+        lines.append(("UNKNOWN", f"{who}: whether there is a newer release: {why}"))
     if project.get("line_ends") and today > datetime.date.fromisoformat(project["line_ends"]):
         lines.append(("LINE ENDS", f"{who}: the line {project.get('line')} ended on {project['line_ends']}"))
     if "cpe" not in project:
-        return lines
+        return lines + [("NO NAME", project["name"])]
     try:
         ours = lambda i: (project["name"], project["version"], i) in fixed or all((t, i) in fixed for t in project["tools"])
-        open_ones = [(s, i) for s, i in advisories(project, least) if not ours(i)]
+        said = advisories(project, least)
+        open_ones = [(score, i) for score, i in said or [] if not ours(i)]
+        if said is None:
+            lines.append(("NO NAME", project["name"]))
         if open_ones:
-            lines.append(("ADVISORY", f"{who}: {len(open_ones)} of {least} or more, the worst are {', '.join(f'{i} ({s})' for s, i in open_ones[:4])}"))
+            worst = ", ".join(f"{i} ({'no score yet' if score is None else score})" for score, i in open_ones[:4])
+            lines.append(("ADVISORY", f"{who}: {len(open_ones)} of {least} or more or without a score, the first are {worst}"))
     except (OSError, ValueError, KeyError) as why:
-        lines.append(("UNKNOWN", f"{who}: NVD did not answer: {type(why).__name__}"))
-    time.sleep(pause)
+        lines.append(("UNKNOWN", f"{who}: whether it has advisories: {why}"))
+    time.sleep(PAUSE)
     return lines
 
 
@@ -183,23 +218,27 @@ def main(argv=None):
         only = set(filter(None, args.only.split(",")))
         if only - {t["name"] for t in tools}:
             raise ValueError(f"no such tool: {', '.join(sorted(only - {t['name'] for t in tools}))}")
-        found, unknown = collect([t for t in tools if not only or t["name"] in only], table)
+        found, unknown, left_out = collect([t for t in tools if not only or t["name"] in only], table)
     except (OSError, ValueError, KeyError, StopIteration) as why:
         print(f"tools_age: {type(why).__name__}: {why}", file=sys.stderr)
         return 2
     lines = [("UNKNOWN", line) for line in unknown]
     fixed, today = mended(tools, table), datetime.date.today()
     for project in (found[key] for key in sorted(found)):
-        lines += judge(project, fixed, today, args.days, args.score, 6.5)
+        lines += judge(project, fixed, today, args.days, args.score)
     if args.json:
         print(json.dumps([{"kind": kind, "text": text} for kind, text in lines], indent=1))
     else:
         for kind in ("ADVISORY", "LINE ENDS", "BEHIND", "UNKNOWN"):
             for text in (t for k, t in lines if k == kind):
                 print(f"{kind:9} {text}")
-        no_name = sorted({p["name"] for p in found.values() if "cpe" not in p})
-        print(f"{len(found)} versions asked for, {len(lines)} lines; without a name in NVD, so not asked there: {', '.join(no_name) or 'none'}")
-    return 1 if args.strict and lines else 0
+        said = sum(kind != "NO NAME" for kind, _ in lines)
+        names = lambda one: ", ".join(sorted(set(one))) or "none"
+        print(f"{len(found)} versions asked for, {said} lines")
+        print(f"NVD has no name for: {names(text for kind, text in lines if kind == 'NO NAME')}")
+        print(f"followed in one line whose end nobody has entered: {names(p['name'] + ' ' + p['line'] for p in found.values() if 'line' in p and 'line_ends' not in p)}")
+        print(f"not asked: {names(left_out)}")
+    return 1 if args.strict and any(kind != "NO NAME" for kind, _ in lines) else 0
 
 
 if __name__ == "__main__":
