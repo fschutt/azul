@@ -990,7 +990,7 @@ azdrive-status-transfers-failed = { $count ->
 azdrive-audio-no-output = keine Audioausgabe
 azdrive-audio-cannot-play = Der Ton kann nicht abgespielt werden: { $why }
 azdrive-preview-select = Eine Datei für die Vorschau auswählen.
-azdrive-preview-loading = Lade die Vorschau von „{ $name }“…
+azdrive-preview-loading = Vorschau von „{ $name }“ wird geladen …
 azdrive-preview-mono = mono
 azdrive-preview-stereo = stereo
 azdrive-preview-channels = { $count } Kanäle
@@ -1073,7 +1073,7 @@ azdrive-tile-at-root = { $kind }, { $count ->
     } im Stammverzeichnis
 azdrive-this-pc-devices = Geräte und Laufwerke
 azdrive-this-pc-network = Netzwerkadressen
-azdrive-this-pc-no-cloud = Noch kein Cloud-Laufwerk.
+azdrive-this-pc-no-cloud = Noch kein Cloud-Laufwerk
 azdrive-this-pc-no-cloud-detail = Azlin-Speicher kaufen oder vorhandenen Speicher verbinden.
 azdrive-this-pc-add-drive = Laufwerk hinzufügen
 azdrive-quick-access-none = Noch keine Ordner angeheftet.
@@ -1795,8 +1795,8 @@ azdrive-cash-orders = Barzahlungen
 ## Add a drive
 
 azdrive-add-claim-code = Abholcode oder Beitrittscode
-azdrive-add-loading-storage-tiers = Lade Tarife…
-azdrive-add-loading-payment-options = Lade Zahlungsarten…
+azdrive-add-loading-storage-tiers = Tarife werden geladen …
+azdrive-add-loading-payment-options = Zahlungsarten werden geladen …
 azdrive-add-paying-happens-payment-page = Sie bezahlen im Browser. Dieses Fenster wartet auf das Laufwerk.
 azdrive-add-voucher-buys-new-drive = Ein Gutschein kauft ein neues Laufwerk mit dem Tarif, den er nennt, sonst mit dem Tarif, den Sie beim Speicherkauf gewählt haben.
 azdrive-add-no-payment-method-app = Für dieses Land wird keine Zahlungsart dieser App angeboten: Die Zahlungsseite öffnet sich im Browser.
@@ -2674,7 +2674,7 @@ azdrive-pie-space-nearly-full = Das Laufwerk ist fast voll.
 azdrive-pie-space-full = Das Laufwerk ist voll.
 azdrive-pie-show-transfers = Übertragungen
 azdrive-sync-detail-up-to-date = Jede Datei des Laufwerks ist hier und in der Cloud gleich.
-azdrive-sync-detail-syncing = Lade die Änderungen dieses Computers hoch.
+azdrive-sync-detail-syncing = Änderungen dieses Computers werden hochgeladen.
 
 ## Location tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1 to Ctrl+9, the tab overview)
 

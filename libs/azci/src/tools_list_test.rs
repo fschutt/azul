@@ -244,14 +244,16 @@ fn the_rows_of_signed_texts_are_left_out_of_the_list_and_judged_by_their_own_sig
     let kept = row(json!({"name": LIST_NAME, "version": "6", "target": "list", "digest": D3}));
     let kept_sig = row(json!({"name": LIST_NAME, "version": "6", "target": "list.sig", "digest": D1}));
     let program = row(json!({"name": "azci", "version": "9", "target": "x86_64-linux", "digest": D2}));
-    let rows = [manifest.clone(), manifest_sig, kept, kept_sig.clone(), program.clone(), tool_row("bash", D1, Value::Null)];
+    let own_manifest = row(json!({"name": "azproxy", "version": "9", "target": "server-x86_64-linux", "digest": D2}));
+    let rows = [manifest.clone(), manifest_sig, kept, kept_sig.clone(), program.clone(), own_manifest.clone(), tool_row("bash", D1, Value::Null)];
     let made = build(&rows, &[], 7, 100).unwrap();
     let names: Vec<&str> = made.tools.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["azci", "bash"], "the program files and the tools have lines, the signed texts are left out");
+    assert_eq!(names, ["azci", "bash"], "the program files and the tools have lines, the signed texts are left out, and so is azproxy");
     let release = Signing::generate().unwrap();
     let (_, guard) = kept_guard("signed-text", &release, &made, 200, 30);
     assert!(guard.tool(&manifest).is_ok() && guard.tool(&kept_sig).is_ok());
     assert!(guard.tool(&program).is_ok());
+    assert!(guard.tool(&own_manifest).is_err(), "no azci takes azproxy from the store");
     let odd = row(json!({"name": "azci-install", "version": "9", "target": "x86_64-linux", "digest": D2}));
     assert!(guard.tool(&odd).is_err(), "a row of a name with -install and another target is a tool like the others");
 }

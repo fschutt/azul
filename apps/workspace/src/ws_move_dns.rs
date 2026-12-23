@@ -156,6 +156,50 @@ pub(crate) const fn step_name(step: CoreStep) -> &'static str {
     }
 }
 
+/// What Cloudflare said about the token for this move. A refusal stays until Cloudflare takes a call that the move needs, or another token
+/// is saved: the reason on the page may be another one by then, and the pages still ask for a token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TokenSaid {
+    #[default]
+    NothingAgainst,
+    Refused,
+}
+
+impl TokenSaid {
+    /// What `answer` says about the token; `None`: nothing new.
+    fn of(answer: &Answer) -> Option<TokenSaid> {
+        let refused = |why: &Words| matches!(why.key.as_str(), "azworkspace-move-token-denied" | "azworkspace-cf-token-inactive").then_some(TokenSaid::Refused);
+        match answer {
+            Answer::Opened { .. } | Answer::Kept { .. } => None,
+            Answer::Accounts { .. } => Some(TokenSaid::NothingAgainst),
+            Answer::Started { review, .. } => review.as_ref().err().and_then(refused).or(Some(TokenSaid::NothingAgainst)),
+            // a token that is refused here was not saved: the one in the key store is the same as before
+            Answer::KeyKept { result, .. } => result.is_ok().then_some(TokenSaid::NothingAgainst),
+            // a table that can be read does not say that records can be added
+            Answer::Pasted { review, .. } | Answer::Refreshed { review, .. } => review.as_ref().err().and_then(refused),
+            Answer::Copied { result, .. } => match result {
+                Ok(_) => Some(TokenSaid::NothingAgainst),
+                Err(why) => refused(why),
+            },
+            Answer::Looked { wait, .. } => match wait {
+                Wait::Trouble(why) => refused(why),
+                Wait::Active | Wait::New { asked: true } => Some(TokenSaid::NothingAgainst),
+                // Cloudflare was not asked in this look
+                Wait::New { asked: false } | Wait::Old { .. } | Wait::Mixed { .. } | Wait::Other { .. } | Wait::CouldNotAsk(_) => None,
+            },
+            Answer::Verified { result, .. } => match result {
+                Ok(_) => Some(TokenSaid::NothingAgainst),
+                Err(why) => refused(why),
+            },
+            // the token opens no account or another one than the domain's, or it left the key store: only another token helps
+            Answer::Failed { why, .. } => match why.key.as_str() {
+                "azworkspace-move-no-account" | "azworkspace-move-zone-elsewhere" | "azworkspace-move-key-needed" => Some(TokenSaid::Refused),
+                _ => refused(why),
+            },
+        }
+    }
+}
+
 /// What the window holds about the move of one domain. It holds no secret.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MoveUi {
@@ -165,6 +209,8 @@ pub(crate) struct MoveUi {
     pub(crate) session: Option<MoveSession>,
     /// A key is in the key store.
     pub(crate) key_kept: bool,
+    /// What Cloudflare said last about that key.
+    pub(crate) token: TokenSaid,
     /// The accounts of the key, when it sees more than one.
     pub(crate) accounts: Vec<Account>,
     /// What the questions to the old name servers found.
@@ -323,6 +369,22 @@ pub(crate) enum Answer {
     Failed { domain: String, why: Words, phase: Option<Phase> },
 }
 
+impl Answer {
+    /// The domain that was asked about.
+    fn domain(&self) -> &str {
+        match self {
+            Answer::Opened { domain, .. }
+            | Answer::Accounts { domain, .. }
+            | Answer::Started { domain, .. }
+            | Answer::KeyKept { domain, .. }
+            | Answer::Refreshed { domain, .. }
+            | Answer::Kept { domain, .. }
+            | Answer::Failed { domain, .. } => domain,
+            Answer::Pasted { session, .. } | Answer::Copied { session, .. } | Answer::Looked { session, .. } | Answer::Verified { session, .. } => &session.domain,
+        }
+    }
+}
+
 fn key_words() -> Words {
     Words::new("azworkspace-move-key-keyring")
 }
@@ -349,6 +411,15 @@ fn key_or_none(services: &Services) -> Secret {
     load_key(services).ok().flatten().unwrap_or_else(|| Secret::new(""))
 }
 
+/// A refused token says what the move needs: more than the DNS page of a domain does.
+pub(crate) fn move_words(why: Words) -> Words {
+    if why.key == "azworkspace-cf-token-denied" {
+        Words::new("azworkspace-move-token-denied").arg("code", why.get("code").unwrap_or("0"))
+    } else {
+        why
+    }
+}
+
 /// Runs `job`. Blocking.
 pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
     match job {
@@ -360,7 +431,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
         Job::Start { domain, key, account, dir, services } => start_job(domain, key, account, &dir, &services, limits),
         Job::Key { domain, key, services } => {
             let cf = client(&services, key.clone(), limits);
-            let result = cf.verify_token().map(|_| ()).and_then(|()| keep_key(&services, &key));
+            let result = cf.verify_token().map(|_| ()).and_then(|()| keep_key(&services, &key)).map_err(move_words);
             Answer::KeyKept { domain, result }
         }
         Job::Paste { session, text, dir, services } => {
@@ -368,7 +439,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
             let file = mover.add_file(&mut session, &text);
-            let review = mover.review(&session);
+            let review = mover.review(&session).map_err(move_words);
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Pasted { session: Box::new(session), file, review, saved }
         }
@@ -376,15 +447,15 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             let mut session = *session;
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
-            let result = mover.copy(&mut session);
-            let review = mover.review(&session);
+            let result = mover.copy(&mut session).map_err(move_words);
+            let review = mover.review(&session).map_err(move_words);
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Copied { session: Box::new(session), result, review, saved }
         }
         Job::Refresh { session, services } => {
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
-            Answer::Refreshed { domain: session.domain.clone(), review: mover.review(&session), dnssec: mover.dnssec(&session) }
+            Answer::Refreshed { domain: session.domain.clone(), review: mover.review(&session).map_err(move_words), dnssec: mover.dnssec(&session) }
         }
         Job::Look { session, switched, dir, services } => {
             let mut session = *session;
@@ -393,7 +464,10 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             if switched {
                 mover.mark_switched(&mut session);
             }
-            let wait = mover.wait_once(&mut session);
+            let wait = match mover.wait_once(&mut session) {
+                Wait::Trouble(why) => Wait::Trouble(move_words(why)),
+                other => other,
+            };
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Looked { session: Box::new(session), wait, saved }
         }
@@ -401,7 +475,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             let mut session = *session;
             let cf = client(&services, key_or_none(&services), limits);
             let mover = Mover::new(&cf, services.mover.net.as_ref(), services.mover.pace.as_ref());
-            let result = mover.verify(&mut session);
+            let result = mover.verify(&mut session).map_err(move_words);
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Verified { session: Box::new(session), result, saved }
         }
@@ -412,7 +486,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
 /// "Start": the key is checked and kept, the account is found, the zone is made, the old lines are
 /// read, and the state is saved.
 fn start_job(domain: String, key: Option<Secret>, account: Option<String>, dir: &Path, services: &Services, limits: &Limits) -> Answer {
-    let fail = |why: Words| Answer::Failed { domain: domain.clone(), why, phase: Some(Phase::Intro) };
+    let fail = |why: Words| Answer::Failed { domain: domain.clone(), why: move_words(why), phase: Some(Phase::Intro) };
     let typed = key.is_some();
     let key = match key {
         Some(key) => key,
@@ -448,7 +522,7 @@ fn start_job(domain: String, key: Option<Secret>, account: Option<String>, dir: 
         Err(why) => return fail(why),
     };
     let scan = mover.scan(&mut session);
-    let review = mover.review(&session);
+    let review = mover.review(&session).map_err(move_words);
     let dnssec = mover.dnssec(&session);
     let saved = services.mover.sessions.save(dir, &session);
     Answer::Started { domain, session: Box::new(session), scan, review, dnssec, saved }
@@ -496,6 +570,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 
 fn put_in(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
+    if let Some(said) = TokenSaid::of(&answer).filter(|_| answer.domain() == ws.mover.domain) {
+        ws.mover.token = said;
+    }
     match answer {
         Answer::Opened { domain, key, session } => {
             if ws.mover.domain != domain || ws.mover.phase != Phase::Opening {
@@ -560,6 +637,10 @@ fn put_in(ws: &mut Ws, answer: Answer) -> Next {
             }
             match result {
                 Ok(()) => {
+                    if matches!(ws.mover.wait, Some(Wait::Trouble(_))) {
+                        // that was with the old token: the next look says how it goes
+                        ws.mover.wait = None;
+                    }
                     ws.mover.key_kept = true;
                     ws.mover.problem = None;
                 }
@@ -740,7 +821,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
                 if let Some(session) = ws.mover.session.take() {
                     ws.mover.known.remove(&session.domain);
                 }
-                ws.mover = MoveUi { domain: ws.mover.domain.clone(), phase: Phase::Intro, key_kept: ws.mover.key_kept, known: std::mem::take(&mut ws.mover.known), ..MoveUi::default() };
+                ws.mover = MoveUi { domain: ws.mover.domain.clone(), phase: Phase::Intro, key_kept: ws.mover.key_kept, token: ws.mover.token, known: std::mem::take(&mut ws.mover.known), ..MoveUi::default() };
             }
         }
     }
@@ -873,7 +954,7 @@ fn look(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
 }
 
-/// "Undo move": the old name servers are shown. The zone at Cloudflare stays.
+/// "Undo move": the old name servers are shown. The domain stays at Cloudflare.
 fn go_back(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.mover.phase != Phase::ConfirmBack || ws.running > 0 {
         return;

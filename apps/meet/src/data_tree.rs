@@ -692,6 +692,7 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
             guard.kept_writer.let_go_if_idle(azul_localai::keep::now_ms(), minutes);
             let mut jobs = watch::jobs(&mut guard, focused);
             jobs.extend(chat_jobs(&mut guard));
+            jobs.extend(azlin_relay::look(&mut guard));
             let recorded = record_run::pump(&mut guard);
             (jobs, chat_field_change(&mut guard), call_ui::tick(&mut guard) || recorded)
         }

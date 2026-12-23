@@ -99,6 +99,27 @@ fn the_cache_of_wasmer_moves_only_with_azci_home_and_only_when_wasmer_is_not_tol
     assert!(wasmer_env_in(&env(&[("AZCI_HOME", home.to_str().unwrap()), ("WASMER_DIR", "/w")])).is_empty());
 }
 
+/// Seen on a server with the umask 002: AzWorkspace asked the engine what it can do, the engine made the node folder with mode 0775, and every
+/// run after that was refused.
+#[cfg(unix)]
+#[test]
+fn the_node_folder_is_there_for_one_user_before_wasmer_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-nodehome-ready-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&place);
+    let dir = crate::scratch::Scratch::new(place);
+    let home = dir.join("azci");
+    let get = [("AZCI_HOME", home.to_str().unwrap())];
+    assert_eq!(wasmer_env_ready_in(&env(&get)), wasmer_env_in(&env(&get)));
+    let node = home.join("node");
+    assert_eq!(std::fs::metadata(&node).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(crate::private::check_root(&node), Ok(()));
+    // Wasmer keeps its files in a place of its own: nothing is made
+    let other = dir.join("other");
+    assert!(wasmer_env_ready_in(&env(&[("AZCI_HOME", other.to_str().unwrap()), ("WASMER_DIR", "/w")])).is_empty());
+    assert!(!other.exists());
+}
+
 #[test]
 fn the_names_of_the_places_that_a_person_sets_still_win() {
     let home = here();

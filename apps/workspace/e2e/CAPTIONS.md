@@ -1343,7 +1343,7 @@ Updates of the servers on a desktop window (1280 x 800, flora): a folder of the 
 
 ## workspace_desktop_page_file
 
-Open .sdt file on a desktop window (1280 x 800, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.
+Open website file on a desktop window (1280 x 800, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.
 
 1. A .sdt file opened from where it lies: what it is, what it needs, where it goes
 2. Push was pressed: the page is live on both servers
@@ -1382,7 +1382,7 @@ Updates of the servers on the phone's layout (Pixel 8, 412 x 915, flora): a fold
 
 ## workspace_phone_page_file
 
-Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.
+Open website file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.
 
 1. A .sdt file opened from where it lies: what it is, what it needs, where it goes
 2. Push was pressed: the page is live on both servers

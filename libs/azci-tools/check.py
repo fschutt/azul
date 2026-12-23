@@ -203,8 +203,8 @@ for t in tools["tools"]:
     need = re.fullmatch(r"7\.6\.0-p(\d+)", str(t.get("needs_engine", "7.6.0-p0")))
     if not need or int(need[1]) > len(wasmer["patches"]) or ("needs_engine" in t and t.get("get") != "build"):
         fail(f"tools.json {t['name']}: needs_engine is the store version of the engine that a built row was proven with (7.6.0-p{len(wasmer['patches'])} is the newest)")
-    if t.get("wasixcc_pin") == "azlin9" and "needs_engine" not in t:
-        fail(f"tools.json {t['name']}: a program with the libc azlin9 does not start in an engine before 7.6.0-p64: say so (needs_engine)")
+    if t.get("wasixcc_pin") in ("azlin9", "azlin10") and "needs_engine" not in t:
+        fail(f"tools.json {t['name']}: a program with the libc {t['wasixcc_pin']} does not start in an engine of before: say which one it needs (needs_engine)")
     if "revision" in t and not (isinstance(t["revision"], int) and t["revision"] >= 2 and t.get("get") == "build"):
         fail(f"tools.json {t['name']}: revision counts the builds of one version, from 2 on, and only of a row that is built")
 # the engines: the sha384 of the patched Wasmer of each target that the store holds (upload.py refuses other bytes). The regress run is a run id, or says where and when it ran.
@@ -418,13 +418,14 @@ for t in tools["tools"]:
             fail(f"tools.json {t['name']}: the patch {p.get('file')} needs upstream (a URL or null) and why: upload.py refuses the row without them")
 
 # The base packages that tool_use.rs pins (BASE) must be real: a digest that is sha384 and not
-# all zeros, and an engine target that matches the store engine of these patches (a stale -eNN or a
-# placeholder digest would stop every job, or let one run from an unpinned registry build).
+# all zeros, and the engine target that the row of the package gives it (a stale -eNN or a placeholder
+# digest would stop every job, or let one run from an unpinned registry build). -eNN is the engine the
+# package was proven with and the oldest that runs it: a newer engine asks for no new package.
 base_rs = (here / ".." / "azci" / "src" / "tool_use.rs").resolve()
 if base_rs.exists():
     text = base_rs.read_text()
     block = re.search(r"pub static BASE:.*?\n\];", text, re.S)
-    engine_target = f"wasm32-wasix-e{len(wasmer['patches'])}"
+    rows = {t["name"]: t for t in tools["tools"]}
     if not block:
         fail("tool_use.rs: the BASE array was not found to check its pins")
     else:
@@ -434,9 +435,14 @@ if base_rs.exists():
         for tool, target, hexd in entries:
             if len(hexd) != 96 or set(hexd) <= {"0"}:
                 fail(f"tool_use.rs BASE {tool}: digest is not a real sha384 (96 hex, not all zeros) — build the base row and set it")
-            if target != engine_target and target != "wasm32-wasix":
-                fail(f"tool_use.rs BASE {tool}: target {target} is neither the registry wasm32-wasix nor the engine's {engine_target}")
-        print(f"tool_use.rs BASE: 4 packages, digests real, engine target {engine_target}")
+            if tool not in rows:
+                fail(f"tool_use.rs BASE {tool}: tools.json has no such row")
+                continue
+            needs = rows[tool].get("needs_engine")
+            wanted = f"wasm32-wasix-e{needs.rsplit('-p', 1)[1]}" if needs else "wasm32-wasix"
+            if target != wanted:
+                fail(f"tool_use.rs BASE {tool}: target {target}, but its row in tools.json says {wanted}")
+        print("tool_use.rs BASE: 4 packages, digests real, engine targets as in tools.json")
 
 print("check.py:", "FAILED" if bad else "ok")
 sys.exit(1 if bad else 0)

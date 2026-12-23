@@ -34,9 +34,9 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import release_check  # noqa: E402  (next to this file, from any working folder)
 
-# Self-referential metadata rows that live in the `tools` table but are not listed
-# inside `azlin-tools-list` itself.
-SELF_ROWS = frozenset({"azci-install", "azlin-tools-list"})
+# Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list (MANIFEST_PROGRAMS in
+# libs/azci/src/tools_list.rs). This check says how many it saw and does not compare them with that manifest.
+MANIFEST_PROGRAMS = frozenset({"azproxy"})
 # Native release binaries uploaded by server-tools.yml rather than tools-store.yml
 # (present in live /v1/index.json, absent from repo store-held.json).
 RELEASE_BINARIES = frozenset({"azci", "azlin-verify"})
@@ -46,6 +46,13 @@ ARTIFACT_KEY = ("module", "engine", "patch_set", "compiler", "settings", "target
 Artifacts = dict[tuple[str, ...], str]
 # The target of a line that says a tool was withdrawn begins with this (libs/azci/src/tools_list.rs).
 WITHDRAWN = "withdrawn/"
+
+
+def off_the_list(name: str, target: str) -> bool:
+    """A row that holds a signed text of its own (is_signed_text in libs/azci/src/tools_list.rs), or a program that such a text names."""
+    if name == "azlin-tools-list":
+        return target in ("list", "list.sig")
+    return name in MANIFEST_PROGRAMS or (name.endswith("-install") and target in ("manifest", "manifest.sig"))
 
 
 def read_source(target: str, timeout: int = 15) -> bytes:
@@ -77,7 +84,7 @@ def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[st
                 continue
             if key[0] == "tools" and len(key) >= 4:
                 name, version, target = str(key[1]), str(key[2]), str(key[3])
-                if name in SELF_ROWS:
+                if off_the_list(name, target):
                     continue
                 tools[(name, version, target)] = str(obj.get("digest", ""))
             elif key[0] == "artifacts":
@@ -92,7 +99,7 @@ def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[st
             name = str(row.get("name", ""))
             version = str(row.get("version", ""))
             target = str(row.get("target", ""))
-            if name in SELF_ROWS:
+            if off_the_list(name, target):
                 continue
             tools[(name, version, target)] = str(row.get("digest", ""))
         tables = data.get("tables") or {}
@@ -157,8 +164,24 @@ def withdrawn_digests() -> set[str]:
     return {entry["digest"] for entry in json.loads(record.read_text())["withdrawn"]}
 
 
+def pinned_patch_sets() -> set[str]:
+    """The patch sets of the engines that tools.json pins: a compiled module of another one is loaded by no azci of this commit."""
+    tools = json.loads((pathlib.Path(__file__).resolve().parent / "tools.json").read_text())["tools"]
+    sets = {str(engine["patch_set"]) for tool in tools if tool["name"] == "wasmer" for engine in tool["engines"].values()}
+    if not sets:
+        raise ValueError("tools.json pins no engine: every compiled module would count as one of an engine before")
+    return sets
+
+
+def rows_with_a_manifest(index_data: dict[str, Any]) -> int:
+    """How many files of MANIFEST_PROGRAMS the store has: they are not compared here."""
+    keys = [o.get("key") or [] for o in index_data["objects"]] if "objects" in index_data else [["tools", t.get("name")] for t in index_data.get("tools", [])]
+    return sum(1 for key in keys if len(key) > 1 and key[0] == "tools" and key[1] in MANIFEST_PROGRAMS)
+
+
 def compare_store_and_list(
-    index_data: dict[str, Any], list_text: str, *, allow_missing_release_rows: bool = False, withdrawn: frozenset[str] | set[str] = frozenset()
+    index_data: dict[str, Any], list_text: str, *, allow_missing_release_rows: bool = False, withdrawn: frozenset[str] | set[str] = frozenset(),
+    patch_sets: frozenset[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     index_tools, index_artifacts = parse_index_tools_and_artifacts(index_data)
     serial, list_tools, list_artifacts = parse_tools_list(list_text)
@@ -187,10 +210,13 @@ def compare_store_and_list(
         for k in sorted(index_tools.keys() & list_tools.keys())
         if index_tools[k] != list_tools[k]
     ]
+    # a compiled module of an engine that is not pinned any more stays in the store and may be off the list; None: every module has to be on it
+    at = ARTIFACT_KEY.index("patch_set")
+    retired = {k for k in index_artifacts.keys() - list_artifacts.keys() if patch_sets is not None and k[at] not in patch_sets}
     artifact_differences = [
         {"key": list(k), "index_digest": index_artifacts.get(k), "list_digest": list_artifacts.get(k)}
         for k in sorted(index_artifacts.keys() | list_artifacts.keys())
-        if index_artifacts.get(k) != list_artifacts.get(k)
+        if k not in retired and index_artifacts.get(k) != list_artifacts.get(k)
     ]
     listed, stored = tool_variables(list_text), index_variables(index_data)
     variable_differences = [
@@ -212,6 +238,8 @@ def compare_store_and_list(
         "artifact_differences": artifact_differences,
         "variable_differences": variable_differences,
         "withdrawn_in_store": kept,
+        "retired_artifacts_in_store": len(retired),
+        "manifest_programs_in_store": rows_with_a_manifest(index_data),
     }
 
 
@@ -230,7 +258,8 @@ def main(argv: list[str] | None = None) -> int:
         index_data = json.loads(read_source(args.index).decode("utf-8"))
         list_bytes = read_source(list_target)
         list_text = list_bytes.decode("utf-8")
-        report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows, withdrawn=withdrawn_digests())
+        report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows, withdrawn=withdrawn_digests(),
+                                        patch_sets=pinned_patch_sets())
         report["signature"] = "good"
         try:
             release_check.verify(release_check.release_key(args.key), list_bytes, read_source(list_target + ".sig"))
@@ -250,6 +279,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         if report["withdrawn_in_store"]:
             print(f"withdrawn, no node takes them: {', '.join(report['withdrawn_in_store'])}")
+        if report["retired_artifacts_in_store"] or report["manifest_programs_in_store"]:
+            print(f"not on the list and not compared: {report['retired_artifacts_in_store']} modules of engines that are not pinned, "
+                  f"{report['manifest_programs_in_store']} files that a manifest of their own names")
         if report["uploaded_not_signed"]:
             print(f"UPLOADED BUT NOT SIGNED ({len(report['uploaded_not_signed'])}):")
             for row in report["uploaded_not_signed"]:
@@ -273,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         if report["signature"] != "good":
             print(f"SIGNATURE: {report['signature']}")
         if report["ok"]:
-            print("ok: every tool and artifact matches the tools-list, and the release key signed it")
+            print("ok: every other tool and artifact matches the tools-list, and the release key signed it")
     return 0 if report["ok"] else 1
 
 

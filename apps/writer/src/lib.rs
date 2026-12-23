@@ -42,6 +42,7 @@ pub mod paginate;
 mod place;
 mod ribbon;
 mod samples_de;
+mod spelling;
 pub mod storage;
 mod together;
 mod ui_frame;
@@ -318,10 +319,19 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     Dom::create_body()
         .with_css("display: flex; flex-direction: column; margin: 0px; padding: 0px; height: 100%;")
         .with_child(ShellThemeScope::create(root).with_accent(ShellThemeAccent::Blue).dom())
+        .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_focus)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app, on_key)
 }
 
 // ==== Callbacks ====
+
+/// The window has the focus again: words another app learned meanwhile count here too.
+extern "C" fn on_focus(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if let Some(st) = data.downcast_ref::<AppState>() {
+        azul_appkit::spelling::refresh(&st.spelling, &mut info);
+    }
+    Update::DoNothing
+}
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
@@ -330,6 +340,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     };
     let st = &mut *guard;
     kit::on_window_created(&st.kit, &mut info);
+    azul_appkit::spelling::attach(&st.spelling, &mut info, &app, spelling::HOOKS);
     commands::list_documents(st, &mut info, &app);
     for path in std::mem::take(&mut st.start_files) {
         // (A link to a document somebody shares, where a file would be.)
@@ -402,6 +413,7 @@ extern "C" fn pagination_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> 
         paginate::ensure_when_due(&mut st, &mut info.callback_info, &app);
         commands::autosave(&mut st, &mut info.callback_info, &app);
         program::follow(&mut *st, &mut info.callback_info, &app);
+        spelling::follow(&mut st, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()
 }

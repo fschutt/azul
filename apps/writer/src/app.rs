@@ -133,6 +133,10 @@ pub const START_TAB: usize = 1;
 pub struct AppState {
     /// azlin-appkit's kit: settings, data root, the settings page.
     pub kit: RefAny,
+    /// The spelling (azlin-appkit's `spelling`): the dictionaries, the marks under the words.
+    pub(crate) spelling: RefAny,
+    /// The text the marks belong to (`crate::spelling::follow`).
+    pub(crate) looked: crate::spelling::Looked,
     /// The data root (the bucket's root, later).
     pub data_root: PathBuf,
     pub screen: Screen,
@@ -281,6 +285,8 @@ impl AppState {
     #[must_use]
     pub fn new(kit: RefAny, data_root: PathBuf, sample: bool) -> Self {
         Self {
+            spelling: azul_appkit::spelling::create(&kit),
+            looked: crate::spelling::Looked::default(),
             kit,
             data_root,
             screen: Screen::Editor,
@@ -636,6 +642,8 @@ pub enum Command {
     CloseDocument,
     /// Opens the word count pane of the shown document.
     WordCount,
+    /// Opens the small menu of the spelling: the check, the languages, their dictionaries.
+    Spelling,
     /// Opens the phone's formatting menu (the "More" of the band's quadrant).
     FormatMenu,
     /// Opens the drawer of all styles (the Styles group's seventh item).

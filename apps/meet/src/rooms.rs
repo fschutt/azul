@@ -334,19 +334,40 @@ pub fn shared_relay(value: Option<&str>, from_profile: bool) -> Option<&str> {
     Some(value)
 }
 
-/// What the settings offer for the relay, in their order ([`RelayChoice::ALL`]).
+/// Whether Azlin's own relay takes connections, as the settings saw it last.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AzlinRelay {
+    /// The settings were not open yet, or the answer is on its way.
+    #[default]
+    NotLooked,
+    Reachable,
+    NotReachable,
+}
+
+/// What the settings can offer for the relay, in their order ([`RelayChoice::ALL`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayChoice {
     /// n0's public relays.
     Default,
-    /// Azlin's own ([`AZLIN_RELAY`]).
-    Azlin,
     /// A company's own relay, by its address.
     Custom,
+    /// Azlin's own ([`AZLIN_RELAY`]).
+    Azlin,
 }
 
 impl RelayChoice {
-    pub const ALL: [RelayChoice; 3] = [RelayChoice::Default, RelayChoice::Azlin, RelayChoice::Custom];
+    /// Azlin's is the last one: whether it is offered moves no other.
+    pub const ALL: [RelayChoice; 3] = [RelayChoice::Default, RelayChoice::Custom, RelayChoice::Azlin];
+
+    /// The ones the settings offer: Azlin's when it answers, and when it is the one in use (`picked`, a place in [`RelayChoice::ALL`]).
+    #[must_use]
+    pub fn offered(azlin: AzlinRelay, picked: usize) -> &'static [RelayChoice] {
+        let answers = match azlin {
+            AzlinRelay::Reachable => true,
+            AzlinRelay::NotLooked | AzlinRelay::NotReachable => picked == RelayChoice::Azlin.index(),
+        };
+        &Self::ALL[..if answers { 3 } else { 2 }]
+    }
 
     /// The choice `relay` is; `None` for no relay (`--relay off`, or a meetings service on this
     /// computer), which the settings do not offer.
@@ -886,6 +907,17 @@ mod tests {
             Some(RelayChoice::Custom)
         );
         assert_eq!(RelayChoice::of(&Relay::Off), None, "no relay is none of the three");
+    }
+
+    /// The choices without Azlin's are the first ones of all: a pick from a list that is out of date means the same.
+    #[test]
+    fn azlins_relay_is_offered_when_it_answers_or_is_the_one_in_use() {
+        let (standard, azlin) = (RelayChoice::Default.index(), RelayChoice::Azlin.index());
+        assert_eq!(RelayChoice::offered(AzlinRelay::Reachable, standard), RelayChoice::ALL);
+        for silent in [AzlinRelay::NotLooked, AzlinRelay::NotReachable] {
+            assert_eq!(RelayChoice::offered(silent, standard), [RelayChoice::Default, RelayChoice::Custom]);
+            assert_eq!(RelayChoice::offered(silent, azlin), RelayChoice::ALL);
+        }
     }
 
     /// The settings file keeps the choice as a word, or a company relay's address.

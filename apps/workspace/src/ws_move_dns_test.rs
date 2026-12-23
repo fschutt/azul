@@ -12,6 +12,7 @@ use azworkspace_core::{
     move_dns::{RowState, Step as CoreStep},
     words::Words,
 };
+use azworkspace_testbeds::cloudflare_account::Rights;
 
 use super::*;
 use crate::{
@@ -122,6 +123,72 @@ fn a_text_that_cannot_be_a_key_is_refused_before_anything_is_sent() {
     assert!(jobs_of(&mut ws, MoveAct::Start).is_empty());
     assert_eq!(problem(&ws), Some("azworkspace-cf-token-shape"));
     assert_eq!(world.account().desk.creates(), 0);
+}
+
+#[test]
+fn a_refused_token_is_told_what_the_move_needs() {
+    let told = move_words(Words::new("azworkspace-cf-token-denied").arg("code", 403));
+    assert_eq!((told.key.as_str(), told.get("code")), ("azworkspace-move-token-denied", Some("403")));
+    assert_eq!(move_words(Words::new("azworkspace-cf-token-shape")).key, "azworkspace-cf-token-shape", "any other reason stays");
+}
+
+#[test]
+fn a_token_that_may_not_add_a_domain_can_be_replaced_also_after_the_sheet_was_closed() {
+    const READS_ONLY: &str = "reads-only-000000000000000000000000000";
+    let (mut ws, world) = window();
+    world.account().add_token(READS_ONLY, Rights { dns_read: true, dns_edit: false, registrar: false });
+    open(&mut ws);
+    key_in(&mut ws, READS_ONLY);
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((ws.mover.phase, problem(&ws)), (Phase::Intro, Some("azworkspace-move-token-denied")));
+    assert_eq!(ws.mover.token, TokenSaid::Refused, "the page has the field again");
+    // the sheet is read anew: the token is in the key store, and is refused again
+    ws.mover = MoveUi::default();
+    open(&mut ws);
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!(ws.mover.token, TokenSaid::Refused);
+    // a text that cannot be a token is another reason, and the field stays
+    key_in(&mut ws, "two words");
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((problem(&ws), ws.mover.token), (Some("azworkspace-cf-token-shape"), TokenSaid::Refused));
+    key_in(&mut ws, SAMPLE_CF_TOKEN);
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((ws.mover.phase, problem(&ws), ws.mover.token), (Phase::Review, None, TokenSaid::NothingAgainst));
+    assert_eq!(ws.services.keyring.get(KEY_ENTRY).expect("readable").as_deref(), Some(SAMPLE_CF_TOKEN));
+}
+
+#[test]
+fn a_token_that_left_the_key_store_or_opens_another_account_brings_the_field_back() {
+    let (mut ws, _world) = window();
+    ws.services.keyring.set(KEY_ENTRY, SAMPLE_CF_TOKEN).expect("kept");
+    open(&mut ws);
+    assert!(ws.mover.key_kept);
+    ws.services.keyring.delete(KEY_ENTRY).expect("deleted");
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((problem(&ws), ws.mover.token), (Some("azworkspace-move-key-needed"), TokenSaid::Refused));
+    for key in ["azworkspace-move-no-account", "azworkspace-move-zone-elsewhere"] {
+        ws.mover.token = TokenSaid::NothingAgainst;
+        apply(&mut ws, Answer::Failed { domain: SHOP.to_string(), why: Words::new(key), phase: Some(Phase::Intro) });
+        assert_eq!(ws.mover.token, TokenSaid::Refused, "{key}");
+    }
+    ws.mover.token = TokenSaid::NothingAgainst;
+    apply(&mut ws, Answer::Failed { domain: SHOP.to_string(), why: Words::new("azworkspace-cf-unreachable"), phase: Some(Phase::Intro) });
+    assert_eq!(ws.mover.token, TokenSaid::NothingAgainst, "no answer says nothing about the token");
+}
+
+#[test]
+fn a_look_that_did_not_ask_cloudflare_does_not_take_a_refusal_back() {
+    let (mut ws, _world) = waiting();
+    let session = Box::new(ws.mover.session.clone().expect("a move is on"));
+    let look = |wait: Wait| Answer::Looked { session: session.clone(), wait, saved: Ok(()) };
+    let refused = move_words(Words::new("azworkspace-cf-token-denied").arg("code", 403));
+    apply(&mut ws, look(Wait::Trouble(refused)));
+    assert_eq!(ws.mover.token, TokenSaid::Refused);
+    apply(&mut ws, look(Wait::New { asked: false }));
+    assert_eq!(ws.mover.token, TokenSaid::Refused);
+    key_in(&mut ws, SAMPLE_CF_TOKEN);
+    press(&mut ws, act(MoveAct::SaveKey));
+    assert_eq!(ws.mover.token, TokenSaid::NothingAgainst);
 }
 
 #[test]

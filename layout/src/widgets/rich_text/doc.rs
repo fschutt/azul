@@ -1763,6 +1763,11 @@ impl RichTextDoc {
                 quote_depth,
                 runs,
             } = part;
+            // An object (a picture, a table) stands on its own: it takes the look and the text of no block.
+            if let Some(object) = kind.as_ref().filter(|kind| !kind.has_text() && runs.is_empty() && (i > 0 || first.kind.has_text())) {
+                out.push(RichBlock::new(object.clone(), Vec::new()).with_quote_depth(first.quote_depth.saturating_add(quote_depth)));
+                continue;
+            }
             let mut runs = runs;
             if i == 0 {
                 let text = flatten(&runs);

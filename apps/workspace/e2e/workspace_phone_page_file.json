@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_page_file",
-    "description": "Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.",
+    "description": "Open website file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says the name, version, publisher and size of the file and what it needs, Push sends it to both servers of the network, and the page notices a new version on the disk. The file is not copied anywhere on this computer.",
     "only_on": [
       "linux",
       "windows",

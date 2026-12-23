@@ -24,12 +24,17 @@ use azul_core::{
 use azul_css::{
     compact_cache::{DOM_HAS_COLUMN_COUNT, DOM_HAS_COLUMN_GAP, DOM_HAS_COLUMN_WIDTH},
     props::{
-        basic::{PhysicalSize, PixelValue, PropertyContext, ResolutionContext},
+        basic::{
+            pixel::MEDIUM_BORDER_THICKNESS, ColorU, PhysicalSize, PixelValue, PropertyContext, ResolutionContext,
+        },
         layout::{ColumnCount, ColumnFill, ColumnWidth},
+        style::border::BorderStyle,
     },
 };
 
-use crate::solver3::getters::{get_element_font_size, get_parent_font_size, get_root_font_size};
+use crate::solver3::getters::{
+    get_element_font_size, get_parent_font_size, get_root_font_size, get_used_text_color,
+};
 
 /// The column declarations of a multi-column container, lengths resolved
 /// to px.
@@ -110,6 +115,31 @@ impl ColumnGeometry {
             content_width - self.width - advance
         } else {
             advance
+        }
+    }
+
+    /// The last column that something reaching `right` px from the inline start of the content box stands in.
+    /// A tenth of a pixel past a column's end is that column still.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small column index, floored, not negative
+    pub fn column_reached(&self, right: f32) -> usize {
+        let advance = self.width + self.gap;
+        if advance <= 0.0 {
+            return 0;
+        }
+        ((right - 0.1) / advance).floor().max(0.0) as usize
+    }
+
+    /// The middle of the gap in front of column `k` (from 1), from the left edge of a content box
+    /// `content_width` wide: where the rule between it and the column before stands.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // a column index
+    pub fn rule_x(&self, k: usize, content_width: f32, rtl: bool) -> f32 {
+        let from_start = (self.width + self.gap).mul_add(k as f32, -(self.gap / 2.0));
+        if rtl {
+            content_width - from_start
+        } else {
+            from_start
         }
     }
 
@@ -261,6 +291,57 @@ pub fn column_style(
         gap,
         fill,
     })
+}
+
+/// The line between two columns (CSS Multicol 1 §4): it takes no room of its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnRule {
+    /// The thickness in px, above 0.
+    pub width: f32,
+    /// Never `none` or `hidden`.
+    pub style: BorderStyle,
+    pub color: ColorU,
+}
+
+/// The `column-rule` of `dom_id` as it is used, `None` when it paints nothing: the style is `none` (the initial one) or
+/// the width is 0. A width without a declaration is `medium`, a colour without one is `currentcolor`.
+#[must_use]
+pub fn column_rule(
+    styled_dom: &StyledDom,
+    dom_id: NodeId,
+    node_state: &StyledNodeState,
+    viewport_size: LogicalSize,
+) -> Option<ColumnRule> {
+    if !is_multicol_container(styled_dom, dom_id, node_state) {
+        return None;
+    }
+    let cache = &styled_dom.css_property_cache.ptr;
+    let node_data = &styled_dom.node_data.as_container()[dom_id];
+    let style = cache.get_column_rule_style(node_data, &dom_id, node_state).and_then(|v| v.get_property())?.inner;
+    if matches!(style, BorderStyle::None | BorderStyle::Hidden) {
+        return None;
+    }
+    let width = cache
+        .get_column_rule_width(node_data, &dom_id, node_state)
+        .and_then(|v| v.get_property())
+        .map_or(MEDIUM_BORDER_THICKNESS, |w| w.inner);
+    let width = width.resolve_with_context(
+        &ResolutionContext {
+            vertical_writing_mode: false,
+            element_font_size: get_element_font_size(styled_dom, dom_id, node_state),
+            parent_font_size: get_parent_font_size(styled_dom, dom_id, node_state),
+            root_font_size: get_root_font_size(styled_dom, node_state),
+            containing_block_size: PhysicalSize::new(0.0, 0.0),
+            element_size: None,
+            viewport_size: PhysicalSize::new(viewport_size.width, viewport_size.height),
+        },
+        PropertyContext::Other,
+    );
+    let color = cache
+        .get_column_rule_color(node_data, &dom_id, node_state)
+        .and_then(|v| v.get_property())
+        .map_or_else(|| get_used_text_color(styled_dom, dom_id, node_state), |c| c.inner);
+    (width > 0.0 && color.a > 0).then_some(ColumnRule { width, style, color })
 }
 
 // ---------------------------------------------------------------------------

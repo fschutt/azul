@@ -1,0 +1,123 @@
+fix(cli): a run ends without the exit handlers of C++
+
+At the end of a run exit() destroyed the tables of V8 and N-API while threads of the
+program still used them: node ended with a double free or a segfault instead of its own
+exit code, seen once in 7,780 runs.
+
+Fork branch ci-wip/azci-engine-21 at b376e8aad00b, commits e956820, bb67895.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after umask-test-by-its-name.patch.
+
+diff --git a/lib/cli/src/commands/mod.rs b/lib/cli/src/commands/mod.rs
+index d786aec..4a28dab 100644
+--- a/lib/cli/src/commands/mod.rs
++++ b/lib/cli/src/commands/mod.rs
+@@ -82,7 +82,7 @@ pub(crate) trait AsyncCliCommand: Send + Sync {
+ 
+                         // POSIX compliant OSs: 128 + SIGINT (2)
+                         #[cfg(not(target_os = "windows"))]
+-                        std::process::exit(130);
++                        crate::leave::leave(130);
+                     }
+                 }
+ 
+diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs
+index 558fdeb..18dc8e1 100644
+--- a/lib/cli/src/commands/run/mod.rs
++++ b/lib/cli/src/commands/run/mod.rs
+@@ -951,7 +951,7 @@ fn exit_with_wasi_exit_code(result: Result<(), Error>, watch: &HostPanicWatch) -
+     std::io::stdout().flush().ok();
+     std::io::stderr().flush().ok();
+ 
+-    std::process::exit(exit_code);
++    crate::leave::leave(exit_code);
+ }
+ 
+ fn get_exit_code(
+diff --git a/lib/cli/src/leave.rs b/lib/cli/src/leave.rs
+new file mode 100644
+index 0000000..709f414
+--- /dev/null
++++ b/lib/cli/src/leave.rs
+@@ -0,0 +1,21 @@
++//! How this program ends while guests may still run.
++
++/// Ends the process with `code`, and nothing else happens in it.
++///
++/// `std::process::exit` runs the exit handlers and the destructors of C++ (V8, the tables of N-API) while the threads of guests
++/// still use what these destroy: a double free, and an exit code of its own instead of the guest's. This process has nothing to
++/// clean up that the system doesn't: what is written is written, and the caller flushes what it printed.
++pub(crate) fn leave(code: i32) -> ! {
++    // SAFETY: _exit(2) doesn't return and touches no memory of this process.
++    #[cfg(unix)]
++    unsafe {
++        libc::_exit(code)
++    }
++    // Windows ends all other threads before it runs anything.
++    #[cfg(not(unix))]
++    std::process::exit(code)
++}
++
++#[cfg(all(test, unix))]
++#[path = "leave_test.rs"]
++mod tests;
+diff --git a/lib/cli/src/leave_test.rs b/lib/cli/src/leave_test.rs
+new file mode 100644
+index 0000000..828f641
+--- /dev/null
++++ b/lib/cli/src/leave_test.rs
+@@ -0,0 +1,43 @@
++use super::leave;
++use std::process::Command;
++
++const HOW: &str = "WASMER_LEAVE_TEST";
++const SAID: &str = "an exit handler ran";
++
++extern "C" fn handler() {
++    // SAFETY: the bytes live as long as the program.
++    unsafe { libc::write(2, SAID.as_ptr().cast(), SAID.len()) };
++}
++
++/// This test in a process of its own, which ends the way `how` says: its exit code, and whether an exit handler ran.
++fn ended(how: &str) -> (Option<i32>, bool) {
++    let out = Command::new(std::env::current_exe().unwrap())
++        .args([
++            "--exact",
++            "leave::tests::no_exit_handler_runs",
++            "--nocapture",
++        ])
++        .env(HOW, how)
++        .output()
++        .unwrap();
++    let said = String::from_utf8_lossy(&out.stderr).contains(SAID);
++    (out.status.code(), said)
++}
++
++#[test]
++fn no_exit_handler_runs() {
++    if let Ok(how) = std::env::var(HOW) {
++        // SAFETY: `handler` is a function of this program and calls only write(2).
++        assert_eq!(unsafe { libc::atexit(handler) }, 0);
++        if how == "leave" {
++            leave(7);
++        }
++        std::process::exit(7);
++    }
++    assert_eq!(
++        ended("exit"),
++        (Some(7), true),
++        "the handler has to be seen where it runs"
++    );
++    assert_eq!(ended("leave"), (Some(7), false));
++}
+diff --git a/lib/cli/src/lib.rs b/lib/cli/src/lib.rs
+index a1a1a08..3e909fd 100644
+--- a/lib/cli/src/lib.rs
++++ b/lib/cli/src/lib.rs
+@@ -30,6 +30,7 @@ mod types;
+ mod utils;
+ 
+ mod edge_config;
++mod leave;
+ 
+ /// Version number of this crate.
+ const VERSION: &str = env!("CARGO_PKG_VERSION");

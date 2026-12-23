@@ -26867,6 +26867,16 @@ fn serve_debug_event(
                 let empty_libs = ComponentLibraryVec::from_const_slice(&[]);
                 let mut libs = core::mem::replace(&mut map_guard.libraries, empty_libs)
                     .into_library_owned_vec();
+                // A file does not put its components in the place of the built-in ones.
+                if libs.iter().any(|l| l.name.as_str() == lib_name && !l.modifiable) {
+                    map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                    drop(map_guard);
+                    send_err(
+                        request,
+                        format!("Library '{lib_name}' is part of the program and is not replaced by a file: give the library in the file another name"),
+                    );
+                    return needs_update;
+                }
                 let was_update =
                     if let Some(existing) = libs.iter_mut().find(|l| l.name.as_str() == lib_name) {
                         *existing = new_lib;

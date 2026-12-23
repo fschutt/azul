@@ -140,7 +140,8 @@ static PROVIDES: [(&str, &[&str]); 66] = [
         "postgresql",
         &[
             "psql", "pg_dump", "pg_dumpall", "pg_restore", "pg_isready", "createdb", "dropdb", "createuser", "dropuser", "vacuumdb",
-            "reindexdb", "clusterdb", "pgbench", "initdb", "postgres",
+            "reindexdb", "clusterdb", "pgbench", "initdb", "postgres", "pg_ctl", "pg_controldata", "pg_resetwal",
+            "pg_checksums", "pg_basebackup", "pg_waldump",
         ],
     ),
     ("ruby", &["ruby", "gem", "bundle", "rake", "irb", "erb"]),

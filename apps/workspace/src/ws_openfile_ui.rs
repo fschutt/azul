@@ -1,4 +1,4 @@
-//! The sheet of "Open .sdt file", and the lines about the file on the card of a page.
+//! The sheet of "Open website file", and the lines about the file on the card of a page.
 
 use azul::{file::DiskSpace, prelude::*};
 use azul_appkit::{

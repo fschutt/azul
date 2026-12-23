@@ -478,6 +478,42 @@ pub fn generated_pseudo_element(name: &str) -> Option<NodeTypeTag> {
     }
 }
 
+/// What stands for `::selection` in the path of a rule while the sheet is read: a language no document can name. The
+/// rule becomes one of its host that sets the `-azul-selection-*` properties ([`take_selection_mark`]).
+const SELECTION_MARK: &str = "::selection";
+
+/// Whether a pseudo-element is `::selection` (with one colon too, as browsers once took it).
+fn is_selection_pseudo_element(name: &str) -> bool {
+    name.trim_start_matches(':').eq_ignore_ascii_case("selection")
+}
+
+/// Takes the mark of `::selection` out of `path`, so that it names the host (`*` when there is none). Returns whether it
+/// was there.
+fn take_selection_mark(path: &mut CssPath) -> bool {
+    let is_mark = |selector: &CssPathSelector| {
+        matches!(selector, CssPathSelector::PseudoSelector(CssPathPseudoSelector::Lang(name)) if name.as_str() == SELECTION_MARK)
+    };
+    if !path.selectors.as_ref().iter().any(is_mark) {
+        return false;
+    }
+    let mut host: Vec<CssPathSelector> = path.selectors.as_ref().iter().filter(|s| !is_mark(s)).cloned().collect();
+    if host.last().is_none_or(is_combinator) {
+        host.push(CssPathSelector::Global);
+    }
+    path.selectors = host.into();
+    true
+}
+
+/// The property a declaration of a `::selection` rule sets on the host; `None`: selected text has no such look.
+fn property_of_selection(key: &str) -> Option<&'static str> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "background-color" | "background" | "-azul-selection-background-color" => Some("-azul-selection-background-color"),
+        "color" | "-azul-selection-color" => Some("-azul-selection-color"),
+        "border-radius" | "-azul-selection-radius" => Some("-azul-selection-radius"),
+        _ => None,
+    }
+}
+
 const fn is_combinator(selector: &CssPathSelector) -> bool {
     matches!(
         selector,
@@ -2350,6 +2386,12 @@ fn new_from_str_inner<'a>(
             }
             Token::PseudoClass { selector, value }
             | Token::DoublePseudoClass { selector, value }
+                if value.is_none() && is_selection_pseudo_element(selector) =>
+            {
+                last_path.push(CssPathSelector::PseudoSelector(CssPathPseudoSelector::Lang(SELECTION_MARK.into())));
+            }
+            Token::PseudoClass { selector, value }
+            | Token::DoublePseudoClass { selector, value }
                 if value.is_none() && generated_pseudo_element(selector).is_some() =>
             {
                 if let Some(tag) = generated_pseudo_element(selector) {
@@ -2449,11 +2491,26 @@ fn css_blocks_to_stylesheet<'a>(
     let mut parsed_css_blocks = Vec::new();
     let mut said_length_over_limit = false;
 
-    for unparsed_css_block in css_blocks {
+    for mut unparsed_css_block in css_blocks {
         let mut declarations = Vec::<CssDeclaration>::new();
+        let is_of_selection = take_selection_mark(&mut unparsed_css_block.path);
 
         for (unparsed_css_key, unparsed_css_value, location) in unparsed_css_block.in_source_order()
         {
+            let unparsed_css_key = match property_of_selection(unparsed_css_key) {
+                Some(key) if is_of_selection => key,
+                None if is_of_selection => {
+                    warnings.push(CssParseWarnMsg {
+                        warning: CssParseWarnMsgInner::UnsupportedKeyValuePair {
+                            key: unparsed_css_key,
+                            value: unparsed_css_value,
+                        },
+                        location,
+                    });
+                    continue;
+                }
+                Some(_) | None => unparsed_css_key,
+            };
             // Emit `--*` custom property definitions as `CssDeclaration::CustomProperty` so the
             // cascade resolves `var()` against the nearest live definition.
             if let Some(name) = unparsed_css_key.strip_prefix("--") {
@@ -5757,8 +5814,44 @@ mod invalid_selector_tests {
     #[test]
     fn unknown_pseudo_element_drops_the_rule() {
         let (rules, warnings) =
-            parse(".word { color: transparent; } .word::selection { color: #000; }");
+            parse(".word { color: transparent; } .word::definitelynotapseudo { color: #000; }");
         assert_eq!(paths(&rules), [".word"]);
+        assert_eq!(rules[0].declarations.len(), 1);
+        assert_eq!(warnings, 1);
+    }
+
+    /// `::selection` is a rule of its host for the look of selected text: it never touches the host's own.
+    #[test]
+    fn a_selection_rule_sets_the_look_of_selected_text() {
+        let (rules, warnings) =
+            parse("::selection { background-color: #b3d4fc; color: #000; } a, p:hover::selection { color: red; }");
+        assert_eq!(paths(&rules), ["*", "a", "p:hover"]);
+        assert_eq!(warnings, 0);
+        let set = |rule: &CssRuleBlock| -> Vec<CssPropertyType> {
+            let mut types: Vec<_> = rule
+                .declarations
+                .as_ref()
+                .iter()
+                .filter_map(|declaration| match declaration {
+                    CssDeclaration::Static(property) => Some(property.get_type()),
+                    _ => None,
+                })
+                .collect();
+            types.sort();
+            types
+        };
+        let mut both = [CssPropertyType::SelectionBackgroundColor, CssPropertyType::SelectionColor];
+        both.sort();
+        assert_eq!(set(&rules[0]), both);
+        assert_eq!(set(&rules[1]), [CssPropertyType::TextColor]);
+        assert_eq!(set(&rules[2]), [CssPropertyType::SelectionColor]);
+    }
+
+    /// What selected text cannot have is said, not put on the host.
+    #[test]
+    fn a_selection_rule_leaves_out_what_selected_text_cannot_have() {
+        let (rules, warnings) = parse("p::selection { width: 1px; color: red; }");
+        assert_eq!(paths(&rules), ["p"]);
         assert_eq!(rules[0].declarations.len(), 1);
         assert_eq!(warnings, 1);
     }
@@ -5773,7 +5866,7 @@ mod invalid_selector_tests {
     fn selector_that_is_only_an_unknown_pseudo_drops_the_rule() {
         // No parseable part at all: the block must still be consumed as a (dropped)
         // rule, not have its declarations leak into the next one.
-        let (rules, _) = parse("::selection { color: #000; } div { width: 2px; }");
+        let (rules, _) = parse("::definitelynotapseudo { color: #000; } div { width: 2px; }");
         assert_eq!(paths(&rules), ["div"]);
         assert_eq!(rules[0].declarations.len(), 1);
     }

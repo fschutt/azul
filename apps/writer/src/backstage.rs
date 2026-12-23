@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, RefAny},
+    callbacks::{ButtonOnClickCallbackType, CallbackInfo, RefAny},
     dom::Dom,
     file::FilePath,
     str::String as AzString,
@@ -16,6 +16,7 @@ use azul_appkit::{
     file_pages::{self, actions, line, page, FileRow},
     l10n::{t_args, Arg},
     pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
+    ui::AppSection,
 };
 
 use crate::{
@@ -119,6 +120,13 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
     ])
 }
 
+/// Cancel on the settings page may have put the language of the spelling back.
+fn on_cancelled(app: &mut RefAny, info: &mut CallbackInfo, _settings: &azul_appkit::settings::AppSettings) {
+    if let Some(st) = app.downcast_ref::<AppState>() {
+        azul_appkit::spelling::refresh(&st.spelling, info);
+    }
+}
+
 /// Whether the File and settings pages are the body of the frame: the backstage was asked for or the settings are open.
 #[must_use]
 pub fn shown(st: &AppState) -> bool {
@@ -139,7 +147,8 @@ pub fn backstage(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     };
     // the settings' own page is built only where it shows: it is the kit's, and it reads the kit's snapshot of the settings
     let settings = if settings_open {
-        azul_appkit::ui::settings_page(&st.kit, Vec::new())
+        let spelling = AppSection { category: 0, title: String::from("spell-title"), content: azul_appkit::spelling::content(&st.spelling) };
+        azul_appkit::ui::settings_page_with_reload(&st.kit, vec![spelling], app, on_cancelled)
     } else {
         page(vec![actions(vec![button(app, ids::OPEN_SETTINGS, "azwriter-settings", true, Command::Settings)])])
     };

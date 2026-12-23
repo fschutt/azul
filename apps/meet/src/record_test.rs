@@ -11,10 +11,10 @@ fn recording() -> Recordings {
 
 #[test]
 fn every_word_comes_back_as_it_was_and_nothing_else_is_one() {
-    for word in [Word::Started(1), Word::Ended(u32::MAX), Word::Yes(0), Word::No(258), Word::In(7), Word::Out(65_536), Word::Seen(9)] {
+    for word in [Word::Started(1), Word::Ended(u32::MAX), Word::Yes(0), Word::No(258), Word::In(7), Word::Out(65_536, Stays::Nothing), Word::Out(6, Stays::WhatWasSaid), Word::Seen(9)] {
         assert_eq!(decode(&encode(word)), Some(word));
     }
-    for bad in [&[][..], &[15, 1], &[15, 4, 0, 0, 0, 0], &[16, 3, 0, 0, 0, 0], &[14, 1, 0, 0, 0, 0], &[15, 1, 0, 0, 0, 0, 0]] {
+    for bad in [&[][..], &[15, 1], &[15, 5, 0, 0, 0, 0], &[16, 3, 0, 0, 0, 0], &[14, 1, 0, 0, 0, 0], &[15, 1, 0, 0, 0, 0, 0]] {
         assert_eq!(decode(bad), None, "{bad:?}");
     }
 }
@@ -98,8 +98,8 @@ fn a_voice_counts_as_in_until_who_records_says_it_is_out() {
     assert!(ben(&r).is_leaving());
     r.heard(BEN, Word::In(3), 0);
     assert!(ben(&r).is_leaving(), "the answer to the yes, before the one to the no");
-    assert!(!r.heard(BEN, Word::Out(2), 0), "of an earlier recording");
-    assert!(r.heard(BEN, Word::Out(3), 0));
+    assert!(!r.heard(BEN, Word::Out(2, Stays::Nothing), 0), "of an earlier recording");
+    assert!(r.heard(BEN, Word::Out(3, Stays::WhatWasSaid), 0));
     assert!(!ben(&r).maybe_in && !ben(&r).is_leaving());
 }
 
@@ -109,7 +109,7 @@ fn a_yes_taken_back_before_the_voice_came_in_leaves_no_trace() {
     r.heard(BEN, Word::Yes(5), 2_000);
     assert_eq!(r.reply(BEN), Some(Word::In(5)));
     r.heard(BEN, Word::No(5), 2_100);
-    assert_eq!(r.reply(BEN), Some(Word::Out(5)));
+    assert_eq!(r.reply(BEN), Some(Word::Out(5, Stays::Nothing)), "his window does not say that something of him stays");
     let (own, _) = r.stop(9_000).expect("it ran");
     assert!(own.people[&BEN].spans.is_empty());
 }
@@ -131,14 +131,18 @@ fn the_window_says_that_what_was_said_before_stays_in_the_file() {
     r.heard(BEN, Word::Started(3), 0);
     let keeps_some = |r: &Recordings| r.theirs().next().expect("Ben records").1.keeps_some();
     r.answer(BEN, Answer::No);
-    r.heard(BEN, Word::Out(3), 0);
+    r.heard(BEN, Word::Out(3, Stays::Nothing), 0);
     assert!(!keeps_some(&r), "never in it");
     r.answer(BEN, Answer::Yes);
     r.heard(BEN, Word::In(3), 0);
     assert!(!keeps_some(&r), "still in it");
     r.answer(BEN, Answer::No);
-    r.heard(BEN, Word::Out(3), 0);
-    assert!(keeps_some(&r));
+    r.heard(BEN, Word::Out(3, Stays::Nothing), 0);
+    assert!(!keeps_some(&r), "taken back before the voice came in");
+    r.answer(BEN, Answer::Yes);
+    r.answer(BEN, Answer::No);
+    r.heard(BEN, Word::Out(3, Stays::WhatWasSaid), 0);
+    assert!(keeps_some(&r), "also when the In before it was never heard");
     r.heard(BEN, Word::Started(3), 0);
     assert!(keeps_some(&r), "the same recording, asked again after a gap");
     r.heard(BEN, Word::Started(4), 0);
@@ -158,4 +162,16 @@ fn who_records_is_told_whose_window_does_not_show_it() {
     assert_eq!((r.unaware(6_999).count(), r.unaware(7_000).count()), (0, 1), "a new window says it anew");
     r.left(BEN, 8_000);
     assert_eq!(r.unaware(9_000).count(), 0);
+}
+
+#[test]
+fn who_records_says_whether_something_of_a_voice_stays() {
+    let mut r = recording();
+    assert_eq!(r.reply(BEN), Some(Word::Out(5, Stays::Nothing)));
+    r.heard(BEN, Word::Yes(5), 2_000);
+    r.heard(BEN, Word::No(5), 3_500);
+    assert_eq!(r.reply(BEN), Some(Word::Out(5, Stays::WhatWasSaid)));
+    r.heard(BEN, Word::Yes(5), 5_000);
+    r.heard(BEN, Word::No(5), 5_100);
+    assert_eq!(r.reply(BEN), Some(Word::Out(5, Stays::WhatWasSaid)), "the first time stays");
 }

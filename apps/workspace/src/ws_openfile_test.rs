@@ -1,4 +1,4 @@
-//! "Open .sdt file" with the stand-in machines, without a window.
+//! "Open website file" with the stand-in machines, without a window.
 
 use std::sync::Arc;
 

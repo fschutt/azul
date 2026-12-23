@@ -43,6 +43,28 @@ class CheckToolsListSignedTest(unittest.TestCase):
         self.assertEqual(rep["signed_not_in_store"], [])
         self.assertEqual(rep["digest_mismatches"], [])
 
+    def test_a_manifest_and_the_programs_it_names_are_off_the_list(self) -> None:
+        for name, target, off in (
+            ("azci-install", "manifest", True), ("azproxy-install", "manifest.sig", True), ("azproxy-install", "x86_64-unknown-linux-musl", False),
+            ("azproxy", "server-x86_64-unknown-linux-musl", True), ("azlin-tools-list", "list.sig", True), ("azlin-tools-list", "wasm32-wasix", False),
+            ("awk", "manifest", False), ("azci", "x86_64-unknown-linux-musl", False),
+        ):
+            self.assertEqual(mod.off_the_list(name, target), off, (name, target))
+
+    def test_what_is_not_compared_is_counted(self) -> None:
+        tools = [{"name": "azproxy", "version": "1", "target": "server", "digest": "sha384:1"}]
+        rep = mod.compare_store_and_list({"tools": tools, "tables": {"artifacts": {"rows": [ARTIFACT]}}}, SAMPLE_LIST, patch_sets={"sha384:other"})
+        self.assertEqual(rep["manifest_programs_in_store"], 1)
+        held = {"objects": [{"key": ["tools", "azproxy", "1", "server"], "digest": "sha384:1"}, {"key": ["artifacts", *MODULE], "digest": "sha384:999"}]}
+        self.assertEqual(mod.compare_store_and_list(held, SAMPLE_LIST)["manifest_programs_in_store"], 1)
+
+    def test_the_pinned_engines_have_patch_sets(self) -> None:
+        sets = mod.pinned_patch_sets()
+        self.assertTrue(sets)
+        self.assertTrue(all(len(s) == len("sha384:") + 96 for s in sets), sets)
+        with mock.patch.object(mod.json, "loads", return_value={"tools": []}), self.assertRaises(ValueError):
+            mod.pinned_patch_sets()
+
     def test_store_held_format_catches_uploaded_not_signed(self) -> None:
         held = {
             "objects": [
@@ -117,6 +139,26 @@ class CheckToolsListSignedTest(unittest.TestCase):
         rep = mod.compare_store_and_list(held, SAMPLE_LIST)
         self.assertFalse(rep["ok"])
         self.assertEqual(rep["artifact_differences"], [{"key": MODULE, "index_digest": "sha384:swapped", "list_digest": "sha384:999"}])
+
+    def test_a_module_of_an_engine_that_is_not_pinned_may_be_off_the_list(self) -> None:
+        held = {
+            "objects": [
+                {"key": ["tools", "awk", "20261106", "wasm32-wasix"], "digest": "sha384:aaa"},
+                {"key": ["tools", "wasix-nasm", "3.02", "wasm32-wasix"], "digest": "sha384:bbb"},
+                {"key": ["artifacts", *MODULE], "digest": "sha384:999"},
+            ]
+        }
+        without = "".join(line for line in SAMPLE_LIST.splitlines(keepends=True) if not line.startswith("module "))
+        rep = mod.compare_store_and_list(held, without, patch_sets={"sha384:new"})
+        self.assertTrue(rep["ok"], rep)
+        self.assertEqual(rep["retired_artifacts_in_store"], 1)
+        self.assertFalse(mod.compare_store_and_list(held, without, patch_sets={"sha384:222"})["ok"], "the module of the pinned engine is missing")
+        self.assertFalse(mod.compare_store_and_list(held, without)["ok"])
+        # one that is on the list has to be in the store with the same bytes, whatever engine it is for
+        held["objects"][2]["digest"] = "sha384:swapped"
+        self.assertFalse(mod.compare_store_and_list(held, SAMPLE_LIST, patch_sets={"sha384:new"})["ok"])
+        del held["objects"][2]
+        self.assertFalse(mod.compare_store_and_list(held, SAMPLE_LIST, patch_sets={"sha384:new"})["ok"])
 
     def test_a_list_without_a_good_signature_fails(self) -> None:
         held = {

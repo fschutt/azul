@@ -16,6 +16,9 @@ mkdir -p "$W/repo/.github/workflows" "$W/home"; W=$(realpath "$W"); chmod 700 "$
 if [ -n "$BOX" ]; then mkdir -p "$BOX"; ln -s "$(realpath "$BOX")" "$W/home/box"; fi
 cd "$W/repo"
 export AZCI_HOME=$W/home
+# a queue or a crontab does not say where the systemd of the user listens, and `boxes` would count none for ever
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+systemctl --user list-units --plain --no-legend 'azci-*.scope' > /dev/null || { echo "the systemd of this user does not answer: nobody can say whether a box stays"; exit 2; }
 # small boxes, so that they stand beside the job of a machine that works
 export AZCI_NATIVE_LIMITS="cpus=1 memory=768"
 MARK="azci-box-smoke-$$"
@@ -31,6 +34,8 @@ for _ in $(seq 50); do PORT=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$W/port" 2>
 [ -n "${PORT:-}" ] || { sleep 1; PORT=$(ss -ltnp 2>/dev/null | sed -n "s/.*127.0.0.1:\([0-9]*\).*pid=$SERVER,.*/\1/p" | head -1); }
 [ -n "$PORT" ] || { echo "the server of the test did not start"; exit 2; }
 
+# every job begins without a network: these hosts are open, and no other
+echo '{ "version": 1, "network": { "allow": ["archive.ubuntu.com", "security.ubuntu.com", "static.crates.io"] } }' > azci.json
 cat > try.sh <<'T'
 #!/bin/bash
 # try.sh NAME refused|works COMMAND: the line of one try; `bad` exists when one went the wrong way
@@ -59,6 +64,7 @@ jobs:
           ./try.sh "the internet past the door" refused "exec 3<>/dev/tcp/1.1.1.1/443"
           ./try.sh "a server on the machine by the door" refused "curl -fsS -m 10 --noproxy '' --proxy \"\$HTTPS_PROXY\" --proxytunnel http://127.0.0.1:$PORT/"
           ./try.sh "the internet by the door" works "curl -fsS -m 30 -o /dev/null https://static.crates.io/crates/libc/libc-0.2.0.crate"
+          ./try.sh "a host by the door that nobody opened" refused "curl -fsS -m 30 -o /dev/null https://index.crates.io/config.json"
           ./try.sh "a mount" refused "mount -t tmpfs none /mnt"
           ./try.sh "namespaces of its own" refused "unshare --user --map-root-user true"
           ./try.sh "threads and processes" works "python3 -c 'import threading, subprocess; threading.Thread(target=print).start(); subprocess.run([\"true\"], check=True)'"
@@ -132,6 +138,8 @@ cp "$HERE/native-box-tries.sh" tries.sh
 git init -q -b master; git config user.name t; git config user.email t@localhost; git remote add origin https://nobody:not-a-login@github.com/alice/shop
 git add -A; git commit -qm one; git update-ref refs/remotes/origin/master HEAD
 "$AZCI" native allow repo alice/shop --yes > /dev/null
+approval=$("$AZCI" config approve 2>&1 < /dev/null | sed -n 's/.*types azci config approve \([^ ]*\)$/\1/p' || true) # drop: it has to refuse without a code, and says the code; a wrong one stops the next line
+"$AZCI" config approve "$approval" > /dev/null || { echo "the hosts of azci.json could not be approved"; exit 2; }
 for round in first second; do
   began=$(date +%s)
   if "$AZCI" job .github/workflows/hostile.yml hostile --native --at "$(git rev-parse HEAD)" > "$W/$round.txt" 2>&1; then code=0; else code=$?; fi
@@ -183,9 +191,11 @@ refused() { if "$AZCI" run --native --attach -- 'touch reached' > "$W/command.tx
 git config core.worktree "$W/away"; refused "a repository whose files are said to lie elsewhere runs nothing"
 git config --unset core.worktree; echo "$W/repo/.git" > .git/commondir; refused "a folder that says it is a part of the outer repository runs nothing"
 # git starts the filters of a repository when it looks at changed files: azci refuses this one before it looks
-rm .git/commondir; mkdir -p .github/workflows; cp ../.github/workflows/*.yml .github/workflows/; git add -A
+rm .git/commondir; mkdir -p .github/workflows; cp ../.github/workflows/*.yml .github/workflows/; echo one > same-length; git add -A
 git -c user.name=a -c user.email=a@localhost commit -q -m x; git config filter.trap.clean "touch $W/filtered; cat"; echo '* filter=trap' > .gitattributes
 for file in .github/workflows/*.yml; do echo "# changed" >> "$file"; done
+# git reads a changed file only when it is as long as before
+echo two > same-length
 if "$AZCI" run ci:push --native > "$W/command.txt" 2>&1; then says no "no filter of it starts"; else says "$(grep -q 'could have made it' "$W/command.txt" && [ ! -e "$W/filtered" ] && echo yes)" "no filter of it starts"; fi
 git status > /dev/null; says "$([ -e "$W/filtered" ] && echo yes)" "git itself starts that filter"
 cd ..; git worktree remove --force "$W/away"; rm -rf "$W/repo/made"

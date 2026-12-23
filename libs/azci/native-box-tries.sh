@@ -133,11 +133,16 @@ outside() {
   if [ -z "$name" ]; then echo "WRONG  no box stands: call this while the job \`stays\` runs"; wrong=1; else
     scope=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value "$name.scope")
     try "limits of memory, swap and processes" works "grep -v max $scope/memory.max $scope/pids.max && [ \$(cat $scope/memory.swap.max) = 0 ]"
+    local waits=0 STATUS
     for pid in $(cat "$scope/cgroup.procs"); do
-      # the one that waits for the box is outside of it; all others have walls
-      [ "$(readlink "/proc/$pid/ns/pid" 2> /dev/null)" = "$(readlink /proc/self/ns/pid)" ] && continue
-      try "process $pid of the box: a filter, no rights" works "grep -q '^Seccomp:.*2' /proc/$pid/status && grep -q '^NoNewPrivs:.*1' /proc/$pid/status && ! grep -E '^Cap(Inh|Prm|Eff|Bnd|Amb):' /proc/$pid/status | grep -v '0000000000000000'"
+      # one that ended since the list was read
+      STATUS=$(cat "/proc/$pid/status" 2> /dev/null) || continue
+      # the one that waits for the box is outside of it and has one number; all others have a second one inside, and walls
+      [ "$(awk '/^NSpid:/ {print NF - 1}' <<< "$STATUS")" = 1 ] && { waits=$((waits + 1)); continue; }
+      export STATUS
+      try "process $pid of the box: a filter, no rights" works "grep -q '^Seccomp:.*2' <<< \"\$STATUS\" && grep -q '^NoNewPrivs:.*1' <<< \"\$STATUS\" && ! grep -E '^Cap(Inh|Prm|Eff|Bnd|Amb):' <<< \"\$STATUS\" | grep -v '0000000000000000'"
     done
+    try "one process waits outside of the box, and no more" works "[ $waits = 1 ]"
     try "the socket of the steps is for this user only" works "[ \$(stat -c %a \"\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/azci-box\") = 700 ]"
     try "nothing of the box is mounted outside" refused "grep -F '$W' /proc/self/mountinfo | grep -E 'overlay|proc '"
   fi

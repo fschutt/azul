@@ -1075,7 +1075,7 @@ azdrive-tile-at-root = { $kind }, { $count ->
     } at the root
 azdrive-this-pc-devices = Devices and drives
 azdrive-this-pc-network = Network locations
-azdrive-this-pc-no-cloud = No cloud drive yet.
+azdrive-this-pc-no-cloud = No cloud drive yet
 azdrive-this-pc-no-cloud-detail = Buy Azlin storage or connect storage you already have.
 azdrive-this-pc-add-drive = Add drive
 azdrive-quick-access-none = No folders pinned yet.

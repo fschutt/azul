@@ -314,7 +314,7 @@ impl Senders {
             self.lines = kept.len();
         }
         if let Some(parent) = self.file.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            crate::private::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         let mut file = fs::OpenOptions::new().create(true).append(true).open(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
         file.write_all(format!("{code} {device}\n").as_bytes()).map_err(s)?;
@@ -432,7 +432,7 @@ impl Nonces {
             }
         }
         if let Some(parent) = self.file.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            crate::private::make_folder(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         let line = format!("{expires} {nonce} {member}\n");
         let mut file = fs::OpenOptions::new().create(true).append(true).open(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;

@@ -25,6 +25,16 @@ const SEEN_WITHIN_MS: u64 = 3_000;
 /// How often one voice comes in at most, so that nobody fills the memory with yes and no.
 const MOST_SPANS: usize = 500;
 
+/// Whether something of a voice that is out stays in the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stays {
+    /// The voice was never in it.
+    #[default]
+    Nothing,
+    /// What was said before stays in it.
+    WhatWasSaid,
+}
+
 /// What two participants say to each other about a recording, by its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Word {
@@ -40,8 +50,8 @@ pub enum Word {
     Seen(u32),
     /// The person who records: your voice is in it.
     In(u32),
-    /// The person who records: your voice is not in it.
-    Out(u32),
+    /// The person who records: your voice is not in it (any more), and whether something of it stays.
+    Out(u32, Stays),
 }
 
 #[must_use]
@@ -50,7 +60,8 @@ pub fn encode(word: Word) -> Vec<u8> {
         Word::Started(n) => (KIND_RECORDING, 1, n),
         Word::Ended(n) => (KIND_RECORDING, 0, n),
         Word::In(n) => (KIND_RECORDING, 2, n),
-        Word::Out(n) => (KIND_RECORDING, 3, n),
+        Word::Out(n, Stays::Nothing) => (KIND_RECORDING, 3, n),
+        Word::Out(n, Stays::WhatWasSaid) => (KIND_RECORDING, 4, n),
         Word::Yes(n) => (KIND_ANSWER, 1, n),
         Word::No(n) => (KIND_ANSWER, 0, n),
         Word::Seen(n) => (KIND_ANSWER, 2, n),
@@ -69,7 +80,8 @@ pub fn decode(bytes: &[u8]) -> Option<Word> {
         (KIND_RECORDING, 1) => Some(Word::Started(number)),
         (KIND_RECORDING, 0) => Some(Word::Ended(number)),
         (KIND_RECORDING, 2) => Some(Word::In(number)),
-        (KIND_RECORDING, 3) => Some(Word::Out(number)),
+        (KIND_RECORDING, 3) => Some(Word::Out(number, Stays::Nothing)),
+        (KIND_RECORDING, 4) => Some(Word::Out(number, Stays::WhatWasSaid)),
         (KIND_ANSWER, 1) => Some(Word::Yes(number)),
         (KIND_ANSWER, 0) => Some(Word::No(number)),
         (KIND_ANSWER, 2) => Some(Word::Seen(number)),
@@ -143,8 +155,8 @@ pub struct Theirs {
     pub answer: Answer,
     /// A yes went out, and the person who records has not said since that the voice is out.
     maybe_in: bool,
-    /// The person who records said once that the voice is in it: what was said then stays in the file.
-    was_in: bool,
+    /// What stays in the file when the voice is out: as the person who records said it last, and everything since the voice came in.
+    stays: Stays,
     /// Its place in the order in which the recordings were heard of.
     pub turn: u64,
 }
@@ -159,7 +171,7 @@ impl Theirs {
     /// The voice is out of it now, and what was said before is in it.
     #[must_use]
     pub const fn keeps_some(&self) -> bool {
-        self.was_in && !self.maybe_in
+        matches!(self.stays, Stays::WhatWasSaid) && !self.maybe_in
     }
 }
 
@@ -228,19 +240,14 @@ impl Recordings {
                 if before.is_none() {
                     self.heard_of += 1;
                 }
-                let (turn, was_in) = before.map_or((self.heard_of, false), |t| (t.turn, t.was_in));
-                let asked = Theirs { number, was_in, turn, ..Theirs::default() };
+                let (turn, stays) = before.map_or((self.heard_of, Stays::Nothing), |t| (t.turn, t.stays));
+                let asked = Theirs { number, stays, turn, ..Theirs::default() };
                 self.theirs.insert(key, asked);
                 before != Some(asked)
             }
-            Word::In(number) | Word::Out(number) => {
-                let Some(theirs) = self.theirs.get_mut(&key).filter(|t| t.number == number) else { return false };
-                let before = *theirs;
-                // an In can answer the yes before the no that is still on its way: only Out ends it
-                theirs.maybe_in = matches!(word, Word::In(_));
-                theirs.was_in |= theirs.maybe_in;
-                before != *theirs
-            }
+            Word::In(number) => self.said_of_this_voice(key, number, true, Stays::WhatWasSaid),
+            // (an In can answer the yes before the no that is still on its way: only Out ends it)
+            Word::Out(number, stays) => self.said_of_this_voice(key, number, false, stays),
             // (whatever number it has: one person records one thing, and the beginning of this one may have been lost)
             Word::Ended(_) => self.theirs.remove(&key).is_some(),
             Word::Seen(number) => {
@@ -263,6 +270,14 @@ impl Recordings {
         }
     }
 
+    /// The person who records with `number` said whether the voice of the person here is in it. True when the window changes by it.
+    fn said_of_this_voice(&mut self, key: u64, number: u32, maybe_in: bool, stays: Stays) -> bool {
+        let Some(theirs) = self.theirs.get_mut(&key).filter(|t| t.number == number) else { return false };
+        let before = *theirs;
+        *theirs = Theirs { maybe_in, stays, ..before };
+        before != *theirs
+    }
+
     /// The person here answers the recording of `key`, or takes the answer back: the word for that participant alone.
     pub fn answer(&mut self, key: u64, answer: Answer) -> Option<Word> {
         let theirs = self.theirs.get_mut(&key)?;
@@ -280,8 +295,11 @@ impl Recordings {
     #[must_use]
     pub fn reply(&self, key: u64) -> Option<Word> {
         let own = self.own.as_ref()?;
-        let is_in = own.people.get(&key).is_some_and(Said::is_in);
-        Some(if is_in { Word::In(own.number) } else { Word::Out(own.number) })
+        Some(match own.people.get(&key) {
+            Some(said) if said.is_in() => Word::In(own.number),
+            Some(said) if !said.spans.is_empty() => Word::Out(own.number, Stays::WhatWasSaid),
+            Some(_) | None => Word::Out(own.number, Stays::Nothing),
+        })
     }
 
     #[must_use]

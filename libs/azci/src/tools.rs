@@ -72,7 +72,7 @@ impl Database {
             return Ok(());
         };
         match file.parent().filter(|p| !p.as_os_str().is_empty()) {
-            Some(folder) => std::fs::create_dir_all(folder)
+            Some(folder) => crate::private::make_folder(folder)
                 .map_err(|e| format!("{}: {e}", folder.display())),
             None => Ok(()),
         }
