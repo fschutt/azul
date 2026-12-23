@@ -52,7 +52,7 @@ pub fn places(ws: &Workspace, book: &Book, drives: &[String]) -> Vec<Place> {
     if ws.pages.list.iter().any(|p| p.mode == PageMode::Proxy) || ws.networks_of_kind(NetworkKind::Pages).iter().any(|n| !n.members.is_empty()) {
         out.insert(Place::Pages);
     }
-    if ws.servers.iter().any(|s| s.roles.contains(&ServerRole::Runner)) || !ws.runners.settings.is_empty() {
+    if ws.servers.iter().any(|s| s.roles.contains(&ServerRole::Runner)) {
         out.insert(Place::Mesh);
     }
     out.extend(drives.iter().map(|id| Place::Drive { id: id.clone() }));
