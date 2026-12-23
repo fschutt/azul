@@ -417,10 +417,27 @@ fn removing(ws: &mut Ws, act: LoginAct, out: &mut Vec<Effect>) {
             stop(ws);
             if is_by_code { by_code(ws, out) } else { send(ws, What::Prove, Stage::Proving, out) }
         }
-        LoginAct::ForgetNow if matches!(stage, Stage::Sure { .. }) => send(ws, What::Remove, Stage::Going, out),
+        LoginAct::ForgetNow if matches!(stage, Stage::Sure { .. }) => {
+            if ws.login.signed_in_id() == Some(id.as_str()) {
+                sign_out_first(ws);
+            }
+            send(ws, What::Remove, Stage::Going, out);
+        }
         LoginAct::ForgetCodeFirst if matches!(stage, Stage::Sure { .. }) => code_first(ws, &id, out),
         _ => {}
     }
+}
+
+/// The account that goes is the one of the window: its workspace is closed first, so that nothing writes into its folder any more. The page
+/// that signs in shows the rest.
+fn sign_out_first(ws: &mut Ws) {
+    let ui = std::mem::take(&mut ws.accounts_ui);
+    ws.sheet = Sheet::None;
+    ws.lock();
+    let _it_goes_with_the_files = account::forget(&ws.dir);
+    ws.login.session_expires_at = None;
+    ws.login.step = crate::ws_login::Step::Idle;
+    ws.accounts_ui = ui;
 }
 
 fn to(ws: &mut Ws, stage: Stage) {
@@ -455,6 +472,9 @@ fn send(ws: &mut Ws, what: What, stage: Stage, out: &mut Vec<Effect>) {
     let Some(stop) = ws.accounts_ui.removal.as_mut().map(|removal| removal.wait.begin()) else { return };
     if let Some(job) = job(ws, what, false, stop) {
         work(ws, words, WsJob::Account(Box::new(job)), out);
+    } else {
+        to(ws, Stage::Code);
+        closed(ws);
     }
 }
 
@@ -523,9 +543,9 @@ fn save_name(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 
 /// Puts the answer into the window.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
-    // what went is gone, also when nobody waited for it any more
-    if matches!(answer.result, Ok(Came::Gone)) {
-        return gone(ws, &answer.id);
+    // what went is gone, also when nobody waited for it any more, and when a file of it is left for the next start
+    if answer.accounts.get(&answer.id).is_none() {
+        return gone(ws, &answer.id, answer.result.err());
     }
     if answer.is_stopped() {
         return Next::nothing();
@@ -552,7 +572,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 }
 
 /// The account `id` is gone from this computer. When it was the one of the window, the page that signs in shows the others.
-fn gone(ws: &mut Ws, id: &str) -> Next {
+fn gone(ws: &mut Ws, id: &str, left: Option<Words>) -> Next {
     let was_here = current(ws).as_deref() == Some(id);
     if ws.accounts_ui.removal.as_ref().is_some_and(|removal| removal.id == id) {
         // its answer is this one: there is nothing to leave
@@ -580,7 +600,7 @@ fn gone(ws: &mut Ws, id: &str) -> Next {
     } else {
         ws.login.accounts = AccountsHere::load(&ws.home);
     }
-    ws.notice = Some(Words::new("azworkspace-forget-done"));
+    ws.notice = Some(left.unwrap_or_else(|| Words::new("azworkspace-forget-done")));
     Next::nothing()
 }
 

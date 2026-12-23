@@ -331,7 +331,7 @@ pub(crate) enum LoginAct {
     ForgetWithCode,
     /// The question before it was answered with yes.
     ForgetNow,
-    /// First a recovery code, then the question again.
+    /// First a recovery code: the account signs in, and the sheet with a new code opens.
     ForgetCodeFirst,
 }
 

@@ -1365,8 +1365,8 @@ fn hold_back(ws: &mut Ws, next: &mut Next) {
     if next.jobs.iter().any(|job| matches!(job, WsJob::Fleet(job) if job.changes())) {
         ws.fleet_ui.never_began();
     }
-    // a sign-in goes on: its second read, which lets the system ask the person, follows the first one's answer
-    next.jobs.retain(|job| job.only_writes() || matches!(job, WsJob::Login(_)));
+    // a sign-in and the removal of an account go on: the second read, which lets the system ask the person, follows the first one's answer
+    next.jobs.retain(|job| job.only_writes() || matches!(job, WsJob::Login(_) | WsJob::Account(_)));
     next.open_urls.clear();
     next.copy.clear();
     next.act = None;
