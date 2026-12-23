@@ -42,7 +42,10 @@ impl Three {
     /// Saves the settings of the box on the machine with the owner key.
     fn save(&self, rule: Rule) -> rights::Signed {
         let id = self.box_.id.to_string();
-        rights::commit(&self.pc.home, &self.owner, |record| record.set(&id, rule)).unwrap()
+        rights::commit(&self.pc.home, &self.owner, |record| {
+            record.set(&id, rule);
+            Ok(())
+        }).unwrap()
     }
 
     /// .. and hands them to the box as another machine does.
@@ -97,7 +100,7 @@ async fn settings_go_from_machine_to_machine_and_only_the_newest_of_the_owner_co
     // the older ones, ones of another owner, and the good ones with another word in them, from a member
     let (_endpoint, conn) = dial(&net.agent, &net.box_).await;
     let other = founder_home("rights-go-other");
-    let foreign = rights::commit(&other, &keys::load_owner(&other).unwrap().unwrap(), |_| {}).unwrap();
+    let foreign = rights::commit(&other, &keys::load_owner(&other).unwrap().unwrap(), |_| Ok(())).unwrap();
     let mut bent = first.envelope.clone();
     bent["body"] = json!(bent["body"].as_str().unwrap().replacen("66616c7365", "74727565", 1));
     for (what, envelope) in [("older", &first.envelope), ("foreign", &foreign.envelope), ("bent", &bent), ("nothing", &json!(null)), ("no text", &json!({"v": 1, "body": 3, "sig": []}))] {

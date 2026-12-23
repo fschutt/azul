@@ -25,7 +25,7 @@ use azlin_secrets::{
 use crate::{
     keychain::{self, Dialogs},
     refusal::Refusal,
-    rights::Applied,
+    rights::Standing,
     shell::quote,
 };
 
@@ -256,8 +256,8 @@ pub struct Source<'a> {
     pub root: &'a Path,
     pub has_keyring: bool,
     pub keyring: &'a dyn Fn() -> Box<dyn Keyring>,
-    /// The rule that the owner of the network made for a machine (`rights.rs`).
-    pub rule: &'a dyn Fn(&str) -> Result<Option<Applied>, Refusal>,
+    /// What the owner of the network made of a machine (`rights.rs`).
+    pub rule: &'a dyn Fn(&str) -> Result<Standing, Refusal>,
 }
 
 /// What a run holds for its jobs on one machine.
@@ -270,9 +270,9 @@ pub struct Got {
 
 impl Source<'_> {
     /// Whether AzWorkspace hands out the secrets of a job on `runner`: always when this build has no keyring, and for every other
-    /// machine when this computer has an AzWorkspace, because its list says which machine may see which secret.
+    /// machine when this computer has a workspace.
     fn is_azworkspace(&self, runner: &str) -> bool {
-        !self.has_keyring || (runner != HERE && crate::keeper::has_a_list(self.root))
+        !self.has_keyring || (runner != HERE && crate::keeper::has_a_workspace(self.root))
     }
 
     /// The secrets of a job on `runner`. Every way to a job asks here, and nothing else of azci reads a value for one, so no way goes
@@ -280,27 +280,20 @@ impl Source<'_> {
     /// gets none.
     fn read(&self, wanted: &Wanted, runner: &str) -> Result<Values, String> {
         let rule = (self.rule)(runner)?;
-        if let Some(rule) = &rule {
-            rule.may_see_all(wanted.names.iter().map(String::as_str))?;
-        }
+        wanted.names.iter().try_for_each(|name| rule.may_see(name))?;
         let mut values = if self.is_azworkspace(runner) {
             crate::keeper::ask(self.root, wanted, runner)?
         } else {
             for_job_in(self.root, (self.keyring)(), wanted, runner)?
         };
         // what the tools read is named by nobody: the job goes without the ones that are kept from it
-        if let Some(rule) = &rule {
-            values.retain(|name, _| rule.may_see(name).is_ok());
-        }
+        values.retain(|name, _| rule.may_see(name).is_ok());
         Ok(values)
     }
 
     /// The secrets that the machine may have, and the names of the others. Those are not read.
     fn read_open(&self, wanted: &Wanted, runner: &str) -> Result<Got, String> {
-        let denied: BTreeMap<String, Refusal> = match (self.rule)(runner)? {
-            Some(rule) => rule.denied(wanted.names.iter().map(String::as_str)).into_iter().collect(),
-            None => BTreeMap::new(),
-        };
+        let denied: BTreeMap<String, Refusal> = (self.rule)(runner)?.denied(wanted.names.iter().map(String::as_str)).into_iter().collect();
         let open = Wanted { names: wanted.names.iter().filter(|name| !denied.contains_key(*name)).cloned().collect(), ..wanted.clone() };
         let values = if open.names.is_empty() && (open.store.is_none() || open.read_by_tools.is_empty()) { Values::new() } else { self.read(&open, runner)? };
         Ok(Got { values, denied })
@@ -361,8 +354,7 @@ impl Source<'_> {
             for ((have, more), machine) in all.iter_mut().zip(got).zip(std::iter::once(HERE).chain(machines.iter().map(String::as_str))) {
                 let rule = (self.rule)(machine);
                 put_from(have, more, &list, &|name| match &rule {
-                    Ok(Some(rule)) => rule.may_see(name),
-                    Ok(None) => Ok(()),
+                    Ok(rule) => rule.may_see(name),
                     Err(why) => Err(why.clone()),
                 });
             }
