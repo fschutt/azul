@@ -41,6 +41,8 @@ pub struct Sites {
     pins: Pins,
     /// Goes up when a site comes or goes.
     turn: AtomicU64,
+    /// Whether any site is paused: the question that nearly every request ends with.
+    paused: std::sync::atomic::AtomicBool,
     ports: Arc<Ports>,
     /// The other servers of the networks of this proxy, once `azproxy serve` has started them.
     hub: OnceLock<Arc<Hub>>,
@@ -80,6 +82,17 @@ impl Sites {
     #[must_use]
     pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
         Sites { runner: Some(socket), memory, ..Sites::default() }
+    }
+
+    /// Whether any site is paused.
+    #[must_use]
+    pub fn has_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Says whether any site is paused: before the first one is, and after the last one went on.
+    pub fn set_has_paused(&self, any: bool) {
+        self.paused.store(any, Ordering::SeqCst);
     }
 
     /// Hands the other servers in; the first call counts.

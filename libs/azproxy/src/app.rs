@@ -469,6 +469,10 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     let relay = relay_for(store, shared)?;
     let wanted_relay = relay.as_ref().map(RelayLink::id);
     let Has { versions: running, live, next } = known(link, &host)?;
+    // Before a version is announced: one that is called live goes live by itself when it is ready, and its jobs after the start wait too.
+    if shared.is_paused() {
+        link.pause_jobs(&host, crate::peers::hub::PAUSE_SECONDS, Duration::from_secs(5)).map_err(|note| format!("app runner: {note}"))?;
+    }
     if relay.is_some() && !running.iter().any(|known| known.relay.is_some()) && !takes_a_database(link)? {
         return Err("app: the app runner of this server is older than the proxy and passes no database on: update it (azproxy update)".to_string());
     }

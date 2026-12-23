@@ -165,8 +165,21 @@ impl Fleet {
                 log(&format!("{host}: {line}"));
             }
         }
+        // Before the first request can reach it.
+        if self.is_paused(host, &store, &shared) {
+            self.sites.set_has_paused(true);
+            shared.set_paused(true);
+        }
         self.sites.add(host, Arc::clone(&shared));
         Some(Arc::new(SiteRun { host: host.to_string(), store, shared, keeper }))
+    }
+
+    /// Whether a site is paused now. A version that is there and not loaded yet does not say which other names the site has: with any pause on
+    /// this server, nobody sees the site until it does.
+    fn is_paused(&self, host: &str, store: &Store, shared: &Shared) -> bool {
+        let live = shared.get();
+        let waits = || live.is_none() && store.current().is_ok_and(|current| current.is_some());
+        crate::pause::holds(self.proxy.root(), host, live.as_deref()) || (waits() && crate::pause::any(self.proxy.root()))
     }
 
     /// Looks at the folders: a new one is started, one that is gone is taken out. Returns the sites that were added and
@@ -218,9 +231,18 @@ impl Fleet {
                 added.push(run);
             }
         }
-        for (host, run) in &self.runs {
-            self.sites.line().switch(host, line::command::is_on(&run.store));
+        let paused: Vec<bool> = self.runs.iter().map(|(host, run)| self.is_paused(host, &run.store, &run.shared)).collect();
+        if paused.contains(&true) {
+            self.sites.set_has_paused(true);
         }
+        for ((host, run), paused) in self.runs.iter().zip(&paused) {
+            if run.shared.set_paused(*paused) {
+                log(&format!("{host}: {}", if *paused { "paused: visitors get a short page and 503" } else { "goes on" }));
+            }
+            // the sockets that are open end with it
+            self.sites.line().switch(host, line::command::is_on(&run.store) && !paused);
+        }
+        self.sites.set_has_paused(paused.contains(&true));
         self.sites.http2().look(self.proxy.root(), self.runs.iter().map(|(host, run)| (host.as_str(), &run.store)));
         (added, gone)
     }

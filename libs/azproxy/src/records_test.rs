@@ -19,7 +19,7 @@ fn keys() -> (VerifyKeys, SigningKeys) {
 
 #[test]
 fn a_record_is_one_line_and_reads_back_as_it_was_made() {
-    for record in [page(7, "pages.example.org", PageState::Removed), page(1, "a.b", PageState::Live), page(2, "a.b", PageState::Paused), limits(3)] {
+    for record in [page(7, "pages.example.org", PageState::Removed), page(1, "a.b", PageState::Live), page(2, "a.b", PageState::Staged), limits(3)] {
         let line = record.to_line();
         assert!(!line.contains('\n'), "{line}");
         assert_eq!(Record::from_line(&line).unwrap(), record);

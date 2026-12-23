@@ -142,14 +142,16 @@ pub struct Schedule {
     stopped: Mutex<bool>,
     /// Until then another server of the network runs the jobs on a clock.
     held_until: Mutex<Option<Instant>>,
+    /// Until then the site is paused: no job runs, on a clock or after the start.
+    paused_until: Mutex<Option<Instant>>,
     wake: Condvar,
 }
 
 impl Schedule {
     /// Starts the thread that runs the `after-start` jobs once and the `every` jobs on their clock, until [`Schedule::stop`].
     #[must_use]
-    pub fn start(instance: &Arc<Instance>, kill_after: Duration) -> Arc<Schedule> {
-        let schedule = Arc::new(Schedule { stopped: Mutex::new(false), held_until: Mutex::new(None), wake: Condvar::new() });
+    pub fn start(instance: &Arc<Instance>, kill_after: Duration, paused_until: Option<Instant>) -> Arc<Schedule> {
+        let schedule = Arc::new(Schedule { stopped: Mutex::new(false), held_until: Mutex::new(None), paused_until: Mutex::new(paused_until), wake: Condvar::new() });
         let (thread_schedule, thread_instance) = (Arc::clone(&schedule), Arc::clone(instance));
         let _ = thread::Builder::new().name(format!("azrun-jobs-v{}", instance.plan.version)).spawn(move || thread_schedule.run(&thread_instance, kill_after));
         schedule
@@ -177,8 +179,27 @@ impl Schedule {
         self.held_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|until| Instant::now() < until)
     }
 
+    /// Pauses every job until `until`; `None` lets them go on. Said again before the time is over, as [`Schedule::hold`] is.
+    pub fn pause(&self, until: Option<Instant>) {
+        *self.paused_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = until;
+        self.wake.notify_all();
+    }
+
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused_until.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some_and(|until| Instant::now() < until)
+    }
+
     fn run(&self, instance: &Arc<Instance>, kill_after: Duration) {
         let cancelled = || self.is_stopped();
+        // the jobs after the start wait for the end of a pause: they run once, and are not left out
+        while self.is_paused() {
+            let stopped = self.stopped.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *stopped {
+                return;
+            }
+            drop(self.wake.wait_timeout(stopped, Duration::from_millis(500)));
+        }
         for result in run_all(instance, &When::AfterStart, kill_after, &cancelled) {
             if !result.ok() {
                 instance.logs().line("job", &format!("{}: the after-start jobs stop here", result.name));
@@ -199,7 +220,7 @@ impl Schedule {
                 }
             }
             let job = next[at].1;
-            if !self.is_held() {
+            if !self.is_held() && !self.is_paused() {
                 let _ = run_job(instance, job, kill_after, &cancelled);
             }
             if let When::Every(seconds) = job.when {
