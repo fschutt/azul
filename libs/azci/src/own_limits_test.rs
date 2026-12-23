@@ -94,10 +94,17 @@ fn of_a_shared_folder_only_what_the_job_added_counts() {
     let begun = taken(std::slice::from_ref(&shared), u64::MAX).unwrap();
     assert_eq!(begun, (4, 1));
     let writes = Writes { boxes: base.to_path_buf(), own: vec![own.clone()], shared: vec![shared.clone()], begun };
-    assert_eq!(writes.count(u64::MAX).unwrap(), (0, 0));
+    assert_eq!(writes.count(u64::MAX).unwrap(), [(0, 0), (0, 0)]);
     fs::write(shared.join("new"), vec![1u8; 2 << 20]).unwrap();
     fs::write(own.join("one"), vec![1u8; 1 << 20]).unwrap();
-    assert_eq!(writes.count(u64::MAX).unwrap(), (3, 2));
+    assert_eq!(writes.count(u64::MAX).unwrap(), [(1, 1), (2, 1)]);
+    // two boxes of the repository write there, a third writes elsewhere
+    assert_eq!(writes.writers(), 1);
+    for (name, text) in [("one", writes.name()), ("two", writes.name()), ("three", "/elsewhere".to_string())] {
+        fs::create_dir_all(base.join("run").join(name)).unwrap();
+        fs::write(base.join("run").join(name).join(WRITER), text).unwrap();
+    }
+    assert_eq!(writes.writers(), 2);
 }
 
 #[test]
@@ -114,4 +121,12 @@ fn a_closed_folder_is_never_nothing() {
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
     // Linux opens it for the look, any other system says that it cannot
     assert!(found == Ok((3, 2)) || (cfg!(not(target_os = "linux")) && found.is_err()), "{found:?}");
+}
+
+#[test]
+fn one_box_answers_for_what_grows_beside_it_only_when_it_was_alone() {
+    assert_eq!((is_over(60, 40, 1, 100), is_over(60, 41, 1, 100)), (None, Some(101)));
+    // the other one can have written all of it
+    assert_eq!((is_over(60, 100, 2, 100), is_over(60, 200, 2, 100), is_over(0, 201, 2, 100)), (None, None, Some(201)));
+    assert_eq!(is_over(101, 0, 3, 100), Some(101));
 }

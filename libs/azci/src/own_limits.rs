@@ -278,12 +278,34 @@ pub struct Writes {
     pub begun: (u64, u64),
 }
 
+/// The name of the file in the folder of a box that says which shared folders it writes to.
+pub const WRITER: &str = "writes-to";
+
 impl Writes {
-    fn count(&self, most: u64) -> Result<(u64, u64), String> {
-        let (own, own_files) = taken(&self.own, most)?;
-        let (shared, shared_files) = taken(&self.shared, most.saturating_add(self.begun.1))?;
-        Ok((own.saturating_add(shared.saturating_sub(self.begun.0)), own_files.saturating_add(shared_files.saturating_sub(self.begun.1))))
+    /// What is in its own folders, and by how much the shared ones have grown.
+    fn count(&self, most: u64) -> Result<[(u64, u64); 2], String> {
+        let own = taken(&self.own, most)?;
+        let (shared, files) = taken(&self.shared, most.saturating_add(self.begun.1))?;
+        Ok([own, (shared.saturating_sub(self.begun.0), files.saturating_sub(self.begun.1))])
     }
+
+    /// How many boxes write to the same shared folders now, this one among them.
+    fn writers(&self) -> u64 {
+        let same = |entry: &fs::DirEntry| fs::read_to_string(entry.path().join(WRITER)).is_ok_and(|text| text == self.name());
+        (fs::read_dir(self.boxes.join("run")).into_iter().flatten().flatten().filter(same).count() as u64).max(1)
+    }
+
+    /// The word for the shared folders, for the file [`WRITER`].
+    pub fn name(&self) -> String {
+        self.shared.iter().map(|folder| folder.display().to_string()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Whether so much is over a limit. One box answers for what grows in the shared folders; when `writers` have written there side by side, nobody knows who
+/// did, and all of them may let it grow by as much as they may take together.
+fn is_over(own: u64, shared: u64, writers: u64, most: u64) -> Option<u64> {
+    let together = if writers > 1 { shared > most.saturating_mul(writers) } else { own.saturating_add(shared) > most };
+    (own > most || together).then_some(own.saturating_add(shared))
 }
 
 #[cfg(unix)]
@@ -304,7 +326,9 @@ pub struct Watch {
     writes: Writes,
     log: PathBuf,
     /// The count of its files that goes on, beside the looks at the free room and at the log.
-    count: Option<std::thread::JoinHandle<Result<(u64, u64), String>>>,
+    count: Option<std::thread::JoinHandle<Result<[(u64, u64); 2], String>>>,
+    /// The most boxes that wrote to the shared folders at a time.
+    writers: u64,
     /// Why it is over: that stays, so that no step runs after it.
     over: Option<String>,
     /// The free megabytes at the last count of its files.
@@ -321,7 +345,7 @@ impl Watch {
     pub fn new(limits: Limits, writes: Writes, log: PathBuf) -> Watch {
         let free = free(&writes.boxes).map_or(0, |(megabytes, _)| megabytes);
         let now = std::time::Instant::now();
-        Watch { limits, writes, log, count: None, over: None, free, counted: now, looked: now }
+        Watch { limits, writes, log, count: None, writers: 1, over: None, free, counted: now, looked: now }
     }
 
     /// Why the job has to end.
@@ -338,6 +362,7 @@ impl Watch {
         }
         self.looked = std::time::Instant::now();
         let (megabytes, files) = free(&self.writes.boxes)?;
+        self.writers = self.writers.max(self.writes.writers());
         if megabytes < FLOOR_MB || files < 5 {
             return Some(format!("the disk is nearly full ({megabytes} MB free): the job was ended before the files of the others broke"));
         }
@@ -355,15 +380,15 @@ impl Watch {
             return None;
         }
         self.counted = std::time::Instant::now();
-        let (bytes, files) = match self.count.take()?.join().unwrap_or_else(|_| Err("the count ended".to_string())) {
+        let [own, shared] = match self.count.take()?.join().unwrap_or_else(|_| Err("the count ended".to_string())) {
             Ok(found) => found,
             // what azci cannot count is over the limit
             Err(why) => return Some(format!("its files cannot be counted: {why}")),
         };
-        if bytes > self.limits.disk {
+        if let Some(bytes) = is_over(own.0, shared.0, self.writers, self.limits.disk) {
             return Some(format!("its files take {bytes} MB, over the {} MB that it may take", self.limits.disk));
         }
-        (files > self.limits.files).then(|| format!("it has {files} files, over the {} that it may have", self.limits.files))
+        is_over(own.1, shared.1, self.writers, self.limits.files).map(|files| format!("it has {files} files, over the {} that it may have", self.limits.files))
     }
 }
 

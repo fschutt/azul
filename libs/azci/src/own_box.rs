@@ -685,6 +685,11 @@ impl Sealed {
         // what is there before the job writes
         let shared = if outside.keeps { vec![cargo, outside.cache.clone()] } else { Vec::new() };
         let begun = own_limits::taken(&shared, u64::MAX)?;
+        let writes = own_limits::Writes { boxes: folder.clone(), own: Vec::new(), shared, begun };
+        if outside.keeps {
+            let file = own.join(own_limits::WRITER);
+            private::write(&file, writes.name()).map_err(|e| fsio::io_error(&file, &e))?;
+        }
         let raised = Raised::up(&name, &own, image, mounts, limits, door.map(|door| (seen.as_path(), door)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
@@ -694,7 +699,7 @@ impl Sealed {
         say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
-        let writes = own_limits::Writes { boxes: folder, own, shared, begun };
+        let writes = own_limits::Writes { own, ..writes };
         Ok(made.with(writes, names, Path::new(&checkout).join(outside.below).display().to_string()))
     }
 
