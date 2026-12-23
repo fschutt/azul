@@ -11,8 +11,10 @@ use azul_core::{
 #[allow(clippy::wildcard_imports)]
 // widget/render module pulls in the css property/value types it builds with
 use azul_css::{
+    accessibility::AccessibilityCondition,
     dynamic_selector::{
-        CssPropertyWithConditions, CssPropertyWithConditionsVec, OptionCssPropertyWithConditionsVec,
+        BoolCondition, CssPropertyWithConditions, CssPropertyWithConditionsVec, DynamicSelector,
+        OptionCssPropertyWithConditionsVec,
     },
     props::{
         basic::{
@@ -286,6 +288,10 @@ const fn control_step(button_type: ButtonType) -> ControlStep {
     }
 }
 
+/// The person asked the system for buttons that show their shape (`button-shapes: active`).
+static BUTTON_SHAPES: &[DynamicSelector] =
+    &[DynamicSelector::Accessibility(AccessibilityCondition::ButtonShapes(BoolCondition::True))];
+
 /// Build container style properties for a button type; `icon_only`: it shows an icon and no words.
 fn build_button_container_style(button_type: ButtonType, icon_only: bool) -> Vec<CssPropertyWithConditions> {
     // The 2026-06-02 BISECTION PROBE used to `return` a minimal 3-property style
@@ -372,6 +378,13 @@ fn build_button_container_style(button_type: ButtonType, icon_only: bool) -> Vec
             CssProperty::const_background_content(StyleBackgroundContentVec::from_const_slice(&[
                 StyleBackgroundContent::Color(ColorU::TRANSPARENT),
             ])),
+        ));
+
+        // Nothing but its words says that it is a button: they are underlined
+        // for somebody who asked the system for button shapes.
+        props.push(CssPropertyWithConditions::with_single_condition(
+            CssProperty::text_decoration(StyleTextDecoration::Underline),
+            BUTTON_SHAPES,
         ));
 
         // The underline-on-hover lives in the theme modules with the rest of
@@ -2567,6 +2580,17 @@ mod link_focus_tests {
     /// A link button is a keyboard stop like every button, so it shows
     /// focus in both themes and both modes (an icon-only link - a timeline
     /// track's mute toggle - had no visible focus at all).
+    #[test]
+    fn a_button_without_a_surface_is_underlined_for_who_asked_for_button_shapes() {
+        let underlined = |button_type: ButtonType| {
+            build_button_container_style(button_type, false).iter().any(|p| {
+                matches!(p.property, CssProperty::TextDecoration(_)) && p.apply_if.as_ref() == BUTTON_SHAPES
+            })
+        };
+        assert!(underlined(ButtonType::Link));
+        assert!(!underlined(ButtonType::Default) && !underlined(ButtonType::Primary), "these show their shape always");
+    }
+
     #[test]
     fn a_link_button_shows_where_the_keyboard_focus_is() {
         for theme in [UiTheme::Flat, UiTheme::Flora] {
