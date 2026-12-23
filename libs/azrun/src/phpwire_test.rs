@@ -207,6 +207,9 @@ fn only_wordpress_on_the_database_of_the_relay_may_have_workers() {
     let scratch = Scratch::new("many-sessions");
     assert!(!may_have_workers(&plan_in(scratch.path(), true, "open_basedir = /app:/data\n")));
     assert!(may_have_workers(&plan_in(scratch.path(), true, "open_basedir = /app:/data\nsession.save_path = /data/sessions\n")));
+    let files = "session.save_handler = files\n";
+    assert!(!may_have_workers(&plan_in(scratch.path(), true, &format!("open_basedir = /app:/data\n{files}"))), "files, and nobody says where");
+    assert!(may_have_workers(&plan_in(scratch.path(), true, files)) && may_have_workers(&plan_in(scratch.path(), true, "open_basedir = /app:/data\nsession.save_handler = redis\n")));
     let other = Scratch::new("many2");
     assert!(!may_have_workers(&plan_in(other.path(), false, "")));
 }

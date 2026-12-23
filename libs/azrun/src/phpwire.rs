@@ -162,13 +162,14 @@ fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
     }
     // `-d NAME=VALUE` and `-dNAME=VALUE` are the same.
     let own = words.iter().enumerate().filter_map(|(at, word)| word.strip_prefix("-d").and_then(|rest| if rest.is_empty() { words.get(at + 1).map(String::as_str) } else { Some(rest) }));
-    found.named.extend(own.filter_map(|setting| setting.split('=').next()).map(str::trim).filter(|name| of_the_server(name)).map(str::to_string));
+    found.named.extend(own.map(|setting| setting.split_once('=').unwrap_or((setting, ""))).map(|(name, value)| (name.trim(), value.trim())).filter(|(name, value)| of_the_server(name, value)).map(|(name, _)| name.to_string()));
     Some(found)
 }
 
-/// Whether the runner has a value of its own for settings of this kind, where the version has none.
-fn of_the_server(name: &str) -> bool {
-    name.starts_with("opcache.") || name.starts_with("session.save_")
+/// Whether the runner has a value of its own for settings of this kind, where the version has none. Sessions in files, as every `php.ini` has
+/// them, are not a place yet: the folder is.
+fn of_the_server(name: &str, value: &str) -> bool {
+    name.starts_with("opcache.") || name == "session.save_path" || (name == "session.save_handler" && !value.eq_ignore_ascii_case("files"))
 }
 
 /// The last value of each setting, as PHP takes it.
@@ -182,7 +183,7 @@ fn read_settings(text: &str) -> Settings {
         match name.trim() {
             "auto_prepend_file" => found.prepend = value.filter(|value| value != "none"),
             "open_basedir" => found.basedir = value,
-            name if of_the_server(name) => found.named.push(name.to_string()),
+            name if of_the_server(name, value.as_deref().unwrap_or_default()) => found.named.push(name.to_string()),
             _ => {}
         }
     }
