@@ -347,3 +347,19 @@ fn a_page_that_opens_the_names_of_a_domain_empties_the_field_too() {
     assert_eq!(current_domain(&ws).as_deref(), Some(CASE_NO_TEMPLATE));
     assert!(ws.drafts.cf_token.text().is_empty());
 }
+
+#[test]
+fn nothing_of_the_old_company_stays_on_the_card_when_another_one_keeps_the_names() {
+    let mut ws = at("Gandi");
+    ws.domain_view(CASE_NO_TEMPLATE).cf = Cf::ReadyAt { company: ProviderId::Gandi };
+    // the look at the name servers says GoDaddy
+    let services = ws.services.clone();
+    let answer = ws_jobs::run(WsJob::Discover { domain: CASE_NO_TEMPLATE.to_string(), services }, &Limits::default());
+    ws_jobs::apply(&mut ws, answer);
+    assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(Company::Other(ProviderId::GoDaddy)));
+    assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Idle);
+    // an answer of Gandi that was still on its way
+    let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), result: Ok(Works::At(ProviderId::Gandi)) };
+    ws_jobs::apply(&mut ws, late);
+    assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Idle);
+}

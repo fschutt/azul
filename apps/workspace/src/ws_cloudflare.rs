@@ -133,8 +133,22 @@ pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
     }
 }
 
-/// The key of `domain` that was checked is gone, or was for another company: the next one is checked before anything is written.
-pub(crate) fn check_again(ws: &mut Ws, domain: &str) {
+/// Another company keeps the names of `domain` now: nothing the old one said is on the card, neither its lines in the way nor the button that
+/// replaces them.
+pub(crate) fn company_changed(ws: &mut Ws, domain: &str) {
+    ws.drafts.cf_token = PastedKey::None;
+    ws.domain_view(domain).cf = Cf::Idle;
+}
+
+/// Puts the answer of `company` on the card, unless another one keeps the names by now.
+pub(crate) fn said(ws: &mut Ws, domain: &str, company: Company, cf: Cf) {
+    if company_of(ws, domain) == Some(company) {
+        ws.domain_view(domain).cf = cf;
+    }
+}
+
+/// The key of `domain` that was checked is gone: the next one is checked before anything is written.
+fn check_again(ws: &mut Ws, domain: &str) {
     if let Some(view) = ws.domains.iter_mut().find(|view| view.name == domain) {
         match view.cf {
             Cf::Ready { .. } | Cf::ReadyAt { .. } => view.cf = Cf::Idle,

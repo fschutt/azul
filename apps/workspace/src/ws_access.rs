@@ -335,6 +335,15 @@ fn write(ws: &mut Ws, out: &mut Vec<Effect>) {
     out.push(Effect::Save);
 }
 
+/// The day on which the open steps, the looks and the strangers are judged: the one that was followed last. A clock that jumped ahead ends
+/// nobody's membership here before a person was asked, and one that was set back counts at once.
+fn sure_day(ws: &Ws) -> u32 {
+    match ws.workspace.access.day {
+        0 => ws.today(),
+        day => day.min(ws.today()),
+    }
+}
+
 /// Starts what may start now, and sends new entries to the log.
 fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     let now = ws.clock();
@@ -342,12 +351,7 @@ fn start(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.access_ui.last_save != LastSave::Kept || ws.saving || ws.unreadable.is_some() || ws.login.shown() {
         return;
     }
-    // the lists are read as of the day that was followed last: a clock that jumped ends nobody's membership here before a person was asked
-    let today = match ws.workspace.access.day {
-        0 => ws.today(),
-        day => day,
-    };
-    let started = ws.workspace.next_access(today, now);
+    let started = ws.workspace.next_access(sure_day(ws), now);
     if !started.is_empty() {
         let systems = systems(ws);
         for start in started {
@@ -405,7 +409,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             let mut back = false;
             let book = &ws.workspace.access;
             if let (Ok(found), false) = (&seen, book.gone.is_empty() && book.kept.is_empty()) {
-                let (today, lists) = (ws.today(), ws.workspace.clone());
+                let (today, lists) = (sure_day(ws), ws.workspace.clone());
                 back = ws.workspace.access.recheck(&|person, at| wanted(&lists, &lists.access, person, at, today), &|person| lists.person(person).is_some(), &place, found, now);
             }
             ws.access_ui.looks.insert(place, seen);
@@ -416,7 +420,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Answer::LooksDone => {
             ws.access_ui.looking = 0;
             // the length of a sign-in is compared with the rules after every look, not only when a rule changes
-            let today = ws.today();
+            let today = sure_day(ws);
             match ws.workspace.enforce(&ws.access_ui.looks, today, now) {
                 Ok(true) => write(ws, &mut out),
                 Ok(false) => {}
@@ -546,7 +550,7 @@ fn follow(ws: &mut Ws, before: Workspace, out: &mut Vec<Effect>) {
 
 /// What the buttons do.
 pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
-    let (actor, today, now) = (ws.actor(), ws.today(), ws.clock());
+    let (actor, today, day, now) = (ws.actor(), ws.today(), sure_day(ws), ws.clock());
     match act {
         AccessAct::Look => look(ws, true, out),
         AccessAct::Successor(address) => ws.access_ui.successor = Some(address),
@@ -560,7 +564,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 ws.access_ui.decided.push(item);
             }
         }
-        AccessAct::TakeStranger { person, place } => match ws.workspace.take_stranger(&person, &place, &ws.access_ui.looks, &actor, today, now) {
+        AccessAct::TakeStranger { person, place } => match ws.workspace.take_stranger(&person, &place, &ws.access_ui.looks, &actor, day, now) {
             Ok(_) => write(ws, out),
             Err(words) => ws.notice = Some(words),
         },
@@ -724,7 +728,7 @@ pub(crate) fn undecided(ws: &Ws, plan: &Plan) -> bool {
 /// Who is at a place of a group without being in it: the person and the place.
 pub(crate) fn strangers_here(ws: &Ws) -> Vec<(String, Place)> {
     let open = |person: &str, place: &Place| ws.workspace.access.jobs.iter().filter(|j| j.person.eq_ignore_ascii_case(person)).flat_map(|j| &j.steps).any(|s| !s.is_done() && s.work.place() == Some(place));
-    strangers(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, ws.today())
+    strangers(&ws.workspace, &ws.workspace.access, &ws.access_ui.looks, sure_day(ws))
         .into_iter()
         .filter_map(|(person, works)| Some((person, works.first()?.place()?.clone())))
         .filter(|(person, place)| !open(person, place))

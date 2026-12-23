@@ -273,9 +273,9 @@ pub(crate) enum WsResult {
     /// One look at a name that was bought.
     Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
     /// What the check of the key at Cloudflare found.
-    CfChecked { domain: String, result: Result<crate::ws_cloudflare::Works, Words> },
+    CfChecked { domain: String, company: crate::ws_cloudflare::Company, result: Result<crate::ws_cloudflare::Works, Words> },
     /// What was written at Cloudflare.
-    CfWritten { domain: String, result: Result<WriteReport, Words> },
+    CfWritten { domain: String, company: crate::ws_cloudflare::Company, result: Result<WriteReport, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
     ApplyLink { domain: String, result: Result<String, Words> },
     KeyReady(Result<KeyRef, Words>),
@@ -652,12 +652,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         }
         WsJob::CfCheck { domain, company, token, services } => {
             let result = crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, company, token);
-            WsResult::CfChecked { domain, result }
+            WsResult::CfChecked { domain, company, result }
         }
         WsJob::CfWrite { domain, company, token, records, replace, services } => {
             let wanted = Wanted { zone: domain.clone(), records, template: None };
             let result = crate::ws_cloudflare::write(services.http.as_ref(), limits, &wanted, company, token, replace);
-            WsResult::CfWritten { domain, result }
+            WsResult::CfWritten { domain, company, result }
         }
         WsJob::Look { domain, records, source, ptr, services } => {
             let at = now();
@@ -833,13 +833,13 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
-        WsResult::CfChecked { domain, result } => {
-            ws.domain_view(&domain).cf = crate::ws_cloudflare::checked(result);
+        WsResult::CfChecked { domain, company, result } => {
+            crate::ws_cloudflare::said(ws, &domain, company, crate::ws_cloudflare::checked(result));
             Next::nothing()
         }
-        WsResult::CfWritten { domain, result } => {
+        WsResult::CfWritten { domain, company, result } => {
             let wrote = result.is_ok();
-            ws.domain_view(&domain).cf = crate::ws_cloudflare::written(result);
+            crate::ws_cloudflare::said(ws, &domain, company, crate::ws_cloudflare::written(result));
             // a sample run: the sample zone now holds every line
             if wrote && ws.services.sample_dns.is_some() {
                 ws.services.sample_dns = Some(usize::MAX);
@@ -875,7 +875,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                         };
                     }
                     if company != crate::ws_cloudflare::company_of(ws, &domain) {
-                        crate::ws_cloudflare::check_again(ws, &domain);
+                        crate::ws_cloudflare::company_changed(ws, &domain);
                     }
                     Next::save()
                 }
