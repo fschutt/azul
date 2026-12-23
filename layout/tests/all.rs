@@ -396,6 +396,8 @@ mod a_mask_clip_on_a_half_pixel;
 mod a_padded_table_cell_stays_in_its_row;
 #[path = "outline_in_the_display_list.rs"]
 mod outline_in_the_display_list;
+#[path = "column_rule_in_the_display_list.rs"]
+mod column_rule_in_the_display_list;
 #[path = "pagination_dom_breaks.rs"]
 mod pagination_dom_breaks;
 #[path = "pagination_fits_its_card.rs"]
