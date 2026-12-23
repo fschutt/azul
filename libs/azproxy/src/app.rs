@@ -43,7 +43,7 @@ use crate::{
         self,
         ask::Ask,
         copy::{DateLine, Not},
-        render::{Answer, App},
+        render::{Answer, App, By},
         run::Around,
         serve::Found,
     },
@@ -698,6 +698,12 @@ fn wait_of(site: &Site) -> Duration {
     site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::from_secs(65), |run| Duration::from_secs(run.limits.request_seconds.saturating_add(5)))
 }
 
+/// Whether the app of `site` had a request until its time was over: the runner says so with a 504, or it broke the answer off then.
+fn is_over_time(relayed: &bridge::Relayed, took: Duration, site: &Site) -> bool {
+    let most = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::MAX, |run| Duration::from_secs(run.limits.request_seconds));
+    if relayed.refused { relayed.status == 504 } else { !relayed.whole && took >= most }
+}
+
 /// The most bytes of the head of an answer of an app.
 const MOST_HEAD: usize = 64 * 1024;
 /// The address that the app sees for the pages that the server asks for itself: one of nobody (RFC 5737). The one of this computer would
@@ -822,15 +828,22 @@ impl App for OwnApp {
         let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None, patient: false };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
+        let began = Instant::now();
         let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, request, false, &mut io::empty(), &mut answer, &passed);
         let why = answer.why.take();
         if missed != self::missed(&self.shared) {
             // A question of the page got no answer: whatever the app made of that, a part is missing or wrong.
-            return Answer { whole: false, refused: true, bytes: Vec::new(), added, why };
+            return Answer { whole: false, by: By::Runner, bytes: Vec::new(), added, why };
         }
         // The page of another version is none of this one, whoever answered.
-        let refused = relayed.refused || !same || (version.is_some() && !is_of(&relayed, site.version));
-        Answer { whole: relayed.whole && why.is_none() && !answer.bytes.is_empty(), refused, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
+        let by = if why.is_none() && is_over_time(&relayed, began.elapsed(), site) {
+            By::OverTime
+        } else if relayed.refused || !same || (version.is_some() && !is_of(&relayed, site.version)) {
+            By::Runner
+        } else {
+            By::App
+        };
+        Answer { whole: relayed.whole && why.is_none() && !answer.bytes.is_empty(), by, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
     }
 }
 
@@ -1066,6 +1079,13 @@ fn fault_of(relayed: &bridge::Relayed) -> Fault {
     }
 }
 
+/// What is left to do for a visitor whom the kept pages did not answer.
+enum Next {
+    Ask,
+    /// The app was asked for this page already, and its time was over.
+    SayOverTime,
+}
+
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
 /// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one of the claim. Returns whether
 /// the answer came to its end: the connection of one that did not is broken off.
@@ -1112,6 +1132,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let hsts = secure && crate::certs::vouched(site.dir());
     let page = Ask::read(head).filter(|_| !private).and_then(|ask| Some((ask, kept::serve::page_of(kept, &site, &ask, secure, now)?)));
     let asked = page.is_some();
+    let mut next = Next::Ask;
     if let Some((ask, id)) = page {
         let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
         let before = missed(&claim.shared);
@@ -1142,6 +1163,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             }
             // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
             _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), wire),
+            Found::OverTime => next = Next::SayOverTime,
             Found::Bytes(_) | Found::Ask => {}
         }
     }
@@ -1177,7 +1199,11 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
     let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
-    let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut outlet, &passed);
+    let Ran { relayed, same } = match next {
+        Next::Ask => run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut outlet, &passed),
+        // The runner had the whole request, for the page of everybody.
+        Next::SayOverTime => Ran { relayed: bridge::Relayed { body_read: true, ..bridge::refuse_visitor(&mut outlet, 504, "the app did not answer in time", Some(30), &passed) }, same: true },
+    };
     // No version is at fault when the database went, on this server or on the one that ran the app.
     let fault = if same && !is_away(&claim.shared) { fault_of(&relayed) } else { Fault::None };
     let relayed = outlet.end(relayed);

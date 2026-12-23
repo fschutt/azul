@@ -111,6 +111,9 @@ pub enum End {
     Private(&'static str),
     /// The app could not answer: this is what it said, or nothing when that is for nobody else.
     Failed { answer: Arc<[u8]>, why: String },
+    /// The app had the request until its time was over. Whoever waited is told so: asked again for him, the page would hold up the next process
+    /// of the app for as long, and everybody else with it.
+    OverTime,
 }
 
 /// What is known of a page besides its copies.
