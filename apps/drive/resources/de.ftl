@@ -1072,7 +1072,7 @@ azdrive-tile-at-root = { $kind }, { $count ->
 azdrive-this-pc-devices = Geräte und Laufwerke
 azdrive-this-pc-network = Netzwerkadressen
 azdrive-this-pc-no-cloud = Noch kein Cloud-Laufwerk.
-azdrive-this-pc-no-cloud-detail = Azlin-Speicher kaufen oder S3, WebDAV, Google Drive, GitHub oder eine Datenbank verbinden.
+azdrive-this-pc-no-cloud-detail = Azlin-Speicher kaufen oder vorhandenen Speicher verbinden.
 azdrive-this-pc-add-drive = Laufwerk hinzufügen
 azdrive-quick-access-none = Noch keine Ordner angeheftet.
 azdrive-quick-access-none-detail = Einen Ordner öffnen und Mehr anzeigen (...) > An Schnellzugriff anheften wählen.
@@ -2806,7 +2806,7 @@ azdrive-cli-action-clear = Ausgabe leeren
 azdrive-cli-action-terminal = Öffnet das Terminal des Systems in diesem Ordner.
 
 ## Der Rahmen: Seitenleiste, Ort, Vorschau, Befehlszeile (die Seitenleisten-Familie)
-azdrive-pie-sync-label = Abgleich
+azdrive-pie-sync-label = Synchronisierung
 azdrive-pie-space-label = Speicher
 azdrive-side-help = Hilfe
 azdrive-location-placeholder = Suchen oder Pfad eingeben
@@ -2821,7 +2821,7 @@ azdrive-preview-title = Vorschau
 azdrive-preview-details = Über dieses Element
 azdrive-sheet-preview = Vorschau
 azdrive-sheet-trash = In den Papierkorb verschieben
-azdrive-sync-state-error-short = Nicht abgeglichen
+azdrive-sync-state-error-short = Nicht synchronisiert
 azdrive-sheet-share = Teilen
 azdrive-share-unavailable = Dieses Gerät hat keine Teilen-Ansicht, der die Datei übergeben werden könnte.
 azdrive-share-not-shown = Die Datei konnte nicht geteilt werden: { $why }
