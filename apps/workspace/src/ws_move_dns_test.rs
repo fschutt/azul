@@ -12,6 +12,7 @@ use azworkspace_core::{
     move_dns::{RowState, Step as CoreStep},
     words::Words,
 };
+use azworkspace_testbeds::cloudflare_account::Rights;
 
 use super::*;
 use crate::{
@@ -129,6 +130,38 @@ fn a_refused_token_is_told_what_the_move_needs() {
     let told = move_words(Words::new("azworkspace-cf-token-denied").arg("code", 403));
     assert_eq!((told.key.as_str(), told.get("code")), ("azworkspace-move-token-denied", Some("403")));
     assert_eq!(move_words(Words::new("azworkspace-cf-token-shape")).key, "azworkspace-cf-token-shape", "any other reason stays");
+}
+
+#[test]
+fn a_token_that_may_not_add_a_domain_can_be_replaced_also_after_the_sheet_was_closed() {
+    const READS_ONLY: &str = "reads-only-000000000000000000000000000";
+    let (mut ws, world) = window();
+    world.account().add_token(READS_ONLY, Rights { dns_read: true, dns_edit: false, registrar: false });
+    open(&mut ws);
+    key_in(&mut ws, READS_ONLY);
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((ws.mover.phase, problem(&ws)), (Phase::Intro, Some("azworkspace-move-token-denied")));
+    assert!(ws.mover.token_refused(), "the page has the field again");
+    // the sheet is read anew: the token is in the key store, and is refused again
+    ws.mover = MoveUi::default();
+    open(&mut ws);
+    press(&mut ws, act(MoveAct::Start));
+    assert!(ws.mover.token_refused());
+    key_in(&mut ws, SAMPLE_CF_TOKEN);
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((ws.mover.phase, problem(&ws)), (Phase::Review, None));
+    assert_eq!(ws.services.keyring.get(KEY_ENTRY).expect("readable").as_deref(), Some(SAMPLE_CF_TOKEN));
+}
+
+#[test]
+fn a_wait_that_cloudflare_refuses_asks_for_another_token_until_one_is_saved() {
+    let (mut ws, _world) = waiting();
+    ws.mover.wait = Some(Wait::Trouble(move_words(Words::new("azworkspace-cf-token-denied").arg("code", 403))));
+    assert!(ws.mover.key_kept && ws.mover.token_refused());
+    key_in(&mut ws, SAMPLE_CF_TOKEN);
+    press(&mut ws, act(MoveAct::SaveKey));
+    assert!(!ws.mover.token_refused());
+    assert_eq!(ws.mover.wait, None);
 }
 
 #[test]

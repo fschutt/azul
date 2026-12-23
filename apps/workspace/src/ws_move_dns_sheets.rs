@@ -130,7 +130,7 @@ fn intro(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     for (index, key) in ["azworkspace-move-does-zone", "azworkspace-move-does-read", "azworkspace-move-does-copy"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-does-{index}"), &say_with(key)));
     }
-    if ui.key_kept {
+    if ui.key_kept && !ui.token_refused() {
         out.push(muted(&t("azworkspace-move-key-kept")).with_id("workspace-move-key-kept"));
     } else {
         out.push(muted(&t("azworkspace-move-key-where")));
@@ -353,14 +353,16 @@ fn wait_level(wait: &Wait) -> Level {
     }
 }
 
-/// A field for a new key, when no key is in the key store.
+/// A field for a new key, when no key is in the key store or Cloudflare refused the one that is.
 fn key_box(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    if ws.mover.key_kept {
-        return Vec::new();
-    }
+    let first = match (ws.mover.token_refused(), ws.mover.key_kept) {
+        (true, _) => muted(&t("azworkspace-move-key-where")).with_id("workspace-move-key-where"),
+        (false, false) => muted(&t("azworkspace-move-key-lost")).with_id("workspace-move-key-lost"),
+        (false, true) => return Vec::new(),
+    };
     let idle = ws.running > 0;
     vec![
-        muted(&t("azworkspace-move-key-lost")).with_id("workspace-move-key-lost"),
+        first,
         secret_field(app, Field::MoveKey, &ws.drafts.move_key.0, "azworkspace-move-key", "azworkspace-move-key-placeholder", "workspace-move-key", "gap: 3px; max-width: 420px;"),
         controls(vec![when(app, !idle, false, "azworkspace-move-key-save", "workspace-move-key-save", MoveAct::SaveKey, "azworkspace-busy")]),
     ]

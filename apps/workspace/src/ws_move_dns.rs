@@ -206,6 +206,13 @@ impl MoveUi {
         }
     }
 
+    /// Cloudflare refused the token, in the last call or in the last look: the page asks for another
+    /// one, although one is in the key store.
+    pub(crate) fn token_refused(&self) -> bool {
+        let refused = |why: &Words| matches!(why.key.as_str(), "azworkspace-move-token-denied" | "azworkspace-cf-token-inactive");
+        self.problem.as_ref().is_some_and(refused) || matches!(&self.wait, Some(Wait::Trouble(why)) if refused(why))
+    }
+
     /// How many lines are still to copy.
     pub(crate) fn to_copy(&self) -> usize {
         self.review.as_ref().map_or(0, |review| review.count(RowState::ToCopy))
@@ -402,7 +409,10 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             if switched {
                 mover.mark_switched(&mut session);
             }
-            let wait = mover.wait_once(&mut session);
+            let wait = match mover.wait_once(&mut session) {
+                Wait::Trouble(why) => Wait::Trouble(move_words(why)),
+                other => other,
+            };
             let saved = services.mover.sessions.save(&dir, &session);
             Answer::Looked { session: Box::new(session), wait, saved }
         }
@@ -569,6 +579,10 @@ fn put_in(ws: &mut Ws, answer: Answer) -> Next {
             }
             match result {
                 Ok(()) => {
+                    if ws.mover.token_refused() {
+                        // the refusal was about the old token: the next look says how it goes
+                        ws.mover.wait = None;
+                    }
                     ws.mover.key_kept = true;
                     ws.mover.problem = None;
                 }
