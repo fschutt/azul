@@ -15,6 +15,10 @@ fclose($one); fclose($two); unlink($file);
 $db = new PDO('sqlite::memory:'); $db->exec('PRAGMA temp_store = FILE'); $db->exec('PRAGMA cache_size = 2'); $db->exec('CREATE TABLE t(x)');
 $db->exec('WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<20000) INSERT INTO t SELECT randomblob(200) FROM c');
 if (count($db->query('SELECT x FROM t ORDER BY x')->fetchAll()) !== 20000) { $bad[] = 'the sort of SQLite'; }
+// a fiber stops in the middle, a second one runs meanwhile, both go on, one of them deep in calls
+$deep = function (int $n) use (&$deep) { return $n ? $deep($n - 1) + 1 : Fiber::suspend('deep'); };
+$one = new Fiber(fn($x) => Fiber::suspend($x * 2) + 1); $two = new Fiber(fn() => $deep(200));
+if ($one->start(4) !== 8 || $two->start() !== 'deep' || $one->resume(10) !== null || $one->getReturn() !== 11 || $two->resume(1) !== null || $two->getReturn() !== 201) { $bad[] = 'fibers'; }
 // language, 64 bits, pictures
 if ((new NumberFormatter('de_DE', NumberFormatter::DECIMAL))->format(1234.5) !== '1.234,5') { $bad[] = 'the tables of ICU'; }
 if (PHP_INT_SIZE !== 8 || intdiv(PHP_INT_MAX, 3) !== 3074457345618258602) { $bad[] = 'whole numbers have no 64 bits'; }

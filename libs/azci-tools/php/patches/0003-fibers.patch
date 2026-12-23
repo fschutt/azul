@@ -1,0 +1,147 @@
+Fibers (PHP 8.1) as a WASIX program: with 0001 alone Fiber::start() did nothing at all and said nothing, so that a program that waits for its
+fibers (the page builder of Drupal) turned in a circle for ever. The system can give a stack for calls (wasix/context.h, in wasix-libc and in
+the engine since 7); this takes one for each fiber. Ours.
+--- a/Zend/zend_fibers.c
++++ b/Zend/zend_fibers.c
+@@ -39,6 +39,24 @@
+ 
+ #ifdef ZEND_FIBER_UCONTEXT
+ # include <ucontext.h>
++#endif
++
++#ifdef __wasi__
++# include <wasix/context.h>
++
++/* The system gives each fiber a stack for its calls and locals (wasix/context.h). What has an address lies on a second stack in the memory
++ * of the program. Its pointer is one for all contexts and moves here. */
++static zend_always_inline void *zend_fiber_stack_pointer(void)
++{
++	void *pointer;
++	__asm__ volatile (".globaltype __stack_pointer, i32\nglobal.get __stack_pointer\nlocal.set %0" : "=r" (pointer));
++	return pointer;
++}
++
++static zend_always_inline void zend_fiber_set_stack_pointer(void *pointer)
++{
++	__asm__ volatile (".globaltype __stack_pointer, i32\nlocal.get %0\nglobal.set __stack_pointer" : : "r" (pointer) : "memory");
++}
+ #endif
+ 
+ #ifndef ZEND_WIN32
+@@ -95,6 +113,8 @@
+ #ifdef ZEND_FIBER_UCONTEXT
+ 	/* Embedded ucontext to avoid unnecessary memory allocations. */
+ 	ucontext_t ucontext;
++#elif defined(__wasi__)
++	wasix_context_id_t wasix_context;
+ #elif BOOST_CONTEXT_SHADOW_STACK
+ 	/* Shadow stack: base, size */
+ 	void *ss_base;
+@@ -153,7 +173,7 @@
+ #endif
+ }
+ 
+-#ifdef ZEND_FIBER_UCONTEXT
++#if defined(ZEND_FIBER_UCONTEXT) || defined(__wasi__)
+ ZEND_TLS zend_fiber_transfer *transfer_data;
+ #else
+ /* boost_context_data is our customized definition of struct transfer_t as
+@@ -351,14 +371,17 @@
+ }
+ #endif
+ 
+-#ifdef ZEND_FIBER_UCONTEXT
++#ifdef __wasi__
++/* Not inline: a frame of its own is made when the pointer of the second stack is right already */
++static ZEND_NORETURN zend_never_inline void zend_fiber_trampoline(void)
++#elif defined(ZEND_FIBER_UCONTEXT)
+ static ZEND_NORETURN void zend_fiber_trampoline(void)
+ #else
+ static ZEND_NORETURN void zend_fiber_trampoline(boost_context_data data)
+ #endif
+ {
+ 	/* Initialize transfer struct with a copy of passed data. */
+-#ifdef ZEND_FIBER_UCONTEXT
++#if defined(ZEND_FIBER_UCONTEXT) || defined(__wasi__)
+ 	zend_fiber_transfer transfer = *transfer_data;
+ #else
+ 	zend_fiber_transfer transfer = *data.transfer;
+@@ -370,7 +393,7 @@
+ 	__sanitizer_finish_switch_fiber(NULL, &from->stack->asan_pointer, &from->stack->asan_size);
+ #endif
+ 
+-#ifndef ZEND_FIBER_UCONTEXT
++#if !defined(ZEND_FIBER_UCONTEXT) && !defined(__wasi__)
+ 	/* Get the context that resumed us and update its handle to allow for symmetric coroutines. */
+ 	from->handle = data.handle;
+ #endif
+@@ -392,6 +415,22 @@
+ 	abort();
+ }
+ 
++#ifdef __wasi__
++static void zend_fiber_entry(void)
++{
++	zend_fiber_stack *stack = EG(current_fiber_context)->stack;
++
++	zend_fiber_set_stack_pointer((void *) ((uintptr_t) stack->pointer + stack->size));
++	zend_fiber_trampoline();
++}
++
++static zend_always_inline wasix_context_id_t zend_fiber_context_id(const zend_fiber_context *context)
++{
++	/* The main fiber has no stack of ours */
++	return context->stack ? context->stack->wasix_context : wasix_context_main;
++}
++#endif
++
+ ZEND_API void zend_fiber_switch_block(void)
+ {
+ 	++zend_fiber_switch_blocking;
+@@ -443,7 +482,14 @@
+ 	context->handle = make_fcontext(stack, context->stack->size, zend_fiber_trampoline);
+ 	ZEND_ASSERT(context->handle != NULL && "make_fcontext() never returns NULL");
+ #else
+-	return FAILURE;
++	if (wasix_context_create(&context->stack->wasix_context, zend_fiber_entry) != 0) {
++		zend_throw_exception_ex(NULL, 0, "Fiber make context failed: %s (%d)", strerror(errno), errno);
++		zend_fiber_stack_free(context->stack);
++		context->stack = NULL;
++		return FAILURE;
++	}
++
++	context->handle = &context->stack->wasix_context;
+ #endif
+ 
+ 	context->kind = kind;
+@@ -465,6 +511,10 @@
+ 		context->cleanup(context);
+ 	}
+ 
++#ifdef __wasi__
++	wasix_context_destroy(context->stack->wasix_context);
++#endif
++
+ 	zend_fiber_stack_free(context->stack);
+ }
+ 
+@@ -524,7 +574,18 @@
+ 	/* Copy transfer struct because it might live on the other fiber's stack that will eventually be destroyed. */
+ 	*transfer = *data.transfer;
+ #else
+-	return;
++	void *stack_pointer = zend_fiber_stack_pointer();
++
++	transfer_data = transfer;
++
++	if (UNEXPECTED(wasix_context_switch(zend_fiber_context_id(to)) != 0)) {
++		zend_error_noreturn(E_CORE_ERROR, "Fiber switch context failed: %s (%d)", strerror(errno), errno);
++	}
++
++	zend_fiber_set_stack_pointer(stack_pointer);
++
++	/* Copy transfer struct because it might live on the other fiber's stack that will eventually be destroyed. */
++	*transfer = *transfer_data;
+ #endif
+ 
+ 	to = transfer->context;
