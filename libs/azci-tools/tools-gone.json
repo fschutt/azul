@@ -18,6 +18,14 @@
    "reason": "the package of the Wasmer registry: it hides a failure before the last command of a pipeline. Every job starts from azci-bash, also when a package asks for wasmer/bash"
   },
   {
+   "name": "cargo",
+   "version": "0.99.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:9b345bb8b19976de4a962f332d38ffce5b0713d5796ce6ba970e25e14fa430690adca0d6caff8ac82527ca1d6b6e36de",
+   "instead": "cargo 1.100.1 wasm32-wasix-e83",
+   "reason": "the cargo of the Wasmer registry; it belongs to Rust 1.98.1"
+  },
+  {
    "name": "curl",
    "version": "8.4.0+build.05",
    "target": "wasm32-wasix",
@@ -144,6 +152,14 @@
    "digest": "sha384:daa910f2ef27912ca913469d9dba03fac6ebe8cd57ac96af9e55a9586c5a80ab6358ee23fc181c60d57dfecea9da1050",
    "instead": "rsync 3.5.2 wasm32-wasix-e83",
    "reason": "the package of the Wasmer registry; 3.5.2 is built by us from pinned sources"
+  },
+  {
+   "name": "rustc",
+   "version": "1.98.1",
+   "target": "wasm32-wasix",
+   "digest": "sha384:446c2c12581d8dd331ec668794c960d3632d58c06ee038c1e75e9e1ef36c1e9878f1a80666bdb558d979d90bd7144ff7",
+   "instead": "rustc 1.100.1 wasm32-wasix-e83",
+   "reason": "the rustc of the Wasmer registry: its LLVM is older than the one of its standard library, so a build with LTO fails, and it has no clippy and no rustfmt"
   },
   {
    "name": "sed",
