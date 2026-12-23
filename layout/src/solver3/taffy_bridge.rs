@@ -802,11 +802,49 @@ fn definite_basis_takes_the_width(styled_dom: &StyledDom, id: NodeId, basis: Dim
     }
 }
 
-/// The DOM node of the layout node `node_idx`, if its taffy layout takes the gutter of a scrollbar out of its children.
+/// The scrollbars the children of a container are laid out inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bars {
+    None,
+    /// The vertical one, which makes the room narrower.
+    Side,
+    /// The horizontal one, which makes it lower.
+    Foot,
+    Both,
+}
+
+impl Bars {
+    const fn of(side: bool, foot: bool) -> Self {
+        match (side, foot) {
+            (false, false) => Self::None,
+            (true, false) => Self::Side,
+            (false, true) => Self::Foot,
+            (true, true) => Self::Both,
+        }
+    }
+
+    const fn foot(self) -> bool {
+        match self {
+            Self::Foot | Self::Both => true,
+            Self::None | Self::Side => false,
+        }
+    }
+}
+
+/// Who finds out that a container needs a vertical scrollbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SideBar {
+    /// Its own layout: a flex or grid item is laid out again inside the bar it turns out to need.
+    Found,
+    /// The pass, which sees the bar a container in block flow ended with and goes round once more.
+    AsLastLaidOut,
+}
+
+/// The DOM node of the layout node `node_idx`, if its taffy layout takes the room of a scrollbar out of its children.
 ///
-/// That is a flex or grid container that scrolls vertically (`overflow-y: auto | scroll`) and has a parent: the root of the layout
+/// That is a flex or grid container that scrolls (`overflow: auto | scroll`) and has a parent: the root of the layout
 /// tree is the viewport's, whose bar is an overlay.
-fn gutter_dom_id<T: ParsedFontTrait>(
+fn scrolling_container<T: ParsedFontTrait>(
     ctx: &LayoutContext<'_, T>,
     tree: &LayoutTree,
     node_idx: usize,
@@ -821,10 +859,9 @@ fn gutter_dom_id<T: ParsedFontTrait>(
         .as_container()
         .get(dom_id)
         .map_or_default(|s| s.styled_node_state);
-    matches!(
-        get_overflow_y(ctx.styled_dom, dom_id, &state).unwrap_or_default(),
-        LayoutOverflow::Auto | LayoutOverflow::Scroll
-    )
+    let scrolls = |overflow: LayoutOverflow| matches!(overflow, LayoutOverflow::Auto | LayoutOverflow::Scroll);
+    (scrolls(get_overflow_y(ctx.styled_dom, dom_id, &state).unwrap_or_default())
+        || scrolls(get_overflow_x(ctx.styled_dom, dom_id, &state).unwrap_or_default()))
     .then_some(dom_id)
 }
 
@@ -837,7 +874,7 @@ pub(crate) fn container_gutter<T: ParsedFontTrait>(
     tree: &LayoutTree,
     node_idx: usize,
 ) -> f32 {
-    gutter_dom_id(ctx, tree, node_idx).map_or(0.0, |dom_id| {
+    scrolling_container(ctx, tree, node_idx).map_or(0.0, |dom_id| {
         crate::solver3::scrollbar::scrollbar_reservation(ctx, tree, node_idx, dom_id)
     })
 }
@@ -2130,6 +2167,31 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         }
     }
 
+    /// The room the horizontal scrollbar of the box `node_idx` takes under its content
+    /// (`cache::horizontal_bar_at_the_foot`), in px.
+    fn bar_under_the_content(&self, node_idx: usize, content_width: f32, room: f32) -> f32 {
+        let Some(dom_id) = self.tree.get(LayoutNodeId::new(node_idx)).and_then(|n| n.dom_node_id) else {
+            return 0.0;
+        };
+        crate::solver3::cache::horizontal_bar_at_the_foot(
+            self.ctx,
+            dom_id,
+            &self.state_of(dom_id),
+            content_width,
+            room,
+        )
+    }
+
+    /// The state (hover, focus, ...) the style of `dom_id` is read in.
+    fn state_of(&self, dom_id: NodeId) -> azul_core::styled_dom::StyledNodeState {
+        self.ctx
+            .styled_dom
+            .styled_nodes
+            .as_container()
+            .get(dom_id)
+            .map_or_default(|s| s.styled_node_state)
+    }
+
     /// The node's explicit PIXEL `min-height` / `max-height` in BORDER-BOX terms
     /// (`None` for auto / percent / calc — those stay taffy's business). Read
     /// from the memoised taffy style, so it is exactly what taffy was told.
@@ -2415,14 +2477,14 @@ pub fn layout_taffy_subtree<T: ParsedFontTrait>(
     let text_cache_ptr = core::ptr::from_mut::<crate::font_traits::TextLayoutCache>(text_cache);
 
     let mut bridge = TaffyBridge::new(ctx, tree, text_cache_ptr);
-    // a scroll container takes the gutter its last layout's bar asked for out of its children (the pass that finds a bar asks
-    // for another, as a block container's does)
-    bridge.reserve_gutter_in_style(node_idx);
-    let node = bridge.tree.get(LayoutNodeId::new(node_idx)).unwrap();
+    let fc = bridge.tree.get(LayoutNodeId::new(node_idx)).unwrap().formatting_context;
 
-    let output = match node.formatting_context {
-        FormattingContext::Flex => compute_flexbox_layout(&mut bridge, node_idx.into(), inputs),
-        FormattingContext::Grid => compute_grid_layout(&mut bridge, node_idx.into(), inputs),
+    let output = match fc {
+        // a scroll container takes the gutter its last layout's bar asked for out of its children (the pass that finds a bar
+        // asks for another, as a block container's does)
+        FormattingContext::Flex | FormattingContext::Grid => {
+            bridge.compute_container_inside_its_bars(node_idx.into(), inputs, fc, SideBar::AsLastLaidOut)
+        }
         _ => LayoutOutput::HIDDEN,
     };
 
@@ -2872,7 +2934,7 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
             tree.set_final_layout_current(node_idx, false);
             let output = match fc {
                 FormattingContext::Flex | FormattingContext::Grid => {
-                    tree.compute_container_inside_its_gutter(node_id, inputs, fc)
+                    tree.compute_container_inside_its_bars(node_id, inputs, fc, SideBar::Found)
                 }
                 // For Block, Inline, Table, InlineBlock - delegate to layout_formatting_context
                 // This ensures proper recursive layout of all formatting contexts
@@ -3452,97 +3514,175 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
         (content > 0.0).then_some(content + padding_border)
     }
 
-    /// Writes the gutter of the scroll container `node_idx` into its memoised taffy style and returns it.
+    /// Writes the bars the children of the scroll container `dom_id` are laid out inside into its memoised taffy style.
     ///
-    /// The gutter is what its vertical bar takes (`scrollbar_reservation`). Taffy takes `scrollbar_width` out of the container's
-    /// content box on the axis whose `overflow` is `Scroll` (`auto` is `scroll` to it), so the horizontal axis is `Hidden` to
-    /// taffy while a gutter is reserved: it makes room for the vertical bar only, as the block formatting context does.
-    ///
-    /// The style is a function of the styled DOM alone, except for this gutter, which the container's last layout decided.
-    fn reserve_gutter_in_style(&mut self, node_idx: usize) -> f32 {
-        let Some(dom_id) = gutter_dom_id(self.ctx, self.tree, node_idx) else {
-            return 0.0;
-        };
-        let reservation =
-            crate::solver3::scrollbar::scrollbar_reservation(self.ctx, self.tree, node_idx, dom_id);
+    /// Taffy takes `scrollbar_width` out of the container's content box on each axis whose `overflow` is `Scroll` (`auto` is
+    /// `scroll` to it) - of the width for `overflow.y`, of the height for `overflow.x` - so an axis whose bar takes no room
+    /// is `Hidden` to it. The style is a function of the styled DOM alone, except for this, which is the layout's to find.
+    fn lay_out_inside(&mut self, dom_id: NodeId, bars: Bars, px: f32) {
         // the cell of the pass's memo is filled before it is written
         let _ = self.translate_style_to_taffy_cached(Some(dom_id));
-        let state = self
-            .ctx
-            .styled_dom
-            .styled_nodes
-            .as_container()
-            .get(dom_id)
-            .map_or_default(|s| s.styled_node_state);
-        let overflow_x = azul_overflow_to_taffy(get_overflow_x(self.ctx.styled_dom, dom_id, &state));
-        if let Some(style) = self
+        let state = self.state_of(dom_id);
+        let overflow = taffy::Point {
+            x: azul_overflow_to_taffy(get_overflow_x(self.ctx.styled_dom, dom_id, &state)),
+            y: azul_overflow_to_taffy(get_overflow_y(self.ctx.styled_dom, dom_id, &state)),
+        };
+        let without_room = |overflow: taffy::Overflow| match overflow {
+            taffy::Overflow::Scroll => taffy::Overflow::Hidden,
+            other @ (taffy::Overflow::Visible | taffy::Overflow::Clip | taffy::Overflow::Hidden) => other,
+        };
+        let Some(style) = self
             .ctx
             .pass_memo
             .taffy
             .dom_styles
             .get_mut(dom_id.index())
             .and_then(std::cell::OnceCell::get_mut)
-        {
-            style.scrollbar_width = reservation;
-            style.overflow.x = if reservation > 0.0 && overflow_x == taffy::Overflow::Scroll {
-                taffy::Overflow::Hidden
-            } else {
-                overflow_x
-            };
-        }
-        reservation
+        else {
+            return;
+        };
+        style.scrollbar_width = px;
+        style.overflow = match bars {
+            Bars::None => taffy::Point { x: without_room(overflow.x), y: without_room(overflow.y) },
+            Bars::Side => taffy::Point { x: without_room(overflow.x), y: overflow.y },
+            Bars::Foot => taffy::Point { x: overflow.x, y: without_room(overflow.y) },
+            Bars::Both => overflow,
+        };
     }
 
-    /// The taffy layout of the flex or grid container `node_id`, inside the gutter its vertical scrollbar takes.
+    /// The taffy layout of the flex or grid container `node_id`, inside the room its scrollbars take.
     ///
-    /// A container that scrolls (`overflow-y: auto | scroll`) takes the gutter its last layout's bar asked for out of its
-    /// children, and only a layout of its children shows whether it needs a bar: when the final layout decides a bar whose
-    /// gutter it did not reserve, or drops one it did, the children are laid out once more inside the gutter that is
-    /// right, as a block box's are ([`Self::compute_non_flex_layout_inside_its_gutter`]). Before, they stayed as wide as the box
-    /// BESIDE the bar on a platform whose bars are classic: the right edge of every row was cut off and a horizontal bar
-    /// appeared for it.
-    fn compute_container_inside_its_gutter(
+    /// A container that scrolls (`overflow: auto | scroll`) takes its bars out of its children's room, and only a layout of its
+    /// children shows which bars it needs: when a final layout finds other bars than it was made inside, the children are laid
+    /// out once more inside the ones that are right, as a block box's are
+    /// ([`Self::compute_non_flex_layout_inside_its_gutter`]). Before, they stayed as wide as the box BESIDE the bar on a
+    /// platform whose bars are classic: the right edge of every row was cut off and a horizontal bar appeared for it.
+    ///
+    /// The first guess for the bar at the side is the one the last layout had (`scrollbar_reservation`). The bar at the foot
+    /// makes a container of automatic height taller, so a measure of the height has to find it as well.
+    fn compute_container_inside_its_bars(
         &mut self,
         node_id: taffy::NodeId,
         inputs: LayoutInput,
         fc: FormattingContext,
+        side_bar: SideBar,
     ) -> LayoutOutput {
-        let run = |this: &mut Self| match fc {
+        let run = |this: &mut Self, inputs: LayoutInput| match fc {
             FormattingContext::Grid => compute_grid_layout(this, node_id, inputs),
             _ => compute_flexbox_layout(this, node_id, inputs),
         };
         let node_idx: usize = node_id.into();
-        if gutter_dom_id(self.ctx, self.tree, node_idx).is_none() {
-            return run(self);
+        let Some(dom_id) = scrolling_container(self.ctx, self.tree, node_idx) else {
+            return run(self, inputs);
+        };
+        let px = crate::solver3::getters::get_layout_scrollbar_width_px(self.ctx, dom_id, &self.state_of(dom_id));
+        // bars that lie over the content take no room
+        if px <= 0.0 {
+            return run(self, inputs);
         }
-        let reserved = self.reserve_gutter_in_style(node_idx);
-        let output = run(self);
-        // a measure answers a question and decides no bar; the sizing pass of a layout has no content size yet
-        if inputs.run_mode != RunMode::PerformLayout
-            || (output.content_size.width <= 0.0 && output.content_size.height <= 0.0)
-        {
-            return output;
-        }
-        let (info, _, _) = compute_taffy_scrollbar_info(
-            self.ctx,
-            self.tree,
-            node_idx,
-            output.size.width,
-            output.size.height,
-            output.content_size.width,
-            output.content_size.height,
-            ContentSizeOrigin::BorderBox,
+        let side = crate::solver3::scrollbar::scrollbar_reservation(self.ctx, self.tree, node_idx, dom_id) > 0.0;
+        let always_at_the_foot = matches!(
+            get_overflow_x(self.ctx.styled_dom, dom_id, &self.state_of(dom_id)),
+            MultiValue::Exact(azul_css::props::layout::LayoutOverflow::Scroll)
         );
-        let wanted = if info.needs_vertical { info.scrollbar_width } else { 0.0 };
-        if (wanted - reserved).abs() < 0.01 {
-            return output;
+        let mut bars = Bars::of(side, always_at_the_foot);
+        self.lay_out_inside(dom_id, bars, px);
+        match inputs.run_mode {
+            RunMode::PerformLayout => {}
+            RunMode::ComputeSize => {
+                if !bars.foot() && self.height_depends_on_a_bar_at_the_foot(node_idx, fc, &inputs) {
+                    let laid_out = run(self, LayoutInput { run_mode: RunMode::PerformLayout, ..inputs });
+                    if self.bars_of(node_idx, &laid_out, bars).foot() {
+                        self.lay_out_inside(dom_id, Bars::of(side, true), px);
+                    }
+                }
+                return run(self, inputs);
+            }
+            RunMode::PerformHiddenLayout => return run(self, inputs),
         }
-        // the bar this layout found is the one the next reads
-        if let Some(warm) = self.tree.warm_mut(LayoutNodeId::new(node_idx)) {
-            warm.scrollbar_info = Some(info);
+        let mut output = run(self, inputs);
+        // Each turn mends what the one before showed. Two settle it, a bar at the foot that asks for one at the side
+        // included; a bar that is needed only while it is there has no answer, and the last turn stands.
+        for _ in 0..3 {
+            // the sizing pass of a layout has no content size yet
+            if output.content_size.width <= 0.0 && output.content_size.height <= 0.0 {
+                return output;
+            }
+            let found = self.bars_of(node_idx, &output, bars);
+            let found = match side_bar {
+                SideBar::Found => found,
+                SideBar::AsLastLaidOut => Bars::of(side, found.foot()),
+            };
+            if found == bars {
+                return output;
+            }
+            bars = found;
+            self.lay_out_inside(dom_id, bars, px);
+            output = run(self, inputs);
         }
-        self.reserve_gutter_in_style(node_idx);
-        run(self)
+        output
+    }
+
+    /// Whether a measure of the container `node_idx` asks for a height of its own that a horizontal bar may add to: its
+    /// children have to be laid out to see it ([`Self::compute_container_inside_its_bars`]). Not where they cannot stand
+    /// out at the side - a list that scrolls down is measured often and laid out once.
+    fn height_depends_on_a_bar_at_the_foot(&self, node_idx: usize, fc: FormattingContext, inputs: &LayoutInput) -> bool {
+        if inputs.axis == taffy::RequestedAxis::Horizontal || inputs.known_dimensions.height.is_some() {
+            return false;
+        }
+        let room = match (inputs.known_dimensions.width, inputs.available_space.width) {
+            (Some(width), _) | (None, AvailableSpace::Definite(width)) => width,
+            // as wide as its content
+            (None, AvailableSpace::MinContent | AvailableSpace::MaxContent) => return false,
+        };
+        let id = LayoutNodeId::new(node_idx);
+        let extra = self.tree.get(id).map_or(0.0, |node| {
+            let bp = node.box_props.unpack();
+            bp.padding.left + bp.padding.right + bp.border.left + bp.border.right
+        });
+        let widths = self.tree.warm(id).and_then(|w| w.intrinsic_sizes).unwrap_or_default();
+        let is_row = fc == FormattingContext::Flex
+            && matches!(
+                self.get_taffy_style(node_idx).flex_direction,
+                FlexDirection::Row | FlexDirection::RowReverse
+            );
+        // The items of a row may be wider than their content's least width, by their basis or because they do not shrink.
+        let widest = if is_row {
+            let starts_wider = self
+                .tree
+                .children(node_idx)
+                .iter()
+                .any(|item| self.get_taffy_style(*item).flex_basis != Dimension::auto());
+            if starts_wider {
+                return true;
+            }
+            widths.max_content_width
+        } else {
+            widths.min_content_width
+        };
+        widest > room - extra
+    }
+
+    /// The bars the container `node_idx` needs, by a layout of its children (`output`) made inside `bars`.
+    fn bars_of(&self, node_idx: usize, output: &LayoutOutput, bars: Bars) -> Bars {
+        let found = |height: f32| {
+            compute_taffy_scrollbar_info(
+                self.ctx,
+                self.tree,
+                node_idx,
+                output.size.width,
+                height,
+                output.content_size.width,
+                output.content_size.height,
+                ContentSizeOrigin::BorderBox,
+            )
+            .0
+        };
+        // A bar at the foot that this layout left no room for is not yet a reason for one at the side: the layout inside
+        // it shows whether the content is too tall.
+        let room_for_the_foot = if bars.foot() { 0.0 } else { found(f32::INFINITY).scrollbar_height };
+        let info = found(output.size.height + room_for_the_foot);
+        Bars::of(info.needs_vertical, info.needs_horizontal)
     }
 
     /// Compute layout for non-flex/grid nodes by delegating to `layout_formatting_context`.
@@ -3935,7 +4075,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                 // Their content size is the CSS/intrinsic-resolved size from
                 // calculate_used_size_for_node (border-box) — strip padding+border back
                 // to content-box. Fixes blank / 0-height images as flex/grid items.
-                let (effective_content_width, content_height) = {
+                let (effective_content_width, content_height, is_replaced) = {
                     let dom_id = self
                         .tree
                         .get(LayoutNodeId::new(node_idx))
@@ -3960,22 +4100,22 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                                 &self.ctx.viewport_size,
                             )
                             .map_or(
-                                (effective_content_width, content_height),
+                                (effective_content_width, content_height, true),
                                 |sz| {
                                     (
                                         (sz.width - padding_width - border_width).max(0.0),
                                         (sz.height - padding_height - border_height).max(0.0),
+                                        true,
                                     )
                                 },
                             )
                         }
-                        _ => (effective_content_width, content_height),
+                        _ => (effective_content_width, content_height, false),
                     }
                 };
 
                 // Convert content-box size to border-box size (for when we compute our own size)
                 let border_box_width = effective_content_width + padding_width + border_width;
-                let border_box_height = content_height + padding_height + border_height;
 
                 // CRITICAL: Taffy's known_dimensions is BORDER-BOX (the child's
                 // outer size as set by the parent flex/grid algorithm). Our BFC/IFC
@@ -3988,6 +4128,17 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
                     .known_dimensions
                     .width
                     .unwrap_or(border_box_width);
+                // Its height, where it is its content's: with the horizontal bar that stands under the content.
+                let bar = if is_replaced || inputs.known_dimensions.height.is_some() {
+                    0.0
+                } else {
+                    self.bar_under_the_content(
+                        node_idx,
+                        content_width,
+                        final_width - padding_width - border_width,
+                    )
+                };
+                let border_box_height = content_height + bar + padding_height + border_height;
 
                 // For grid items: if known_dimensions.height is None but available_space.height
                 // is definite, use the available space. This ensures empty grid items stretch
