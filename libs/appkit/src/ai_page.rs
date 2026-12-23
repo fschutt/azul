@@ -1,9 +1,9 @@
 //! The "On-device AI" page: the models of `azlin-localai` as rows (name, what it does, size, state, buttons), a download that runs on a
-//! thread, and the two settings. One page, the same words in every app. An app that uses on-device AI adds one category to its settings
+//! thread, and in an app with long work for a model the setting for the battery. One page, the same words in every app. An app that uses on-device AI adds one category to its settings
 //! and puts [`content`] in it:
 //!
 //! ```text
-//! let panel = ai_page::AiPanel::create(&kit_ref, ai_page::models_root(&kit), keyrings.clone());   // once; the app keeps the RefAny
+//! let panel = ai_page::AiPanel::create(&kit_ref, ai_page::models_root(&kit), keyrings.clone(), false);   // once; the app keeps the RefAny
 //! AppSection { category, title: "ai-page-title".into(), content: ai_page::content(&panel) }
 //! ```
 //!
@@ -16,20 +16,19 @@
 //! - Cancel stops it and deletes what it had fetched. Delete removes a model. Check files hashes every file again (a job, it takes
 //!   seconds for a model of a gigabyte).
 //! - The page reads the state of the models with `ModelStore::status`, which only looks at file sizes. It hashes nothing in a layout.
-//! - The two settings are in the app's settings file (`ai_idle_minutes`, `ai_only_charging`); the app reads them with
-//!   [`settings_of`] to unload a model after its idle time.
+//! - The setting is in the app's settings file (`ai_only_charging`); the app reads it with [`settings_of`].
 
 use std::path::PathBuf;
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, NumberInputOnValueChangeCallbackType},
+    callbacks::{ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType},
     prelude::*,
     str::String as AzString,
-    widgets::{Button, CheckBox, CheckBoxState, NumberInput, NumberInputState, ProgressBar},
+    widgets::{Button, CheckBox, CheckBoxState, ProgressBar},
 };
 use azul_localai::{
     catalog::{ModelSpec, CATALOG},
-    page::{self, done_bytes, Active, Row, RowState, Settings, KEY_IDLE_MINUTES, KEY_ONLY_CHARGING},
+    page::{self, done_bytes, Active, Row, RowState, Settings, KEY_ONLY_CHARGING},
     store::{Consent, ModelStore, Progress, StoreError},
     transport_fetch::TransportFetch,
 };
@@ -69,11 +68,19 @@ pub fn models_root_of(kit: &RefAny) -> PathBuf {
     root
 }
 
-/// The two settings of the page as the app's settings file has them.
+/// The setting of the page as the app's settings file has it.
 #[must_use]
 pub fn settings_of(kit: &Kit) -> Settings {
     let get = |key: &str| kit.settings.get(key).map(str::to_string);
-    Settings::read(&get, cfg!(any(target_os = "android", target_os = "ios"))).0
+    Settings::read(&get, cfg!(any(target_os = "android", target_os = "ios")))
+}
+
+/// [`settings_of`] for an app that holds the kit as a `RefAny`.
+#[must_use]
+pub fn settings_of_ref(kit: &RefAny) -> Settings {
+    let mut handle = kit.clone();
+    let settings = handle.downcast_ref::<Kit>().map_or(Settings::default_for(false), |k| settings_of(&k));
+    settings
 }
 
 /// The variable that tells the page what the device has free, in megabytes, in place of what the system says: a screenshot run of a
@@ -144,16 +151,19 @@ pub struct AiPanel {
     pub(crate) remote: RemoteForm,
     /// The app's keyrings, behind its gate: the page's key buttons use the person's one.
     pub(crate) keyrings: AppKeyrings,
+    /// The app gives a model long work in the background: the page offers to do it only while charging.
+    long_work: bool,
 }
 
 impl AiPanel {
     /// A panel for the kit `kit` and the models at `store_root`, whose provider keys are kept in the app's
     /// `keyrings` (behind the app's gate: the panel reads and writes nothing until a button of it is pressed).
-    /// The app keeps the `RefAny`.
+    /// The app keeps the `RefAny`. `long_work`: the app gives a model long work in the background and asks
+    /// [`Settings::waits`] before it.
     ///
     /// In a `--sample` run the folder gets the fake model files of [`azul_localai::sample`] first, and the panel starts no download.
     #[must_use]
-    pub fn create(kit: &RefAny, store_root: PathBuf, keyrings: AppKeyrings) -> RefAny {
+    pub fn create(kit: &RefAny, store_root: PathBuf, keyrings: AppKeyrings, long_work: bool) -> RefAny {
         let (sample, initial_provider) = {
             let mut handle = kit.clone();
             let found = match handle.downcast_ref::<Kit>() {
@@ -180,12 +190,12 @@ impl AiPanel {
             sample,
             remote: RemoteForm::new(initial_provider.as_deref()),
             keyrings,
+            long_work,
         })
     }
 
     fn settings(&self) -> Settings {
-        let mut kit = self.kit.clone();
-        kit.downcast_ref::<Kit>().map_or(Settings::default_for(false), |k| settings_of(&k))
+        settings_of_ref(&self.kit)
     }
 
     /// The downloads the page shows: the one that runs, with how far it is.
@@ -291,7 +301,7 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
         .with_children(DomVec::from_vec(lines))
 }
 
-/// The content of the "On-device AI" category: the intro, the models, the two settings.
+/// The content of the "On-device AI" category: the intro, the models, the setting.
 #[must_use]
 pub fn content(panel: &RefAny) -> Dom {
     let mut handle = panel.clone();
@@ -314,19 +324,13 @@ pub fn content(panel: &RefAny) -> Dom {
     for r in &rows {
         children.push(row_dom(panel, r, p.asked == Some(r.model_id)));
     }
-    let setting = || RefAny::new(Setting { panel: panel.clone() });
-    children.push(row(
-        "ai-setting-idle",
-        NumberInput::create(settings.idle_minutes as f32)
-            .with_accessibility_name(label("ai-setting-idle"))
-            .with_on_value_change(setting(), on_idle as NumberInputOnValueChangeCallbackType)
-            .dom()
-            .with_id("appkit-ai-idle"),
-    ));
-    children.push(row(
-        "ai-setting-charging",
-        CheckBox::create(settings.only_charging).with_on_toggle(setting(), on_charging as CheckBoxOnToggleCallbackType).dom().with_id("appkit-ai-charging"),
-    ));
+    if p.long_work {
+        let setting = RefAny::new(Setting { panel: panel.clone() });
+        children.push(row(
+            "ai-setting-charging",
+            CheckBox::create(settings.only_charging).with_on_toggle(setting, on_charging as CheckBoxOnToggleCallbackType).dom().with_id("appkit-ai-charging"),
+        ));
+    }
     children.push(ai_remote::section(panel));
     column("min-width: 0px;", children).with_id("appkit-ai")
 }
@@ -538,16 +542,6 @@ extern "C" fn on_done(mut panel: RefAny, mut msg: RefAny, _info: CallbackInfo) -
         }
         Outcome::Failed(text) => p.notice = Some(text),
     }
-    Update::RefreshDom
-}
-
-extern "C" fn on_idle(mut data: RefAny, mut info: CallbackInfo, state: NumberInputState) -> Update {
-    let Some(panel_ref) = data.downcast_ref::<Setting>().map(|s| s.panel.clone()) else { return Update::DoNothing };
-    let mut handle = panel_ref.clone();
-    let Some(kit) = handle.downcast_ref::<AiPanel>().map(|p| p.kit.clone()) else { return Update::DoNothing };
-    // A number the field cannot say as a count of minutes is held in range by `Settings::read` when the settings are read.
-    let minutes = if state.number.is_finite() && state.number >= 0.0 { state.number.round() as u32 } else { 0 };
-    set_value(&kit, &mut info, KEY_IDLE_MINUTES, &minutes.to_string());
     Update::RefreshDom
 }
 

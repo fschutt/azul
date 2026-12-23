@@ -13,40 +13,22 @@ use crate::{
     store::{ModelStore, Status},
 };
 
-/// The most minutes a model may stay loaded while nobody asks it anything.
-pub const MAX_IDLE_MINUTES: u32 = 240;
-
 /// What the person can set. Written to the app's `settings.json` by the kit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
-    /// Unload a model after this many minutes without a question: 1 to [`MAX_IDLE_MINUTES`].
-    pub idle_minutes: u32,
-    /// Batch jobs (a backlog of mail, a long summary) run only while the device is charging.
+    /// A backlog of mail goes to the model only while the device is charging.
     pub only_charging: bool,
 }
 
-impl Settings {
-    /// A computer: ten minutes, any power.
-    pub const DESKTOP: Settings = Settings { idle_minutes: 10, only_charging: false };
-    /// A phone: two minutes, only while charging.
-    pub const PHONE: Settings = Settings { idle_minutes: 2, only_charging: true };
-
-    /// The settings with the idle time held between 1 and [`MAX_IDLE_MINUTES`], and the note when it was changed. A file that says 0 or
-    /// 100000 is read, not refused.
-    #[must_use]
-    pub fn capped(self) -> (Settings, Option<Note>) {
-        let used = self.idle_minutes.clamp(1, MAX_IDLE_MINUTES);
-        let note = (used != self.idle_minutes).then_some(Note { key: "ai-limit-idle", asked: u64::from(self.idle_minutes), used: u64::from(used) });
-        (Settings { idle_minutes: used, ..self }, note)
-    }
-}
-
-/// The settings key of [`Settings::idle_minutes`] in the app's settings file.
-pub const KEY_IDLE_MINUTES: &str = "ai_idle_minutes";
 /// The settings key of [`Settings::only_charging`].
 pub const KEY_ONLY_CHARGING: &str = "ai_only_charging";
 
 impl Settings {
+    /// A computer: any power.
+    pub const DESKTOP: Settings = Settings { only_charging: false };
+    /// A phone: only while charging.
+    pub const PHONE: Settings = Settings { only_charging: true };
+
     /// The defaults of a device class.
     #[must_use]
     pub const fn default_for(phone: bool) -> Settings {
@@ -57,18 +39,22 @@ impl Settings {
         }
     }
 
-    /// The settings from the app's file (`get` reads one value). A value that is missing or is no number is the device class's
-    /// default; one that is out of range is held in range and the note says so ([`Settings::capped`]).
+    /// The settings from the app's file (`get` reads one value). A value that is missing or is neither `true` nor `false` is the device
+    /// class's default.
     #[must_use]
-    pub fn read(get: &dyn Fn(&str) -> Option<String>, phone: bool) -> (Settings, Option<Note>) {
-        let base = Settings::default_for(phone);
-        let idle_minutes = get(KEY_IDLE_MINUTES).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(base.idle_minutes);
+    pub fn read(get: &dyn Fn(&str) -> Option<String>, phone: bool) -> Settings {
         let only_charging = match get(KEY_ONLY_CHARGING).as_deref().map(str::trim) {
             Some("true") => true,
             Some("false") => false,
-            _ => base.only_charging,
+            _ => Settings::default_for(phone).only_charging,
         };
-        Settings { idle_minutes, only_charging }.capped()
+        Settings { only_charging }
+    }
+
+    /// Whether the work of a model waits: the person wants it only on the charger, and the device runs on its battery.
+    #[must_use]
+    pub const fn waits(self, has_battery: bool, charging: bool) -> bool {
+        self.only_charging && has_battery && !charging
     }
 }
 
@@ -337,7 +323,6 @@ static PAGE_KEYS: &[&str] = &[
     "ai-time-short",
     "ai-time-minutes",
     "ai-time-long",
-    "ai-setting-idle",
     "ai-setting-charging",
     "ai-role-classifier",
     "ai-role-generator",
@@ -366,7 +351,6 @@ static PAGE_KEYS: &[&str] = &[
     "ai-error-mismatch",
     "ai-error-catalog",
     "ai-error-disk",
-    "ai-limit-idle",
     "ai-limit-ram",
     "ai-ram-needs",
 ];

@@ -1,6 +1,6 @@
 use crate::{
     catalog::{CATALOG, KEV_0_6B, KEV_0_6B_GGUF, QWEN3_0_6B},
-    page::{intro_key, keys, language_key_of, pressed, rows, size_text, Active, Button, RowState, Settings, MAX_IDLE_MINUTES},
+    page::{intro_key, keys, language_key_of, pressed, rows, size_text, Active, Button, RowState},
     store::ModelStore,
     testdir::TestDir,
 };
@@ -72,19 +72,6 @@ fn a_model_that_does_not_fit_the_free_memory_carries_a_note() {
     assert!(list.iter().any(|r| r.too_big.is_some_and(|n| n.key == "ai-limit-ram")));
     let big = rows(&store, &[], Some(64_000));
     assert!(big.iter().all(|r| r.too_big.is_none()));
-}
-
-#[test]
-fn the_two_settings_have_a_computer_and_a_phone_default_and_a_read_file_is_capped_not_refused() {
-    assert_eq!(Settings::DESKTOP, Settings { idle_minutes: 10, only_charging: false });
-    assert_eq!(Settings::PHONE, Settings { idle_minutes: 2, only_charging: true });
-    assert_eq!(Settings::DESKTOP.capped().1, None);
-    let (low, note) = Settings { idle_minutes: 0, only_charging: false }.capped();
-    assert_eq!(low.idle_minutes, 1);
-    assert_eq!(note.map(|n| (n.key, n.asked, n.used)), Some(("ai-limit-idle", 0, 1)));
-    let (high, note) = Settings { idle_minutes: 100_000, only_charging: true }.capped();
-    assert_eq!((high.idle_minutes, high.only_charging), (MAX_IDLE_MINUTES, true));
-    assert_eq!(note.map(|n| n.used), Some(u64::from(MAX_IDLE_MINUTES)));
 }
 
 #[test]
