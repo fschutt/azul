@@ -2,7 +2,7 @@
 //! the git history), translate `.htaccess`, find the SQL, and write what the packager needs into `<repo>/.azproxy/`:
 //!
 //! - `report.txt`: what was found, translated, refused (the terminal shows it too);
-//! - `azproxy.json` (kept when it is there: the person may edit it) and `azproxy.generated.json` (what this run detected);
+//! - `azproxy.json` (written anew by each run until a person changes it, then kept) and `azproxy.generated.json` (what this run detected);
 //! - `relay/statements.toml` (the manifest: handles, no SQL), `relay/statements.text.toml` (the SQL by id, never packaged),
 //!   `relay/migration.md` (every SQL site and the offered rewrite), `relay/mode.toml`;
 //! - `build/`: `azproxy.json` and `app/`, the files of the app (rewritten to handles with `--sql handles`), the overlay, `azrun.ini`
@@ -20,6 +20,7 @@ pub mod history;
 pub mod htaccess;
 pub mod outline;
 pub mod phpscan;
+pub mod places;
 pub mod propose;
 pub mod report;
 pub mod rewrite;
@@ -103,6 +104,8 @@ pub struct Request<'a> {
     pub private_dir: Option<&'a Path>,
     /// Whether `git-filter-repo` is on this computer (the clean-up names it, or `git filter-branch`).
     pub filter_repo: bool,
+    /// `--allow`: files that go into the build although their name is one that stays here (`/wp-content/plugins/x/install.sql`).
+    pub allow: &'a [String],
     /// `--fix-history`: write the clean-up commands into `.azproxy/fix-history.sh` for review.
     pub fix_history: bool,
 }
@@ -126,6 +129,8 @@ pub struct Outcome {
     /// What the history scan read (its findings are in `secrets`), and how long it took.
     pub history: Option<history::History>,
     pub history_millis: u128,
+    /// Programs that write keys, for `[package] allow`.
+    pub marks_only: Vec<String>,
     /// The clean-up commands of the live secrets.
     pub cleanup: cleanup::Plan,
     /// `.azproxy/fix-history.sh`, when `--fix-history` wrote it.
@@ -177,32 +182,55 @@ struct Scanned {
     /// The history scan with its findings taken out, and its time.
     history: Option<history::History>,
     millis: u128,
+    /// Programs with the first line of a private key in a text, and no key.
+    marks_only: Vec<String>,
     /// The scan ended at its cap: what comes after was not read, so the site cannot be packaged.
     stopped: bool,
+}
+
+/// Whether a file starts like a database of SQLite.
+fn is_sqlite(mut open: impl std::io::Read) -> bool {
+    let mut start = [0u8; 16];
+    open.read_exact(&mut start).is_ok() && &start == b"SQLite format 3\0"
 }
 
 /// The secrets of the working tree, the overlay and the history. `stock` says of a finding that it is in code that is not the owner's: it
 /// is shown and does not count.
 fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stock: &dyn Fn(&Finding) -> bool, warnings: &mut Vec<String>) -> Scanned {
     let cap = request.scan.capped().max_findings;
-    let mut scanned = Scanned { findings: Vec::new(), history: None, millis: 0, stopped: false };
+    let mut scanned = Scanned { findings: Vec::new(), history: None, millis: 0, marks_only: Vec::new(), stopped: false };
     let (mut live, mut others) = (0usize, 0usize);
+    let (mut databases, mut archives): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
     'files: for source in std::iter::once(tree).chain(overlay) {
         for file in &source.files {
+            // The build leaves out `*.sqlite` by itself.
+            if !file.path.ends_with(".sqlite") && !frameworks::stays_here(&file.path) && source.open(&file.path).is_some_and(|open| is_sqlite(open)) {
+                databases.push(&file.path);
+            }
+            if frameworks::is_archive(&file.path) && !frameworks::stays_here(&file.path) {
+                archives.push(&file.path);
+            }
             let found = match source.read(&file.path) {
-                Some(bytes) => secrets::scan_file(&file.path, &bytes, request.scan),
-                None => {
-                    warnings.push(format!("{} is larger than the cap of a file ({} bytes) and was not scanned for secrets", file.path, source.max_file_bytes));
-                    secrets::scan_name(&file.path).into_iter().collect()
+                Some(bytes) => {
+                    if secrets::has_marks_only(&file.path, &bytes) {
+                        scanned.marks_only.push(file.path.clone());
+                    }
+                    secrets::scan_file(&file.path, &bytes, request.scan)
                 }
+                // Too large to be held: read in parts.
+                None => source.open(&file.path).and_then(|open| secrets::scan_large(&file.path, open, 4 * 1024 * 1024, request.scan).ok()).unwrap_or_else(|| {
+                    warnings.push(format!("{} could not be read for the scan for secrets", file.path));
+                    secrets::scan_name(&file.path).into_iter().collect()
+                }),
             };
             for mut finding in found {
                 if finding.class == SecretClass::Live && stock(&finding) {
                     finding.class = SecretClass::Listed;
                 }
-                let count = if finding.class == SecretClass::Live { &mut live } else { &mut others };
+                // One that is marked as public is no reason to stop.
+                let count = if finding.class == SecretClass::Live && !finding.acked(request.secret_ok) { &mut live } else { &mut others };
                 *count += 1;
-                if *count <= cap {
+                if *count <= cap || finding.class == SecretClass::Live {
                     scanned.findings.push(finding);
                 }
             }
@@ -211,6 +239,12 @@ fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stoc
                 break 'files;
             }
         }
+    }
+    if !databases.is_empty() {
+        warnings.push(format!("{} SQLite databases are in the build with all their rows, and a visitor can load one unless its folder is closed: {}{}", databases.len(), databases.iter().take(8).copied().collect::<Vec<_>>().join(", "), if databases.len() > 8 { ", ..." } else { "" }));
+    }
+    if !archives.is_empty() {
+        warnings.push(format!("{} archives are in the build, and nobody looked into them for a backup or a password: {}{}", archives.len(), archives.iter().take(8).copied().collect::<Vec<_>>().join(", "), if archives.len() > 8 { ", ..." } else { "" }));
     }
     if others > cap {
         warnings.push(format!("{others} places look like a secret and are none; {cap} of them are listed"));
@@ -265,11 +299,18 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     // shown. The same for a name with a value beside it in a file that the release of the framework has; a key or a known token is refused there too.
     let served_dir = frameworks::place(&detection, "", false);
     let app_dir = frameworks::place(&detection, "", true);
+    let packages = package_folders(&tree);
     let stock = |finding: &Finding| {
+        // A key with a form of its own is one in a package too; what a package has under a name is its tests and its texts.
+        if secrets::is_proven(finding.kind) {
+            return false;
+        }
         let inside = finding.path.strip_prefix(&served_dir).unwrap_or(&finding.path);
-        finding.path.starts_with("vendor/") || finding.path.contains("/vendor/") || finding.path.contains("node_modules/") || secrets::BY_NAME.contains(&finding.kind) && (frameworks::is_own_file(&detection.framework, inside) || detection.inner.as_ref().is_some_and(|(dir, framework)| finding.path.strip_prefix(&format!("{dir}/")).is_some_and(|inside| frameworks::is_own_file(framework, inside))))
+        // The sample of WordPress is filled in on many sites: the scan knows its own words (`secrets::WORDPRESS_SAMPLE`).
+        let is_own = |framework: &Framework, inside: &str| frameworks::is_own_file(framework, inside) && !inside.ends_with(secrets::WORDPRESS_SAMPLE);
+        packages.iter().any(|dir| finding.path.starts_with(dir)) || finding.path.contains("node_modules/") || secrets::BY_NAME.contains(&finding.kind) && (is_own(&detection.framework, inside) || detection.inner.as_ref().is_some_and(|(dir, framework)| finding.path.strip_prefix(&format!("{dir}/")).is_some_and(|inside| is_own(framework, inside))))
     };
-    let Scanned { findings: mut secrets_found, history: history_scan, millis: history_millis, stopped } = scan_secrets(request, &tree, overlay.as_ref(), &stock, &mut warnings);
+    let Scanned { findings: mut secrets_found, history: history_scan, millis: history_millis, marks_only, stopped } = scan_secrets(request, &tree, overlay.as_ref(), &stock, &mut warnings);
     if stopped {
         refusals.push(Refusal {
             code: "pkg-secret-scan",
@@ -280,7 +321,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let kept_out = frameworks::env_files_kept_out(&tree, &app_dir, &detection.framework, &secrets_found);
     let mut vendored = 0usize;
     for finding in &mut secrets_found {
-        if finding.class == SecretClass::Live && kept_out.iter().any(|(path, any)| *path == finding.path && (*any || finding.line == 0) && (finding.commit.is_none() || !any)) {
+        if finding.class == SecretClass::Live && kept_out.iter().any(|(path, kept)| *path == finding.path && kept.lets_through(finding)) {
             finding.class = SecretClass::Listed;
         }
         vendored += usize::from(finding.class == SecretClass::Listed);
@@ -329,12 +370,15 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     let app_prefix = if detection.app_root.is_empty() { String::new() } else { format!("{}/", detection.app_root) };
     let served = format!("{app_prefix}{}", if detection.docroot.is_empty() { String::new() } else { format!("{}/", detection.docroot) });
     if detection.framework.is_php() {
-        for file in tree.files.iter().filter(|file| file.path.starts_with(&app_prefix)) {
+        // A file of the overlay lies over the one of the repository.
+        let laid = |path: &str| overlay.as_ref().filter(|laid| laid.has(path));
+        let of_overlay = overlay.iter().flat_map(|laid| laid.files.iter().filter(|file| !tree.has(&file.path)));
+        for file in tree.files.iter().chain(of_overlay).filter(|file| file.path.starts_with(&app_prefix)) {
             let name = file.path.rsplit('/').next().unwrap_or("");
             if name != ".htaccess" && name != "_htaccess" {
                 continue;
             }
-            let Some(text) = tree.read(&file.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { continue };
+            let Some(text) = laid(&file.path).unwrap_or(&tree).read(&file.path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) else { continue };
             // The files of a package manager are denied as a whole.
             if detection.docroot.is_empty() && file.path.strip_prefix(&served).is_some_and(|inside| inside.starts_with("vendor/")) {
                 continue;
@@ -413,6 +457,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
         build_dir,
         history: history_scan,
         history_millis,
+        marks_only,
         cleanup: cleanup_plan,
         fix_script: None,
     };
@@ -455,11 +500,19 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         rules: &outcome.rules,
         statics: if detection.docroot.is_empty() { static_dirs(tree, overlay, detection.app_root.as_str(), &outcome.rules) } else { Vec::new() },
         health,
-        allow: frameworks::allowed_names(tree, detection),
+        allow: frameworks::allowed_names(tree, detection, &outcome.marks_only),
         set_up,
     };
     let generated = sitejson::of_tables(&sdtwrite::sdt_toml(&spec))?;
-    outcome.warnings.extend(sitejson::write_both(&out_dir, &generated)?);
+    let (taken_over, is_kept) = sitejson::write_both(&out_dir, &generated)?;
+    outcome.warnings.extend(taken_over);
+    if is_kept {
+        // A folder that the proxy may send itself: the build has none where only one folder of the app is served, and a person may name them.
+        let clean = static_dirs(tree, overlay, docroot_tree.trim_end_matches('/'), &outcome.rules);
+        let (refused, notes) = old_settings(&out_dir, &generated, &clean)?;
+        outcome.refusals.extend(refused);
+        outcome.warnings.extend(notes);
+    }
     let mut written = 0usize;
     if outcome.refusals.is_empty() {
         let app_dir = build_dir.join("app");
@@ -479,11 +532,16 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         write(&build_dir.join(azlin_sdt::sitefile::FILE), sitejson::of_tables(&String::from_utf8_lossy(&sdt_text))?.as_bytes())?;
         let rewrite = outcome.sql == SqlMode::Handles;
         // Only the release's own files may be dumps: the tables of an installer.
-        let left_out = |path: &str| frameworks::stays_here(path) && !path.strip_prefix(&docroot_tree).is_some_and(|inside| frameworks::is_own_file(&detection.framework, inside));
+        let asked = |path: &str| path.strip_prefix(&app_tree_prefix).is_some_and(|inside| request.allow.iter().any(|allowed| allowed.trim_start_matches('/') == inside));
+        // The documents of a library with a sample key in them: no page needs one, and the packer refuses a file with a key.
+        let packages = package_folders(tree);
+        let is_document = |path: &str| [".md", ".rst", ".txt", ".markdown"].iter().any(|end| path.to_ascii_lowercase().ends_with(end));
+        let samples: Vec<&str> = outcome.secrets.iter().filter(|finding| finding.commit.is_none() && finding.kind.starts_with("private-key") && is_document(&finding.path) && packages.iter().any(|dir| finding.path.starts_with(dir))).map(|finding| finding.path.as_str()).collect();
+        let left_out = |path: &str| samples.contains(&path) || frameworks::stays_here(path) && !asked(path) && !path.strip_prefix(&docroot_tree).is_some_and(|inside| frameworks::is_own_file(&detection.framework, inside));
         let mut left: Vec<&str> = tree.files.iter().chain(overlay.into_iter().flat_map(|laid| &laid.files)).map(|file| file.path.as_str()).filter(|path| path.starts_with(&app_tree_prefix) && left_out(path)).collect();
         left.sort_unstable();
         if !left.is_empty() {
-            outcome.warnings.push(format!("{} files are not in the build (.env files, copies, dumps, version control): {}{}", left.len(), left.iter().take(8).copied().collect::<Vec<_>>().join(", "), if left.len() > 8 { ", ..." } else { "" }));
+            outcome.warnings.push(format!("{} files are not in the build (.env files, copies, dumps, version control, how a person signs in; --allow /PATH takes one in that the site needs): {}{}", left.len(), left.iter().take(8).copied().collect::<Vec<_>>().join(", "), if left.len() > 8 { ", ..." } else { "" }));
         }
         for file in tree.files.iter().filter(|file| file.path.starts_with(&app_tree_prefix) && !left_out(&file.path)) {
             let relative = &file.path[app_tree_prefix.len()..];
@@ -545,6 +603,61 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     write(&out_dir.join("relay/migration.md"), report::migration(outcome).as_bytes())?;
     write(&out_dir.join("report.txt"), report::text(outcome).as_bytes())?;
     Ok(())
+}
+
+/// What an `azproxy.json` that a person changed has to say before it is packed again: the router has to be asked, and the proxy must not send
+/// a folder by itself that has rules or scripts now (`clean` are the ones without). Refusals, and notes for what it does not have.
+fn old_settings(out_dir: &Path, generated: &str, clean: &[String]) -> Result<(Vec<Refusal>, Vec<String>), Failure> {
+    let kept = sitejson::edited(out_dir)?.meta;
+    let mut refused = Vec::new();
+    let new = match azlin_sdt::sitefile::parse(generated, azlin_sdt::pack::AZPROXY_VERSION) {
+        Ok(site) => site.meta,
+        Err(why) => {
+            // Nothing to hold the changed file against, so nobody knows whether it opens something.
+            refused.push(Refusal { code: "pkg-old-settings", text: format!("the settings that this run made cannot be read: {why}"), fix: "send this line and .azproxy/azproxy.generated.json to the makers of azproxy".to_string() });
+            return Ok((refused, Vec::new()));
+        }
+    };
+    let path = out_dir.join(azlin_sdt::sitefile::FILE);
+    let text = fs::read_to_string(&path).map_err(|error| io(&path, &error))?;
+    let mut refuse = |text: String| refused.push(Refusal { code: "pkg-old-settings", text, fix: format!("take the lines from .azproxy/{}, or delete .azproxy/azproxy.json: the next run writes it anew", sitejson::GENERATED) });
+    let line_of = |part: &str| text.lines().position(|line| line.contains(part)).map_or(0, |at| at + 1);
+    let asks = |meta: &azlin_sdt::sitemeta::SiteMeta| meta.run.as_ref().is_some_and(|run| run.command.iter().any(|word| word.ends_with(sdtwrite::ROUTER_NAME)));
+    if asks(&new) && !asks(&kept) {
+        refuse(format!(".azproxy/azproxy.json:{}: the command does not name the router, so no rule of .htaccess is asked", line_of("\"command\"")));
+    }
+    let is_clean = |prefix: &str| new.routes.statics.iter().any(|other| other.prefix == prefix) || clean.iter().any(|dir| prefix.starts_with(&format!("/{dir}/")));
+    for route in kept.routes.statics.iter().filter(|route| route.from == azlin_sdt::sitemeta::Source::Tree && !is_clean(&route.prefix)) {
+        refuse(format!(".azproxy/azproxy.json:{}: the proxy sends {} by itself, and the folder has scripts, rules or hidden files now", line_of(&route.prefix), route.prefix));
+    }
+    let missing = |what: &str, items: Vec<String>| (!items.is_empty()).then(|| format!(".azproxy/azproxy.json was changed by hand and is kept; the {what} do not have: {}", items.join(", ")));
+    let closed = |pattern: &&String| !kept.routes.deny.contains(*pattern) && !kept.routes.preview_only.contains(*pattern);
+    let notes = [
+        missing("denied paths", new.routes.deny.iter().filter(closed).cloned().collect()),
+        missing("paths for a preview only", new.routes.preview_only.iter().filter(closed).cloned().collect()),
+        missing("redirects", new.redirects.iter().filter(|rule| !kept.redirects.iter().any(|other| other.from == rule.from)).map(|rule| rule.from.clone()).collect()),
+        missing("headers", new.headers.iter().filter(|rule| !kept.headers.contains(rule)).flat_map(|rule| rule.set.iter().map(|(name, _)| format!("{name} for {}", rule.pattern))).collect()),
+        missing("error pages", (new.routes.not_found != kept.routes.not_found).then(|| new.routes.not_found.clone()).into_iter().collect()),
+    ];
+    Ok((refused, notes.into_iter().flatten().collect()))
+}
+
+/// The folders of a package manager: `vendor/` with the loader of composer in it. A folder with that name alone is the owner's.
+fn package_folders(tree: &Tree) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for file in &tree.files {
+        for mark in ["vendor/autoload.php", "vendor/composer/installed.json", "vendor/composer/autoload_real.php"] {
+            if let Some(before) = file.path.strip_suffix(mark).filter(|before| before.is_empty() || before.ends_with('/')) {
+                // A plugin that gives the packages names of its own keeps them beside it.
+                for dir in [format!("{before}vendor/"), format!("{before}vendor_prefixed/")] {
+                    if !out.contains(&dir) {
+                        out.push(dir);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The site file as the packer reads it; `None` when it does not read (the packaging of the build names the error).
@@ -683,6 +796,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
             return Err(Failure::usage(format!("--overlay {}: not a folder", dir.display())));
         }
     }
+    let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
     let secret_ok: Vec<String> = parsed.values("secret-ok").iter().map(|ack| (*ack).to_string()).collect();
     let key = site_key(home, host, &mut OsRng)?;
     // The replace files of the clean-up hold the values: a private folder of azproxy on this computer, never the repository.
@@ -700,6 +814,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
         history: !parsed.has("no-history"),
         private_dir: Some(&private_dir),
         filter_repo: filter_repo_installed(),
+        allow: &allow,
         fix_history: parsed.has("fix-history"),
     };
     let outcome = prepare(&request)?;
@@ -717,7 +832,6 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
         return Ok(exit::OK);
     };
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
-    let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();
     let built = package_folder(home, &FolderRequest { folder: &outcome.build_dir, out: Path::new(to), version, allow: &allow, now: env.now, valid_days: file_valid_days(parsed)?, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &outcome.secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
         let _ = writeln!(err, "azproxy: {note}");

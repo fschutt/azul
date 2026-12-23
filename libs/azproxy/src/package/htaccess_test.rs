@@ -195,7 +195,7 @@ fn a_folder_without_scripts_and_rules_that_forbid() {
     assert!(rules.ini.is_empty(), "engine = off for one folder is no setting of the whole site");
     let rules = read("/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_URI} (.+)/$\nRewriteRule ^ %1 [L,R=301]\nRewriteRule ^secret\\.txt$ - [F]\nRewriteRule \\.sql\\.gz$ - [F,NC]\nRewriteRule (^\\.|/\\.) - [F]\n");
     assert_eq!(rules.refused, []);
-    assert_eq!(rules.forbid.iter().map(|(dir, regex, except)| (dir.as_str(), regex.as_str(), *except)).collect::<Vec<_>>(), [("/", "^secret\\.txt$", false), ("/", "(?i)\\.sql\\.gz$", false), ("/", "(^\\.|/\\.)", false)]);
+    assert_eq!(rules.forbid, [("^secret\\.txt$", false), ("\\.sql\\.gz$", true), ("(^\\.|/\\.)", false)].map(|(regex, any_case)| Forbid::of("/", regex, any_case, false)));
     assert_eq!(rules.deny, ["/secret.txt"]);
     assert!(!rules.leaves_alone("/img/", &["a.png"]), "the proxy cannot say whether the regular expression is for a file in img/");
     assert!(read("/", "RewriteRule (^\\.|/\\.) - [F]\n").leaves_alone("/img/", &["a.png"]));
@@ -210,4 +210,48 @@ fn the_stock_text_counts_as_a_whole() {
         rules.leaves_alone("/img/", &["list.csv"])
     };
     assert!(with(stock) && !with("\\.(engine|inc|csv)$") && !with("\\.(engine|inc)$|^list.*"));
+}
+
+#[test]
+fn the_lines_that_usual_sites_have_are_no_refusal() {
+    let wordpress = "# BEGIN WordPress\n<IfModule mod_rewrite.c>\nRewriteEngine On\nRewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]\nRewriteBase /\nRewriteRule ^index\\.php$ - [L]\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . /index.php [L]\n</IfModule>\n# END WordPress\n";
+    let rules = read("/", wordpress);
+    assert_eq!(rules.refused, []);
+    assert_eq!(rules.fronts, [Front { dir: "/".into(), script: "/index.php".into(), param: None }]);
+    for line in [
+        "AddHandler application/x-httpd-ea-php82 .php .php8 .phtml",
+        "<IfModule LiteSpeed>\nCacheLookup on\nRewriteRule .* - [E=Cache-Control:no-cache]\nCacheKeyModify -qs:fbclid\n</IfModule>",
+        "Header set Pragma \"public\"",
+        "Header set X-UA-Compatible \"IE=edge\"",
+        "ForceType text/html",
+        "LimitRequestBody 10485760",
+        "RewriteCond %{HTTP:X-Forwarded-Proto} !https\nRewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]",
+    ] {
+        assert_eq!(read("/", line).refused, [], "{line}");
+    }
+    let rules = read("/wp-content/", "RewriteEngine On\nRewriteCond %{REQUEST_URI} \\.php$ [NC]\nRewriteRule .* - [F]\n");
+    assert_eq!((rules.refused.len(), rules.forbid), (0, vec![Forbid::of("/wp-content/", "\\.php$", true, true)]));
+    assert_eq!(read("/", "RewriteCond %{REQUEST_URI} !^/a\nRewriteRule .* - [F]").forbid, [Forbid { dir: "/".into(), regex: "^/a".into(), except: true, whole: true }]);
+    // What closes something in the block for another server closes it here too.
+    assert_eq!(read("/", "<IfModule LiteSpeed>\nRewriteRule ^intern/ - [F]\n</IfModule>").forbid, [Forbid::of("/", "^intern/", false, false)]);
+    for kind in ["text/plain", "application/octet-stream"] {
+        assert_eq!(rows(&read("/up/", &format!("AddType {kind} .php .phtml\n"))), [("/up/", None, Effect::NoScripts)], "{kind}");
+    }
+    for kind in ["text/plain", "application/octet-stream"] {
+        assert_eq!(rows(&read("/up/", &format!("ForceType {kind}\n"))), [("/up/", None, Effect::NoScripts)], "{kind}");
+    }
+    assert_eq!(rows(&read("/up/", "<FilesMatch \"\\.ph(p|tml)$\">\nForceType text/plain\n</FilesMatch>\n")), [("/up/", Some("\\.ph(p|tml)$"), Effect::NoScripts)]);
+    for line in ["ForceType text/html", "ForceType 'text/html; charset=UTF-8'", "AddType text/html .php", "AddType text/xml .php", "<Files \"feed.php\">\nForceType application/rss+xml\n</Files>"] {
+        assert_eq!(rows(&read("/", &format!("{line}\n"))), [], "a script writes this type: {line}");
+    }
+    for line in ["RewriteCond %{REQUEST_URI} =/a\nRewriteRule .* - [F]", "<Files blog>\nForceType application/x-httpd-php\n</Files>", "<IfModule LiteSpeed>\nUnknownLine x\n</IfModule>", "RewriteCond %{HTTP_HOST} ^www\\.\nRewriteRule ^(.*)$ https://a.test/$1 [R=301,L]"] {
+        assert_eq!(read("/", line).refused.len(), 1, "{line}");
+    }
+}
+
+#[test]
+fn a_set_of_signs_in_the_name_of_files() {
+    assert_eq!(glob_regex("*.[Tt][Ss][!0-9]"), "^.*\\.[Tt][Ss][^0-9]$");
+    assert_eq!(glob_regex("a[b"), "^a\\[b$");
+    assert_eq!(glob_regex("[]x]?"), "^[\\]x].$");
 }

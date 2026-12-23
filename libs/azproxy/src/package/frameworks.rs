@@ -286,7 +286,7 @@ pub static PHPBB: Platform = Platform {
     ],
     exclude: &["docs/*"],
     own: &[
-        "adm/", "assets/", "config/default/", "docs/", "includes/", "install/", "language/en/", "phpbb/", "styles/prosilver/", "styles/all/", "posting.php", "ucp.php",
+        "adm/", "assets/", "config/default/", "docs/", "includes/", "install/", "language/en/", "phpbb/", "styles/prosilver/", "styles/all/", "ext/phpbb/viglink/", "posting.php", "ucp.php",
     ],
     ..NOTHING
 };
@@ -451,26 +451,20 @@ pub fn place(detection: &Detection, path: &str, in_app: bool) -> String {
     under(&dir, path)
 }
 
-/// Files of composer packages that the packer takes for keys: the public certificates of the authorities, and source code that reads and
-/// writes keys, so it has the first and the last line of one in a text. The folder of the package, and the end of the name.
-static PACKAGE_FILES: [(&str, &str); 7] = [
-    ("vendor/composer/ca-bundle/res/", "cacert.pem"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/Common/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/RSA/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/DSA/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/EC/Formats/Keys/", ".php"),
-    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/DH/Formats/Keys/", ".php"),
-    ("vendor/web-token/jwt-library/Core/Util/", "ECKey.php"),
-];
+/// Files of composer packages that the packer takes for keys: the public certificates of the authorities. The folder of the package, and the
+/// end of the name.
+static PACKAGE_FILES: [(&str, &str); 1] = [("vendor/composer/ca-bundle/res/", "cacert.pem")];
 
-/// The paths for `[package] allow`: what the release has under a name that looks like a key, and the public certificates that composer
-/// packages bring, as far as they are there.
+/// The paths for `[package] allow`: what the release has under a name that looks like a key, the public certificates that composer
+/// packages bring, and `marks_only`, the source code that reads and writes keys, so it has the first line of one in a text and no key
+/// ([`super::secrets::has_marks_only`]).
 #[must_use]
-pub fn allowed_names(tree: &Tree, detection: &Detection) -> Vec<String> {
+pub fn allowed_names(tree: &Tree, detection: &Detection, marks_only: &[String]) -> Vec<String> {
     let app = under(&detection.app_root, "");
     let platform = detection.framework.platform().map_or(&[][..], |platform| platform.allow);
     let mut out: Vec<String> = platform.iter().map(|path| place(detection, path, false)).filter(|path| tree.has(path) || tree.has_dir(path)).collect();
     out.extend(tree.files.iter().filter(|file| file.path.starts_with(&app) && PACKAGE_FILES.iter().any(|(folder, end)| file.path.rsplit_once(folder).is_some_and(|(before, name)| (before.is_empty() || before.ends_with('/')) && name.ends_with(end)))).map(|file| file.path.clone()));
+    out.extend(marks_only.iter().filter(|path| path.starts_with(&app)).cloned());
     out.iter().map(|path| format!("/{}", path.strip_prefix(&app).unwrap_or(path))).collect()
 }
 
@@ -535,9 +529,11 @@ pub fn with_tail(text: &[u8], tail: &str) -> Vec<u8> {
     out
 }
 
-/// The files of a WordPress release; the themes by their names, so a child theme (`twentytwentyone-child`) is the owner's.
-static WORDPRESS_OWN: [&str; 26] = [
-    "wp-admin/", "wp-includes/", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php", "wp-mail.php", "xmlrpc.php", "wp-content/plugins/akismet/",
+/// The files of a WordPress release; the themes by their names, so a child theme (`twentytwentyone-child`) is the owner's. And the folders of
+/// two usual plugins with keys that are in every copy of them on wordpress.org.
+static WORDPRESS_OWN: [&str; 29] = [
+    "wp-content/plugins/wordpress-seo/src/", "wp-content/plugins/updraftplus/central/",
+    "wp-admin/", "wp-includes/", "wp-config-sample.php", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php", "wp-mail.php", "xmlrpc.php", "wp-content/plugins/akismet/",
     "wp-content/plugins/hello.php", "wp-content/themes/twentyten/", "wp-content/themes/twentyeleven/", "wp-content/themes/twentytwelve/", "wp-content/themes/twentythirteen/",
     "wp-content/themes/twentyfourteen/", "wp-content/themes/twentyfifteen/", "wp-content/themes/twentysixteen/", "wp-content/themes/twentyseventeen/", "wp-content/themes/twentynineteen/",
     "wp-content/themes/twentytwenty/", "wp-content/themes/twentytwentyone/", "wp-content/themes/twentytwentytwo/", "wp-content/themes/twentytwentythree/",
@@ -573,10 +569,28 @@ pub fn is_env_file(path: &str) -> bool {
 }
 
 /// Endings of copies and dumps.
-static COPY_ENDINGS: [&str; 12] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".sql.gz", ".sql.zip", ".sql.bz2", ".sql.xz"];
+static COPY_ENDINGS: [&str; 18] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".dump", ".mysql", ".pgdump", "-db.gz", "-db.zip", ".htpasswd", ".wpress", ".jpa", ".jps", "_archive.zip"];
+/// Files of a person and of tools: they hold how to sign in somewhere.
+static PRIVATE_FILES: [&str; 34] = [
+    ".bash_profile", ".bashrc", ".profile", ".zshrc", ".mylogin.cnf", ".boto", ".ftppass", ".ftpconfig", ".vault_pass", ".remote-sync.json", "sftp-config.json", "sftp.json", "ws_ftp.ini", "winscp.ini", "terraform.tfstate", "terraform.tfstate.backup",
+    ".php_cs.cache", ".npmrc", ".yarnrc", ".yarnrc.yml", ".netrc", "_netrc", ".pgpass", ".my.cnf", ".git-credentials", ".dockercfg", ".s3cfg", "auth.json", "sitemanager.xml", "recentservers.xml", "filezilla.xml", ".ds_store", "error_log", "php_errorlog",
+];
+/// Folders of version control, of keys, of the programs that a person writes with, and of backups that WordPress plugins make.
+static PRIVATE_FOLDERS: [&str; 19] = [".git", ".svn", ".hg", ".bzr", "cvs", ".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", ".composer", ".idea", ".vscode", ".azure", "updraft", "ai1wm-backups", "backups-dup-lite", "wp-snapshots"];
+
+/// Whether a file is packed, so that nothing in it is looked at.
+#[must_use]
+pub fn is_archive(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if let Some(inside) = [".gz", ".bz2", ".xz"].iter().find_map(|end| lower.strip_suffix(end)) {
+        // `style.css.gz` is a copy of a file that is sent.
+        return ![".css", ".js", ".svg", ".html", ".json", ".xml", ".txt", ".ttf", ".otf", ".map"].iter().any(|end| inside.ends_with(end));
+    }
+    [".tgz", ".zip", ".7z", ".rar", ".tar"].iter().any(|end| lower.ends_with(end))
+}
 
 /// Whether a file never goes into the build, in no folder: a `.env` file, a copy of an editor or by hand (`wp-config.php.old`, `db.php~`), a
-/// dump of a database, what a version control keeps. No page needs one, and the proxy or the PHP server would send it with everything in
+/// dump of a database, what a version control keeps, how a person signs in elsewhere. No page needs one, and the proxy or the PHP server would send it with everything in
 /// it. A secret in one refuses the package as in any other file.
 #[must_use]
 pub fn stays_here(path: &str) -> bool {
@@ -586,7 +600,41 @@ pub fn stays_here(path: &str) -> bool {
     let copied_script = name.rfind(".php").map(|at| &name[at + 4..]).filter(|rest| rest.starts_with(['.', '_', '-'])).is_some_and(|rest| {
         rest.bytes().all(|byte| byte.is_ascii_digit() || b"._-".contains(&byte)) || ["old", "bak", "back", "copy", "kopie", "orig", "sav", "tmp", "temp", "alt", "off", "disabled"].iter().any(|word| rest.contains(word))
     });
-    is_env_file(&lower) || copied_script || name == ".htpasswd" || name == ".ds_store" || COPY_ENDINGS.iter().any(|end| name.ends_with(end)) || lower.split('/').any(|part| [".git", ".svn", ".hg", ".bzr", "cvs"].contains(&part))
+    // `dump.sql.tgz`, `export.sql.txt`; and archives that say they are a copy, by their name or by a folder: `backup-2026.zip`,
+    // `site_backup.tar.gz`, `uploads/backwpup-1a2b-backups/a.tar.gz`.
+    // `lib/class.mysql.php` and `lib/db.mysql.inc` are the database class of an old site.
+    let dump = ((name.contains(".sql.") || name.contains(".mysql.")) && !super::detect::is_php_path(name)) || (is_archive(&lower) && ["backup", "dump", "sicherung"].iter().any(|word| lower.contains(word)));
+    let history = name.starts_with('.') && name.ends_with("_history");
+    // `core.1234`: the memory of a program that broke down, with every password in it.
+    let core = name.strip_prefix("core.").is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
+    is_env_file(&lower)
+        || copied_script
+        || dump
+        || history
+        || core
+        || name.starts_with(".htpasswd")
+        || PRIVATE_FILES.contains(&name)
+        || COPY_ENDINGS.iter().any(|end| name.ends_with(end))
+        || lower.split('/').any(|part| PRIVATE_FOLDERS.contains(&part))
+}
+
+/// What is let through of a `.env` file that no build has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptOut {
+    /// Git ignores it: every finding in the file on this computer, and none in the history.
+    Here,
+    /// It is in the repository by custom and holds no secret: only the finding about its name, in the history too.
+    Name,
+}
+
+impl KeptOut {
+    #[must_use]
+    pub fn lets_through(self, finding: &Finding) -> bool {
+        match self {
+            KeptOut::Here => finding.commit.is_none(),
+            KeptOut::Name => finding.line == 0,
+        }
+    }
 }
 
 /// The `.env` files of the app folder itself (from the root) that refuse nothing, since no build has them, and whether any finding in them
@@ -594,13 +642,13 @@ pub fn stays_here(path: &str) -> bool {
 /// history. Or the framework has it in the repository by custom (Symfony) and no value in it, now or before, looks like a secret: then only
 /// the finding about its name is let through. A `.env` in another folder is no file that a framework reads: a secret in it is refused.
 #[must_use]
-pub fn env_files_kept_out(tree: &Tree, app_dir: &str, framework: &Framework, findings: &[Finding]) -> Vec<(String, bool)> {
+pub fn env_files_kept_out(tree: &Tree, app_dir: &str, framework: &Framework, findings: &[Finding]) -> Vec<(String, KeptOut)> {
     let ignored: Vec<String> = [String::new(), app_dir.to_string()]
         .iter()
         .filter_map(|dir| tree.read(&format!("{dir}.gitignore")))
         .flat_map(|text| String::from_utf8_lossy(&text).lines().map(|line| line.trim().trim_start_matches('/').to_string()).collect::<Vec<_>>())
         .collect();
-    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut out: Vec<(String, KeptOut)> = Vec::new();
     for finding in findings.iter().filter(|finding| is_env_file(&finding.path)) {
         let Some(name) = finding.path.strip_prefix(app_dir).filter(|name| !name.contains('/')) else { continue };
         if out.iter().any(|(path, _)| *path == finding.path) {
@@ -609,9 +657,9 @@ pub fn env_files_kept_out(tree: &Tree, app_dir: &str, framework: &Framework, fin
         let git_ignores = ignored.iter().any(|line| line == name || line == ".env*" || (line == ".env.*" && name != ".env"));
         let has_values = findings.iter().any(|other| other.path == finding.path && other.line > 0 && other.class == Class::Live);
         if git_ignores {
-            out.push((finding.path.clone(), true));
+            out.push((finding.path.clone(), KeptOut::Here));
         } else if *framework == Framework::Symfony && !has_values {
-            out.push((finding.path.clone(), false));
+            out.push((finding.path.clone(), KeptOut::Name));
         }
     }
     out

@@ -26,7 +26,7 @@ fn package(what: &str, files: &[(&str, &str)]) -> (Outcome, sitemeta::SiteMeta, 
         history: false,
         private_dir: None,
         filter_repo: false,
-        fix_history: false,
+        allow: &[], fix_history: false,
     })
     .unwrap();
     assert_eq!(outcome.refusals, [], "{}", report::text(&outcome));
@@ -43,7 +43,7 @@ fn refusals_of(what: &str, files: &[(&str, &str)], history: bool) -> Vec<crate::
             crate::package::history::tests::git(repo.path(), args);
         }
     }
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, allow: &[], fix_history: false };
     prepare(&request).unwrap().refusals
 }
 
@@ -214,7 +214,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
 #[test]
 fn a_rule_of_the_owner_in_the_stock_htaccess_is_still_refused() {
     let repo = fixture("pkg-joomla-own", &[("index.php", "<?php\n"), ("configuration.php", "<?php\nclass JConfig {}\n"), ("administrator/index.php", "<?php\n"), ("libraries/src/Version.php", "<?php\n"), (".htaccess", "RewriteEngine On\nRewriteCond %{QUERY_STRING} ^id=7$\nRewriteRule ^old$ /new [R=301,L]\n")]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, allow: &[], fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-htaccess"]);
 }
@@ -278,7 +278,7 @@ fn a_release_in_git_is_packaged_and_a_leaked_env_file_is_not_forgotten() {
     let value = ["Zq81", "Lm2pXr"].concat();
     let own = format!("<?php\n$password = '{value}';\n");
     let codes = |files: &[(&str, &str)]| refusals_of("pkg-in-git", files, true).into_iter().map(|refusal| refusal.code).collect::<Vec<_>>();
-    let wordpress = [("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("wp-includes/pass.php", own.as_str()), ("wp-content/plugins/x/vendor/a/key.php", own.as_str())];
+    let wordpress = [("wp-load.php", "<?php\n"), ("index.php", "<?php\n"), ("wp-includes/version.php", "<?php\n"), ("wp-includes/pass.php", own.as_str()), ("wp-content/plugins/x/vendor/a/key.php", own.as_str()), ("wp-content/plugins/x/vendor/autoload.php", "<?php\n")];
     assert_eq!(codes(&wordpress), Vec::<&str>::new(), "the code of the release is in the history as well");
     let symfony = |env: &'static str| [("bin/console", "x"), ("composer.json", r#"{"require": {"symfony/framework-bundle": "7.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("public/index.php", "<?php\n"), (".env", env)];
     assert_eq!(codes(&symfony("APP_ENV=dev\nDATABASE_URL=\"sqlite:///%kernel.project_dir%/data.db\"\n")), Vec::<&str>::new());
@@ -299,7 +299,7 @@ fn a_release_in_git_is_packaged_and_a_leaked_env_file_is_not_forgotten() {
     fs::write(repo.path().join(".gitignore"), "/.env\n").unwrap();
     git(repo.path(), &["add", ".gitignore"]);
     git(repo.path(), &["commit", "-q", "-m", "two"]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, engine: BackendKind::MySql, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, allow: &[], fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret"], "the commit from before has it");
 }
@@ -317,22 +317,22 @@ fn the_owners_password_on_the_admin_pages_is_not_dropped() {
 }
 
 #[test]
-fn only_the_source_of_known_packages_is_let_through_with_the_marks_of_a_key() {
+fn only_certificates_and_programs_without_a_key_are_let_through_by_name() {
     let marks = ["<?php\n$a = '-----BEGIN ", "RSA PRIVATE KEY-----';\n"].concat();
     let keys = "vendor/phpseclib/phpseclib/phpseclib/Crypt/RSA/Formats/Keys/PKCS1.php";
     let files = [("index.php", "<?php\n"), (keys, marks.as_str()), ("vendor/other/keys/PKCS1.php", marks.as_str()), ("vendor/composer/ca-bundle/res/cacert.pem", "x"), ("myvendor/composer/ca-bundle/res/cacert.pem", "x"), ("vendor/composer/ca-bundle/res/mine.pem", "x")];
     let repo = fixture("pkg-allow", &files);
     let tree = walk::walk(repo.path(), WalkLimits::default()).unwrap();
     let found = crate::package::detect::detect(&tree, &[]);
-    assert_eq!(allowed_names(&tree, &found), ["/vendor/composer/ca-bundle/res/cacert.pem".to_string(), format!("/{keys}")]);
+    assert_eq!(allowed_names(&tree, &found, &[keys.to_string()]), ["/vendor/composer/ca-bundle/res/cacert.pem".to_string(), format!("/{keys}")]);
 }
 
 #[test]
 fn copies_and_dumps_stay_here_and_templates_go() {
-    for path in ["a/.env.local", "prod.env", "a/b.bak", "x/index.php~", "wp-config.php.old", "db.php_backup", "index.php-2019-01-02", "class.phpmailer.php.1", "sql/dump.SQL", "a/.svn/entries", "a/.htpasswd", "x.php.save", "Kopie/conf.php.kopie"] {
+    for path in ["a/.env.local", "prod.env", "a/b.bak", "x/index.php~", "wp-config.php.old", "db.php_backup", "index.php-2019-01-02", "class.phpmailer.php.1", "sql/dump.SQL", "a/.svn/entries", "a/.htpasswd", "x.php.save", "Kopie/conf.php.kopie", "a.sql.gz", "shop.mysql.txt"] {
         assert!(stays_here(path), "{path}");
     }
-    for path in ["index.php", "class.phpmailer.php", "page.php.twig", "mode.php.js", "environment.php", "img/old.png", "bakery.html", "a.sqlite", ".htaccess", ".well-known/x", "git/readme.txt", "x.phtml", "golden.txt"] {
+    for path in ["index.php", "class.phpmailer.php", "page.php.twig", "mode.php.js", "environment.php", "img/old.png", "bakery.html", "a.sqlite", ".htaccess", ".well-known/x", "git/readme.txt", "x.phtml", "golden.txt", "lib/class.mysql.php", "lib/db.mysql.inc", "lib/class.sql.php"] {
         assert!(!stays_here(path), "{path}");
     }
 }
