@@ -10,12 +10,12 @@
 //!
 //! A visitor with a cart or a language ([`crate::peers::ahead`]) gets the kept answers too, and no answer to his request is kept: his questions may name him.
 //!
-//! A person who is signed in comes the same way with a name of his request ([`crate::answers::ahead`]), when the proxy knows what his page asked the last
+//! A person who may be signed in comes the same way with a name of his request ([`crate::answers::ahead`]), when the proxy knows what his page asked the last
 //! time: he gets the answers that were asked for this request alone, after it began, and none that is kept.
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    io::{self, BufReader, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, Write},
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, PoisonError},
     thread,
@@ -25,11 +25,12 @@ use std::{
 use super::{
     backend::RelayError,
     dialect::{self, Translator},
-    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, WHOLE_PACKET},
+    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, SILENT_MOST, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
+    watch::{word_of, Watch},
 };
 use crate::{
-    answers::{ahead::{Plain, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Found, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Ahead, Plain, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Question, Said, MOST_ANSWER},
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -44,9 +45,14 @@ const MOST_NAMES: usize = 20_000;
 /// How long an answer in the background is waited for, and when a database that did not say what stands behind its tables is asked again.
 const PATIENCE: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
+/// How often what stands behind the tables is read when nothing says that it is another.
+const LOOK_IN_TURN: Duration = Duration::from_secs(600);
 /// How long the connections that asked ahead rest for the next request of a person, who reads a page before he opens another.
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
+/// How often a silent connection of a person looks whether his request has ended, and how long it is kept after that.
+const LOOK_FOR_THE_END: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(2) };
+const KEPT_FOR: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(30) };
 static COUNT: &str = "SELECT FOUND_ROWS()";
 /// What the columns take ([`Room`]); the ones of other types are not in the answer.
 static ROOMS: &str = "SELECT CONCAT(COALESCE(character_maximum_length, data_type), '|', table_name, '|', column_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND data_type IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', 'tinyint', 'smallint', 'mediumint', 'int', 'bigint')";
@@ -282,6 +288,52 @@ fn asks(text: &str) -> bool {
     }
 }
 
+/// The person whose request a connection is for.
+#[derive(Clone, Copy)]
+pub(super) struct Owner<'a> {
+    ahead: &'a Ahead,
+    visit: &'a Visit,
+}
+
+/// What the wait for a command came to.
+pub(super) enum Waited {
+    /// It begins, or the app closed the connection.
+    Comes,
+    /// None comes any more.
+    GivenUp,
+}
+
+impl Owner<'_> {
+    /// Waits for the next command. An app that keeps its connections has one for each request here, for no later one has the same name: they do not
+    /// stay until they take the places of others. A script that goes on after its visitor left has its time.
+    pub(super) fn wait(self, input: &mut BufReader<&UnixStream>, stream: &UnixStream) -> io::Result<Waited> {
+        if !input.buffer().is_empty() {
+            return Ok(Waited::Comes);
+        }
+        let begun = Instant::now();
+        let mut kept = None;
+        stream.set_read_timeout(Some(LOOK_FOR_THE_END))?;
+        let waited = loop {
+            match input.fill_buf() {
+                Ok(_) => break Waited::Comes,
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+                Err(error) => return Err(error),
+            }
+            if self.visit.has_ended() {
+                let (_, since) = kept.get_or_insert_with(|| (self.ahead.keeps(), Instant::now()));
+                if since.elapsed() >= KEPT_FOR {
+                    break Waited::GivenUp;
+                }
+            }
+            if begun.elapsed() >= SILENT_MOST {
+                break Waited::GivenUp;
+            }
+        };
+        stream.set_read_timeout(Some(SILENT_MOST))?;
+        Ok(waited)
+    }
+}
+
 /// Serves a connection until the app leaves.
 pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), reader: &Reader, mut line: Line) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
@@ -291,6 +343,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         Reader::Everybody | Reader::Visitor => None,
         Reader::Person(visit) => Some(visit),
     };
+    let owner = visit.map(|visit| Owner { ahead: &answers.ahead, visit });
     let mut sets: Vec<String> = Vec::new();
     // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
     // sure to see it.
@@ -321,7 +374,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     let mut before = Before::There;
     let begun = loop {
         let mut held = Held::of(shared);
-        let (last, message) = match next_command(input, out, (shared, stream), &mut held)? {
+        let (last, message) = match next_command(input, out, (shared, stream, owner), &mut held)? {
             Command::Is(last, message) => (last, message),
             Command::Refused => continue,
             Command::Left => {
@@ -574,7 +627,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}")))).and_then(|()| out.flush());
     }
     let Some(conn) = line.used.as_mut().and_then(|used| used.conn.as_mut()) else { return Ok(()) };
-    if commands(input, out, conn, target, login, (shared, stream), Some(begun)).unwrap_or(false) {
+    if commands(input, out, conn, target, login, (shared, stream, owner), Some(begun)).unwrap_or(false) {
         line.rest(target);
     } else {
         answers.miss();
@@ -582,24 +635,67 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     Ok(())
 }
 
+/// When what stands behind the tables is read.
+struct Reading {
+    /// Not before this.
+    next: Instant,
+    last: Option<Instant>,
+    /// The database did not say it when it was asked, so nobody knows what is another since the last time.
+    is_lost: bool,
+}
+
+impl Reading {
+    fn new() -> Reading {
+        Reading { next: Instant::now(), last: None, is_lost: false }
+    }
+
+    /// Reads when somebody asked for it, and in its turn while the site has visitors: a trigger or a key that somebody adds in a console is told by nobody.
+    /// What is another then makes the answers and the pages old, here and on every server of the network, that a write has left as they were since.
+    fn look(&mut self, target: &Arc<Target>, answers: &Answers, now: Instant) {
+        if now < self.next {
+            return;
+        }
+        let is_asked = answers.take_look();
+        let is_due = answers.is_visited() && self.last.is_some_and(|last| now.duration_since(last) >= LOOK_IN_TURN);
+        if !is_asked && !is_due {
+            return;
+        }
+        // A page may ask for a name that is no table each time.
+        self.next = now + LOOK_AGAIN;
+        let changed = match behind(target) {
+            Ok(behind) => {
+                self.last = Some(now);
+                let changed = answers.set_behind(Some(behind));
+                if std::mem::take(&mut self.is_lost) { Changed::Everything } else { changed }
+            }
+            Err(_) if is_asked => {
+                self.is_lost = self.last.is_some();
+                answers.set_behind(None)
+            }
+            // Nobody says that anything is another: what is known stays until the next try.
+            Err(_) => Changed::Nothing,
+        };
+        match changed {
+            Changed::Nothing => {}
+            Changed::Tables(tables) => target.wrote_past(&word_of(&tables)),
+            Changed::Everything => target.wrote_past(&[crate::refresh::SOMETHING.to_string()]),
+        }
+    }
+}
+
 /// Starts the thread that asks the old answers of `target` again. It ends with the target.
 pub(super) fn attend(target: &Arc<Target>) {
     let Some(answers) = target.answers().cloned() else { return };
     let weak = Arc::downgrade(target);
-    let mut look_at = Instant::now();
-    let mut watch = super::watch::Watch::default();
+    let mut reading = Reading::new();
+    let mut watch = Watch::default();
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
         if answers.is_down() {
             continue;
         }
-        if Instant::now() >= look_at && answers.take_look() {
-            let behind = behind(&target).ok();
-            // A page may ask for a name that is no table each time.
-            look_at = Instant::now() + LOOK_AGAIN;
-            answers.set_behind(behind);
-        }
+        reading.look(&target, &answers, Instant::now());
         round(&target, &answers);
         watch.look(&target, &answers);
         if answers.is_foreign() {

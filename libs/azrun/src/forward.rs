@@ -35,7 +35,6 @@ use crate::{
     instance::{Instance, Reached},
     logs,
     mounts,
-    phpwire::is_from_a_person,
     runner::Runner,
     stands::Stands,
 };
@@ -304,6 +303,7 @@ fn exchange(instance: &Instance, request: &Request, id: &str, spool: &mut Spool,
         }
     }
     let Some(answer) = answer else { return Err(Failure::new(502, "the app answered with interim answers only")) };
+    instance.people.answered(request, &answer.headers);
     let no_body = request.method == "HEAD" || matches!(answer.status, 204 | 304);
     let body = if no_body {
         Body::None
@@ -626,15 +626,16 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     let mut beside = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
     let mut seconds = run_limits.queue_seconds;
     // A page that the proxy asks for to keep it is a reader's: visitors may wait for it.
-    let rank = if is_from_a_person(request) {
+    let rank = instance.people.rank(request);
+    match rank {
         // What somebody wrote is not lost because many read: it waits longer, behind a longer queue. The proxy itself waits
         // for the answer a little longer than a page may take, so the wait here is at most half of that.
-        beside = beside.saturating_mul(PERSONS);
-        seconds = seconds.max((run_limits.request_seconds / 2).min(PATIENCE));
-        Rank::First
-    } else {
-        Rank::Reader
-    };
+        Rank::First => {
+            beside = beside.saturating_mul(PERSONS);
+            seconds = seconds.max((run_limits.request_seconds / 2).min(PATIENCE));
+        }
+        Rank::Reader => {}
+    }
     let Admitted { permit, reached, app } = match place_in(&instance, &Queued { rank, beside, wait: Duration::from_secs(seconds) }, patience) {
         Ok(admitted) => admitted,
         Err(turned) => {

@@ -81,7 +81,7 @@ fn times(lines: Vec<String>) -> HashMap<String, String> {
 }
 
 /// A statement that says of `tables` that they were written, for everybody who listens to what the apps write.
-fn word_of(tables: &[String]) -> Vec<String> {
+pub(super) fn word_of(tables: &[String]) -> Vec<String> {
     tables.iter().filter(|name| !name.contains('`')).map(|name| format!("UPDATE `{name}` SET written_past_the_proxy = 1")).collect()
 }
 

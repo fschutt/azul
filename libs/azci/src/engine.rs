@@ -79,7 +79,7 @@ impl Runtime for WasmerChild {
     fn command(&self, args: &[String]) -> Command {
         let mut command = Command::new(&self.program);
         command.args(args);
-        command.envs(crate::nodehome::wasmer_env_in(&|name| std::env::var(name).ok()));
+        command.envs(crate::nodehome::wasmer_env_ready_in(&|name| std::env::var(name).ok()));
         crate::private::like_the_user(&mut command);
         command
     }

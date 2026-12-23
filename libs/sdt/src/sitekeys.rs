@@ -199,7 +199,12 @@ static SETUP: [Key; 4] = [
     key("secrets", "The names of the secrets it takes. They come once with azproxy deploy --setup and are kept nowhere.", Shape::Texts("password")),
 ];
 
-static RUN: [Key; 16] = [
+static COOKIES: [Key; 2] = [
+    key("person", "The ones that say who is signed in: a request with one of them is known by these alone. Default: every cookie that is not known.", Shape::Texts("sid")),
+    key("visitor", "The ones that change a page and do not say who somebody is: a cart, a language. The cookie of a login is refused here.", Shape::Texts("currency")),
+];
+
+static RUN: [Key; 17] = [
     key("runtime", "The tool that runs the app, from the tools store.", Shape::Table(&RUNTIME)),
     key("module", "Instead of runtime: a program among the files (files/app.wasm).", Shape::Text("files/app.wasm")),
     key("command", "The program and its words. ${HOST} and ${PORT} are filled in.", Shape::Texts("php")).needed(),
@@ -210,6 +215,7 @@ static RUN: [Key; 16] = [
     key("overlap", "true: the old and the new version run at the same time during a switch. Default: false.", Shape::Flag(false)),
     key("server", "false: a program that listens on no port. Default: true.", Shape::Flag(true)),
     key("ask_ahead", "false: the questions of a page of a signed-in person are not asked of the database ahead. Default: true.", Shape::Flag(false)),
+    key("cookies", "What the cookies of the app say of who sends them: names, name* or *name.", Shape::Table(&COOKIES)),
     key("secrets", "The names of the secrets. The values are set on the servers: azproxy set --site HOST --secret NAME.", Shape::Texts("APP_KEY")),
     key("env", "Environment variables. A secret is written ${secret:NAME}.", Shape::Map("TZ", "UTC")),
     key("limits", "The limits of the app.", Shape::Table(&RUN_LIMITS)),

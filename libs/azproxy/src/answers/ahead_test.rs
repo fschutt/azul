@@ -11,9 +11,31 @@ fn plain(text: &str, table: &str) -> Plain {
 
 fn begin(answers: &Arc<Answers>, id: &str, who: &str, page: &str) -> (Running, Arc<Visit>) {
     let path = page.split('?').next().unwrap();
-    let running = Ahead::begin(answers, id.to_string(), key(who), key(page), key(path), false).unwrap();
+    let running = Ahead::begin(answers, id.to_string(), Who { name: key(who), from: [192, 0, 2, 1].into() }, key(page), key(path), false).unwrap();
     let visit = answers.ahead.find(running.id()).unwrap();
+    running.answered(Page::Made, Names::Same);
     (running, visit)
+}
+
+/// A page that asks one question, for a name from an address; how many were asked ahead.
+fn open(answers: &Arc<Answers>, (who, from): (&str, IpAddr), page: Page, names: Names) -> usize {
+    let running = Ahead::begin(answers, format!("page of {who}"), Who { name: key(who), from }, key("/list"), key("/list"), false).unwrap();
+    let visit = answers.ahead.find(running.id()).unwrap();
+    let waiting = visit.waiting();
+    visit.saw(plain("options", "options"));
+    running.answered(page, names);
+    waiting
+}
+
+/// How many persons there are, and how many names.
+fn size(answers: &Answers) -> (usize, usize) {
+    let inner = answers.ahead.lock();
+    (inner.persons.len(), inner.names.len())
+}
+
+fn place(answers: &Answers, who: &str) -> Option<Place> {
+    let inner = answers.ahead.lock();
+    inner.person(&key(who))
 }
 
 /// Asks everything that waits, and says each text back.
@@ -173,13 +195,104 @@ fn a_page_whose_answers_nobody_uses_is_left_alone_and_the_lists_have_a_cap() {
     assert_eq!(visit.waiting(), 0, "the database is paid by its questions");
     drop(running);
     let long = "x".repeat(MOST_TEXT);
-    for person in 0..MOST_PERSONS + 20 {
+    for person in 0..150 {
         let texts: Vec<String> = (0..20).map(|at| format!("{at}{}", &long[4..])).collect();
         see(&answers, &format!("person {person}"), "/list", &texts.iter().map(|text| (text.as_str(), "t")).collect::<Vec<_>>());
     }
     let inner = answers.ahead.lock();
-    let bytes: usize = inner.persons.values().map(Person::bytes).sum();
-    assert!(inner.persons.len() <= MOST_PERSONS && bytes <= MOST_BYTES, "{} {bytes}", inner.persons.len());
+    let new: Vec<&Person> = inner.persons.values().filter(|person| person.standing() == Standing::New).collect();
+    let (most, most_bytes) = Standing::New.most();
+    assert!((1..=most).contains(&new.len()) && new.iter().map(|person| person.bytes()).sum::<usize>() <= most_bytes, "{}", new.len());
+    assert!(inner.person(&key("ann")).is_some(), "she is known");
+    assert_eq!(inner.names.len(), inner.persons.len());
+}
+
+/// Somebody sends one cookie after the other that he made up, and the app makes a page for each.
+#[test]
+fn names_that_somebody_makes_up_take_no_place_from_the_others() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let (office, home, stranger): (IpAddr, IpAddr, IpAddr) = ([192, 0, 2, 1].into(), [198, 51, 100, 1].into(), [203, 0, 113, 1].into());
+    for _ in 0..KNOWN_FROM {
+        let _ = open(&answers, ("ann", office), Page::Made, Names::Same);
+    }
+    let _ = open(&answers, ("bob", home), Page::Made, Names::Same);
+    for at in 0..200 {
+        let _ = open(&answers, (&format!("x{at}"), stranger), Page::Made, Names::Same);
+    }
+    assert_eq!((open(&answers, ("ann", office), Page::Made, Names::Same), open(&answers, ("bob", home), Page::Made, Names::Same)), (1, 1), "also the one who came once before");
+    // He comes back with each of them until they are known.
+    for at in 0..200 {
+        for _ in 0..KNOWN_FROM {
+            let _ = open(&answers, (&format!("y{at}"), stranger), Page::Made, Names::Same);
+        }
+    }
+    assert_eq!((open(&answers, ("ann", office), Page::Made, Names::Same), open(&answers, ("bob", home), Page::Made, Names::Same)), (1, 1));
+    let inner = answers.ahead.lock();
+    assert!(inner.persons.len() <= Standing::New.most().0 + Standing::Known.most().0, "{}", inner.persons.len());
+}
+
+#[test]
+fn all_addresses_of_a_line_are_one() {
+    let line = |text: &str| line_of(text.parse().unwrap());
+    assert_eq!(line("2001:db8:1:2::1"), line("2001:db8:1:2:ffff::9"));
+    assert_ne!(line("2001:db8:1:2::1"), line("2001:db8:1:3::1"));
+    assert_eq!((line("::ffff:192.0.2.1"), line("192.0.2.2")), ([192, 0, 2, 1].into(), [192, 0, 2, 2].into()));
+}
+
+#[test]
+fn a_name_has_a_place_only_when_the_app_made_a_page_for_it() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let from = [192, 0, 2, 1].into();
+    let _ = open(&answers, ("eve", from), Page::NotMade, Names::Same);
+    let _ = open(&answers, ("eve", from), Page::NotMade, Names::Also(key("eve 2")));
+    // One whose answer never came, and one that the app answered without its database.
+    drop(Ahead::begin(&answers, "cut off".to_string(), Who { name: key("eve"), from }, key("/list"), key("/list"), false).unwrap());
+    begin(&answers, "a picture", "eve", "/list").0.answered(Page::Made, Names::Same);
+    assert_eq!(size(&answers), (0, 0));
+    assert_eq!(open(&answers, ("eve", from), Page::Made, Names::Same), 0);
+    assert_eq!(open(&answers, ("eve", from), Page::NotMade, Names::Same), 1);
+}
+
+#[test]
+fn a_new_name_is_the_one_of_the_same_person_until_he_signs_out() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let from = [192, 0, 2, 1].into();
+    let next = |at: usize| Names::Also(key(&format!("ann {at}")));
+    for at in 0..100 {
+        assert_eq!(open(&answers, (&format!("ann {at}"), from), Page::Made, next(at + 1)), usize::from(at > 0), "{at}");
+    }
+    assert_eq!(size(&answers), (1, MOST_NAMES), "the first ones are forgotten");
+    assert_eq!(open(&answers, ("ann 95", from), Page::NotMade, next(101)), 1, "a request that was on its way");
+    // Bob gets a name that is hers: it stays hers.
+    assert_eq!((open(&answers, ("bob", from), Page::Made, next(101)), open(&answers, ("bob", from), Page::Made, Names::Same)), (0, 1));
+    let hers = place(&answers, "ann 101");
+    assert!(hers.is_some() && hers == place(&answers, "ann 100") && hers != place(&answers, "bob"));
+    // She signs out while another page of hers is made.
+    let (late, visit) = begin(&answers, "late", "ann 101", "/list");
+    visit.saw(plain("options", "options"));
+    assert_eq!(open(&answers, ("ann 100", from), Page::Made, Names::Ended), 1);
+    drop(late);
+    assert_eq!((size(&answers), place(&answers, "ann 101")), ((1, 1), None), "bob alone");
+}
+
+/// The page is not over yet when the browser asks for the next one with the cookie that it got.
+#[test]
+fn a_new_name_counts_before_the_request_ends_that_brought_it() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    see(&answers, "ann 1", "/list", &[("options", "options")]);
+    let (running, _visit) = begin(&answers, "first", "ann 1", "/list");
+    running.answered(Page::Made, Names::Also(key("ann 2")));
+    let (_next, visit) = begin(&answers, "second", "ann 2", "/list");
+    assert_eq!(visit.waiting(), 1);
+    // Two first requests at the same time: the name that the second one brought is found when both are over.
+    let (one, asks) = begin(&answers, "one", "bob 1", "/list");
+    let (two, asks_too) = begin(&answers, "two", "bob 1", "/list");
+    [&asks, &asks_too].iter().for_each(|visit| visit.saw(plain("options", "options")));
+    one.answered(Page::Made, Names::Also(key("bob 2")));
+    two.answered(Page::Made, Names::Also(key("bob 3")));
+    drop((one, two));
+    let his = place(&answers, "bob 1");
+    assert!(his.is_some() && his == place(&answers, "bob 2") && his == place(&answers, "bob 3"));
 }
 
 #[test]
@@ -212,4 +325,23 @@ fn a_request_waits_once_for_a_database_that_is_silent() {
     let started = Instant::now();
     ["a", "b", "c", "d"].iter().for_each(|text| assert!(visit.take(&key(text)).is_none()));
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// An app that keeps its connections has one for each name, for no later request has the same. It gets no more names, and each of its questions is
+/// asked when it asks it.
+#[test]
+fn an_app_that_keeps_every_connection_gets_no_more_names() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let begins = || Ahead::begin(&answers, "one".to_string(), Who { name: key("ann"), from: [192, 0, 2, 1].into() }, key("/"), key("/"), false).is_some();
+    let mut kept: Vec<Kept<'_>> = (1..MOST_KEPT).map(|_| answers.ahead.keeps()).collect();
+    assert!(begins(), "scripts that go on after their visitors left");
+    kept.truncate(3);
+    let _one = answers.ahead.keeps();
+    assert!(begins(), "the ones that closed do not count");
+    kept.extend((0..MOST_KEPT).map(|_| answers.ahead.keeps()));
+    assert!(!begins());
+    drop(kept);
+    assert!(!begins(), "not before the rest is over");
+    answers.ahead.lock().rests = Some(Instant::now());
+    assert!(begins());
 }

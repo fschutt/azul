@@ -12,6 +12,7 @@ use std::io::{self, Read, Write};
 use azrun::{bridge::Relayed, http::Request};
 
 use crate::{
+    backstage::{backstage_of_address, Backstage},
     http::{self, Response},
     typed::{self, Typed},
 };
@@ -172,8 +173,8 @@ impl<'a, M: Fn() -> u64> Outlet<'a, M> {
     }
 }
 
-/// Whether the head of an answer is what an app says without its database: a page of an error, as a person sees it. A WordPress whose settings do not come
-/// takes itself for a new one.
+/// Whether the head of an answer is what an app says without its database: a page of an error, as a person sees it. An app whose settings do not come may
+/// take itself for a new one and send the visitor to its installer.
 fn is_lost(head: &[u8]) -> bool {
     let end = head.windows(4).position(|four| four == b"\r\n\r\n").unwrap_or(head.len());
     let text = String::from_utf8_lossy(&head[..end]);
@@ -181,8 +182,16 @@ fn is_lost(head: &[u8]) -> bool {
     match text.get(9..12).and_then(|status| status.parse::<u16>().ok()) {
         // An answer for a script has the form that the script knows, and a 503 is the word of a site about itself.
         Some(500) => header("content-type").is_none_or(|kind| kind.trim_start().starts_with("text/html")),
-        Some(300..=399) => header("location").is_some_and(|to| to.contains("/wp-admin/install.php")),
+        Some(300..=399) => header("location").is_some_and(leads_to_a_setup),
         Some(_) | None => false,
+    }
+}
+
+/// Whether an address is the one of an installer.
+fn leads_to_a_setup(address: &str) -> bool {
+    match backstage_of_address(address) {
+        Some(Backstage::Setup) => true,
+        Some(Backstage::SignIn | Backstage::Work | Backstage::Programs) | None => false,
     }
 }
 

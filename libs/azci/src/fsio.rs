@@ -154,10 +154,10 @@ pub fn write_whole(file: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
 }
 
 /// [`write_whole`] for a file that must survive a crash of the machine (a key, a serial, a hand-over record): the folder is made when
-/// it is missing and the bytes are on the disk when the rename happens.
+/// it is missing (mode 0700, whatever the umask is) and the bytes are on the disk when the rename happens.
 pub fn write_private(file: &Path, bytes: impl AsRef<[u8]>) -> Result<(), String> {
     let parent = file.parent().ok_or_else(|| format!("{}: no folder", file.display()))?;
-    fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+    crate::private::make_folder(parent).map_err(|e| io_error(parent, &e))?;
     put(file, bytes.as_ref(), true)
 }
 

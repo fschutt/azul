@@ -30,6 +30,24 @@
     "workdir": "/app",
     "network": "loopback",
     "overlap": false,
+    "cookies": {
+      "person": ["wordpress_logged_in_*"],
+      "visitor": [
+        "woocommerce_*",
+        "wp_woocommerce_session_*",
+        "comment_author_*",
+        "wordpress_test_cookie",
+        "pll_language",
+        "wp-wpml_*",
+        "cookie_notice_accepted",
+        "cmplz_*",
+        "cookielawinfo-*",
+        "viewed_cookie_policy",
+        "borlabs-cookie",
+        "real_cookie_banner*",
+        "moove_gdpr_popup"
+      ]
+    },
     "secrets": ["WP_SECRET"],
     "limits": {
       "memory_mb": 1024,

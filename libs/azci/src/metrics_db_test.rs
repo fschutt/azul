@@ -1,5 +1,7 @@
 //! The database of a run: what goes in comes out the same.
 
+use std::fs;
+
 use super::*;
 use crate::scratch::Scratch;
 use crate::metrics::{Ask, Record, Ring, DEFAULT_RING_BYTES};

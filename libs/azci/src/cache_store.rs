@@ -1052,7 +1052,7 @@ fn write_report(dir: &Path, plan: &[(Line, Entry)], now: u64, totals: Totals) ->
         "refused": refused,
         "sent": { "entries": totals.sent, "plain": totals.plain, "stored": totals.stored, "database_stored": totals.used, "capacity": totals.max },
     });
-    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::private::make_folder(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     fs::write(report_path(dir), report.to_string()).map_err(|e| format!("{}: {e}", report_path(dir).display()))
 }
 

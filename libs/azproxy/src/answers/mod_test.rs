@@ -15,7 +15,7 @@ fn key(text: &str) -> Key {
 fn answers(most: usize) -> Answers {
     let answers = Answers::new(most);
     assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
-    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), [("id".to_string(), false), ("name".to_string(), true)].into())].into(), rooms: [("options".to_string(), [("name".to_string(), rows::Room::Letters(10))].into())].into(), ..Behind::default() }));
+    let _ = answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), [("id".to_string(), false), ("name".to_string(), true)].into())].into(), rooms: [("options".to_string(), [("name".to_string(), rows::Room::Letters(10))].into())].into(), ..Behind::default() }));
     answers
 }
 
@@ -153,10 +153,38 @@ fn what_a_cascade_wrote_in_a_transaction_is_old_after_the_commit() {
 #[test]
 fn an_answer_over_a_view_that_is_known_later_goes() {
     let answers = Answers::new(1 << 20);
-    answers.set_behind(Some(Behind::default()));
+    let _ = answers.set_behind(Some(Behind::default()));
     keep(&answers, "a", 10, 1);
-    answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), ..Behind::default() }));
+    let _ = answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), ..Behind::default() }));
     assert_eq!(answers.get(&key("a")), Found::Missing);
+}
+
+#[test]
+fn another_reading_of_the_tables_says_which_answers_may_be_wrong() {
+    let set = |names: &[&str]| names.iter().map(|name| (*name).to_string()).collect::<HashSet<String>>();
+    let first = Behind { database: "shop".to_string(), tables: set(&["posts", "options", "orders"]), more: set(&["orders"]), ..Behind::default() };
+    let after = |change: &dyn Fn(&mut Behind)| {
+        let answers = Answers::new(1 << 20);
+        let mut now = first.clone();
+        change(&mut now);
+        let _ = answers.set_behind(Some(first.clone()));
+        answers.set_behind(Some(now))
+    };
+    let tables = |names: &[&str]| Changed::Tables(names.iter().map(|name| (*name).to_string()).collect());
+    assert_eq!(Answers::new(1).set_behind(Some(first.clone())), Changed::Nothing, "nothing was kept before");
+    assert_eq!((after(&|_| {}), after(&|now| now.more.clear())), (Changed::Nothing, Changed::Nothing));
+    let new = after(&|now| {
+        now.tables.insert("logs".to_string());
+        now.unique.insert("logs".to_string(), [("id".to_string(), false)].into());
+    });
+    assert_eq!(new, Changed::Nothing, "no answer over it was kept");
+    assert_eq!(after(&|now| now.more.extend(["posts".to_string()])), Changed::Everything);
+    assert_eq!(after(&|now| now.database = "other".to_string()), Changed::Everything);
+    assert_eq!(after(&|now| now.unique.extend([("options".to_string(), [("name".to_string(), false)].into())])), tables(&["options"]));
+    assert_eq!(after(&|now| now.rooms.extend([("options".to_string(), [("name".to_string(), rows::Room::Letters(10))].into())])), tables(&["options"]));
+    assert_eq!(after(&|now| now.computed.extend(["posts".to_string(), "options".to_string()])), tables(&["options", "posts"]));
+    assert_eq!(after(&|now| now.views.extend(["posts".to_string()])), tables(&["posts"]));
+    assert_eq!(after(&|now| now.tables.retain(|name| name != "posts")), tables(&["posts"]));
 }
 
 #[test]

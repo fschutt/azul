@@ -57,12 +57,6 @@ pub static HARMLESS_COOKIES: [&str; 27] = [
     "azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_fbc", "_gcl_*", "_pk_*", "_hj*", "_uet*", "_clck", "_clsk", "sbjs_*", "tk_ai", "tk_or", "tk_lr", "tk_r3d", "tk_tc", "__stripe_mid", "__stripe_sid", "__utm*",
     "__hstc", "__hssc", "__hssrc", "hubspotutk", "_ttp", "_pin_unauth",
 ];
-/// The cookies that may make another page and say nothing of who somebody is: a cart, a language, what he answered to the question about cookies, the
-/// name in the form of a comment. The app makes the page of such a visitor, with the answers of the database that are kept for everybody.
-pub static NOBODYS_COOKIES: [&str; 18] = [
-    "woocommerce_*", "wp_woocommerce_session_*", "pll_language", "wp-wpml_*", "comment_author_*", "wordpress_test_cookie", "cookie_notice_accepted", "hu-consent", "cmplz_*", "cookieyes-consent", "cookielawinfo-*",
-    "viewed_cookie_policy", "CookieConsent", "OptanonConsent", "OptanonAlertBoxClosed", "borlabs-cookie", "real_cookie_banner*", "moove_gdpr_popup",
-];
 
 /// Whether a list of names, prefixes `name*` and suffixes `*name` has this one.
 pub fn has_name<'a>(mut list: impl Iterator<Item = &'a str>, name: &str) -> bool {

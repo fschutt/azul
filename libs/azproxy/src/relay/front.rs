@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 use super::{
     backend::{BindValue, RelayError},
     dialect::{self, Reading, Server, Translator},
-    everybody::Reader,
+    everybody::{Owner, Reader, Waited},
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
@@ -71,7 +71,7 @@ const LONG_TIME: Duration = Duration::from_secs(60);
 /// The memory of all long commands of a site at one time: one of the longest and some more.
 const MAX_HELD: usize = 128 * 1024 * 1024;
 /// How long a connection of the app may be silent between two commands.
-const SILENT_MOST: Duration = Duration::from_secs(600);
+pub(super) const SILENT_MOST: Duration = Duration::from_secs(600);
 /// How long after a connection failed an app that signs in needs one that answers ([`super::everybody::line_for`]).
 const DOUBT: Duration = Duration::from_secs(30);
 /// The shortest time a packet of the database may take from its first byte to its last, and the time the app has to take one.
@@ -977,7 +977,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     send(&mut out, seq, &ok_packet())?;
     stream.set_read_timeout(Some(SILENT_MOST))?;
     let Some(conn) = used.conn.as_mut() else { return Ok(()) };
-    let clean = commands(&mut input, &mut out, conn, &target, login, (shared, stream), None).unwrap_or(false);
+    let clean = commands(&mut input, &mut out, conn, &target, login, (shared, stream, None), None).unwrap_or(false);
     // The app is gone; its place is free once the connection is reset.
     if let Some(conn) = used.conn.take().filter(|conn| clean && !conn.is_dirty()) {
         target.rest(login, conn);
@@ -1011,7 +1011,11 @@ pub(super) enum Command {
 }
 
 /// Reads the next command. A long one takes its memory from `held`.
-pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, (shared, stream): (&Shared, &UnixStream), held: &mut Held<'_>) -> io::Result<Command> {
+pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, (shared, stream, owner): (&Shared, &UnixStream, Option<Owner<'_>>), held: &mut Held<'_>) -> io::Result<Command> {
+    match owner.map_or(Ok(Waited::Comes), |owner| owner.wait(input, stream))? {
+        Waited::Comes => {}
+        Waited::GivenUp => return Ok(Command::Left),
+    }
     let found = read_with(input, MAX_COMMAND, &mut |bytes| {
         // Until the next command nobody waits ten minutes for the rest of this one.
         stream.set_read_timeout(Some(LONG_TIME))?;
@@ -1044,7 +1048,7 @@ pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWrit
 
 /// Takes commands until the app leaves, `begun` before all others. Returns whether it left between two commands, so that the database connection
 /// can rest.
-pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream): (&Shared, &UnixStream), mut begun: Option<(u8, Vec<u8>)>) -> io::Result<bool> {
+pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream, owner): (&Shared, &UnixStream, Option<Owner<'_>>), mut begun: Option<(u8, Vec<u8>)>) -> io::Result<bool> {
     // One that is begun may have settings already, which a new connection would lack.
     let mut first = begun.is_none();
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
@@ -1056,7 +1060,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
         let mut held = Held::of(shared);
         let (last, message) = match begun.take() {
             Some(begun) => begun,
-            None => match next_command(input, out, (shared, stream), &mut held)? {
+            None => match next_command(input, out, (shared, stream, owner), &mut held)? {
                 Command::Is(last, message) => (last, message),
                 Command::Refused => continue,
                 Command::Left => return Ok(true),

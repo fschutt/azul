@@ -11,6 +11,7 @@ use std::{
 use azrun::http::{framing, percent_decode, Framing, Request};
 
 use crate::{
+    backstage::{backstage_of, Backstage},
     relay::route::{same_origin, Head},
     visitor::page::escaped,
 };
@@ -24,8 +25,6 @@ const MOST_TIME: Duration = Duration::from_secs(10);
 static SECRET: [&str; 20] = ["pass", "pwd", "kennwort", "secret", "card", "ccnum", "kredit", "cvc", "cvv", "iban", "account", "otp", "2fa", "mfa", "factor", "authcode", "smscode", "securitycode", "konto", "verif"];
 /// The same for whole words, which others hold too (`shipping`, `postcode`).
 static SECRET_WORDS: [&str; 5] = ["pin", "tan", "cc", "code", "pw"];
-/// The page where people sign in.
-static SIGN_IN: &str = "wp-login.php";
 
 /// What a visitor sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +69,15 @@ fn is_text(name: &str, value: &str) -> bool {
     value.trim().contains(char::is_whitespace) && !name.to_ascii_lowercase().contains("submit")
 }
 
+/// Whether the form goes to a page where people sign in. One whose address cannot be read may be.
+fn is_a_sign_in(target: &str) -> bool {
+    let path = percent_decode(target.split('?').next().unwrap_or(""));
+    path.is_none_or(|path| match backstage_of(&path) {
+        Some(Backstage::SignIn) => true,
+        Some(Backstage::Work | Backstage::Programs | Backstage::Setup) | None => false,
+    })
+}
+
 /// Reads the form of `request` from `body`. What is no form to show again is not read.
 pub fn read(request: &Request, is_secure: bool, body: &mut impl Read) -> Typed {
     let kind = header(request, "Content-Type").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
@@ -78,7 +86,7 @@ pub fn read(request: &Request, is_secure: bool, body: &mut impl Read) -> Typed {
         Ok(Framing::Fixed(length)) if (1..=MOST_BYTES).contains(&length) => length,
         Ok(Framing::Fixed(_) | Framing::None | Framing::Chunked) | Err(_) => return Typed::NotShown,
     };
-    if request.method != "POST" || kind != "application/x-www-form-urlencoded" || !header(request, "Expect").is_empty() || !same_origin(&head) || percent_decode(&request.target).is_none_or(|target| target.contains(SIGN_IN)) {
+    if request.method != "POST" || kind != "application/x-www-form-urlencoded" || !header(request, "Expect").is_empty() || !same_origin(&head) || is_a_sign_in(&request.target) {
         return Typed::NotShown;
     }
     let until = Instant::now() + MOST_TIME;

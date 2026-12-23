@@ -1,19 +1,26 @@
-//! Questions that are asked ahead, for a person who is signed in and whose database is far away.
+//! Questions that are asked ahead, for a person who may be signed in and whose database is far away.
 //!
 //! Such a person gets no kept answer ([`super`]): each question of a page goes to the database, one after the other, and with a way of 200 ms a page of
-//! the admin area takes ten seconds. So the proxy remembers which questions a page asked, and when the same person opens it again, it asks all of them
+//! the admin area of a WordPress takes ten seconds. So the proxy remembers which questions a page asked, and when the same person opens it again, it asks all of them
 //! at once as soon as the app is at its database ([`crate::relay::everybody`]). An answer is given to that one request, once, and soon after it was
 //! asked: it is what the database would have said to the request itself. A question that the page asks twice is asked twice, the second time after the
 //! first answer was given, so a page that waits for a change sees it. What the request writes takes the answers of those tables away, for itself too.
 //! They are asked again after the write where a server gives every connection what another one has written ([`Visit::wrote`]).
 //!
+//! A person is a name here: a digest of what his requests say of him ([`crate::peers::ahead`]). An app that gives him a new session with each answer
+//! gives him a new name, which belongs to the same person ([`Running::answered`]). Who somebody is decides which questions are asked ahead and nothing
+//! more: an answer is given only when the app asks that very question while it makes the page, so one who has the name of another sees nothing of him.
+//! What a stranger can do is to come under many names. So a name has a place only once a page answered it, a person who came once or twice takes no
+//! place from one who is known, and of many the ones from the address that holds most of the places go first.
+//!
 //! The list of questions holds personal values. It is in memory alone, for a person and a page, with a cap of size and age, and no log names a text.
 //! Only what [`super::judge`] calls a plain read is on it, and never a statement whose rows are counted for the next one.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{hash_map, BTreeSet, HashMap, HashSet, VecDeque},
+    net::{IpAddr, Ipv6Addr},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
@@ -22,14 +29,16 @@ use std::{
 use super::{Key, Question};
 use crate::sqlgate::resultcache::Tables;
 
-/// The most persons of a site, pages of a person, and questions of a page.
-const MOST_PERSONS: usize = 100;
+/// The most pages of a person, and questions of a page.
 const MOST_PAGES: usize = 30;
 const MOST_ASKS: usize = 1_000;
-/// The longest question, and the bytes of all lists of a site.
+/// The longest question, and the bytes of all lists of a person.
 const MOST_TEXT: usize = 8 * 1024;
-const MOST_BYTES: usize = 16 * 1024 * 1024;
 const MOST_OF_ONE: usize = 4 * 1024 * 1024;
+/// How many pages a person had from the app before he is known.
+const KNOWN_FROM: u32 = 3;
+/// The most names of a person. With a new one for each answer the older ones are of requests that were on their way at the same time.
+const MOST_NAMES: usize = 32;
 /// The bytes of all answers of a site that wait to be used.
 const MOST_HELD: usize = 64 * 1024 * 1024;
 /// How long a list is good for, and how long a path is not asked for ahead when its answers were not used.
@@ -37,6 +46,10 @@ const AGE: Duration = Duration::from_secs(4 * 3600);
 const POOR_FOR: Duration = Duration::from_secs(600);
 /// The most requests at a time that something is asked ahead for.
 const MOST_RUNNING: usize = 64;
+/// As many connections as these, kept open at once after their requests, are an app that keeps every connection for the next request; and how long
+/// nothing is asked ahead for it then.
+const MOST_KEPT: usize = 16;
+const KEPT_REST: Duration = Duration::from_secs(6 * 3600);
 /// The longest wait of a request for an answer that is on its way: then the app asks itself, this question and all others.
 const MOST_WAIT: Duration = Duration::from_secs(3);
 /// How long an answer is good for after it was asked. A page with twenty plugins runs for ten seconds and more, and WordPress itself reads its settings
@@ -73,7 +86,7 @@ struct Seen {
     count: u8,
 }
 
-struct Page {
+struct Listed {
     at: Instant,
     /// The path without its query: another post in the same editor asks much of the same.
     path: Key,
@@ -90,16 +103,80 @@ struct Use {
     rests: Option<Instant>,
 }
 
+/// Who a request is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Who {
+    /// A digest of what the request says of him.
+    pub name: Key,
+    /// The address he comes from.
+    pub from: IpAddr,
+}
+
+/// What an answer does to the name of the person whom it is for.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Names {
+    #[default]
+    Same,
+    /// His next request has this name.
+    Also(Key),
+    /// He signed out.
+    Ended,
+}
+
+/// Whether the app made the page.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    /// With a status of less than 400.
+    Made,
+    /// It refused or failed, or no answer came.
+    #[default]
+    NotMade,
+}
+
+/// How long a person is there. Each kind has its own places, so the new ones take none from the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    New,
+    Known,
+}
+
+impl Standing {
+    /// The most persons of a site, and the most bytes of their lists.
+    fn most(self) -> (usize, usize) {
+        match self {
+            Standing::New => (20, 4 * 1024 * 1024),
+            Standing::Known => (80, 12 * 1024 * 1024),
+        }
+    }
+}
+
+/// The part of an address that one line has: whoever has a line with IPv6 has all addresses of a /64.
+fn line_of(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V4(address) => IpAddr::V4(address),
+        IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from(u128::from(address) & !u128::from(u64::MAX))),
+    }
+}
+
 struct Person {
+    names: VecDeque<Key>,
+    from: IpAddr,
     last: Instant,
-    requests: u32,
-    pages: HashMap<Key, Page>,
+    /// How many pages the app made for him.
+    made: u32,
+    pages: HashMap<Key, Listed>,
     paths: HashMap<Key, Use>,
 }
 
 impl Person {
     fn bytes(&self) -> usize {
         self.pages.values().map(|page| page.bytes).sum()
+    }
+
+    fn standing(&self) -> Standing {
+        if self.made < KNOWN_FROM { Standing::New } else { Standing::Known }
     }
 
     /// Makes room for the newest page.
@@ -115,10 +192,78 @@ impl Person {
     }
 }
 
+/// The number of a person, which is never given again.
+type Place = u64;
+
 #[derive(Default)]
 struct Inner {
-    persons: HashMap<Key, Person>,
+    /// Whose a name is.
+    names: HashMap<Key, Place>,
+    persons: HashMap<Place, Person>,
+    next: Place,
     running: HashMap<String, Arc<Visit>>,
+    /// Until when no request gets a name, for the app keeps its connections.
+    rests: Option<Instant>,
+}
+
+impl Inner {
+    fn person(&self, name: &Key) -> Option<Place> {
+        self.names.get(name).copied()
+    }
+
+    /// Gives a person one more name, or says that he came with it again. A name that somebody else has stays his.
+    fn bind(&mut self, place: Place, name: Key) {
+        let Some(person) = self.persons.get_mut(&place) else { return };
+        match self.names.entry(name) {
+            hash_map::Entry::Vacant(free) => {
+                free.insert(place);
+            }
+            hash_map::Entry::Occupied(whose) if *whose.get() != place => return,
+            hash_map::Entry::Occupied(_) => person.names.retain(|one| *one != name),
+        }
+        person.names.push_back(name);
+        if person.names.len() > MOST_NAMES {
+            if let Some(oldest) = person.names.pop_front() {
+                self.names.remove(&oldest);
+            }
+        }
+    }
+
+    fn forget(&mut self, place: Place) {
+        if let Some(person) = self.persons.remove(&place) {
+            for name in &person.names {
+                self.names.remove(name);
+            }
+        }
+    }
+
+    /// Makes room: who did not come for long goes, and then of the new and of the known ones as many as there are too many.
+    fn tidy(&mut self) {
+        let gone: Vec<Place> = self.persons.iter().filter(|(_, person)| person.last.elapsed() > AGE).map(|(place, _)| *place).collect();
+        gone.into_iter().for_each(|place| self.forget(place));
+        for standing in [Standing::New, Standing::Known] {
+            while let Some(place) = self.one_too_many(standing) {
+                self.forget(place);
+            }
+        }
+    }
+
+    /// Who of these goes first, when they are too many: one from the line that holds more than half of the places or of the bytes, then the one who came
+    /// last the longest ago.
+    fn one_too_many(&self, standing: Standing) -> Option<Place> {
+        let (most, most_bytes) = standing.most();
+        let (mut count, mut bytes) = (0, 0);
+        let mut lines: HashMap<IpAddr, (usize, usize)> = HashMap::new();
+        for person in self.persons.values().filter(|person| person.standing() == standing) {
+            let (own, line) = (person.bytes(), lines.entry(person.from).or_default());
+            (count, bytes, line.0, line.1) = (count + 1, bytes + own, line.0 + 1, line.1 + own);
+        }
+        if count <= most && bytes <= most_bytes {
+            return None;
+        }
+        let crowds = |person: &Person| lines.get(&person.from).is_some_and(|line| line.0 * 2 > count || line.1 * 2 > bytes);
+        self.persons.iter().filter(|(_, person)| person.standing() == standing).min_by_key(|(_, person)| (!crowds(person), person.last)).map(|(place, _)| *place)
+    }
 }
 
 /// The lists of a site, and the requests that run.
@@ -129,6 +274,17 @@ pub struct Ahead {
     held: Arc<AtomicUsize>,
     asked: AtomicU64,
     used: AtomicU64,
+    /// The connections that are open after their requests.
+    kept: AtomicUsize,
+}
+
+/// A connection that the app keeps after its request, until this is dropped.
+pub struct Kept<'a>(&'a AtomicUsize);
+
+impl Drop for Kept<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Rows that wait to be used; they count until they are dropped.
@@ -175,6 +331,8 @@ struct State {
     asked: u32,
     left: u32,
     used: u32,
+    /// What the app answered to the request itself.
+    answer: (Page, Names),
 }
 
 impl State {
@@ -205,13 +363,16 @@ impl State {
 
 /// One request of a person.
 pub struct Visit {
-    who: Key,
+    who: Who,
+    /// His place when the request began. When it is gone at its end, he signed out meanwhile or had to go, and gets none for this request.
+    place: Option<Place>,
     page: Key,
     path: Key,
     good_for: Duration,
     held: Arc<AtomicUsize>,
     state: Mutex<State>,
     turned: Condvar,
+    ended: AtomicBool,
 }
 
 impl Visit {
@@ -230,6 +391,12 @@ impl Visit {
     #[must_use]
     pub fn is_over(&self) -> bool {
         self.lock().over
+    }
+
+    /// Whether the visitor has his answer, or left.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
     }
 
     /// Whether a question waits to be asked again since the last call.
@@ -370,6 +537,19 @@ impl Running {
     pub fn id(&self) -> &str {
         &self.id
     }
+
+    /// The head of the answer is there. A new name counts before the visitor has it, for his next request may come before this one ends.
+    pub fn answered(&self, page: Page, names: Names) {
+        let mut inner = self.answers.ahead.lock();
+        let Some(visit) = inner.running.get(&self.id).cloned() else { return };
+        visit.lock().answer = (page, names);
+        let Some(place) = visit.place.or_else(|| inner.person(&visit.who.name)) else { return };
+        match names {
+            Names::Same => {}
+            Names::Also(name) => inner.bind(place, name),
+            Names::Ended => inner.forget(place),
+        }
+    }
 }
 
 impl Drop for Running {
@@ -389,6 +569,17 @@ impl Ahead {
         self.lock().running.get(id).cloned()
     }
 
+    /// A connection is open after its request. A script that goes on when its visitor has left does that, one for each process of the app. An app that
+    /// keeps its connections for the next request does it each time, and no later request has the same name: it would hold one more for each, so its
+    /// questions are not asked ahead for a while.
+    #[must_use]
+    pub fn keeps(&self) -> Kept<'_> {
+        if self.kept.fetch_add(1, Ordering::Relaxed) + 1 >= MOST_KEPT {
+            self.lock().rests = Some(Instant::now() + KEPT_REST);
+        }
+        Kept(&self.kept)
+    }
+
     /// How many questions were asked ahead, and how many of them the apps asked.
     #[must_use]
     pub fn counts(&self) -> (u64, u64) {
@@ -398,7 +589,7 @@ impl Ahead {
     /// The questions for a page: the ones of the last time; of a page that is new, the ones of the last page at the same path; else the ones that more
     /// than one page of this person asks.
     fn list(person: &Person, page: &Key, path: &Key) -> Vec<Asked> {
-        let good = |page: &&Page| page.at.elapsed() < AGE;
+        let good = |page: &&Listed| page.at.elapsed() < AGE;
         if person.paths.get(path).and_then(|one| one.rests).is_some_and(|until| Instant::now() < until) {
             return Vec::new();
         }
@@ -415,38 +606,80 @@ impl Ahead {
     }
 
     /// A request of the person `who` for `page` begins, whose path alone is `path`: what it asked the last time is asked ahead when the app comes to its
-    /// database ([`Visit::begins`]). `changes`: it is no `GET`. `None` when too many run.
+    /// database ([`Visit::begins`]). `changes`: it is no `GET`. `None` when too many run, and for an app that keeps its connections ([`Ahead::keeps`]).
     #[must_use]
-    pub fn begin(answers: &Arc<super::Answers>, id: String, who: Key, page: Key, path: Key, changes: bool) -> Option<Running> {
+    pub fn begin(answers: &Arc<super::Answers>, id: String, who: Who, page: Key, path: Key, changes: bool) -> Option<Running> {
         let ahead = &answers.ahead;
         let mut inner = ahead.lock();
-        if inner.running.len() >= MOST_RUNNING {
+        if inner.running.len() >= MOST_RUNNING || inner.rests.is_some_and(|until| Instant::now() < until) {
             return None;
         }
-        let list: Vec<(Asked, u8)> = inner.persons.get(&who).map(|person| Ahead::list(person, &page, &path)).unwrap_or_default().into_iter().map(|one| (one, 0)).collect();
+        let place = inner.person(&who.name);
+        if let Some(place) = place {
+            inner.bind(place, who.name);
+        }
+        let person = place.and_then(|place| inner.persons.get(&place));
+        let list: Vec<(Asked, u8)> = person.map(|person| Ahead::list(person, &page, &path)).unwrap_or_default().into_iter().map(|one| (one, 0)).collect();
         let state = State { queue: (0..list.len()).collect(), list, ..State::default() };
-        let visit = Arc::new(Visit { who, page, path, good_for: if changes { GOOD_FOR_A_CHANGE } else { GOOD_FOR }, held: Arc::clone(&ahead.held), state: Mutex::new(state), turned: Condvar::new() });
+        let visit = Arc::new(Visit { who, place, page, path, good_for: if changes { GOOD_FOR_A_CHANGE } else { GOOD_FOR }, held: Arc::clone(&ahead.held), state: Mutex::new(state), turned: Condvar::new(), ended: AtomicBool::new(false) });
         inner.running.insert(id.clone(), visit);
         drop(inner);
         Some(Running { answers: Arc::clone(answers), id })
     }
 
+    /// The place of the person at the end of his request. He gets one for a page that the app made and asked the database for.
+    fn place(inner: &mut Inner, visit: &Visit, (page, names): (Page, Names), has_asked: bool) -> Option<Place> {
+        // Another request of his may have ended first.
+        let known = visit.place.or_else(|| inner.person(&visit.who.name));
+        let also = match names {
+            Names::Ended => {
+                if let Some(place) = known {
+                    inner.forget(place);
+                }
+                return None;
+            }
+            Names::Same => None,
+            Names::Also(name) => Some(name),
+        };
+        let place = match (known, page) {
+            (Some(place), Page::Made | Page::NotMade) => place,
+            (None, Page::Made) if has_asked => {
+                let place = inner.next;
+                inner.next += 1;
+                inner.persons.insert(place, Person { names: VecDeque::new(), from: line_of(visit.who.from), last: Instant::now(), made: 0, pages: HashMap::new(), paths: HashMap::new() });
+                inner.bind(place, visit.who.name);
+                place
+            }
+            (None, Page::Made | Page::NotMade) => return None,
+        };
+        if let Some(name) = also {
+            inner.bind(place, name);
+        }
+        Some(place)
+    }
+
     fn finish(&self, id: &str) {
         let mut inner = self.lock();
         let Some(visit) = inner.running.remove(id) else { return };
+        visit.ended.store(true, Ordering::Relaxed);
         let mut state = visit.lock();
         state.over = true;
         state.queue.clear();
         state.slots.clear();
-        let (seen, asked, used) = (std::mem::take(&mut state.seen), state.asked - state.left, state.used);
+        let (seen, asked, used, answer) = (std::mem::take(&mut state.seen), state.asked - state.left, state.used, state.answer);
         let seen: Vec<Asked> = seen.into_iter().map(|seen| seen.asked).collect();
         drop(state);
         visit.turned.notify_all();
         self.asked.fetch_add(u64::from(asked), Ordering::Relaxed);
         self.used.fetch_add(u64::from(used), Ordering::Relaxed);
         let now = Instant::now();
-        let person = inner.persons.entry(visit.who).or_insert_with(|| Person { last: now, requests: 0, pages: HashMap::new(), paths: HashMap::new() });
-        (person.last, person.requests) = (now, person.requests.saturating_add(1));
+        let place = Ahead::place(&mut inner, &visit, answer, !seen.is_empty());
+        let Some(person) = place.and_then(|place| inner.persons.get_mut(&place)) else { return };
+        person.last = now;
+        match answer.0 {
+            Page::Made => person.made = person.made.saturating_add(1),
+            Page::NotMade => {}
+        }
         if asked > 0 {
             let one = person.paths.entry(visit.path).or_insert(Use { at: now, poor: 0, rests: None });
             one.at = now;
@@ -457,15 +690,10 @@ impl Ahead {
         // Without a question it never got to its database: the list of before may be good the next time.
         if !seen.is_empty() {
             let bytes = seen.iter().map(|one| one.plain.question.text.len() + 200).sum();
-            person.pages.insert(visit.page, Page { at: now, path: visit.path, asks: seen, bytes });
+            person.pages.insert(visit.page, Listed { at: now, path: visit.path, asks: seen, bytes });
         }
         person.tidy();
-        // Who came once or twice goes first: a cookie that somebody makes up takes no room from the ones who work here.
-        while inner.persons.len() > MOST_PERSONS || inner.persons.values().map(Person::bytes).sum::<usize>() > MOST_BYTES || inner.persons.values().any(|person| person.last.elapsed() > AGE) {
-            let next = |person: &Person| (person.last.elapsed() <= AGE, person.requests.min(3), person.last);
-            let Some(oldest) = inner.persons.iter().min_by_key(|(_, person)| next(person)).map(|(key, _)| *key) else { break };
-            inner.persons.remove(&oldest);
-        }
+        inner.tidy();
     }
 }
 

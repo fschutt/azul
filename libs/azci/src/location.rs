@@ -205,7 +205,7 @@ fn kept_copy(keep: &Path, url: &str) -> Option<(String, Vec<u8>)> {
 /// Keeps `body` and its `tag` as the copy of `url` in `keep`: written beside it and renamed.
 fn keep_copy(keep: &Path, url: &str, tag: &str, body: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = keep.parent() {
-        fs::create_dir_all(parent)?;
+        crate::private::make_folder(parent)?;
     }
     let mut file = format!("{KEPT}\n{url}\n{tag}\n").into_bytes();
     file.extend_from_slice(body);
