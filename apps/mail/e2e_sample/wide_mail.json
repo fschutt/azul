@@ -1,0 +1,45 @@
+[
+  {
+    "name": "azmail_a_mail_wider_than_the_pane_scrolls_sideways",
+    "description": "The newsletter's table is wider than the reading pane: the pane scrolls it to the right, and the end of its lines can be read.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "click",
+        "text": "bulbs, frost and a sale"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azmail_mail_scroll .__azmail_paper"
+      },
+      {
+        "op": "scroll_node_by",
+        "selector": ".__azmail_mail_scroll",
+        "delta_x": 60,
+        "delta_y": 0
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_scroll",
+        "selector": ".__azmail_mail_scroll",
+        "x": 60,
+        "tolerance": 2
+      }
+    ]
+  }
+]
