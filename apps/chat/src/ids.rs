@@ -129,6 +129,7 @@ names! {
     THREAD_SIGNS = "thread-signs";
     THREAD_CLOSE = "thread-close";
     // ---- the screens that replace the conversation ----
+    MY_NAME = "my-name";
     NEW_SCREEN = "new-screen";
     NEW_KIND = "new-kind";
     NEW_NAME = "new-name";
