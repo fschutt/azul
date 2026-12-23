@@ -14317,6 +14317,41 @@ impl LayoutWindow {
                         })
                 })
             };
+            // The animation of the new state governs: a fade that only the old state declares ends with the next tick,
+            // on the value of the new state. (It ran on to the end the old state had named, and the picture stayed
+            // there. One that neither declares was brought along by a rebuild of the page and goes on.)
+            if new_state != old_state || moved_by_restyle {
+                let before = previous(CssPropertyType::Animation).or_else(|| {
+                    let nodes = result.styled_dom.node_data.as_container();
+                    let cache = &result.styled_dom.css_property_cache.ptr;
+                    cache.get_property(nodes.get(node)?, &node, &old_state, &CssPropertyType::Animation).cloned()
+                });
+                let before = match before {
+                    Some(CssProperty::Animation(v)) => v.get_property().cloned(),
+                    _ => None,
+                };
+                let declares = |anims: Option<&azul_css::props::basic::animation::StyleAnimationVec>, ty| {
+                    anims.is_some_and(|anims| declared_animation_for(anims, ty).is_some())
+                };
+                for fade in self.css_transitions.iter_mut().filter(|t| t.node == node && !t.keeps_target) {
+                    let ty = fade.prop_type;
+                    if declares(anims.as_ref(), ty) || !declares(before.as_ref(), ty) {
+                        continue;
+                    }
+                    // The value under the override of the fade.
+                    let shown = result.styled_dom.css_property_cache.ptr.get_user_override(&node, &ty).cloned();
+                    result.styled_dom.set_user_property_override_fast(&node, &[CssProperty::initial(ty)]);
+                    let cache = &result.styled_dom.css_property_cache.ptr;
+                    let nodes = result.styled_dom.node_data.as_container();
+                    let ends_on = nodes.get(node).and_then(|data| cache.get_property(data, &node, &new_state, &ty));
+                    let ends_on = ends_on.map_or_else(|| CssProperty::auto(ty), Clone::clone);
+                    fade.to = ends_on.resolve_system_colors(cache.dynamic_context.as_deref());
+                    (fade.delay_s, fade.duration_s) = (0.0, 0.0);
+                    if let Some(shown) = shown {
+                        result.styled_dom.set_user_property_override_fast(&node, &[shown]);
+                    }
+                }
+            }
             let Some(anims) = anims else {
                 continue;
             };
@@ -23217,6 +23252,8 @@ impl LayoutWindow {
                 azul_css::props::basic::color::ColorU,
                 solver3::display_list::PaintColorSlot,
             )> = Vec::new();
+            // The nodes whose fade ended in this step and wrote its steps into their style rows.
+            let mut handed_back: Vec<NodeId> = Vec::new();
             // (node, the layers the list shows, the frame's layers): the
             // background fades patched layer by layer, after the loop like
             // the colours.
@@ -23371,6 +23408,9 @@ impl LayoutWindow {
                                         );
                                     }
                                 }
+                                if tr.t >= 1.0 && !tr.keeps_target {
+                                    handed_back.push(tr.node);
+                                }
                                 gpu_values_moved = true;
                                 continue;
                             }
@@ -23481,6 +23521,9 @@ impl LayoutWindow {
                         // (a caret blink, a relayout) or after it paints the
                         // colour on screen, not the last full restyle's.
                         patch_compact_border_color(&mut result.styled_dom, tr.node, slot, to_c);
+                        if tr.t >= 1.0 && !tr.keeps_target {
+                            handed_back.push(tr.node);
+                        }
                         if from_c != to_c {
                             patch_jobs.push((tr.node, from_c, to_c, slot));
                             tr.last_color = Some(to_c);
@@ -23635,9 +23678,14 @@ impl LayoutWindow {
                             .get_css_property_cache_mut()
                             .invalidate_resolved_font_sizes();
                     }
-                } else if compact_patched {
-                    let cache = result.styled_dom.get_css_property_cache_mut();
-                    cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+                } else {
+                    // A node's row is the one it has at rest, and the last step wrote the end of the fade into it:
+                    // a card that faded into its hover colour kept it when the pointer went on.
+                    result.styled_dom.hand_rows_back_to_the_cascade(&handed_back);
+                    if compact_patched {
+                        let cache = result.styled_dom.get_css_property_cache_mut();
+                        cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+                    }
                 }
             }
             if !patch_jobs.is_empty() || !layer_jobs.is_empty() || !bind_jobs.is_empty() {

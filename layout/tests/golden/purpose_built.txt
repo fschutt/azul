@@ -810,79 +810,84 @@ n96 p95 d96 Inline @3,335 -x- ic=31.203125/222.60938
   dl34 HitTestArea 30.90625,87 25.90625x16
   dl35 Text 20.90625,89 45.90625x12 glyphs=1 fs=12
   dl36 HitTestArea 32.90625,89.40625 6x12
-  dl37 Border 299,107.5 1x17
-  dl38 Border 44.671875,107 255.32813x1
-  dl39 Border 44.671875,124 255.32813x1
-  dl40 HitTestArea 1.5,107.5 44.671875x17
-  dl41 Text -8,110 63.671875x12 glyphs=2 fs=12
-  dl42 HitTestArea 4,110.40625 12x12
-  dl43 HitTestArea 46.171875,107.5 253.32813x17
-  dl44 Text 36.671875,109 273.32813x14 glyphs=17 fs=12
-  dl45 HitTestArea 48.671875,110.40625 92.40625x12
-  dl46 HitTestArea 2,128 60x14
-  dl47 Text -9,129 82x12 glyphs=5 fs=12
-  dl48 HitTestArea 3,129.40625 26.40625x12
-  dl49 HitTestArea 64,128 174x14
-  dl50 Text 53,129 196x12 glyphs=22 fs=12
-  dl51 HitTestArea 65,129.40625 108.59375x12
-  dl52 HitTestArea 12,154 8x14
-  dl53 Text 1,155 30x12 glyphs=1 fs=12
-  dl54 HitTestArea 13,155.40625 6x12
-  dl55 HitTestArea 0,224 40.8125x12
-  dl56 Text -12,224 64.8125x12 glyphs=6 fs=12
-  dl57 HitTestArea 0,224.40625 40.796875x12
-  dl58 HitTestArea 2,180 14x42
-  dl59 Text -9,181 36x40 glyphs=2 fs=12
-  dl60 HitTestArea 3,209.40625 12x12
-  dl61 HitTestArea 18,180 18.8125x42
-  dl62 Text 7,181 40.8125x40 glyphs=2 fs=12
-  dl63 HitTestArea 19,195.40625 16.796875x12
-  dl64 HitTestArea 38.8125,180 8x42
-  dl65 Text 27.8125,181 30x40 glyphs=1 fs=12
-  dl66 Text 27.8125,181 30x40 glyphs=1 fs=12
-  dl67 HitTestArea 39.8125,189.40625 6x12
-  dl68 HitTestArea 39.8125,201.40625 6x12
-  dl69 HitTestArea 48.8125,180 16x42
-  dl70 Text 29.8125,181 54x40 glyphs=2 fs=20
-  dl71 HitTestArea 49.8125,181 14x20
-  dl72 HitTestArea 0,236 55.40625x20
-  dl73 Text -8,240 71.40625x12 glyphs=9 fs=12
-  dl74 HitTestArea 4,240.40625 47.40625x12
-  dl75 HitTestArea 5,261 38x14
-  dl76 Text -6,262 60x12 glyphs=6 fs=12
-  dl77 HitTestArea 6,262.40625 36x12
-  dl78 HitTestArea 48,258 32x20
-  dl79 Text 37,259 54x18 glyphs=5 fs=12
-  dl80 HitTestArea 49,262.40625 30x12
-  dl81 HitTestArea 0,280 210x20
-  dl82 Text -8,284 226x12 glyphs=6 fs=12
-  dl83 HitTestArea 88.796875,284.40625 32.40625x12
-  dl84 HitTestArea 210,280 90x20
-  dl85 Text 202,284 106x12 glyphs=6 fs=12
-  dl86 HitTestArea 214,284.40625 32.40625x12
-  dl87 HitTestArea 27.40625,300 27.40625x14
-  dl88 Text 18.40625,301 47.40625x12 glyphs=5 fs=12
-  dl89 HitTestArea 30.40625,301.40625 23.40625x12
-  dl90 HitTestArea 0,300 27.40625x14
-  dl91 Text -11,301 47.40625x12 glyphs=5 fs=12
-  dl92 HitTestArea 1,301.40625 23.40625x12
-  dl93 HitTestArea 52.8125,316 26x14
-  dl94 Text 41.8125,317 48x12 glyphs=4 fs=12
-  dl95 HitTestArea 53.8125,317.40625 24x12
-  dl96 HitTestArea 2,334 46x74
-  dl97 Text -9,335 68x72 glyphs=6 fs=12
-  dl98 Text -9,335 68x72 glyphs=9 fs=12
-  dl99 Text -9,335 68x72 glyphs=7 fs=12
-  dl100 Text -9,335 68x72 glyphs=5 fs=12
-  dl101 Text -9,335 68x72 glyphs=8 fs=12
-  dl102 Text -9,335 68x72 glyphs=5 fs=12
-  dl103 HitTestArea 3,335.40625 33x12
-  dl104 HitTestArea 3,347.40625 40.203125x12
-  dl105 HitTestArea 3,359.40625 35.40625x12
-  dl106 HitTestArea 3,371.40625 31.203125x12
-  dl107 HitTestArea 3,383.40625 41.40625x12
-  dl108 HitTestArea 3,395.40625 26.40625x12
-  dl109 PopStackingContext
+  dl37 Rect 0,107.5 3x17
+  dl38 Rect 44.671875,107.5 3x17
+  dl39 Border 299,107.5 1x17
+  dl40 Rect 0,106 47.671875x3
+  dl41 Border 44.671875,107 255.32813x1
+  dl42 Rect 0,123 47.671875x3
+  dl43 Border 44.671875,124 255.32813x1
+  dl44 HitTestArea 1.5,107.5 44.671875x17
+  dl45 Text -8,110 63.671875x12 glyphs=2 fs=12
+  dl46 HitTestArea 4,110.40625 12x12
+  dl47 HitTestArea 46.171875,107.5 253.32813x17
+  dl48 Text 36.671875,109 273.32813x14 glyphs=17 fs=12
+  dl49 HitTestArea 48.671875,110.40625 92.40625x12
+  dl50 HitTestArea 2,128 60x14
+  dl51 Text -9,129 82x12 glyphs=5 fs=12
+  dl52 HitTestArea 3,129.40625 26.40625x12
+  dl53 HitTestArea 64,128 174x14
+  dl54 Text 53,129 196x12 glyphs=22 fs=12
+  dl55 HitTestArea 65,129.40625 108.59375x12
+  dl56 HitTestArea 12,154 8x14
+  dl57 Text 1,155 30x12 glyphs=1 fs=12
+  dl58 HitTestArea 13,155.40625 6x12
+  dl59 HitTestArea 0,224 40.8125x12
+  dl60 Text -12,224 64.8125x12 glyphs=6 fs=12
+  dl61 HitTestArea 0,224.40625 40.796875x12
+  dl62 HitTestArea 2,180 14x42
+  dl63 Text -9,181 36x40 glyphs=2 fs=12
+  dl64 HitTestArea 3,209.40625 12x12
+  dl65 HitTestArea 18,180 18.8125x42
+  dl66 Text 7,181 40.8125x40 glyphs=2 fs=12
+  dl67 HitTestArea 19,195.40625 16.796875x12
+  dl68 HitTestArea 38.8125,180 8x42
+  dl69 Text 27.8125,181 30x40 glyphs=1 fs=12
+  dl70 Text 27.8125,181 30x40 glyphs=1 fs=12
+  dl71 HitTestArea 39.8125,189.40625 6x12
+  dl72 HitTestArea 39.8125,201.40625 6x12
+  dl73 HitTestArea 48.8125,180 16x42
+  dl74 Text 29.8125,181 54x40 glyphs=2 fs=20
+  dl75 HitTestArea 49.8125,181 14x20
+  dl76 HitTestArea 0,236 55.40625x20
+  dl77 Text -8,240 71.40625x12 glyphs=9 fs=12
+  dl78 HitTestArea 4,240.40625 47.40625x12
+  dl79 HitTestArea 5,261 38x14
+  dl80 Text -6,262 60x12 glyphs=6 fs=12
+  dl81 HitTestArea 6,262.40625 36x12
+  dl82 HitTestArea 48,258 32x20
+  dl83 Text 37,259 54x18 glyphs=5 fs=12
+  dl84 HitTestArea 49,262.40625 30x12
+  dl85 HitTestArea 0,280 210x20
+  dl86 Text -8,284 226x12 glyphs=6 fs=12
+  dl87 HitTestArea 88.796875,284.40625 32.40625x12
+  dl88 HitTestArea 210,280 90x20
+  dl89 Text 202,284 106x12 glyphs=6 fs=12
+  dl90 HitTestArea 214,284.40625 32.40625x12
+  dl91 Rect 25.40625,300 4x14
+  dl92 HitTestArea 27.40625,300 27.40625x14
+  dl93 Text 18.40625,301 47.40625x12 glyphs=5 fs=12
+  dl94 HitTestArea 30.40625,301.40625 23.40625x12
+  dl95 HitTestArea 0,300 27.40625x14
+  dl96 Text -11,301 47.40625x12 glyphs=5 fs=12
+  dl97 HitTestArea 1,301.40625 23.40625x12
+  dl98 HitTestArea 52.8125,316 26x14
+  dl99 Text 41.8125,317 48x12 glyphs=4 fs=12
+  dl100 HitTestArea 53.8125,317.40625 24x12
+  dl101 HitTestArea 2,334 46x74
+  dl102 Text -9,335 68x72 glyphs=6 fs=12
+  dl103 Text -9,335 68x72 glyphs=9 fs=12
+  dl104 Text -9,335 68x72 glyphs=7 fs=12
+  dl105 Text -9,335 68x72 glyphs=5 fs=12
+  dl106 Text -9,335 68x72 glyphs=8 fs=12
+  dl107 Text -9,335 68x72 glyphs=5 fs=12
+  dl108 HitTestArea 3,335.40625 33x12
+  dl109 HitTestArea 3,347.40625 40.203125x12
+  dl110 HitTestArea 3,359.40625 35.40625x12
+  dl111 HitTestArea 3,371.40625 31.203125x12
+  dl112 HitTestArea 3,383.40625 41.40625x12
+  dl113 HitTestArea 3,395.40625 26.40625x12
+  dl114 PopStackingContext
 === flex
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x376 ov=800x376 bl=293 ic=500/500
