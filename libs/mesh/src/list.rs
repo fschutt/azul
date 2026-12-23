@@ -677,7 +677,7 @@ fn news_of(held: &List, newer: &List) -> News {
     }
 }
 
-/// Judges the text `offered` (one signed list, or a newer one with older ones behind it) against what is known. The one place that decides which list holds.
+/// Judges the text `offered` (one signed list, or the newest one with older ones behind it) against what is known. The one place that decides which list holds.
 ///
 /// # Errors
 ///
@@ -726,9 +726,9 @@ pub fn judge(held: Option<&Known>, offered: &str, network: &str, owner: &VerifyK
         });
     }
     let Some(known) = known else { return Err(Wrong::NoEnd.into()) };
-    // What the other one knows is what it gave.
-    theirs.sort_by_key(|signed| signed.list.serial);
-    let theirs = theirs.pop().map(|newest| Known::of(newest, theirs));
+    // What the other one knows is what it gave, its newest list first.
+    let mut theirs = theirs.into_iter();
+    let theirs = theirs.next().map(|newest| Known::of(newest, theirs.collect()));
     let (own, stand) = (known.stand(), Stand::of(theirs.as_ref()));
     if news == News::Same && stand != own {
         if theirs.is_some_and(|theirs| theirs.newest.list.serial == own.serial && theirs.newest.list != known.newest.list) {

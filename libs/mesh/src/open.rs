@@ -170,8 +170,8 @@ where
     let asks = Arc::clone(kept);
     let question = spawn_blocking(move || asks.question()).await.map_err(ended)?;
     let first = take(ask(question).await).await.map_err(ended)??;
-    if let Next::Give(list) = first.next {
-        take(ask(list).await).await.map_err(ended)??;
+    if let Next::Ask(more) = first.next {
+        take(ask(more).await).await.map_err(ended)??;
     }
     Ok(first.news)
 }
@@ -188,7 +188,8 @@ where
     let mut asked = JoinSet::new();
     for server in servers.into_iter().filter(|server| server.id != *own) {
         let (kept, ask) = (Arc::clone(kept), ask.clone());
-        asked.spawn(async move { compare(&kept, &server.id, |words| ask(&server, words)).await.is_ok() });
+        let id = server.id;
+        asked.spawn(async move { compare(&kept, &id, move |words| ask(&server, words)).await.is_ok() });
     }
     let (count, mut answered, end) = (asked.len(), 0, tokio::time::Instant::now() + BEGIN_TIME);
     while let Ok(Some(ended)) = tokio::time::timeout_at(end, asked.join_next()).await {

@@ -104,7 +104,7 @@ fn a_damaged_file_is_trouble_and_never_no_list() {
     let good = Known::alone(signed(list(3, &[server("a", id(1))]), &secret));
     let newer = Known::alone(signed(List { before: vec![good.list().digest()], ..list(4, &[]) }, &secret));
     let text = good.text();
-    for (number, content) in [String::new(), text[..text.len() / 2].to_string(), text.replace("serial 3", "serial 1"), "x".repeat(MOST_KNOWN_BYTES * 2)].into_iter().enumerate() {
+    for (number, content) in [String::new(), text[..text.len() / 2].to_string(), text.replace("serial 3", "serial 9"), "x".repeat(MOST_KNOWN_BYTES * 2)].into_iter().enumerate() {
         let path = folder.path().join(format!("servers{number}"));
         let kept = Kept::new(&path, "main", public.clone());
         kept.offer(&text).unwrap();
@@ -209,6 +209,9 @@ fn a_folder_that_others_can_open_or_write_to_is_said_and_not_used() {
     rights(folder.path(), 0o750);
     drop(kept.question());
     assert!(matches!(kept.held(), Held::List(_)));
+    rights(folder.path(), 0o755);
+    drop(kept.question());
+    assert!(matches!(kept.held(), Held::NotStored(..)), "it is seen at the next turn, not only when a new list comes");
 }
 
 /// A disk that fails for a moment: the new list is read as soon as it can be, although the file is the same one.
@@ -257,8 +260,8 @@ fn a_server_asks_for_a_newer_list_and_gives_its_own_to_one_that_is_behind() {
     let both = [server("one", one.1), server("two", two.1), server("three", id(3))];
     let ask = |asks: &(Kept, Id), has: &(Kept, Id)| {
         let first = asks.0.take(&has.1, reply(has.0.answer(&asks.1, &asks.0.question()).unwrap()))?;
-        if let Next::Give(list) = &first.next {
-            assert_eq!(asks.0.take(&has.1, reply(has.0.answer(&asks.1, list).unwrap()))?.next, Next::Nothing);
+        if let Next::Ask(more) = &first.next {
+            assert_eq!(asks.0.take(&has.1, reply(has.0.answer(&asks.1, more).unwrap()))?.next, Next::Nothing);
         }
         Ok::<News, Arc<NotCompared>>(first.news)
     };

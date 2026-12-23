@@ -148,8 +148,9 @@ pub struct Compared {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     Nothing,
-    /// It does not know all that is known here, so whoever was taken out may still be let in there. This question gives it, and [`Kept::take`] gets the answer.
-    Give(Vec<u8>),
+    /// Put this question to it as well, and give the answer to [`Kept::take`]. It gives what is known here to a server that does not know all of it, where whoever
+    /// was taken out may still be let in; or it says that the list of that server was taken.
+    Ask(Vec<u8>),
 }
 
 /// How another server stands to the list that is held here.
@@ -625,9 +626,15 @@ impl Kept {
                 // drop: what came of it is in `held`
                 drop(self.offer(&known.text()));
             }
+            // Somebody may have opened the folder since: it is read again, and that is said.
+            Held::List(_) if self.look_at_folder().is_err() => lock(&self.last).stamp = None,
             Held::List(_) | Held::NoFile | Held::NotRead(_) => {}
         }
-        format!("{WORD} {}", Stand::of(self.held().as_known()).text()).into_bytes()
+        Kept::ask(Stand::of(self.held().as_known()))
+    }
+
+    fn ask(stand: Stand) -> Vec<u8> {
+        format!("{WORD} {}", stand.text()).into_bytes()
     }
 
     /// The same question together with what is known here.
@@ -640,7 +647,11 @@ impl Kept {
     fn note(&self, from: &Id, said: Said) {
         let held = self.held();
         let mut others = lock(&self.others);
-        others.is_confirmed |= matches!(said, Said::Stand(_) | Said::Number(_));
+        others.is_confirmed |= match &said {
+            Said::Stand(stand) => *stand != Stand::NONE,
+            Said::Number(_) => true,
+            Said::NotKnown(_) => false,
+        };
         others.said.insert(*from, said);
         others.said.retain(|id, _| held.member(id) == Member::Yes);
     }
@@ -674,7 +685,7 @@ impl Kept {
         })
     }
 
-    /// Takes what came of [`Kept::question`] or [`Next::Give`] to the server `from`, also when nothing did: [`Kept::rows`] knows it from here.
+    /// Takes what came of [`Kept::question`] or [`Next::Ask`] to the server `from`, also when nothing did: [`Kept::rows`] knows it from here.
     ///
     /// # Errors
     ///
@@ -697,7 +708,8 @@ impl Kept {
             Ok((news, theirs)) => {
                 self.note(from, Said::Stand(theirs));
                 let next = match self.held().as_known() {
-                    Some(known) if theirs != Stand::NONE && theirs != known.stand() && theirs.serial <= known.stand().serial => Next::Give(Kept::give(known)),
+                    Some(known) if theirs != Stand::NONE && theirs != known.stand() && theirs.serial <= known.stand().serial => Next::Ask(Kept::give(known)),
+                    Some(known) if news != News::Same => Next::Ask(Kept::ask(known.stand())),
                     Some(_) | None => Next::Nothing,
                 };
                 Ok(Compared { news, next })

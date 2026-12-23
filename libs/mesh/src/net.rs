@@ -41,8 +41,8 @@ struct Roster {
 fn compare(me: &Me, kept: &Kept, peer: &Arc<Peer>) -> Result<News, Arc<NotCompared>> {
     let ask = |words: &[u8]| kept.take(&peer.id, peer.ask(me, &Question { words, most: MOST_ANSWER, wait: SHORT, may_repeat: true }));
     let first = ask(&kept.question())?;
-    if let Next::Give(list) = &first.next {
-        ask(list)?;
+    if let Next::Ask(more) = &first.next {
+        ask(more)?;
     }
     Ok(first.news)
 }
