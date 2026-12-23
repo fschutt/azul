@@ -59,6 +59,10 @@ fn keep_marker() {
 /// table ([`Profile::Production`]) reads it from here.
 pub const TOKEN_SERVER: &str = "https://token.azlin.io";
 
+/// The live meetings service of AzMeet, AzChat and AzCalendar, which the profile table reads from here. Unlike the token server it is a
+/// setting: a company names its own, and `off` takes it out.
+pub const MEETINGS_SERVICE: &str = "https://meet.azlin.io";
+
 /// The keys Azlin signs its price ladder with: `(generation, base64 Ed25519 public key)`, the
 /// current one and, during a change, the next. The apps show a price of Azlin only when one of
 /// them signed it.

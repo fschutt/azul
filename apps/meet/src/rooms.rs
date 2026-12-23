@@ -442,16 +442,30 @@ pub fn normalize_server(input: &str) -> Option<String> {
     Some(s.to_string())
 }
 
+/// The word that takes the meetings service out: none is used, whatever is built in or configured.
+pub const SERVER_OFF: &str = "off";
+
+/// Whether `value` is [`SERVER_OFF`].
+fn is_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case(SERVER_OFF))
+}
+
 /// The meeting server the settings' field shows at start, and where it came from: the one
 /// saved last time, else `AZMEET_WORKER`, else `built_in`, else none ([`ServerSource::Unset`],
-/// an empty address). A candidate that is no meeting server address is passed over.
+/// an empty address). A candidate that is no meeting server address is passed over; [`SERVER_OFF`] ends the search with none.
 pub fn server_prefill(
     saved: Option<&str>,
     env: Option<&str>,
     built_in: &str,
 ) -> (String, ServerSource) {
+    if is_off(saved) {
+        return (String::new(), ServerSource::Unset);
+    }
     if let Some(server) = saved.and_then(normalize_server) {
         return (server, ServerSource::Saved);
+    }
+    if is_off(env) {
+        return (String::new(), ServerSource::Unset);
     }
     if let Some(server) = env.and_then(normalize_server) {
         return (server, ServerSource::Environment);
@@ -471,6 +485,9 @@ pub fn server_choice(
     env: Option<&str>,
     built_in: &str,
 ) -> (String, ServerSource) {
+    if is_off(flag) {
+        return (String::new(), ServerSource::Unset);
+    }
     match flag.and_then(normalize_server) {
         Some(server) => (server, ServerSource::CommandLine),
         None => server_prefill(saved, env, built_in),
@@ -949,6 +966,16 @@ mod tests {
             (String::new(), ServerSource::Unset),
             "no address anywhere: none is guessed"
         );
+    }
+
+    #[test]
+    fn off_takes_the_server_out_and_what_is_said_closer_to_the_person_wins() {
+        let none = (String::new(), ServerSource::Unset);
+        let env = Some("https://meet.example.com");
+        assert_eq!(server_prefill(Some("off"), env, "https://built.in"), none);
+        assert_eq!(server_prefill(None, Some(" OFF "), "https://built.in"), none);
+        assert_eq!(server_choice(Some("off"), env, env, "https://built.in"), none);
+        assert_eq!(server_prefill(env, Some("off"), "").1, ServerSource::Saved);
     }
 
     #[test]
