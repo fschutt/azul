@@ -19,6 +19,9 @@ fn only_the_settings_that_changed_are_sent() {
     st.set(AdvField::Columns, "password , pin");
     let Some(AdvCall::Settings(words)) = update(&mut st, AdvAct::SaveSettings, true).unwrap() else { panic!() };
     assert_eq!(words, ["max_running=12", "secret_columns=password,pin"]);
+    update(&mut st, AdvAct::OnlyOurs, true).unwrap();
+    let Some(AdvCall::Settings(words)) = update(&mut st, AdvAct::SaveSettings, true).unwrap() else { panic!() };
+    assert_eq!(words.last().unwrap(), "only_our_writes=on");
     st.set(AdvField::Setting(0), "9999");
     assert_eq!(update(&mut st, AdvAct::SaveSettings, true).unwrap_err().key, "azworkspace-advdb-range");
 }
