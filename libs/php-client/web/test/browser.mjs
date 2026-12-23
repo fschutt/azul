@@ -16,7 +16,18 @@ function Channel() {
   ports.push(channel.port1, channel.port2);
   return channel;
 }
-export const closePorts = () => ports.splice(0).forEach((port) => port.close());
+const timers = [];
+/** What a worker waits for. It ends with the tests: a browser stops a worker with everything that it waits for. */
+function wait(work, ms, ...rest) {
+  const timer = setTimeout(work, ms, ...rest);
+  timers.push(timer);
+  return timer;
+}
+/** Ends everything that Node would wait for after the last test. */
+export const closeAll = () => {
+  ports.splice(0).forEach((port) => port.close());
+  timers.splice(0).forEach(clearTimeout);
+};
 
 class Cache {
   constructor(browser) {
@@ -124,7 +135,7 @@ export class Browser {
         matchAll: async ({ includeUncontrolled } = {}) => this.tabs.filter((tab) => tab.open && (tab.controlled || includeUncontrolled)).map((tab) => tab.client),
       },
     };
-    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: this.crypto, setTimeout: (work, ms, ...rest) => setTimeout(work, ms / this.faster, ...rest), clearTimeout, AbortController, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON, Date: { now: () => Date.now() + this.later } });
+    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: this.crypto, setTimeout: (work, ms, ...rest) => wait(work, ms / this.faster, ...rest), clearTimeout, AbortController, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON, Date: { now: () => Date.now() + this.later } });
     vm.runInContext(text, worker.context);
     return worker;
   }
