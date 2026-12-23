@@ -160,7 +160,7 @@ impl Member {
         if words.next() != Some("link") {
             return Err(malformed(format!("the line of {name} has \"link HEX\" after the id")));
         }
-        let link = azlin_mesh::Id::parse(words.next().unwrap_or_default()).ok_or_else(|| malformed(format!("the link id of {name} is 96 lower case hexadecimal digits")))?;
+        let link = words.next().and_then(azlin_mesh::Id::parse).ok_or_else(|| malformed(format!("the link id of {name} is 96 lower case hexadecimal digits")))?;
         let mut member = Member { name: name.to_string(), id: id.to_string(), link, addresses: Vec::new(), place: None, port: None };
         let mut place: Option<&str> = None;
         while let Some(key) = words.next() {

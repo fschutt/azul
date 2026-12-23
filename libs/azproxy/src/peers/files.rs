@@ -403,7 +403,7 @@ impl Files {
         };
         let told: Vec<Arc<Peer>> = hub.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
-            // One that does not take them now finds them at its next comparison.
+            // drop: one that does not take them now finds them at its next comparison
             let _ = peer.ask(hub.me(), &word, 1024, WRITE_TIME);
         };
         thread::scope(|scope| {
