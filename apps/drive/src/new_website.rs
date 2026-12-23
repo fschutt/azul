@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use azlin_sdt::{
     parts::{self, Known, Part},
-    starters::{self, Group, Starter},
+    starters::{self, Group, Starter, STARTERS},
     SdtError,
 };
 use azul::{
@@ -24,6 +24,7 @@ use azul_appkit::l10n::{self, t, t_args, Arg, Phrase, Text};
 use azul_storage::{CallLimits, Drive, DriveError, HttpCall, ListRequest, Method, Precondition, Transport};
 
 use crate::{
+    browse::Place,
     fileops, hot_row, key,
     l10n::drive_error_text,
     look,
@@ -208,6 +209,23 @@ impl Dialog {
 
     fn chosen(&self) -> Option<&'static Starter> {
         self.shown().get(self.hot).copied()
+    }
+
+    /// The window as a scene gives it. A scene has no words: the row is found in the whole list.
+    ///
+    /// # Errors
+    ///
+    /// Why the scene cannot be: no folder is open, or no row has that id.
+    pub(crate) fn of_scene(place: &Place, starter: &str, name: &str) -> Result<Dialog, String> {
+        let Place::Folder { drive, prefix } = place else { return Err("a new website needs an open folder".to_string()) };
+        let hot = STARTERS.iter().position(|one| one.id() == starter).ok_or_else(|| format!("nothing in the list has the id \"{starter}\""))?;
+        Ok(Dialog { drive_id: drive.clone(), folder: prefix.clone(), place: key::last_segment(prefix).to_string(), query: String::new(), hot, name: name.to_string(), stage: Stage::Choosing, error: Text::default() })
+    }
+
+    /// The id of the chosen row, and the name, for a scene. A window with a search in it is none.
+    pub(crate) fn scene(&self) -> Option<(String, String)> {
+        let starter = STARTERS.get(self.hot).filter(|_| self.query.is_empty())?;
+        Some((starter.id().to_string(), self.name.clone()))
     }
 
     /// Another search: the chosen row stays when it still fits, else the first one is chosen.
