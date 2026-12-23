@@ -34,9 +34,8 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import release_check  # noqa: E402  (next to this file, from any working folder)
 
-# Self-referential metadata rows that live in the `tools` table but are not listed
-# inside `azlin-tools-list` itself.
-SELF_ROWS = frozenset({"azci-install", "azlin-tools-list"})
+# Programs whose files are named by a signed manifest of their own (`<name>-install`), and which no azci takes by the list.
+MANIFEST_PROGRAMS = frozenset({"azproxy"})
 # Native release binaries uploaded by server-tools.yml rather than tools-store.yml
 # (present in live /v1/index.json, absent from repo store-held.json).
 RELEASE_BINARIES = frozenset({"azci", "azlin-verify"})
@@ -46,6 +45,13 @@ ARTIFACT_KEY = ("module", "engine", "patch_set", "compiler", "settings", "target
 Artifacts = dict[tuple[str, ...], str]
 # The target of a line that says a tool was withdrawn begins with this (libs/azci/src/tools_list.rs).
 WITHDRAWN = "withdrawn/"
+
+
+def off_the_list(name: str, target: str) -> bool:
+    """A row that holds a signed text of its own (is_signed_text in libs/azci/src/tools_list.rs), or a program that such a text names."""
+    if name == "azlin-tools-list":
+        return target in ("list", "list.sig")
+    return name in MANIFEST_PROGRAMS or (name.endswith("-install") and target in ("manifest", "manifest.sig"))
 
 
 def read_source(target: str, timeout: int = 15) -> bytes:
@@ -77,7 +83,7 @@ def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[st
                 continue
             if key[0] == "tools" and len(key) >= 4:
                 name, version, target = str(key[1]), str(key[2]), str(key[3])
-                if name in SELF_ROWS:
+                if off_the_list(name, target):
                     continue
                 tools[(name, version, target)] = str(obj.get("digest", ""))
             elif key[0] == "artifacts":
@@ -92,7 +98,7 @@ def parse_index_tools_and_artifacts(data: dict[str, Any]) -> tuple[dict[tuple[st
             name = str(row.get("name", ""))
             version = str(row.get("version", ""))
             target = str(row.get("target", ""))
-            if name in SELF_ROWS:
+            if off_the_list(name, target):
                 continue
             tools[(name, version, target)] = str(row.get("digest", ""))
         tables = data.get("tables") or {}
