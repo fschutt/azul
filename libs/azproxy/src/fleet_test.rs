@@ -252,6 +252,14 @@ fn a_server_that_leaves_is_in_no_network_and_may_come_back_with_a_new_key() {
     }
     assert!(matches!(renew("two"), proxylist::Renewed::Signed(done) if done.failed.is_empty() && done.list.members.len() == 2));
     assert_eq!(servers.held("one").unwrap(), (2, vec!["one".to_string(), "two".to_string()]));
+    // the list of this computer is gone as well: nobody was told all the same
+    servers.silence("one", true);
+    std::fs::remove_file(owner.dir().join("lists/main.txt")).unwrap();
+    assert_eq!(leave(&servers, &owner, "two", NOW).unwrap(), ["one"]);
+    assert_eq!(proxylist::last_change(&owner, "main").unwrap(), proxylist::Change::HereOnly);
+    servers.silence("one", false);
+    assert!(matches!(renew("one"), proxylist::Renewed::Signed(done) if done.failed.is_empty()));
+    assert_eq!((proxylist::last_change(&owner, "main").unwrap(), servers.held("one").unwrap().1), (proxylist::Change::OnServers, vec!["one".to_string()]));
     // the same address with another host key: it is confirmed like any new server, and vps1 keeps its key
     let again = Scripted::on("203.0.113.11", 22, 9).answering(vec![output(0, &answer(&public(), "", ""), "")]);
     adopt_at(&again, &home, &Address { login: "root@203.0.113.11".to_string(), ..address(&again) }, &Instance::default(), Some("vps2"), NOW).unwrap();
@@ -260,4 +268,39 @@ fn a_server_that_leaves_is_in_no_network_and_may_come_back_with_a_new_key() {
     // a host that another proxy of this computer uses keeps its key
     forget_host(&home, "203.0.113.10", 22).unwrap();
     assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).len(), 1);
+}
+
+/// Reader's point 3 of 23 December: the sentence told the person to type the same command again, which would have asked nobody.
+#[test]
+fn servers_that_this_computer_has_no_login_for_are_named_with_what_to_do() {
+    let now = crate::clock::now();
+    let (servers, first) = crate::scripted::Servers::new(&["one", "two"], now);
+    let network = |members: &[&str]| Network { name: "main".to_string(), epoch: 1, members: members.iter().map(ToString::to_string).collect() };
+    first.save_network(&network(&["one", "two"])).unwrap();
+    assert!(proxylist::publish_now(&servers, &first, "main").unwrap().failed.is_empty());
+    let second = servers.computer("second", &first, &["one"]);
+    second.save_network(&network(&["one"])).unwrap();
+    assert_eq!(proxylist::publish_now(&servers, &second, "main").unwrap().others, ["two"]);
+    assert_eq!(leave(&servers, &second, "one", now).unwrap(), ["two"], "two has no login here, so it was not told");
+    let failure = proxylist::publish_now(&servers, &second, "main").unwrap_err();
+    assert_eq!((failure.code.as_str(), proxylist::last_change(&second, "main").unwrap()), ("nobody-says", proxylist::Change::HereOnly));
+    assert!(failure.message.contains("has no login for the servers") && failure.message.ends_with("Next: azproxy install --ssh USER@SERVER --name two --network main"), "{}", failure.message);
+}
+
+/// The last server of a network was taken out while it did not answer. Later it is told, and does not go on as a network of its own.
+#[test]
+fn a_removal_that_nobody_had_is_sent_again_to_the_server_that_left_too() {
+    let (servers, home) = crate::scripted::Servers::new(&["one"], crate::clock::now());
+    let network = |members: &[&str]| Network { name: "main".to_string(), epoch: 1, members: members.iter().map(ToString::to_string).collect() };
+    home.save_network(&network(&["one"])).unwrap();
+    assert!(proxylist::publish_now(&servers, &home, "main").unwrap().failed.is_empty());
+    assert_eq!(proxylist::last_change(&home, "main").unwrap(), proxylist::Change::OnServers);
+    proxylist::will_leave(&home, "main", &["one"]).unwrap();
+    home.save_network(&network(&[])).unwrap();
+    servers.silence("one", true);
+    assert_eq!(proxylist::publish_now(&servers, &home, "main").unwrap_err().code, "nobody-says");
+    assert_eq!((proxylist::last_change(&home, "main").unwrap(), proxylist::is_leaving(&home, "main", "one")), (proxylist::Change::HereOnly, true));
+    servers.silence("one", false);
+    assert!(proxylist::publish_now(&servers, &home, "main").unwrap().list.members.is_empty());
+    assert_eq!((servers.held("one"), proxylist::last_change(&home, "main").unwrap()), (Some((2, Vec::new())), proxylist::Change::OnServers));
 }
