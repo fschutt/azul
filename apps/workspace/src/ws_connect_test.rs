@@ -197,7 +197,7 @@ fn other_servers_are_asked_anew() {
     assert_eq!(ws.connect_ui.servers, kept);
 }
 
-/// The page was made by "Open .sdt file": the servers sheet knows where it comes from, and "Connect" is ready at once.
+/// The page was made by "Open website file": the servers sheet knows where it comes from, and "Connect" is ready at once.
 #[test]
 fn a_page_that_came_from_a_file_asks_for_no_source() {
     let _words = crate::l10n::in_english();

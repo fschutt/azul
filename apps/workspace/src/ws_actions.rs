@@ -184,7 +184,7 @@ pub(crate) enum Act {
     Deploy(crate::ws_deploy::DeployAct),
     /// A button of the mesh of the runners.
     Mesh(crate::ws_mesh::MeshAct),
-    /// "Open .sdt file".
+    /// "Open website file".
     File(crate::ws_openfile::FileAct),
     /// A button of "New site".
     NewSite(crate::ws_newsite::NewAct),

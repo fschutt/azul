@@ -1,4 +1,4 @@
-//! The window as the host of "Open .sdt file" (`ws_openfile`, `ws_openfile_ui`): the file dialog, a file dropped on the
+//! The window as the host of "Open website file" (`ws_openfile`, `ws_openfile_ui`): the file dialog, a file dropped on the
 //! window, and the work.
 
 use azul::prelude::*;
