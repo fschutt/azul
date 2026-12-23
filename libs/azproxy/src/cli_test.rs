@@ -965,6 +965,24 @@ mod cert_acme {
 
     #[cfg(feature = "install")]
     #[test]
+    fn the_command_for_a_certificate_names_the_staging_service_when_the_only_account_is_there() {
+        let dir = TempDir::new("azproxy-cli");
+        let home = crate::home::Home::new(dir.path().join("home"));
+        let command = || super::cert_command(&home, "main", "a.test").unwrap().join(" ");
+        assert_eq!(command(), "a.test --acme --network main --accept-terms");
+        let account = |directory: &str| {
+            let file = acme::account_file(&home, "main", directory).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        };
+        account(acme::LETS_ENCRYPT_STAGING);
+        assert_eq!(command(), "a.test --acme --network main --accept-terms --staging");
+        account(acme::LETS_ENCRYPT);
+        assert_eq!(command(), "a.test --acme --network main --accept-terms");
+    }
+
+    #[cfg(feature = "install")]
+    #[test]
     fn the_certificates_of_the_sites_that_were_brought_are_ordered_one_after_the_other_and_a_failure_is_the_status() {
         let orders = [("a.test".to_string(), "fra1".to_string()), ("b.test".to_string(), "fra1".to_string()), ("c.test".to_string(), "fra1".to_string())];
         let asked = std::cell::RefCell::new(Vec::new());

@@ -3,6 +3,12 @@
 //! (`publisher.txt`). `azproxy status` prints the first; the other two make a refused or an unchanged file
 //! cost one `HEAD` and not one download.
 
+use std::{
+    fs,
+    io::{self, Write as _},
+    path::Path,
+};
+
 use azdrive_cli::tools::{exit::Failure, perm};
 use azlin_sdt::text::{hex, unhex};
 
@@ -21,6 +27,32 @@ pub const MOST_MEMORY_SITES: usize = 256;
 pub const CONNECTIONS_FRESH_SECONDS: u64 = 30;
 /// The seconds that `memory.txt` counts as now (the proxy writes it every five seconds).
 pub const MEMORY_FRESH_SECONDS: u64 = 30;
+
+/// Writes a file of a site (mode 0600, replacing the old one), and makes at most the folder it lies in: never the one of the site, which may
+/// have been taken away a moment ago.
+fn write_there(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let folder = file.parent().ok_or(io::ErrorKind::NotFound)?;
+    if !folder.is_dir() {
+        let mut maker = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+        match maker.create(folder) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+    }
+    let temp = file.with_extension(format!("tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&temp).and_then(|mut out| out.write_all(bytes).and_then(|()| out.sync_all())).and_then(|()| fs::rename(&temp, file));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
 
 /// What the proxy is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,11 +133,16 @@ impl Status {
     ///
     /// An IO failure (74).
     pub fn save(&self, store: &Store) -> Result<(), Failure> {
-        // A site that was removed while its loop ran does not come back as an empty folder.
-        if store.site_name().is_some() && !store.root().is_dir() {
-            return Ok(());
+        // A site that was removed while its loop ran does not come back as an empty folder: no folder is made for the status, also when the
+        // site goes between this question and the write.
+        let file = store.status_file();
+        if store.site_name().is_some() {
+            return match write_there(&file, self.to_text().as_bytes()) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other.map_err(|error| Failure::io(&file.display().to_string(), &error)),
+            };
         }
-        perm::write_file(&store.status_file(), self.to_text().as_bytes(), 0o600, true)
+        perm::write_file(&file, self.to_text().as_bytes(), 0o600, true)
     }
 
     /// Reads the file; `None` when no look has been made yet.
