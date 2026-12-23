@@ -186,14 +186,36 @@ impl Applied {
         }
     }
 
-    /// The names that a job here may not have, each with the reason.
-    pub fn denied<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<(String, Refusal)> {
-        names.into_iter().filter_map(|name| self.may_see(name).err().map(|why| (name.to_string(), why))).collect()
-    }
-
     /// Refuses a job by the first name of `names` that it may not have.
     pub fn may_see_all<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<(), Refusal> {
         names.into_iter().try_for_each(|name| self.may_see(name))
+    }
+}
+
+/// What this computer knows of a machine before a secret goes to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Standing {
+    /// This computer is in no network: nobody signed a rule for any machine.
+    NoNetwork,
+    /// The network of this computer does not have the machine: it gets no secret, whatever the settings of the members say.
+    Stranger,
+    Member(Applied),
+}
+
+impl Standing {
+    /// Whether a job there may have the secret.
+    pub fn may_see(&self, name: &str) -> Result<(), Refusal> {
+        match self {
+            Standing::NoNetwork => Ok(()),
+            Standing::Stranger => Err(Refusal::Stranger { name: name.to_string() }),
+            Standing::Member(applied) => applied.may_see(name),
+        }
+    }
+
+    /// The names that a job there may not have, each with the reason.
+    pub fn denied<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<(String, Refusal)> {
+        names.into_iter().filter_map(|name| self.may_see(name).err().map(|why| (name.to_string(), why))).collect()
     }
 }
 
@@ -206,15 +228,15 @@ pub fn here() -> Result<Option<Applied>, Refusal> {
     Ok(None)
 }
 
-/// The rule of the machine that the secrets call `runner`: this one ([`crate::secrets::HERE`]) or another one. `None` in no network.
-pub fn of_machine(runner: &str) -> Result<Option<Applied>, Refusal> {
+/// The machine that the secrets call `runner`: this one ([`crate::secrets::HERE`]) or another one.
+pub fn of_machine(runner: &str) -> Result<Standing, Refusal> {
     if runner == crate::secrets::HERE {
-        return here();
+        return Ok(here()?.map_or(Standing::NoNetwork, Standing::Member));
     }
     #[cfg(feature = "mesh")]
     return crate::mesh::net::rights::of_named(runner);
     #[cfg(not(feature = "mesh"))]
-    Ok(None)
+    Ok(Standing::NoNetwork)
 }
 
 /// Holds the job with this command against the rule of this machine.
