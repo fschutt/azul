@@ -34,6 +34,7 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
         }
         Act::Site(SiteAct::Keys(KeysAct::Stop { name, .. })) => ("azworkspace-ask-site-key-title", Words::new("azworkspace-ask-site-key").arg("name", name), "azworkspace-site-keys-stop"),
         Act::Site(SiteAct::Keys(KeysAct::Let(yes))) => ("azworkspace-ask-site-let-title", Words::new("azworkspace-ask-site-let").arg("version", yes.version), "azworkspace-site-keys-let"),
+        Act::Zone(crate::ws_zone::ZoneAct::RemoveToken) => ("azworkspace-ask-zone-token-title", Words::new("azworkspace-ask-zone-token"), "azworkspace-zone-remove"),
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }
