@@ -1,6 +1,8 @@
 //! The data tree (`store.rs`): the settings, each meeting's record and chat in its folder, the room
 //! list, written through azlin-appkit's file jobs.
 
+use azul_pim::write_queue::MainClose;
+
 use super::*;
 
 /// The data root this run keeps its files in: azlin-appkit's (`--data-dir`, `AZLIN_DATA`, else
@@ -142,7 +144,7 @@ pub(crate) fn note_people(s: &mut MeetState) {
 /// the meeting's record, each changed room's chat, the room list (the settings are the kit's:
 /// [`save_prefs`]). Nothing in a run without a data root. Called on every pump: without a change
 /// it returns at once.
-pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
+pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
     let mut unsaved = std::mem::take(&mut s.unsaved);
     let meeting = meeting_name(s);
     // The rooms whose earlier visit's files are on their way back: written once they are in
@@ -164,9 +166,6 @@ pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
     if !unsaved.record && unsaved.chats.is_empty() && !unsaved.index {
         return;
     }
-    let Some(root) = files_root() else {
-        return;
-    };
     let mut files = Vec::new();
     if unsaved.record {
         if let (Some(key), Some(record)) = (store::meeting_key(&meeting), s.record.as_ref()) {
@@ -183,7 +182,103 @@ pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
     if unsaved.index {
         files.push(store::File { key: store::index_key(), bytes: s.index.to_json().into_bytes(), written: None });
     }
-    store::save(info, root, files);
+    keep(s, info, app, files);
+}
+
+/// Queues `files` for the data tree and starts writing. Nothing in a run without a data root.
+pub(crate) fn keep(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, files: Vec<store::File>) {
+    let Some(root) = files_root() else {
+        return;
+    };
+    if !files.is_empty() {
+        s.files.put(files);
+        s.files.start(info, root, app, on_saved);
+    }
+}
+
+/// "3 files could not be saved: .."
+fn not_saved(count: usize, why: &str) -> Text {
+    say("azmeet-files-not-saved", &[("count", Arg::from(count)), ("why", Arg::from(why))])
+}
+
+/// "3 files are not saved. Close the window again to quit without them."
+fn close_without(count: usize) -> Text {
+    say("azmeet-files-close-without", &[("count", Arg::from(count))])
+}
+
+/// A batch came back: `AZMEET_SAVED <key>` per file written (for scripts), and what did not land is said in the window. Answers whether
+/// the window shows something else now.
+pub(crate) fn batch_landed(s: &mut MeetState, batch: store::Batch) -> bool {
+    for key in &batch.result.done {
+        println!("AZMEET_SAVED {key}");
+    }
+    for (write, why) in &batch.result.failed {
+        eprintln!("[azmeet] not saved: {}: {why}", write.key());
+    }
+    let notes = s.notes.landed(&batch.result);
+    match s.files.finish(batch) {
+        store::Landed::Missing { count, why } => {
+            s.notice = not_saved(count, &why);
+            true
+        }
+        store::Landed::All | store::Landed::StillMissing => notes,
+    }
+}
+
+extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    let Some(batch) = msg.downcast_mut::<Option<store::Batch>>().and_then(|mut batch| batch.take()) else {
+        return Update::DoNothing;
+    };
+    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let mut changed = batch_landed(s, batch);
+    if let Some(root) = files_root() {
+        s.files.start(&mut info, root, &app, on_saved);
+    }
+    match s.files.held() {
+        Some(MainClose::Close) => {
+            println!("AZMEET_CLOSED_AFTER_WRITES");
+            info.close_window();
+        }
+        Some(MainClose::Tell) => {
+            s.notice = close_without(s.files.missing());
+            changed = true;
+        }
+        Some(MainClose::Wait) | None => {}
+    }
+    if changed { Update::RefreshDom } else { Update::DoNothing }
+}
+
+/// The window is asked to close: the chat, the record and the transcript as they stand are written first, and the window goes once they
+/// landed ([`on_saved`]). What cannot be written is said once; the next close goes without it.
+pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    flush_files(s, &mut info, &app);
+    transcribe::flush(s, &mut info, &app);
+    match s.files.close() {
+        MainClose::Close => Update::DoNothing,
+        MainClose::Wait => {
+            println!("AZMEET_CLOSE_WAITS");
+            if let Some(root) = files_root() {
+                s.files.start(&mut info, root, &app, on_saved);
+            }
+            // Last: the veto rides on whatever this callback queued.
+            info.prevent_window_close();
+            Update::DoNothing
+        }
+        MainClose::Tell => {
+            s.notice = close_without(s.files.missing());
+            info.prevent_window_close();
+            Update::RefreshDom
+        }
+    }
 }
 
 /// Reads the files an earlier visit to room `room` left (`meet/<room>/chat.jsonl` and
@@ -208,6 +303,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
     else {
         return Update::DoNothing;
     };
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
@@ -244,7 +340,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
     if here {
         transcribe::earlier_read(s, &meeting, transcript.as_deref());
     }
-    flush_files(s, &mut info);
+    flush_files(s, &mut info, &app);
     Update::RefreshDom
 }
 
@@ -449,12 +545,13 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
         }
         None => (Vec::new(), None, false),
     };
+    let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         changed |= read_what_shows(&mut s, focused);
         alerts::post(&mut s, &mut info.callback_info);
         // the link's timer looks at the transcript; a call shown without a link (a scenario's) has none
         if s.endpoint.is_none() {
-            changed |= transcribe::pump_all(&mut s, &mut info.callback_info);
+            changed |= transcribe::pump_all(&mut s, &mut info.callback_info, &app);
         }
         // a call that ended by itself gives the screen back too
         if s.call.fullscreen && ui_screen(&s) != ui::UiScreen::Call && ui_screen(&s) != ui::UiScreen::Settings {
@@ -622,7 +719,7 @@ pub(crate) fn apply_chat_changes(
         Some(_) => remember_room(s, id),
         None => {}
     }
-    flush_files(s, info);
+    flush_files(s, info, app);
     let update = if changes.shown || follow_up.is_some() {
         Update::RefreshDom
     } else {
@@ -950,7 +1047,7 @@ pub(crate) fn enter_room(
     enter_record(s);
     // Back in a meeting this side was in before: its chat and people come back.
     read_history(s, info, app.clone(), &id);
-    flush_files(s, info);
+    flush_files(s, info, app);
     // The name typed in the waiting room, should its field still have the focus.
     save_prefs(s, info);
     // The others hear this side's microphone and camera as the waiting room left them.

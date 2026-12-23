@@ -17,10 +17,11 @@
 //! never in a callback.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc,
     },
 };
 
@@ -30,10 +31,8 @@ use azul::{
     prelude::*,
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
-use azul_appkit::{
-    files::{run_jobs, FileJob, FileOutcome},
-    settings::AppSettings,
-};
+use azul_appkit::settings::AppSettings;
+use azul_pim::write_queue::{run_batch, BatchResult, CloseHold, MainClose, Write, WriteQueue};
 use azul_storage::{Drive, LocalDrive};
 use serde::{Deserialize, Serialize};
 
@@ -466,77 +465,16 @@ pub fn load_settings(root: &Path) -> AppSettings {
     }
 }
 
-/// The files waiting for the save thread, and whether one runs. ONE thread writes at a time, so
-/// an older save never lands over a newer one.
-struct Queue {
-    files: Vec<Pending>,
-    busy: bool,
-}
-
-static QUEUE: Mutex<Queue> = Mutex::new(Queue {
-    files: Vec::new(),
-    busy: false,
-});
-
-fn queue() -> MutexGuard<'static, Queue> {
-    QUEUE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// What a save hands back to the UI thread.
-struct Saved {
-    outcomes: Vec<FileOutcome>,
-}
-
-/// Runs on the worker thread: takes what waits, writes it into the data tree, hands the outcomes
-/// back, until nothing waits (then the next save starts a new thread).
-extern "C" fn save_thread(_init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    loop {
-        let files = {
-            let mut q = queue();
-            if q.files.is_empty() {
-                q.busy = false;
-                return;
-            }
-            std::mem::take(&mut q.files)
-        };
-        let mut outcomes = Vec::with_capacity(files.len());
-        for (root, file) in files {
-            let drive = LocalDrive::new(root);
-            let done = run_jobs(&drive, vec![FileJob::Put { key: file.key, bytes: file.bytes }]);
-            if let Some((written, number)) = file.written.filter(|_| done.iter().all(|outcome| outcome.error().is_none())) {
-                written.fetch_max(number, Ordering::AcqRel);
-            }
-            outcomes.extend(done);
-        }
-        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
-            on_saved,
-            RefAny::new(Saved { outcomes }),
-        )));
-    }
-}
-
-/// On the UI thread: `AZMEET_SAVED <key>` per file written (for scripts), errors on stderr.
-extern "C" fn on_saved(_data: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
-    let Some(saved) = msg.downcast_ref::<Saved>() else {
-        return Update::DoNothing;
-    };
-    for outcome in &saved.outcomes {
-        match (outcome, outcome.error()) {
-            (FileOutcome::Put { key, .. }, None) => println!("AZMEET_SAVED {key}"),
-            (_, Some(e)) => eprintln!("[azmeet] not saved: {e}"),
-            _ => {}
-        }
-    }
-    Update::DoNothing
-}
-
 /// A file to write into the data tree.
 pub struct File {
     pub key: String,
     pub bytes: Vec<u8>,
     /// Told once it is on the disk: the number of this write goes there (the newest counts, an older one of the same file is in it).
-    pub written: Option<(Arc<AtomicU64>, u64)>,
+    pub written: Option<Told>,
 }
+
+/// Where the number of a write goes once it is on the disk, and the number.
+pub type Told = (Arc<AtomicU64>, u64);
 
 impl From<(String, Vec<u8>)> for File {
     fn from((key, bytes): (String, Vec<u8>)) -> File {
@@ -544,35 +482,141 @@ impl From<(String, Vec<u8>)> for File {
     }
 }
 
-/// A file waiting to be written, and the data root it goes to.
-type Pending = (PathBuf, File);
+/// The files on their way into the data tree: one batch at a time, so an older save never lands over a newer one. What did not land is
+/// kept and tried again with the next write, and the window closes once everything landed ([`Files::close`]).
+#[derive(Debug, Default)]
+pub struct Files {
+    queue: WriteQueue,
+    hold: CloseHold,
+    /// Who is told of a file, by its key.
+    told: BTreeMap<String, Told>,
+    said: Said,
+}
 
-/// Queues `files` under `root` behind what waits already; a file queued again replaces its older
-/// bytes (one write, the newer bytes, in the newer place).
-fn enqueue(queue: &mut Vec<Pending>, root: &Path, files: Vec<File>) {
-    for file in files {
-        queue.retain(|(r, waiting)| !(r == root && waiting.key == file.key));
-        queue.push((root.to_path_buf(), file));
+/// What the person knows about files that did not land.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    #[default]
+    Nothing,
+    NotLanded,
+}
+
+/// How a batch ended, for the window.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Landed {
+    /// Every file is on the disk.
+    All,
+    /// `count` files are not, and the person has not heard it yet.
+    Missing { count: usize, why: String },
+    /// Files are still not on the disk: the person knows.
+    StillMissing,
+}
+
+/// A batch on the save thread, and with `result` on its way back.
+pub struct Batch {
+    writes: Vec<Write>,
+    told: BTreeMap<String, Told>,
+    pub result: BatchResult,
+}
+
+impl Files {
+    /// Queues `files`: a file queued again replaces its older bytes. What did not land before goes again, in front.
+    pub fn put(&mut self, files: Vec<File>) {
+        self.queue.retry();
+        for File { key, bytes, written } in files {
+            match written {
+                Some(told) => self.told.insert(key.clone(), told),
+                None => self.told.remove(&key),
+            };
+            self.queue.put(key, bytes);
+        }
+    }
+
+    /// The next batch, unless one is on its way or nothing waits.
+    pub fn take(&mut self) -> Option<Batch> {
+        let writes = self.queue.take()?;
+        Some(Batch { writes, told: std::mem::take(&mut self.told), result: BatchResult::default() })
+    }
+
+    /// A batch came back.
+    pub fn finish(&mut self, batch: Batch) -> Landed {
+        let Batch { told, result, .. } = batch;
+        for (key, (written, number)) in told {
+            if result.done.contains(&key) {
+                written.fetch_max(number, Ordering::AcqRel);
+            } else {
+                self.told.entry(key).or_insert((written, number));
+            }
+        }
+        self.queue.finish(result.failed);
+        let missing = self.queue.failures();
+        match (missing.first(), self.said) {
+            (None, _) => {
+                self.said = Said::Nothing;
+                self.hold.told = false;
+                Landed::All
+            }
+            (Some((_, why)), Said::Nothing) => {
+                self.said = Said::NotLanded;
+                Landed::Missing { count: missing.len(), why: why.clone() }
+            }
+            (Some(_), Said::NotLanded) => Landed::StillMissing,
+        }
+    }
+
+    /// The window is asked to close: what did not land is tried once more, then the person is told, then it closes without.
+    pub fn close(&mut self) -> MainClose {
+        if !self.hold.told {
+            self.queue.retry();
+        }
+        self.hold.request(!self.queue.is_idle(), self.missing())
+    }
+
+    /// After a batch: what becomes of a close that was held for it. The person who was told already is not held a second time.
+    pub fn held(&mut self) -> Option<MainClose> {
+        let knew = self.hold.told;
+        match self.hold.landed(!self.queue.is_idle(), self.missing()) {
+            Some(MainClose::Tell) if knew => Some(MainClose::Close),
+            step => step,
+        }
+    }
+
+    /// How many files did not land.
+    #[must_use]
+    pub fn missing(&self) -> usize {
+        self.queue.failures().len()
+    }
+
+    /// Starts the next batch on an azul Thread; `on_saved(app, Batch, info)` gets it back on the UI thread.
+    pub fn start(&mut self, info: &mut CallbackInfo, root: &Path, app: &RefAny, on_saved: WriteBackCallbackType) {
+        let Some(batch) = self.take() else {
+            return;
+        };
+        let init = RefAny::new(SaveInit { root: root.to_path_buf(), batch: Some(batch), on_saved });
+        info.add_thread(ThreadId::unique(), Thread::create(init, app.clone(), save_thread));
     }
 }
 
-/// Writes `files` (key, bytes) into the data tree at `root` on an azul Thread: queued, and a
-/// thread started when none runs.
-pub fn save(info: &mut CallbackInfo, root: &Path, files: Vec<File>) {
-    if files.is_empty() {
+/// What the save thread needs: where, what, whom to tell.
+struct SaveInit {
+    root: PathBuf,
+    batch: Option<Batch>,
+    on_saved: WriteBackCallbackType,
+}
+
+/// Writes a batch into the data tree at `root`. Blocking: the save thread calls it.
+pub fn write(root: &Path, mut batch: Batch) -> Batch {
+    batch.result = run_batch(&LocalDrive::new(root.to_path_buf()), std::mem::take(&mut batch.writes));
+    batch
+}
+
+extern "C" fn save_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some((root, batch, on_saved)) = init.downcast_mut::<SaveInit>().and_then(|mut i| Some((i.root.clone(), i.batch.take()?, i.on_saved))) else {
         return;
-    }
-    let start = {
-        let mut q = queue();
-        enqueue(&mut q.files, root, files);
-        !std::mem::replace(&mut q.busy, true)
     };
-    if start {
-        info.add_thread(
-            ThreadId::unique(),
-            Thread::create(RefAny::new(()), RefAny::new(()), save_thread),
-        );
-    }
+    let batch = write(&root, batch);
+    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_saved, RefAny::new(Some(batch)))));
 }
 
 /// What a meeting's files held when this side came back to it, read on an azul Thread: the
@@ -634,6 +678,10 @@ pub fn read_meeting(
     });
     info.add_thread(ThreadId::unique(), Thread::create(init, reply_to, read_thread));
 }
+
+#[cfg(test)]
+#[path = "store_files_test.rs"]
+mod store_files_test;
 
 #[cfg(test)]
 mod tests {
@@ -826,24 +874,6 @@ mod tests {
         assert_eq!(prefs.server.as_deref(), Some("https://meet.example.com"));
         settings.set(QUALITY, "data-saver");
         assert_eq!(Prefs::read(&settings).quality, 1);
-    }
-
-    #[test]
-    fn a_file_saved_again_before_the_thread_writes_it_is_written_once_with_the_newer_bytes() {
-        let root = PathBuf::from("/data");
-        let mut queue = Vec::new();
-        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"1".to_vec()).into()]);
-        enqueue(&mut queue, &root, vec![(String::from("meet/settings.json"), b"s".to_vec()).into()]);
-        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"12".to_vec()).into()]);
-        let keys: Vec<(&str, &[u8])> =
-            queue.iter().map(|(_, file)| (file.key.as_str(), file.bytes.as_slice())).collect();
-        assert_eq!(
-            keys,
-            vec![("meet/settings.json", &b"s"[..]), ("meet/a/chat.jsonl", &b"12"[..])],
-            "the older bytes are dropped, the newer go last"
-        );
-        enqueue(&mut queue, &PathBuf::from("/other"), vec![(String::from("meet/settings.json"), b"o".to_vec()).into()]);
-        assert_eq!(queue.len(), 3, "the same key under another root is another file");
     }
 
     #[test]

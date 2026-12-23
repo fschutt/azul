@@ -178,6 +178,7 @@ pub(crate) extern "C" fn on_verify(data: RefAny, mut info: CallbackInfo) -> Upda
     let Some((room, device)) = key.split_once(' ') else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
@@ -187,7 +188,7 @@ pub(crate) extern "C" fn on_verify(data: RefAny, mut info: CallbackInfo) -> Upda
         s.unsaved.index = true;
         println!("AZMEET_VERIFIED {device}");
     }
-    flush_files(s, &mut info);
+    flush_files(s, &mut info, &handle);
     Update::RefreshDom
 }
 
@@ -422,10 +423,11 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
 }
 
 pub(crate) extern "C" fn on_leave(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
     let job = match data.downcast_mut::<MeetState>() {
         Some(mut guard) => {
             // The chat as it stands goes into the meeting's folder before it is cleared.
-            flush_files(&mut guard, &mut info);
+            flush_files(&mut guard, &mut info, &app);
             call_ui::leave_fullscreen(&mut guard, &mut info);
             leave_meeting(&mut guard)
         }

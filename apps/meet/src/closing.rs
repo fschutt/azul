@@ -62,10 +62,11 @@ pub(crate) fn told(s: &mut MeetState) {
 }
 
 pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
     let asked = match data.downcast_mut::<MeetState>() {
         Some(mut s) => {
             // The chat as it stands goes into the meeting's folder before it is cleared.
-            flush_files(&mut s, &mut info);
+            flush_files(&mut s, &mut info, &app);
             let now = call_video::now_ms(&s);
             ask(&mut s, now)
         }

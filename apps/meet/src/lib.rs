@@ -1008,6 +1008,8 @@ struct MeetState {
     record: Option<store::MeetingRecord>,
     /// The files that changed since they were written last (`flush_files`).
     unsaved: Unsaved,
+    /// The files on their way to the disk, and what did not land.
+    files: store::Files,
     /// The rooms whose files of an earlier visit are being read back (`on_history_read`): their
     /// chat and record are not written over meanwhile.
     reading_history: BTreeSet<String>,
@@ -1190,6 +1192,7 @@ impl MeetState {
             share_display: None,
             record: None,
             unsaved: Unsaved::default(),
+            files: store::Files::default(),
             reading_history: BTreeSet::new(),
             sound_check: soundcheck::SoundCheck::new(),
             sound_check_ticking: false,
@@ -2504,6 +2507,7 @@ extern "C" fn pump_link(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
     }
     pump_tone(&mut data, &mut info);
     let mut rearm = None;
+    let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         let now = now_ms(&s);
         if !s.remotes.is_empty() && now.saturating_sub(s.stats_at_ms) >= STATS_EVERY_MS {
@@ -2545,12 +2549,12 @@ extern "C" fn pump_link(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
             }
         }
         // What the people agreed to be transcribed, the lines the stream gave, the file.
-        refresh |= transcribe::pump_all(&mut s, &mut info.callback_info);
+        refresh |= transcribe::pump_all(&mut s, &mut info.callback_info, &app);
         // Notes are written after a call: one that was going on when this call began is stopped.
         write_notes::stop_for_call(&mut s);
         // The chat that arrived, the people met: into the meeting's folder. A direct call taken
         // on the way is a recent call in the settings.
-        flush_files(&mut s, &mut info.callback_info);
+        flush_files(&mut s, &mut info.callback_info, &app);
         save_prefs(&mut s, &mut info.callback_info);
         // Media flows (or is due) when something arrived, this side sends audio or video to
         // someone, or a stream is being decoded: the pump runs fast; else it slows down.
