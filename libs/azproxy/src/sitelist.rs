@@ -1288,7 +1288,7 @@ pub fn read_server_json(text: &str) -> Result<Vec<SiteInfo>, Failure> {
 }
 
 #[cfg(feature = "install")]
-pub use remote_list::{list_script, listing, scope_words, Scope};
+pub use remote_list::{list_script, listing, listing_of, scope_words, Scope};
 
 #[cfg(feature = "install")]
 mod remote_list {

@@ -14,7 +14,7 @@ use azdrive_cli::tools::exit::Failure;
 use azlin_sdt::text::hex;
 
 use crate::{
-    outcome::{Answer, Answers, Cause, Left, Reason, Sent},
+    outcome::{Answer, Answers, Cause, Left, Reason},
     sitelist::{Listing, SiteInfo},
 };
 

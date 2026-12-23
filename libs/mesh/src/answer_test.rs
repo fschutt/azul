@@ -73,7 +73,7 @@ fn every_server_has_its_line_and_its_row() {
         _ => lost(Sent::No),
     });
     let mut out = Vec::new();
-    answers.finish(&mut out, |did| format!("took {did}")).unwrap();
+    assert_eq!(answers.finish(&mut out, |did| format!("took {did}")).unwrap(), End::NotKnown);
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "a: took 7\nb: took 8; not done: no \"room\"\nc: refused: no\nd: no answer, it may be done: the line broke\ne: not reached, nothing was sent: the line broke\n"
