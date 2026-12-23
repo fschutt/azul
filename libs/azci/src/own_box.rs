@@ -269,7 +269,7 @@ impl Raised {
         };
         let end = match end {
             // a shell passes on the end of its program as a code of its own
-            BoxEnd::Code(_) | BoxEnd::Signal(_) if self.killed_for_memory() > killed => BoxEnd::Limit(Limit::Memory { megabytes: watch.borrow().limits.memory }),
+            BoxEnd::Code(_) | BoxEnd::Signal(_) if killed.zip(self.killed_for_memory()).is_some_and(|(before, now)| now > before) => BoxEnd::Limit(Limit::Memory { megabytes: watch.borrow().limits.memory }),
             end => end,
         };
         match &end {
@@ -303,10 +303,11 @@ impl Raised {
         })
     }
 
-    /// How many programs of the box the kernel has ended because it had all of its memory. A box that is gone has none more.
-    fn killed_for_memory(&self) -> u64 {
-        let events = fs::read_to_string(scope_of(&self.name).join("memory.events")).unwrap_or_default();
-        events.lines().find_map(|line| line.strip_prefix("oom_kill ")).and_then(|count| count.trim().parse().ok()).unwrap_or(0)
+    /// How many programs of the box the kernel has ended because it had all of its memory, where the kernel says it. Without that number such a step ends with
+    /// the signal or the code that its shell gave it.
+    fn killed_for_memory(&self) -> Option<u64> {
+        let events = fs::read_to_string(scope_of(&self.name).join("memory.events")).ok()?;
+        events.lines().find_map(|line| line.strip_prefix("oom_kill "))?.trim().parse().ok()
     }
 
     /// Stops everything in the box, or lets it go on.
