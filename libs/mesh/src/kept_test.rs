@@ -295,7 +295,7 @@ fn a_server_that_leaves_is_out_at_once_and_only_its_owner_brings_it_back() {
 fn a_server_that_leaves_before_its_list_is_stored_is_out_as_well() {
     let folder = Folder::new("leave-early");
     let (public, secret) = keys();
-    let kept = Kept::new(folder.path().join("servers"), "main", public);
+    let kept = Kept::new(&folder.path().join("servers"), "main", public);
     let one = Known::alone(signed(list(1, &[server("a", id(1))]), &secret));
     rights(folder.path(), 0o500);
     if File::create(folder.path().join("probe")).is_ok() {
