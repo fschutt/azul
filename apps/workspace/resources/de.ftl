@@ -432,7 +432,7 @@ azworkspace-install-no-keys = Der Server hat seine Signaturschlüssel noch nicht
 azworkspace-mail-no-domain = Der Server kennt die Domain { $domain } nicht.
 azworkspace-mail-failed = Die Adresse { $address } ließ sich nicht anlegen. { $detail }
 azworkspace-check-reachable = Port { $port } ({ $name }) antwortet von diesem Computer aus.
-azworkspace-check-unreachable = Port { $port } ({ $name }) antwortet von diesem Computer aus nicht. Ein Netz kann ihn sperren. Das heißt nicht, dass der Server ausgefallen ist.
+azworkspace-check-unreachable = Port { $port } ({ $name }) antwortet von diesem Computer aus nicht. Ein Netzwerk kann ihn sperren. Das heißt nicht, dass der Server ausgefallen ist.
 
 ## Der Kopf jedes Eintrags, die Regel für einen schwächeren Schlüsselaustausch
 azworkspace-record-magic = Dieser Eintrag ist von einer Art, die diese App nicht kennt: { $magic }.
