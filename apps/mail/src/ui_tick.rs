@@ -201,11 +201,12 @@ pub(crate) fn start(info: &mut CallbackInfo, app: &RefAny) {
 /// (`azul_appkit::background`).
 extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let event = info.get_lifecycle_event().into_option();
-    if matches!(event, Some(LifecycleEvent::Paused | LifecycleEvent::LowMemory)) {
-        // the clock of a sleeping phone stands still, so nothing would let the model go later
-        let _ = with_app(&mut data, |s, _| s.kept_kev.let_go());
-        return Update::DoNothing;
-    }
+    let _ = with_app(&mut data, |s, _| match event {
+        Some(LifecycleEvent::Paused) => s.kept_kev.away(true),
+        Some(LifecycleEvent::Resumed) => s.kept_kev.away(false),
+        Some(LifecycleEvent::LowMemory) => s.kept_kev.let_go(),
+        _ => {}
+    });
     if event != Some(LifecycleEvent::CheckNow) {
         return Update::DoNothing;
     }

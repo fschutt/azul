@@ -2,7 +2,7 @@
 //! the settings ([`crate::page::Settings::idle_minutes`]). The work runs on a thread, the look at the clock on a timer of the window.
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex, MutexGuard, PoisonError, TryLockError,
 };
 
@@ -16,7 +16,16 @@ pub fn now_ms() -> u64 {
 
 /// The place of the model; every clone is the same place. `T` is a [`crate::local::LocalKev`] or a [`crate::local::LocalWriter`].
 #[derive(Debug)]
-pub struct Kept<T>(Arc<Mutex<Resident<T>>>, Arc<AtomicBool>);
+pub struct Kept<T>(Arc<Mutex<Resident<T>>>, Arc<Wishes>);
+
+/// What was asked of the place while a piece of work held it.
+#[derive(Debug, Default)]
+struct Wishes {
+    /// How often the model was to go at once ([`Kept::let_go`]).
+    gone: AtomicU64,
+    /// The app is not on the screen ([`Kept::away`]).
+    away: AtomicBool,
+}
 
 impl<T> Clone for Kept<T> {
     fn clone(&self) -> Self {
@@ -52,17 +61,28 @@ impl<T> Kept<T> {
         work: impl FnOnce(Option<&mut T>) -> R,
         keep: impl FnOnce(&T) -> bool,
     ) -> R {
+        // read before the lock: a wish that comes while this waits, works or puts the model back counts
+        let gone = self.1.gone.load(Ordering::SeqCst);
         let mut place = self.lock();
-        self.1.store(false, Ordering::Relaxed);
         let model = place.take().filter(fits).or_else(make);
         let Some(mut model) = model else {
             return work(None);
         };
         let result = work(Some(&mut model));
-        if keep(&model) && !self.1.load(Ordering::Relaxed) {
+        if keep(&model) && !self.is_unwanted(gone) {
             place.put(now(), model);
+            drop(place);
+            // a wish between the question and the end of the lock found the place taken
+            if self.is_unwanted(gone) {
+                self.let_go_if_idle(u64::MAX, 0);
+            }
         }
         result
+    }
+
+    /// Whether the model is not to stay: it was let go after the count `gone` was read, or the app is not on the screen.
+    fn is_unwanted(&self, gone: u64) -> bool {
+        self.1.away.load(Ordering::SeqCst) || self.1.gone.load(Ordering::SeqCst) != gone
     }
 
     /// Whether a piece of work has the model now: another one would wait for its end.
@@ -76,8 +96,10 @@ impl<T> Kept<T> {
         match self.0.try_lock() {
             Ok(mut place) => place.unload_if_idle(now_ms, u64::from(minutes) * 60_000),
             Err(TryLockError::WouldBlock) => false,
-            Err(TryLockError::Poisoned(_)) => {
-                drop(self.lock());
+            Err(TryLockError::Poisoned(broken)) => {
+                // (the error holds the lock: `self.lock()` here would wait for this thread itself)
+                broken.into_inner().unload();
+                self.0.clear_poison();
                 true
             }
         }
@@ -85,8 +107,17 @@ impl<T> Kept<T> {
 
     /// Lets the model go now (its files are deleted, a call begins, the system wants the memory). One that works goes when its work ends.
     pub fn let_go(&self) {
-        self.1.store(true, Ordering::Relaxed);
+        self.1.gone.fetch_add(1, Ordering::SeqCst);
         self.let_go_if_idle(u64::MAX, 0);
+    }
+
+    /// The app left the screen (`true`) or is on it again. A phone's clock stands still meanwhile, so no idle time would end: until the
+    /// app is back every piece of work, also one in the background, loads the model for itself and keeps none.
+    pub fn away(&self, away: bool) {
+        self.1.away.store(away, Ordering::SeqCst);
+        if away {
+            self.let_go();
+        }
     }
 }
 
