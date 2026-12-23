@@ -242,6 +242,7 @@ impl Runner<'_> {
         let mut app_note = String::new();
         let mut relay = crate::relay::service::Service::default();
         let mut functions = crate::functions::service::Service::default();
+        let mut mark = crate::app::runner_mark(self.store.proxy_root());
         // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
         // answers 503 with Retry-After until its version is loaded, and the others answer as before.
         if self.shared.get().is_none() {
@@ -329,6 +330,13 @@ impl Runner<'_> {
                     hurry |= app != self.shared.relay().and_then(|relay| relay.app().map(azrun::plan::RelayLink::id));
                     if self.shared.kept.is_overdue() {
                         break;
+                    }
+                    // A runner that started again knows no version: it is told at once, and not at the end of the wait.
+                    let now_there = crate::app::runner_mark(self.store.proxy_root());
+                    if now_there.is_some() && now_there != mark {
+                        mark = now_there;
+                        hurry = true;
+                        hurry_functions = true;
                     }
                     // A version that the runner is starting is looked at once a second, so that it is live when it is ready and not at
                     // the end of the wait.

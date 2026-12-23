@@ -684,7 +684,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         ));
         tx.cas(step, drives::entitlement::MOVED);
         if lapsed(&read.row.fields, tomorrow) {
-            tx.push(crate::ending::began(id, tomorrow));
+            tx.push(crate::ending::began(id, drives::entitlement::day(tomorrow)));
         }
         match svc.dbs.accounts.commit(&tx).await {
             Ok(_) => {
@@ -979,16 +979,23 @@ async fn redeem_other_tier<H: HttpPost>(
                 // what its time is made of (crate::ending)
                 match (&plan, size) {
                     (Plan::Upgrade { .. }, Some((old, new))) => {
-                        tx.extend(crate::ending::resized(id, tomorrow, old, new));
+                        tx.extend(crate::ending::resized(
+                            id,
+                            drives::entitlement::day(tomorrow),
+                            old,
+                            new,
+                        ));
                     }
                     (Plan::Month { .. }, _) => {
-                        let until = after.period_until.map_or(0, |t| t.get());
-                        tx.push(crate::ending::given(id, until));
+                        tx.push(crate::ending::given(
+                            id,
+                            after.period_until.unwrap_or_default(),
+                        ));
                     }
                     _ => {}
                 }
                 if lapsed(&read.row.fields, tomorrow) {
-                    tx.push(crate::ending::began(id, tomorrow));
+                    tx.push(crate::ending::began(id, drives::entitlement::day(tomorrow)));
                 }
                 match svc.dbs.accounts.commit(&tx).await {
                     Ok(rows) => Ok(Some(rows)),

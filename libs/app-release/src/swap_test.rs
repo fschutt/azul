@@ -486,6 +486,23 @@ fn one_at_a_time() {
     Lock::take(&path).unwrap();
 }
 
+/// A program that is being started has the open files of this one for a moment, so the lock too.
+#[test]
+fn a_lock_that_is_let_go_in_a_moment_is_waited_for() {
+    let dir = TempDir::new("swap-lock-moment");
+    let path = dir.path().join("azwriter.lock");
+    let first = Lock::take(&path).unwrap();
+    let inherited = first._file.try_clone().unwrap();
+    drop(first);
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            std::thread::sleep(super::PATIENCE / 5);
+            drop(inherited);
+        });
+        Lock::take(&path).unwrap();
+    });
+}
+
 /// The folder of an app can be one that a person had before, with any names in it.
 #[test]
 fn a_persons_own_folders_are_left_alone() {

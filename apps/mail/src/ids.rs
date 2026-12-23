@@ -156,6 +156,7 @@ pub const MIGRATE_FROM: AzString = AzString::from_const_str("__azmail_migrate_fr
 pub const MIGRATE_TO: AzString = AzString::from_const_str("__azmail_migrate_to");
 /// The person's own OAuth app ID.
 pub const MIGRATE_APP_ID: AzString = AzString::from_const_str("__azmail_migrate_app_id");
+pub const MIGRATE_APP_TEAM: AzString = AzString::from_const_str("__azmail_migrate_app_team");
 /// The "Start moving" button.
 pub const MIGRATE_START: AzString = AzString::from_const_str("__azmail_migrate_start");
 /// The "Stop" button.

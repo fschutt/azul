@@ -227,7 +227,9 @@ pub fn disarm_timer(lw: &mut LayoutWindow) -> bool {
 
 /// A tick of the autoscroll timer extends the selection to the pointer, though it stands still
 /// outside the box: the content moved under it. A node drag suppresses text selection, as it does
-/// for `SystemChange::TextSelectionDrag`. `true` when the selection changed, so the caller repaints.
+/// for `SystemChange::TextSelectionDrag`. So does a press that selects no text: the timer runs for every
+/// drag (a slider, the border of a table's column), and the caret the window had was drawn out to the
+/// pointer by it. `true` when the selection changed, so the caller repaints.
 pub fn extend_selection_on_tick(
     lw: &mut LayoutWindow,
     cursor: &CursorPosition,
@@ -236,11 +238,13 @@ pub fn extend_selection_on_tick(
     let Some(pointer) = drag_pointer(cursor) else {
         return false;
     };
-    if !left_down || lw.gesture_drag_manager.is_node_drag_active() {
+    if !left_down
+        || lw.gesture_drag_manager.is_node_drag_active()
+        || (lw.text_selection_drag_anchor.is_none() && !lw.selection_handle_drag_active())
+    {
         return false;
     }
-    // The anchor lives on the multi-cursor state, so the start argument is unused. Without an
-    // editing session this changes no selection, which is what a node or file drag wants.
+    // The anchor lives on the multi-cursor state, so the start argument is unused.
     lw.process_mouse_drag_for_selection(pointer, pointer).is_some()
 }
 

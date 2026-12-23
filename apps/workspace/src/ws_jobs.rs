@@ -905,10 +905,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             let view = ws.domain_view(&domain);
             view.adv = Some(found);
             view.looked_at = at;
-            if let Some(entry) = ws.workspace.domain_mut(&domain) {
-                entry.records = records;
-                entry.checked_at = at;
-            }
+            ws.workspace.note_lines(&domain, records, at);
             Next::save()
         }
         WsResult::ApplyLink { domain, result } => match result {

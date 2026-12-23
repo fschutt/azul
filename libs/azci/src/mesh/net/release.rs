@@ -487,7 +487,7 @@ pub fn states(machines: &[Value]) -> Vec<Value> {
             } else {
                 match (held, azci) {
                     (None, _) => ("no-release", Some(format!("no member holds a release for {}", target.unwrap_or("?")))),
-                    (Some((version, who)), Some(azci)) if newer(version, azci) => ("behind", Some(format!("{version} is held by {who}"))),
+                    (Some((version, who)), Some(azci)) if newer(version, azci) => ("behind", Some(format!("{version} is held by {who}: run `azci update --apply` on {}", text("name").unwrap_or("it")))),
                     (Some(_), _) => ("current", None),
                 }
             };

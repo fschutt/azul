@@ -18,36 +18,13 @@ fn the_file_is_where_azmail_looks_and_has_exactly_these_bytes() {
     assert_eq!(file.path, MAIL_SERVER_SETTINGS_FILE);
     assert!(file.path.starts_with(MAIL_SETTINGS_DIR));
     let text = String::from_utf8(file.bytes).unwrap();
-    let expected = r#"{
-  "format": 1,
-  "kind": "server",
-  "mode": "drive",
-  "domain": "example.org",
-  "mail_host": "mail.example.org",
-  "mailboxes": [
-    {
-      "address": "anna@example.org",
-      "login": "anna@example.org",
-      "name": "Anna"
-    },
-    {
-      "address": "ben@example.org",
-      "login": "ben@example.org"
-    }
-  ],
-  "submission": {
-    "host": "mail.example.org",
-    "port": 465,
-    "security": "tls"
-  },
-  "imap": {
-    "host": "mail.example.org",
-    "port": 993,
-    "security": "tls"
-  },
-  "secret": "keyring"
-}
-"#;
+    let expected = concat!(
+        r#"{"format":1,"kind":"server","mode":"drive","domain":"example.org","mail_host":"mail.example.org","#,
+        r#""mailboxes":[{"address":"anna@example.org","name":"Anna"},{"address":"ben@example.org"}],"#,
+        r#""submission":{"host":"mail.example.org","port":465,"security":"tls"},"#,
+        r#""imap":{"host":"mail.example.org","port":993,"security":"tls"},"secret":"keyring"}"#,
+        "\n"
+    );
     assert_eq!(text, expected);
 }
 
@@ -65,7 +42,7 @@ fn what_the_writer_wrote_the_reader_reads_back_and_ignores_fields_it_does_not_kn
 #[test]
 fn the_file_holds_no_secret_and_says_where_the_secret_comes_from() {
     let text = String::from_utf8(mail_settings_file(&settings(), &Limits::default()).unwrap().bytes).unwrap();
-    assert!(text.contains("\"secret\": \"keyring\""));
+    assert!(text.contains("\"secret\":\"keyring\""));
     for word in ["password", "token", "private", "key\":"] {
         assert!(!text.to_ascii_lowercase().contains(word), "{word}");
     }
@@ -78,7 +55,7 @@ fn starttls_on_587_and_the_server_mode_are_written_by_their_names() {
     settings.mode = MailMode::Server;
     settings.submission = MailEndpoint { host: "mail.example.org".to_string(), port: 587, security: Security::Starttls };
     let text = String::from_utf8(mail_settings_file(&settings, &limits).unwrap().bytes).unwrap();
-    assert!(text.contains("\"mode\": \"server\"") && text.contains("\"port\": 587") && text.contains("\"security\": \"starttls\""), "{text}");
+    assert!(text.contains("\"mode\":\"server\"") && text.contains("\"port\":587") && text.contains("\"security\":\"starttls\""), "{text}");
     assert_eq!(MailServerSettings::parse(text.as_bytes(), &limits).unwrap(), settings);
 }
 
@@ -133,4 +110,14 @@ fn bytes_that_are_not_the_file_or_are_too_big_are_refused() {
 fn a_domain_that_is_no_domain_is_refused() {
     let words = MailServerSettings::for_domain("not a domain", MailMode::Drive, Vec::new(), &Limits::default()).unwrap_err();
     assert_eq!(words.key, "azworkspace-dns-name-invalid");
+}
+
+/// A thousand people fit into what AzMail reads.
+#[test]
+fn a_big_team_fits_into_the_file() {
+    let limits = Limits { users: 1000, ..Limits::default() };
+    let mailboxes = (0..1000).map(|n| MailServerSettings::login(&format!("first.lastname{n:04}@example.org"), None)).collect();
+    let settings = MailServerSettings::for_domain("example.org", MailMode::Drive, mailboxes, &limits).unwrap();
+    let file = mail_settings_file(&settings, &limits).unwrap();
+    assert!(file.bytes.len() < MAIL_SETTINGS_MAX_BYTES, "{}", file.bytes.len());
 }

@@ -20,8 +20,9 @@ use crate::{
     account::Account,
     folders::Role,
     fraud_run::{self, Answer, Answers, Marks},
+    kept::{self, Kept, Unusable},
     ids,
-    phish::{self, html, FileSign, Look, Question, Shown, Surroundings, Warning},
+    phish::{self, html, iban::Memory, FileSign, Look, Question, Shown, Surroundings, Warning},
     ui_ask::Ask,
     ui_main::{action_ref, on_action, Action},
     with_app, MailApp, OpenMessage,
@@ -65,23 +66,54 @@ fn eyes(s: &mut MailApp) -> &Eyes {
     let account = s.current_account().cloned();
     let id = account.as_ref().map(|a| a.id.clone()).unwrap_or_default();
     if s.eyes.as_ref().is_none_or(|eyes| eyes.account_id != id) {
-        s.eyes = Some(open_eyes(s, account.as_ref(), id));
+        let (eyes, unusable) = open_eyes(s, account.as_ref(), id);
+        s.eyes = Some(eyes);
+        for why in &unusable {
+            eprintln!("[azmail] {why}");
+        }
+        if let Some(why) = unusable.first() {
+            s.notice = without(why);
+        }
     }
     s.eyes.get_or_insert_with(|| Eyes { account_id: String::new(), around: Arc::default(), answers: Answers::default(), marks: Marks::default(), suspects: Default::default() })
 }
 
-fn open_eyes(s: &MailApp, account: Option<&Account>, account_id: String) -> Eyes {
-    let answers = Answers::read(&s.root, &account_id).unwrap_or_else(|why| {
-        eprintln!("[azmail] the answers about frauds of {account_id} cannot be used: {why}");
-        Answers::default()
-    });
+/// The files of the look that cannot be used are said: a look without them warns of less, or of what was answered.
+fn open_eyes(s: &MailApp, account: Option<&Account>, account_id: String) -> (Eyes, Vec<Unusable>) {
+    let mut unusable = Vec::new();
+    let answers = or_none(Answers::read(&s.root, &account_id), &mut unusable);
+    let marks = or_none(Marks::read(&s.root, &account_id), &mut unusable);
+    let suspects = s.store().map(|store| or_none(crate::ai_run::suspects(&store), &mut unusable)).unwrap_or_default().mails;
+    // the pass reads this one, and marks no new account while it cannot be used
+    match kept::read::<Memory>(&crate::store::MailStore::new(crate::account::account_dir(&s.root, &account_id))) {
+        Kept::NotThereYet | Kept::Read(_) => {}
+        Kept::Unusable(why) => unusable.push(why),
+    }
     let own: Vec<String> = s.accounts.iter().map(|a| a.email.clone()).collect();
     let around = match (account, s.store()) {
         (Some(_), Some(store)) => fraud_run::surroundings(&store, &own, &contacts(s), &answers),
         _ => Surroundings::new(),
     };
-    let suspects = s.store().map(|store| crate::ai_run::suspects(&store)).unwrap_or_default();
-    Eyes { marks: Marks::read(&s.root, &account_id), suspects, account_id, around: Arc::new(around), answers }
+    (Eyes { marks, suspects, account_id, around: Arc::new(around), answers }, unusable)
+}
+
+/// What a file holds; nothing for this look when it cannot be used. It is only read here, so it stays as it is.
+fn or_none<T: Default>(file: Kept<T>, unusable: &mut Vec<Unusable>) -> T {
+    match file.or_empty() {
+        Ok(contents) => contents,
+        Err(why) => {
+            unusable.push(why);
+            T::default()
+        }
+    }
+}
+
+/// The sentence about a look that lacks one of its files.
+fn without(why: &Unusable) -> String {
+    match why {
+        Unusable::CannotBeRead { file, .. } => t_args("azmail-fraud-file-unreadable", &[("file", Arg::from(*file))]),
+        Unusable::Newer { file, .. } => t_args("azmail-fraud-file-newer", &[("file", Arg::from(*file))]),
+    }
 }
 
 /// The names and addresses of the contacts that were read.

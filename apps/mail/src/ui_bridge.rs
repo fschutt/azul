@@ -5,7 +5,7 @@
 //! system keyring through [`crate::ask_keyring`] - straight into the clipboard, never onto the
 //! screen.
 
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 use azcloud_kit::bridge::{self, BridgeSettings, PasswordSource, Row};
 use azul_appkit::l10n::{label, t, t_args, t_label, Arg};
@@ -13,8 +13,6 @@ use azul::{callbacks::ButtonOnClickCallbackType, file::FilePath, prelude::*};
 
 use crate::{ask_keyring, with_app, KeyringCall, KeyringOp, MailApp};
 
-/// How long the bridge's port is asked whether it answers.
-const PROBE: Duration = Duration::from_millis(200);
 
 const PAGE: &str = "display: flex; flex-direction: column; max-width: 640px;";
 const TEXT: &str = "font-size: 13px; margin-top: 4px;";
@@ -43,7 +41,7 @@ impl BridgeView {
             .map(|dir| PathBuf::from(dir.inner.as_str()))
             .filter(|dir| !dir.as_os_str().is_empty());
         let settings = BridgeSettings::find(std::env::var(bridge::HOME_VAR).ok(), config_dir);
-        let running = settings.as_ref().is_some_and(|s| s.running(PROBE));
+        let running = settings.as_ref().is_some_and(|s| s.running());
         BridgeView {
             settings,
             running,

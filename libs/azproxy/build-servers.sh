@@ -6,6 +6,7 @@
 #   OUT_DIR/azproxy-server-aarch64-linux
 #   OUT_DIR/azproxy-runner-x86_64-linux    azrun, the app runner of the same commit, with the engine for server functions
 #   OUT_DIR/azproxy-runner-aarch64-linux
+#   OUT_DIR/azproxy-licences               the notice for these programs, the engine and the PHP package: what is inside, and each licence
 #   OUT_DIR/built.txt                      the commit, the version, the client level, the compilers, and the SHA-256 and size of each file
 # All four are static musl programs. release-servers.sh runs this over ssh and makes the manifest from OUT_DIR.
 #
@@ -35,7 +36,7 @@ case "$WORK$CARGO_FILES" in *[[:space:]=]*) die "WORK and the folder of cargo mu
 mkdir -p "$WORK/deb"
 # a script over ssh has no login shell: the tools of rustup are named here
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
-for tool in cargo rustup git clang curl dpkg-deb sha256sum readelf od flock; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
+for tool in cargo rustup git clang curl dpkg-deb sha256sum readelf od flock python3; do command -v "$tool" > /dev/null || die "$tool is not on this host"; done
 FREE="$(df --output=avail -BM "$WORK" | tail -1 | tr -dc 0-9)"
 [ "$FREE" -ge 6000 ] || die "$FREE MiB are free; the build needs 6000"
 exec 9> "$WORK/lock"
@@ -116,6 +117,18 @@ for arch in x86_64 aarch64; do
   grep -aqF /cargo/git/checkouts/wasmer- "$OUT/azproxy-runner-$arch-linux" || die "the runner for $arch is not azrun with the engine for server functions"
   if grep -aqF /cargo/git/checkouts/wasmer- "$OUT/azproxy-server-$arch-linux"; then die "the server program for $arch is not azproxy"; fi
 done
+
+# the notice: cargo names the crates of the two programs and of the engine, the rest stands in libs/azci-tools/install/licences
+read -r engine features < <(grep -v '^#' "$SRC/libs/azci-tools/install/licences/engine-commit")
+[ "${#engine}" = 40 ] && [ -n "$features" ] || die "licences/engine-commit names no commit and features"
+WASMER="$WORK/wasmer"
+[ -d "$WASMER/.git" ] || { git init -q "$WASMER"; git -C "$WASMER" remote add origin https://github.com/fschutt/wasmer; }
+git -C "$WASMER" fetch -q --depth 1 origin "$engine" < /dev/null || die "the engine $engine is not on GitHub"
+git -C "$WASMER" checkout -q -f --detach "$engine"
+git -C "$WASMER" submodule update -q --init --depth 1 lib/napi < /dev/null || die "the engine has no lib/napi"
+RUSTUP_TOOLCHAIN="$pinned" python3 "$SRC/libs/azci-tools/install/licences/make.py" engine php "crates:$SRC/Cargo.toml:azlin-azproxy:x86_64-unknown-linux-musl:" \
+  "crates:$SRC/Cargo.toml:azlin-azrun:x86_64-unknown-linux-musl:sandbox" "crates:$WASMER/lib/cli/Cargo.toml:wasmer-cli:x86_64-unknown-linux-gnu:$features" \
+  > "$OUT/azproxy-licences" < /dev/null || die "the notice of the licences cannot be made"
 version="$("$OUT/azproxy-server-x86_64-linux" version | awk '$1 == "azproxy" { print $2 }')"
 case "$("$OUT/azproxy-runner-x86_64-linux" version)" in "azrun "*) ;; *) die "azrun does not run" ;; esac
 level="$(sed -n 's/^pub const CLIENT_LEVEL: u32 = \([0-9]*\);$/\1/p' libs/azproxy/src/server_program.rs)"

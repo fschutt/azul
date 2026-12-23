@@ -32,6 +32,7 @@ use azrun::{
     http as raw,
     plan::{Announce, Mode as AppMode, RelayLink},
     unit::Names,
+    walls::Kept,
 };
 
 use crate::{
@@ -292,6 +293,73 @@ struct Known {
     dir: Option<PathBuf>,
 }
 
+/// Which runner this is: the file of its socket, which each start of a runner makes anew. `None` while there is none.
+#[must_use]
+pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
+}
+
+/// What this server knows of the walls that its kernel keeps around the apps.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Walls {
+    /// There is no runner on this server.
+    NoRunner,
+    /// Nobody asked the runner yet.
+    NotLooked,
+    /// The runner gave no answer; why.
+    NoAnswer(String),
+    /// The runner answered and named no walls.
+    NotSaid,
+    /// The runner said a word that this version does not know.
+    NotKnown(String),
+    Said(Kept),
+}
+
+impl Walls {
+    /// What the state of a runner says.
+    pub fn read(state: &serde_json::Value) -> Walls {
+        match state["walls"].as_str() {
+            None => Walls::NotSaid,
+            Some(word) => Kept::of_word(word).map_or_else(|| Walls::NotKnown(word.to_string()), Walls::Said),
+        }
+    }
+
+    /// Asks the runner of the proxy at `root`.
+    pub fn ask(root: &Path) -> Walls {
+        let socket = socket_for(root);
+        match socket.try_exists() {
+            Ok(false) => Walls::NoRunner,
+            Err(error) => Walls::NoAnswer(error.to_string()),
+            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Walls::NoAnswer, |state| Walls::read(&state)),
+        }
+    }
+
+    /// The words behind `app walls` in the status; `None` on a server that runs no apps.
+    #[must_use]
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Walls::NoRunner => None,
+            Walls::NotLooked => Some("not known yet".to_string()),
+            Walls::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
+            Walls::NotSaid => Some("not known: the runner does not say".to_string()),
+            Walls::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
+            Walls::Said(kept) => Some(kept.sentence().to_string()),
+        }
+    }
+
+    /// What the owner has to know: the apps have fewer walls than they could, or nobody can say. A runner that gives no answer is told
+    /// of where its apps are.
+    #[must_use]
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            Walls::NoRunner | Walls::NotLooked | Walls::NoAnswer(_) | Walls::Said(Kept::Files | Kept::FilesAndPorts) => None,
+            Walls::NotSaid | Walls::NotKnown(_) | Walls::Said(Kept::NotAsked | Kept::EngineOnly) => self.line().map(|line| format!("walls of the apps: {line}")),
+        }
+    }
+}
+
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
 fn takes_a_database(link: &Link) -> Result<bool, String> {
     link.state(None).map(|value| value["relay_links"].as_bool() == Some(true)).map_err(|note| format!("app runner: {note}"))
@@ -401,6 +469,10 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     let relay = relay_for(store, shared)?;
     let wanted_relay = relay.as_ref().map(RelayLink::id);
     let Has { versions: running, live, next } = known(link, &host)?;
+    // Before a version is announced: one that is called live goes live by itself when it is ready, and its jobs after the start wait too.
+    if shared.is_paused() {
+        link.pause_jobs(&host, crate::peers::hub::PAUSE_SECONDS, Duration::from_secs(5)).map_err(|note| format!("app runner: {note}"))?;
+    }
     if relay.is_some() && !running.iter().any(|known| known.relay.is_some()) && !takes_a_database(link)? {
         return Err("app: the app runner of this server is older than the proxy and passes no database on: update it (azproxy update)".to_string());
     }

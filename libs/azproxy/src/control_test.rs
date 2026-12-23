@@ -103,24 +103,38 @@ fn two_sites_have_two_counters_so_one_bundle_can_hold_a_record_for_each() {
 }
 
 #[test]
+fn a_site_that_is_taken_away_leaves_no_token_of_its_zone_and_no_renewal_behind() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let site = bench.store.site("a.example.org").unwrap();
+    std::fs::write(crate::acme_dns::file(&site), "a token").unwrap();
+    std::fs::write(site.acme_file(), "settings").unwrap();
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[removal(&bench, 1, "a.example.org")]), NOW).unwrap().applied, 1);
+    let kept = std::fs::read_dir(bench.store.sites_dir().join(".removed")).unwrap().next().unwrap().unwrap().path();
+    for name in [crate::acme_dns::file(&site), site.acme_file()] {
+        let name = name.file_name().unwrap().to_owned();
+        assert!(kept.is_dir() && !kept.join(&name).exists(), "{name:?}");
+    }
+}
+
+#[test]
 fn a_record_that_fails_a_check_changes_nothing_takes_no_counter_and_does_not_stop_the_others() {
     let bench = trusting();
     make_site(&bench, "a.example.org");
     make_site(&bench, "b.example.org");
     let other_proxy = Record { proxy: "ff".repeat(16), ..removal(&bench, 1, "a.example.org") };
     let future = Record { issued: NOW + MAX_SKEW_SECONDS + 1, ..removal(&bench, 1, "a.example.org") };
-    let live = Record { body: Body::Page { host: "a.example.org".to_string(), state: PageState::Paused }, ..removal(&bench, 1, "a.example.org") };
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
     let forged = sign(&stranger, &removal(&bench, 1, "a.example.org"), NOW, &mut OsRng).unwrap();
-    let mut entries: Vec<Entry> = [&other_proxy, &future, &live].iter().map(|record| sign(&bench.secret, record, NOW, &mut OsRng).unwrap()).collect();
+    let mut entries: Vec<Entry> = [&other_proxy, &future].iter().map(|record| sign(&bench.secret, record, NOW, &mut OsRng).unwrap()).collect();
     entries.push(forged);
     entries.push(sign(&bench.secret, &removal(&bench, 1, "b.example.org"), NOW, &mut OsRng).unwrap());
     let report = apply(&bench.store, &bundle_text(&entries), NOW).unwrap();
-    assert_eq!((report.applied, report.refused), (1, 4), "{:?}", report.lines);
-    for (line, code) in report.lines.iter().zip(["record-proxy", "record-future", "record-unsupported", "record-signature"]) {
+    assert_eq!((report.applied, report.refused), (1, 3), "{:?}", report.lines);
+    for (line, code) in report.lines.iter().zip(["record-proxy", "record-future", "record-signature"]) {
         assert!(line.starts_with("refused:") && line.contains(code), "{line}");
     }
-    assert!(report.lines[4].starts_with("applied page seq 1"), "{:?}", report.lines);
+    assert!(report.lines[3].starts_with("applied page seq 1"), "{:?}", report.lines);
     assert_eq!(bench.store.site_names(), ["a.example.org"], "only the good record did anything");
     let seen = Seen::load(&bench.store).unwrap();
     assert_eq!((seen.get("page:a.example.org"), seen.get("page:b.example.org")), (0, 1), "a refused record takes no counter");

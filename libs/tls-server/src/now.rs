@@ -58,6 +58,12 @@ impl TlsStream {
         Ok(Came::NoText)
     }
 
+    /// Whether the client has said that it sends nothing more. The word may come in the same packet as its last request, and then the socket has
+    /// nothing more to tell.
+    pub fn has_ended(&mut self) -> bool {
+        self.conn.process_new_packets().map_or(true, |state| state.peer_has_closed())
+    }
+
     /// Takes as much of `parts` as fits into the buffer of the TLS layer, in as few records as they fit in. Returns how many bytes it took;
     /// [`TlsStream::send_now`] sends them.
     ///

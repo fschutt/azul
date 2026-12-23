@@ -654,7 +654,7 @@ fn reverse_name_of(domain: &str, records: &[Expected]) -> Option<PtrSpec> {
 
 /// The text of the lines of a domain for a copy button.
 fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expected> {
-    ws.workspace.domain(domain).map(|d| d.records.clone()).unwrap_or_default()
+    ws.workspace.lines_to_have(domain)
 }
 
 /// Whether the app makes this repair on the server itself.
@@ -884,7 +884,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             });
             let found = ws.domain_view_of(&name).and_then(|v| v.discovery.clone());
             match (spec, found) {
-                (Some(spec), Some(found)) if ws.domain_view_of(&name).is_some_and(|v| v.connect_offered()) => {
+                // the link has no place for the part of a relay in the SPF line: the lines one by one are the way then
+                (Some(spec), Some(found))
+                    if ws.domain_view_of(&name).is_some_and(|v| v.connect_offered()) && ws.workspace.domain(&name).is_some_and(|d| d.spf_include.is_none()) =>
+                {
                     let services = ws.services.clone();
                     work(ws, "azworkspace-busy-link", WsJob::ApplyLink { domain: name, discovery: Box::new(found), spec, services }, &mut out);
                 }
@@ -1012,7 +1015,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
         },
         Act::CfWrite { domain, replace } => {
-            let records = ws.workspace.domain(&domain).map(|d| d.records.clone()).unwrap_or_default();
+            let records = ws.workspace.lines_to_have(&domain);
             match ws_cloudflare::token(ws) {
                 Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
                 Ok(token) => {

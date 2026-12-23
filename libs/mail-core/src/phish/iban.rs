@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::kept;
+
 /// The file of the fingerprints, in an account's folder.
 pub const FILE: &str = "bank-accounts.json";
 /// The most account numbers that are read of one mail.
@@ -125,13 +127,17 @@ pub fn find(text: &str) -> Vec<String> {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     /// By the fingerprint of a sender.
-    #[serde(default)]
-    senders: BTreeMap<String, Kept>,
+    senders: BTreeMap<String, Sender>,
+}
+
+impl kept::Contents for Memory {
+    const FILE: &'static str = FILE;
+    const VERSION: u64 = 1;
 }
 
 /// What is kept of one sender.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Kept {
+struct Sender {
     /// The fingerprints of the accounts.
     accounts: Vec<String>,
     /// The sender was among the contacts: when it is no more, this goes too.
@@ -210,25 +216,6 @@ pub enum Accounts {
 }
 
 impl Memory {
-    /// What the file holds.
-    ///
-    /// # Errors
-    ///
-    /// It is no such file.
-    pub fn from_json(bytes: &[u8]) -> Result<Memory, String> {
-        // serde takes a list for a struct with defaults
-        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
-            return Err("not a list of fingerprints".to_string());
-        }
-        serde_json::from_slice(bytes).map_err(|e| e.to_string())
-    }
-
-    /// The contents of the file.
-    #[must_use]
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
-    }
-
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.senders.is_empty()

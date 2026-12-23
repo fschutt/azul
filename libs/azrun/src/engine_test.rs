@@ -108,3 +108,18 @@ fn a_job_has_no_port_and_an_empty_command_is_refused() {
     assert!(error.contains("PORT"), "{error}");
     assert!(line(&Engine::Direct, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(1), &[]).is_err());
 }
+
+#[test]
+fn the_walls_of_an_app_name_its_own_folders_and_ports_only() {
+    let scratch = Scratch::new("engine-walls");
+    let plan = plan_in(scratch.path(), "");
+    let mut folders = mounts(&plan);
+    folders[1].persist = Some(crate::mounts::Persist { name: "db".to_string(), quota_mb: 8, exclusive: true, everywhere: false, live: true, behind: Some("/live/of/the/site".into()) });
+    let walls = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), Path::new("/cache"), &plan, &folders, Path::new("/run/v1"), Some(18_000));
+    assert_eq!((walls.run, walls.bind, walls.connect), (vec![PathBuf::from("/opt/wasmer")], vec![18_000], vec![18_000]));
+    assert_eq!(walls.write, [Path::new("/run/v1").to_path_buf(), "/cache".into(), plan.dir.join("db")]);
+    assert!(walls.read.contains(&plan.tree) && walls.read.iter().chain(&walls.write).all(|path| path != Path::new("/live/of/the/site") && path != Path::new("/tools")), "{:?}", walls.read);
+    // A job has no port of its own.
+    let job = crate::walls::of(Path::new("/opt/wasmer"), Path::new("/tools"), Path::new("/cache"), &plan, &folders, Path::new("/run/v1"), None);
+    assert!(job.bind.is_empty() && job.connect.is_empty());
+}

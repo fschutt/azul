@@ -1624,9 +1624,12 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             }),
             None => Ok(exit::OK),
         };
+        // A paused site is paused on the new server before it has a version or a link, also when the owner puts it there by hand later.
+        let hushed = bring_pause(home, ssh, env, network, new, step.host(), &listing);
         let done: Result<String, Failure> = match &step {
             // without its approval the new server would take any version
             _ if !matches!(approval, Ok(exit::OK)) => Err(approval.err().unwrap_or_else(|| Failure::new(exit::FAILED, "approval", format!("{new} did not take the approval of its versions")))),
+            _ if hushed.is_err() => Err(hushed.err().unwrap_or_else(|| Failure::new(exit::FAILED, "pause-not-given", format!("{new} did not take the pause")))),
             Step::Have { host, version, .. } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
             Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
@@ -1656,12 +1659,16 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         match done {
             Ok(line) => {
                 say(out, &format!("{line}\n"))?;
-                if let Some((host, from)) = step.certificate() {
-                    let others = crate::bring::without_authority(&listing, new, &host);
-                    if others.is_empty() {
-                        orders.push((host, from));
-                    } else {
-                        say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {host} --acme --network {network} --accept-terms\n", others.join(", ")))?;
+                match crate::bring::certificate_of(&step, &listing, new) {
+                    crate::bring::Certificate::Nothing => {}
+                    crate::bring::Certificate::Order { host, from } => orders.push((host, from)),
+                    crate::bring::Certificate::Ask { host, from, others } => {
+                        let command = bring_words(home, network, &host)?.join(" ");
+                        say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {command}\n", others.join(", ")))?;
+                        // The site is there and has no certificate that a browser takes: the install is not done.
+                        if status == exit::OK {
+                            status = exit::TRY_LATER;
+                        }
                     }
                 }
             }
@@ -1678,6 +1685,15 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     }
     let ordered = bring_certificates(&orders, new, &|host, from, quiet, err| bring_certificate(home, env, network, host, from, quiet, err), out, err)?;
     Ok(if status == exit::OK { ordered } else { status })
+}
+
+/// What this computer said last about a pause of the site goes to `new` before anything of it does ([`crate::pause::to_bring`]).
+#[cfg(feature = "install")]
+fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, host: &str, listing: &sitelist::Listing) -> Result<(), Failure> {
+    let says = listing.proxies.iter().find(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|site| site.host == host && site.paused.is_some()))).map(|proxy| proxy.proxy.as_str());
+    let Some(paused) = crate::pause::to_bring(crate::pause::last(home, network, host).as_ref(), says, network, host)? else { return Ok(()) };
+    let (_, missed) = crate::pause::tell(ssh, home, network, host, paused, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
+    missed.into_iter().next().map_or(Ok(()), |(_, failure)| Err(Failure::new(failure.exit, "pause-not-given", format!("{new} did not take the word whether {host} is paused, so the site does not go there: {}", failure.message))))
 }
 
 /// What orders the certificate of a host for the servers of a network, or a stand-in in a test: the host, a server that has it, and the two
@@ -1705,24 +1721,30 @@ fn bring_certificates(orders: &[(String, String)], new: &str, order: BringOrder<
     Ok(status)
 }
 
+/// The words after `azproxy cert` that order the certificate of `host` for `network`: with `--staging` when this computer has only an account at
+/// the staging service for it.
+#[cfg(feature = "install")]
+fn bring_words(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
+    let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
+    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
+        words.push("--staging".to_string());
+    }
+    Ok(words)
+}
+
 /// The certificate that the authority gave `network` for `host`, on every server of it: the command that the person would type. It reads the
 /// proof and the names from the servers that have them.
 #[cfg(feature = "install")]
 fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<String, Failure> {
     // The account of the network on this computer is the one whose terms were accepted when it was made.
-    let production = acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file();
-    let staging = acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file();
-    if !production && !staging {
-        return Ok(format!("{host}: the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
+    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && !acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
+        return Err(Failure::new(exit::TRY_LATER, "acme", format!("the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}")));
     }
-    let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
-    if !production {
-        words.push("--staging".to_string());
-    }
+    let words = bring_words(home, network, host)?;
     let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
     match cert_acme_command(&args::parse(cert, &words)?, env, out, err)? {
         exit::OK => Ok(format!("{host}: every server of {network} has its certificate")),
-        status => Err(Failure::new(status, "acme", format!("not every server of {network} has it yet: azproxy cert {host} --acme --network {network} --accept-terms"))),
+        status => Err(Failure::new(status, "acme", format!("not every server of {network} has it yet: azproxy cert {}", words.join(" ")))),
     }
 }
 
@@ -1999,6 +2021,12 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
         for line in crate::deploykey::take::settle(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now) {
             say(out, &format!("{line}\n"))?;
         }
+        return Ok(exit::OK);
+    }
+    // A pause of a site, or its end.
+    if bundle.starts_with(crate::pause::HEADER) {
+        let taken = crate::pause::accept(&store, &bundle, env.now)?;
+        say(out, &format!("{}\n", taken.as_ref().map_or_else(|| "held already".to_string(), crate::pause::line)))?;
         return Ok(exit::OK);
     }
     // And so does what the owner released on a network.
@@ -2320,13 +2348,14 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
+        [word @ ("pause" | "go-on"), rest @ ..] => site_pause(parsed, env, rest, *word == "pause", out, err),
         ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
         ["client", rest @ ..] => site_client(parsed, env, rest, out, err),
         ["ask-again", rest @ ..] => site_ask_again(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin, pinned or client. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pause, go-on, approve, pin, pinned or client. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site pause HOST, site go-on HOST, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
     }
 }
 
@@ -2410,6 +2439,15 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     if status == exit::OK && parsed.value("out").is_none() {
         if let Err(failure) = folders::forget(&home, host) {
             let _ = writeln!(err, "azproxy: {}", failure.message);
+        }
+    }
+    // A pause is over with the site, on every server of the network: the site is a new one when it comes back, and an old text that somebody
+    // kept is older than this word. A server that missed the removal goes on with both until it hears of it.
+    #[cfg(feature = "install")]
+    if let Some(network) = parsed.value("network").filter(|network| status == exit::OK && parsed.value("out").is_none() && crate::pause::last(&home, network, host).is_some()) {
+        let members = networks::members_of(&home, network)?.members;
+        for (name, failure) in crate::pause::tell(&CliSsh::of(env), &home, network, host, false, &members, env.now, &mut azul_crypto::rng::OsRng)?.1 {
+            let _ = writeln!(err, "azproxy: {name} did not hear that the pause of {host} is over: {}", failure.message);
         }
     }
     // Its deploy keys are over, on the servers with the folder and here, also when one of the servers did not hear of it. Is the site on other
@@ -2817,6 +2855,35 @@ fn site_ask_again(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write
     // first here: a server that joins now, or one that does not answer, never gets the old rule from this computer
     crate::approval::remember_ended(&home, host, &publisher)?;
     send_records_all(parsed, env, &aims, &home, &[Body::AskAgain { host: host.to_string(), publisher }], false, out, err)
+}
+
+/// `site pause HOST` and `site go-on HOST`: the word of the owner to every server of a network ([`crate::pause`]).
+#[cfg(feature = "install")]
+fn site_pause(parsed: &Parsed, env: &Env, rest: &[&str], paused: bool, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    let command = if paused { "site pause" } else { "site go-on" };
+    let [host] = rest else { return Err(Failure::usage(format!("{command}: say one host: {command} pages.example.org --network main. Try: azproxy help site"))) };
+    let host = host_of_site(command, host)?;
+    let Some(network) = parsed.value("network") else { return Err(Failure::usage(format!("{command}: say the network: every server of it hears the same (--network NAME; azproxy network lists them)"))) };
+    for flag in ["proxy", "root", "out", "valid-days", "later"] {
+        if parsed.has(flag) || parsed.value(flag).is_some() {
+            return Err(Failure::usage(format!("{command}: --{flag} does not apply to it. Try: azproxy help site")));
+        }
+    }
+    let home = home_of(env)?;
+    let members = networks::members_of(&home, network)?.members;
+    let (told, missed) = crate::pause::tell(&CliSsh::of(env), &home, network, host, paused, &members, env.now, &mut azul_crypto::rng::OsRng)?;
+    for (name, failure) in &missed {
+        say(out, &format!("{name}: {}\n", failure.message))?;
+    }
+    let names: Vec<String> = missed.iter().map(|(name, _)| name.clone()).collect();
+    let state = if paused { "paused" } else { "shown again" };
+    say(out, &format!("{host} is {state} on {} of {} servers{}\n", told.len(), members.len(), networks::not_done(&names.iter().map(String::as_str).collect::<Vec<_>>())))?;
+    Ok(missed.iter().map(|(_, failure)| failure.exit).next().unwrap_or(exit::OK))
+}
+
+#[cfg(not(feature = "install"))]
+fn site_pause(_parsed: &Parsed, _env: &Env, _rest: &[&str], _paused: bool, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(Failure::usage("site pause: this program is the one of a server; the owner's computer says it"))
 }
 
 fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {

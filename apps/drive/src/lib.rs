@@ -2942,7 +2942,7 @@ pub(crate) fn tree_invalidate(
 pub(crate) fn options_opened(s: &mut DriveState, was_open: bool) {
     if !was_open {
         s.settings_found = Some(s.settings.clone());
-        s.bridge = ui_bridge::BridgeView::load();
+        s.bridge.reload();
     }
 }
 
@@ -4136,6 +4136,8 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::Hosts(outcome) => backup_host::finished(&mut info, &handle, s, outcome),
         #[cfg(feature = "encryption")]
         Outcome::Links(outcome) => links::finished(&mut info, s, outcome),
+        #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
+        Outcome::Bridge(result) => ui_bridge::finished(s, result),
         #[cfg(feature = "encryption")]
         Outcome::Versions(outcome) => versions::finished(&mut info, &handle, s, outcome),
         Outcome::Sync(outcome) => {
@@ -4690,12 +4692,23 @@ impl DriveState {
 
 pub fn start() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // The bridge for other programs: a program of its own behind one word, without a window.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some((word, rest)) = argv.split_first().filter(|(word, _)| *word == ui_bridge::WORD) {
+        std::process::exit(azul_bridge::cli::main_of(rest, std::slice::from_ref(word)));
+    }
     // `-h` and `--help` print the usage on stdout and end with the code 0, wherever they stand,
     // before anything else of the start runs.
     if azlin_start_mode::asks_for_help(&argv) {
         azlin_start_mode::print_help(&args::usage());
         std::process::exit(azlin_start_mode::EXIT_HELP);
     }
+    // AzDrive may have been moved or updated since the bridge's login item was made.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    std::thread::spawn(|| {
+        let before = vec![ui_bridge::WORD.to_string()];
+        azul_bridge::cli::follow_program(&azul_bridge::cli::Options { before, ..Default::default() });
+    });
     // This thread runs the window: it never waits for a network answer, or every frame would
     // wait with it (debug builds assert it).
     azul_storage::ui_thread::mark_ui_thread();

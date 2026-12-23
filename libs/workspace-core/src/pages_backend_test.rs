@@ -9,7 +9,7 @@ const HOST: &str = "www.example.org";
 const TODAY: u32 = 20_833;
 
 fn site(proxy: &str, live: Option<u64>, staged: &[u64], rollout: Option<(u64, u8)>, previews: &[(u64, u64)]) -> ProxySite {
-    ProxySite { proxy: proxy.to_string(), reachable: true, live, staged: staged.to_vec(), rollout, previews: previews.to_vec(), bytes: 1, changed: 2, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0 }
+    ProxySite { proxy: proxy.to_string(), reachable: true, live, staged: staged.to_vec(), rollout, previews: previews.to_vec(), bytes: 1, changed: 2, pinned: false, paused: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0 }
 }
 
 fn down(proxy: &str) -> ProxySite {

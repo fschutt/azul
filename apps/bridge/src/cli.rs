@@ -101,14 +101,21 @@ pub struct Options {
     /// The user's word that the secrets file may hold the drive's keys (`--allow-plain-secrets`;
     /// `init` writes it into bridge.json, so the later runs need not repeat it).
     pub allow_plain_secrets: bool,
+    /// `--quiet`: the keyring is never asked in a way that shows a dialog (the login item of AzDrive's bridge).
+    pub quiet: bool,
+    /// What stands before the bridge's arguments when this program is called: `bridge` for AzDrive.
+    pub before: Vec<String>,
+    /// AzMail's folder and the data folder it is in: the bridge sends as AzMail does for this address. No switch: a window
+    /// that sets the bridge up names it.
+    pub mail_folder: Option<(PathBuf, PathBuf)>,
     /// `autostart`'s `enable` / `disable` / `status`.
     pub action: Option<String>,
 }
 
 /// The usage text.
 pub const USAGE: &str = "usage: azul-bridge [--state-dir DIR] [--token-url URL] [--s3-url URL] [--keyring os|file] \
-     [--allow-plain-secrets] <init --address ADDR [--account ID] [--alias ADDR]... [--sending FILE] [--imap-port N] \
-     [--smtp-port N] [--dav-port N] [--pim-port N] | password | signup [--name NAME] [--tier TIER] \
+     [--allow-plain-secrets] [--quiet] <init --address ADDR [--account ID] [--alias ADDR]... [--sending FILE] [--imap-port N] \
+     [--smtp-port N] [--dav-port N] [--pim-port N] | password | stop | signup [--name NAME] [--tier TIER] \
      [--recovery-out FILE] | \
      join --code-file FILE | autostart enable|disable|status | serve [--imap-port N] [--smtp-port N] [--dav-port N] \
      [--pim-port N] [--folder DIR | --memory] [--calendar-folder DIR] [--idle-poll SECS] | status>";
@@ -160,6 +167,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
             }
             "--keyring" => options.keyring = Some(value(&mut i, arg)?),
             "--allow-plain-secrets" => options.allow_plain_secrets = true,
+            "--quiet" => options.quiet = true,
             "--idle-poll" => {
                 let text = value(&mut i, arg)?;
                 let secs = text
@@ -183,7 +191,7 @@ pub fn parse_args(args: &[String]) -> Result<Options, String> {
                 }
                 if !matches!(
                     command,
-                    "init" | "password" | "signup" | "join" | "serve" | "status" | "autostart"
+                    "init" | "password" | "signup" | "join" | "serve" | "status" | "autostart" | "stop"
                 ) {
                     return Err(format!("unknown command {command}"));
                 }
@@ -342,12 +350,7 @@ pub struct Opened {
 ///
 /// No state folder, a state folder that cannot be opened, a keyring that is not there.
 pub fn open_state(options: &Options) -> Result<Opened, String> {
-    let state = config::state_dir(
-        options.state_dir.clone(),
-        std::env::var(config::HOME_VAR).ok(),
-        dirs::config_dir(),
-    )
-    .ok_or("no state folder: pass --state-dir or set AZUL_BRIDGE_HOME")?;
+    let state = state_of(options)?;
     let state_dir = StateDir::open(&state).map_err(|e| e.to_string())?;
     // A settings file that cannot be read is said and does not stop the run (`init` writes it
     // anew): the keyring is the build's and the plain file takes no key until the flag says so.
@@ -374,7 +377,10 @@ pub fn open_state(options: &Options) -> Result<Opened, String> {
         Allow::Nothing
     };
     let state_dir = state_dir.allowing_plain_secrets(allow);
-    let secrets: Arc<dyn KeyringStore> = secrets::open(choice, state_dir.secrets())?;
+    let secrets: Arc<dyn KeyringStore> = match choice {
+        KeyringChoice::Os if options.quiet => secrets::quiet()?,
+        _ => secrets::open(choice, state_dir.secrets())?,
+    };
     // With the system's keyring the drive's session in the state folder is sealed with a key that is there.
     let state_dir = match choice {
         KeyringChoice::Os => state_dir.sealed_with(Keyrings { asking: secrets.clone(), quiet: secrets::quiet()? }),
@@ -464,35 +470,10 @@ pub fn run(options: &Options) -> Result<(), String> {
             let text = std::fs::read_to_string(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             let code = JoinCode::decode(text.trim()).map_err(|e| e.to_string())?;
-            let transports = transports(&root_certs(options)?);
-            // Before the code is spent: a secret store that keeps no key refuses the code's key
-            // afterwards (X-DELTA-AZDRIVE-KEYS-25).
-            #[cfg(feature = "encryption")]
-            Account::check_join_key_can_be_kept(&code, &*secrets).map_err(|e| e.to_string())?;
-            let account = Account::join(&state_dir, &token_url, transports, &code)
-                .map_err(|e| e.to_string())?;
-            say(&format!("AZUL_BRIDGE_DRIVE {}", account.record().id));
-            // An encrypted drive's key rides in the code (sealed to a one-time key): the bridge
-            // keeps it in its keyring and enrols itself, as every other device does.
-            #[cfg(feature = "encryption")]
-            if let Some(adopted) = account
-                .adopt_join_key_reporting(&code, &*secrets)
-                .map_err(|e| e.to_string())?
-            {
-                say("AZUL_BRIDGE_DRIVE_KEY kept");
-                // The bridge has the key; a join code whose key file could not be deleted from
-                // the drive still opens the drive key, and that is said (X-AR5b-9).
-                if let Some(why) = &adopted.invite_left {
-                    say(&format!(
-                        "AZUL_BRIDGE_DRIVE_INVITE_LEFT the join code's key could not be deleted \
-                         from the drive ({why}): the code still opens the drive key until the \
-                         keys are replaced"
-                    ));
-                }
-            }
-            Ok(())
+            join(options, &state_dir, &*secrets, &token_url, &code)
         }
-        "autostart" => autostart(options.action.as_deref().unwrap_or("status"), &state),
+        "autostart" => autostart(options, &state),
+        "stop" => crate::single::stop(&state),
         "status" => {
             let config = BridgeConfig::load(&state).map_err(|e| e.to_string())?;
             match config {
@@ -525,14 +506,15 @@ pub fn run(options: &Options) -> Result<(), String> {
 }
 
 /// `autostart enable|disable|status`: the login item of this system ([`crate::autostart`]).
-fn autostart(action: &str, state: &Path) -> Result<(), String> {
+fn autostart(options: &Options, state: &Path) -> Result<(), String> {
+    let action = options.action.as_deref().unwrap_or("status");
     let system = autostart::System::current().ok_or("this system has no login items the bridge knows")?;
     let home = dirs::home_dir().ok_or("no home folder")?;
     let config = dirs::config_dir().ok_or("no config folder")?;
     match action {
         "enable" => {
-            let binary = std::env::current_exe().map_err(|e| format!("where this program is: {e}"))?;
-            let path = autostart::enable(system, &home, &config, &binary, state)
+            let program = autostart::Program::this(&options.before, options.quiet)?;
+            let path = autostart::enable(system, &home, &config, &program, state)
                 .map_err(|e| e.to_string())?;
             say(&format!("AZUL_BRIDGE_AUTOSTART on {}", path.display()));
             say("The bridge starts at the next login (azul-bridge serve starts it now).");
@@ -576,16 +558,299 @@ fn init(
     secrets: &dyn KeyringStore,
     keyring: KeyringChoice,
 ) -> Result<(), String> {
+    match configure(options, state, secrets, keyring)? {
+        (Some(password), config) => print_password(&password, Some(&config)),
+        (None, _) => say("The bridge has a password already (azul-bridge password makes a new one)."),
+    }
+    say(&format!("AZUL_BRIDGE_CONFIG {}", state.join(config::CONFIG_FILE).display()));
+    Ok(())
+}
+
+/// Spends the join code `code`: the bridge is a device of its drive from now on.
+fn join(
+    options: &Options,
+    state_dir: &StateDir,
+    secrets: &dyn KeyringStore,
+    token_url: &str,
+    code: &JoinCode,
+) -> Result<(), String> {
+    let transports = transports(&root_certs(options)?);
+    // Before the code is spent: a secret store that keeps no key refuses the code's key
+    // afterwards (X-DELTA-AZDRIVE-KEYS-25).
+    #[cfg(feature = "encryption")]
+    Account::check_join_key_can_be_kept(code, secrets).map_err(|e| e.to_string())?;
+    #[cfg(not(feature = "encryption"))]
+    let _ = secrets;
+    let account = Account::join(state_dir, token_url, transports, code).map_err(|e| e.to_string())?;
+    say(&format!("AZUL_BRIDGE_DRIVE {}", account.record().id));
+    // An encrypted drive's key rides in the code (sealed to a one-time key): the bridge
+    // keeps it in its keyring and enrols itself, as every other device does.
+    #[cfg(feature = "encryption")]
+    if let Some(adopted) = account.adopt_join_key_reporting(code, secrets).map_err(|e| e.to_string())? {
+        say("AZUL_BRIDGE_DRIVE_KEY kept");
+        // The bridge has the key; a join code whose key file could not be deleted from
+        // the drive still opens the drive key, and that is said (X-AR5b-9).
+        if let Some(why) = &adopted.invite_left {
+            say(&format!(
+                "AZUL_BRIDGE_DRIVE_INVITE_LEFT the join code's key could not be deleted \
+                 from the drive ({why}): the code still opens the drive key until the \
+                 keys are replaced"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the bridge is a device of `drive` already, and it is the drive it serves. The token server and the drive are
+/// asked: a device that was taken out, or has no key, is none, whatever its own folder says.
+#[must_use]
+pub fn serves_drive(options: &Options, drive: &str) -> bool {
+    let current = || -> Option<bool> {
+        let Opened { state_dir, secrets, .. } = open_state(options).ok()?;
+        let token_url = endpoints(options).0?;
+        let mut account = Account::open(&state_dir, &token_url, transports(&root_certs(options).ok()?), None).ok()?;
+        if account.record().id != drive {
+            return None;
+        }
+        account.refresh().ok()?;
+        #[cfg(feature = "encryption")]
+        return Some(account.unlock_key(&*secrets).ok()?.is_some());
+        #[cfg(not(feature = "encryption"))]
+        {
+            let _ = secrets;
+            Some(true)
+        }
+    };
+    current() == Some(true)
+}
+
+/// Sets the bridge up for a window: a device of the drive of `code` (none: it is one already, [`serves_drive`]), the settings
+/// and the password, the login item, and it serves. The password is not said: the window reads it from the keyring when the
+/// person copies it.
+///
+/// # Errors
+///
+/// The step that failed, as a sentence. What was done before it stays, and a next run goes on from it.
+pub fn set_up(options: &Options, code: Option<&JoinCode>) -> Result<(), String> {
+    let Opened { state, state_dir, choice, secrets } = open_state(options)?;
+    let token_url = endpoints(options).0.ok_or("no token server")?;
+    if let Some(code) = code {
+        join(options, &state_dir, &*secrets, &token_url, code)?;
+    }
+    // One that serves has the settings of before, and writes into the folder of the account of before.
+    let served = crate::single::running(&state).is_some();
+    crate::single::stop(&state)?;
+    // The settings last: they are what says that the bridge is set up.
+    if let Err(why) = configure(options, &state, &*secrets, choice) {
+        let back = if served { turn_on(options) } else { Ok(()) };
+        return Err(match back {
+            Ok(()) => why,
+            Err(also) => format!("{why}; the bridge of before did not start again: {also}"),
+        });
+    }
+    turn_on(options)
+}
+
+/// A new password; a bridge that serves is started again with it. It is not said.
+///
+/// # Errors
+///
+/// The keyring's refusal, or the bridge does not start again.
+pub fn renew_password(options: &Options) -> Result<(), String> {
+    let Opened { state, secrets, .. } = open_state(options)?;
+    secrets.set(PASSWORD_ENTRY, &auth::new_password()?).map_err(|e| e.to_string())?;
+    if crate::single::running(&state).is_some() {
+        crate::single::stop(&state)?;
+        return turn_on(options);
+    }
+    Ok(())
+}
+
+fn login_places() -> Option<(autostart::System, PathBuf, PathBuf)> {
+    Some((autostart::System::current()?, dirs::home_dir()?, dirs::config_dir()?))
+}
+
+/// Whether a login starts the bridge.
+#[must_use]
+pub fn at_login() -> bool {
+    login_places().is_some_and(|(system, home, config)| autostart::is_enabled(system, &home, &config))
+}
+
+/// Brings the login item in step with where this program is now ([`autostart::refresh`]). Asks no keyring.
+pub fn follow_program(options: &Options) {
+    let (Some((system, home, config)), Ok(state)) = (login_places(), state_of(options)) else { return };
+    let done = autostart::Program::this(&options.before, true)
+        .and_then(|program| autostart::refresh(system, &home, &config, &program, &state).map_err(|e| e.to_string()));
+    if let Err(why) = done {
+        eprintln!("azul-bridge: the login item was not brought up to date: {why}");
+    }
+}
+
+/// The bridge serves from now on and at every login.
+///
+/// # Errors
+///
+/// The login item or the start failed.
+pub fn turn_on(options: &Options) -> Result<(), String> {
+    let state = state_of(options)?;
+    let item = Options { action: Some(String::from("enable")), quiet: true, ..options.clone() };
+    autostart(&item, &state)?;
+    if crate::single::running(&state).is_none() {
+        let program = autostart::Program::this(&options.before, false)?;
+        crate::single::start(&program, &state)?;
+    }
+    Ok(())
+}
+
+/// The bridge ends, and no login starts it.
+///
+/// # Errors
+///
+/// The login item cannot be removed, or the bridge does not end.
+pub fn turn_off(options: &Options) -> Result<(), String> {
+    let state = state_of(options)?;
+    crate::single::stop(&state)?;
+    autostart(&Options { action: Some(String::from("disable")), ..options.clone() }, &state)?;
+    // macOS keeps a job it loaded at the login until it is told, and would start it again after a crash.
+    #[cfg(target_os = "macos")]
+    {
+        let launchctl = |word: &str| {
+            std::process::Command::new("/bin/launchctl")
+                .args([word, autostart::LABEL])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|code| code.success())
+                .map_err(|e| format!("launchctl: {e}"))
+        };
+        // `list` answers 0 for a job that is loaded; `remove` ends one a moment after it returned.
+        if launchctl("list")? {
+            launchctl("remove")?;
+            if !crate::single::until(|| launchctl("list") == Ok(false)) {
+                return Err(String::from("macOS keeps the login item until the next login"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn state_of(options: &Options) -> Result<PathBuf, String> {
+    config::state_dir(options.state_dir.clone(), std::env::var(config::HOME_VAR).ok(), dirs::config_dir())
+        .ok_or_else(|| String::from("no state folder: pass --state-dir or set AZUL_BRIDGE_HOME"))
+}
+
+/// The whole program: reads `args`, runs, and answers the exit code. `before`: what stands before them on the command
+/// line (`bridge` for AzDrive).
+#[must_use]
+pub fn main_of(args: &[String], before: &[String]) -> i32 {
+    // Every request to the Azlin services says which app and contract sent it.
+    if let Some(hello) = azcloud_kit::hello::of_app("azul-bridge", env!("CARGO_PKG_VERSION")) {
+        azcloud_kit::hello::announce(hello);
+    }
+    let options = match parse_args(args) {
+        Ok(options) => Options { before: before.to_vec(), ..options },
+        Err(why) => {
+            if why != "help" {
+                eprintln!("azul-bridge: {why}");
+            }
+            eprintln!("{USAGE}");
+            return if why == "help" { 0 } else { 3 };
+        }
+    };
+    // As a part of another program it serves and says how it is; what makes or shows a secret is that program's window.
+    if !before.is_empty() && !matches!(options.command.as_str(), "serve" | "status" | "stop" | "autostart") {
+        eprintln!("azul-bridge: \"{}\" is done in the window: Options > Drives", options.command);
+        return 3;
+    }
+    match run(&options) {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("azul-bridge: {why}");
+            // 0 at a login: a keyring that would ask and a port that is taken are the same in ten seconds, when macOS would
+            // start it again. A crash is another matter.
+            i32::from(!options.quiet)
+        }
+    }
+}
+
+/// Lets the bridge send as AzMail does for this address, when AzMail has an account of it: the same way out, and its keys
+/// under the account's name.
+fn send_as_azmail(config: &mut BridgeConfig, root: &azmail_core::store::DriveFolder) {
+    let (accounts, _) = azmail_core::account::load_all(root);
+    let Some(account) = accounts.iter().find(|a| a.email.trim().eq_ignore_ascii_case(&config.address)) else { return };
+    let file = azmail_core::account::account_dir(root, &account.id).path().join(azmail_core::send::SETTINGS_FILE);
+    if file.is_file() {
+        config.account.clone_from(&account.id);
+        config.sending_file = Some(file);
+    }
+}
+
+/// The mail that waits in the spool goes along when the account gets another name: under the old one nobody sends it.
+fn take_along(state: &Path, old: &str, new: &str) -> std::io::Result<()> {
+    let spool = azmail_core::store::DriveFolder::outside(state.join(config::SPOOL_DIR));
+    let folder = |id: &str| azmail_core::account::account_dir(&spool, id).path();
+    let (from, to) = (folder(old), folder(new));
+    if old == new || old.is_empty() || !from.is_dir() {
+        return Ok(());
+    }
+    if !to.exists() {
+        return std::fs::rename(from, to);
+    }
+    let (from, to) = (from.join(azmail_core::send::OUTBOX_DIR), to.join(azmail_core::send::OUTBOX_DIR));
+    if !from.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&to)?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&from)?.map(|entry| entry.map(|e| e.path())).collect::<Result<_, _>>()?;
+    // the message before the line that names it
+    files.sort_by_key(|file| file.extension().is_some_and(|ext| ext == "json"));
+    for file in files {
+        if let Some(name) = file.file_name() {
+            std::fs::rename(&file, to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// The first free port from `port` on: Proton's bridge has the same first ones, and so has the bridge of another person of
+/// this computer.
+fn free_port(port: u16, taken: &[u16]) -> u16 {
+    (port..port.saturating_add(200))
+        .find(|port| !taken.contains(port) && net::bind_loopback(*port).is_ok())
+        .unwrap_or(port)
+}
+
+/// Writes the settings of this run and makes the password when there is none; answers the new password.
+fn configure(
+    options: &Options,
+    state: &Path,
+    secrets: &dyn KeyringStore,
+    keyring: KeyringChoice,
+) -> Result<(Option<String>, BridgeConfig), String> {
     let address = options.address.clone().unwrap_or_default();
     if !address.contains('@') {
         return Err(format!("{address} is not an address"));
     }
-    let mut config = BridgeConfig::load(state)
-        .map_err(|e| e.to_string())?
-        .unwrap_or_else(|| BridgeConfig::new(&address));
+    let mut config = match BridgeConfig::load(state).map_err(|e| e.to_string())? {
+        Some(config) => config,
+        None => {
+            let mut config = BridgeConfig::new(&address);
+            let mut taken = Vec::new();
+            for port in [&mut config.imap_port, &mut config.smtp_port, &mut config.dav_port, &mut config.pim_port] {
+                *port = free_port(*port, &taken);
+                taken.push(*port);
+            }
+            config
+        }
+    };
     // `init` again (a new port) keeps the account it was set up with: the mails waiting in the
     // spool are that account's, and under another name nobody sends them.
     let same_address = config.address.eq_ignore_ascii_case(address.trim());
+    let account_before = config.account.clone();
+    if !same_address {
+        // how the other address sends
+        config.sending_file = None;
+    }
     config.address = address.trim().to_string();
     config.account = match &options.account {
         Some(account) => account.clone(),
@@ -615,16 +880,21 @@ fn init(
     if options.allow_plain_secrets {
         config.plain_secrets = true;
     }
-    config.save(state).map_err(|e| e.to_string())?;
-    if secrets.get(PASSWORD_ENTRY).map_err(|e| e.to_string())?.is_none() {
-        let password = auth::new_password()?;
-        secrets.set(PASSWORD_ENTRY, &password).map_err(|e| e.to_string())?;
-        print_password(&password, Some(&config));
-    } else {
-        say("The bridge has a password already (azul-bridge password makes a new one).");
+    if let Some((folder, data_root)) = &options.mail_folder {
+        send_as_azmail(&mut config, &azmail_core::store::DriveFolder::of(folder, data_root));
     }
-    say(&format!("AZUL_BRIDGE_CONFIG {}", state.join(config::CONFIG_FILE).display()));
-    Ok(())
+    // The password first: settings without one would say that the bridge is set up, and it could not serve.
+    let password = match secrets.get(PASSWORD_ENTRY).map_err(|e| e.to_string())? {
+        Some(_) => None,
+        None => {
+            let password = auth::new_password()?;
+            secrets.set(PASSWORD_ENTRY, &password).map_err(|e| e.to_string())?;
+            Some(password)
+        }
+    };
+    take_along(state, &account_before, &config.account).map_err(|e| format!("the mail that waits: {e}"))?;
+    config.save(state).map_err(|e| e.to_string())?;
+    Ok((password, config))
 }
 
 fn new_password(secrets: &dyn KeyringStore) -> Result<(), String> {
@@ -833,7 +1103,7 @@ fn serve(
         net::bind_loopback(port).map_err(|e| format!("{what} on 127.0.0.1:{port}: {e}"))
     };
     // One bridge per user: refused here, before a port is taken, naming the one that serves.
-    let instance = crate::single::claim(state)?;
+    let instance = crate::single::claim_to_serve(state)?;
     // The records of a replacing COPY or MOVE (WebDAV): files in the state folder beside the UID maps - never in the
     // drive, which refuses its own bookkeeping's names (X-DELTA-APPS4-1) - one folder for each drive, made under the
     // lock just taken: no other bridge serves this state folder, so a record of another process is a dead process's
@@ -905,6 +1175,22 @@ fn serve(
         pim: pim_port,
         started: azul_storage::time::now_unix(),
     });
+    let asked_to_stop = state.to_path_buf();
+    std::thread::spawn(move || {
+        loop {
+            match crate::single::take_stop(&asked_to_stop) {
+                Ok(false) => std::thread::sleep(Duration::from_secs(2)),
+                Ok(true) => break,
+                // asked all the same; the next start says it too
+                Err(why) => {
+                    eprintln!("azul-bridge: {why}");
+                    break;
+                }
+            }
+        }
+        // 0: the login item of macOS starts it again after a crash only
+        std::process::exit(0);
+    });
     say(&format!("AZUL_BRIDGE_READY imap={imap_port} smtp={smtp_port} dav={dav_port} pim={pim_port}"));
     for thread in threads {
         let _ = thread.join();
@@ -959,8 +1245,22 @@ mod tests {
         assert_eq!((again.account.as_str(), again.imap_port), ("work", 2143));
         let other_case = run("init --address Ada@Example.org --smtp-port 2125");
         assert_eq!(other_case.account, "work", "the same address in another case");
+        let sending = dir.0.join("sending.json");
+        std::fs::write(&sending, "{}").unwrap();
+        let sends = run(&format!("init --address ada@example.org --sending {}", sending.display()));
+        assert!(sends.sending_file.is_some());
+        // the mail that waits goes along, also into a folder that is there already
+        let outbox = |account: &str| dir.0.join(config::SPOOL_DIR).join(account).join(azmail_core::send::OUTBOX_DIR);
+        std::fs::create_dir_all(outbox("work")).unwrap();
+        std::fs::write(outbox("work").join("1.eml"), "one").unwrap();
         let moved = run("init --address ben@example.org");
         assert_eq!(moved.account, "ben@example.org");
+        assert_eq!(moved.sending_file, None, "the way of the other address");
+        assert!(outbox("ben@example.org").join("1.eml").is_file() && !outbox("work").exists());
+        std::fs::create_dir_all(outbox("work")).unwrap();
+        std::fs::write(outbox("work").join("2.json"), "{}").unwrap();
+        run("init --address ben@example.org --account work");
+        assert!(outbox("work").join("1.eml").is_file() && outbox("work").join("2.json").is_file());
     }
 
     fn swaps_of(state: &Path, label: &str) -> PathBuf {

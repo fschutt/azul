@@ -75,7 +75,6 @@ pub fn sample_with_pages() -> Workspace {
     }
     if let Some(old) = pages.get(5) {
         let _ = ws.set_page_link(&c, old, &format!("https://view.example.org/s/4be207#k={SAMPLE_KEY}"));
-        let _ = ws.set_page_paused(&c, old, true);
     }
     ws
 }

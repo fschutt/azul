@@ -1051,6 +1051,7 @@ dependencies = [
  "azlin-contacts-core",
  "azlin-mail-core",
  "azlin-pim",
+ "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
@@ -1458,6 +1459,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-bridge",
  "azlin-cloud-kit",
  "azlin-forge",
  "azlin-forge-ui",
