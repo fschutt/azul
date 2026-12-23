@@ -247,7 +247,6 @@ azmaps-review-next = Anderer Treffer
 azmaps-review-skip = Überspringen
 azmaps-export-gpx = Als GPX exportieren
 azmaps-export-geojson = Als GeoJSON exportieren
-azmaps-export-offered = Exportiert; eine Kopie liegt als { $file }
 azmaps-export-kept = Exportiert nach { $file }
 azmaps-export-failed = Der Export konnte nicht geschrieben werden: { $why }
 azmaps-speak-destination = Ziel sprechen

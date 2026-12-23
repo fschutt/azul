@@ -155,7 +155,6 @@ azcalendar-print-making-preview = Making the preview…
 azcalendar-print-updating-preview = Updating the preview…
 azcalendar-print-page-of = Page { $page } of { $pages }
 azcalendar-print-preview-first = The preview shows the first { $shown } pages; Print saves all { $pages }.
-azcalendar-print-not-saved = The printout was not saved.
 azcalendar-print-saved = Saved { $name } ({ $what })
 azcalendar-print-printed = Printed { $day } - AzCalendar
 

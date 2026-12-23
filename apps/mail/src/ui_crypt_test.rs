@@ -191,13 +191,13 @@ fn a_key_that_was_not_verified_is_named_as_that() {
 fn only_a_saved_recovery_file_ends_the_reminder() {
     let made = || NewRecovery { key: cert("ada@example.org").fingerprint, file: String::new(), code: SecretText::new(String::new()), shared: false };
     let mut cancelled = made();
-    assert_eq!(cancelled.saved(false, false), None);
+    assert_eq!(cancelled.saved(Went::Nowhere), None);
     assert_eq!(cancelled.done(), None, "Code Noted after a cancelled dialog");
     let mut saved = made();
-    assert_eq!(saved.saved(true, false), Some(saved.key.clone()));
+    assert_eq!(saved.saved(Went::Saved), Some(saved.key.clone()));
     // A phone's share sheet came up: whether the file was kept only the person knows.
     let (mut shared, mut refused) = (made(), made());
-    assert_eq!((shared.saved(true, true), refused.saved(false, true)), (None, None));
+    assert_eq!((shared.saved(Went::Sheet), refused.saved(Went::Nowhere)), (None, None));
     let key = shared.key.clone();
     assert_eq!((shared.done(), refused.done()), (Some(key), None));
 }

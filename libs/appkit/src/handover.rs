@@ -1,5 +1,4 @@
-//! Handing a file to the system's share sheet (feature `azul`): the end of a phone's Export. A phone has no save dialog
-//! (`FileDialog::save_bytes` answers false there), so an app writes the file into its own folder and offers it to the system's sheet -
+//! Handing a file to the system's share sheet (feature `azul`): the end of a phone's Export. An app writes the file into its own folder and offers it to the system's sheet -
 //! Android's chooser, iOS's activity view - from which the person saves it to Files, mails it or sends it on. A desktop has no sheet
 //! ([`can_share`] says so, and the app keeps its save dialog).
 //!

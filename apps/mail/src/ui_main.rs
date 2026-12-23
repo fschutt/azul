@@ -1357,7 +1357,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         },
         Action::SaveAttachment(index) => match ui_fraud::file_question(s, index, FileWish::Save) {
             Some(ask) => s.ask = Some(ask),
-            None => ui_share::save_attachment(s, index),
+            None => ui_share::save_attachment(s, &app, index),
         },
         Action::FraudHonest | Action::FraudAccountRight => crate::keep_fraud_answer(s, info, app, action == Action::FraudAccountRight),
         Action::Junk => move_to_role(s, info, app, Role::Spam),
