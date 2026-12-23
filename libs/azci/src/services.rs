@@ -125,7 +125,7 @@ static KINDS: [Kind; 2] = [Kind {
     title: "PostgreSQL 18",
     major: "18",
     port: 5432,
-    not_yet: Some("the PostgreSQL of the tool store takes one user at a time and listens nowhere"),
+    not_yet: None,
     script: postgres,
     #[cfg(unix)]
     answers: postgres_answers,
