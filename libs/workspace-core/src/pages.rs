@@ -700,9 +700,11 @@ impl Workspace {
     /// The actor may not; the page is not there.
     pub fn remove_page(&mut self, c: &PagesCtx<'_>, id: &str) -> Outcome<()> {
         self.may_change_pages(c)?;
-        self.the_page(id)?;
+        let address = self.the_page(id)?.address.clone();
         self.pages.list.retain(|p| p.id != id);
         self.pages.rev += 1;
+        // a page that is gone uses no database
+        self.databases.list.iter_mut().for_each(|db| db.bindings.retain(|binding| address.is_empty() || !binding.host.eq_ignore_ascii_case(&address)));
         Ok(())
     }
 
