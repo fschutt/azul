@@ -96,7 +96,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Fleet, carry_answered, &mut out);
-    next_of(out)
+    let mut next = next_of(out);
+    next.jobs.extend(crate::ws_host_connect::servers_moved(ws).jobs);
+    next
 }
 
 /// A machine of azci was updated, or was not: the next one of "Update all" follows.
