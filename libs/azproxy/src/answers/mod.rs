@@ -4,9 +4,10 @@
 //! that save the least time for their bytes. Its key is the whole text with the settings of the connection, so an answer is only ever given to
 //! who asks the same.
 //!
-//! **An answer is good while no table of it was written after it was asked** ([`written`]), and for [`LONGEST`] at most, for a write that did not
-//! come through the relays of this network. What a write makes old is asked again at once in the background, all of it at the same time and not one
-//! after the other as an app does. An answer that is the same is good again.
+//! **An answer is good while no table of it was written after it was asked** ([`written`]), and no older than [`Watched`] lets it be. A write that did not come through the
+//! relays of this network is found by asking the database ([`Watched`], `relay/watch.rs`): the times of its tables, or the kept answers in turn. What a
+//! write makes old is asked again at once in the background, all of it at the same time and not one after the other as an app does. An answer that is the
+//! same is good again.
 //!
 //! What stands behind the name of a table is asked of the database ([`Behind`]): a view is never kept, and a write to a table with a trigger or a
 //! cascade counts for every table. Until that is known nothing is kept.

@@ -344,7 +344,8 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
             let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None, patient: passed.patient };
             hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
             let missed = hub.missed(app);
-            let ran = run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused);
+            let mut outlet = crate::outage::Outlet::new(&mut back, &passed.request, &passed.add, || hub.missed(app));
+            let ran = run_here(hub, app, &passed.request, &mut reader, &mut outlet, &visit).map(|relayed| outlet.end(relayed)).map_err(|(refused, _)| refused);
             // A page for everybody that lacks an answer of the database is none: the other server hears that it broke off.
             back.failed |= passed.address == azrun::bridge::RENDERER && hub.missed(app) != missed;
             ran
