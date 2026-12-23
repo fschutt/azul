@@ -716,7 +716,7 @@
         "cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"
       ],
       "binary": "release/wasmer",
-      "cache_subdir": "compiled/cranelift-opts-rkyv-v26",
+      "cache_subdir": "compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v26",
       "engines": {
         "x86_64-unknown-linux-gnu": {
           "size": 134721400,
