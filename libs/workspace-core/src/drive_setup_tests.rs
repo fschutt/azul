@@ -12,7 +12,7 @@ fn storage() -> StorageAnswer {
 }
 
 fn complete() -> DriveSetup {
-    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "", &Limits::default()).ok(), folder: String::new(), upload: None }
+    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "", &Limits::default()).ok(), folder: String::new(), upload: None, mail_told: String::new() }
 }
 
 #[test]

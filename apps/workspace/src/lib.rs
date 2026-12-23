@@ -124,6 +124,7 @@ mod ws_login_ui;
 mod ws_look;
 mod ws_mail;
 mod ws_mail_back;
+mod ws_team_mail;
 mod ws_mail_fakes;
 mod ws_mail_relay;
 mod ws_mail_release;

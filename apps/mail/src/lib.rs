@@ -415,6 +415,8 @@ pub(crate) struct MailApp {
     pub(crate) window: Option<sync::Window>,
     /// The OAuth app IDs the person pasted (File > Info > Move Mail).
     pub(crate) app_ids: migrate::AppIds,
+    /// The app IDs on their way into the drives of Azlin accounts, for everybody of the drive.
+    pub(crate) apps_for_team: Vec<migrate::ForTeam>,
     /// When the drive of an Azlin account last answered what app IDs it has.
     pub(crate) apps_read: HashMap<String, std::time::Instant>,
     /// Ask Mozilla's database of mail providers for a domain nothing else knows (Mail options; off until the
@@ -735,6 +737,7 @@ impl MailApp {
             ask: None,
             window: Some(sync::Window::RECENT),
             app_ids: migrate::AppIds::default(),
+            apps_for_team: Vec::new(),
             apps_read: HashMap::new(),
             isp_database: false,
             not_downloaded: 0,
@@ -1732,6 +1735,8 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     // The models folder of this computer, read here too: the worker loads the model it finds there when no provider is allowed.
     let models = azul_appkit::ai_page::models_root_of(&s.kit);
     let ai_power = azul_appkit::ai_page::settings_of_ref(&s.kit);
+    // They wait in the window until the report says what became of them: a pass that fails loses none.
+    let apps_for_team: Vec<_> = s.apps_for_team.iter().filter(|app| app.account == account.id && app.goes()).cloned().collect();
     let init = SyncInit {
         thread,
         account,
@@ -1752,7 +1757,8 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         tls_memory: s.tls_memory.clone(),
         app_folders: s.app_folders(),
         app_ids: s.app_ids.clone(),
-        read_apps,
+        read_apps: read_apps || !apps_for_team.is_empty(),
+        apps_for_team,
     };
     info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai, models, ai_power }), app, sync_thread));
 }
@@ -1817,6 +1823,8 @@ struct SyncInit {
     app_ids: migrate::AppIds,
     /// The app IDs of the account's drive are read again ([`APPS_EVERY`]).
     read_apps: bool,
+    /// An app ID for everybody of the account's drive.
+    apps_for_team: Vec<migrate::ForTeam>,
 }
 
 /// What the thread reports.
@@ -1842,6 +1850,8 @@ enum SyncEvent {
     Server(Box<account::Account>),
     /// The drive's file gives this mailbox a login that is not its address: the account keeps sending from this computer.
     ServerLogin(String),
+    /// The drive's file names a server outside the account's domain: the account keeps sending from this computer.
+    ServerElsewhere(String),
 }
 
 struct SyncMessage {
@@ -1931,6 +1941,9 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
         server_settings::Adopted::Unchanged => {}
         server_settings::Adopted::LoginDiffers(login) => {
             post(sender, job.thread, &job.account.id, SyncEvent::ServerLogin(login));
+        }
+        server_settings::Adopted::ServerElsewhere(host) => {
+            post(sender, job.thread, &job.account.id, SyncEvent::ServerElsewhere(host));
         }
         server_settings::Adopted::Changed(changed) => {
             let (account, settings) = *changed;
@@ -2215,6 +2228,24 @@ fn sync_drive(
             )
         },
     )?;
+    for app in &job.apps_for_team {
+        let there = std::cell::RefCell::new(None);
+        let put = migrate::app_file(app.provider, &app.id).and_then(|bytes| {
+            let (endpoint, transport) = (job.endpoints.s3_url.as_deref(), Box::new(transport.clone()));
+            // The same ID stays too: the file can say more than the ID.
+            let keep = |file: &[u8]| {
+                there.replace(migrate::app_id_in(file, app.provider));
+                !app.replace && there.borrow().is_some()
+            };
+            mail_drive::write_settings_file(session, endpoint, transport, &app.provider.file(), &bytes, &keep).map_err(|e| e.to_string())
+        });
+        let shared = match (put, there.take()) {
+            (Err(why), _) => migrate::Shared::Failed(why),
+            (Ok(mail_drive::SettingsPut::Kept), Some(id)) if id != app.id => migrate::Shared::Other(id),
+            (Ok(_), _) => migrate::Shared::There,
+        };
+        report.apps_shared.push((app.clone(), shared));
+    }
     // The team's OAuth app IDs, for every account on this computer. A drive that cannot be asked keeps the copy.
     let folder = account::account_dir(&job.azmail_root, &job.account.id);
     let providers = [migrate::Provider::Google, migrate::Provider::Microsoft];
@@ -2603,6 +2634,15 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
                 report.pushed(),
                 report.removed()
             );
+            for (app, shared) in &report.apps_shared {
+                migrate::answered(&mut s.apps_for_team, app, shared);
+                let provider = Arg::from(app.provider.name());
+                s.notice = match shared {
+                    migrate::Shared::There => t_args("azmail-app-id-shared", &[("provider", provider)]),
+                    migrate::Shared::Other(id) => t_args("azmail-app-id-other", &[("provider", provider), ("id", Arg::from(id.as_str()))]),
+                    migrate::Shared::Failed(why) => t_args("azmail-app-id-not-shared", &[("why", Arg::from(why.as_str()))]),
+                };
+            }
             if report.apps_read {
                 s.apps_read.insert(account.clone(), std::time::Instant::now());
             }
@@ -2672,6 +2712,9 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
         }
         SyncEvent::ServerLogin(login) => {
             s.notice = t_args("azmail-server-login-differs", &[("login", Arg::from(login))]);
+        }
+        SyncEvent::ServerElsewhere(host) => {
+            s.notice = t_args("azmail-server-elsewhere", &[("server", Arg::from(host))]);
         }
         SyncEvent::Ban(ban) => {
             let now = u64::try_from(now_unix()).unwrap_or(0);

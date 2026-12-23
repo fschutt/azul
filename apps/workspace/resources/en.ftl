@@ -3066,6 +3066,10 @@ azworkspace-back-some = { $count ->
    *[other] { $count } messages could not be put into { $address }. Try again.
 }
 azworkspace-back-nothing = The storage has no copies of this mailbox.
+azworkspace-team-mail-not-told = AzMail does not know the mailboxes of your team yet.
+azworkspace-team-mail-tell = Give the mailboxes to AzMail
+azworkspace-team-mail-told = AzMail knows the mailboxes of { $domain }.
+azworkspace-team-mail-others = The drive names mailboxes that this workspace does not know ({ $count }). AzMail forgets them when you give it yours.
 azworkspace-back-sign-in = Open the drive in AzDrive on this computer first.
 azworkspace-back-no-key = This computer has no key for the drive. Open the drive in AzDrive first.
 azworkspace-back-keyring = The keyring of this computer did not answer.

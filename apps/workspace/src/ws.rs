@@ -142,7 +142,7 @@ impl Services {
             None => keyring,
         };
         let (keyring, owner_keyring) = (with_copy(keyring, crate::ws_recovery::SHARED), with_copy(owner_keyring, azproxy::keychain::OWNER_SERVICE));
-        let copies = Arc::new(crate::ws_mail_back::DriveCopies { keyring: keyring.clone() });
+        let copies = Arc::new(crate::ws_mail_back::DriveCopies { keyring: keyring.clone(), quiet: timer_keyring.clone() });
         Services {
             ci_keyring: None,
             proven,
@@ -782,6 +782,8 @@ pub(crate) struct Ws {
     pub(crate) versions_at: u64,
     /// The mail copy to the storage: the last looks at the server and the settings of the user.
     pub(crate) sync: crate::ws_sync::SyncState,
+    /// What the drive says to the AzMail of the team.
+    pub(crate) team_mail: crate::ws_team_mail::TeamMail,
     /// The Sending tab of Mail: port 25 and what comes with it.
     pub(crate) mail_ui: crate::ws_mail_work::MailUi,
     pub(crate) busy: Option<Busy>,
@@ -1033,6 +1035,7 @@ impl Ws {
             releases: Releases::default(),
             versions_at: 0,
             sync: crate::ws_sync::SyncState::default(),
+            team_mail: crate::ws_team_mail::TeamMail::default(),
             mail_ui: crate::ws_mail_work::MailUi::default(),
             busy: None,
             running: 0,

@@ -8,11 +8,13 @@
 //!
 //! ```text
 //! { "format": 1, "kind": "server", "mode": "drive", "domain": "example.org", "mail_host": "mail.example.org",
-//!   "mailboxes": [ { "address": "anna@example.org", "login": "anna@example.org", "name": "Anna" } ],
+//!   "mailboxes": [ { "address": "anna@example.org" } ],
 //!   "submission": { "host": "mail.example.org", "port": 465, "security": "tls" },
 //!   "imap": { "host": "mail.example.org", "port": 993, "security": "tls" },
 //!   "secret": "keyring" }
 //! ```
+//!
+//! A mailbox can have a `login` (left out: the address) and a `name`.
 //!
 //! `mode` is `drive` (the server's mail server puts every message into the drive, AzMail reads it there and
 //! sends through the submission) or `server` (mail is read from the server by IMAP: an account of its own, not
@@ -227,6 +229,16 @@ pub enum Adopted {
     /// The mailbox's login is not its address. This AzMail signs in with the address (an Azlin account
     /// keeps no other login), so the mail would not leave. The text is the login.
     LoginDiffers(String),
+    /// The server is not at the account's own domain. Everybody with the drive can write the file, so a mailbox password
+    /// goes to no other place because of it. The text is the server.
+    ServerElsewhere(String),
+}
+
+/// Whether `host` is the domain of `address` or a name below it.
+fn below_domain(host: &str, address: &str) -> bool {
+    let domain = address.rsplit('@').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !domain.is_empty() && (host == domain || host.strip_suffix(&domain).is_some_and(|below| below.ends_with('.')))
 }
 
 /// What an Azlin `account` with `send` becomes under `file` (mode B). Pure: nothing is written.
@@ -234,14 +246,23 @@ pub enum Adopted {
 /// The account's outgoing server is the file's submission; the route is the account's own submission with the
 /// protection the file names; [`SendSettings::azlin_submission`] says that the account's secret for it is the
 /// mailbox password in the keyring, not the drive's session.
+///
+/// A way to send that the person chose (a relay, a server of their own) stays as it is.
 #[must_use]
 pub fn adopt(account: &Account, send: &SendSettings, file: &ServerSettings) -> Adopted {
     if !account.is_azlin() || file.mode != MailMode::Drive {
         return Adopted::Unchanged;
     }
+    let untouched = send.route == SendRoute::Direct || (send.route == SendRoute::Submission && send.azlin_submission);
+    if !untouched {
+        return Adopted::Unchanged;
+    }
     let Some(mailbox) = file.mailbox(&account.email) else {
         return Adopted::Unchanged;
     };
+    if !below_domain(&file.submission.host, &account.email) {
+        return Adopted::ServerElsewhere(file.submission.host.clone());
+    }
     if !mailbox.login.eq_ignore_ascii_case(account.email.trim()) {
         return Adopted::LoginDiffers(mailbox.login.clone());
     }

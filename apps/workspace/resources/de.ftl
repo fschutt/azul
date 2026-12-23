@@ -2974,6 +2974,10 @@ azworkspace-back-some = { $count ->
    *[other] { $count } Nachrichten konnten nicht in { $address } gelegt werden. Versuchen Sie es erneut.
 }
 azworkspace-back-nothing = Der Speicher hat keine Kopien dieses Postfachs.
+azworkspace-team-mail-not-told = AzMail kennt die Postfächer Ihres Teams noch nicht.
+azworkspace-team-mail-tell = Postfächer an AzMail übergeben
+azworkspace-team-mail-told = AzMail kennt die Postfächer von { $domain }.
+azworkspace-team-mail-others = Im Laufwerk stehen Postfächer, die dieser Arbeitsbereich nicht kennt ({ $count }). Mit Ihrer Liste vergisst AzMail sie.
 azworkspace-back-sign-in = Öffnen Sie das Laufwerk zuerst auf diesem Computer in AzDrive.
 azworkspace-back-no-key = Dieser Computer hat keinen Schlüssel für das Laufwerk. Öffnen Sie es zuerst in AzDrive.
 azworkspace-back-keyring = Der Schlüsselbund dieses Computers hat nicht geantwortet.

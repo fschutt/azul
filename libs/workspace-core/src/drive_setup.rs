@@ -40,6 +40,9 @@ pub struct DriveSetup {
     /// The upload key the mail server has: what tells it from another one, never the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<KeyNote>,
+    /// The SHA-256 of the mail settings this workspace put into the drive last. Empty: none yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mail_told: String,
 }
 
 impl DriveSetup {
