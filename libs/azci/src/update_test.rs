@@ -29,12 +29,8 @@ fn reported(azci: &str, proto: u32) -> Reported {
     Reported { azci: azci.to_string(), cpu: "x86-64-v3".to_string(), target: "x86_64-unknown-linux-musl".to_string(), proto, sha384: String::new() }
 }
 
-fn seen(azci: &str, read_ms: u64, told_ms: u64) -> Seen {
-    Seen { reported: reported(azci, 1), read_ms, told_ms, sent: String::new() }
-}
-
-fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|n| n.to_string()).collect()
+fn seen(azci: &str, read_ms: u64) -> Seen {
+    Seen { reported: reported(azci, 1), read_ms, sent: String::new() }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -157,72 +153,6 @@ fn a_protocol_below_the_oldest_is_told_in_stronger_words() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// the warning
-
-#[test]
-fn a_node_that_differs_is_told_once_in_the_hours_and_not_again() {
-    let mut cache = Cache::new();
-    cache.insert("box".to_string(), seen(BOX, 1_000, 0));
-    let ignores = BTreeMap::new();
-    let now = 10 * HOUR;
-    let text = hint_text(&mut cache, &ignores, &names(&["box"]), HERE, now, 24, PROTO_MIN).unwrap();
-    assert!(text.contains("node box runs azci 0.1.0+g8f21c0a77b3e, this machine runs 0.1.0+gdef987654321"), "{text}");
-    assert!(text.contains("The builds differ."), "{text}");
-    assert!(text.contains("azci node update box"), "{text}");
-    assert!(text.contains("azci node ignore-version box"), "{text}");
-    assert_eq!(cache["box"].told_ms, now);
-    // the same day: nothing
-    assert_eq!(hint_text(&mut cache, &ignores, &names(&["box"]), HERE, now + 23 * HOUR, 24, PROTO_MIN), None);
-    // the next day: again
-    assert!(hint_text(&mut cache, &ignores, &names(&["box"]), HERE, now + 24 * HOUR, 24, PROTO_MIN).is_some());
-}
-
-#[test]
-fn a_node_that_is_current_or_never_read_or_not_added_is_not_mentioned() {
-    let mut cache = Cache::new();
-    cache.insert("same".to_string(), seen(HERE, 1, 0));
-    cache.insert("gone".to_string(), seen(BOX, 1, 0));
-    let text = hint_text(&mut cache, &BTreeMap::new(), &names(&["same", "unread"]), HERE, 5 * HOUR, 24, PROTO_MIN);
-    assert_eq!(text, None);
-    assert_eq!(cache["gone"].told_ms, 0);
-}
-
-#[test]
-fn a_node_of_an_older_azci_is_told_to_report_nothing() {
-    let mut cache = Cache::new();
-    cache.insert("old".to_string(), Seen { reported: Reported::default(), read_ms: 1, ..Seen::default() });
-    let text = hint_text(&mut cache, &BTreeMap::new(), &names(&["old"]), HERE, 5 * HOUR, 24, PROTO_MIN).unwrap();
-    assert!(text.contains("node old does not report its version (an older azci)"), "{text}");
-}
-
-#[test]
-fn a_protocol_that_is_too_old_says_the_job_will_probably_fail() {
-    let mut cache = Cache::new();
-    cache.insert("box".to_string(), seen(BOX, 1, 0));
-    let text = hint_text(&mut cache, &BTreeMap::new(), &names(&["box"]), HERE, 5 * HOUR, 24, 2).unwrap();
-    assert!(text.contains("speaks protocol 1, this machine needs 2 or newer"), "{text}");
-    assert!(text.contains("will probably fail"), "{text}");
-}
-
-#[test]
-fn at_most_five_nodes_are_told_and_the_rest_are_counted() {
-    let all: Vec<String> = (1..=7).map(|n| format!("n{n}")).collect();
-    let mut cache = Cache::new();
-    for name in &all {
-        cache.insert(name.clone(), seen(BOX, 1, 0));
-    }
-    let text = hint_text(&mut cache, &BTreeMap::new(), &all, HERE, 5 * HOUR, 24, PROTO_MIN).unwrap();
-    assert_eq!(text.matches("AzCI: node").count(), 5, "{text}");
-    assert!(text.ends_with("and 2 more: azci node ls"), "{text}");
-    // the two that were not told are told next time
-    assert_eq!(cache["n6"].told_ms, 0);
-    assert_eq!(cache["n7"].told_ms, 0);
-    let again = hint_text(&mut cache, &BTreeMap::new(), &all, HERE, 5 * HOUR + 1, 24, PROTO_MIN).unwrap();
-    assert!(again.contains("node n6") && again.contains("node n7"), "{again}");
-    assert!(!again.contains(" more: "), "{again}");
-}
-
-// ---------------------------------------------------------------------------------------------------------------
 // the nodes that are left alone
 
 #[test]
@@ -250,20 +180,19 @@ fn an_ignore_for_good_never_ends_and_clear_removes_it() {
 }
 
 #[test]
-fn an_ignored_node_is_not_told_and_the_list_says_so() {
+fn the_list_says_that_a_node_is_left_alone() {
     let mut cache = Cache::new();
-    cache.insert("box".to_string(), seen(BOX, 1, 0));
+    cache.insert("box".to_string(), seen(BOX, 1));
     let mut ignores = BTreeMap::new();
     ignores.insert("box".to_string(), ignore_entry(IgnoreMode::Build, BOX, HERE, 1).unwrap());
-    assert_eq!(hint_text(&mut cache, &ignores, &names(&["box"]), HERE, 5 * HOUR, 24, PROTO_MIN), None);
     assert_eq!(status_word(&cache, &ignores, "box", HERE, 5 * HOUR), format!("azci {BOX} (differs), ignored"));
 }
 
 #[test]
 fn the_list_says_what_was_read_of_each_node() {
     let mut cache = Cache::new();
-    cache.insert("same".to_string(), seen(HERE, 1, 0));
-    cache.insert("diff".to_string(), seen(BOX, 1, 0));
+    cache.insert("same".to_string(), seen(HERE, 1));
+    cache.insert("diff".to_string(), seen(BOX, 1));
     cache.insert("old".to_string(), Seen { reported: Reported::default(), read_ms: 1, ..Seen::default() });
     let none = BTreeMap::new();
     assert_eq!(status_word(&cache, &none, "same", HERE, 5), format!("azci {HERE}"));
@@ -275,7 +204,7 @@ fn the_list_says_what_was_read_of_each_node() {
 #[test]
 fn a_node_that_runs_the_program_that_was_sent_is_current_whatever_its_build_says() {
     let unknown = "0.1.0+gunknown";
-    let mut running = seen(unknown, 1, 0);
+    let mut running = seen(unknown, 1);
     running.reported.sha384 = new();
     running.sent = new();
     let mut other = running.clone();
@@ -291,29 +220,18 @@ fn a_node_that_runs_the_program_that_was_sent_is_current_whatever_its_build_says
     let none = BTreeMap::new();
     assert_eq!(status_word(&cache, &none, "a", unknown, 5), format!("azci {unknown}"));
     assert_eq!(status_word(&cache, &none, "b", unknown, 5), format!("azci {unknown} (differs)"));
-    assert_eq!(hint_text(&mut cache, &none, &names(&["a"]), unknown, 5 * HOUR, 24, PROTO_MIN), None);
-    assert!(hint_text(&mut cache, &none, &names(&["b"]), unknown, 5 * HOUR, 24, PROTO_MIN).is_some());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // the files
 
 #[test]
-fn what_was_read_survives_the_file_and_a_new_build_is_told_again() {
+fn what_was_read_survives_the_file_and_the_last_read_counts() {
     let store = scratch("record");
     record(&store, &[("box".to_string(), facts(BOX))], 1_000);
-    let mut cache = load_seen(&store).unwrap();
-    assert_eq!(cache["box"], Seen { reported: reported(BOX, 1), read_ms: 1_000, told_ms: 0, sent: String::new() });
-    cache.get_mut("box").unwrap().told_ms = 2_000;
-    save_seen(&store, &cache).unwrap();
-    // the same build read again: the telling is kept
-    record(&store, &[("box".to_string(), facts(BOX))], 3_000);
-    let cache = load_seen(&store).unwrap();
-    assert_eq!((cache["box"].read_ms, cache["box"].told_ms), (3_000, 2_000));
-    // another build: told again
+    assert_eq!(load_seen(&store).unwrap()["box"], seen(BOX, 1_000));
     record(&store, &[("box".to_string(), facts(HERE))], 4_000);
-    let cache = load_seen(&store).unwrap();
-    assert_eq!((cache["box"].reported.azci.as_str(), cache["box"].told_ms), (HERE, 0));
+    assert_eq!(load_seen(&store).unwrap()["box"], seen(HERE, 4_000));
 }
 
 #[test]
@@ -328,18 +246,12 @@ fn a_node_name_that_cannot_be_a_file_is_not_kept() {
 fn damaged_lines_are_skipped_and_a_file_over_the_cap_is_not_read() {
     let store = scratch("caps");
     fs::create_dir_all(folder(&store)).unwrap();
-    let good = seen_line("box", &seen(BOX, 1, 2));
+    let good = seen_line("box", &seen(BOX, 1));
     fs::write(folder(&store).join("seen.tsv"), format!("{good}garbage\nbox2\tonly\tthree\n\t\t\n{good}")).unwrap();
     assert_eq!(load_seen(&store).unwrap().len(), 1);
     fs::write(folder(&store).join("seen.tsv"), "x".repeat(MOST_BYTES as usize + 1)).unwrap();
     let why = load_seen(&store).unwrap_err();
     assert!(why.contains("is over 256 KiB and is not read"), "{why}");
-    // the warning says so and does not stop
-    assert_eq!(hint(&store, None), None, "no nodes are added in this store");
-    fs::create_dir_all(store.root.join("nodes")).unwrap();
-    fs::write(store.root.join("nodes").join("box"), "login=me@box\nport=22\nkey=/k\n").unwrap();
-    let said = hint(&store, None).unwrap();
-    assert!(said.starts_with("AzCI: ") && said.contains("is over 256 KiB and is not read"), "{said}");
 }
 
 #[test]
@@ -366,44 +278,6 @@ fn the_ignore_file_survives_and_keeps_its_three_kinds() {
 }
 
 #[test]
-fn the_warning_reads_the_cache_and_marks_what_it_told() {
-    let store = scratch("hint");
-    fs::create_dir_all(store.root.join("nodes")).unwrap();
-    fs::write(store.root.join("nodes").join("box"), "login=me@box\nport=22\nkey=/k\n").unwrap();
-    record(&store, &[("box".to_string(), facts(BOX))], now_ms());
-    let text = hint(&store, None).unwrap();
-    assert!(text.contains("node box runs azci"), "{text}");
-    assert_eq!(hint(&store, None), None, "once in the hours");
-    assert!(load_seen(&store).unwrap()["box"].told_ms > 0);
-}
-
-#[test]
-fn the_warning_can_be_turned_off_by_variable_and_by_file() {
-    let store = scratch("off");
-    fs::create_dir_all(store.root.join("nodes")).unwrap();
-    fs::write(store.root.join("nodes").join("box"), "login=me@box\nport=22\nkey=/k\n").unwrap();
-    record(&store, &[("box".to_string(), facts(BOX))], now_ms());
-    for off in ["off", "0", "false"] {
-        assert_eq!(hint(&store, Some(off)), None, "{off}");
-    }
-    fs::write(store.root.join("ci.toml"), "[update]\nhint = false\n").unwrap();
-    assert_eq!(hint(&store, None), None);
-    assert!(hint(&store, Some("on")).is_some(), "the variable says on");
-}
-
-#[test]
-fn the_hours_of_the_warning_come_from_the_file_and_stay_between_1_and_720() {
-    let store = scratch("hours");
-    assert_eq!(settings(&store, None), Settings { on: true, hours: 24 });
-    for (given, kept) in [(6, 6), (0, 1), (-5, 1), (100_000, 720)] {
-        fs::write(store.root.join("ci.toml"), format!("[update]\nhint_hours = {given}\n")).unwrap();
-        assert_eq!(settings(&store, None).hours, kept, "{given}");
-    }
-    fs::write(store.root.join("ci.toml"), "this is not [toml").unwrap();
-    assert_eq!(settings(&store, None), Settings { on: true, hours: 24 });
-}
-
-#[test]
 fn a_failed_send_to_a_node_that_differs_names_the_update() {
     let store = scratch("failure");
     record(&store, &[("box".to_string(), facts(BOX))], 1);
@@ -426,11 +300,6 @@ fn the_sha384_of_a_node_and_of_the_sent_program_survive_the_file_and_a_new_read(
     record(&store, &[("box".to_string(), report)], 2_000);
     let cache = load_seen(&store).unwrap();
     assert_eq!((cache["box"].reported.sha384.as_str(), cache["box"].sent.as_str()), (new().as_str(), new().as_str()));
-    // the line of an earlier azci ends after told_ms
-    fs::write(folder(&store).join("seen.tsv"), "old\t0.1.0\tx86-64\tx86_64-unknown-linux-gnu\t1\t5\t6\n").unwrap();
-    let cache = load_seen(&store).unwrap();
-    assert_eq!(cache["old"].reported.azci, "0.1.0");
-    assert_eq!((cache["old"].reported.sha384.as_str(), cache["old"].sent.as_str()), ("", ""));
     // a node that was not read has no entry to keep the digest in
     SshFleet { store: &store }.sent("unread", &new());
     assert!(!load_seen(&store).unwrap().contains_key("unread"));
@@ -935,4 +804,20 @@ fn a_first_program_on_a_node_is_received_with_mode_0755_and_the_swap_keeps_that_
         fs::rename(bin.join("azci.new"), bin.join("azci")).unwrap();
         assert_eq!(fs::metadata(bin.join("azci")).unwrap().permissions().mode() & 0o777, 0o755);
     }
+}
+
+#[test]
+fn update_all_leaves_an_ignored_node_alone_until_its_time_is_over() {
+    let store = scratch("left-alone");
+    record(&store, &[("box".to_string(), facts(BOX))], 1_000);
+    let alone = |name: &str, reference: &str, now: u64| left_alone(&store, name, reference, now).unwrap();
+    assert!(!alone("box", HERE, 2_000));
+    let mut ignores = BTreeMap::new();
+    ignores.insert("box".to_string(), ignore_entry(IgnoreMode::Build, BOX, HERE, 1_000).unwrap());
+    ignores.insert("far".to_string(), ignore_entry(IgnoreMode::Days(2), "", HERE, 1_000).unwrap());
+    save_ignores(&store, &ignores).unwrap();
+    assert!(alone("box", HERE, 2_000) && !alone("box", "0.1.0+gbbbbbbbbbbbb", 2_000), "this machine got another build");
+    assert!(alone("far", HERE, 2_000) && !alone("far", HERE, 1_000 + 49 * HOUR) && !alone("other", HERE, 2_000));
+    record(&store, &[("box".to_string(), facts("0.1.0+gaaaaaaaaaaaa"))], 3_000);
+    assert!(!alone("box", HERE, 4_000), "the node got another build");
 }

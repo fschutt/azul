@@ -124,6 +124,24 @@ fn a_before_switch_job_that_ends_with_zero_runs_before_the_flip() {
 }
 
 #[test]
+fn a_site_that_is_paused_before_its_version_starts_runs_no_job_after_the_start() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    runner.pause_jobs("blog.test", 300);
+    let mut plan = plan_full(&rig, 1, Mode::Live, "memory_mb = 64", "", &format!("AZRUN_FAKE_JOB_DIR = \"{}\"", dir.display()));
+    plan.run.jobs = vec![job("once", "ok", When::AfterStart, 20)];
+    runner.add(plan).unwrap();
+    runner.lookup("blog.test", Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert!(!dir.join("ok.ran").exists(), "it is paused");
+    runner.pause_jobs("blog.test", 0);
+    wait_until("the job runs when the site goes on", || dir.join("ok.ran").exists());
+    runner.shutdown();
+}
+
+#[test]
 fn announcing_a_version_again_returns_it_and_the_same_number_with_other_files_is_refused() {
     let rig = rig(test_limits());
     let runner = runner(&rig);

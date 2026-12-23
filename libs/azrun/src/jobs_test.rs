@@ -183,7 +183,7 @@ fn the_schedule_runs_after_start_once_and_every_job_on_its_clock_until_it_is_sto
     let rig = rig(test_limits());
     let dir = job_dir(&rig, "clock");
     let instance = with_jobs(&rig, &dir, vec![job("once", "ok", When::AfterStart, 20), job("tick", "append", When::Every(1), 20)]);
-    let schedule = Schedule::start(&instance, Duration::from_secs(1));
+    let schedule = Schedule::start(&instance, Duration::from_secs(1), None);
     let count = || std::fs::read_to_string(dir.join("count.txt")).map_or(0, |text| text.lines().count());
     for _ in 0..200 {
         if count() >= 2 {
@@ -199,6 +199,41 @@ fn the_schedule_runs_after_start_once_and_every_job_on_its_clock_until_it_is_sto
     thread::sleep(Duration::from_millis(1500));
     assert_eq!(count(), after_stop, "no job starts after the stop");
     assert_eq!(instance.state(), State::Ready);
+    instance.stop();
+}
+
+#[test]
+fn a_paused_site_runs_no_job_and_the_ones_after_the_start_run_when_the_pause_is_over() {
+    let rig = rig(test_limits());
+    let dir = job_dir(&rig, "paused");
+    let instance = with_jobs(&rig, &dir, vec![job("once", "ok", When::AfterStart, 20), job("tick", "append", When::Every(1), 20)]);
+    let schedule = Schedule::start(&instance, Duration::from_secs(1), Some(Instant::now() + Duration::from_secs(300)));
+    let count = || std::fs::read_to_string(dir.join("count.txt")).map_or(0, |text| text.lines().count());
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{what}");
+    };
+    thread::sleep(Duration::from_millis(2500));
+    assert!(schedule.is_paused() && count() == 0 && !dir.join("ok.ran").exists(), "nothing ran");
+    schedule.pause(None);
+    until("the job after the start and the one on a clock run", &|| dir.join("ok.ran").exists() && count() >= 1);
+    // a pause while it runs, which nobody says again
+    schedule.pause(Some(Instant::now() + Duration::from_secs(4)));
+    thread::sleep(Duration::from_millis(500));
+    let before = count();
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(count(), before, "no job on a clock runs");
+    until("without another word it goes on", &|| count() > before);
+    // the time of a pause that was held for another server is another one
+    schedule.pause(Some(Instant::now() + Duration::from_secs(300)));
+    schedule.hold(Duration::ZERO);
+    assert!(schedule.is_paused());
+    schedule.stop();
     instance.stop();
 }
 

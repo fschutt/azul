@@ -89,21 +89,11 @@ note "node program sha384 $(digest_there) (b is $(sha384sum "$B" | cut -c1-16))"
 block ls-before 60 "$A" node ls
 note "node ls before: $(grep '^here' "$OUT/ls-before.txt" | sed 's/  */ /g')"
 
-# the warning after the job number, on a terminal (script gives the command one)
-block run-hint 300 script -qec "$A run --node here -- 'echo hello from the node'" "$OUT/typescript-hint.txt"
-note "the line after the job number: $(grep -c 'The builds differ' "$OUT/typescript-hint.txt") line(s) say the builds differ"
-grep -E 'AzCI: node|Update it' "$OUT/typescript-hint.txt" | sed 's/^/UPDPROOF   /' | tr -d '\r'
+# a job on a node that differs: its code on the output, and no line about the version
+block run-differs 300 bash -c "$A run --node here -- 'echo hello from the node'"
+note "lines about the version: $(grep -c 'AzCI: node' "$OUT/run-differs.txt") (0)"
 block ls-after 60 "$A" node ls
 note "node ls after: $(grep '^here' "$OUT/ls-after.txt" | sed 's/  */ /g')"
-# the second job in the hours: no line again
-block run-again 300 script -qec "$A run --node here -- 'echo again'" "$OUT/typescript-again.txt"
-note "the second job: $(grep -c 'The builds differ' "$OUT/typescript-again.txt") line(s) (once in 24 hours: 0)"
-# off by variable
-block run-off 300 script -qec "AZCI_UPDATE_HINT=off $A run --node here -- 'echo off'" "$OUT/typescript-off.txt"
-note "with AZCI_UPDATE_HINT=off: $(grep -c 'AzCI: node' "$OUT/typescript-off.txt") line(s)"
-# to a pipe: no line at all
-block run-pipe 300 bash -c "$A run --node here -- 'echo pipe' 2>&1 | cat"
-note "to a pipe: $(grep -c 'AzCI: node' "$OUT/run-pipe.txt") line(s)"
 
 # ignore
 block ignore 60 "$A" node ignore-version here

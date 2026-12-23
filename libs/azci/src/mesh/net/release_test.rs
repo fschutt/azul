@@ -400,7 +400,7 @@ fn every_machine_is_compared_with_the_newest_release_of_its_target() {
     assert_eq!(by("box")["state"], "current");
     assert_eq!(by("pc2")["state"], "behind");
     assert_eq!(by("pc2")["latest"], "0.1.1");
-    assert_eq!(by("pc2")["why"], "0.1.1 is held by box");
+    assert_eq!(by("pc2")["why"], "0.1.1 is held by box: run `azci update --apply` on pc2");
     assert_eq!(by("mac")["state"], "no-release");
     assert_eq!(by("mac")["this_machine"], true);
     assert_eq!(by("old")["state"], "unknown");
@@ -423,7 +423,7 @@ fn a_machine_is_compared_with_the_newest_file_of_any_processor_level_of_its_targ
     let by = |name: &str| states.iter().find(|s| s["name"] == name).unwrap().clone();
     assert_eq!(by("box")["state"], "current");
     assert_eq!(by("pc2")["state"], "behind");
-    assert_eq!(by("pc2")["why"], "0.1.1 is held by box");
+    assert_eq!(by("pc2")["why"], "0.1.1 is held by box: run `azci update --apply` on pc2");
     assert_eq!(by("gnu")["state"], "no-release", "a file of musl is no file of gnu");
     assert_eq!(by("arm")["state"], "no-release", "a file of x86_64 is no file of arm64");
 }

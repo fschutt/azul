@@ -29,6 +29,9 @@ use crate::ws_connect_real::{AzproxyConnect, Ran, LATER};
 /// The most networks that are read.
 const MAX_NETWORKS: usize = 64;
 
+/// The status of a command of azproxy when a server did not answer, or it is not known what came of it.
+const TRY_LATER: i32 = azproxy::outcome::End::NotKnown.code();
+
 /// The most sites of one network that are read.
 const MAX_SITES: usize = 1000;
 
@@ -191,6 +194,7 @@ fn proxy_site(proxy: &Value, host: &str) -> ProxySite {
     row.bytes = info.bytes;
     row.changed = info.changed;
     row.pinned = info.pinned;
+    row.paused = info.paused.is_some();
     row.memory_index_bytes = info.memory_index_bytes;
     row.memory_body_bytes = info.memory_body_bytes;
     row.app_cache_bytes = info.app_cache_bytes;
@@ -404,6 +408,10 @@ impl PagesBackend for AzproxyPages {
 
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
         self.for_network(&site.network, &site.remove_args(), self.keychain()?).map(|(delivery, _)| delivery)
+    }
+
+    fn pause_site(&self, site: &SitePlan, paused: bool) -> Result<Delivery, PagesError> {
+        self.for_network(&site.network, &site.pause_args(paused), self.keychain()?).map(|(delivery, _)| delivery)
     }
 
     fn set_pinned(&self, plan: &PinPlan) -> Result<Delivery, PagesError> {

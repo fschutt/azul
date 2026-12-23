@@ -650,12 +650,37 @@ fn say_rows<T>(answers: &Answers<T>, network: &str, done: &str, out: &mut dyn Wr
     say(out, &format!("network {network}: {}\n", outcome::summary(answers, done)))
 }
 
+/// Whether the visitors of a site get what its servers have for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Door {
+    Open,
+    /// A server that was asked has the site paused: visitors get a short page and a 503 until the owner lets it go on.
+    Paused,
+}
+
+impl Door {
+    /// The beginning of a sentence about what visitors of `host` get.
+    fn lead(self, host: &str) -> String {
+        match self {
+            Door::Open => format!("{host}: "),
+            Door::Paused => format!("{host}: the site is paused; when it goes on (azproxy site go-on {host} --network NAME): "),
+        }
+    }
+}
+
 /// Looks until each server that did it gives its visitors what `want` says ([`shows::settle`]).
-fn look(parsed: &Parsed, env: &Env, home: &Home, answers: Answers<()>, want: &shows::Want<'_>) -> Answers<()> {
-    shows::settle(answers, want, &env.patience, &mut |names| match parsed.value("root") {
-        Some(root) => sitelist::list_root(&Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?), env.now, Some(want.host)),
-        None => listing_of(env, home, names, want.host),
-    })
+fn look(parsed: &Parsed, env: &Env, home: &Home, answers: Answers<()>, want: &shows::Want<'_>) -> (Answers<()>, Door) {
+    let mut door = Door::Open;
+    let seen = shows::settle(answers, want, &env.patience, &mut |names| {
+        let listing = match parsed.value("root") {
+            Some(root) => sitelist::list_root(&Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?), env.now, Some(want.host)),
+            None => listing_of(env, home, names, want.host),
+        }?;
+        let sites = listing.proxies.iter().filter_map(|proxy| proxy.sites.as_ref().ok()).flatten();
+        door = if sites.filter(|info| info.host == want.host).any(|info| info.paused.is_some()) { Door::Paused } else { Door::Open };
+        Ok(listing)
+    });
+    (seen, door)
 }
 
 #[cfg(feature = "install")]
@@ -696,16 +721,16 @@ fn version_word(number: Option<u64>) -> String {
 }
 
 /// The sentence that a version is live, for a command that has seen it on every server.
-fn live_for_everybody(_proof: &AllDone, host: &str, version: &str, more: &str) -> String {
-    format!("{host}: {version} is live for everybody{more}\n")
+fn live_for_everybody(_proof: &AllDone, door: Door, host: &str, version: &str, more: &str) -> String {
+    format!("{}{version} is live for everybody{more}\n", door.lead(host))
 }
 
 /// The sentence of a share, for a command that has seen it on every server.
-fn share_words(proof: &AllDone, host: &str, percent: u8, new: &str, old: &str) -> String {
+fn share_words(proof: &AllDone, door: Door, host: &str, percent: u8, new: &str, old: &str) -> String {
     match percent {
-        100 => live_for_everybody(proof, host, new, ""),
-        0 => format!("{host}: {new} is on the servers and nobody sees it yet; everybody still sees {old}\n"),
-        _ => format!("{host}: {new} to {percent} of every 100 visitors, {old} to the rest\n"),
+        100 => live_for_everybody(proof, door, host, new, ""),
+        0 => format!("{}{new} is on the servers and nobody sees it yet; everybody still sees {old}\n", door.lead(host)),
+        _ => format!("{}{new} to {percent} of every 100 visitors, {old} to the rest\n", door.lead(host)),
     }
 }
 
@@ -745,14 +770,14 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     let idle = idle_folder(scoped, host)?;
     let numbers = [(job.version, job.build)];
     let everybody = wanted(host, 100, job.build, None, &numbers);
-    let settled = |answers: Answers<()>, want: &shows::Want<'_>| if idle.is_some() { answers } else { look(scoped, job.env, job.home, answers, want) };
+    let settled = |answers: Answers<()>, want: &shows::Want<'_>| if idle.is_some() { (answers, Door::Open) } else { look(scoped, job.env, job.home, answers, want) };
     let mut aims = aims_of("deploy", scoped, job.home)?;
     aims.retain(|aim| took.contains(&aim.label));
     let mut standing = target.standing;
     let seen = match target.standing {
         folders::Staging::New | folders::Staging::Staged if staged_first => {
             standing = folders::Staging::Staged;
-            let seen = settled(pushed, &shows::Want { everybody: None, kept: Some(job.build), ..everybody });
+            let (seen, _) = settled(pushed, &shows::Want { everybody: None, kept: Some(job.build), ..everybody });
             match seen.all_done() {
                 Some(_proof) => say(out, &format!("{host}: {version} is on every server and nobody sees it yet (azproxy.json says deploy.first: \"staged\")\n"))?,
                 None => say(out, &shows::words_of(host, &seen))?,
@@ -772,10 +797,11 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
                 standing = folders::Staging::Staged;
             }
             let held_back = staged.all_done();
-            let seen = shows::joined(settled(pushed, &everybody), &staged);
+            let (seen, door) = settled(pushed, &everybody);
+            let seen = shows::joined(seen, &staged);
             match (idle, seen.all_done()) {
                 (Some(root), _) => say(out, &shows::only_in_a_folder(host, root))?,
-                (None, Some(proof)) => say(out, &live_for_everybody(&proof, host, &version, ". From now on the site is in the mode staged: a new version is put on the servers and gets the share that --percent says"))?,
+                (None, Some(proof)) => say(out, &live_for_everybody(&proof, door, host, &version, ". From now on the site is in the mode staged: a new version is put on the servers and gets the share that --percent says"))?,
                 (None, None) => say(out, &shows::words_of(host, &seen))?,
             }
             match held_back {
@@ -785,10 +811,10 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             seen
         }
         folders::Staging::Auto => {
-            let seen = settled(pushed, &everybody);
+            let (seen, door) = settled(pushed, &everybody);
             match (idle, seen.all_done()) {
                 (Some(root), _) => say(out, &shows::only_in_a_folder(host, root))?,
-                (None, Some(proof)) => say(out, &live_for_everybody(&proof, host, &version, " (the site is in the mode auto: a new version goes live at once)"))?,
+                (None, Some(proof)) => say(out, &live_for_everybody(&proof, door, host, &version, " (the site is in the mode auto: a new version goes live at once)"))?,
                 (None, None) => say(out, &shows::words_of(host, &seen))?,
             }
             next_line(out, &format!("azproxy site list{scope}"))?;
@@ -801,10 +827,10 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             let live = target.held.as_ref().and_then(|row| row.live.clone());
             let live_root = live.as_ref().and_then(|one| azlin_sdt::text::unhex::<32>(&one.root));
             if share == 100 && live_root == Some(job.build) && !target.newcomer {
-                let seen = settled(pushed, &everybody);
+                let (seen, door) = settled(pushed, &everybody);
                 match (idle, seen.all_done()) {
                     (Some(root), _) => say(out, &shows::only_in_a_folder(host, root))?,
-                    (None, Some(proof)) => say(out, &live_for_everybody(&proof, host, &version, " already"))?,
+                    (None, Some(proof)) => say(out, &live_for_everybody(&proof, door, host, &version, " already"))?,
                     (None, None) => say(out, &shows::words_of(host, &seen))?,
                 }
                 next_line(out, &format!("azproxy site list{scope}"))?;
@@ -818,14 +844,14 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             let sent = send_rollout(scoped, job.env, &aims, job.home, host, job.build, old, live_root, share, out, err)?;
             let ordered = shows::joined(pushed, &sent.answers);
             let numbers: Vec<(u64, [u8; 32])> = numbers.into_iter().chain(old_number.zip(old)).collect();
-            let seen = settled(ordered, &wanted(host, share, job.build, old, &numbers));
+            let (seen, door) = settled(ordered, &wanted(host, share, job.build, old, &numbers));
             match (idle, seen.all_done()) {
                 (Some(root), _) => {
                     say(out, &shows::only_in_a_folder(host, root))?;
                     next_line(out, &format!("azproxy site list{scope}"))?;
                 }
                 (None, Some(proof)) => {
-                    say(out, &share_words(&proof, host, share, &format!("v{}", job.version), &version_word(old_number)))?;
+                    say(out, &share_words(&proof, door, host, share, &format!("v{}", job.version), &version_word(old_number)))?;
                     match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > share) {
                         Some(step) if share > 0 => next_line(out, &format!("azproxy deploy --percent {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,
                         None if share == 100 => next_line(out, &format!("azproxy site list{scope}"))?,
@@ -1720,16 +1746,19 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             Some(build) => send_records_each(&scoped, env, &aims, home, &[Body::Approval { host: step.host().to_string(), build: Some(build) }], false, &mut quiet, err).and_then(|answers| all_or_failure(&answers)),
             None => Ok(()),
         };
-        let done: Result<String, Failure> = match (&step, approval) {
+        // A paused site is paused on the new server before it has a version or a link, also when the owner puts it there by hand later.
+        let hushed = bring_pause(home, ssh, env, network, new, step.host(), &listing);
+        let done: Result<String, Failure> = match (&step, approval, hushed) {
             // without its approval the new server would take any version
-            (_, Err(failure)) => Err(Failure { message: format!("{new} did not take the approval of its versions: {}", failure.message), ..failure }),
-            (Step::Have { host, version, .. }, Ok(())) => Ok(format!("{host}: version {version} is live on {new} already")),
-            (Step::Skip { host, why }, Ok(())) => Ok(format!("{host}: not brought to {new}: {why}")),
-            (Step::Follow { host, link, from }, Ok(())) => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err)
+            (_, Err(failure), _) => Err(Failure { message: format!("{new} did not take the approval of its versions: {}", failure.message), ..failure }),
+            (_, Ok(()), Err(failure)) => Err(failure),
+            (Step::Have { host, version, .. }, Ok(()), Ok(())) => Ok(format!("{host}: version {version} is live on {new} already")),
+            (Step::Skip { host, why }, Ok(()), Ok(())) => Ok(format!("{host}: not brought to {new}: {why}")),
+            (Step::Follow { host, link, from }, Ok(()), Ok(())) => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err)
                 .and_then(|_| connect::link_bundle(link))
                 .and_then(|bundle| follow_proxy(new, Some(host), &bundle, env, &mut quiet, err))
                 .map(|()| format!("{host}: {new} follows the link that {from} follows")),
-            (Step::Push { host, file, version, from, staged, shares, .. }, Ok(())) => {
+            (Step::Push { host, file, version, from, staged, shares, .. }, Ok(()), Ok(())) => {
                 let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
                 let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
@@ -1761,12 +1790,14 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         match done {
             Ok(line) => {
                 say(out, &format!("{line}\n"))?;
-                if let Some((host, from)) = step.certificate() {
-                    let others = crate::bring::without_authority(&listing, new, &host);
-                    if others.is_empty() {
-                        orders.push((host, from));
-                    } else {
-                        say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {host} --acme --network {network} --accept-terms\n", others.join(", ")))?;
+                match crate::bring::certificate_of(&step, &listing, new) {
+                    crate::bring::Certificate::Nothing => {}
+                    crate::bring::Certificate::Order { host, from } => orders.push((host, from)),
+                    crate::bring::Certificate::Ask { host, from, others } => {
+                        let command = bring_words(home, network, &host)?.join(" ");
+                        say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {command}\n", others.join(", ")))?;
+                        // The site is there and has no certificate that a browser takes: the install is not done.
+                        whole = whole.and(End::NotDone);
                     }
                 }
             }
@@ -1789,6 +1820,15 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
 #[cfg(feature = "install")]
 fn all_or_failure(answers: &Answers<()>) -> Result<(), Failure> {
     answers.rows().iter().try_for_each(|(_, answer)| outcome::one(answer.clone()))
+}
+
+/// What this computer said last about a pause of the site goes to `new` before anything of it does ([`crate::pause::to_bring`]).
+#[cfg(feature = "install")]
+fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, host: &str, listing: &sitelist::Listing) -> Result<(), Failure> {
+    let says = listing.proxies.iter().find(|proxy| proxy.sites.as_ref().is_ok_and(|sites| sites.iter().any(|site| site.host == host && site.paused.is_some()))).map(|proxy| proxy.proxy.as_str());
+    let Some(paused) = crate::pause::to_bring(crate::pause::last(home, network, host).as_ref(), says, network, host)? else { return Ok(()) };
+    let answers = crate::pause::tell(ssh, home, network, host, paused, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
+    all_or_failure(&answers).map_err(|failure| Failure::new(failure.exit, "pause-not-given", format!("{new} did not take the word whether {host} is paused, so the site does not go there: {}", failure.message)))
 }
 
 /// What orders the certificate of a host for the servers of a network, or a stand-in in a test: the host, a server that has it, and the two
@@ -1814,24 +1854,30 @@ fn bring_certificates(orders: &[(String, String)], new: &str, order: BringOrder<
     Ok(whole)
 }
 
+/// The words after `azproxy cert` that order the certificate of `host` for `network`: with `--staging` when this computer has only an account at
+/// the staging service for it.
+#[cfg(feature = "install")]
+fn bring_words(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
+    let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
+    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
+        words.push("--staging".to_string());
+    }
+    Ok(words)
+}
+
 /// The certificate that the authority gave `network` for `host`, on every server of it: the command that the person would type. It reads the
 /// proof and the names from the servers that have them.
 #[cfg(feature = "install")]
 fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<String, Failure> {
     // The account of the network on this computer is the one whose terms were accepted when it was made.
-    let production = acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file();
-    let staging = acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file();
-    if !production && !staging {
-        return Ok(format!("{host}: the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
+    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && !acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
+        return Err(Failure::new(exit::FAILED, "acme", format!("the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}")));
     }
-    let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
-    if !production {
-        words.push("--staging".to_string());
-    }
+    let words = bring_words(home, network, host)?;
     let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
     match cert_acme_command(&args::parse(cert, &words)?, env, out, err)? {
         exit::OK => Ok(format!("{host}: every server of {network} has its certificate")),
-        status => Err(Failure::new(status, "acme", format!("not every server of {network} has it yet: azproxy cert {host} --acme --network {network} --accept-terms"))),
+        status => Err(Failure::new(status, "acme", format!("not every server of {network} has it yet: azproxy cert {}", words.join(" ")))),
     }
 }
 
@@ -2119,6 +2165,12 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
         for line in crate::deploykey::take::settle(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now) {
             say(out, &format!("{line}\n"))?;
         }
+        return Ok(exit::OK);
+    }
+    // A pause of a site, or its end.
+    if bundle.starts_with(crate::pause::HEADER) {
+        let taken = crate::pause::accept(&store, &bundle, env.now)?;
+        say(out, &format!("{}\n", taken.as_ref().map_or_else(|| "held already".to_string(), crate::pause::line)))?;
         return Ok(exit::OK);
     }
     // And so does what the owner released on a network.
@@ -2451,13 +2503,14 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
+        [word @ ("pause" | "go-on"), rest @ ..] => site_pause(parsed, env, rest, *word == "pause", out, err),
         ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
         ["client", rest @ ..] => site_client(parsed, env, rest, out, err),
         ["ask-again", rest @ ..] => site_ask_again(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin, pinned or client. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pause, go-on, approve, pin, pinned or client. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site pause HOST, site go-on HOST, site approve HOST FILE.sdt, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
     }
 }
 
@@ -2537,11 +2590,28 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
         }
     }
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)?;
+    env.heard.note(&answers);
+    let mut whole = answers.end();
     // The site is new again when it comes back: the folder is not remembered for it.
     if answers.all_done().is_some() && parsed.value("out").is_none() {
         if let Err(failure) = folders::forget(&home, host) {
             let _ = writeln!(err, "azproxy: {}", failure.message);
         }
+    }
+    // A pause is over with the site, on every server of the network: the site is a new one when it comes back, and an old text that somebody
+    // kept is older than this word. A server that missed the removal goes on with both until it hears of it.
+    #[cfg(feature = "install")]
+    if let Some(network) = parsed.value("network").filter(|network| answers.all_done().is_some() && parsed.value("out").is_none() && crate::pause::last(&home, network, host).is_some()) {
+        let members = networks::members_of(&home, network)?.members;
+        let told = crate::pause::tell(&CliSsh::of(env), &home, network, host, false, &members, env.now, &mut azul_crypto::rng::OsRng)?;
+        // A pause that a server keeps closes the site when it comes back.
+        for (name, answer) in told.rows() {
+            if let Some(trouble) = answer.trouble() {
+                // drop: a reader that went away ends no command that is under way, and the status says it too
+                let _ = writeln!(err, "azproxy: {name} did not hear that the pause of {host} is over: {trouble}");
+            }
+        }
+        whole = whole.and(told.end());
     }
     // Its deploy keys are over, on the servers with the folder and here, also when one of the servers did not hear of it. Is the site on other
     // servers too, the keys go on there. A folder of this computer (`--root`) has no list here.
@@ -2550,9 +2620,10 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
         let from: Vec<String> = aims.iter().map(|aim| aim.fingerprint.clone()).collect();
         if let Err(failure) = crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
             let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
+            whole = whole.and(outcome::failed::<()>(&failure).end());
         }
     }
-    Ok(answers.end().code())
+    Ok(whole.code())
 }
 
 fn site_mode(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -2742,7 +2813,7 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
         return Ok(sent.answers.end().code());
     }
     let numbers: Vec<(u64, [u8; 32])> = new_number.map(|number| (number, new)).into_iter().chain(old_number.zip(old)).collect();
-    let seen = look(parsed, env, &home, sent.answers, &wanted(&host, percent, new, old, &numbers));
+    let (seen, door) = look(parsed, env, &home, sent.answers, &wanted(&host, percent, new, old, &numbers));
     env.heard.note(&seen);
     let Some(proof) = seen.all_done() else {
         let version = new_number.map_or_else(String::new, |number| format!(" --version {number}"));
@@ -2750,7 +2821,7 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
         return Ok(seen.end().code());
     };
     let (new_name, old_name) = (version_word(new_number), version_word(old_number));
-    let words = if percent == 0 { format!("{host}: everybody is back on {old_name}. {new_name} stays on the servers and nobody sees it.\n") } else { share_words(&proof, &host, percent, &new_name, &old_name) };
+    let words = if percent == 0 { format!("{}everybody is back on {old_name}. {new_name} stays on the servers and nobody sees it.\n", door.lead(&host)) } else { share_words(&proof, door, &host, percent, &new_name, &old_name) };
     say(out, &words)?;
     let scope = scope_words(told);
     match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > percent) {
@@ -2830,13 +2901,13 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     }
     // The version that goes need not be on every server; the one that comes back has to be.
     let numbers: Vec<(u64, [u8; 32])> = back.from_number.map(|number| (number, new)).into_iter().chain(back.to_number.map(|number| (number, old))).collect();
-    let seen = look(parsed, env, &home, sent.answers, &shows::Want { host: &host, everybody: Some(old), numbers: &numbers, ..shows::Want::default() });
+    let (seen, door) = look(parsed, env, &home, sent.answers, &shows::Want { host: &host, everybody: Some(old), numbers: &numbers, ..shows::Want::default() });
     env.heard.note(&seen);
     let Some(proof) = seen.all_done() else {
         not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, &home, &seen, sent.told, out)?;
         return Ok(seen.end().code());
     };
-    say(out, &format!("{}\n", back.words(&proof, &host)))?;
+    say(out, &format!("{}\n", back.words(&proof, &door.lead(&host))))?;
     let folder = folders::read(&home, &host)?.map_or_else(|| "FOLDER".to_string(), |binding| binding.folder.display().to_string());
     next_line(out, &format!("azproxy deploy {folder}   (when the fix is ready)"))?;
     Ok(seen.end().code())
@@ -3027,6 +3098,32 @@ fn site_ask_again(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write
     // first here: a server that joins now, or one that does not answer, never gets the old rule from this computer
     crate::approval::remember_ended(&home, host, &publisher)?;
     Ok(send_records_all(parsed, env, &aims, &home, &[Body::AskAgain { host: host.to_string(), publisher }], false, out, err)?.end().code())
+}
+
+/// `site pause HOST` and `site go-on HOST`: the word of the owner to every server of a network ([`crate::pause`]).
+#[cfg(feature = "install")]
+fn site_pause(parsed: &Parsed, env: &Env, rest: &[&str], paused: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let command = if paused { "site pause" } else { "site go-on" };
+    let [host] = rest else { return Err(Failure::usage(format!("{command}: say one host: {command} pages.example.org --network main. Try: azproxy help site"))) };
+    let host = host_of_site(command, host)?;
+    let Some(network) = parsed.value("network") else { return Err(Failure::usage(format!("{command}: say the network: every server of it hears the same (--network NAME; azproxy network lists them)"))) };
+    for flag in ["proxy", "root", "out", "valid-days", "later"] {
+        if parsed.has(flag) || parsed.value(flag).is_some() {
+            return Err(Failure::usage(format!("{command}: --{flag} does not apply to it. Try: azproxy help site")));
+        }
+    }
+    let home = home_of(env)?;
+    let members = networks::members_of(&home, network)?.members;
+    let answers = crate::pause::tell(&CliSsh::of(env), &home, network, host, paused, &members, env.now, &mut azul_crypto::rng::OsRng)?;
+    env.heard.note(&answers);
+    outcome::say_troubles(&answers, err);
+    say(out, &format!("{host}: {}\n", outcome::summary(&answers, if paused { "servers have it paused" } else { "servers show it again" })))?;
+    Ok(answers.end().code())
+}
+
+#[cfg(not(feature = "install"))]
+fn site_pause(_parsed: &Parsed, _env: &Env, _rest: &[&str], _paused: bool, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(Failure::usage("site pause: this program is the one of a server; the owner's computer says it"))
 }
 
 fn site_pin(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {

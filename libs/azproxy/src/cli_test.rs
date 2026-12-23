@@ -965,6 +965,24 @@ mod cert_acme {
 
     #[cfg(feature = "install")]
     #[test]
+    fn the_command_for_a_certificate_names_the_staging_service_when_the_only_account_is_there() {
+        let dir = TempDir::new("azproxy-cli");
+        let home = crate::home::Home::new(dir.path().join("home"));
+        let command = || super::bring_words(&home, "main", "a.test").unwrap().join(" ");
+        assert_eq!(command(), "a.test --acme --network main --accept-terms");
+        let account = |directory: &str| {
+            let file = acme::account_file(&home, "main", directory).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        };
+        account(acme::LETS_ENCRYPT_STAGING);
+        assert_eq!(command(), "a.test --acme --network main --accept-terms --staging");
+        account(acme::LETS_ENCRYPT);
+        assert_eq!(command(), "a.test --acme --network main --accept-terms");
+    }
+
+    #[cfg(feature = "install")]
+    #[test]
     fn the_certificates_of_the_sites_that_were_brought_are_ordered_one_after_the_other_and_a_failure_is_the_status() {
         let orders = [("a.test".to_string(), "fra1".to_string()), ("b.test".to_string(), "fra1".to_string()), ("c.test".to_string(), "fra1".to_string())];
         let asked = std::cell::RefCell::new(Vec::new());
@@ -1960,6 +1978,28 @@ fn a_share_that_the_server_took_and_does_not_give_is_not_called_live() {
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --site pages.test --version 2 --root {}", root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("no server runs there now") && !out.contains("is live for everybody"), "{out}");
+}
+
+/// Visitors of a paused site get the page of the pause, whatever version the server would give them.
+#[test]
+fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, site) = local_proxy(&dir, &env);
+    let _server = crate::fixtures::visited(&root);
+    assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
+    let store = Store::new(&root);
+    let keys = Home::new(env.home.clone().unwrap()).control_keys(false).unwrap();
+    let id = crate::records::fingerprint(&store.bridge_public().unwrap());
+    let member = crate::proxylist::Member { name: "a".to_string(), id, addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None };
+    let list = crate::proxylist::ProxyList { network: "main".to_string(), serial: 1, issued: env.now, members: vec![member] };
+    crate::proxylist::accept(&store, &crate::proxylist::sign(&list, &keys.keys, env.now, &mut OsRng).unwrap(), env.now).unwrap();
+    let pause = crate::pause::Pause { network: "main".to_string(), host: "pages.test".to_string(), paused: true, issued: env.now };
+    crate::pause::accept(&store, &crate::pause::sign(&pause, &keys.keys, env.now, &mut OsRng).unwrap(), env.now).unwrap();
+    std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
+    let (code, out, err) = go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display()));
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("pages.test: the site is paused; when it goes on (azproxy site go-on pages.test --network NAME): v2 is live for everybody\n"), "{out}");
 }
 
 /// The words of a rollback are read in the middle of an incident: they say that everybody is back only when it is so.

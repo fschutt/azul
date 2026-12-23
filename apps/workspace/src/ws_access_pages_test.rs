@@ -119,6 +119,10 @@ impl PagesBackend for Servers {
     fn remove_site(&self, _: &SitePlan) -> Result<Delivery, PagesError> {
         Err(not())
     }
+
+    fn pause_site(&self, _: &SitePlan, _: bool) -> Result<Delivery, PagesError> {
+        Err(not())
+    }
 }
 
 struct Bench {
@@ -298,6 +302,10 @@ fn a_site_that_takes_versions_of_nobody_knows_whom_is_no_answer() {
             Err(not())
         }
         fn remove_site(&self, _: &SitePlan) -> Result<Delivery, PagesError> {
+            Err(not())
+        }
+
+        fn pause_site(&self, _: &SitePlan, _: bool) -> Result<Delivery, PagesError> {
             Err(not())
         }
     }

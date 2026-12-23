@@ -35,10 +35,8 @@ azci network create home --name laptop
 2. Install on the other machine:
 
 ```bash
-azci install --ssh me@box.local --key ~/.ssh/id_ed25519
+azci install --ssh me@box.local --key ~/.ssh/id_ed25519 --name box
 ```
-
-The last line is `Next: azci run --node NAME -- 'ls'`.
 
 3. Run a job there:
 

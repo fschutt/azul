@@ -57,6 +57,8 @@ pub mod what {
     pub static WENT_BACK: &str = "went-back";
     /// Whether a new version is live at once (`auto`) or waits (`staged`).
     pub static MODE: &str = "mode";
+    /// The owner paused the site (`on`), or let it go on (`off`).
+    pub static PAUSE: &str = "pause";
     pub static PREVIEW: &str = "preview";
     pub static PINNED: &str = "pinned";
     /// What the browsers that keep a site are told: `on`, `reload` or `off`.

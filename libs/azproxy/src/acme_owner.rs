@@ -483,7 +483,16 @@ fn unconfirmed(ask: &Ask<'_>, before: &[Before], count: usize, flag: &str) -> Op
     // A shell takes the star of a wildcard for a pattern: every name stands in quotes.
     let flags = ask.names.iter().chain(odd.iter().map(|(name, _)| *name)).map(|name| format!("--name \"{name}\"")).collect::<Vec<_>>().join(" ");
     let authority = if ask.staging { " --staging".to_string() } else { ask.directory.map_or_else(String::new, |directory| format!(" --acme-directory {directory}")) };
-    Some(Failure::new(exit::REFUSED, "acme-names-differ", format!("cert: {NAMES_DIFFER} {host}: {said}. Nothing was changed. When these names are yours: azproxy cert {host} --acme {flag}{authority} --accept-terms {flags}. When they are not, look at that server, and azproxy acme off {host} --proxy NAME takes its settings away")))
+    let mut typed = String::new();
+    if let Some(email) = ask.email {
+        typed.push_str(&format!(" --email \"{email}\""));
+    }
+    for (given, word) in [(ask.new_account, " --new-account"), (ask.renew, " --renew")] {
+        if given {
+            typed.push_str(word);
+        }
+    }
+    Some(Failure::new(exit::REFUSED, "acme-names-differ", format!("cert: {NAMES_DIFFER} {host}: {said}. Nothing was changed. When these names are yours: azproxy cert {host} --acme {flag}{authority}{typed} --accept-terms {flags}. When they are not, look at that server, and azproxy acme off {host} --proxy NAME takes its settings away")))
 }
 
 /// The authority of a request and its terms, which the person has read and accepted.

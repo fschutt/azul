@@ -55,6 +55,8 @@ pub(super) const WORD_TIME: Duration = patient(1000);
 /// The seconds for which the jobs of an app are left to another server, and how often that is said again.
 const HOLD_SECONDS: u64 = 90;
 const HOLD_EVERY: u64 = 20;
+/// The same for a site that is paused.
+pub(crate) const PAUSE_SECONDS: u64 = 120;
 /// The seconds an app waits for its secrets from another server.
 const SECRET_SECONDS: u64 = 60;
 /// The time the runner has to answer a call of this file. It needs a millisecond; one that hangs must not stand as ready for long.
@@ -282,6 +284,8 @@ pub struct Hub {
     heard: Mutex<BTreeMap<(String, String), (u64, u64)>>,
     /// When the jobs of an app were last left to another server, or taken back.
     jobs: Mutex<BTreeMap<String, (bool, Instant)>>,
+    /// The apps whose jobs the runner was told to pause, and when.
+    paused_jobs: Mutex<BTreeMap<String, Instant>>,
     notes: Mutex<Vec<String>>,
     /// Where the apps that keep files run. Held while the roster changes and while a seat is given, so both see one list.
     seats: Mutex<Seats>,
@@ -335,6 +339,7 @@ impl Hub {
             heard: Mutex::default(),
             told: super::tables::Told::default(),
             jobs: Mutex::default(),
+            paused_jobs: Mutex::default(),
             notes: Mutex::default(),
             seats: Mutex::default(),
             files: Mutex::default(),
@@ -1193,6 +1198,23 @@ impl Hub {
         orderer::orderer(&able, name) == Some(self.own.as_str())
     }
 
+    /// Tells the runner which apps are paused: with other servers or alone, and for a site that is paused under another of its names too.
+    fn pause_jobs(&self) {
+        let Some(sites) = self.sites.upgrade() else { return };
+        let paused: Vec<String> = sites.hosts().into_iter().filter_map(|host| sites.get(&host)).filter(|shared| shared.is_paused()).filter_map(|shared| shared.app_name()).collect();
+        let told = lock(&self.paused_jobs).clone();
+        for name in told.keys().filter(|name| !paused.contains(name)) {
+            if Link::new(self.runner.clone()).pause_jobs(name, 0, RUNNER_TIME).is_ok() {
+                lock(&self.paused_jobs).remove(name);
+            }
+        }
+        for name in paused {
+            if told.get(&name).is_none_or(|at| at.elapsed() >= Duration::from_secs(HOLD_EVERY)) && Link::new(self.runner.clone()).pause_jobs(&name, PAUSE_SECONDS, RUNNER_TIME).is_ok() {
+                lock(&self.paused_jobs).insert(name, Instant::now());
+            }
+        }
+    }
+
     /// Tells the runner which apps leave their jobs to another server.
     pub fn settle_jobs(&self) {
         let ready: Vec<String> = lock(&self.apps).iter().filter(|(_, app)| app.state().live.is_some()).map(|(name, _)| name.clone()).collect();
@@ -1341,6 +1363,7 @@ impl Hub {
         self.settle_seats();
         self.tell_of_writes();
         self.tell_of_tables();
+        self.pause_jobs();
         if !self.partners().is_empty() {
             self.settle_jobs();
             if all {

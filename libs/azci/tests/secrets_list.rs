@@ -61,7 +61,6 @@ impl World {
             .env("AZCI_HOME", &self.0)
             .env("HOME", self.0.join("user"))
             .env("PATH", path)
-            .env("AZCI_UPDATE_HINT", "off")
             .env_remove("AZCI_NODE_HOME")
             .output()
             .unwrap()

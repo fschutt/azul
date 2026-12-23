@@ -34,54 +34,32 @@ def runner(node, verb="start"):
 
 def site(version):
     d = os.path.join(OWNER, "sites", HOST)
-    os.makedirs(os.path.join(d, "tree"), exist_ok=True)
+    os.makedirs(os.path.join(d, "tree", "static"), exist_ok=True)
     bed = "/home/" + os.environ.get("USER", "azbuild") + "/mesh-bed"
     with open(os.path.join(d, "tree", "app.py"), "w") as f:
         f.write(open(os.path.join(BED, "app.py")).read())
-    with open(os.path.join(d, "tree", "static.txt"), "w") as f:
+    with open(os.path.join(d, "tree", "static", "version.txt"), "w") as f:
         f.write(f"mesh v{version}\n")
-    with open(os.path.join(d, "sdt.toml"), "w") as f:
-        f.write(f'''format = 2
-min_azproxy = "0.2.0"
-[site]
-name = "Bed app"
-hosts = ["{HOST}"]
-kind = "wasix"
-[package]
-root = "tree"
-[[routes.static]]
-prefix = "/static.txt"
-from = "tree"
-[run]
-module = "files/app.py"
-command = ["python3", "{bed}/app.py"]
-workdir = "/app"
-secrets = ["BED_SECRET"]
-limits = {{ concurrency = 4, memory_mb = 1024, queue = 64, request_seconds = 30 }}
-[run.env]
-PORT = "${{PORT}}"
-BED_SECRET = "${{secret:BED_SECRET}}"
-[[run.mount]]
-guest = "/app"
-from = "tree"
-[[run.mount]]
-guest = "/data/uploads"
-persist = "uploads"
-quota_mb = 512
-[[run.job]]
-name = "tick"
-command = ["python3", "{bed}/app.py", "job"]
-every = "15s"
-timeout_seconds = 10
-[app_cache]
-ttl = "60s"
-bypass = ["/work", "/do", "/file/*", "/up/*", "/secret"]
-[health]
-path = "/ok"
-expect = [200]
-interval_seconds = 5
-fail_after = 2
-''')
+    app = {
+        "format": 3,
+        "site": {"name": "Bed app", "hosts": [HOST], "kind": "wasix"},
+        "package": {"root": "tree"},
+        "run": {
+            "module": "files/app.py",
+            "command": ["python3", f"{bed}/app.py"],
+            "workdir": "/app",
+            "secrets": ["BED_SECRET"],
+            "limits": {"concurrency": 4, "memory_mb": 1024, "queue": 64, "request_seconds": 30},
+            "env": {"PORT": "${PORT}", "BED_SECRET": "${secret:BED_SECRET}"},
+            "mounts": [{"guest": "/app", "from": "tree"}, {"guest": "/data/uploads", "persist": "uploads", "quota_mb": 512}],
+            "jobs": [{"name": "tick", "command": ["python3", f"{bed}/app.py", "job"], "every": "15s", "timeout_seconds": 10}],
+        },
+        "routes": {"static": [{"prefix": "/static/", "from": "tree"}]},
+        "app_cache": {"ttl": "60s", "bypass": ["/work", "/do", "/file/*", "/up/*", "/secret"]},
+        "health": {"path": "/ok", "expect": [200], "interval_seconds": 5, "fail_after": 2},
+    }
+    with open(os.path.join(d, "azproxy.json"), "w") as f:
+        json.dump(app, f, indent=2)
     return d
 
 
@@ -233,7 +211,7 @@ def t_runner(rows):
     runner("n1", "stop")
     took = until(lambda: ask("n1", "/work?id=0&n=1")[0] == 200, 30)
     s = visitors(12, 8, ["n1"])
-    static = ask("n1", "/static.txt")
+    static = ask("n1", "/static/version.txt")
     runner("n1")
     rows.add("n1 has no runner: app requests are passed on, files are its own", "none lost", f"answers again after {took} s; {words(s)}; static {static}", took is not None and s["lost_get"] + s["lost_post"] + s["post_twice"] == 0 and static[0] == 200)
 
@@ -323,7 +301,36 @@ def t_jobs(rows):
     runner(owner)
 
 
-TESTS = {"balance": t_balance, "runner": t_runner, "kill": t_kill, "stall": t_stall, "files": t_files, "secret": t_secret, "jobs": t_jobs}
+def t_pause(rows):
+    """The owner pauses the site: every server says so, the timed job waits, and a server that was off hears of the end from the others."""
+    fresh()
+
+    def seen(path="/work?id=0&n=1"):
+        return {n: ask(n, path)[0] for n in NODES}
+
+    def jobs():
+        return sum(len(must(n, f"grep ^job {RUNS} || true").splitlines()) for n in NODES)
+    code, out = proxy.az("site", "pause", HOST, "--network", "bed", may_fail=True)
+    took = until(lambda: set(seen().values()) == {503}, 60, 1)
+    files = seen("/static/version.txt")
+    rows.add("the site is paused with one command", "503 for the app and for its files on all three servers", f"exit {code}, after {took} s {seen()}, files {files}", code == 0 and took is not None and set(files.values()) == {503})
+    time.sleep(20)
+    before = jobs()
+    time.sleep(50)
+    rows.add("the job of every 15 s while the site is paused, 50 s", "none runs", f"{jobs() - before} runs", jobs() == before)
+    on("n2", f"systemctl --user stop {proxy.UNIT}")
+    code, out = proxy.az("site", "go-on", HOST, "--network", "bed", may_fail=True)
+    took = until(lambda: ask("n1", "/work?id=0&n=1")[0] == 200 and ask("n3", "/work?id=0&n=1")[0] == 200, 60, 1)
+    rows.add("the site goes on while n2 is off", "n1 and n3 answer 200, and the command says that a server was missed", f"exit {code}, after {took} s", code != 0 and took is not None)
+    must("n2", f"systemctl --user start {proxy.UNIT}")
+    took = until(lambda: ask("n2", "/work?id=0&n=1")[0] == 200, 120, 1)
+    rows.add("n2 comes back", "it hears from the others that the site goes on", f"after {took} s {seen()}", took is not None)
+    after = jobs()
+    took = until(lambda: jobs() > after, 60, 2)
+    rows.add("the job after that", "it runs again", f"after {took} s", took is not None)
+
+
+TESTS = {"balance": t_balance, "runner": t_runner, "kill": t_kill, "stall": t_stall, "files": t_files, "secret": t_secret, "jobs": t_jobs, "pause": t_pause}
 
 if __name__ == "__main__":
     os.makedirs(proxy.SITES, exist_ok=True)

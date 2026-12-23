@@ -180,6 +180,8 @@ pub struct ProxySite {
     pub changed: u64,
     /// Whether this host is pinned in memory on the machine.
     pub pinned: bool,
+    /// Whether the machine has the site paused: visitors get a short page and 503.
+    pub paused: bool,
     /// Resident index bytes reported by the machine.
     pub memory_index_bytes: u64,
     /// Resident static body bytes reported by the machine.
@@ -274,6 +276,13 @@ pub trait PagesBackend: Send + Sync {
     /// [`PagesError::Unreachable`] when no machine took it.
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError>;
 
+    /// Every machine of the network answers the visitors of the site with a short page and 503, or shows it again.
+    ///
+    /// # Errors
+    ///
+    /// As the calls before it.
+    fn pause_site(&self, site: &SitePlan, paused: bool) -> Result<Delivery, PagesError>;
+
     /// What the `.sdt` file at `path` says of itself. The file is read where it is.
     ///
     /// # Errors
@@ -359,6 +368,7 @@ impl ProxySite {
             previews: u32::try_from(self.previews.len()).unwrap_or(u32::MAX),
             at,
             pinned: self.pinned,
+            paused: self.paused,
             memory_index_bytes: self.memory_index_bytes,
             memory_body_bytes: self.memory_body_bytes,
             app_cache_bytes: self.app_cache_bytes,

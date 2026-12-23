@@ -143,6 +143,10 @@ impl PagesBackend for Unbuilt {
     fn remove_site(&self, _site: &SitePlan) -> Result<Delivery, PagesError> {
         Err(PagesError::NotBuilt(PAGES))
     }
+
+    fn pause_site(&self, _: &SitePlan, _: bool) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
 }
 
 impl MeshBackend for Unbuilt {

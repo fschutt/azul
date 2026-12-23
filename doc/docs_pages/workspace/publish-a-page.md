@@ -19,7 +19,7 @@ Copy the `.sdt` file into the folder `~/.azlin/pages`. Workspace lists the file 
 ## Use it
 A new file with the same name becomes a new version. Open the page, find Versions and press "Make live" on any version, or "Roll back" to the one before the live one.
 
-Other buttons: Rename and Remove. "Take it offline" takes the page off its servers and out of the list: the address stops answering. "Only from the list" leaves the servers as they are, for a server that will not answer again. The file stays in your folder.
+Other buttons: Rename, Pause and Remove. Pause answers every visitor with a short page on all servers, until you press "Go on"; a preview link still shows you the page. "Take it offline" takes the page off its servers and out of the list: the address stops answering. "Only from the list" leaves the servers as they are, for a server that will not answer again. The file stays in your folder.
 
 The sub-page Web servers shows each machine with its name, address, AzPageProxy version, number of pages and whether it reports.
 
@@ -27,7 +27,7 @@ For several servers, put them in a network. Pages show "All 3 servers agree" or 
 
 ## Reference
 Sub-pages: Pages, Web servers, Networks (from the second network on).
-Page buttons: Add a page, Set the address, Change the address, Copy the lines, Make live, Roll back, Rename, Remove.
+Page buttons: Add a page, Set the address, Change the address, Copy the lines, Make live, Roll back, Rename, Pause, Go on, Remove.
 Terminal lines shown in the app: `azproxy install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azproxy deploy`, `azproxy site mode HOST staged|auto --network NAME`, `azproxy preview --site HOST --version N --minutes M --network NAME`, `azproxy status --proxy NAME`.
 The folder of the pages: `~/.azlin/pages`.
 

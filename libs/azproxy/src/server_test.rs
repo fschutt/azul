@@ -809,6 +809,63 @@ fn a_preview_link_is_a_302_with_a_cookie_and_the_cookie_shows_the_version_of_its
 }
 
 #[test]
+fn a_paused_site_shows_its_page_on_every_way_in_and_the_owner_sees_the_site_through_a_preview_link() {
+    let dir = TempDir::new("azproxy-server");
+    let live = Arc::new(decoded(&dir, "live", 1, &[("index.html", b"<h1>live</h1>")]));
+    let shared = Arc::new(Shared::new(None));
+    shared.set_arc(Arc::clone(&live));
+    let grant = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "abc123"), until: 784_111_777 + 600, site: Arc::clone(&live), of_key: false };
+    let over = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "old456"), until: 784_111_777 - 1, site: live, of_key: false };
+    let other = Arc::new(Shared::new(Some(decoded(&dir, "other", 1, &[("index.html", b"<h1>other</h1>")]))));
+    let sites = sites_with(&[("example.test", Arc::clone(&shared)), ("other.test", other)]);
+    let running = Running::start_sites(Arc::clone(&sites), Limits::default());
+    let head = |first: &str, more: &str| format!("{first} HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n{more}Content-Length: 0\r\n\r\n");
+    let get = |more: &str| talk(running.addr, head("GET /", more).as_bytes());
+    // the page is in memory now, where the next request would find it
+    assert!(get("").ends_with("<h1>live</h1>") && get("").ends_with("<h1>live</h1>"));
+    sites.set_has_paused(true);
+    assert!(shared.set_paused(true) && !shared.set_paused(true), "news only once");
+    for path in ["/", "/index.html", "/wp-admin/", "/wp-cron.php", "/wp-json/wp/v2/posts", "/_azl/sql", "/_azl/line", "/_azl/auth/me", "/_azl/fn/x", "//", "http://example.test/", "/.well-known/azproxy-deploy/../"] {
+        for method in ["GET", "POST", "PUT", "DELETE", "OPTIONS", "BREW"] {
+            let answer = talk(running.addr, head(&format!("{method} {path}"), "").as_bytes());
+            assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Retry-After: 600\r\n") && answer.contains("Back soon") && !answer.contains("live"), "{method} {path}: {answer}");
+        }
+    }
+    let answer = talk(running.addr, head("GET /_azl/line", "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n").as_bytes());
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    assert!(get("Accept-Language: de\r\n").contains("Gleich wieder da"));
+    assert!(talk(running.addr, head("HEAD /", "").as_bytes()).ends_with("\r\n\r\n"));
+    // the owner, with an open link; a link that is over or made up is no way round
+    let picture = |previews| Picture { complete: true, host: "example.test".to_string(), previews, ..Picture::default() };
+    shared.set_picture(picture(vec![grant, over]));
+    assert!(get("Cookie: azp-preview=abc123\r\n").ends_with("<h1>live</h1>"));
+    assert!(talk(running.addr, head("GET /?azp-preview=abc123", "").as_bytes()).starts_with("HTTP/1.1 302 "));
+    // a preview of a deploy key is one of a CI job, not of the owner
+    let of_key = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "key789"), until: 784_111_777 + 600, site: shared.get().unwrap(), of_key: true };
+    let mut previews = shared.picture().previews.clone();
+    previews.push(of_key);
+    shared.set_picture(picture(previews));
+    for cookie in ["azp-preview=key789", "azp-preview=old456", "azp-preview=wrong", "azp-preview=", "azp-bucket=0.x"] {
+        assert!(!get(&format!("Cookie: {cookie}\r\n")).contains("<h1>live</h1>"), "{cookie}");
+    }
+    // the site beside it goes on
+    assert!(talk(running.addr, b"GET / HTTP/1.1\r\nHost: other.test\r\nConnection: close\r\n\r\n").ends_with("<h1>other</h1>"));
+    // a deploy with a key gets through: its answer is the one of the door
+    assert!(!talk(running.addr, head("POST /.well-known/azproxy-deploy", "").as_bytes()).contains("Back soon"));
+    // what the door does not take ends there, and does not fall through to the site
+    for hosts in ["Host: example.test\r\nHost: example.test\r\n", "Host: example.test\r\nHost: other.test\r\n", "Host: example.test:x\r\n"] {
+        for method in ["GET", "POST", "PUT"] {
+            let answer = talk(running.addr, format!("{method} /.well-known/azproxy-deploy HTTP/1.1\r\n{hosts}Connection: close\r\nContent-Length: 0\r\n\r\n").as_bytes());
+            assert!(!answer.starts_with("HTTP/1.1 2") && !answer.contains("<h1>live") && !answer.contains("<h1>other"), "{method} {hosts}: {answer}");
+        }
+    }
+    assert!(shared.set_paused(false));
+    sites.set_has_paused(false);
+    assert!(get("").ends_with("<h1>live</h1>"));
+    running.finish();
+}
+
+#[test]
 fn a_staged_site_with_nothing_released_says_so_and_a_site_in_the_mode_auto_says_what_it_always_did() {
     let staged = Arc::new(Shared::new(None));
     staged.set_picture(Picture { complete: true, staged: true, ..Picture::default() });

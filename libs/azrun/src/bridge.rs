@@ -358,6 +358,15 @@ impl Link {
         self.get_within(&format!("/v1/has-files?site={site}&folder={folder}"), wait)?["files"].as_bool().ok_or_else(|| "the runner does not say whether the folder holds files".to_string())
     }
 
+    /// Pauses every job of a site for `seconds`, also of a version that starts later; 0 ends it.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of the runner or of the socket.
+    pub fn pause_jobs(&self, site: &str, seconds: u64, wait: Duration) -> Result<(), String> {
+        self.post_within("/v1/pause-jobs", &serde_json::json!({ "site": site, "seconds": seconds }), wait)
+    }
+
     /// Leaves the jobs on a clock of a site to another server for `seconds`; 0 takes them back.
     ///
     /// # Errors

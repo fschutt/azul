@@ -2,6 +2,7 @@
 //!
 //! - `POST /v1/version` announces a version: `{"site":"blog.example.org","version":3,"dir":"/var/lib/azproxy/versions/3-ab12","mode":"live","secrets":{"WP_SECRET":"..."}}`.
 //! - `POST /v1/switch`, `POST /v1/stop` and `POST /v1/restart` take `{"site":"HOST","version":3}`.
+//! - `POST /v1/pause-jobs` takes the same: the site is paused, and its jobs on a clock and after the start wait. A new version may still be put there, with its jobs before the switch.
 //! - `POST /v1/hold-jobs` takes `{"site":"HOST","seconds":60}`: another server of the network runs the jobs on a clock for that time.
 //! - `GET /v1/has-files?site=HOST&folder=NAME` says whether a persistent folder of the site holds a file: `{"files":true}`.
 //! - `/v1/files` and `/v1/file` are in [`crate::files`].
@@ -86,11 +87,14 @@ fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader:
             let announce = Announce::from_json(&text).map_err(|why| ApiError::new(400, why))?;
             runner.announce(&announce).map(Ok)
         }
-        "/v1/hold-jobs" if is_post => {
+        "/v1/hold-jobs" | "/v1/pause-jobs" if is_post => {
             let text = read_body(request, reader, max)?;
             let value: Value = serde_json::from_str(&text).map_err(|error| ApiError::new(400, format!("the call is not JSON: {error}")))?;
             let site = value.get("site").and_then(Value::as_str).ok_or_else(|| ApiError::new(400, "the call needs \"site\": the host of the site"))?;
             let seconds = value.get("seconds").and_then(Value::as_u64).ok_or_else(|| ApiError::new(400, "the call needs \"seconds\""))?;
+            if path == "/v1/pause-jobs" {
+                return Ok(Ok(runner.pause_jobs(site, seconds)));
+            }
             runner.hold_jobs(site, seconds).map(Ok)
         }
         "/v1/functions" if is_post => {
@@ -113,7 +117,7 @@ fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader:
             runner.has_files(site, folder).map(Ok)
         }
         "/v1/health" | "/v1/state" | "/v1/logs" | "/v1/has-files" => Err(ApiError::new(405, format!("{path} is called with GET"))),
-        "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/hold-jobs" | "/v1/functions" | "/v1/functions/stop" | "/v1/call" => Err(ApiError::new(405, format!("{path} is called with POST"))),
+        "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/hold-jobs" | "/v1/pause-jobs" | "/v1/functions" | "/v1/functions/stop" | "/v1/call" => Err(ApiError::new(405, format!("{path} is called with POST"))),
         _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/hold-jobs, /v1/has-files, /v1/files, /v1/file, /v1/functions, /v1/functions/stop, /v1/call, /v1/state, /v1/logs and /v1/health"))),
     }
 }

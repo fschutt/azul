@@ -341,7 +341,6 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
         Body::Page { host, state: PageState::Removed } => (remove_site(store, host, now, record.issued).map_err(apply_failed)?, false),
         Body::Page { host, state: PageState::Live } => (set_mode(store, host, Mode::Auto)?, false),
         Body::Page { host, state: PageState::Staged } => (set_mode(store, host, Mode::Staged)?, false),
-        Body::Page { state, .. } => return Err(Refusal::new("record-unsupported", format!("the page state {} is not built yet: only live, staged and removed are", state.word()))),
         Body::Proxy { limits } => (write_limits(store, limits).map_err(apply_failed)?, true),
         Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
@@ -519,6 +518,7 @@ fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<Strin
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
+        crate::pause::forget(store, host)?;
         return Ok(format!("site {host} was not there"));
     }
     // The folder is kept, so what renews its certificate goes first, the token of its DNS zone with it.
@@ -538,6 +538,8 @@ fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<Strin
     if crate::memory::pinned_file(store).is_file() {
         crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
     }
+    // Last: while the folder is there, the pause is.
+    crate::pause::forget(store, host)?;
     Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
 }
 

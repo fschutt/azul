@@ -97,9 +97,6 @@ pub struct Page {
     pub follow_newest: bool,
     /// The number the next version gets.
     pub next_version: u32,
-    /// Always `false`: an older AzWorkspace opens no list without this field.
-    #[serde(default, deserialize_with = "never")]
-    pub paused: bool,
     /// The day the page was added.
     pub added_on: u32,
     /// The day its certificate ends, when a VM has told.
@@ -131,9 +128,20 @@ pub struct Page {
     pub source: Option<crate::page_file::PageSource>,
 }
 
-/// Takes whatever stands there for `false`.
-fn never<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
-    bool::deserialize(from).map(|_| false)
+impl Page {
+    /// How many of the servers that answered the last look and have the page say that it is paused, and how many these are.
+    #[must_use]
+    pub fn paused_on(&self) -> (usize, usize) {
+        let answered = self.reports.iter().filter(|report| report.reachable && (report.paused || report.live.is_some() || !report.staged.is_empty()));
+        (answered.clone().filter(|report| report.paused).count(), answered.count())
+    }
+
+    /// Whether every server that has the page says that it is paused.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        let (paused, answered) = self.paused_on();
+        paused > 0 && paused == answered
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -290,6 +298,12 @@ impl Workspace {
     /// The state of one page: its level and the words. The first thing that is not right says.
     #[must_use]
     pub fn page_state(&self, page: &Page, today: u32) -> (Level, Words) {
+        // what the servers say, never what was only pressed; and before the checks, because a paused page answers 503
+        match page.paused_on() {
+            (0, _) => {}
+            (paused, answered) if paused == answered => return (Level::Warn, Words::new("azworkspace-pages-state-paused")),
+            (paused, answered) => return (Level::Fail, Words::new("azworkspace-pages-state-paused-partly").arg("count", paused.to_string()).arg("all", answered.to_string())),
+        }
         if let Some(check) = page.checks.iter().find(|c| c.level == Level::Fail) {
             return (Level::Fail, check.words.clone());
         }
@@ -500,7 +514,6 @@ impl Workspace {
             live: None,
             follow_newest: true,
             next_version: 1,
-            paused: false,
             added_on: c.today,
             cert_until: None,
             checks: Vec::new(),
