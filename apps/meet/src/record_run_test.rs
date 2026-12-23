@@ -125,6 +125,8 @@ fn the_oldest_question_comes_first_and_a_yes_counts_only_for_one_that_stood_a_mo
     s.remotes.push(Remote::new(2, String::from("node-ada")));
     let ada = s.remotes[1].key;
     on_message(&mut s, ada, &encode(Word::Started(3)));
+    // (the message has looked at the app's own clock already)
+    s.question = Question::default();
     s.question.look(first_question(&s), 1_000);
     on_message(&mut s, ben, &encode(Word::Started(8)));
     s.question.look(first_question(&s), 1_100);

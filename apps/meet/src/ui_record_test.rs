@@ -41,6 +41,7 @@ fn the_strip_takes_its_height_from_the_page_and_has_no_way_to_shut_it() {
 
 #[test]
 fn a_shelf_is_there_only_with_something_on_it() {
+    let _words = crate::l10n::in_english();
     assert!(shelf(&[], &data()).is_none());
     let one = record_run::Kept { path: std::path::PathBuf::from("1.wav"), title: String::from("1"), to_delete: true };
     assert!(shelf(&[one], &data()).is_some());
