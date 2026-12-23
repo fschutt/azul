@@ -1336,6 +1336,15 @@ impl Runner {
     /// focus events → re-entry. It used to run ONLY the keyboard branch, which
     /// is why no pointer op could focus a node headlessly.
     fn process_window_events(&mut self, depth: usize) -> ProcessEventResult {
+        let result = self.process_window_events_inner(depth);
+        if depth == 0 {
+            self.layout_window.forget_what_the_pass_told();
+        }
+        result
+    }
+
+    /// Inner implementation of [`Self::process_window_events`].
+    fn process_window_events_inner(&mut self, depth: usize) -> ProcessEventResult {
         #[allow(clippy::cast_possible_truncation)]
         let depth_u32 = depth as u32;
         self.layout_window.sync_frame_report();
@@ -1450,7 +1459,7 @@ impl Runner {
             lw.scroll_manager.pending_scroll_phase.clear();
             // One CompositionStart / Update / End per IME step, as in the DLL:
             // a phase left queued would fire again on every later pass.
-            drop(lw.text_edit_manager.take_composition_steps());
+            lw.text_edit_manager.tell_composition_steps();
             lw.gesture_drag_manager.clear_pen_event_pending();
             lw.gesture_drag_manager.clear_native_gesture();
             lw.gesture_drag_manager.note_pinch_dispatched();
