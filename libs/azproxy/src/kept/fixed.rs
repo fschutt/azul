@@ -13,6 +13,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError, Weak},
 };
 
+use azlin_sdt::hashed::is_page;
 use azul_crypto::compat::sha256;
 
 use super::{
@@ -72,11 +73,17 @@ pub fn is_runtime(path: &str) -> bool {
 }
 
 /// Whether a file of the version before is still given: the name says what is in it (the digest of the content stands in it), and the live
-/// version knows nothing of the path. A page that a visitor has open asks for such files. Everything else is what the live version says.
+/// version knows nothing of the path, or has only its page to say there (the page of an app that takes every address). A page that a visitor has
+/// open asks for such files. Everything else is what the live version says.
 #[must_use]
 pub fn outlives(live: &Site, address: &str) -> bool {
-    let named = address.starts_with("/_azl/rt/") || address.starts_with("/_azl/app/") || azlin_sdt::hashed::is_hashed_name(address);
-    named && matches!(live.route(address, None), Route::Missing | Route::MissingFile(_) | Route::File { status: 404, .. })
+    let named = address.starts_with("/_azl/rt/") || address.starts_with("/_azl/app/") || live.names_content(address);
+    named
+        && match live.route(address, None) {
+            Route::Missing | Route::MissingFile(_) => true,
+            Route::File { file, status } => status == 404 || is_page(&file.path),
+            Route::Redirect { .. } | Route::Denied(_) => false,
+        }
 }
 
 /// A path that is written in an address as it is.

@@ -417,17 +417,35 @@ fn immutable_is_for_files_whose_name_carries_a_hash() {
     put(dir.path(), "assets/app.js", "a");
     put(dir.path(), "assets/app.3f9c1e2a.js", "b");
     site(dir.path(), &minimal("[[cache]]\nmatch = \"/index.html\"\nttl = \"1y\"\nimmutable = true\n"));
-    let error = fails(run(dir.path(), &out), "sdt-pack-cache", "azproxy.json cache[0]: immutable is for files whose name changes with their content; /index.html is not one: use \"ttl\": \"0\" with \"revalidate\": true");
-    assert!(error.detail.contains("hashed_names"), "{error}");
+    let error = fails(run(dir.path(), &out), "sdt-pack-cache", "azproxy.json cache[0]: immutable is for files whose name changes with their content, and /index.html is a page, and a page changes under its address: let the pattern hit no page, or use \"ttl\": \"0\" with \"revalidate\": true");
+    assert!(!error.detail.contains("hashed_names"), "no list makes a page a hashed file: {error}");
     site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
-    fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.js is not one");
+    fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.js has no hash in its name: use \"ttl\": \"0\"");
     site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = [\"/assets/*\"]\n"));
     run(dir.path(), &out).unwrap();
     fs::remove_file(dir.path().join("assets/app.js")).unwrap();
     site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n"));
     run(dir.path(), &out).unwrap();
     site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = \"off\"\n"));
-    fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.3f9c1e2a.js is not one");
+    fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/app.3f9c1e2a.js is not looked at: hashed_names is off");
+}
+
+#[test]
+fn a_list_of_hashed_names_takes_no_pages() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    let out = out_dir.path().join("x.sdt");
+    put(dir.path(), "index.html", "x");
+    put(dir.path(), "docs/a.3f9c1e2a.html", "a");
+    put(dir.path(), "assets/app.js", "a");
+    site(dir.path(), &minimal("[optimize]\nhashed_names = [\"/docs/*\"]\n"));
+    fails(run(dir.path(), &out), "sdt-pack-cache", "azproxy.json optimize.hashed_names: /docs/* names pages (/docs/a.3f9c1e2a.html)");
+    put(dir.path(), "assets/demo.html", "d");
+    site(dir.path(), &minimal("[optimize]\nhashed_names = [\"/assets/*\"]\n"));
+    let made = run(dir.path(), &out).unwrap();
+    assert!(made.warnings.iter().any(|line| line.contains("/assets/* also hits 1 pages (/assets/demo.html is the first)")), "{:?}", made.warnings);
+    site(dir.path(), &minimal("[[cache]]\nmatch = \"/assets/*\"\nttl = \"1y\"\nimmutable = true\n[optimize]\nhashed_names = [\"/assets/*\"]\n"));
+    fails(run(dir.path(), &out), "sdt-pack-cache", "/assets/demo.html is a page");
 }
 
 #[test]
