@@ -241,7 +241,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "this page in clear text"
+        "text": "can read the content of this page"
       },
       {
         "op": "assert_response",

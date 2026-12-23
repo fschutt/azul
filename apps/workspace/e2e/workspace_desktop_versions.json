@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_versions",
-    "description": "The Versions tab of the servers on a desktop window (1280 x 800, flora), read only: the mail program with the version installed and the newest one, the date, What changed (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.",
+    "description": "The Versions tab of the servers on a desktop window (1280 x 800, flora), read only: the mail program with the version installed and the newest one, the date, Release notes (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.",
     "only_on": [
       "linux",
       "windows",
@@ -85,7 +85,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "What changed"
+        "text": "Release notes"
       },
       {
         "op": "assert_response",
@@ -93,7 +93,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Read the notes first"
+        "text": "Read the release notes first"
       },
       {
         "op": "assert_response",
