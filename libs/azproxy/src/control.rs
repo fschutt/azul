@@ -521,6 +521,8 @@ fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<Strin
         }
         return Ok(format!("site {host} was not there"));
     }
+    // The folder is kept, so what renews its certificate goes first, the token of its DNS zone with it.
+    crate::acme_site::leave(&store.site(host)?)?;
     let graveyard = store.sites_dir().join(".removed");
     perm::make_private_dir(&graveyard)?;
     let mut to = graveyard.join(format!("{host}-{now}"));

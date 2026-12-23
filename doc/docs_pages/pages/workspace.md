@@ -8,7 +8,7 @@ The Pages section of AzWorkspace lists the pages of your company, shows how each
 
 A page is a `.sdt` file that you copied into the folder `~/.azlin/pages`. Your own servers serve it under your address. They keep the files in memory, ready to send.
 
-Each sub-page is a row in the sidebar: Pages, Web servers, Requests, Visitors, Load, Monitor, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
+Each sub-page is a row in the sidebar: Pages, Web servers, Requests, Visitors, Load, Monitor, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. The sheets of a deploy, a rollout and a preview show the command of the program that does the same.
 
 The page says what the servers hold from the last look. Check now asks the servers again. Every call to the servers is followed by a look, so the page shows what the servers hold and not what the window hoped for.
 
@@ -18,7 +18,7 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 2. In Pages choose Add a page. Type the file name, for example `Site.sdt`, and a name for the page. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
 
-3. Add a Pages VM on the sub-page Pages VMs, the way you added the mail server. Then open the page, choose Set the address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS lines for it, with a Copy the lines button. Put them in the DNS of your domain.
+3. Add a Pages VM on the sub-page Web servers, the way you added the mail server. Then open the page, choose Set the address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS lines for it, with a Copy the lines button. Put them in the DNS of your domain.
 
 4. Put a version on the servers: open the page and choose Deploy. Choose A folder or A .sdt file and type the path. The first version goes live right away. For a later version choose Keep it back until I roll it out, and the servers hold the version while visitors keep the live one.
 
