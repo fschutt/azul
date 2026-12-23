@@ -164,14 +164,29 @@ azchat-restore-others = { $count ->
  }
 azchat-restore-wrong-key = This key does not open the backup on the team drive.
 azchat-restore-nothing = There is no backup on the team drive.
+azchat-restore-newer = A newer AzChat wrote this backup. Update AzChat to restore it.
+azchat-restore-newer-pieces = { $count ->
+    [one] 1 piece is of a newer AzChat.
+   *[other] { $count } pieces are of a newer AzChat.
+ }
+azchat-restore-unnamed = { $count ->
+    [one] 1 conversation is in no list and was left out.
+   *[other] { $count } conversations are in no list and were left out.
+ }
+azchat-restore-no-store = The chats are not kept on this device.
 azchat-backup-why-drive = the team drive folder: { $detail }
+azchat-backup-why-no-folder = the team drive folder does not exist
 azchat-backup-why-store = the chats on this device: { $detail }
+azchat-backup-why-unread = { $count ->
+    [one] 1 piece of the chats on this device cannot be read
+   *[other] { $count } pieces of the chats on this device cannot be read
+ }
 azchat-backup-why-key = the key does not fit
 azchat-history-unreadable = The backup key in the keyring cannot be read.
 azchat-set-drive-dir = Team drive folder
 azchat-drive-dir-placeholder = The folder AzDrive keeps in sync
 azchat-backup-not-signed-in = Sign in to your team drive in AzDrive to back up your chats.
-azchat-backup-up-to-date = Everything is backed up.
+azchat-backup-up-to-date = Everything is copied to the team drive folder.
 azchat-backup-waiting = { $count ->
     [one] 1 piece waits for the team drive
    *[other] { $count } pieces wait for the team drive
@@ -181,7 +196,7 @@ azchat-backup-not-looked = Not checked yet
 azchat-backup-no-key = The backup has no key yet
 azchat-status-local = On this device only
 azchat-status-backup-off = Backup is off
-azchat-status-backup-ok-words = Backed up
+azchat-status-backup-ok-words = Copied to the team drive folder
 azchat-status-unread = { $count ->
     [one] 1 unread message
    *[other] { $count } unread messages
