@@ -329,7 +329,7 @@ What lies over the Pages section on a desktop window (1280 x 800, flora), as dia
 6. A share link to paste: one field and the note that only its end is kept in sight
 7. A link that does not start with https was pasted: it is refused, the field is empty again and nothing of it is shown
 8. The versions of a page, newest first: the live one is marked, the others have Make live
-9. Remove a page: one question that says the file stays in the folder, and a red button
+9. Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only
 10. Add a web server: the form of a server with Web pages chosen, its name and address in it
 
 ## workspace_desktop_first_setup
@@ -670,7 +670,7 @@ What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flor
 6. A share link to paste: one field and the note that only its end is kept in sight
 7. A link that does not start with https was pasted: it is refused, the field is empty again and nothing of it is shown
 8. The versions of a page, newest first: the live one is marked, the others have Make live
-9. Remove a page: one question that says the file stays in the folder, and a red button
+9. Remove a page: the address stops answering, the file stays in the folder; a red button, and one for the list only
 10. Add a web server: the form of a server with Web pages chosen, its name and address in it
 
 ## workspace_phone_first_setup
@@ -1153,7 +1153,7 @@ The login screen on the phone's layout (Pixel 8, 412 x 915, flora): the art and 
 
 Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
 
-1. The shop's page: Connect next to Rename, Pause and Remove
+1. The shop's page: Connect next to Rename and Remove
 2. shop.example.com typed: its DNS is at Cloudflare
 3. The token for the zone example.com, pasted (shown as dots)
 4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
@@ -1169,7 +1169,7 @@ Connect of a page on a desktop window (1280 x 800, flora), as dialogs: the shop'
 
 Connect of a page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the shop's page card with Connect, the host shop.example.com with its DNS found at Cloudflare, the zone token pasted, the network main of two servers with the shop's folder, the five rows all green, one red row with its fix line and Try again, the same rows green after Try again, the DNS at Hetzner with one field for its key and Save, Registered as Already served, and the stop No owner key on this computer with Import key.
 
-1. The shop's page: Connect next to Rename, Pause and Remove
+1. The shop's page: Connect next to Rename and Remove
 2. shop.example.com typed: its DNS is at Cloudflare
 3. The token for the zone example.com, pasted (shown as dots)
 4. shop.example.com with its DNS at Hetzner: one field for the Hetzner key and Save
