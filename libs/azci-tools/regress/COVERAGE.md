@@ -114,7 +114,7 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 |---|---|---|
 | wasmer | all engine cases | the smoke of the engine is smoke.sh; the cases replace and extend it |
 | azlin-srcgate | none | Cannot be tested here: its smoke runs the source gates of azul (`cargo test -p azlin-srcgate`) in the azul checkout |
-| python, bash, coreutils, grep, sed, tar, clang, find, curl, gzip | tool-<name> | generated from the smoke of tools.json |
+| python, azci-bash, coreutils, grep, sed, tar, clang, find, curl, gzip | tool-<name> | generated from the smoke of tools.json |
 | php, go, sqlite3, lua, luau, make, patch, diffutils, bzip2, xz, zip, unzip, zstd, lz4, 7zz, openssl, binutils, m4, pkgconf, file, rsync, wget, tree, xxd, gawk, which, timeout, nc, rg, fd, wasm-opt, wabt, pandoc | tool-<name> | generated from the smoke of tools.json. These are packages of third parties (the rows have a `publisher` block): ingest.sh runs their smoke test without network, and the case needs the network only to fetch the file |
 | lua5.4, luac5.4 | tool-lua5.4, tool-luac5.4 | generated from the smoke of tools.json; ingest.sh builds both from the lua.org source of 5.4.9 with wasixcc (exceptions on, no fork, no dlopen) |
 | luajit-syntax | tool-luajit-syntax | generated from the smoke of tools.json; ingest.sh builds the program of libs/azci-tools/luajit-syntax for wasm32-wasip1 (it parses a file as LuaJIT source, the syntax check of `luajit -bl FILE`) |

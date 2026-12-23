@@ -2,6 +2,22 @@
  "about": "Tools that lie in the store and are left off the signed list, each with the reason and with the line that takes its place. store_held.py leave-out takes these lines out of the text of a list and no others, and store_held.py prove refuses a list that lost a line which is not named here. The files stay in the store. A tool that has a fault goes into tools-withdrawn.json.",
  "gone": [
   {
+   "name": "azci-bash",
+   "version": "1.0.26",
+   "target": "wasm32-wasix-e83",
+   "digest": "sha384:fc098b6168c99a7ace2b93089f4db195ac746faa6a9f09dd3aeabac62d82f95923b8795af75ae3dcc900f4a723bdad10",
+   "instead": "azci-bash 1.0.26-r2 wasm32-wasix-e83",
+   "reason": "our build before 1.0.26-r2, which has the fix of CVE-2022-3715"
+  },
+  {
+   "name": "bash",
+   "version": "1.0.25",
+   "target": "wasm32-wasix",
+   "digest": "sha384:c25464c931e6557a1ecbcdb755076eb230029260a0c19faf6933b39036ffdce16ce02f6bdf2d427b2676651f1237b55a",
+   "instead": "azci-bash 1.0.26-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry: it hides a failure before the last command of a pipeline. Every job starts from azci-bash, also when a package asks for wasmer/bash"
+  },
+  {
    "name": "curl",
    "version": "8.4.0+build.05",
    "target": "wasm32-wasix",
@@ -96,6 +112,14 @@
    "digest": "sha384:32dcec09d786156bb9c106932e5f8c6cf8efdd23cbbd1ef3c562f7666cc1f80a0bc7b461a35b4cc31eba700b4333213f",
    "instead": "make 4.4.1-r2 wasm32-wasix-e83",
    "reason": "the package of the Wasmer registry; 4.4.1-r2 is built by us from pinned sources"
+  },
+  {
+   "name": "openssl",
+   "version": "3.0.17",
+   "target": "wasm32-wasix",
+   "digest": "sha384:066acf29cc037645f1e5d34696d641b8337531fba2901fa404c0926f33168e4f4c780f5477f99501330460fffd1aa464",
+   "instead": "openssl 3.5.10 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry: OpenSSL 3.0.16, a line that ended on 2026-09-07, with 22 advisories of 7.0 or more"
   },
   {
    "name": "patch",
@@ -288,6 +312,14 @@
    "digest": "sha384:918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
    "instead": "wasmer 7.6.0-p104 x86_64-unknown-linux-gnu",
    "reason": "an engine before 7.6.0-p104, which is the one that tools.json pins"
+  },
+  {
+   "name": "wget",
+   "version": "1.25.0",
+   "target": "wasm32-wasix",
+   "digest": "sha384:420496b814e3d3585315052c75845f0fe16d003634f1b12e66c343679f5429214d02a499ae7b737a4d58e52a2152e4ef",
+   "instead": "wget 1.25.0-r2 wasm32-wasix-e83",
+   "reason": "the package of the Wasmer registry, without the fixes of the four advisories of 2026"
   },
   {
    "name": "xz",

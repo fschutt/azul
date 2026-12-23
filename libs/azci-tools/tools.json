@@ -791,26 +791,9 @@
       }
     },
     {
-      "name": "bash",
-      "version": "1.0.25",
-      "needed_by": "every run: step",
-      "get": "package",
-      "package": "wasmer/bash",
-      "url": "https://cdn.wasmer.io/webcimages/059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1.webc",
-      "sha256": "059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1",
-      "smoke": {
-        "entrypoint": "bash",
-        "args": [
-          "-c",
-          "echo ok $((6 * 7))"
-        ],
-        "expect": "ok 42"
-      },
-      "why": "The base of every azci up to 0.1.5, which pins this file: the row stays as it is for them. It hides a failure before the last command of a pipeline (pipefail and PIPESTATUS have no effect). A newer azci starts jobs from azci-bash."
-    },
-    {
       "name": "azci-bash",
       "version": "1.0.26",
+      "revision": 2,
       "needs_engine": "7.6.0-p83",
       "license": "GPL-3.0-or-later",
       "needed_by": "every run: step: the shell each guest job starts from (tool_use.rs BASE pins its digest). bash 5.1.16 of github.com/wasix-org/bash at commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh with the current wasix-libc and packed as wasmer/bash with the commands bash and sh. 1.0.25 (the package of the registry) and wasix-bash 1.0.25 hide a failure before the last command of a pipeline",
@@ -844,6 +827,12 @@
           "sha384": "25c2ebb99568d6b54fafa0ce636f54f231bdb78e02fa3542309ec1189b67e13e4b6c0ede06b6a368f5e93797c4ffb88c",
           "upstream": null,
           "why": "An engine without our patches refuses dup2 onto the descriptors 3 to 5. `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with an error instead. The engine of the row never refuses."
+        },
+        {
+          "file": "libs/azci-tools/bash-wasix/patches/0005-an-empty-operator-after-the-at-sign.patch",
+          "sha384": "c58435f5fa93875cca6ee45129fe35caf65c2111b9a8412e06c16526759cb2ec1454bbdb13c0d9b2d13721ef830d3c2e",
+          "upstream": "https://ftp.gnu.org/gnu/bash/bash-5.2.tar.gz",
+          "why": "CVE-2022-3715: ${x@} with nothing after the @ read the byte behind its buffer. The condition is the one of bash 5.2 (subst.c, parameter_brace_transform)"
         }
       ],
       "build": [

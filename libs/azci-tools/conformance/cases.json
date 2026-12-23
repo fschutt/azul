@@ -42,6 +42,19 @@
    "programs": []
   },
   {
+   "id": "bash-empty-operator",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "x=abc; (echo \"${x@}\"); echo $?; (echo \"${x@Z}\"); echo $?; echo \"${x@U}\"",
+   "want": 0,
+   "stdout": "1\n1\nABC\n",
+   "programs": []
+  },
+  {
    "id": "bash-missing-program",
    "judged": [
     "bash"
@@ -4438,6 +4451,21 @@
    "want": 4,
    "programs": [
     "wget"
+   ]
+  },
+  {
+   "id": "openssl-one-program",
+   "judged": [
+    "openssl"
+   ],
+   "tools": [
+    "openssl"
+   ],
+   "script": "echo a > f; openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -subj /CN=a -days 1 -out c.pem 2>/dev/null; echo $?; openssl pkcs12 -export -legacy -inkey k.pem -in c.pem -passout pass:a -out l.p12; echo $?; openssl pkcs12 -legacy -in l.p12 -passin pass:a -nokeys | grep -c BEGIN; openssl ecparam -name prime256v1 -genkey -noout -out e.pem; openssl pkeyutl -sign -inkey e.pem -rawin -in f -out s; openssl pkeyutl -verify -inkey e.pem -rawin -in f -sigfile s; openssl genpkey -algorithm ML-KEM-768 -out m.pem; echo $?; openssl list -providers | grep -c 'name: OpenSSL'",
+   "want": 0,
+   "stdout": "0\n0\n1\nSignature Verified Successfully\n0\n1\n",
+   "programs": [
+    "openssl"
    ]
   },
   {
