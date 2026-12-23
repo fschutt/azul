@@ -445,9 +445,7 @@ impl StepRun {
 fn list_files(root: &Path) -> Result<Vec<String>, String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if root.join(".git").exists() {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
+        let out = crate::own_lane::git_that_looks(root)
             .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
             .output()
             .map_err(|e| format!("git: {e}"))?;

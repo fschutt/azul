@@ -507,3 +507,14 @@ fn a_job_in_a_container_reaches_a_service_by_its_name() {
     assert_eq!((served.join().unwrap(), answer.as_str()), (*b"PING", "+PONG"));
     assert_eq!((bed.greet(&pass.word, "redis:1").1, bed.greet(&pass.word, "postgres:5432").1), (502, 403));
 }
+
+#[test]
+fn the_addresses_of_a_host_are_tried_in_turns_and_the_one_that_answered_first() {
+    let at = |text: &str| text.parse::<SocketAddr>().unwrap();
+    let (a, b, c, six, seven) = (at("192.0.2.1:80"), at("192.0.2.2:80"), at("192.0.2.3:80"), at("[2001:db8::1]:80"), at("[2001:db8::2]:80"));
+    assert_eq!(in_turns(vec![six, seven, a, b, c], None), [a, six, b, seven, c]);
+    assert_eq!(in_turns(vec![six, seven, a], Some(seven)), [seven, a, six]);
+    // an address that the host no longer has is not asked
+    assert_eq!(in_turns(vec![a], Some(b)), [a]);
+    assert!(in_turns(Vec::new(), Some(a)).is_empty());
+}
