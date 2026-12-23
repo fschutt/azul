@@ -58,16 +58,14 @@ impl Outcome {
         match self {
             Outcome::Opened(_) => None,
             Outcome::NoBrowser(address) => Some(Notice {
-                title: "Open the editor in your browser",
-                text: "AzBuilder could not open your browser. Copy this link and paste it into the address bar of one. \
-                       The link works for as long as AzBuilder runs.",
+                title: "Open editor in your browser",
+                text: "AzBuilder could not open your browser. Copy this link into its address bar. The link works while AzBuilder runs.",
                 address: Some(address.clone()),
             }),
             Outcome::NoServer => Some(Notice {
-                title: "This AzBuilder has no editor",
-                text: "The editor is a page that AzBuilder serves to your browser, and the server for it is not running: \
-                       this copy of AzBuilder was built without it, or it could not start. Download AzBuilder again from \
-                       the releases page on azul.rs. A terminal shows the reason when it could not start.",
+                title: "Editor not available",
+                text: "The editor could not start, or this copy of AzBuilder was built without it. Download AzBuilder again from \
+                       the releases page on azul.rs. A terminal shows why it could not start.",
                 address: None,
             }),
         }
