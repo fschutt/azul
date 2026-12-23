@@ -4499,6 +4499,11 @@ azworkspace-site-ready = Bereit
 azworkspace-site-starting = Startet
 azworkspace-site-failed-state = Fehlgeschlagen
 azworkspace-site-memory-of = { $used } von { $total }
+azworkspace-site-app-memory = Speicher der App
+azworkspace-site-app-memory-now = { $memory }, { $count ->
+    [one] { $count } Prozess
+   *[other] { $count } Prozesse
+}
 azworkspace-site-free = Frei gehalten
 azworkspace-site-certificate = Zertifikat
 azworkspace-site-days = { $days } Tage

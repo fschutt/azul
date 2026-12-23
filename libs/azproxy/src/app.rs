@@ -384,8 +384,54 @@ impl Walls {
 /// What the apps of this server hold of the memory they may take together. `None` without a runner, or with one that has no limit.
 #[must_use]
 pub fn memory_of_runner(root: &Path) -> Option<String> {
-    let state = Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()?;
-    memory_line(&state)
+    memory_line(&state_of_runner(root)?)
+}
+
+/// What all processes of the app of one site hold together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppMemory {
+    pub held_mib: u64,
+    /// The site's own limit for all its processes (`site_memory_mb`); `None` for a site that has none.
+    pub limit_mib: Option<u64>,
+    pub processes: u64,
+}
+
+impl AppMemory {
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "held_mib": self.held_mib, "limit_mib": self.limit_mib, "processes": self.processes })
+    }
+
+    /// Reads what [`AppMemory::to_json`] wrote; `None` from a server of an earlier version, or without an app.
+    #[must_use]
+    pub fn from_json(value: Option<&serde_json::Value>) -> Option<AppMemory> {
+        let value = value?;
+        Some(AppMemory { held_mib: value["held_mib"].as_u64()?, limit_mib: value["limit_mib"].as_u64(), processes: value["processes"].as_u64()? })
+    }
+}
+
+/// What the runner has for all sites, for [`memory_of_site`]; `None` when it does not answer within two seconds.
+#[must_use]
+pub fn state_of_runner(root: &Path) -> Option<serde_json::Value> {
+    Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()
+}
+
+/// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts. `None`
+/// when none has one, and from a runner of an earlier version.
+#[must_use]
+pub fn memory_of_site(state: &serde_json::Value, host: &str) -> Option<AppMemory> {
+    let versions = state["sites"][host]["versions"].as_array()?;
+    let mut sum = AppMemory::default();
+    for version in versions {
+        let first = u64::from(version["pid"].is_u64());
+        let more = version["workers"].as_array().map_or(0, |workers| workers.iter().filter(|worker| worker["pid"].is_u64()).count() as u64);
+        if first + more > 0 {
+            sum.held_mib += version["held_mib"].as_u64()?;
+            sum.processes += first + more;
+        }
+    }
+    sum.limit_mib = versions.iter().find(|version| version["version"] == state["sites"][host]["live"]).and_then(|version| version["site_memory_mb"].as_u64());
+    (sum.processes > 0).then_some(sum)
 }
 
 fn memory_line(state: &serde_json::Value) -> Option<String> {

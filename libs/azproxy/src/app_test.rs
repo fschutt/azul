@@ -1380,3 +1380,23 @@ fn the_status_says_what_the_apps_hold_of_their_memory() {
     assert!(memory_line(&state(of, serde_json::json!([{}]))).unwrap().contains("1 more process at work"));
     assert_eq!(memory_line(&state(serde_json::Value::Null, serde_json::json!([]))), None, "a runner of an earlier version, or one that a person started");
 }
+
+#[test]
+fn the_memory_of_a_site_is_the_sum_of_all_its_processes() {
+    let state = serde_json::json!({ "sites": {
+        "shop.example.org": { "live": 3, "versions": [
+            { "version": 2, "pid": null, "held_mib": 0, "site_memory_mb": 512 },
+            { "version": 3, "pid": 11, "held_mib": 900, "site_memory_mb": 2048, "workers": [{ "pid": 12 }, { "pid": 13 }, { "pid": null }] },
+            { "version": 4, "pid": 14, "held_mib": 300, "site_memory_mb": null }] },
+        "old.example.org": { "live": 1, "versions": [{ "version": 1, "pid": 15 }] },
+        "asleep.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0 }] } } });
+    let shop = memory_of_site(&state, "shop.example.org").unwrap();
+    assert_eq!(shop, AppMemory { held_mib: 1200, limit_mib: Some(2048), processes: 4 });
+    assert_eq!(AppMemory::from_json(Some(&shop.to_json())), Some(shop));
+    let open = AppMemory { limit_mib: None, ..shop };
+    assert_eq!(AppMemory::from_json(Some(&open.to_json())), Some(open));
+    for host in ["old.example.org", "asleep.example.org", "other.example.org"] {
+        assert_eq!(memory_of_site(&state, host), None, "{host}");
+    }
+    assert_eq!((AppMemory::from_json(None), AppMemory::from_json(Some(&serde_json::Value::Null))), (None, None));
+}
