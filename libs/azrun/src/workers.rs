@@ -52,6 +52,8 @@ pub enum Why {
     /// This process holds more than `memory_mb`.
     OwnMemory { held_mib: u64, limit_mib: u64 },
     RequestOverTime,
+    /// It refused the connection of a request.
+    NoConnection,
     VersionStops,
     /// The process ended without being told to.
     EndedItself,
@@ -66,7 +68,7 @@ impl Why {
         match self {
             Why::NeverHealthy | Why::NotStarted => true,
             Why::EndedItself => !was_ready,
-            Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::ServerMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::VersionStops => false,
+            Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::ServerMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::NoConnection | Why::VersionStops => false,
         }
     }
 }
@@ -81,6 +83,7 @@ impl fmt::Display for Why {
             Why::SiteMemory => f.write_str("the site is over its site_memory_mb"),
             Why::OwnMemory { held_mib, limit_mib } => write!(f, "it held {held_mib} MiB and the limit is {limit_mib}"),
             Why::RequestOverTime => f.write_str("a request ran over its time"),
+            Why::NoConnection => f.write_str("it takes no connection"),
             Why::VersionStops => f.write_str("the version stops"),
             Why::EndedItself => f.write_str("the process ended on its own"),
             Why::NeverHealthy => f.write_str("it did not get healthy"),

@@ -339,10 +339,10 @@ impl Instance {
         let live = self.lock();
         let answers = match live.state {
             State::Ready => true,
-            State::Draining => self.many && live.healthy && !live.stopping,
+            State::Draining => self.many,
             State::Starting | State::Stopped | State::Failed(_) => false,
         };
-        live.port.filter(|_| answers && live.restart_wanted.is_none())
+        live.port.filter(|_| answers && live.healthy && !live.stopping && live.restart_wanted.is_none())
     }
 
     /// The process that makes the page of a request that has its place at the gate; waits until `deadline` for one.
@@ -361,6 +361,17 @@ impl Instance {
         match reached {
             Reached::Worker(hold) if !hold.is_first() => self.workers.end_now(hold, why),
             Reached::Worker(_) | Reached::Only(_) => self.restart(&why.to_string()),
+        }
+    }
+
+    /// The process that a request was to go to refuses the connection: it has ended, and nobody has looked yet. It gets no other request.
+    pub fn refuses(&self, reached: &Reached) {
+        let why = crate::workers::Why::NoConnection;
+        match reached {
+            Reached::Worker(hold) if !hold.is_first() => self.workers.end_now(hold, why),
+            // Another request may have found it before, and the next process may be there already.
+            Reached::Worker(_) | Reached::Only(_) if self.port() == Some(reached.port()) => self.restart(&why.to_string()),
+            Reached::Worker(_) | Reached::Only(_) => {}
         }
     }
 
@@ -408,15 +419,16 @@ impl Instance {
     ///
     /// # Errors
     ///
-    /// A sentence when the instance failed or stopped, or the time ran out.
+    /// A sentence when the instance failed or stopped, or is told to stop, or the time ran out.
     pub fn wait_ready(&self, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + timeout;
         let mut live = self.lock();
         loop {
             match &live.state {
-                State::Ready => return Ok(()),
                 State::Failed(why) => return Err(why.clone()),
-                State::Stopped | State::Draining => return Err("the version was stopped".to_string()),
+                State::Ready if !live.stopping => return Ok(()),
+                State::Starting if !live.stopping => {}
+                State::Starting | State::Ready | State::Stopped | State::Draining => return Err("the version was stopped".to_string()),
                 State::Starting => {}
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
@@ -475,6 +487,17 @@ impl Instance {
         if live.restart_wanted.is_none() {
             live.restart_wanted = Some(why.to_string());
         }
+        if live.state == State::Ready {
+            live.state = State::Starting;
+        }
+        drop(live);
+        self.changed.notify_all();
+    }
+
+    /// The process has ended, or it is about to be ended: it gets no request from now on.
+    fn is_out_of_work(&self) {
+        let mut live = self.lock();
+        live.healthy = false;
         if live.state == State::Ready {
             live.state = State::Starting;
         }
@@ -692,6 +715,10 @@ impl Instance {
                         live.health_misses = 0;
                     }
                     let outcome = self.watch(&mut spawned, port);
+                    match outcome {
+                        Outcome::Exited(_) | Outcome::Restart(_) => self.is_out_of_work(),
+                        Outcome::Stop => {}
+                    }
                     let status = spawned.end(Duration::from_secs(limits.kill_after_seconds));
                     match outcome {
                         Outcome::Stop => {
@@ -794,19 +821,18 @@ impl Instance {
         let memory_kib = plan.run.limits.memory_mb * 1024;
         let mut first_kib = None;
         loop {
-            {
-                let mut live = self.lock();
-                if live.stopping {
-                    return Outcome::Stop;
-                }
-                if let Some(why) = live.restart_wanted.take() {
-                    return Outcome::Restart(why);
-                }
+            if self.lock().stopping {
+                return Outcome::Stop;
             }
+            // Before the word of somebody who wants another process: he may have found that this one has ended.
             match spawned.try_wait() {
                 Ok(Some(_)) => return Outcome::Exited("the process ended on its own".to_string()),
                 Ok(None) => {}
                 Err(error) => return Outcome::Exited(format!("the process cannot be watched: {error}")),
+            }
+            // The word stays until the next process: nobody is sent to this one while it ends.
+            if let Some(why) = self.lock().restart_wanted.clone() {
+                return Outcome::Restart(why);
             }
             let now = Instant::now();
             if !ready {

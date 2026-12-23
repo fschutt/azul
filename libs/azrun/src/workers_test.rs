@@ -116,6 +116,30 @@ fn an_app_that_may_have_no_workers_has_one_process_however_many_wait() {
 }
 
 #[test]
+fn a_process_that_refuses_the_connection_is_passed_over_the_first_one_as_well_as_a_worker() {
+    let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
+    if has_fewer_than(2) {
+        return;
+    }
+    let instance = start(&rig, true);
+    let (first, second) = (request(&instance).unwrap(), request(&instance).unwrap());
+    let old = instance.view()["pid"].clone();
+    drop((first, second));
+    let first = instance.reach(Instant::now()).unwrap();
+    instance.refuses(&first);
+    assert!(instance.port().is_none(), "nobody else goes there");
+    let worker = instance.reach(Instant::now()).unwrap();
+    assert_ne!(worker.port(), first.port(), "the worker takes the request at once");
+    drop(first);
+    soon("the next first process", || instance.state() == State::Ready && instance.view()["pid"] != old);
+    instance.refuses(&worker);
+    drop(worker);
+    soon("the end of the worker", || instance.workers.view().is_empty());
+    assert_eq!((instance.view()["restarts"].as_u64(), instance.state()), (Some(1), State::Ready), "the first process stays then");
+    stop(&instance);
+}
+
+#[test]
 fn a_worker_over_its_time_ends_alone_and_the_version_ends_with_all_its_processes() {
     let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
     if has_fewer_than(2) {
