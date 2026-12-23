@@ -667,7 +667,8 @@ fn a_picture_in_the_text_that_is_cut_comes_back_with_the_paste() {
         (block, lw.caret_at_node_byte(block, NodeId::new(node), byte).expect("it is laid out"))
     };
     let ((from, start), (to, stop)) = (place(&lw, "one", 1), place(&lw, "two", 2));
-    select(&mut lw, text_node(&lw, "one"), 1, text_node(&lw, "one"), 1);
+    let one = text_node(&lw, "one");
+    select(&mut lw, one, 1, one, 1);
     assert!(lw.set_cross_block_selection(from, start, to, stop), "premise: the selection spans the picture");
 
     let (_, changes) = fire(&lw, EventFilter::Focus(FocusEventFilter::Cut));
