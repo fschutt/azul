@@ -159,7 +159,7 @@ test("a picture is kept in the form that the browser names, and goes with its ve
   assert.deepEqual(server.asked(), ["/big.png", "/big.png"], "each form is asked for once");
   assert.equal(await get("image/avif"), "small");
   assert.deepEqual(server.asked(), [], "and kept by its own hash");
-  const names = () => [...browser.stores.get("azl-files").keys()].map(String).filter((name) => name.includes(sha("small")));
+  const names = () => [...browser.stores.get("azl-files").map.keys()].filter((name) => name.includes(sha("small")));
   assert.equal(names().length, 1);
   let next = tab;
   for (const text of ["two", "three"]) {

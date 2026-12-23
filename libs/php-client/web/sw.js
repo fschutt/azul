@@ -95,11 +95,10 @@ function pathOf(url) {
   }
 }
 
-/** The file of a version at a path, [hash, size]; of a picture the first form that `accept` names, [hash, size, kind], as the server does it. */
+/** The file at a path, [hash, size]; of a picture the first form that `accept` names, [hash, size, kind]. */
 function fileOf({ files, forms = {} }, path, accept) {
-  if (!Object.hasOwn(files, path)) return null;
-  const named = (accept || "").toLowerCase().split(/\s*,\s*/).filter((kind) => !/;\s*q=0(\.0*)?$/.test(kind)).map((kind) => kind.split(/\s*;/)[0]);
-  return (Object.hasOwn(forms, path) && forms[path].find((form) => named.includes(form[2]))) || files[path];
+  const named = (accept || "").split(/\s*,\s*/).filter((kind) => !/;\s*q=0(\.0*)?$/.test(kind)).map((kind) => kind.split(";")[0]);
+  return forms[path]?.find((form) => named.includes(form[2])) || files[path];
 }
 
 /** A file from the cache, by its hash. */
@@ -130,7 +129,7 @@ async function forTab(event, path) {
   const have = await kept(file);
   if (have) return have;
   // WordPress writes style.css?ver=7.2: the query is no part of a file.
-  const answer = await fetch(key(event.request.url), { headers: { "Azl-Version": version, ...(file[2] && { Accept: file[2] }) }, credentials: "same-origin" });
+  const answer = await fetch(key(event.request.url), { headers: { "Azl-Version": version, Accept: file[2] || "*/*" }, credentials: "same-origin" });
   if (answer.status === 200 && !answer.redirected) event.waitUntil(keep(file, answer.clone()).catch(() => {}));
   return answer;
 }
