@@ -1,11 +1,10 @@
-//! Node 22 for the steps of a node that run the real Node: the pinned archive of nodejs.org, the check of `node --version`, and the folder
-//! `node22` of the store that holds the unpacked archive.
+//! Node for the steps of a node that run the real Node: the pinned archives of nodejs.org, one for each major version of [`MAJORS`], the check
+//! of `node --version`, and the folders `node24` and `node22` of the store that hold the unpacked archives.
 //!
-//! The row `node22` of `tools.json` pins one archive for linux x86_64: its file name, its address and its SHA-256, as nodejs.org lists
-//! them in SHASUMS256.txt. A node whose Node answers `node --version` with the floor (major 22) or a later major is ready as it is. A node
-//! whose Node is below the floor, or absent, gets the archive into the folder `node22` of its store: the digest is checked ahead of the
-//! unpack, the folders and files get their modes explicitly (0700 and 0600), and the digest of the archive is written last, so that a
-//! folder with a digest is a complete one.
+//! The row `nodeMAJOR` of `tools.json` pins one archive for linux x86_64: its file name, its address and its SHA-256, as nodejs.org lists
+//! them in SHASUMS256.txt. The archive goes into the folder of the same name in the store: the digest is checked ahead of the unpack, the
+//! folders and files get their modes explicitly (0700 and 0600), and the digest of the archive is written last, so that a folder with a
+//! digest is a complete one.
 
 use std::{
     fs,
@@ -19,13 +18,13 @@ use serde_json::Value;
 
 use crate::{private, runtime};
 
-/// The folder of the unpacked archive, below the store.
-pub const FOLDER: &str = "node22";
+/// The major versions that have a pinned archive. The first is the one for whoever names no version.
+pub static MAJORS: [u32; 2] = [24, 22];
 /// The file of that folder that holds the digest of the archive that was unpacked. It is written last.
 pub(crate) const DIGEST_FILE: &str = "archive.sha256";
 /// The file of that folder that holds the digest of the unpacked tree. It is written ahead of the digest of the archive.
 pub(crate) const TREE_FILE: &str = "tree.sha256";
-/// The archive of 22.24.0 has about 30 MiB; a larger one is cut.
+/// The archives have about 30 MiB; a larger one is cut.
 const MOST_ARCHIVE_BYTES: u64 = 128 << 20;
 /// The download of the archive takes at most this long.
 const DOWNLOAD_SECONDS: u64 = 600;
@@ -33,22 +32,19 @@ const DOWNLOAD_SECONDS: u64 = 600;
 const MOST_FILES: usize = 100_000;
 /// A tree of more bytes than this is another tree too.
 const MOST_BYTES: u64 = 2 << 30;
-/// The first bytes of the digest of a tree: what the digest is of.
+/// The first bytes of the digest of a tree: what the digest is of. They are the same for every major version, so a tree of before stays good.
 const TREE_TAG: &[u8] = b"azci node22 tree 1\n";
-/// The row of `tools.json` that pins the archive.
-const ROW: &str = "node22";
 /// The only address a pin may have: the downloads of nodejs.org.
 const ADDRESS: &str = "https://nodejs.org/dist/";
 /// The ending of the archive, which the folder at the top of the archive shares its name with.
 const ENDING: &str = ".tar.xz";
 
-/// The pinned archive of Node 22.
+/// The pinned archive of one major version of Node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
     /// `22.24.0`
     pub version: String,
-    /// The lowest major version that is ready as it is: 22.
-    pub floor: u32,
+    pub major: u32,
     /// `node-v22.24.0-linux-x64.tar.xz`
     pub file: String,
     pub url: String,
@@ -56,15 +52,30 @@ pub struct Pin {
     pub sha256: String,
 }
 
+/// The row of `tools.json` for a major version, and the name of the folder of its unpacked archive below the store.
+fn row_of(major: u32) -> String {
+    format!("node{major}")
+}
+
 impl Pin {
+    /// The folder of the unpacked archive, below `store`.
+    pub fn folder(&self, store: &Path) -> PathBuf {
+        store.join(self.name())
+    }
+
+    /// The name of that folder: `node24`.
+    pub fn name(&self) -> String {
+        row_of(self.major)
+    }
+
     /// The folder at the top of the archive: the file name with the ending cut off.
     pub fn top(&self) -> &str {
         self.file.strip_suffix(ENDING).unwrap_or(&self.file)
     }
 
-    /// The `node` program of the folder `node22` of `store`.
+    /// The `node` program of its folder in `store`.
     pub fn program(&self, store: &Path) -> PathBuf {
-        store.join(FOLDER).join(self.top()).join("bin").join("node")
+        self.folder(store).join(self.top()).join("bin").join("node")
     }
 }
 
@@ -76,40 +87,40 @@ pub fn platform_key(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-/// The pin of `key` in the row `node22` of the manifest `tools.json`.
-pub fn pin_of(manifest: &str, key: &str) -> Result<Pin, String> {
+/// The pin of a major version for the system `key`, from the manifest `tools.json`.
+pub fn pin_of(manifest: &str, major: u32, key: &str) -> Result<Pin, String> {
     let json: Value = serde_json::from_str(manifest).map_err(|e| format!("tools.json: {e}"))?;
-    let row = json.get(ROW).ok_or_else(|| format!("tools.json: the row {ROW} is missing"))?;
-    let text = |name: &str| -> Result<String, String> {
-        row.get(name).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("tools.json {ROW}: {name} is missing"))
+    let name = row_of(major);
+    let row = json.get(&name).ok_or_else(|| format!("tools.json: the row {name} is missing"))?;
+    let text = |field: &str| -> Result<String, String> {
+        row.get(field).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("tools.json {name}: {field} is missing"))
     };
     let (file, url, sha256) = (text(&format!("{key}_file"))?, text(&format!("{key}_url"))?, text(&format!("{key}_sha256"))?);
-    let floor = row
-        .get("floor")
-        .and_then(Value::as_u64)
-        .and_then(|floor| u32::try_from(floor).ok())
-        .ok_or_else(|| format!("tools.json {ROW}: floor is missing"))?;
+    let version = text("version")?;
+    if !version_of(&version).is_some_and(|[found, ..]| found == u64::from(major)) {
+        return Err(format!("tools.json {name}: version is a version of Node {major}"));
+    }
     let plain = !file.is_empty() && file.ends_with(ENDING) && file.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !file.starts_with('.');
     if !plain {
-        return Err(format!("tools.json {ROW}: {key}_file is a file name that ends in {ENDING}"));
+        return Err(format!("tools.json {name}: {key}_file is a file name that ends in {ENDING}"));
     }
     if !url.starts_with(ADDRESS) || !url.ends_with(&format!("/{file}")) {
-        return Err(format!("tools.json {ROW}: {key}_url is an address of {ADDRESS} that ends in the file name"));
+        return Err(format!("tools.json {name}: {key}_url is an address of {ADDRESS} that ends in the file name"));
     }
     if sha256.len() != 64 || !sha256.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
-        return Err(format!("tools.json {ROW}: {key}_sha256 is 64 lower-case hex digits"));
+        return Err(format!("tools.json {name}: {key}_sha256 is 64 lower-case hex digits"));
     }
-    Ok(Pin { version: text("version")?, floor, file, url, sha256 })
+    Ok(Pin { version, major, file, url, sha256 })
 }
 
-/// The pin for the system this program runs on, from the manifest of the program; the error is the blocker of a system whose
-/// archive is unapproved.
-pub fn pin_here(manifest: &str) -> Result<Pin, String> {
+/// The pins for the system this program runs on, from the manifest of the program, in the order of [`MAJORS`]; the error is the blocker of a
+/// system whose archives are unapproved.
+pub fn pins_here(manifest: &str) -> Result<Vec<Pin>, String> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     match platform_key(os, arch) {
-        Some(key) => pin_of(manifest, key),
+        Some(key) => MAJORS.iter().map(|major| pin_of(manifest, *major, key)).collect(),
         None => Err(format!(
-            "Node 22 comes as an archive for linux x86_64 only, and this node is {os} {arch}: a Node of version 22 or later on the path of the node is the way"
+            "Node comes as an archive for linux x86_64 only, and this node is {os} {arch}"
         )),
     }
 }
@@ -126,19 +137,19 @@ pub fn version_of(text: &str) -> Option<[u64; 3]> {
 /// What `node --version` said.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// The version at the floor or above.
+    /// A version of the major version that is wanted.
     Ready(String),
-    /// A version below the floor.
-    Old(String),
+    /// A version of another one.
+    Other(String),
     /// An answer other than a version.
     Unclear(String),
 }
 
 /// The judgement of the answer of `node --version`.
-pub fn judge(answer: &str, floor: u32) -> Seen {
+pub fn judge(answer: &str, major: u32) -> Seen {
     match version_of(answer) {
-        Some([major, ..]) if major >= u64::from(floor) => Seen::Ready(answer.trim().to_string()),
-        Some(_) => Seen::Old(answer.trim().to_string()),
+        Some([found, ..]) if found == u64::from(major) => Seen::Ready(answer.trim().to_string()),
+        Some(_) => Seen::Other(answer.trim().to_string()),
         None => Seen::Unclear(answer.trim().chars().take(80).collect()),
     }
 }
@@ -155,10 +166,10 @@ pub fn answer_of(program: &Path) -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Whether the folder `node22` of `store` holds the unpacked pinned archive: the digest file names the digest of the pin, and the
+/// Whether the folder of the pin in `store` holds the unpacked pinned archive: the digest file names the digest of the pin, and the
 /// program is a file. The digest file is written last, so that a folder with it is complete.
 pub fn own_copy_is_pinned(store: &Path, pin: &Pin) -> bool {
-    let digest = fs::read_to_string(store.join(FOLDER).join(DIGEST_FILE)).unwrap_or_default();
+    let digest = fs::read_to_string(pin.folder(store).join(DIGEST_FILE)).unwrap_or_default();
     digest.split_whitespace().next() == Some(pin.sha256.as_str()) && pin.program(store).is_file()
 }
 
@@ -186,9 +197,9 @@ impl Host {
 }
 
 /// The blocker of a node whose `tar` lacks the xz that an xz archive takes.
-pub static XZ_BLOCKER: &str = "xz is missing for the Node 22 archive";
+pub static XZ_BLOCKER: &str = "xz is missing for the archive of Node";
 /// The blocker of a node whose `tar` is absent.
-pub static TAR_BLOCKER: &str = "tar is missing for the Node 22 archive";
+pub static TAR_BLOCKER: &str = "tar is missing for the archive of Node";
 
 /// Whether the node can unpack the archive: `Some(blocker)` names what is missing. `tar --version` says which tar it is. A bsdtar holds liblzma
 /// and unpacks xz itself; another tar starts the program `xz` of the path of the node.
@@ -233,7 +244,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Puts the pinned archive into the folder `node22` of `store` and returns the path of its `node` program. The archive is fetched into
+/// Puts the pinned archive into its folder of `store` and returns the path of its `node` program. The archive is fetched into
 /// a scratch folder of the store, its SHA-256 is checked, and only an archive of the pinned digest is unpacked: into a fresh empty
 /// folder of mode 0700, with `--no-same-owner`. The folders and files then get their modes explicitly: 0700 for each folder
 /// and each program (a file below a folder `bin`, or a file that the archive makes runnable), 0600 for every other file. The digest of
@@ -242,7 +253,7 @@ pub fn install(store: &Path, pin: &Pin, host: &Host, fetch: &dyn Fn(&Pin, &Path)
     if let Some(blocker) = archive_blocker(host) {
         return Err(blocker);
     }
-    let folder = store.join(FOLDER);
+    let folder = pin.folder(store);
     private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let scratch = Scratch(folder.join(format!("incoming.{}", std::process::id())));
     let _ = fs::remove_dir_all(&scratch.0);
@@ -319,7 +330,7 @@ fn set_modes(root: &Path) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn set_modes(_: &Path) -> Result<(), String> {
-    Err("Node 22 is unpacked on a Linux node".to_string())
+    Err("Node is unpacked on a Linux node".to_string())
 }
 
 /// The digest of a tree: SHA-256 over the names, the kinds, the modes, the contents of the files and the targets of the links, in the
@@ -341,7 +352,7 @@ fn digest_folder(root: &Path, dir: &Path, hasher: &mut Hasher, files: &mut usize
         let meta = fs::symlink_metadata(&path).map_err(|e| failed(&path, e))?;
         *files += 1;
         if *files > MOST_FILES {
-            return Err(format!("{}: over {MOST_FILES} files, and a Node 22 tree has fewer", root.display()));
+            return Err(format!("{}: over {MOST_FILES} files, and a tree of Node has fewer", root.display()));
         }
         let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned();
         let kind: u8 = if meta.is_dir() {
@@ -367,7 +378,7 @@ fn digest_folder(root: &Path, dir: &Path, hasher: &mut Hasher, files: &mut usize
             _ => {
                 *bytes = bytes.saturating_add(meta.len());
                 if *bytes > MOST_BYTES {
-                    return Err(format!("{}: over {} MiB of files, and a Node 22 tree has fewer", root.display(), MOST_BYTES >> 20));
+                    return Err(format!("{}: over {} MiB of files, and a tree of Node has fewer", root.display(), MOST_BYTES >> 20));
                 }
                 hasher.update(&meta.len().to_be_bytes());
                 let mut file = fs::File::open(&path).map_err(|e| failed(&path, e))?;
@@ -396,10 +407,10 @@ fn mode_of(_: &fs::Metadata) -> u32 {
     0
 }
 
-/// The program of the folder `node22` of `store`, when the folder is the pinned archive and its tree is the one that was unpacked:
+/// The program of the folder of the pin in `store`, when the folder is the pinned archive and its tree is the one that was unpacked:
 /// the digest file names the pin, and the digest of the tree is the one that the install wrote. The tree is read in full on every call.
 pub fn verified_program(store: &Path, pin: &Pin) -> Result<PathBuf, String> {
-    let folder = store.join(FOLDER);
+    let folder = pin.folder(store);
     if !own_copy_is_pinned(store, pin) {
         return Err(format!("{}: the folder lacks the unpacked archive {}", folder.display(), pin.file));
     }
