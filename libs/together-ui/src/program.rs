@@ -137,9 +137,16 @@ impl WithOthers {
     /// The window is built with the editor of `id`. `true`: it is to be read only, because the host of the document says so.
     #[must_use]
     pub fn built(&self, id: &str) -> bool {
-        let Some(live) = self.of(id) else { return false };
-        live.built();
-        matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over)
+        if let Some(live) = self.of(id) {
+            live.built();
+        }
+        self.reads_only(id)
+    }
+
+    /// The host of the document `id` lets this person only read it, or has not said yet.
+    #[must_use]
+    pub fn reads_only(&self, id: &str) -> bool {
+        self.of(id).is_some_and(|live| matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over))
     }
 
     /// The program is about to write `doc`, the text of `id` as it is now, into its file. The file is to have the mark; `None`: the one it

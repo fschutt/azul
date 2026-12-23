@@ -86,6 +86,7 @@ fn the_review_band_counts_words_and_says_why_the_rest_is_not_there() {
     let _words = crate::l10n::in_english();
     let shown = texts(&ribbon(&RefAny::new(()), &state_on(4), &desktop()));
     assert!(shown.iter().any(|t| t.contains("Word")), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "Spelling"), "{shown:?}");
 }
 
 #[test]
