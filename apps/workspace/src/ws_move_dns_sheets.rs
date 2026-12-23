@@ -25,7 +25,7 @@ use crate::{
     ws_actions::Act,
     ws_group_sheets::said,
     ws_look::{self, button, button_text, card, code, controls, heading, idle_button, line_row, muted, plain, primary, primary_text, say, secret_field},
-    ws_move_dns::{act, MoveAct, Phase, ROWS_SHOWN},
+    ws_move_dns::{act, MoveAct, Phase, TokenSaid, ROWS_SHOWN},
 };
 
 /// The sheets of the move.
@@ -130,7 +130,7 @@ fn intro(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     for (index, key) in ["azworkspace-move-does-zone", "azworkspace-move-does-read", "azworkspace-move-does-copy"].into_iter().enumerate() {
         out.push(bullet(&format!("workspace-move-does-{index}"), &say_with(key)));
     }
-    if ui.key_kept && !ui.token_refused() {
+    if ui.key_kept && ui.token == TokenSaid::NothingAgainst {
         out.push(muted(&t("azworkspace-move-key-kept")).with_id("workspace-move-key-kept"));
     } else {
         out.push(muted(&t("azworkspace-move-key-where")));
@@ -244,6 +244,7 @@ fn review(ws: &Ws, app: &RefAny) -> Vec<Dom> {
             out.push(muted(&say(cap)));
         }
     }
+    out.extend(key_box(ws, app));
     let idle = ws.running > 0;
     let to_copy = ui.to_copy();
     let ready = ui.ready();
@@ -327,6 +328,7 @@ fn servers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         out.push(muted(&t("azworkspace-move-old-lead")));
         out.extend(old.iter().enumerate().map(|(index, host)| server_row(app, "old", index, host)));
     }
+    out.extend(key_box(ws, app));
     let idle = ws.running > 0;
     let ready = ui.ready();
     let reason = if idle { "azworkspace-busy" } else { "azworkspace-move-not-ready" };
@@ -355,10 +357,10 @@ fn wait_level(wait: &Wait) -> Level {
 
 /// A field for a new key, when no key is in the key store or Cloudflare refused the one that is.
 fn key_box(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let first = match (ws.mover.token_refused(), ws.mover.key_kept) {
-        (true, _) => muted(&t("azworkspace-move-key-where")).with_id("workspace-move-key-where"),
-        (false, false) => muted(&t("azworkspace-move-key-lost")).with_id("workspace-move-key-lost"),
-        (false, true) => return Vec::new(),
+    let first = match (ws.mover.token, ws.mover.key_kept) {
+        (TokenSaid::Refused, _) => muted(&t("azworkspace-move-key-where")).with_id("workspace-move-key-where"),
+        (TokenSaid::NothingAgainst, false) => muted(&t("azworkspace-move-key-lost")).with_id("workspace-move-key-lost"),
+        (TokenSaid::NothingAgainst, true) => return Vec::new(),
     };
     let idle = ws.running > 0;
     vec![

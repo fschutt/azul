@@ -141,27 +141,35 @@ fn a_token_that_may_not_add_a_domain_can_be_replaced_also_after_the_sheet_was_cl
     key_in(&mut ws, READS_ONLY);
     press(&mut ws, act(MoveAct::Start));
     assert_eq!((ws.mover.phase, problem(&ws)), (Phase::Intro, Some("azworkspace-move-token-denied")));
-    assert!(ws.mover.token_refused(), "the page has the field again");
+    assert_eq!(ws.mover.token, TokenSaid::Refused, "the page has the field again");
     // the sheet is read anew: the token is in the key store, and is refused again
     ws.mover = MoveUi::default();
     open(&mut ws);
     press(&mut ws, act(MoveAct::Start));
-    assert!(ws.mover.token_refused());
+    assert_eq!(ws.mover.token, TokenSaid::Refused);
+    // a text that cannot be a token is another reason, and the field stays
+    key_in(&mut ws, "two words");
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((problem(&ws), ws.mover.token), (Some("azworkspace-cf-token-shape"), TokenSaid::Refused));
     key_in(&mut ws, SAMPLE_CF_TOKEN);
     press(&mut ws, act(MoveAct::Start));
-    assert_eq!((ws.mover.phase, problem(&ws)), (Phase::Review, None));
+    assert_eq!((ws.mover.phase, problem(&ws), ws.mover.token), (Phase::Review, None, TokenSaid::NothingAgainst));
     assert_eq!(ws.services.keyring.get(KEY_ENTRY).expect("readable").as_deref(), Some(SAMPLE_CF_TOKEN));
 }
 
 #[test]
-fn a_wait_that_cloudflare_refuses_asks_for_another_token_until_one_is_saved() {
+fn a_look_that_did_not_ask_cloudflare_does_not_take_a_refusal_back() {
     let (mut ws, _world) = waiting();
-    ws.mover.wait = Some(Wait::Trouble(move_words(Words::new("azworkspace-cf-token-denied").arg("code", 403))));
-    assert!(ws.mover.key_kept && ws.mover.token_refused());
+    let session = Box::new(ws.mover.session.clone().expect("a move is on"));
+    let look = |wait: Wait| Answer::Looked { session: session.clone(), wait, saved: Ok(()) };
+    let refused = move_words(Words::new("azworkspace-cf-token-denied").arg("code", 403));
+    apply(&mut ws, look(Wait::Trouble(refused)));
+    assert_eq!(ws.mover.token, TokenSaid::Refused);
+    apply(&mut ws, look(Wait::New { asked: false }));
+    assert_eq!(ws.mover.token, TokenSaid::Refused);
     key_in(&mut ws, SAMPLE_CF_TOKEN);
     press(&mut ws, act(MoveAct::SaveKey));
-    assert!(!ws.mover.token_refused());
-    assert_eq!(ws.mover.wait, None);
+    assert_eq!(ws.mover.token, TokenSaid::NothingAgainst);
 }
 
 #[test]

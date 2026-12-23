@@ -156,6 +156,46 @@ pub(crate) const fn step_name(step: CoreStep) -> &'static str {
     }
 }
 
+/// What Cloudflare said about the token. A refusal stays until Cloudflare takes a call that the move needs, or another token
+/// is saved: the reason on the page may be another one by then, and the pages still ask for a token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TokenSaid {
+    #[default]
+    NothingAgainst,
+    Refused,
+}
+
+impl TokenSaid {
+    /// What `answer` says about the token; `None`: nothing new.
+    fn of(answer: &Answer) -> Option<TokenSaid> {
+        let refused = |why: &Words| matches!(why.key.as_str(), "azworkspace-move-token-denied" | "azworkspace-cf-token-inactive").then_some(TokenSaid::Refused);
+        match answer {
+            Answer::Opened { .. } | Answer::Kept { .. } => None,
+            Answer::Accounts { .. } => Some(TokenSaid::NothingAgainst),
+            Answer::Started { review, .. } => review.as_ref().err().and_then(refused).or(Some(TokenSaid::NothingAgainst)),
+            // a token that is refused here was not saved: the one in the key store is the same as before
+            Answer::KeyKept { result, .. } => result.is_ok().then_some(TokenSaid::NothingAgainst),
+            // a table that can be read does not say that records can be added
+            Answer::Pasted { review, .. } | Answer::Refreshed { review, .. } => review.as_ref().err().and_then(refused),
+            Answer::Copied { result, .. } => match result {
+                Ok(_) => Some(TokenSaid::NothingAgainst),
+                Err(why) => refused(why),
+            },
+            Answer::Looked { wait, .. } => match wait {
+                Wait::Trouble(why) => refused(why),
+                Wait::Active | Wait::New { asked: true } => Some(TokenSaid::NothingAgainst),
+                // Cloudflare was not asked in this look
+                Wait::New { asked: false } | Wait::Old { .. } | Wait::Mixed { .. } | Wait::Other { .. } | Wait::CouldNotAsk(_) => None,
+            },
+            Answer::Verified { result, .. } => match result {
+                Ok(_) => Some(TokenSaid::NothingAgainst),
+                Err(why) => refused(why),
+            },
+            Answer::Failed { why, .. } => refused(why),
+        }
+    }
+}
+
 /// What the window holds about the move of one domain. It holds no secret.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MoveUi {
@@ -165,6 +205,8 @@ pub(crate) struct MoveUi {
     pub(crate) session: Option<MoveSession>,
     /// A key is in the key store.
     pub(crate) key_kept: bool,
+    /// What Cloudflare said last about that key.
+    pub(crate) token: TokenSaid,
     /// The accounts of the key, when it sees more than one.
     pub(crate) accounts: Vec<Account>,
     /// What the questions to the old name servers found.
@@ -204,13 +246,6 @@ impl MoveUi {
             (Some(review), Some(dnssec)) => move_dns::ready_to_switch(review, dnssec),
             _ => Err(Words::new("azworkspace-move-not-looked")),
         }
-    }
-
-    /// Cloudflare refused the token, in the last call or in the last look: the page asks for another
-    /// one, although one is in the key store.
-    pub(crate) fn token_refused(&self) -> bool {
-        let refused = |why: &Words| matches!(why.key.as_str(), "azworkspace-move-token-denied" | "azworkspace-cf-token-inactive");
-        self.problem.as_ref().is_some_and(refused) || matches!(&self.wait, Some(Wait::Trouble(why)) if refused(why))
     }
 
     /// How many lines are still to copy.
@@ -328,6 +363,22 @@ pub(crate) enum Answer {
     Kept { domain: String, saved: Outcome<()> },
     /// The job could not begin: `why`, and the page to show again (`None`: the one that is shown).
     Failed { domain: String, why: Words, phase: Option<Phase> },
+}
+
+impl Answer {
+    /// The domain that was asked about.
+    fn domain(&self) -> &str {
+        match self {
+            Answer::Opened { domain, .. }
+            | Answer::Accounts { domain, .. }
+            | Answer::Started { domain, .. }
+            | Answer::KeyKept { domain, .. }
+            | Answer::Refreshed { domain, .. }
+            | Answer::Kept { domain, .. }
+            | Answer::Failed { domain, .. } => domain,
+            Answer::Pasted { session, .. } | Answer::Copied { session, .. } | Answer::Looked { session, .. } | Answer::Verified { session, .. } => &session.domain,
+        }
+    }
 }
 
 fn key_words() -> Words {
@@ -515,6 +566,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 
 fn put_in(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
+    if let Some(said) = TokenSaid::of(&answer).filter(|_| answer.domain() == ws.mover.domain) {
+        ws.mover.token = said;
+    }
     match answer {
         Answer::Opened { domain, key, session } => {
             if ws.mover.domain != domain || ws.mover.phase != Phase::Opening {
@@ -579,8 +633,8 @@ fn put_in(ws: &mut Ws, answer: Answer) -> Next {
             }
             match result {
                 Ok(()) => {
-                    if ws.mover.token_refused() {
-                        // the refusal was about the old token: the next look says how it goes
+                    if matches!(ws.mover.wait, Some(Wait::Trouble(_))) {
+                        // that was with the old token: the next look says how it goes
                         ws.mover.wait = None;
                     }
                     ws.mover.key_kept = true;
@@ -763,7 +817,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
                 if let Some(session) = ws.mover.session.take() {
                     ws.mover.known.remove(&session.domain);
                 }
-                ws.mover = MoveUi { domain: ws.mover.domain.clone(), phase: Phase::Intro, key_kept: ws.mover.key_kept, known: std::mem::take(&mut ws.mover.known), ..MoveUi::default() };
+                ws.mover = MoveUi { domain: ws.mover.domain.clone(), phase: Phase::Intro, key_kept: ws.mover.key_kept, token: ws.mover.token, known: std::mem::take(&mut ws.mover.known), ..MoveUi::default() };
             }
         }
     }

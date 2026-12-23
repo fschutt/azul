@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use azul_appkit::azlin_config::AzlinConfig;
-use azworkspace_core::{admin_model::sample, limits::Limits, words::Words};
+use azworkspace_core::{admin_model::sample, limits::Limits};
 
 use super::*;
 use crate::{
@@ -210,10 +210,13 @@ fn a_run_without_a_key_in_the_key_store_shows_the_field_on_the_wait_and_a_run_wi
     has(&dom, &["workspace-move-key-lost", "workspace-move-key", "workspace-move-key-save"]);
     // a key is there, but Cloudflare refuses it: what it needs, and the field
     ws.mover.key_kept = true;
-    ws.mover.problem = Some(Words::new("azworkspace-move-token-denied").arg("code", 403));
-    let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
-    has(&dom, &["workspace-move-key-where", "workspace-move-key", "workspace-move-key-save"]);
-    has_not(&dom, &["workspace-move-key-lost"]);
+    ws.mover.token = TokenSaid::Refused;
+    for phase in [Phase::Review, Phase::Servers, Phase::Waiting, Phase::Verify] {
+        ws.mover.phase = phase;
+        let dom = sheet(&ws, &RefAny::new(()), &MoveSheet::Run).1;
+        has(&dom, &["workspace-move-key-where", "workspace-move-key", "workspace-move-key-save"]);
+        has_not(&dom, &["workspace-move-key-lost"]);
+    }
 }
 
 #[test]
