@@ -97,7 +97,7 @@ pub fn sent(job: &Job) -> Vec<String> {
 /// for the files the job writes, besides the work folder.
 pub fn prepare(store: &Store, node: &str, spec: &Spec, out: Option<&Path>, checkout: &Path) -> Result<Job, String> {
     let names = runner::checkout_files(checkout)?;
-    let job = runner::prepare(store, spec, |work| runner::copy_files(checkout, work, &names))?;
+    let job = runner::prepare(store, spec, crate::rights::Asked::Elsewhere, |work| runner::copy_files(checkout, work, &names))?;
     let list: String = names.iter().map(|name| format!("{name}\0")).collect();
     let out = out.map(|dir| std::path::absolute(dir).map(|dir| dir.display().to_string())).transpose().map_err(|e| format!("--out: {e}"))?;
     let kept = fs::write(job.dir.join("sent"), list).and_then(|()| write(&job, &Record { node: node.to_string(), job: None, out, note: String::new() }));

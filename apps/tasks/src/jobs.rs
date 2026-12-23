@@ -283,12 +283,12 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                     for skipped in scan.skipped.iter().filter(|x| !s.skipped.contains(x)) {
                         eprintln!("[aztasks] left out {}: {}", skipped.key, skipped.reason);
                     }
-                    let first = !s.read_once;
-                    let shown = (s.skipped.len(), s.load_error.is_empty());
+                    let first = !s.reading.was_read();
+                    let shown = (s.skipped.len(), s.reading.clone());
                     // the first list of an empty folder is named in the window's language
                     let first_list = azul_appkit::l10n::t("aztasks-tasks");
                     let news = s.take_scan(scan, state::now(), &first_list);
-                    quiet = !first && !news.changed && shown == (s.skipped.len(), true);
+                    quiet = !first && !news.changed && shown == (s.skipped.len(), state::Reading::Read);
                     if news.changed && s.refresh_drafts() {
                         show_drafts(&mut info);
                     }
@@ -304,18 +304,13 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                         crate::chrome::focus_id(&mut info, crate::ids::QUICK_ADD);
                     }
                 }
-                Err(why) if s.read_once => {
-                    // The folder is away (a disk, a share): the window keeps what it has.
-                    eprintln!("[aztasks] the tasks could not be read again: {why}");
-                    quiet = true;
-                }
                 Err(why) => {
-                    s.loaded = true;
-                    s.load_error = azul_appkit::l10n::t_args(
-                        "aztasks-load-failed",
-                        &[("why", azul_appkit::l10n::Arg::from(why))],
-                    );
-                    eprintln!("[aztasks] {}", s.load_error);
+                    let failed = s.reading.failed(why);
+                    quiet = s.reading == failed;
+                    if !quiet {
+                        eprintln!("[aztasks] {}", failed.words());
+                        s.reading = failed;
+                    }
                 }
             }
         }
@@ -382,7 +377,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
         Outcome::Opened(result) => {
             s.files.running = s.files.running.saturating_sub(1);
             if let Err(e) = result {
-                s.files.last_error = e;
+                s.files.last_error = azul_appkit::l10n::t_args("aztasks-open-failed", &[("why", azul_appkit::l10n::Arg::from(e))]);
             }
         }
         Outcome::Files(result) => {

@@ -130,7 +130,7 @@ fn two_windows_join_and_the_one_goes_where_the_other_shows() {
     assert!(two.ben.room().is_some_and(|r| r.driver_of(ScreenId::MAIN).is_some()));
     play(&mut two.ben, two.now, &Act::TakeBack);
     two.run(100, "c.rs", "b.rs");
-    assert_eq!(two.anna.said(), Some("Ben (Desk) has the screen back"));
+    assert_eq!(two.anna.said(), Some("Ben (Desk) controls the screen again"));
     // the word goes after a while
     two.run(SAID_MS + 100, "c.rs", "b.rs");
     assert_eq!(two.anna.said(), None);

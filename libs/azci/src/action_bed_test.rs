@@ -12,8 +12,9 @@ use serde_json::Value as Json;
 use crate::{
     action_fetch::{GitHub, Shelf},
     action_js::{Grant, GUEST_ROOT},
+    end::StepEnd,
     export::Unknown,
-    job_run::{plan, run_with, Exec, Options, Place, Ran, Report, StepReport, StepState},
+    job_run::{plan, run_with, Exec, Options, Place, Ran, Report, StepReport},
     said,
     scratch::Scratch,
     workflow,
@@ -206,6 +207,6 @@ pub fn step<'a>(report: &'a Report, label: &str) -> &'a StepReport {
     report.steps.iter().find(|step| step.label == label).unwrap_or_else(|| panic!("no step {label:?} in {:?}", report.steps.iter().map(|step| &step.label).collect::<Vec<_>>()))
 }
 
-pub fn states(report: &Report) -> Vec<(&str, StepState)> {
-    report.steps.iter().map(|step| (step.label.as_str(), step.state)).collect()
+pub fn states(report: &Report) -> Vec<(&str, StepEnd)> {
+    report.steps.iter().map(|step| (step.label.as_str(), step.end)).collect()
 }

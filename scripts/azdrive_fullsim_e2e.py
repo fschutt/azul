@@ -711,7 +711,7 @@ def run(args, logs):
             "AZDRIVE_ENCRYPTED_ELSEWHERE", re.escape(drive_id)))
         picker.click("cancel")
         wait_closed(second)
-        drive_menu(second, drive_id, "Unlock with the recovery code…")
+        drive_menu(second, drive_id, "Unlock with recovery code…")
         popup = e2e.modal_window(second)
         popup.until("the code's box", lambda: popup.has("#__azdrive_unlock_code"))
         popup.text_input("#__azdrive_unlock_code", recovery)

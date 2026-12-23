@@ -646,8 +646,14 @@ fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap
             Os::Windows => "windows",
             Os::Unknown => "unknown",
         };
+        // a list that is full left something out, and nobody knows what
+        let mut found: BTreeSet<Option<Class>> = mine.iter().map(|e| e.counted).collect();
+        if evidence.len() >= MOST_FINDINGS {
+            found.insert(None);
+        }
         out.push(JobClass {
             job: job.key.clone(),
+            found,
             class,
             reason,
             weak,
@@ -915,6 +921,11 @@ impl Checker<'_> {
 
     /// Keeps what a judgement of the class of a command says.
     fn note_class(&mut self, site: &Site, text: String, judgement: Judgement) {
+        let counted = judgement.class;
+        self.note_counted(site, text, judgement, counted);
+    }
+
+    fn note_counted(&mut self, site: &Site, text: String, judgement: Judgement, counted: Option<Class>) {
         if self.evidence.len() >= MOST_FINDINGS {
             return;
         }
@@ -925,6 +936,7 @@ impl Checker<'_> {
             via: site.via.clone(),
             text,
             judgement,
+            counted,
         });
     }
 
@@ -951,8 +963,8 @@ impl Checker<'_> {
             step_class::judge(command, &cx)
         };
         if let Some(judgement) = judgement {
-            let text = command.text();
-            self.note_class(site, text, judgement);
+            let counted = crate::rights::counted(command, &judgement);
+            self.note_counted(site, command.text(), judgement, counted);
         }
     }
 
@@ -995,6 +1007,10 @@ impl Checker<'_> {
             let closed = self.reach.closed(command);
             let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Network, what });
+        }
+        // of the programs that start another one, this is the one that a guest does not have by itself
+        if command.wrappers.iter().any(|wrapper| wrapper == "xargs") {
+            self.program(site, "xargs");
         }
         match command.kind {
             Kind::Dynamic => self.add(
@@ -2150,12 +2166,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             at = crate::ci_run::ref_of(&crate::ci_run::Arguments::default(), &root, Some(&name), &crate::ci_run::variable)?.0;
             let mut selection = ci_files::select(&root, &name, at.as_ref())?;
             notes = selection.notes;
-            // a check starts nothing: a file that is out because the branch is not known is looked at, and its line says what keeps it out
-            let open = at.as_ref().is_none_or(|at| name.starts_with("pull_request") && at.base().is_none());
-            if open {
-                selection.files.extend(std::mem::take(&mut selection.kept_out).into_iter().map(|(file, _)| file));
-                selection.files.sort();
-            }
+            // a check starts nothing: a file of which nobody knows whether it is started is looked at, and its line says why
+            selection.files.extend(std::mem::take(&mut selection.open).into_iter().map(|(file, _)| file));
+            selection.files.sort();
             if selection.files.is_empty() {
                 return Err(format!("{word} starts no workflow file here:\n  {}", notes.join("\n  ")));
             }
@@ -2268,7 +2281,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             text.push_str(&format!("\n{}\n", lines.join("\n")));
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
-        if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)) {
+        if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)).filter(|_| !options.json) {
             crate::say(&line);
         }
         if let Some(line) = third_party_line(&report, third_party) {
@@ -2302,6 +2315,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     }
     if let Some(library) = &library {
         apt_say(options.json, &library.summary());
+    }
+    if !options.json && crate::cgroup::Source::of_linux().is_none() {
+        crate::say(crate::cgroup::WITHOUT);
     }
     if !options.json && !lacking_all.is_empty() {
         let mut rows: Vec<(&String, &(usize, String))> = lacking_all.iter().collect();

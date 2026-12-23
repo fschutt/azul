@@ -304,10 +304,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                     form.said = Said::Verdict(verdict, verdict.words(&entry.host, entry.port));
                 }
             }
-            Err(words) => {
-                if let Some(form) = ws.mail_ui.relay.form.as_mut().filter(|f| f.domain == entry.domain) {
-                    form.said = Said::Failed(words);
-                }
+            Err(words) => match ws.mail_ui.relay.form.as_mut().filter(|f| f.domain == entry.domain) {
+                Some(form) => form.said = Said::Failed(words),
+                None => ws.tell_apart(words),
             }
         },
         Answer::SwitchedOff { domain, result, forgot } => {
@@ -872,7 +871,7 @@ fn own_form(ws: &Ws, app: &RefAny, form: &Form) -> Vec<Dom> {
 fn result_and_buttons(ws: &Ws, app: &RefAny, form: &Form) -> Vec<Dom> {
     let mut out = Vec::new();
     match &form.said {
-        Said::Nothing => out.push(muted(&t_args("azworkspace-relay-switch-note", &[("domain", Arg::from(form.domain.as_str()))])).with_id("workspace-relay-note")),
+        Said::Nothing => {}
         Said::Working => out.push(muted(&t("azworkspace-relay-busy-on")).with_id("workspace-relay-working")),
         Said::Verdict(verdict, words) => out.push(pieces::flex_row("gap: 8px; align-items: flex-start;", vec![dot(verdict.level()), plain(&ws_look::say(words))]).with_id("workspace-relay-said")),
         Said::Failed(words) => out.push(pieces::flex_row("gap: 8px; align-items: flex-start;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id("workspace-relay-failed")),

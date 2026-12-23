@@ -296,7 +296,7 @@ fn a_removal_that_is_cut_off_leaves_the_account_whole_or_goes_on() {
     assert!(two.has_anna());
 }
 
-/// "Make recovery code first": the account logs in, and the sheet with a new code opens.
+/// "Create recovery code first": the account logs in, and the sheet with a new code opens.
 #[test]
 fn a_recovery_code_can_be_made_before_an_account_goes() {
     let _english = crate::l10n::in_english();

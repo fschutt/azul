@@ -28,6 +28,7 @@ use std::{
 use azdrive_cli::tools::perm;
 use azrun::{
     bridge::{self, Link, Visit as Passed},
+    cap::Standing,
     forward::runs_as_code,
     http as raw,
     plan::{Announce, Mode as AppMode, RelayLink},
@@ -44,7 +45,7 @@ use crate::{
         self,
         ask::Ask,
         copy::{DateLine, Not},
-        render::{Answer, App},
+        render::{Answer, App, By},
         run::Around,
         serve::Found,
     },
@@ -324,64 +325,238 @@ pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
     fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
 }
 
-/// What this server knows of the walls that its kernel keeps around the apps.
+/// A word that the runner says about itself, and that counts for all of its apps.
+pub trait OfRunner: Copy {
+    /// Its name in the state of the runner.
+    const KEY: &'static str;
+    /// What it is about, in the list of problems.
+    const ABOUT: &'static str;
+    fn of_word(word: &str) -> Option<Self>;
+    fn sentence(self) -> &'static str;
+    /// Whether the owner has to do something about it.
+    fn is_a_problem(self) -> bool;
+}
+
+/// What the kernel keeps the apps to.
+impl OfRunner for Kept {
+    const KEY: &'static str = "walls";
+    const ABOUT: &'static str = "walls of the apps";
+
+    fn of_word(word: &str) -> Option<Kept> {
+        Kept::of_word(word)
+    }
+
+    fn sentence(self) -> &'static str {
+        Kept::sentence(self)
+    }
+
+    fn is_a_problem(self) -> bool {
+        match self {
+            Kept::Files | Kept::FilesAndPorts => false,
+            Kept::NotAsked | Kept::EngineOnly => true,
+        }
+    }
+}
+
+/// Whether an app that takes too much memory ends alone.
+impl OfRunner for Standing {
+    const KEY: &'static str = "memory_cap";
+    const ABOUT: &'static str = "memory cap of the apps";
+
+    fn of_word(word: &str) -> Option<Standing> {
+        Standing::of_word(word)
+    }
+
+    fn sentence(self) -> &'static str {
+        Standing::sentence(self)
+    }
+
+    fn is_a_problem(self) -> bool {
+        match self {
+            Standing::InForce | Standing::ByHand => false,
+            // Nothing is broken, and the memory of the apps stands beside it in the status.
+            Standing::LittleRoom | Standing::NotMeasured => false,
+            Standing::SomeWithout | Standing::OlderUnit | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
+        }
+    }
+}
+
+/// What this server knows of such a word.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Walls {
+pub enum Told<T> {
     /// There is no runner on this server.
     NoRunner,
     /// Nobody asked the runner yet.
     NotLooked,
     /// The runner gave no answer; why.
     NoAnswer(String),
-    /// The runner answered and named no walls.
+    /// The runner answered and did not name it.
     NotSaid,
     /// The runner said a word that this version does not know.
     NotKnown(String),
-    Said(Kept),
+    Said(T),
 }
 
-impl Walls {
+/// The walls that the kernel keeps around the apps.
+pub type Walls = Told<Kept>;
+/// The hard cap on the memory of each app.
+pub type MemoryCap = Told<Standing>;
+
+impl<T: OfRunner> Told<T> {
     /// What the state of a runner says.
-    pub fn read(state: &serde_json::Value) -> Walls {
-        match state["walls"].as_str() {
-            None => Walls::NotSaid,
-            Some(word) => Kept::of_word(word).map_or_else(|| Walls::NotKnown(word.to_string()), Walls::Said),
+    pub fn read(state: &serde_json::Value) -> Told<T> {
+        match state[T::KEY].as_str() {
+            None => Told::NotSaid,
+            Some(word) => T::of_word(word).map_or_else(|| Told::NotKnown(word.to_string()), Told::Said),
         }
     }
 
     /// Asks the runner of the proxy at `root`.
-    pub fn ask(root: &Path) -> Walls {
+    pub fn ask(root: &Path) -> Told<T> {
         let socket = socket_for(root);
         match socket.try_exists() {
-            Ok(false) => Walls::NoRunner,
-            Err(error) => Walls::NoAnswer(error.to_string()),
-            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Walls::NoAnswer, |state| Walls::read(&state)),
+            Ok(false) => Told::NoRunner,
+            Err(error) => Told::NoAnswer(error.to_string()),
+            Ok(true) => Link::new(socket).state_within(Duration::from_secs(2)).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
         }
     }
 
-    /// The words behind `app walls` in the status; `None` on a server that runs no apps.
+    /// The words behind its name in the status; `None` on a server that runs no apps.
     #[must_use]
     pub fn line(&self) -> Option<String> {
         match self {
-            Walls::NoRunner => None,
-            Walls::NotLooked => Some("not known yet".to_string()),
-            Walls::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
-            Walls::NotSaid => Some("not known: the runner does not say".to_string()),
-            Walls::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
-            Walls::Said(kept) => Some(kept.sentence().to_string()),
+            Told::NoRunner => None,
+            Told::NotLooked => Some("not known yet".to_string()),
+            Told::NoAnswer(why) => Some(format!("not known: the runner gave no answer ({why})")),
+            Told::NotSaid => Some("not known: the runner does not say".to_string()),
+            Told::NotKnown(word) => Some(format!("not known: the runner says {word:?}, which this azproxy does not know")),
+            Told::Said(said) => Some(said.sentence().to_string()),
         }
     }
 
-    /// What the owner has to know: the apps have fewer walls than they could, or nobody can say. A runner that gives no answer is told
+    /// What the owner has to know: the apps are kept to less than they could be, or nobody can say. A runner that gives no answer is told
     /// of where its apps are.
     #[must_use]
     pub fn problem(&self) -> Option<String> {
         match self {
-            Walls::NoRunner | Walls::NotLooked | Walls::NoAnswer(_) | Walls::Said(Kept::Files | Kept::FilesAndPorts) => None,
-            Walls::NotSaid | Walls::NotKnown(_) | Walls::Said(Kept::NotAsked | Kept::EngineOnly) => self.line().map(|line| format!("walls of the apps: {line}")),
+            Told::NoRunner | Told::NotLooked | Told::NoAnswer(_) => None,
+            Told::Said(said) if !said.is_a_problem() => None,
+            Told::NotSaid | Told::NotKnown(_) | Told::Said(_) => self.line().map(|line| format!("{}: {line}", T::ABOUT)),
         }
     }
+}
+
+/// What the apps of this server hold of the memory they may take together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum RunnerMemory {
+    Holds { held_mib: u64, most_mib: u64, more_processes: usize },
+    /// The runner has no limit: a person started it, not the service.
+    NoLimit,
+    NoAnswer,
+    /// This server runs no apps.
+    NoRunner,
+}
+
+pub fn memory_of_runner(root: &Path) -> RunnerMemory {
+    if !socket_for(root).exists() {
+        return RunnerMemory::NoRunner;
+    }
+    state_of_runner(root).as_ref().map_or(RunnerMemory::NoAnswer, runner_memory)
+}
+
+/// What all processes of the app of one site hold together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub held_mib: u64,
+    /// The site's own limit for all its processes (`site_memory_mb`); `None` for a site that has none.
+    pub limit_mib: Option<u64>,
+    pub processes: u64,
+    /// How often the system ended a process of the versions that are there because of the memory.
+    pub ends_for_memory: u64,
+}
+
+/// The memory of the app of a site, as the runner tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum AppMemory {
+    Holds(Held),
+    /// No process of the app is there: it sleeps, it starts, or it failed.
+    NoProcess { ends_for_memory: u64 },
+    /// The runner has no such site.
+    NotAtRunner,
+    /// The runner did not answer, or not within two seconds.
+    NoAnswer,
+    /// The answer cannot be read: another program, or another version of it.
+    NotKnown,
+}
+
+impl AppMemory {
+    #[must_use]
+    pub fn to_json(self) -> serde_json::Value {
+        match self {
+            AppMemory::Holds(Held { held_mib, limit_mib, processes, ends_for_memory }) => {
+                serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes, "ends_for_memory": ends_for_memory })
+            }
+            AppMemory::NoProcess { ends_for_memory } => serde_json::json!({ "is": "no-process", "ends_for_memory": ends_for_memory }),
+            AppMemory::NotAtRunner => serde_json::json!({ "is": "not-at-runner" }),
+            AppMemory::NoAnswer => serde_json::json!({ "is": "no-answer" }),
+            AppMemory::NotKnown => serde_json::json!({ "is": "not-known" }),
+        }
+    }
+
+    /// Reads what [`AppMemory::to_json`] wrote. A word that this program does not know is [`AppMemory::NotKnown`].
+    pub fn from_json(value: &serde_json::Value) -> AppMemory {
+        let ends_for_memory = value["ends_for_memory"].as_u64();
+        match value["is"].as_str() {
+            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64(), ends_for_memory) {
+                (Some(held_mib), Some(processes), Some(ends_for_memory)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes, ends_for_memory }),
+                (None, _, _) | (_, None, _) | (_, _, None) => AppMemory::NotKnown,
+            },
+            Some("no-process") => ends_for_memory.map_or(AppMemory::NotKnown, |ends_for_memory| AppMemory::NoProcess { ends_for_memory }),
+            Some("not-at-runner") => AppMemory::NotAtRunner,
+            Some("no-answer") => AppMemory::NoAnswer,
+            Some(_) | None => AppMemory::NotKnown,
+        }
+    }
+}
+
+/// What the runner has for all sites, for [`memory_of_site`]; `None` when it does not answer within two seconds.
+#[must_use]
+pub fn state_of_runner(root: &Path) -> Option<serde_json::Value> {
+    Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()
+}
+
+/// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts.
+pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemory {
+    let Some(state) = state else { return AppMemory::NoAnswer };
+    let Some(sites) = state["sites"].as_object() else { return AppMemory::NotKnown };
+    let Some(site) = sites.get(host) else { return AppMemory::NotAtRunner };
+    let Some(versions) = site["versions"].as_array() else { return AppMemory::NotKnown };
+    let mut sum = Held::default();
+    for version in versions {
+        let Some(ends) = version["ends_for_memory"].as_u64() else { return AppMemory::NotKnown };
+        sum.ends_for_memory += ends;
+        let first = u64::from(version["pid"].is_u64());
+        let more = version["workers"].as_array().map_or(0, |workers| workers.iter().filter(|worker| worker["pid"].is_u64()).count() as u64);
+        if first + more > 0 {
+            let Some(held) = version["held_mib"].as_u64() else { return AppMemory::NotKnown };
+            sum.held_mib += held;
+            sum.processes += first + more;
+        }
+    }
+    if sum.processes == 0 {
+        return AppMemory::NoProcess { ends_for_memory: sum.ends_for_memory };
+    }
+    sum.limit_mib = versions.iter().find(|version| version["version"] == site["live"]).and_then(|version| version["site_memory_mb"].as_u64());
+    AppMemory::Holds(sum)
+}
+
+fn runner_memory(state: &serde_json::Value) -> RunnerMemory {
+    let (Some(held_mib), Some(most_mib)) = (state["memory"]["held"].as_u64(), state["memory"]["most"].as_u64()) else { return RunnerMemory::NoLimit };
+    let more_processes = state["sites"].as_object().into_iter().flat_map(|sites| sites.values()).filter_map(|site| site["versions"].as_array()).flatten().filter_map(|version| version["workers"].as_array()).map(Vec::len).sum();
+    RunnerMemory::Holds { held_mib, most_mib, more_processes }
 }
 
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
@@ -720,6 +895,12 @@ fn wait_of(site: &Site) -> Duration {
     site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::from_secs(65), |run| Duration::from_secs(run.limits.request_seconds.saturating_add(5)))
 }
 
+/// Whether the app of `site` had a request until its time was over: the runner says so with a 504, or it broke the answer off then.
+fn is_over_time(relayed: &bridge::Relayed, took: Duration, site: &Site) -> bool {
+    let most = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map_or(Duration::MAX, |run| Duration::from_secs(run.limits.request_seconds));
+    if relayed.refused { relayed.status == 504 } else { !relayed.whole && took >= most }
+}
+
 /// The most bytes of the head of an answer of an app.
 const MOST_HEAD: usize = 64 * 1024;
 /// The address that the app sees for the pages that the server asks for itself: one of nobody (RFC 5737). The one of this computer would
@@ -844,15 +1025,22 @@ impl App for OwnApp {
         let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None, patient: false };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
+        let began = Instant::now();
         let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, request, false, &mut io::empty(), &mut answer, &passed);
         let why = answer.why.take();
         if missed != self::missed(&self.shared) {
             // A question of the page got no answer: whatever the app made of that, a part is missing or wrong.
-            return Answer { whole: false, refused: true, bytes: Vec::new(), added, why };
+            return Answer { whole: false, by: By::Runner, bytes: Vec::new(), added, why };
         }
         // The page of another version is none of this one, whoever answered.
-        let refused = relayed.refused || !same || (version.is_some() && !is_of(&relayed, site.version));
-        Answer { whole: relayed.whole && why.is_none() && !answer.bytes.is_empty(), refused, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
+        let by = if why.is_none() && is_over_time(&relayed, began.elapsed(), site) {
+            By::OverTime
+        } else if relayed.refused || !same || (version.is_some() && !is_of(&relayed, site.version)) {
+            By::Runner
+        } else {
+            By::App
+        };
+        Answer { whole: relayed.whole && why.is_none() && !answer.bytes.is_empty(), by, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
     }
 }
 
@@ -1034,8 +1222,8 @@ fn for_the_app(live: &Site, probe: &http::Request, file_method: bool, preview: i
     match live.route(&probe.path, probe.query.as_deref()) {
         FileRoute::Denied(_) => live.preview_only(&probe.path) && preview(),
         FileRoute::Redirect { .. } => false,
-        FileRoute::File { file, .. } if file_method && live.gives(&probe.path, file) => false,
-        _ => true,
+        FileRoute::File { file, .. } | FileRoute::MissingFile(Some(file)) if file_method && live.gives(&probe.path, file) => false,
+        FileRoute::File { .. } | FileRoute::MissingFile(_) | FileRoute::Missing => true,
     }
 }
 
@@ -1088,6 +1276,13 @@ fn fault_of(relayed: &bridge::Relayed) -> Fault {
     }
 }
 
+/// What is left to do for a visitor whom the kept pages did not answer.
+enum Next {
+    Ask,
+    /// The app was asked for this page already, and its time was over.
+    SayOverTime,
+}
+
 /// Passes the request of a claim to the runner and writes the answer. `rest` is what the client sent after the head (the start of its body),
 /// `read_seconds` how long the proxy waits for the client for each part of the body. The version that answers is the one of the claim. Returns whether
 /// the answer came to its end: the connection of one that did not is broken off.
@@ -1134,6 +1329,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let hsts = secure && crate::certs::vouched(site.dir());
     let page = Ask::read(head).filter(|_| !private).and_then(|ask| Some((ask, kept::serve::page_of(kept, &site, &ask, secure, now)?)));
     let asked = page.is_some();
+    let mut next = Next::Ask;
     if let Some((ask, id)) = page {
         let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
         let before = missed(&claim.shared);
@@ -1164,6 +1360,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             }
             // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
             _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), wire),
+            Found::OverTime => next = Next::SayOverTime,
             Found::Bytes(_) | Found::Ask => {}
         }
     }
@@ -1199,7 +1396,11 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
     let mut writer = numbers::look::Look::new(WireWriter { wire: &cell }, started);
     let mut outlet = outage::Outlet::new(&mut writer, &claim.request, &added, || missed(&claim.shared));
-    let Ran { relayed, same } = run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut outlet, &passed);
+    let Ran { relayed, same } = match next {
+        Next::Ask => run_app(claim.hub.as_ref(), &claim.socket, &site, &claim.request, private, &mut reader, &mut outlet, &passed),
+        // The runner had the whole request, for the page of everybody.
+        Next::SayOverTime => Ran { relayed: bridge::Relayed { body_read: true, ..bridge::refuse_visitor(&mut outlet, 504, "the app did not answer in time", Some(30), &passed) }, same: true },
+    };
     // No version is at fault when the database went, on this server or on the one that ran the app.
     let fault = if same && !is_away(&claim.shared) { fault_of(&relayed) } else { Fault::None };
     let relayed = outlet.end(relayed);

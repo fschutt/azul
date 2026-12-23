@@ -84,7 +84,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "Add a calendar"
+    "text": "Add calendar"
    },
    {
     "op": "assert_response",
@@ -92,7 +92,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "Select an event"
+    "text": "Select event"
    },
    {
     "op": "assert_response",

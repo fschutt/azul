@@ -24,13 +24,16 @@ use azul::{
 use azul_appkit::{
     backstage::{note, page as backstage_page, section},
     l10n::{label, t, t_args, Arg},
+    share::CopyAnswer,
 };
 
 use crate::{
     account::Secret,
     compose::{self, ComposeFields, ComposeKind, SendDoubt},
     crypt::{self, Desk, KeyDone, KeyWork, Known, Missing, Named, Opening, Seal},
-    ids, message, spawn_io, ui_backstage, ui_compose, ui_main, with_app, IoDone, IoJob, MailApp, OpenMessage,
+    ids, message, spawn_io, ui_backstage, ui_compose, ui_main,
+    ui_share::Handed,
+    with_app, IoDone, IoJob, MailApp, OpenMessage,
 };
 
 // ==== Threads ====
@@ -676,12 +679,30 @@ struct NewRecovery {
     shared: bool,
 }
 
+/// Where a file went that the person was to keep.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Went {
+    /// It is written where the person chose.
+    Saved,
+    /// A phone's share sheet has it, which does not say whether the person kept it.
+    Sheet,
+    /// Nowhere: the person cancelled, or it failed.
+    Nowhere,
+}
+
 impl NewRecovery {
     /// The key that has a recovery file now, when this answer of saving proves it: a dialog that was cancelled does not,
     /// and a share sheet that came up does not either.
-    fn saved(&mut self, answer: bool, sheet: bool) -> Option<Fingerprint> {
-        self.shared |= answer && sheet;
-        (answer && !sheet).then(|| self.key.clone())
+    fn saved(&mut self, went: Went) -> Option<Fingerprint> {
+        match went {
+            Went::Saved => Some(self.key.clone()),
+            Went::Sheet => {
+                self.shared = true;
+                None
+            }
+            Went::Nowhere => None,
+        }
     }
 
     /// The person is done with it: with a share sheet their word is all there is.
@@ -1092,15 +1113,16 @@ fn run_act(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, act: Act) {
         }
         Act::Recovery(fpr) => KeyWork::Recovery(fpr),
         Act::SaveRecovery => {
-            let Some(bytes) = s.crypt.page.recovery.as_ref().map(|made| made.file.clone().into_bytes()) else {
+            let Some((of, bytes)) = s.crypt.page.recovery.as_ref().map(|made| (made.key.clone(), made.file.clone().into_bytes())) else {
                 return;
             };
-            let answer = save(s, info, "azmail-recovery.asc", bytes);
-            let sheet = s.can_share;
-            let Some(key) = s.crypt.page.recovery.as_mut().and_then(|made| made.saved(answer, sheet)) else {
-                return;
-            };
-            KeyWork::Saved(key)
+            save(s, info, app, "azmail-recovery.asc", bytes, move |s, info, app, went| {
+                let made = s.crypt.page.recovery.as_mut().filter(|made| made.key == of);
+                if let Some(key) = made.and_then(|made| made.saved(went)) {
+                    start_work(s, info, app.clone(), KeyWork::Saved(key));
+                }
+            });
+            return;
         }
         Act::RecoveryDone => {
             let Some(key) = s.crypt.page.recovery.take().and_then(NewRecovery::done) else {
@@ -1116,7 +1138,7 @@ fn run_act(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, act: Act) {
                 .and_then(|known| known.own.iter().find(|own| own.cert.fingerprint == fpr))
                 .map(|own| (own.address.clone(), crypt::public_file(&own.cert)));
             if let Some((address, file)) = found {
-                save(s, info, &format!("{address}.asc"), file.into_bytes());
+                save(s, info, app, &format!("{address}.asc"), file.into_bytes(), |_s, _info, _app, _went| {});
             }
             return;
         }
@@ -1150,13 +1172,36 @@ fn start_work(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, work: KeyWo
     spawn_io(info, app, IoJob::Crypt { desk: desk(s, &account_id), job: Job::Keys { address, work } });
 }
 
-/// Saves a file where the person says, or offers it to the phone's share sheet. Whether it was saved, or the sheet is up.
-fn save(s: &mut MailApp, info: &mut CallbackInfo, name: &str, bytes: Vec<u8>) -> bool {
-    let saved =
-        if s.can_share { crate::ui_share::share_file(s, info, name, bytes) } else { FileDialog::save_bytes(name, "application/pgp-keys", bytes) };
-    s.crypt.page.notice =
-        if saved { t_args("azmail-notice-attachment-saved", &[("name", Arg::from(name))]) } else { t("azmail-notice-attachment-not-saved") };
-    saved
+/// Saves a file where the person says, or offers it to the phone's share sheet. The page says what came of it, and `then` gets where it went.
+fn save(
+    s: &mut MailApp,
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    name: &str,
+    bytes: Vec<u8>,
+    then: impl FnOnce(&mut MailApp, &mut CallbackInfo, &RefAny, Went) + 'static,
+) {
+    if s.can_share {
+        let handed = crate::ui_share::share_file(s, info, name, bytes);
+        s.crypt.page.notice = crate::ui_share::notice_of(&handed);
+        let went = match handed {
+            Handed::Shown => Went::Sheet,
+            Handed::Unsupported(_) | Handed::Failed(_) | Handed::Refused(_) => Went::Nowhere,
+        };
+        then(s, info, app, went);
+        return;
+    }
+    azul_appkit::share::save_as(app, name, "application/pgp-keys", bytes, move |app, info, answer| {
+        with_app(app, |s, app| {
+            s.crypt.page.notice = answer.sentence().unwrap_or_default();
+            let went = match answer {
+                CopyAnswer::Saved(_) => Went::Saved,
+                CopyAnswer::Cancelled | CopyAnswer::Failed(_) => Went::Nowhere,
+            };
+            then(s, info, &app, went);
+        });
+        Update::RefreshDom
+    });
 }
 
 /// A key file was picked.

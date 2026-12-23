@@ -385,6 +385,12 @@ fn the_rules_of_the_version_redirect_rewrite_and_leave_the_page_of_a_missing_pat
         let tag = site.get("404.html").unwrap().etag.clone();
         let (again, _) = answer(&site, &asked("/nowhere", &[&format!("If-None-Match: \"{tag}\"")]));
         assert_eq!(again.status, 404, "a 304 would tell the browser that the page it holds is the page of this path");
+        for path in ["/nowhere.js", "/spa/gone.js"] {
+            let (missing, text) = answer(&site, &asked(path, &[]));
+            assert_eq!((missing.status, body_of(&text)), (404, "<h1>not here</h1>"), "{path}: the page of the app is no script");
+            let kept: Vec<&str> = missing.headers.iter().filter(|(name, _)| *name == "Cache-Control").map(|(_, value)| value.as_str()).collect();
+            assert_eq!(kept, ["no-store"], "{path}");
+        }
     }
 }
 

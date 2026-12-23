@@ -152,7 +152,13 @@ use azul::{
         TextInputValid,
     },
 };
-use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as kit};
+use azul_appkit::{
+    about::AboutInfo,
+    args::AppSpec,
+    share::{save_as, CopyAnswer},
+    shortcuts::Shortcut,
+    ui as kit,
+};
 
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
@@ -2145,17 +2151,29 @@ extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) 
 
 /// The recovery step's Save to file: the system's save dialog with the key as an age identity
 /// file ([`recovery::RecoveryStep::file_text`]); what happened goes to the status bar.
-fn save_recovery(s: &mut AzCtl) {
+fn save_recovery(app: &RefAny, s: &AzCtl) {
     let Some(text) = s.recovery.as_ref().map(recovery::RecoveryStep::file_text) else {
         return;
     };
-    let saved = FileDialog::save_bytes(recovery::FILE_NAME, "text/plain", text.into_bytes());
-    println!("AZCTL_RECOVERY_SAVED {saved}");
-    s.say(t(if saved {
-        "azctl-recovery-saved"
-    } else {
-        "azctl-recovery-not-saved"
-    }));
+    save_as(app, recovery::FILE_NAME, "text/plain", text.into_bytes(), |app, _info, answer| {
+        if matches!(answer, CopyAnswer::Saved(_)) {
+            println!("AZCTL_RECOVERY_SAVED");
+        }
+        say_saved(app, &answer, "azctl-recovery-saved")
+    });
+}
+
+/// What came of a "Save as" goes to the status bar: `saved` (a key of the resources), why it failed; a cancel says nothing.
+fn say_saved(app: &mut RefAny, answer: &CopyAnswer, saved: &str) -> Update {
+    let said = match answer {
+        CopyAnswer::Saved(_) => Some(t(saved)),
+        CopyAnswer::Cancelled | CopyAnswer::Failed(_) => answer.sentence(),
+    };
+    let (Some(said), Some(mut s)) = (said, app.downcast_mut::<AzCtl>()) else {
+        return Update::DoNothing;
+    };
+    s.say(said);
+    Update::RefreshDom
 }
 
 /// The status light asks `dev status --quick` (not while it asks already).
@@ -3032,7 +3050,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 copy(s, info, "azctl-recovery-key", key.expose());
             }
         }
-        Act::RecoverySave => save_recovery(s),
+        Act::RecoverySave => save_recovery(app, s),
         Act::RecoveryStored => {
             if let Some(r) = s.recovery.as_mut() {
                 r.stored = !r.stored;

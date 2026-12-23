@@ -25,10 +25,11 @@ use crate::{
     action_meta::{self as meta, Meta, Runs},
     ci_secrets,
     dircache::Listing,
+    end::{Cause, StepEnd},
     export::{self, Unknown},
     expr::{self, Context, Tri, Value},
     github::Facts,
-    job_run::{self, Act, Exec, Options, Place, Plan, Planned, StepReport, StepState},
+    job_run::{self, Act, Exec, Options, Place, Plan, Planned, StepReport},
     step_place,
     workflow::{self, Job, Step, What},
 };
@@ -114,6 +115,8 @@ struct Frame {
     env: Vec<(String, String)>,
     /// A step of it failed, and which.
     failed: Option<String>,
+    /// azci left a step of it out: what it gives is not known.
+    left: Option<Cause>,
     /// `continue-on-error` of the step that uses it.
     go_on: bool,
     /// The id of that step.
@@ -142,6 +145,51 @@ struct Post {
     key: String,
 }
 
+/// Why the steps of the job stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// A step before this one failed: GitHub skips it too.
+    Failure(String),
+    /// Nothing after that step counts: it could not run, or the time of the job was over.
+    Stuck(String),
+}
+
+impl Hold {
+    pub fn end(&self) -> StepEnd {
+        match self {
+            Hold::Failure(_) => StepEnd::Held,
+            Hold::Stuck(_) => StepEnd::NotReached,
+        }
+    }
+
+    pub fn why(&self) -> &str {
+        match self {
+            Hold::Failure(why) | Hold::Stuck(why) => why,
+        }
+    }
+}
+
+/// Why a step cannot be made ready.
+enum NotReady {
+    /// A part of it reads what is not known here.
+    Unknown { part: String, names: Vec<String> },
+    Other(String),
+}
+
+impl From<String> for NotReady {
+    fn from(why: String) -> NotReady {
+        NotReady::Other(why)
+    }
+}
+
+/// The outputs of the job, for the jobs after it.
+pub struct Outputs {
+    pub known: Json,
+    /// The names of those that hang on what is not known here: a job that reads one does not find an empty text.
+    pub open: Vec<String>,
+    pub notes: Vec<String>,
+}
+
 /// What the step that was handed out last is.
 #[derive(Default)]
 struct Now {
@@ -153,7 +201,7 @@ struct Now {
     post: Option<Post>,
     after: bool,
     limit_s: Option<u64>,
-    hold: Option<String>,
+    hold: Option<Hold>,
 }
 
 pub struct Live<'a> {
@@ -186,7 +234,7 @@ pub struct Live<'a> {
     at: usize,
     opened: usize,
     now: Now,
-    /// A step that had to run could not: nothing after it counts.
+    /// A step that had to run could not, or the time of the job is over: nothing after it counts.
     stuck: Option<String>,
     pub unresolved: Vec<String>,
     /// What the steps wrote to `GITHUB_STEP_SUMMARY`.
@@ -399,8 +447,33 @@ impl<'a> Live<'a> {
     }
 
     /// Why the step that was handed out last is not run, when a step before it failed or could not run.
-    pub fn hold(&self) -> Option<String> {
+    pub fn hold(&self) -> Option<Hold> {
         self.now.hold.clone()
+    }
+
+    /// Whether the steps of the job stopped: what it leaves behind is not whole.
+    pub fn has_stopped(&self) -> bool {
+        self.stuck.is_some() || self.frames[0].failed.is_some()
+    }
+
+    /// Whether all of these names are values of steps that azci left out: what reads them is left out with them.
+    fn hangs_on_left_out(&self, frame: usize, names: &[String]) -> bool {
+        let is_left = |name: &String| {
+            let id = name.strip_prefix("steps.").and_then(|rest| rest.split('.').next());
+            id.is_some_and(|id| self.frames[frame].past.iter().any(|(there, past)| there.eq_ignore_ascii_case(id) && past.left.is_some()))
+        };
+        !names.is_empty() && names.iter().all(is_left)
+    }
+
+    /// What is done with a step of which `part` reads `names`, which nobody knows here. The cause is never the one of the step that gives the value:
+    /// a step that only reads what a release or a deploy says does something else, and nobody has seen it pass.
+    fn not_known(&self, frame: usize, part: &str, names: &[String]) -> Act {
+        let why = ctx::missing_text(part, names);
+        if self.hangs_on_left_out(frame, names) {
+            Act::LeftOut(Cause::NeedsLeftOut, format!("{why}: azci left out the step that gives it"))
+        } else {
+            Act::NoRun(why)
+        }
     }
 
     pub fn limit(&self, limit_s: u64) -> u64 {
@@ -430,14 +503,11 @@ impl<'a> Live<'a> {
         let judged = Live::decided(&condition, step, &context);
         let failed = self.frames[frame].failed.clone();
         let stuck = self.stuck.clone();
-        if let Some(why) = stuck.or(failed.filter(|_| !names_a_status(&condition))) {
+        if let Some(hold) = stuck.map(Hold::Stuck).or(failed.filter(|_| !names_a_status(&condition)).map(Hold::Failure)) {
             // with --keep-going every step says what it says
             if !self.options.keep_going {
-                self.now.hold = Some(why.clone());
-                out.act = match planned.map(|planned| planned.act).filter(Act::needs_run) {
-                    Some(act) => act,
-                    None => Act::Skip(why),
-                };
+                out.act = Act::Skip(hold.why().to_string());
+                self.now.hold = Some(hold);
                 return out;
             }
         }
@@ -448,14 +518,13 @@ impl<'a> Live<'a> {
             }
             Tri::Unknown => match (self.plan.unknown, &planned) {
                 (Unknown::Block, _) => {
-                    let names = expr::unknown_in_condition(&condition, &context);
-                    out.act = Act::NoRun(ctx::missing_text("its `if`", &names));
+                    out.act = self.not_known(frame, "its `if`", &expr::unknown_in_condition(&condition, &context));
                     return out;
                 }
                 (Unknown::Skip, Some(planned)) if !planned.guess => {}
                 (Unknown::Skip, _) => {
                     out.guess = true;
-                    out.act = Act::Skip("its `if` is not known, so it is left out (--unknown run runs it)".to_string());
+                    out.act = Act::LeftOut(Cause::IfUnknown, "its `if` is not known (--unknown run runs it)".to_string());
                     return out;
                 }
                 (Unknown::Run, planned) => out.guess = planned.as_ref().map_or(true, |planned| planned.guess),
@@ -471,7 +540,10 @@ impl<'a> Live<'a> {
             }
             Err(why) => {
                 self.now.go_on |= step.continue_on_error;
-                out.act = Act::NoRun(why);
+                out.act = match why {
+                    NotReady::Unknown { part, names } => self.not_known(frame, &part, &names),
+                    NotReady::Other(why) => Act::NoRun(why),
+                };
             }
         }
         out
@@ -487,7 +559,7 @@ impl<'a> Live<'a> {
     }
 
     /// Reads the step again with what is known now, and what azci does with it.
-    fn read_step(&mut self, step: &Step, frame: usize, context: &Context, number: usize, work: &Path) -> Result<Act, String> {
+    fn read_step(&mut self, step: &Step, frame: usize, context: &Context, number: usize, work: &Path) -> Result<Act, NotReady> {
         let mut context = context.clone();
         let source = &step.raw.step;
         let strict = self.plan.unknown == Unknown::Block;
@@ -509,7 +581,7 @@ impl<'a> Live<'a> {
         for (name, text) in meta::pairs(workflow_field(source, "env"), "its env")? {
             match ctx::filled(&text, &context) {
                 Ok(value) => own.push((name, value)),
-                Err(names) if strict => return Err(ctx::missing_text(&format!("its variable {name}"), &names)),
+                Err(names) if strict => return Err(NotReady::Unknown { part: format!("its variable {name}"), names }),
                 Err(names) => {
                     self.unresolved.push(format!("unresolved: step {number}: {name} = {text}"));
                     open.push((name, names));
@@ -527,7 +599,7 @@ impl<'a> Live<'a> {
         filled.env_open = BTreeMap::new();
         let folder = field_text(source, "working-directory").or_else(|| step.raw.directory.clone());
         filled.working_directory = match folder {
-            Some(text) => Some(ctx::filled(&text, &context).map_err(|names| ctx::missing_text("its working-directory", &names))?).filter(|folder| !folder.is_empty()),
+            Some(text) => Some(ctx::filled(&text, &context).map_err(|names| NotReady::Unknown { part: "its working-directory".to_string(), names })?).filter(|folder| !folder.is_empty()),
             None => None,
         };
         let mut unknown_inputs: Vec<(String, Vec<String>)> = Vec::new();
@@ -536,7 +608,7 @@ impl<'a> Live<'a> {
                 let text = field_text(source, "run").unwrap_or_default();
                 *script = match ctx::filled(&text, &context) {
                     Ok(text) => text,
-                    Err(names) if strict => return Err(ctx::missing_text("its script", &names)),
+                    Err(names) if strict => return Err(NotReady::Unknown { part: "its script".to_string(), names }),
                     Err(names) => {
                         self.unresolved.extend(names.iter().map(|name| format!("unresolved: step {number}: script = ${{{{ {name} }}}}")));
                         expr::fill(&text, &context)
@@ -562,25 +634,25 @@ impl<'a> Live<'a> {
         let act = job_run::act_of(&filled, &self.plan.root, &Listing::new(work), number)?;
         match act {
             // a step that writes to GitHub gets what every script gets
-            Act::Asks(run, why, gh) => match *run {
+            Act::Asks(run, cause, why, gh) => match *run {
                 Act::Run { script, interpreter, env, dir, .. } => {
                     let run = self.script_of(frame, script, interpreter, env, dir, strict)?;
-                    Ok(Act::Asks(Box::new(run), why, gh))
+                    Ok(Act::Asks(Box::new(run), cause, why, gh))
                 }
-                other => Ok(Act::Asks(Box::new(other), why, gh)),
+                other => Ok(Act::Asks(Box::new(other), cause, why, gh)),
             },
-            Act::Run { script, interpreter, env, dir, .. } => self.script_of(frame, script, interpreter, env, dir, strict),
+            Act::Run { script, interpreter, env, dir, .. } => Ok(self.script_of(frame, script, interpreter, env, dir, strict)?),
             Act::Foreign => {
-                if let Some((name, names)) = unknown_inputs.first() {
-                    return Err(ctx::missing_text(&format!("its input {name}"), names));
+                if let Some((name, names)) = unknown_inputs.into_iter().next() {
+                    return Err(NotReady::Unknown { part: format!("its input {name}"), names });
                 }
-                self.open(&filled, own, frame, &context, number, work)
+                Ok(self.open(&filled, own, frame, &context, number, work)?)
             }
             Act::Opens(_) => {
-                if let Some((name, names)) = unknown_inputs.first().filter(|_| strict) {
-                    return Err(ctx::missing_text(&format!("its input {name}"), names));
+                if let Some((name, names)) = unknown_inputs.into_iter().next().filter(|_| strict) {
+                    return Err(NotReady::Unknown { part: format!("its input {name}"), names });
                 }
-                self.open(&filled, own, frame, &context, number, work)
+                Ok(self.open(&filled, own, frame, &context, number, work)?)
             }
             other => Ok(other),
         }
@@ -846,7 +918,8 @@ impl<'a> Live<'a> {
         self.now = Now { key: post.key.clone(), after: true, ..Now::default() };
         let mut out = Planned { number, label: post.label, raw: None, guess: false, act: Act::Skip(String::new()), source: None };
         if let Some(why) = self.stuck.clone().filter(|_| !self.options.keep_going) {
-            out.act = Act::Skip(why);
+            out.act = Act::Skip(why.clone());
+            self.now.hold = Some(Hold::Stuck(why));
             return Some(out);
         }
         let condition = post.condition.as_deref().unwrap_or("always()");
@@ -884,14 +957,21 @@ impl<'a> Live<'a> {
             }
         }
         let at = &self.frames[frame];
-        let (parent, failed, go_on, id) = (at.parent, at.failed.clone(), at.go_on, at.id.clone());
+        let (parent, failed, left, go_on, id) = (at.parent, at.failed.clone(), at.left, at.go_on, at.id.clone());
         if let Some((number, home)) = at.files.clone() {
             action_js::pack_away(work, &home, number);
         }
-        let outcome = if failed.is_some() { Outcome::Failure } else { Outcome::Success };
-        let conclusion = if go_on { Outcome::Success } else { outcome };
+        let outcome = match (&failed, left) {
+            (Some(_), _) => Some(Outcome::Failure),
+            (None, Some(_)) => None,
+            (None, None) => Some(Outcome::Success),
+        };
+        let conclusion = if go_on { Some(Outcome::Success) } else { outcome };
         if let Some(id) = id {
-            self.frames[parent].past.insert(id, Past { outputs, complete, outcome, conclusion });
+            self.frames[parent].past.insert(id, Past { outputs, complete, outcome, conclusion, left });
+        }
+        if let Some(cause) = left {
+            self.frames[parent].left.get_or_insert(cause);
         }
         if let (Some(why), false) = (failed, go_on) {
             self.frames[parent].failed.get_or_insert(why);
@@ -979,9 +1059,8 @@ impl<'a> Live<'a> {
     pub fn done(&mut self, planned: &Planned, report: &mut StepReport, exec: &dyn Exec) {
         let work = exec.work();
         let now = std::mem::take(&mut self.now);
-        let ran = matches!(report.state, StepState::Passed | StepState::Failed);
-        let mut past = Past { outputs: Vec::new(), complete: true, outcome: Outcome::Success, conclusion: Outcome::Success };
-        if ran {
+        let mut past = Past { outputs: Vec::new(), complete: true, outcome: None, conclusion: None, left: None };
+        if report.end.has_run() {
             self.known = exec.known();
             let log = matches!(planned.act, Act::Run { .. }).then(|| exec.log_of_last()).flatten();
             let mut said = log.map(|log| files::commands_in(&log)).unwrap_or_default();
@@ -989,27 +1068,24 @@ impl<'a> Live<'a> {
             match self.gather(&work, said, &now) {
                 Ok(outputs) => past.outputs = outputs,
                 Err(why) => {
-                    if report.state == StepState::Passed {
-                        report.reason = why;
+                    if report.end == StepEnd::Passed {
+                        (report.end, report.reason) = (StepEnd::Failed, why);
                     } else {
                         report.reason.push_str(&format!("; {why}"));
                     }
-                    report.state = StepState::Failed;
                 }
             }
             if let Some(post) = now.post {
                 self.posts.push(post);
             }
-        } else if now.hold.is_some() {
-            past.outcome = Outcome::Skipped;
-        } else {
-            match (&planned.act, report.state) {
-                (Act::Skip(_), _) => past.outcome = Outcome::Skipped,
-                (Act::Opens(_), StepState::Skipped) => return,
-                (Act::Cache { key, .. }, _) => {
-                    past.outputs = cache_outputs(key, &report.reason);
-                }
-                (Act::Checkout { .. }, _) => {
+        } else if now.hold.is_none() {
+            match (&planned.act, report.end, report.outputs.take()) {
+                // what it is follows from its own steps
+                (Act::Opens(_), StepEnd::Provided, _) => return,
+                (_, _, Some(outputs)) => past.outputs = outputs,
+                // what the workflow leaves out gives empty texts
+                (_, StepEnd::Skipped, None) => {}
+                (Act::Checkout { .. }, _, None) => {
                     past.outputs = [("commit", "sha"), ("ref", "ref")].iter().filter_map(|(name, field)| Some((name.to_string(), self.facts.field(field)?.to_string()))).collect();
                     past.complete = past.outputs.len() == 2;
                 }
@@ -1019,23 +1095,50 @@ impl<'a> Live<'a> {
         // what a program said of its failure can hold what nobody may see
         report.reason = self.hidden(&report.reason);
         report.tail.iter_mut().for_each(|line| *line = self.hidden(line));
+        let (end, named) = (report.end, format!("step {}", report.number));
+        past.outcome = end.outcome();
         past.conclusion = past.outcome;
-        let named = format!("step {}", report.number);
-        if report.state == StepState::Failed {
-            past.outcome = Outcome::Failure;
+        if end.is_failure() {
             // a step without a result did not fail as a step may
-            past.conclusion = if now.go_on && !report.void { Outcome::Success } else { Outcome::Failure };
-            report.let_pass = !report.void && self.let_pass(now.frame, now.go_on);
-            if !now.go_on || report.void {
+            if now.go_on && end.may_be_let_pass() {
+                past.conclusion = Some(Outcome::Success);
+            } else {
                 self.frames[now.frame].failed.get_or_insert(format!("{named} failed"));
             }
-        }
-        if report.state == StepState::NotRun && now.hold.is_none() && !report.reason.starts_with("never run") {
-            past.outcome = Outcome::Failure;
-            past.conclusion = Outcome::Failure;
-            if !now.go_on {
-                self.stuck.get_or_insert(format!("{named} could not run"));
+            if end.may_be_let_pass() && self.let_pass(now.frame, now.go_on) {
+                report.end = StepEnd::LetPass;
             }
+        }
+        match end {
+            StepEnd::LeftOut(cause) => {
+                past.left = Some(cause);
+                self.frames[now.frame].left.get_or_insert(cause);
+            }
+            StepEnd::CouldNotRun => {
+                if !now.go_on {
+                    self.stuck.get_or_insert(format!("{named} could not run"));
+                }
+            }
+            StepEnd::JobTimedOut => {
+                self.stuck.get_or_insert(format!("the time of the job was over at {named}"));
+            }
+            StepEnd::Passed
+            | StepEnd::Failed
+            | StepEnd::LetPass
+            | StepEnd::NoResult
+            | StepEnd::TimedOut
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull
+            | StepEnd::OverLimit
+            | StepEnd::Cancelled
+            | StepEnd::Assumed
+            | StepEnd::Provided
+            | StepEnd::Collected
+            | StepEnd::Skipped
+            | StepEnd::Held
+            | StepEnd::NotReached => {}
         }
         if let Some(id) = now.id {
             self.frames[now.frame].past.insert(id, past);
@@ -1103,23 +1206,25 @@ impl<'a> Live<'a> {
         self.replaced(text, |_| "***".to_string())
     }
 
-    /// The outputs of the job for the jobs after it, and those that are left out, each with the reason. A value that holds a secret is left out,
-    /// as on GitHub: the report is a file.
-    pub fn outputs(&self, job: &Job, work: &Path) -> (Json, Vec<String>) {
+    /// The outputs of the job for the jobs after it. A value that holds a secret is left out, as on GitHub: the report is a file.
+    pub fn outputs(&self, job: &Job, work: &Path) -> Outputs {
         let mut context = self.context(0);
         context.set_folder(work);
         let mut out = serde_json::Map::new();
-        let mut left = Vec::new();
+        let (mut open, mut notes) = (Vec::new(), Vec::new());
         for (name, text) in &job.outputs {
             match ctx::filled(text, &context) {
-                Ok(value) if expr::holds_secret(&value) => left.push(format!("the output {name} of the job holds a secret and is left out")),
+                Ok(value) if expr::holds_secret(&value) => notes.push(format!("the output {name} of the job holds a secret and is left out")),
                 Ok(value) => {
                     out.insert(name.clone(), json!(value));
                 }
-                Err(names) => left.push(ctx::missing_text(&format!("the output {name} of the job"), &names)),
+                Err(names) => {
+                    notes.push(ctx::missing_text(&format!("the output {name} of the job"), &names));
+                    open.push(name.clone());
+                }
             }
         }
-        (Json::Object(out), left)
+        Outputs { known: Json::Object(out), open, notes }
     }
 
     /// The payload of the event, as the file that `GITHUB_EVENT_PATH` names.
@@ -1159,18 +1264,6 @@ fn label_of(step: &Step, number: usize, context: &Context) -> String {
         What::Uses { action, .. } => action.clone(),
         _ => format!("step {number}"),
     }
-}
-
-/// What `actions/cache` gives, from what the restore said.
-fn cache_outputs(key: &str, said: &str) -> Vec<(String, String)> {
-    let hit = if said.contains(": hit: ") {
-        "true"
-    } else if said.contains("restored from the key") {
-        "false"
-    } else {
-        ""
-    };
-    vec![("cache-hit".to_string(), hit.to_string()), ("cache-primary-key".to_string(), key.to_string())]
 }
 
 #[cfg(test)]

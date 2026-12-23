@@ -381,7 +381,7 @@ pub fn run(
         engine: like.engine,
         ..Spec::default()
     };
-    let result = runner::prepare(store, &spec, |work| runner::copy_checkout(checkout, work))?;
+    let result = runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| runner::copy_checkout(checkout, work))?;
 
     // a copy for each step, all of the same state, before anything is committed
     let mut copies = Vec::new();
@@ -391,7 +391,7 @@ pub fn run(
             trace: true,
             ..like.clone()
         };
-        let job = runner::prepare(store, &spec, |work| copy_tree(&result.work(), work))?;
+        let job = runner::prepare(store, &spec, crate::rights::Asked::By(crate::rights::Origin::Here), |work| copy_tree(&result.work(), work))?;
         let before = scan(&job.work());
         copies.push((job, before));
     }
@@ -436,7 +436,7 @@ pub fn run(
             Some(why) => {
                 let spec = Spec { trace: false, ..job.spec() };
                 let again =
-                    runner::prepare(store, &spec, |work| copy_tree(&result.work(), work))?;
+                    runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| copy_tree(&result.work(), work))?;
                 let before = scan(&again.work());
                 runner::launch(store, &again, &[])?;
                 let state = runner::wait(&again);

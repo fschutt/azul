@@ -490,7 +490,8 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.mail_ui = crate::ws_mail_work::MailUi::default();
     ws.access_ui = crate::ws_access::AccessUi::default();
     ws.busy = None;
-    ws.running = 0;
+    // no job of a scenario has a thread: nothing runs
+    let _none = ws.recount(&[]);
     ws.notice = None;
     ws.updates_ready = 0;
     ws.onboard = Transient::default();
@@ -700,9 +701,9 @@ pub(crate) fn press(ws: &mut Ws, act: Act) {
     // an answer may ask for more work (the lines read back after they were written)
     while let Some(job) = queue.pop() {
         let answer = ws_jobs::run(job, &ws.limits);
-        ws.running = ws.running.saturating_sub(1);
+        ws.one_less();
         let next = ws_jobs::settle(ws, answer);
-        ws.running += next.jobs.len();
+        ws.waits_for_all(&next.jobs);
         queue.extend(next.jobs);
         if let Some(act) = next.act {
             queue.extend(ws_actions::reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
@@ -816,7 +817,7 @@ fn look(ws: &mut Ws, domain: &str, found: usize, seconds_ago: u64) {
     for effect in crate::ws_actions::reduce(ws, crate::ws_actions::Act::LookNow(domain.to_string())) {
         if let crate::ws_actions::Effect::Job(job) = effect {
             let answer = ws_jobs::run(*job, &ws.limits);
-            ws.running = ws.running.saturating_sub(1);
+            ws.one_less();
             ws_jobs::apply(ws, answer);
         }
     }
@@ -1079,7 +1080,7 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
-        // "Look it up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
         press(ws, Act::QuickAddress);
     }
     if page == Page::FirstAddress {
@@ -1554,7 +1555,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "pages_vms": ws.workspace.pages_vm_servers().len(),
         "test_mail": ws.mail_test.as_ref().map(|t| t.check.as_ref().map_or("running", |c| c.words.key.as_str())),
     });
-    // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
+    // the keys of "Order server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
     crate::ws_publish::add_state(&mut state, ws);

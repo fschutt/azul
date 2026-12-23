@@ -300,7 +300,7 @@ pub(crate) enum SyncJob {
         delete_too: bool,
         shown: Option<String>,
     },
-    /// "Send them again": files kept after the drive deleted them elsewhere go up next pass.
+    /// "Send again": files kept after the drive deleted them elsewhere go up next pass.
     SendKept { work: SyncWork, keys: Vec<String> },
     /// The read-back of both sides (azlin-cloud-kit's `sync::verify`): damaged copies healed from
     /// good ones; its report kept in the state folder.
@@ -1463,7 +1463,7 @@ pub(crate) fn answer_burst(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
     }
 }
 
-/// "Send them again" for `drive_id`: every file its problem list keeps after the drive deleted
+/// "Send again" for `drive_id`: every file its problem list keeps after the drive deleted
 /// it elsewhere goes up with the next pass, on a worker thread. Whether there was any.
 pub(crate) fn send_kept(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) -> bool {
     let keys = match sync_view::setup_of(s, drive_id).map(|setup| sync_view::kept_keys(s, setup)) {

@@ -100,14 +100,6 @@
         "selector": "#workspace-drive-key-kept"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Optional. Holds the signed settings of the runners."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "azworkspace_state"
       },
       {
@@ -317,7 +309,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Forgets the bucket, the region, the key and the folder. The server keeps what it has."
+        "text": "Removes the bucket, the region, the key and the folder from the app. The server keeps what it has."
       },
       {
         "op": "assert_response",

@@ -30,7 +30,7 @@ use super::{
     keys::Identity,
     limits::*,
     pair::{self, Joined},
-    release, seal, signed,
+    release, rights, seal, signed,
     util::{s, Home},
     wire::{recv_frame, recv_json, send_json, text, Frame},
 };
@@ -562,7 +562,7 @@ pub async fn push_list(endpoint: &Endpoint, home: &Home, signed: &Signed, skip: 
             let id = device.id.parse::<EndpointId>().map_err(s)?;
             let conn = endpoint::connect(endpoint, id, &hints_of(home, &device.id)).await?;
             let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
-            send_json(&mut send, &json!({"t": "list-push", "list": signed.envelope, "hints": hints_json(home, &signed.list, "")})).await?;
+            send_json(&mut send, &json!({"t": "list-push", "list": signed.envelope, "hints": hints_json(home, &signed.list, ""), "rights": rights::envelope(home)})).await?;
             let _ = send.finish();
             let answer = match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {
                 Ok(answer) => answer?,
@@ -581,22 +581,71 @@ pub async fn push_list(endpoint: &Endpoint, home: &Home, signed: &Signed, skip: 
     out
 }
 
-/// After a ping: the machine whose list has the higher epoch hands it to the other. Returns a line to say when a list moved.
+/// After a ping: the two machines bring each other's list of members and settings up to date. Returns a line to say when something moved.
 pub async fn sync_list(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
+    let moved = sync_members(conn, home, pong).await;
+    // the settings are checked against the list, so they come after it
+    let settings = sync_rights(conn, home, pong).await;
+    match (moved, settings) {
+        (Some(one), Some(two)) => Some(format!("{one}; {two}")),
+        (one, two) => one.or(two),
+    }
+}
+
+/// Asks `what` of a member and waits a moment for the answer.
+async fn ask_once(conn: &Connection, what: &Value) -> Result<Value, String> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
+    send_json(&mut send, what).await?;
+    let _ = send.finish();
+    tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.map_err(|_| "no answer within 10 seconds".to_string())?
+}
+
+/// How long a job with secrets waits for the machine with the owner key.
+const KEEPER_TIME: Duration = Duration::from_secs(4);
+
+/// The name that the owner's list has for the key of the connection, not the one that the machine gives itself.
+fn name_of_peer(conn: &Connection, home: &Home) -> String {
+    let peer = conn.remote_id().to_string();
+    my_list(home).ok().and_then(|signed| signed.list.find(&peer).map(|device| device.name.clone())).unwrap_or_default()
+}
+
+/// The machine whose settings of the runners have the higher number hands them to the other. The one that gets them checks them itself.
+async fn sync_rights(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
+    let theirs = pong["rights"]["epoch"].as_u64()?;
+    let from = name_of_peer(conn, home);
+    // settings that cannot be read here any more count as none: the ones of the other machine are taken when they are good
+    let mine = rights::load(home).ok().flatten();
+    let held = mine.as_ref().map_or(0, |mine| mine.record.epoch);
+    if theirs > held {
+        let answer = ask_once(conn, &json!({"t": "rights"})).await.ok()?;
+        let envelope = answer.get("rights").filter(|envelope| !envelope.is_null())?;
+        return match rights::offer(home, envelope, &from) {
+            Ok(rights::Offered::Taken(epoch)) => Some(format!("took the settings of the machines, version {epoch}")),
+            Ok(rights::Offered::Held(_)) => None,
+            Err(why) => Some(format!("refused the settings of the machines that {from} has: {why}")),
+        };
+    }
+    let mine = mine.filter(|_| theirs < held)?;
+    let answer = ask_once(conn, &json!({"t": "rights-push", "rights": mine.envelope})).await.ok()?;
+    (text(&answer, "t") == Ok("ok")).then(|| format!("handed over the settings of the machines, version {held}"))
+}
+
+/// The machine whose list has the higher epoch hands it to the other.
+async fn sync_members(conn: &Connection, home: &Home, pong: &Value) -> Option<String> {
     let theirs = pong.get("epoch").and_then(Value::as_u64)?;
     let mine = devices::load(home).ok().flatten()?;
-    let (mut send, mut recv) = conn.open_bi().await.ok()?;
     if theirs > mine.list.epoch {
-        send_json(&mut send, &json!({"t": "list"})).await.ok()?;
-        let _ = send.finish();
-        let answer = tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.ok()?.ok()?;
+        let answer = ask_once(conn, &json!({"t": "list"})).await.ok()?;
         let (list, kept) = devices::offer(home, answer.get("list")?).ok()?;
+        // the list says from which number on this machine has to have the settings: they come with it
+        if let Some(envelope) = answer.get("rights").filter(|envelope| !envelope.is_null()) {
+            // drop: a refusal is noted for azci status, and the settings are asked for once more after the list
+            let _ = rights::offer(home, envelope, &name_of_peer(conn, home));
+        }
         return kept.then(|| format!("took the list of members at epoch {} (this machine had {})", list.epoch, mine.list.epoch));
     }
     if theirs < mine.list.epoch {
-        send_json(&mut send, &json!({"t": "list-push", "list": mine.envelope, "hints": hints_json(home, &mine.list, "")})).await.ok()?;
-        let _ = send.finish();
-        let answer = tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await.ok()?.ok()?;
+        let answer = ask_once(conn, &json!({"t": "list-push", "list": mine.envelope, "hints": hints_json(home, &mine.list, ""), "rights": rights::envelope(home)})).await.ok()?;
         return (text(&answer, "t") == Ok("ok")).then(|| format!("handed over the list of members at epoch {} (it had {theirs})", mine.list.epoch));
     }
     None
@@ -604,6 +653,33 @@ pub async fn sync_list(conn: &Connection, home: &Home, pong: &Value) -> Option<S
 
 // ---------------------------------------------------------------------------------------------------------------
 // sending a job
+
+/// Why the box did not take or start a job: the reason that its settings gave, else its own words.
+fn why_of(message: &Value) -> String {
+    match message.get("refusal") {
+        Some(refusal) if !refusal.is_null() => crate::refusal::Refusal::from_json(refusal).to_string(),
+        Some(_) | None => text(message, "why").unwrap_or("no reason given").to_string(),
+    }
+}
+
+/// Asks the machine with the owner key for the newest settings, unless it is `target` or this machine. It may not answer: the settings that
+/// are here go on then.
+pub async fn ask_keeper(endpoint: &Endpoint, home: &Home, me: &str, target: &str) {
+    let Some(keeper) = my_list(home).ok().and_then(|signed| signed.list.founder().map(|device| device.id.clone())) else { return };
+    if keeper == me || keeper == target {
+        return;
+    }
+    let asking = async {
+        let conn = endpoint::connect(endpoint, keeper.parse::<EndpointId>().map_err(s)?, &hints_of(home, &keeper)).await?;
+        let pong = ping(&conn).await?;
+        // drop: only a line to print; settings that did not come leave the ones that are here
+        let _ = sync_list(&conn, home, &pong).await;
+        conn.close(0u32.into(), b"asked");
+        Ok::<_, String>(())
+    };
+    // drop: a keeper that does not answer leaves the settings that are here
+    let _ = tokio::time::timeout(KEEPER_TIME, asking).await;
+}
 
 /// A job that did not come to an end on the box.
 #[derive(Debug)]
@@ -744,10 +820,10 @@ pub(crate) async fn start_on_within(conn: &Connection, request: &Value, answer: 
             Ok(Frame::Json(message)) => match text(&message, "t").unwrap_or("") {
                 "accepted" => accepted = true,
                 "started" => return text(&message, "job").map(str::to_string).map_err(|why| SubmitError { why, ran: true }),
-                "rejected" => return Err(SubmitError { why: format!("the box refused the job: {}", text(&message, "why").unwrap_or("no reason given")), ran: false }),
+                "rejected" => return Err(SubmitError { why: format!("the box refused the job: {}", why_of(&message)), ran: false }),
                 "failed" => {
                     let ran = message.get("ran").and_then(Value::as_bool).unwrap_or(true);
-                    return Err(SubmitError { why: format!("the job failed on the box: {}", text(&message, "why").unwrap_or("no reason given")), ran });
+                    return Err(SubmitError { why: format!("the job failed on the box: {}", why_of(&message)), ran });
                 }
                 "error" => return Err(SubmitError { why: format!("the box answered with an error: {}", text(&message, "why").unwrap_or("no reason given")), ran: accepted }),
                 _ => {}
@@ -771,10 +847,10 @@ async fn submit_on(conn: &Connection, store: &BlobStore, request: &Value, out: O
             }
             Ok(Frame::Json(message)) => match text(&message, "t").unwrap_or("") {
                 "accepted" => accepted = true,
-                "rejected" => return Err(SubmitError { why: format!("the box refused the job: {}", text(&message, "why").unwrap_or("no reason given")), ran: false }),
+                "rejected" => return Err(SubmitError { why: format!("the box refused the job: {}", why_of(&message)), ran: false }),
                 "failed" => {
                     let ran = message.get("ran").and_then(Value::as_bool).unwrap_or(true);
-                    return Err(SubmitError { why: format!("the job failed on the box: {}", text(&message, "why").unwrap_or("no reason given")), ran });
+                    return Err(SubmitError { why: format!("the job failed on the box: {}", why_of(&message)), ran });
                 }
                 "error" => return Err(SubmitError { why: format!("the box answered with an error: {}", text(&message, "why").unwrap_or("no reason given")), ran: accepted }),
                 "done" => break message,

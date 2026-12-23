@@ -121,11 +121,7 @@ fn recovery_job(ws: &mut Ws, asks: bool) -> Job {
 
 /// Nobody waits any more for the work that was started last: the window is as free as if its answer had come.
 pub(crate) fn leave_work(ws: &mut Ws) {
-    ws.running = ws.running.saturating_sub(1);
-    if ws.running == 0 {
-        ws.busy = None;
-        ws.holds = false;
-    }
+    ws.one_less();
 }
 
 /// "Cancel": the page is as it was before the press. A question of the system that is still open is nobody's any more: whatever it brings is
@@ -339,6 +335,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.claim();
         ws.drafts.recovery_code.clear();
         ws.accounts_ui = crate::ws_accounts::AccountsUi::default();
+        ws.tell_left();
     } else {
         // the page holds no key between two presses
         ws.close_keyring();

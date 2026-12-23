@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 
 use super::{
     blobs::valid_id,
-    devices::{Device, ROLE_FOUNDER, ROLE_MEMBER},
+    devices::{Device, ROLE_AGENT, ROLE_FOUNDER, ROLE_MEMBER},
     keys::{self, Identity, DOMAIN_CONTROL, DOMAIN_JOB, MAX_SIG_BYTES},
     limits::*,
     seal::Sealed,
@@ -128,7 +128,7 @@ pub fn open(envelope: &Value, device: &Device, me: &str, remote: &str, now: u64)
     if envelope.get("v").and_then(Value::as_u64) != Some(1) {
         return Err("the job is of a version this AzCI does not read".to_string());
     }
-    if device.role != ROLE_MEMBER && device.role != ROLE_FOUNDER {
+    if ![ROLE_MEMBER, ROLE_FOUNDER, ROLE_AGENT].contains(&device.role.as_str()) {
         return Err(format!("the device {} has the role {}, which may not send jobs", device.name, device.role));
     }
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the job has no body")?;
@@ -263,7 +263,7 @@ pub fn open_control(envelope: &Value, device: &Device, me: &str, remote: &str, n
     if envelope.get("v").and_then(Value::as_u64) != Some(1) {
         return Err("the message is of a version this AzCI does not read".to_string());
     }
-    if device.role != ROLE_MEMBER && device.role != ROLE_FOUNDER {
+    if ![ROLE_MEMBER, ROLE_FOUNDER, ROLE_AGENT].contains(&device.role.as_str()) {
         return Err(format!("the device {} has the role {}, which may not control jobs", device.name, device.role));
     }
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the message has no body")?;
@@ -296,15 +296,18 @@ impl Senders {
         Senders { file: file.to_path_buf(), lines }
     }
 
-    /// Notes that `device` sent the job `code`.
-    pub fn note(&mut self, code: &str, device: &str) -> Result<(), String> {
+    /// Notes that `device` sent the job `code`. A full file is cut to the newest jobs and the ones that `goes_on` names: a job that runs keeps
+    /// its sender, however many came after it.
+    pub fn note(&mut self, code: &str, device: &str, goes_on: &dyn Fn(&str) -> bool) -> Result<(), String> {
         if !valid_job_code(code) || device.contains(char::is_whitespace) {
             return Err(format!("{code:?} cannot be noted as a job"));
         }
         if self.lines >= MAX_SENDERS * 2 {
-            let text = fs::read_to_string(&self.file).unwrap_or_default();
+            let text = fs::read_to_string(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
             let all: Vec<&str> = text.lines().collect();
-            let kept = &all[all.len().saturating_sub(MAX_SENDERS)..];
+            let (old, new) = all.split_at(all.len().saturating_sub(MAX_SENDERS));
+            let running = old.iter().filter(|line| line.split_once(' ').is_some_and(|(code, _)| goes_on(code)));
+            let kept: Vec<&str> = running.chain(new).copied().collect();
             let mut text = kept.join("\n");
             text.push('\n');
             write_private(&self.file, text.as_bytes())?;
@@ -317,6 +320,16 @@ impl Senders {
         file.write_all(format!("{code} {device}\n").as_bytes()).map_err(s)?;
         self.lines += 1;
         Ok(())
+    }
+
+    /// Every job of the file with its sender, the newest last.
+    pub fn all(&self) -> Result<Vec<(String, String)>, String> {
+        let text = match fs::read_to_string(&self.file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", self.file.display())),
+        };
+        Ok(text.lines().filter_map(|line| line.split_once(' ')).map(|(code, device)| (code.to_string(), device.to_string())).collect())
     }
 
     /// The id of the device that sent the job `code`.

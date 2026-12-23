@@ -12,7 +12,7 @@ use crate::{
     ws_actions::{work, Effect},
     ws_connect::{self, Answer, ConnectAct, ConnectSheet, Job, Out, World},
     ws_connect_ui,
-    ws_host::{carry, facts, next_counted, Pre},
+    ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_nav::View,
 };
@@ -63,9 +63,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: ConnectAct, out: &mut Vec<Effect>) {
     carry(ws, cmds, Sheet::PageConnect, carry_out, out);
 }
 
-/// Puts an answer into the window and starts the next step. The answer of a flow that was closed or started again goes nowhere.
+/// Puts an answer into the window and starts the next step. Nothing follows the answer of a flow that was closed or started again: only
+/// what was not done is told.
 pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
     if flow != ws.connect_ui.flow {
+        if let Some(words) = answer.not_done() {
+            ws.tell_apart(words);
+        }
         return Next::nothing();
     }
     let pre = Pre::of(ws);
@@ -75,7 +79,7 @@ pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::PageConnect, carry_out, &mut out);
-    next_counted(ws, out)
+    next_of(out)
 }
 
 /// The timer: DNS is asked again when its second came.

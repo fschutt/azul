@@ -20,7 +20,10 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::screen::{self, Facts};
+use crate::{
+    screen::{self, Facts},
+    ws_sign_out::Kind,
+};
 
 /// What lies over the Databases page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -267,6 +270,16 @@ impl DatabasesUi {
 pub(crate) struct Job {
     backend: Arc<dyn DatabasesBackend>,
     call: Call,
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Check { .. } | Call::Statements { .. } | Call::AuditRead { .. } | Call::AuditVerify { .. } | Call::AuditExport { .. } => Kind::Looks,
+            Call::Bind { .. } | Call::Unbind { .. } | Call::SetSecret { .. } | Call::ApproveStatement { .. } | Call::DisableStatement { .. } => Kind::Changes,
+        }
+    }
 }
 
 #[derive(Clone)]

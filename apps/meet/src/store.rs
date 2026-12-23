@@ -17,10 +17,11 @@
 //! never in a callback.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc,
     },
 };
 
@@ -30,11 +31,9 @@ use azul::{
     prelude::*,
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
-use azul_appkit::{
-    files::{run_jobs, FileJob, FileOutcome},
-    settings::AppSettings,
-};
-use azul_storage::{Drive, LocalDrive};
+use azul_appkit::settings::AppSettings;
+use azul_pim::write_queue::{run_batch, BatchResult, CloseHold, MainClose, Write, WriteQueue};
+use azul_storage::{Drive, DriveError, LocalDrive};
 use serde::{Deserialize, Serialize};
 
 use crate::{chatroom::RoomMessage, roomlist::RoomIndex};
@@ -367,21 +366,215 @@ pub fn unsent_ids(text: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// `meet/rooms.json` as it was at start (an empty list without one), read once before the window
-/// opens.
+/// A file of an earlier run.
 #[must_use]
-pub fn load_index(root: &Path) -> RoomIndex {
-    let key = index_key();
-    match LocalDrive::new(root.to_path_buf()).get(&key) {
-        Ok(bytes) => {
-            let (index, problem) = RoomIndex::parse(&String::from_utf8_lossy(&bytes));
-            if let Some(problem) = problem {
-                eprintln!("[azmeet] {key}: {problem}");
-            }
-            index
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read<T> {
+    /// There is none.
+    New,
+    Here(T),
+    Unread(Unread),
+}
+
+/// A file that is there and does not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    pub key: String,
+    pub why: String,
+    pub aside: Aside,
+}
+
+/// Where a file that does not read is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Aside {
+    /// Beside its place, under this key: the next write does not take its place.
+    At(String),
+    /// Where it was.
+    InPlace,
+}
+
+impl Read<String> {
+    /// The text; none of a file that is new or does not read.
+    #[must_use]
+    pub fn text(self) -> Option<String> {
+        match self {
+            Read::Here(text) => Some(text),
+            Read::New | Read::Unread(_) => None,
         }
-        Err(_) => RoomIndex::default(),
     }
+}
+
+/// The files of an earlier run that neither read nor move aside. What belongs there is not written over them: it waits, and the files of
+/// a meeting and the list of the rooms are looked at again now and then ([`Blocked::again`]).
+#[derive(Debug, Default)]
+pub struct Blocked {
+    index: Option<Unread>,
+    /// The list of the rooms is being read again.
+    index_read: bool,
+    /// By the meeting they belong to.
+    rooms: BTreeMap<String, Unread>,
+    /// When they were looked at again (ms).
+    looked_at: u64,
+}
+
+/// What of [`Blocked`] is read again now.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Again {
+    pub index: bool,
+    pub rooms: Vec<String>,
+}
+
+impl Blocked {
+    /// `meet/rooms.json` was read.
+    pub fn read_index(&mut self, index: &Read<RoomIndex>) {
+        self.index_read = false;
+        self.index = in_place(index).cloned();
+    }
+
+    /// The files of `meeting` were read.
+    pub fn read(&mut self, meeting: &str, files: &[&Read<String>]) {
+        match files.iter().find_map(|read| in_place(read)) {
+            Some(unread) => self.rooms.insert(meeting.to_string(), unread.clone()),
+            None => self.rooms.remove(meeting),
+        };
+    }
+
+    /// Whether `meet/rooms.json` is not to be written.
+    #[must_use]
+    pub fn has_index(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// Whether the files of `meeting` are not to be written.
+    #[must_use]
+    pub fn has_room(&self, meeting: &str) -> bool {
+        self.rooms.contains_key(meeting)
+    }
+
+    /// One of them, for the line of the window.
+    #[must_use]
+    pub fn first(&self) -> Option<&Unread> {
+        self.index.as_ref().or_else(|| self.rooms.values().next())
+    }
+
+    /// What to look at again at `now` (ms).
+    pub fn again(&mut self, now: u64) -> Again {
+        if self.first().is_none() || now.saturating_sub(self.looked_at) < RETRY_MS {
+            return Again::default();
+        }
+        self.looked_at = now;
+        let index = self.has_index() && !self.index_read;
+        self.index_read |= index;
+        Again { index, rooms: self.rooms.keys().cloned().collect() }
+    }
+}
+
+/// The file, when it neither reads nor moved aside.
+fn in_place<T>(read: &Read<T>) -> Option<&Unread> {
+    match read {
+        Read::Unread(unread) => match unread.aside {
+            Aside::InPlace => Some(unread),
+            Aside::At(_) => None,
+        },
+        Read::New | Read::Here(_) => None,
+    }
+}
+
+/// What was not written and is not in the queue.
+#[must_use]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum HeldBack {
+    #[default]
+    Nothing,
+    /// The file of an earlier visit is being read.
+    Reading,
+    /// The last sentence of the transcript is not a line yet.
+    Finishing,
+    /// So many files of an earlier visit are [`Blocked`].
+    Blocked(usize),
+}
+
+impl HeldBack {
+    /// How many files are not written because of it.
+    #[must_use]
+    pub fn count(self) -> usize {
+        match self {
+            HeldBack::Nothing => 0,
+            HeldBack::Reading | HeldBack::Finishing => 1,
+            HeldBack::Blocked(count) => count,
+        }
+    }
+}
+
+/// What became of a close that somebody asked for, while the window is still there.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Nobody,
+    /// The window goes once everything is on the disk.
+    Saving,
+    /// So many files are not on the disk: the next close goes without them.
+    Told(usize),
+}
+
+/// The text of `key`: what waits to be written is newer than what the disk has.
+pub fn read_text(drive: &LocalDrive, key: &str, waiting: Option<String>) -> Read<String> {
+    if let Some(text) = waiting {
+        return Read::Here(text);
+    }
+    match drive.get(key) {
+        Ok(bytes) => Read::Here(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(DriveError::NotFound { .. }) => Read::New,
+        Err(e) => Read::Unread(Unread { key: key.to_string(), why: e.to_string(), aside: Aside::InPlace }),
+    }
+}
+
+/// The most files that are kept beside one that is written anew.
+const MAX_ASIDE: usize = 100;
+
+/// `meet/rooms.json` becomes `meet/rooms.json-1.unread`.
+fn set_aside(drive: &LocalDrive, key: &str) -> Aside {
+    for n in 1..=MAX_ASIDE {
+        let to = format!("{key}-{n}.unread");
+        match drive.rename(key, &to) {
+            Ok(()) => return Aside::At(to),
+            // the drive refuses a name that is taken
+            Err(DriveError::InvalidKey { .. }) => {}
+            Err(e) => {
+                eprintln!("[azmeet] {key} stays where it is: {e}");
+                return Aside::InPlace;
+            }
+        }
+    }
+    Aside::InPlace
+}
+
+/// `read`, with a file that does not read put beside its place.
+fn kept_aside<T>(drive: &LocalDrive, read: Read<T>) -> Read<T> {
+    match read {
+        Read::Unread(unread) => {
+            eprintln!("[azmeet] {}: {}", unread.key, unread.why);
+            let aside = set_aside(drive, &unread.key);
+            Read::Unread(Unread { aside, ..unread })
+        }
+        Read::New | Read::Here(_) => read,
+    }
+}
+
+/// `meet/rooms.json` as it was at start, read once before the window opens. One that does not read is kept beside: it is the only list
+/// of the rooms and their invites.
+pub fn load_index(root: &Path) -> Read<RoomIndex> {
+    let drive = LocalDrive::new(root.to_path_buf());
+    let key = index_key();
+    let index = match read_text(&drive, &key, None) {
+        Read::Here(text) => match RoomIndex::parse(&text) {
+            (index, None) => Read::Here(index),
+            (_, Some(why)) => Read::Unread(Unread { key, why, aside: Aside::InPlace }),
+        },
+        Read::New => Read::New,
+        Read::Unread(unread) => Read::Unread(unread),
+    };
+    kept_aside(&drive, index)
 }
 
 /// The people an earlier `meeting.json` lists (none for a file that does not read).
@@ -466,77 +659,16 @@ pub fn load_settings(root: &Path) -> AppSettings {
     }
 }
 
-/// The files waiting for the save thread, and whether one runs. ONE thread writes at a time, so
-/// an older save never lands over a newer one.
-struct Queue {
-    files: Vec<Pending>,
-    busy: bool,
-}
-
-static QUEUE: Mutex<Queue> = Mutex::new(Queue {
-    files: Vec::new(),
-    busy: false,
-});
-
-fn queue() -> MutexGuard<'static, Queue> {
-    QUEUE.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// What a save hands back to the UI thread.
-struct Saved {
-    outcomes: Vec<FileOutcome>,
-}
-
-/// Runs on the worker thread: takes what waits, writes it into the data tree, hands the outcomes
-/// back, until nothing waits (then the next save starts a new thread).
-extern "C" fn save_thread(_init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    loop {
-        let files = {
-            let mut q = queue();
-            if q.files.is_empty() {
-                q.busy = false;
-                return;
-            }
-            std::mem::take(&mut q.files)
-        };
-        let mut outcomes = Vec::with_capacity(files.len());
-        for (root, file) in files {
-            let drive = LocalDrive::new(root);
-            let done = run_jobs(&drive, vec![FileJob::Put { key: file.key, bytes: file.bytes }]);
-            if let Some((written, number)) = file.written.filter(|_| done.iter().all(|outcome| outcome.error().is_none())) {
-                written.fetch_max(number, Ordering::AcqRel);
-            }
-            outcomes.extend(done);
-        }
-        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
-            on_saved,
-            RefAny::new(Saved { outcomes }),
-        )));
-    }
-}
-
-/// On the UI thread: `AZMEET_SAVED <key>` per file written (for scripts), errors on stderr.
-extern "C" fn on_saved(_data: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
-    let Some(saved) = msg.downcast_ref::<Saved>() else {
-        return Update::DoNothing;
-    };
-    for outcome in &saved.outcomes {
-        match (outcome, outcome.error()) {
-            (FileOutcome::Put { key, .. }, None) => println!("AZMEET_SAVED {key}"),
-            (_, Some(e)) => eprintln!("[azmeet] not saved: {e}"),
-            _ => {}
-        }
-    }
-    Update::DoNothing
-}
-
 /// A file to write into the data tree.
 pub struct File {
     pub key: String,
     pub bytes: Vec<u8>,
     /// Told once it is on the disk: the number of this write goes there (the newest counts, an older one of the same file is in it).
-    pub written: Option<(Arc<AtomicU64>, u64)>,
+    pub written: Option<Told>,
 }
+
+/// Where the number of a write goes once it is on the disk, and the number.
+pub type Told = (Arc<AtomicU64>, u64);
 
 impl From<(String, Vec<u8>)> for File {
     fn from((key, bytes): (String, Vec<u8>)) -> File {
@@ -544,96 +676,374 @@ impl From<(String, Vec<u8>)> for File {
     }
 }
 
-/// A file waiting to be written, and the data root it goes to.
-type Pending = (PathBuf, File);
+/// A write that gives no answer for so long (a folder on a network that is gone) no longer holds the window.
+const HANGS_MS: u64 = 10_000;
+/// How long a person who was told what is not saved is taken to mean it with the next close.
+const TOLD_MS: u64 = 60_000;
+/// What did not land is tried again after so long.
+const RETRY_MS: u64 = 30_000;
 
-/// Queues `files` under `root` behind what waits already; a file queued again replaces its older
-/// bytes (one write, the newer bytes, in the newer place).
-fn enqueue(queue: &mut Vec<Pending>, root: &Path, files: Vec<File>) {
-    for file in files {
-        queue.retain(|(r, waiting)| !(r == root && waiting.key == file.key));
-        queue.push((root.to_path_buf(), file));
+/// The files on their way into the data tree: one batch at a time, so an older save never lands over a newer one. What did not land is
+/// kept and tried again ([`Files::retry`], and with the next write), and the window closes once everything landed ([`Files::close`]).
+#[derive(Debug, Default)]
+pub struct Files {
+    queue: WriteQueue,
+    /// The batch on its way, for who reads one of its files meanwhile ([`Files::waiting`]).
+    flying: Vec<Write>,
+    hold: CloseHold,
+    /// When the person was told what is not saved (ms), and how many files that were.
+    told_at: u64,
+    told_of: usize,
+    /// Since when a close waits without an answer of the disk (ms).
+    waits_since: Option<u64>,
+    /// When what did not land was tried again (ms).
+    tried_at: u64,
+    /// Who is told of a file, by its key.
+    told: BTreeMap<String, Told>,
+    missing: Missing,
+}
+
+/// The files that did not land, as the last batch left it: a try that runs changes nothing.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Missing {
+    #[default]
+    Nothing,
+    Files { count: usize, why: String },
+}
+
+/// What a batch changed of [`Files::missing`].
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landed {
+    Same,
+    Changed,
+}
+
+/// The files of a meeting that wait to be written: they are newer than the disk's.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub chat: Option<String>,
+    pub record: Option<String>,
+    pub transcript: Option<String>,
+}
+
+/// A batch on the save thread, and with `result` on its way back.
+pub struct Batch {
+    writes: Vec<Write>,
+    told: BTreeMap<String, Told>,
+    pub result: BatchResult,
+}
+
+impl Files {
+    /// Queues `files`: a file queued again replaces its older bytes. What did not land before goes again, in front.
+    pub fn put(&mut self, files: Vec<File>) {
+        self.queue.retry();
+        for File { key, bytes, written } in files {
+            match written {
+                Some(told) => self.told.insert(key.clone(), told),
+                None => self.told.remove(&key),
+            };
+            self.queue.put(key, bytes);
+        }
+    }
+
+    /// The next batch, unless one is on its way or nothing waits.
+    pub fn take(&mut self) -> Option<Batch> {
+        let writes = self.queue.take()?;
+        self.flying.clone_from(&writes);
+        Some(Batch { writes, told: std::mem::take(&mut self.told), result: BatchResult::default() })
+    }
+
+    /// A batch came back.
+    pub fn finish(&mut self, batch: Batch) -> Landed {
+        let Batch { told, result, .. } = batch;
+        for (key, (written, number)) in told {
+            if result.done.contains(&key) {
+                written.fetch_max(number, Ordering::AcqRel);
+            } else {
+                self.told.entry(key).or_insert((written, number));
+            }
+        }
+        self.queue.finish(result.failed);
+        self.flying.clear();
+        let failures = self.queue.failures();
+        let missing = match failures.first() {
+            None => Missing::Nothing,
+            Some((_, why)) => Missing::Files { count: failures.len(), why: why.clone() },
+        };
+        if missing == self.missing {
+            Landed::Same
+        } else {
+            self.missing = missing;
+            Landed::Changed
+        }
+    }
+
+    /// The window is asked to close at `now` (ms): what did not land is tried once more, then the person is told, then it closes
+    /// without.
+    pub fn close(&mut self, now: u64, held_back: HeldBack) -> MainClose {
+        let _news = self.told_ends(now, held_back);
+        if !self.hold.told {
+            self.queue.retry();
+        }
+        let waits = self.waits(held_back);
+        let step = match (waits && self.hangs(now), self.hold.told) {
+            (true, true) => MainClose::Close,
+            (true, false) => {
+                self.hold = CloseHold { closing: false, told: true };
+                MainClose::Tell
+            }
+            (false, _) => self.hold.request(waits, self.stays(held_back)),
+        };
+        self.stepped(step, now, held_back);
+        step
+    }
+
+    /// After a batch, and at every look at the clock: what becomes of a close that waits. The person who was told already is not held a
+    /// second time; who hears nothing from the disk for [`HANGS_MS`] is told.
+    pub fn held(&mut self, now: u64, held_back: HeldBack) -> Option<MainClose> {
+        let knew = self.hold.told;
+        let waits = self.waits(held_back);
+        let step = if self.hold.closing && waits && self.hangs(now) {
+            self.hold = CloseHold { closing: false, told: true };
+            MainClose::Tell
+        } else {
+            self.hold.landed(waits, self.stays(held_back))?
+        };
+        let step = match step {
+            MainClose::Tell if knew => MainClose::Close,
+            MainClose::Tell | MainClose::Close | MainClose::Wait => step,
+        };
+        self.stepped(step, now, held_back);
+        Some(step)
+    }
+
+    /// What the person was told no longer holds: everything landed, or they went on for so long that what came since is news.
+    pub fn told_ends(&mut self, now: u64, held_back: HeldBack) -> Landed {
+        let landed = self.open() == 0 && held_back.count() == 0;
+        if landed && !self.hold.closing {
+            self.waits_since = None;
+        }
+        if self.hold.told && (landed || now.saturating_sub(self.told_at) > TOLD_MS) {
+            self.hold.told = false;
+            Landed::Changed
+        } else {
+            Landed::Same
+        }
+    }
+
+    /// Whoever joins a call does not want the window to close any more.
+    pub fn stay_open(&mut self) {
+        self.hold.closing = false;
+        self.waits_since = None;
+    }
+
+    /// What the window says about a close.
+    pub fn asked(&self) -> Asked {
+        match (self.hold.closing, self.hold.told) {
+            (true, _) => Asked::Saving,
+            (false, true) => Asked::Told(self.told_of),
+            (false, false) => Asked::Nobody,
+        }
+    }
+
+    fn stepped(&mut self, step: MainClose, now: u64, held_back: HeldBack) {
+        // A write that hangs still does: the next close goes past it, also the one that the engine asks when the app shuts its window.
+        let since = self.waits_since.filter(|_| self.waits(held_back));
+        match step {
+            MainClose::Wait => self.waits_since = self.waits_since.or(Some(now)),
+            MainClose::Tell => {
+                self.waits_since = since;
+                self.told_at = now;
+                self.told_of = (self.open() + held_back.count()).max(1);
+            }
+            MainClose::Close => self.waits_since = since,
+        }
+    }
+
+    /// Something is on its way.
+    fn waits(&self, held_back: HeldBack) -> bool {
+        !self.queue.is_idle()
+            || match held_back {
+                HeldBack::Reading | HeldBack::Finishing => true,
+                HeldBack::Nothing | HeldBack::Blocked(_) => false,
+            }
+    }
+
+    /// How many files do not land.
+    fn stays(&self, held_back: HeldBack) -> usize {
+        self.queue.failures().len()
+            + match held_back {
+                HeldBack::Blocked(count) => count,
+                HeldBack::Nothing | HeldBack::Reading | HeldBack::Finishing => 0,
+            }
+    }
+
+    fn hangs(&self, now: u64) -> bool {
+        self.waits_since.is_some_and(|since| now.saturating_sub(since) >= HANGS_MS)
+    }
+
+    /// What did not land goes again, so often. Answers whether there is something to start.
+    pub fn retry(&mut self, now: u64) -> bool {
+        if !self.queue.is_idle() || self.queue.failures().is_empty() || now.saturating_sub(self.tried_at) < RETRY_MS {
+            return false;
+        }
+        self.tried_at = now;
+        self.queue.retry();
+        true
+    }
+
+    pub fn missing(&self) -> &Missing {
+        &self.missing
+    }
+
+    /// How many files are not on the disk: they wait, are on their way or did not land.
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.queue.pending() + self.queue.in_flight() + self.queue.failures().len()
+    }
+
+    /// The text of `key` that is not on the disk yet.
+    fn waiting(&self, key: &str) -> Option<String> {
+        let write = self.queue.waiting(key).or_else(|| self.flying.iter().find(|w| w.key() == key))?;
+        match write {
+            Write::Put { bytes, .. } => Some(String::from_utf8_lossy(bytes).into_owned()),
+            Write::Delete { .. } => Some(String::new()),
+        }
+    }
+
+    /// The files of `meeting` that are not on the disk yet.
+    #[must_use]
+    pub fn waiting_of(&self, meeting: &str) -> Waiting {
+        let text = |key: Option<String>| key.and_then(|key| self.waiting(&key));
+        Waiting {
+            chat: text(chat_key(meeting)),
+            record: text(meeting_key(meeting)),
+            transcript: text(crate::notes::transcript_key(meeting)),
+        }
+    }
+
+    /// Starts the next batch on an azul Thread; `on_saved(app, Batch, info)` gets it back on the UI thread.
+    pub fn start(&mut self, info: &mut CallbackInfo, root: &Path, app: &RefAny, on_saved: WriteBackCallbackType) {
+        let Some(batch) = self.take() else {
+            return;
+        };
+        let init = RefAny::new(SaveInit { root: root.to_path_buf(), batch: Some(batch), on_saved });
+        info.add_thread(ThreadId::unique(), Thread::create(init, app.clone(), save_thread));
     }
 }
 
-/// Writes `files` (key, bytes) into the data tree at `root` on an azul Thread: queued, and a
-/// thread started when none runs.
-pub fn save(info: &mut CallbackInfo, root: &Path, files: Vec<File>) {
-    if files.is_empty() {
+/// What the save thread needs: where, what, whom to tell.
+struct SaveInit {
+    root: PathBuf,
+    batch: Option<Batch>,
+    on_saved: WriteBackCallbackType,
+}
+
+/// Writes a batch into the data tree at `root`. Blocking: the save thread calls it.
+pub fn write(root: &Path, mut batch: Batch) -> Batch {
+    batch.result = run_batch(&LocalDrive::new(root.to_path_buf()), std::mem::take(&mut batch.writes));
+    batch
+}
+
+extern "C" fn save_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some((root, batch, on_saved)) = init.downcast_mut::<SaveInit>().and_then(|mut i| Some((i.root.clone(), i.batch.take()?, i.on_saved))) else {
         return;
-    }
-    let start = {
-        let mut q = queue();
-        enqueue(&mut q.files, root, files);
-        !std::mem::replace(&mut q.busy, true)
     };
-    if start {
-        info.add_thread(
-            ThreadId::unique(),
-            Thread::create(RefAny::new(()), RefAny::new(()), save_thread),
-        );
-    }
+    let batch = write(&root, batch);
+    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_saved, RefAny::new(Some(batch)))));
 }
 
 /// What a meeting's files held when this side came back to it, read on an azul Thread: the
-/// meeting (its folder name), its `chat.jsonl` and its `meeting.json` (`None`: not there).
+/// meeting (its folder name), its `chat.jsonl`, its `meeting.json` and its `transcript.jsonl`.
+#[derive(Clone)]
 pub struct Earlier {
     pub meeting: String,
-    pub chat: Option<String>,
-    pub record: Option<String>,
-    /// `transcript.jsonl` (`None`: not there).
-    pub transcript: Option<String>,
+    pub chat: Read<String>,
+    pub record: Read<String>,
+    pub transcript: Read<String>,
+}
+
+/// Reads the three files of `meeting`. Blocking: the read thread calls it.
+pub fn read_earlier(root: &Path, meeting: &str, waiting: Waiting) -> Earlier {
+    let drive = LocalDrive::new(root.to_path_buf());
+    let read = |key: Option<String>, waiting: Option<String>| {
+        key.map_or(Read::New, |key| kept_aside(&drive, read_text(&drive, &key, waiting)))
+    };
+    let Waiting { chat, record, transcript } = waiting;
+    Earlier {
+        meeting: meeting.to_string(),
+        chat: read(chat_key(meeting), chat),
+        record: read(meeting_key(meeting), record),
+        transcript: read(crate::notes::transcript_key(meeting), transcript),
+    }
 }
 
 /// What the read thread needs: where, which meeting, whom to tell.
 struct ReadInit {
     root: PathBuf,
     meeting: String,
+    waiting: Waiting,
     on_read: WriteBackCallbackType,
 }
 
-/// Runs on the worker thread: reads the meeting's two files from the data tree and hands them
+/// Runs on the worker thread: reads the meeting's files from the data tree and hands them
 /// back as an [`Earlier`].
 extern "C" fn read_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((root, meeting, on_read)) = init
+    let Some((root, meeting, waiting, on_read)) = init
         .downcast_ref::<ReadInit>()
-        .map(|i| (i.root.clone(), i.meeting.clone(), i.on_read))
+        .map(|i| (i.root.clone(), i.meeting.clone(), i.waiting.clone(), i.on_read))
     else {
         return;
     };
-    let drive = LocalDrive::new(root);
-    let read = |key: Option<String>| {
-        key.and_then(|k| drive.get(&k).ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-    };
-    let earlier = Earlier {
-        chat: read(chat_key(&meeting)),
-        record: read(meeting_key(&meeting)),
-        transcript: read(crate::notes::transcript_key(&meeting)),
-        meeting,
-    };
+    let earlier = read_earlier(&root, &meeting, waiting);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_read,
         RefAny::new(earlier),
     )));
 }
 
-/// Reads meeting `meeting`'s files from the data tree at `root` on an azul Thread (never here);
-/// `on_read(reply_to, Earlier, info)` gets them on the UI thread.
+/// Reads meeting `meeting`'s files from the data tree at `root` on an azul Thread (never here), but for the ones that are still
+/// `waiting` to be written there; `on_read(reply_to, Earlier, info)` gets them on the UI thread.
 pub fn read_meeting(
     info: &mut CallbackInfo,
     root: &Path,
     meeting: &str,
+    waiting: Waiting,
     reply_to: RefAny,
     on_read: WriteBackCallbackType,
 ) {
     let init = RefAny::new(ReadInit {
         root: root.to_path_buf(),
         meeting: meeting.to_string(),
+        waiting,
         on_read,
     });
     info.add_thread(ThreadId::unique(), Thread::create(init, reply_to, read_thread));
 }
+
+struct IndexInit {
+    root: PathBuf,
+    on_read: WriteBackCallbackType,
+}
+
+extern "C" fn index_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some((root, on_read)) = init.downcast_ref::<IndexInit>().map(|i| (i.root.clone(), i.on_read)) else {
+        return;
+    };
+    let index = load_index(&root);
+    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_read, RefAny::new(index))));
+}
+
+/// Reads `meet/rooms.json` again on an azul Thread; `on_read(reply_to, Read<RoomIndex>, info)` gets it on the UI thread.
+pub fn read_index_again(info: &mut CallbackInfo, root: &Path, reply_to: RefAny, on_read: WriteBackCallbackType) {
+    let init = RefAny::new(IndexInit { root: root.to_path_buf(), on_read });
+    info.add_thread(ThreadId::unique(), Thread::create(init, reply_to, index_thread));
+}
+
+#[cfg(test)]
+#[path = "store_files_test.rs"]
+mod store_files_test;
 
 #[cfg(test)]
 mod tests {
@@ -826,24 +1236,6 @@ mod tests {
         assert_eq!(prefs.server.as_deref(), Some("https://meet.example.com"));
         settings.set(QUALITY, "data-saver");
         assert_eq!(Prefs::read(&settings).quality, 1);
-    }
-
-    #[test]
-    fn a_file_saved_again_before_the_thread_writes_it_is_written_once_with_the_newer_bytes() {
-        let root = PathBuf::from("/data");
-        let mut queue = Vec::new();
-        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"1".to_vec()).into()]);
-        enqueue(&mut queue, &root, vec![(String::from("meet/settings.json"), b"s".to_vec()).into()]);
-        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"12".to_vec()).into()]);
-        let keys: Vec<(&str, &[u8])> =
-            queue.iter().map(|(_, file)| (file.key.as_str(), file.bytes.as_slice())).collect();
-        assert_eq!(
-            keys,
-            vec![("meet/settings.json", &b"s"[..]), ("meet/a/chat.jsonl", &b"12"[..])],
-            "the older bytes are dropped, the newer go last"
-        );
-        enqueue(&mut queue, &PathBuf::from("/other"), vec![(String::from("meet/settings.json"), b"o".to_vec()).into()]);
-        assert_eq!(queue.len(), 3, "the same key under another root is another file");
     }
 
     #[test]

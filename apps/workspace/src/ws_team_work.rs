@@ -22,6 +22,8 @@ use azworkspace_core::{
     words::Words,
 };
 
+use crate::ws_sign_out::Kind;
+
 /// The folder of the space in the folder, and on the drive, that was chosen.
 const FOLDER: &str = "AzWorkspace";
 /// The most lines that are read at once.
@@ -70,6 +72,16 @@ pub(crate) struct Job {
     /// AzDrive's list of drives.
     pub(crate) drives: Option<PathBuf>,
     pub(crate) now: u64,
+}
+
+impl Job {
+    /// What it does, as far as a sign-out goes. What a look writes is in the workspace already, and the next look writes it.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Look | Call::Read => Kind::Looks,
+            Call::Share { .. } | Call::Join { .. } | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } => Kind::Changes,
+        }
+    }
 }
 
 /// Somebody who used the code of a person and waits.

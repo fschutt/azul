@@ -87,6 +87,12 @@ fn fake_runner(socket: &Path) -> Fake {
                 let body = "z".repeat(900 * 1024);
                 let length = if request.target.ends_with("open") { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
                 let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/x\r\n{length}\r\n{body}").as_bytes());
+            } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/over") {
+                // The app had the request until its time was over, and its process starts anew.
+                seen.lock().unwrap().push(format!("{} {}", request.method, request.target));
+                thread::sleep(Duration::from_millis(300));
+                let headers = [("Retry-After", "30".to_string()), (azrun::forward::REFUSAL_HEADER, azrun::stands::Stands::Starting.word().to_string())];
+                let _ = raw::write_answer(&mut stream, 504, &headers, b"the app did not answer within 60 seconds");
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/who") {
                 let _ = raw::write_answer(&mut stream, 200, &[("Content-Type", "text/html".to_string())], format!("for={} version={}", header("X-Forwarded-For"), header("X-Azrun-Version")).as_bytes());
             } else if request.header("X-Azrun-Site").is_some() && request.target.starts_with("/page") {
@@ -642,6 +648,50 @@ fn without_its_database_a_site_shows_its_kept_pages_and_refuses_the_rest() {
     handle.join().unwrap();
 }
 
+/// A page that holds the app up until its time is over does that once, however many wait for it: asked again for each of them, it would keep the site
+/// away for as long each time.
+#[test]
+fn a_page_that_ran_over_its_time_is_not_asked_for_again() {
+    let dir = TempDir::new("app-over");
+    let site = version_of(&dir, 1, &format!("{}\n[app_cache]\nttl = \"60s\"\n", wasix_text()));
+    let socket = socket_for(proxy_of(&dir).root());
+    let fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(Shared::new(Some(site))));
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), Arc::new(|| 1_000)).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let ask = || talk(addr, &format!("GET /over HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+    thread::scope(|scope| {
+        let all: Vec<_> = (0..4).map(|_| scope.spawn(ask)).collect();
+        for one in all {
+            let answer = one.join().unwrap();
+            assert!(answer.starts_with("HTTP/1.1 504") && answer.contains("Retry-After: 30"), "{answer}");
+        }
+    });
+    // On a slow machine one of the four may come when the first ones have their answer.
+    assert!(matches!(fake.seen().len(), 1 | 2), "{:?}", fake.seen());
+    let before = fake.seen().len();
+    assert!(ask().starts_with("HTTP/1.1 504"));
+    assert_eq!(fake.seen().len(), before + 1, "once for one visitor: {:?}", fake.seen());
+    stop.stop();
+    handle.join().unwrap();
+}
+
+#[test]
+fn only_a_request_that_the_app_had_for_its_whole_time_is_over_time() {
+    let dir = TempDir::new("app-over-time");
+    let site = version(&dir, 1);
+    let most = Duration::from_secs(site.meta.as_ref().unwrap().run.as_ref().unwrap().limits.request_seconds);
+    let relayed = |status: u16, refused: bool, whole: bool| bridge::Relayed { status, bytes: 0, refused, body_read: true, version: None, whole };
+    let soon = Duration::from_secs(1);
+    assert!(is_over_time(&relayed(504, true, true), soon, &site), "the word of the runner");
+    assert!(is_over_time(&relayed(200, false, false), most, &site), "it began to answer and never ended");
+    for (relayed, took) in [(relayed(503, true, true), most), (relayed(502, true, true), most), (relayed(504, false, true), soon), (relayed(200, false, false), soon), (relayed(200, false, true), most)] {
+        assert!(!is_over_time(&relayed, took, &site), "{relayed:?}");
+    }
+}
+
 /// A page of the app is kept for the visitors who are not logged in: it is asked for once by the server itself, given with its `Age`, and
 /// made again in the background when its time is up. A login, a cookie of the page and a path of `bypass` go to the app.
 #[test]
@@ -652,6 +702,7 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     assert!(site.meta.as_ref().unwrap().app_cache.is_some());
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
+    let root = site.root;
     let shared = Arc::new(Shared::new(Some(site)));
     let sites = Arc::new(Sites::with_runner(socket));
     sites.add(HOST, Arc::clone(&shared));
@@ -663,6 +714,8 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
     let get = |target: &str, extra: &str| talk(addr, &format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n{extra}Connection: close\r\n\r\n"));
+    // A page of the site links to it, and so it is a page of its own.
+    shared.kept.learn_links(&root, &[(crate::kept::pick::By::Link, "/page/a?x=1".to_string())]);
 
     let first = get("/page/a?x=1", "User-Agent: me\r\nX-Original-URL: /other\r\n");
     assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("page 1") && first.contains("\r\nAge: 0\r\n") && first.contains("\r\nETag: \""), "{first}");
@@ -1338,6 +1391,19 @@ fn the_status_names_a_kernel_that_keeps_no_walls() {
 }
 
 #[test]
+fn a_memory_cap_that_is_not_in_force_is_always_said() {
+    for standing in Standing::ALL {
+        let told = MemoryCap::read(&serde_json::json!({ "memory_cap": standing.word() }));
+        assert_eq!(told, MemoryCap::Said(standing));
+        let (line, good) = (told.line().unwrap(), matches!(standing, Standing::InForce | Standing::LittleRoom | Standing::NotMeasured));
+        assert_eq!((line.to_lowercase().starts_with("not in force"), told.problem().is_some()), (!good, !good && standing != Standing::ByHand), "{line}");
+    }
+    let silent = MemoryCap::read(&serde_json::json!({ "walls": "files" }));
+    assert_eq!(silent, MemoryCap::NotSaid);
+    assert!(silent.line().is_some_and(|line| line.starts_with("not known")) && silent.problem().is_some_and(|why| why.starts_with("memory cap of the apps: not known")));
+}
+
+#[test]
 fn walls_that_nobody_can_tell_are_never_good_ones() {
     assert_eq!(Walls::read(&serde_json::json!({ "version": "0.1.0" })), Walls::NotSaid);
     assert_eq!(Walls::read(&serde_json::json!({ "walls": "all" })), Walls::NotKnown("all".to_string()));
@@ -1346,4 +1412,36 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
     }
     assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
     assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
+}
+
+#[test]
+fn the_apps_hold_a_part_of_their_memory_or_have_no_limit() {
+    let state = |memory: serde_json::Value| serde_json::json!({ "memory": memory, "sites": { "a.test": { "versions": [{ "workers": [{}, {}] }, {}] }, "b.test": { "versions": [{ "workers": [{}] }] } } });
+    assert_eq!(runner_memory(&state(serde_json::json!({ "held": 700, "most": 9581 }))), RunnerMemory::Holds { held_mib: 700, most_mib: 9581, more_processes: 3 });
+    assert_eq!(runner_memory(&state(serde_json::Value::Null)), RunnerMemory::NoLimit);
+    let dir = TempDir::new("no-runner");
+    assert_eq!(memory_of_runner(dir.path()), RunnerMemory::NoRunner);
+}
+
+#[test]
+fn the_memory_of_a_site_is_the_sum_of_all_its_processes() {
+    let state = serde_json::json!({ "sites": {
+        "shop.example.org": { "live": 3, "versions": [
+            { "version": 2, "pid": null, "held_mib": 0, "site_memory_mb": 512, "ends_for_memory": 0 },
+            { "version": 3, "pid": 11, "held_mib": 900, "site_memory_mb": 2048, "workers": [{ "pid": 12 }, { "pid": 13 }, { "pid": null }], "ends_for_memory": 0 },
+            { "version": 4, "pid": 14, "held_mib": 300, "site_memory_mb": null, "ends_for_memory": 2 }] },
+        "old.example.org": { "live": 1, "versions": [{ "version": 1, "pid": 15, "ends_for_memory": 0 }] },
+        "older.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0 }] },
+        "asleep.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0, "ends_for_memory": 5 }] } } });
+    let of = |host: &str| memory_of_site(Some(&state), host);
+    assert_eq!(of("shop.example.org"), AppMemory::Holds(Held { held_mib: 1200, limit_mib: Some(2048), processes: 4, ends_for_memory: 2 }));
+    assert_eq!([of("old.example.org"), of("older.example.org"), of("asleep.example.org"), of("other.example.org")], [AppMemory::NotKnown, AppMemory::NotKnown, AppMemory::NoProcess { ends_for_memory: 5 }, AppMemory::NotAtRunner]);
+    assert_eq!([memory_of_site(None, "shop.example.org"), memory_of_site(Some(&serde_json::json!({})), "shop.example.org")], [AppMemory::NoAnswer, AppMemory::NotKnown]);
+    let open = AppMemory::Holds(Held { held_mib: 5, limit_mib: None, processes: 1, ends_for_memory: 0 });
+    for memory in [of("shop.example.org"), open, AppMemory::NoProcess { ends_for_memory: 0 }, AppMemory::NotAtRunner, AppMemory::NoAnswer, AppMemory::NotKnown] {
+        assert_eq!(AppMemory::from_json(&memory.to_json()), memory);
+    }
+    for strange in [serde_json::json!({ "is": "rests" }), serde_json::json!({}), serde_json::json!({ "is": "holds", "held_mib": 5 })] {
+        assert_eq!(AppMemory::from_json(&strange), AppMemory::NotKnown, "{strange}");
+    }
 }

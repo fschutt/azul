@@ -2,7 +2,7 @@ use super::*;
 
 fn said(text: &str) -> Said {
     let mut said = Said::default();
-    said.take(text.as_bytes());
+    said.take(text.as_bytes()).unwrap();
     said
 }
 
@@ -176,19 +176,23 @@ fn an_interpreter_that_greets_a_person_is_found_and_its_version_line_is_not() {
 }
 
 #[test]
-fn a_large_log_is_read_at_both_ends_and_the_rest_is_counted() {
+fn a_log_is_read_to_its_end_and_one_that_cannot_be_read_says_so() {
     let folder = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-said-{}", std::process::id())));
     std::fs::create_dir_all(&*folder).unwrap();
     let log = folder.join("log");
-    let filler = "a line of forty characters, as many do.\n".repeat(200);
+    // more than the 64 MiB from each end that were read before
+    let filler = "a line of forty characters, as many do.\n".repeat(2 << 20);
     std::fs::write(&log, format!("FAILURES!\n{filler}not ok 1 - in the middle\n{filler}make: *** [x] Error 1\n")).unwrap();
-    let whole = read_parts(&log, 1 << 20);
-    assert_eq!((whole.failures.len(), whole.unread), (3, 0));
-    let ends = read_parts(&log, 1000);
-    assert_eq!(ends.failures.iter().map(|f| f.runner).collect::<Vec<_>>(), ["phpunit", "make"]);
-    assert_eq!(ends.unread, std::fs::metadata(&log).unwrap().len() - 2000);
-    assert_eq!(read(&folder.join("none")), Said::default());
+    let runners = |log: &Path| match read(log) {
+        Heard::Whole(said) => Ok(said.failures.iter().map(|failure| failure.runner).collect::<Vec<_>>()),
+        Heard::Unread(why) => Err(why),
+    };
+    assert_eq!(runners(&log), Ok(vec!["phpunit", "TAP", "make"]));
+    // a log that is not there, and one that opens and gives nothing
+    for bad in [folder.join("none"), folder.to_path_buf()] {
+        assert!(runners(&bad).unwrap_err().starts_with("the output cannot be read"), "{bad:?}");
+    }
     // bytes that are no text, and a line without an end
     std::fs::write(&log, [b"\xff\xfe\n".to_vec(), b"x".repeat(100_000), b"\nFAILURES!".to_vec()].concat()).unwrap();
-    assert_eq!(read(&log).failures.len(), 1);
+    assert_eq!(runners(&log), Ok(vec!["phpunit"]));
 }

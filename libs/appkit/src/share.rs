@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, ResumeCallbackType},
+    callbacks::{CallbackInfo, RefAny, ResumeCallbackType, Update},
     dialog::{ExportResult, FileDialog, OpenRequest, OpenedKind, ShareRequest, ShareStatus},
     str::String as AzString,
     vec::U8Vec,
@@ -45,12 +45,27 @@ pub fn share_out(info: &mut CallbackInfo, path: &str, title: &str) -> String {
 }
 
 /// What the person's "Save a copy" came to.
+#[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyAnswer {
     /// The copy was written where the person chose, under this name.
     Saved(String),
+    /// The person closed the dialog: no copy, and nothing went wrong.
+    Cancelled,
     /// The person did not cancel, and the copy was not written: why.
     Failed(String),
+}
+
+impl CopyAnswer {
+    /// The sentence for the window; a cancel says nothing.
+    #[must_use]
+    pub fn sentence(&self) -> Option<String> {
+        match self {
+            Self::Saved(name) => Some(l10n::t_args(COPY_SAVED_KEY, &[("name", Arg::from(name.as_str()))])),
+            Self::Cancelled => None,
+            Self::Failed(why) => Some(l10n::t_args(COPY_FAILED_KEY, &[("why", Arg::from(why.as_str()))])),
+        }
+    }
 }
 
 /// Opens the system's "Save as" for a copy of `bytes` named `name` (`mime` is its type): the desktop's dialog, the phone's document picker.
@@ -59,23 +74,46 @@ pub fn save_copy(name: &str, mime: &str, bytes: Vec<u8>, data: RefAny, on_result
     let _request = FileDialog::export_bytes(AzString::from(name), AzString::from(mime), U8Vec::from(bytes), data, on_result);
 }
 
-/// The answer of a "Save a copy" dialog; `None` when the person cancelled.
-#[must_use]
-pub fn copy_answer(result: RefAny) -> Option<CopyAnswer> {
-    let answer = ExportResult::downcast(result).into_option()?;
-    if let Some(name) = answer.saved_as.into_option() {
-        return Some(CopyAnswer::Saved(name.as_str().to_string()));
-    }
-    answer.error.into_option().map(|why| CopyAnswer::Failed(why.as_str().to_string()))
+/// What [`save_as`] does with the answer: it gets the app's state as the callbacks do.
+type Then = Box<dyn FnOnce(&mut RefAny, &mut CallbackInfo, CopyAnswer) -> Update>;
+
+/// A "Save as" that waits for its answer.
+struct SaveAs {
+    app: RefAny,
+    /// Taken by the answer: there is one.
+    then: Option<Then>,
 }
 
-/// The sentence for an answer of a "Save a copy" dialog.
-#[must_use]
-pub fn copy_sentence(answer: &CopyAnswer) -> String {
-    match answer {
-        CopyAnswer::Saved(name) => l10n::t_args(COPY_SAVED_KEY, &[("name", Arg::from(name.as_str()))]),
-        CopyAnswer::Failed(why) => l10n::t_args(COPY_FAILED_KEY, &[("why", Arg::from(why.as_str()))]),
-    }
+/// [`save_copy`] for an app without a callback of its own: `then` gets the state `app` and the answer, once, after this callback ended (the
+/// state may be borrowed here).
+pub fn save_as(
+    app: &RefAny,
+    name: &str,
+    mime: &str,
+    bytes: Vec<u8>,
+    then: impl FnOnce(&mut RefAny, &mut CallbackInfo, CopyAnswer) -> Update + 'static,
+) {
+    save_copy(name, mime, bytes, RefAny::new(SaveAs { app: app.clone(), then: Some(Box::new(then)) }), on_save_as);
+}
+
+extern "C" fn on_save_as(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let waiting = data.downcast_mut::<SaveAs>().and_then(|mut save| Some((save.app.clone(), save.then.take()?)));
+    let Some((mut app, then)) = waiting else {
+        return Update::DoNothing;
+    };
+    then(&mut app, &mut info, copy_answer(result))
+}
+
+/// The answer of a "Save a copy" dialog.
+pub fn copy_answer(result: RefAny) -> CopyAnswer {
+    ExportResult::downcast(result).into_option().map_or_else(
+        || CopyAnswer::Failed(l10n::t(COPY_NO_ANSWER_KEY)),
+        |answer| match (answer.saved_as.into_option(), answer.error.into_option()) {
+            (Some(name), _) => CopyAnswer::Saved(name.as_str().to_string()),
+            (None, Some(why)) => CopyAnswer::Failed(why.as_str().to_string()),
+            (None, None) => CopyAnswer::Cancelled,
+        },
+    )
 }
 
 /// The kit's key of the sentence for a copy that was saved.
@@ -83,6 +121,9 @@ pub const COPY_SAVED_KEY: &str = "kit-copy-saved";
 
 /// The kit's key of the sentence for a copy that was not saved.
 pub const COPY_FAILED_KEY: &str = "kit-copy-failed";
+
+/// The kit's key of the reason when the system's dialog gave no answer that can be read.
+pub const COPY_NO_ANSWER_KEY: &str = "kit-copy-no-answer";
 
 /// The kit's key of the sentence for a file that was written but could not be shared.
 pub const SHARE_FAILED_KEY: &str = "kit-share-failed";

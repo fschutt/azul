@@ -115,7 +115,7 @@ fn the_buyers_copy_says_what_was_bought_the_amount_and_the_checkout_and_holds_th
         CHECKOUT,
         "Keep this; AzDrive picks up your drive once the money arrived.",
         "daily",
-        "Pick up a paid drive",
+        "Enter code",
     ] {
         assert!(text.contains(said), "{said:?} is not on the copy:\n{text}");
     }

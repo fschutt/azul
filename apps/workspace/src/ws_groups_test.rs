@@ -575,6 +575,6 @@ fn a_group_with_no_name_is_shown_with_words_and_never_as_nothing() {
     assert_eq!(group_name(&docs), "Docs team");
     for empty in ["", "   "] {
         docs.name = empty.to_string();
-        assert_eq!(group_name(&docs), "A group with no name", "{empty:?}");
+        assert_eq!(group_name(&docs), "Unnamed group", "{empty:?}");
     }
 }

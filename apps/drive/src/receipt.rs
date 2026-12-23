@@ -18,10 +18,13 @@ use azcloud_kit::{
     CloudResult,
 };
 use azul::{
-    callbacks::ButtonOnClickCallbackType, dialog::FileDialog, pdf::Pdf, prelude::*,
+    callbacks::ButtonOnClickCallbackType, pdf::Pdf, prelude::*,
     str::String as AzString,
 };
-use azul_appkit::l10n::{label, t, t_args, Arg, Text};
+use azul_appkit::{
+    l10n::{label, t, t_args, Arg, Text},
+    share::{save_as, CopyAnswer},
+};
 
 use crate::{
     ids,
@@ -331,19 +334,19 @@ extern "C" fn on_save(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((name, bytes)) = made else {
         return Update::DoNothing;
     };
-    let note = match bytes {
-        Err(why) => Text::plain(why),
-        Ok(bytes) => {
-            let len = bytes.len();
-            if FileDialog::save_bytes(name.as_str(), "application/pdf", bytes) {
-                println!("AZDRIVE_RECEIPT_SAVED {checkout} {len}");
-                azul_appkit::l10n::Phrase::new("azdrive-kit-saved")
-                    .arg("name", name.as_str())
-                    .into()
-            } else {
-                Text::key("azdrive-kit-not-saved")
-            }
-        }
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(why) => return with_state(&mut app, &mut info, |_info, _app, s| s.info(Text::plain(why))),
     };
-    with_state(&mut app, &mut info, |_info, _app, s| s.info(note))
+    let len = bytes.len();
+    save_as(&app, name.as_str(), "application/pdf", bytes, move |app, info, answer| {
+        if matches!(answer, CopyAnswer::Saved(_)) {
+            println!("AZDRIVE_RECEIPT_SAVED {checkout} {len}");
+        }
+        match answer.sentence() {
+            Some(said) => with_state(app, info, |_info, _app, s| s.info(Text::plain(said))),
+            None => Update::DoNothing,
+        }
+    });
+    Update::DoNothing
 }

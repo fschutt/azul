@@ -16,12 +16,12 @@ its packages), and says so in `[needs]`.
 | azci-export-local-action | `export` fills the inputs of a local action in its scripts | learnings 19.4.2 |
 | azci-workarounds-prove | every entry of the workarounds has a proof that holds (the eight entries, `path-from-store` and `cxx-link-line` among them) | the workaround ids |
 | azci-reasons-closed-list | a program that cannot run in a guest has one reason of the closed list (`os-sdk`, `kernel`) | learnings 12.8.1 |
-| azci-job-assume-seed | `job --assume JOB=DIR` is reported assumed, never passed | learnings 12.8.2 |
+| azci-job-assume-seed | `job --assume JOB=DIR` is reported as assumed, never as a plain pass | learnings 12.8.2 |
 | azci-job-no-seed | an artifact nobody gave stops the job at the download and names the job that makes it | learnings 12.8.2 |
 | azci-job-guest-package | a guest gets the Wasmer package of a program its steps run (python3 gives python/python) | learnings 12.8.3 |
 | azci-job-github-env | a value one step writes to GITHUB_ENV is there in the next step | learnings 12.8.4 |
-| azci-job-publisher-never | a step that publishes is never run | learnings 12.8.5 |
-| azci-job-toolchain-approximated | a toolchain step is not installed in a guest, the job is approximated | learnings 12.8.6 |
+| azci-job-publisher-never | a step that publishes is left out, and the job is no pass | learnings 12.8.5 |
+| azci-job-toolchain-approximated | a toolchain step is not installed in a guest, and the job is no pass | learnings 12.8.6 |
 | azci-job-step-limit | a step that does not end is stopped at `--step-limit` | learnings 12.8.7 |
 | azci-trace-record-opens | `trace record` sees the files a step opens (Wasmer 7 logs `path_open2`, not `path_open`) | learnings 12.7.1 |
 | azci-trace-secret-paths | the record holds a path that looks like a secret as a count and never as a name | learnings 12.7.2 |

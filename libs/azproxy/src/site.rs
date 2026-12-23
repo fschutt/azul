@@ -42,6 +42,7 @@ use crate::{
 };
 use azlin_sdt::{
     limits::Limits as SdtLimits,
+    path::{is_page, names_file},
     sdtfile::{digest_of, SdtFile, BUILD_ID_LABEL},
     sitemeta::{self, Mode, Options, SiteMeta, Source},
     source::ReadAt,
@@ -159,6 +160,9 @@ pub enum Route<'a> {
     Redirect { to: String, status: u16 },
     /// A path the version refuses to give (403), with the page that the version names for it.
     Denied(Option<&'a SiteFile>),
+    /// No file of the version at an address that is the name of one (a script, a picture): never the page of a rewrite. An older version may have the
+    /// file. With the page of the site for a missing path.
+    MissingFile(Option<&'a SiteFile>),
     /// No file of the version, and no page of the site for it.
     Missing,
 }
@@ -628,7 +632,14 @@ impl Site {
     pub fn dress(&self, file: &SiteFile, request_path: &str) -> Cow<'_, Dress> {
         let own = request_path.len() == file.path.len() + 1 && request_path.starts_with('/') && request_path[1..] == file.path;
         match (&self.rules, own) {
-            (Some(rules), false) => Cow::Owned(rules.dress(request_path, &file.path)),
+            (Some(rules), false) => {
+                let mut dress = rules.dress(request_path, &file.path);
+                // A page in the place of another address is never kept for good: the cache rule of `/assets/*` is one for the files there.
+                if is_page(&file.content_type) && dress.cache_control.split(',').any(|word| word.trim().eq_ignore_ascii_case("immutable")) {
+                    dress.cache_control = REVALIDATE.to_string();
+                }
+                Cow::Owned(dress)
+            }
             _ => Cow::Borrowed(&self.dressed[file.number]),
         }
     }
@@ -713,12 +724,13 @@ impl Site {
             Found::File(file) => Route::File { file, status: 200 },
             Found::Redirect(to) => Route::Redirect { to: encode_path(&to), status: 301 },
             Found::Missing(page) => {
-                if let Some(file) = rules.and_then(|rules| rules.rewrites(request_path, true).find_map(|to| self.resolve(&to))) {
-                    return Route::File { file, status: 200 };
-                }
-                match page {
-                    Some(file) => Route::File { file, status: 404 },
-                    None => Route::Missing,
+                let is_file = names_file(request_path, self.meta.as_deref().map_or(&[], |meta| meta.types.as_slice()));
+                let mut targets = rules.into_iter().flat_map(|rules| rules.rewrites(request_path, true)).filter_map(|to| self.resolve(&to));
+                match (targets.find(|file| !(is_file && is_page(&file.content_type))), page) {
+                    (Some(file), _) => Route::File { file, status: 200 },
+                    (None, page) if is_file => Route::MissingFile(page),
+                    (None, Some(file)) => Route::File { file, status: 404 },
+                    (None, None) => Route::Missing,
                 }
             }
         }

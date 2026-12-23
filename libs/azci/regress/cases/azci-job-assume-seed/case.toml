@@ -1,5 +1,5 @@
 id = "azci-job-assume-seed"
-title = "a job whose artifact comes from --assume is reported assumed, never passed, and its step reads the seeded file"
+title = "a job whose artifact comes from --assume is reported as assumed, never as a plain pass, and its step reads the seeded file"
 guards = ["learnings:12.8.2"]
 kind = "fact"
 owner = "app"
@@ -31,5 +31,5 @@ timeout = 600
 env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
 
 [pass]
-stdout_has = ["job use in a guest: assumed", "the jobs it waits for are assumed, not run: make", "assumed: out (of make)", "JOB use | ran: yes | guest"]
-stdout_not = ["in a guest: passed", "panicked"]
+stdout_has = ["job use in a guest: passed (assumed)", "the jobs it waits for are assumed, not run: make", "assumed: out (of make)", "JOB use | ran: yes | guest"]
+stdout_not = ["in a guest: passed\n", "panicked"]

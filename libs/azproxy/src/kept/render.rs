@@ -14,14 +14,25 @@ use crate::{
     site::Site,
 };
 
+/// Who gave an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum By {
+    #[default]
+    App,
+    /// The runner, or the proxy itself: the app did not get the request, or its answer is none of this page.
+    Runner,
+    /// Nobody: the app had the request until its time was over, and its process was ended for it.
+    OverTime,
+}
+
 /// The whole answer of the app, head and body, as the relay writes it for a visitor.
 #[derive(Clone, Debug, Default)]
 pub struct Answer {
     pub bytes: Vec<u8>,
     /// It did not break off, and it fits in the most bytes that were asked for.
     pub whole: bool,
-    /// The runner answered and not the app: there is no page behind it.
-    pub refused: bool,
+    /// There is a page behind it only when it is from the app.
+    pub by: By,
     /// The headers that the proxy put after the ones of the app.
     pub added: Vec<(String, String)>,
     /// Why it was not read to its end: the head said already that it is no page to keep, or it is too large.
@@ -150,10 +161,15 @@ fn one(kept: &Kept, app: &dyn App, id: &Id, class: Class, haste: Haste, times: T
     let tick = kept.started(id, class, times.now_ms);
     let answer = app.ask(&site, &request(&kept.host(), &id.text, class), class.door.secure, rules.most_entry);
     let before = kept.before(id, class);
-    let read = match (answer.refused, answer.whole) {
-        (true, _) => Err(Not::failed("the app does not run")),
-        (false, false) => Err(answer.why.clone().unwrap_or_else(|| Not::failed("the app sent no whole answer"))),
-        (false, true) => copy::read(&answer.bytes, &answer.added).and_then(|parts| {
+    let read = match (answer.by, answer.whole) {
+        (By::Runner, _) => Err(Not::failed("the app does not run")),
+        (By::OverTime, _) => {
+            let why = "the app did not answer in time";
+            kept.failed(id, class, why, times.now_ms);
+            return ended(End::OverTime, Some(why.to_string()));
+        }
+        (By::App, false) => Err(answer.why.clone().unwrap_or_else(|| Not::failed("the app sent no whole answer"))),
+        (By::App, true) => copy::read(&answer.bytes, &answer.added).and_then(|parts| {
             let cut = parts.content_type.starts_with("text/html") && before.as_ref().is_some_and(|before| copy::breaks_off(&before.parts.plain, &parts.plain));
             if cut { Err(Not::Doubt(Box::new(Doubt { parts, has_length: true }))) } else { Ok(parts) }
         }),

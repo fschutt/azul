@@ -20,7 +20,7 @@ fn state_with(n: usize) -> (Tasks, TempDir) {
         t.order = i64::try_from(i + 1).unwrap_or(0) * views::ORDER_STEP;
         s.tasks.push(t);
     }
-    s.loaded = true;
+    s.reading = Reading::Read;
     (s, dir)
 }
 

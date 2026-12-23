@@ -1273,7 +1273,7 @@ mod tests {
         let rows = methods_list(&unchecked, NOW);
         assert!(!rows[0].present);
         assert!(
-            said(&rows[0].status).contains("new recovery code"),
+            said(&rows[0].status).contains("another recovery code"),
             "{}",
             rows[0].status
         );

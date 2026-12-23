@@ -177,6 +177,18 @@ pub enum Hit {
     Miss,
 }
 
+/// The outputs of `actions/cache`. `found`: the key of the entry that was restored, and whether it brought everything that the step names. As on
+/// GitHub `cache-hit` is `true` only for the whole entry of this very key, `false` for another one, and empty for none.
+pub fn outputs(key: &str, found: Option<(&str, bool)>) -> Vec<(String, String)> {
+    let hit = match found {
+        Some((matched, true)) if matched == key => "true",
+        Some(_) => "false",
+        None => "",
+    };
+    let matched = found.map_or("", |(matched, _)| matched);
+    [("cache-hit", hit), ("cache-primary-key", key), ("cache-matched-key", matched)].map(|(name, value)| (name.to_string(), value.to_string())).to_vec()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Saved {
     Stored(u64),

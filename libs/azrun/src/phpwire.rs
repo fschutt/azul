@@ -49,6 +49,40 @@ fn runs_php(plan: &Plan) -> bool {
     plan.run.command.first().is_some_and(|word| word == "php")
 }
 
+/// The folder of the PHP sessions as the guest sees it, for an app with workers: the next request of a visitor may go to another one.
+pub static SESSIONS: &str = "/run/sessions";
+
+/// Whether several processes of this version may work at the same moment. WordPress on the database of the relay keeps nothing in a file that
+/// two of them write, and each of them finds the PHP sessions of the others; the engine has no file locks, so an app on a SQLite file has one
+/// process, and any other app has the one it was made for.
+#[must_use]
+pub fn may_have_workers(plan: &Plan) -> bool {
+    prepend_for(plan).is_some()
+        && match settings(&plan.run.command, plan).map(|found| found.sessions(plan)) {
+            Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
+            Some(Sessions::OfEachProcess) | None => false,
+        }
+}
+
+/// Where the PHP sessions of an app are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sessions {
+    /// In [`SESSIONS`].
+    InTheirFolder,
+    WhereTheVersionSays,
+    /// Each process keeps its own: the version does not let PHP into [`SESSIONS`].
+    OfEachProcess,
+}
+
+/// Whether somebody waits for this request who writes, or who is signed in or has a cart. A reader gets most pages from the memory of the proxy.
+#[must_use]
+pub fn is_from_a_person(request: &crate::http::Request) -> bool {
+    static PEOPLE: [&str; 5] = ["wordpress_logged_in_", "wp_woocommerce_session_", "woocommerce_items_in_cart", "PHPSESSID", "laravel_session"];
+    !matches!(request.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+        || request.target.split_once('?').is_some_and(|(_, query)| query.split('&').any(|part| part.starts_with("add-to-cart=")))
+        || request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cookie")).flat_map(|(_, value)| value.split(';')).any(|cookie| PEOPLE.iter().any(|name| cookie.trim_start().starts_with(name)))
+}
+
 /// The file for this version; `None` for an app that is not WordPress.
 #[must_use]
 pub fn prepend_for(plan: &Plan) -> Option<String> {
@@ -92,14 +126,26 @@ static TEXT: &str = r"<?php
 struct Settings {
     prepend: Option<String>,
     basedir: Option<String>,
-    /// The settings of the cache of compiled files that the file names.
-    cache: Vec<String>,
+    /// The settings of the cache of compiled files and of the sessions that it names.
+    named: Vec<String>,
+}
+
+impl Settings {
+    fn sessions(&self, plan: &Plan) -> Sessions {
+        if self.named.iter().any(|name| name.starts_with("session.")) {
+            Sessions::WhereTheVersionSays
+        } else if self.basedir.as_ref().is_none_or(|dirs| covers_all(dirs, plan)) {
+            Sessions::InTheirFolder
+        } else {
+            Sessions::OfEachProcess
+        }
+    }
 }
 
 /// The settings of this command. `None` for a settings file that is there for PHP and cannot be read here: nobody knows what it says.
 fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
     let mut found = Settings::default();
-    if let Some(guest) = words.iter().position(|word| word == "-c").map(|at| words.get(at + 1)) {
+    if let Some(guest) = words.iter().rposition(|word| word == "-c").map(|at| words.get(at + 1)) {
         // The path is one of the guest: the folder of the version is mounted somewhere in it.
         let guest = Path::new(&plan.run.workdir).join(guest?);
         let inside = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Tree)).find_map(|mount| guest.strip_prefix(&mount.guest).ok())?;
@@ -114,9 +160,16 @@ fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
     } else if words.iter().any(|word| word.starts_with("-c") || word.starts_with("--php-ini")) {
         return None;
     }
-    let own = words.iter().zip(words.iter().skip(1)).filter(|(word, _)| *word == "-d").filter_map(|(_, setting)| setting.split('=').next());
-    found.cache.extend(own.map(str::trim).filter(|name| name.starts_with("opcache.")).map(str::to_string));
+    // `-d NAME=VALUE` and `-dNAME=VALUE` are the same.
+    let own = words.iter().enumerate().filter_map(|(at, word)| word.strip_prefix("-d").and_then(|rest| if rest.is_empty() { words.get(at + 1).map(String::as_str) } else { Some(rest) }));
+    found.named.extend(own.map(|setting| setting.split_once('=').unwrap_or((setting, ""))).map(|(name, value)| (name.trim(), value.trim())).filter(|(name, value)| of_the_server(name, value)).map(|(name, _)| name.to_string()));
     Some(found)
+}
+
+/// Whether the runner has a value of its own for settings of this kind, where the version has none. Sessions in files, as every `php.ini` has
+/// them, are not a place yet: the folder is.
+fn of_the_server(name: &str, value: &str) -> bool {
+    name.starts_with("opcache.") || name == "session.save_path" || (name == "session.save_handler" && !value.eq_ignore_ascii_case("files"))
 }
 
 /// The last value of each setting, as PHP takes it.
@@ -130,7 +183,7 @@ fn read_settings(text: &str) -> Settings {
         match name.trim() {
             "auto_prepend_file" => found.prepend = value.filter(|value| value != "none"),
             "open_basedir" => found.basedir = value,
-            name if name.starts_with("opcache.") => found.cache.push(name.to_string()),
+            name if of_the_server(name, value.as_deref().unwrap_or_default()) => found.named.push(name.to_string()),
             _ => {}
         }
     }
@@ -179,7 +232,7 @@ pub fn cache_mb(plan: &Plan, run_dir: &Path) -> u64 {
 #[must_use]
 pub fn grow(plan: &Plan, run_dir: &Path, now: u64) -> Option<u64> {
     let next = (now * 2).min(most_cache(plan));
-    if next <= now || settings(&plan.run.command, plan).is_none_or(|found| found.cache.iter().any(|name| name == CACHE_SIZE)) {
+    if next <= now || settings(&plan.run.command, plan).is_none_or(|found| found.named.iter().any(|name| name == CACHE_SIZE)) {
         return None;
     }
     fs::write(run_dir.join(CACHE_FILE), next.to_string()).ok()?;
@@ -204,8 +257,11 @@ pub fn tuned(mut words: Vec<String>, plan: &Plan, run_dir: &Path, serves: bool) 
     if found.basedir.as_ref().is_some_and(|dirs| covers_all(dirs, plan)) {
         own.push("open_basedir=".to_string());
     }
+    if serves && may_have_workers(plan) && found.sessions(plan) == Sessions::InTheirFolder {
+        own.push(format!("session.save_path={SESSIONS}"));
+    }
     if serves {
-        let named = |name: &str| found.cache.iter().any(|named| named == name);
+        let named = |name: &str| found.named.iter().any(|named| named == name);
         // The strings are kept inside the cache: PHP does not start when they do not fit into the size that a version names.
         if !named(CACHE_SIZE) {
             let cache = cache_mb(plan, run_dir);

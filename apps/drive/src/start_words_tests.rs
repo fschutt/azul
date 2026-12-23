@@ -23,7 +23,10 @@ fn a_place_named_at_the_start_is_parsed_with_the_words_kept() {
     })
     .join()
     .expect("the parse on the start thread does not stop");
-    assert_eq!(found.0, "This PC");
+    assert_eq!(found.0, {
+        let _words = crate::l10n::in_english();
+        browse::this_pc()
+    });
     assert_eq!(found.1, Some(Place::ThisPc));
     assert_eq!(found.2, Some(Place::QuickAccess));
     assert_eq!(found.3, Some(Place::folder("home", "mail/")));

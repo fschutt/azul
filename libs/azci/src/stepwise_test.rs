@@ -15,7 +15,7 @@ fn workspace(name: &str) -> Held<Workspace> {
 #[test]
 fn a_run_that_passed_loses_its_work_folder_and_keeps_its_state_and_log() {
     let run = workspace("passed");
-    run.finish(true);
+    run.finish(Status::Passed);
     assert!(!run.job.work().exists() && !run.job.dir.join("shared").exists());
     assert_eq!(run.job.state().status, Status::Passed);
     assert!(run.job.log_path().is_file());
@@ -26,7 +26,7 @@ fn a_run_that_passed_loses_its_work_folder_and_keeps_its_state_and_log() {
 #[test]
 fn a_run_that_failed_keeps_its_work_folder() {
     let run = workspace("failed");
-    run.finish(false);
+    run.finish(Status::Failed);
     assert!(run.work().join("generated.txt").is_file());
     assert_eq!(run.job.state().status, Status::Failed);
     assert_eq!(run.job.work_removed(), None);

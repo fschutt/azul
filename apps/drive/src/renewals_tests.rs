@@ -163,7 +163,7 @@ fn a_price_change_of_the_drives_tier_is_a_notice_with_its_document() {
     assert!(price_notices(&changes, "1TB", Some(7)).is_empty(), "another tier");
     assert!(price_notices(&changes, "100GB", Some(8)).is_empty(), "a lock of the new version");
     let ended = price_notices(&[change("2026-12-01T00:00:00Z", None)], "100GB", Some(7));
-    assert!(ended[0].text.contains("ends"), "{}", ended[0].text);
+    assert!(ended[0].text.contains("no longer sold"), "{}", ended[0].text);
 }
 
 /// PRICES.md section 7: a closed tier's "tell me when it is back" is kept on this computer and
@@ -472,7 +472,7 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
     ] {
         let (_, takes, text) = said(&archives, &renewals, Some("azl_1"), true);
         assert_eq!(takes, Takes::MovesTier);
-        assert!(text.contains("new tier for “Photos”"), "{text}");
+        assert!(text.contains("new plan for “Photos”"), "{text}");
     }
 
     // and in German

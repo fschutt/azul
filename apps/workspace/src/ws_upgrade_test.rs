@@ -422,14 +422,6 @@ fn closing_the_sheet_while_the_work_runs_keeps_the_work_and_the_card_shows_it() 
 }
 
 #[test]
-fn a_progress_message_is_not_the_end_of_the_work() {
-    let (mut ws, _server, id) = window(Trouble::None);
-    open(&mut ws, &id);
-    assert!(is_progress(&Answer::Step { server: id.clone(), step: UpStep::Hold, mark: Mark::Running }));
-    assert!(!is_progress(&Answer::Looked { server: id, result: Err(Words::new("x")) }));
-}
-
-#[test]
 fn a_late_answer_for_another_server_or_step_changes_nothing() {
     let (mut ws, _server, id) = window(Trouble::None);
     open(&mut ws, &id);

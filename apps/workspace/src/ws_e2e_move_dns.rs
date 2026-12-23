@@ -6,7 +6,7 @@
 //!
 //! | scene | what it shows |
 //! |---|---|
-//! | `names-move` | the names page of the shop: the card offers "Move the DNS" |
+//! | `names-move` | the names page of the shop: the card offers "Move DNS" |
 //! | `names-move-waiting` | the same card of a move that waits for the name servers |
 //! | `sheet-move-intro` | what happens, the field for the key |
 //! | `sheet-move-failed` | a key that Cloudflare does not accept: nothing was made |
@@ -155,7 +155,7 @@ fn names_page(ws: &mut Ws) -> Result<MoveWorld, String> {
     world(ws)
 }
 
-/// "Move the DNS" pressed: the sheet opens and what was saved is read.
+/// "Move DNS" pressed: the sheet opens and what was saved is read.
 fn open(ws: &mut Ws) -> Result<MoveWorld, String> {
     let world = names_page(ws)?;
     press(ws, act(MoveAct::Open(CASE_NO_TEMPLATE.to_string())));

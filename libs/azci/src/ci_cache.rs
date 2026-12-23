@@ -13,14 +13,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::SystemTime,
 };
 
 use crate::{
     ci_ref::RunRef,
-    ci_run::{slug, Done, Entry, Final},
+    ci_run::{slug, Done, Entry},
     dircache::{self, Hit},
+    end::Basis,
     fsio::field,
     job::Code,
 };
@@ -276,6 +276,8 @@ pub struct Recalled {
     /// The folder of what the job uploaded, when it uploaded anything.
     pub art: Option<PathBuf>,
     pub seconds: u64,
+    /// What its pass rested on.
+    pub basis: Basis,
 }
 
 /// What the run asks of its memory.
@@ -389,7 +391,10 @@ impl Memory for Files {
         if art.as_ref().is_some_and(|a| !a.is_dir()) {
             return None;
         }
-        Some(Recalled { run, job: field(&text, "job").and_then(Code::parse), art, seconds: field(&text, "seconds").and_then(|s| s.parse().ok()).unwrap_or(0) })
+        let is = |name: &str| field(&text, name)?.parse::<bool>().ok();
+        // a job that asked GitHub or a host is not remembered
+        let basis = Basis { assumed: is("assumed")?, approximated: is("approximated")?, asked: false };
+        Some(Recalled { run, job: field(&text, "job").and_then(Code::parse), art, seconds: field(&text, "seconds").and_then(|s| s.parse().ok()).unwrap_or(0), basis })
     }
 
     fn adopt(&self, entry: &Entry, recalled: &Recalled) -> Result<(), String> {
@@ -409,7 +414,7 @@ impl Memory for Files {
     }
 
     fn remember(&self, node: &str, entry: &Entry, done: &Done) {
-        if done.end != Final::Passed {
+        if !done.end.may_be_remembered() {
             return;
         }
         let Some(print) = entry.print.as_deref() else { return };
@@ -421,10 +426,12 @@ impl Memory for Files {
         let _ = fs::create_dir_all(self.of_node(node));
         let art = done.art.as_ref().map_or(String::new(), |a| a.display().to_string());
         let text = format!(
-            "run={run}\njob={}\nid={}\nseconds={}\nart={art}\n",
+            "run={run}\njob={}\nid={}\nseconds={}\nassumed={}\napproximated={}\nart={art}\n",
             done.job.map_or(String::new(), |j| j.to_string()),
             entry.id.replace('\n', " "),
             done.seconds,
+            done.basis.assumed,
+            done.basis.approximated,
         );
         let _ = fs::write(self.print_file(node, print), text);
         let _ = fs::write(self.last_file(node, entry), format!("run={run}\n"));
