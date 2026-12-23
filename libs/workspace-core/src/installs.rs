@@ -178,6 +178,8 @@ pub struct Installed {
     pub answers_on: Option<u16>,
     /// The command the program says to type next.
     pub next: Option<String>,
+    /// What keeps visitors away from the program, in its own words: the firewall of the server does not list the web ports.
+    pub in_the_way: Option<String>,
 }
 
 /// Why an install did not finish. What is done stays: it can be run again.
