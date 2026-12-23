@@ -1521,6 +1521,16 @@ fn x_delta_money_apps_13_the_families_a_hand_over_revokes_carry_the_mac_of_their
     );
 }
 
+/// The owner's device of before was removed by another one: the device the drive is handed to has its name, and is one of the drive.
+#[test]
+fn the_device_a_drive_is_handed_to_is_one_of_it() {
+    let (svc, db, _) = lockdown_pending();
+    db.exec(&format!("update drive_members set removed_at = {T} where drive = 'd_x' and member = 'owner'"));
+    ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
+    let members = ready(crate::drives::members(&svc, "d_x", notice_over())).unwrap();
+    assert!(members.iter().any(|m| m.id == "owner" && m.is_live()));
+}
+
 /// MONEY-APPS-13, the cancel: the same call after the commit, the same hole. The cancel answered
 /// 503 when it failed - after the notice was called off - and the pending family kept the MAC of
 /// its unrevoked state.

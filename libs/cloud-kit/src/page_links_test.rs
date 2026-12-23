@@ -13,9 +13,9 @@ const PAGE: &str = "https://drive.example.test/open/";
 
 /// Signs addresses and knows which.
 #[derive(Default)]
-struct Signs(Mutex<Vec<(String, u64)>>);
+struct Notes(Mutex<Vec<(String, u64)>>);
 
-impl Presigner for Signs {
+impl Presigner for Notes {
     fn presigned_get(&self, key: &str, secs: u64) -> Result<String, DriveError> {
         self.0.lock().unwrap().push((key.to_string(), secs));
         Ok(format!("https://s3.example.test/{key}?X-Amz-Signature=f00"))
@@ -25,7 +25,7 @@ impl Presigner for Signs {
 struct Lab {
     bucket: Arc<dyn Drive>,
     drive: EncryptedDrive<Arc<dyn Drive>>,
-    signs: Signs,
+    signs: Notes,
 }
 
 impl Lab {
@@ -35,10 +35,10 @@ impl Lab {
         for (path, text) in [("in/a.txt", "a"), ("in/deep/b.txt", "bb"), ("c.txt", "ccc")] {
             drive.put(path, text.as_bytes()).unwrap();
         }
-        Lab { bucket, drive, signs: Signs::default() }
+        Lab { bucket, drive, signs: Notes::default() }
     }
     fn make(&self, paths: &[&str], password: Option<&str>) -> Result<MyLink, DriveError> {
-        make(&self.drive, &self.signs, PAGE, &Wish { paths, ends: now_unix() + 3600, password, signer: Some("AZ7KEY") })
+        make(&self.drive, Signs::Storage(&self.signs), PAGE, &Wish { paths, ends: now_unix() + 3600, password, signer: Some("AZ7KEY") })
     }
 }
 
@@ -142,6 +142,8 @@ fn a_link_that_is_stopped_or_over_opens_nothing_and_is_in_no_list() {
             password: false,
             hash: None,
             signer: None,
+            key_ends: None,
+            served: false,
         };
         share_records::keep(&lab.drive, &id, &serde_json::to_vec(&kept).unwrap()).unwrap();
         assert!(mine(&lab.drive).unwrap().is_empty());
@@ -164,7 +166,7 @@ fn a_link_that_is_closed_stays_until_its_key_is_ended() {
     assert!(mine(&lab.drive).unwrap().is_empty());
     // One without a key of its own has nothing left to end.
     let wish = Wish { paths: &["c.txt"], ends: now_unix() + 60, password: None, signer: None };
-    let made = make(&lab.drive, &lab.signs, PAGE, &wish).unwrap();
+    let made = make(&lab.drive, Signs::Storage(&lab.signs), PAGE, &wish).unwrap();
     close_all(lab.bucket.as_ref()).unwrap();
     assert!(mine(&lab.drive).unwrap().is_empty());
     assert!(!lab.bucket.head(&share_records::record_key(&KeyId::from_hex(&made.id).unwrap())).is_ok());
@@ -198,10 +200,10 @@ fn what_is_no_link_is_refused_and_leaves_nothing_behind() {
     assert!(matches!(lab.make(&["empty/"], None), Err(DriveError::NotFound { .. })));
     for ends in [0, now_unix() - 5, now_unix() + MAX_PRESIGNED_SECS + 100] {
         let wish = Wish { paths: &["c.txt"], ends, password: None, signer: None };
-        assert!(matches!(make(&lab.drive, &lab.signs, PAGE, &wish), Err(DriveError::InvalidConfig(_))));
+        assert!(matches!(make(&lab.drive, Signs::Storage(&lab.signs), PAGE, &wish), Err(DriveError::InvalidConfig(_))));
     }
     let wish = Wish { paths: &["c.txt"], ends: now_unix() + 60, password: None, signer: None };
-    assert!(make(&lab.drive, &lab.signs, "https://x/#a", &wish).is_err());
+    assert!(make(&lab.drive, Signs::Storage(&lab.signs), "https://x/#a", &wish).is_err());
     assert_eq!(count(lab.bucket.as_ref()).unwrap(), 0);
 }
 
@@ -210,8 +212,9 @@ fn what_is_no_link_is_refused_and_leaves_nothing_behind() {
 #[test]
 fn a_key_whose_link_never_came_is_named_a_day_later() {
     let lab = Lab::new();
-    let note = promise(&lab.drive, "AZ7LOST").unwrap();
-    let kept = promise(&lab.drive, "AZ7KEY").unwrap();
+    let year = now_unix() + 366 * 86_400;
+    let note = promise(&lab.drive, "AZ7LOST", year).unwrap();
+    let kept = promise(&lab.drive, "AZ7KEY", year).unwrap();
     let made = lab.make(&["c.txt"], None).unwrap();
     let shown = || mine(&lab.drive).unwrap().into_iter().map(|link| link.id).collect::<Vec<_>>();
     assert_eq!((shown(), over(&lab.drive).unwrap()), (vec![made.id.clone()], vec![]));
@@ -226,6 +229,17 @@ fn a_key_whose_link_never_came_is_named_a_day_later() {
     let all = ids(lab.bucket.as_ref()).unwrap();
     assert!(all.len() == 3 && [&note, &kept, &made.id].iter().all(|id| all.contains(id)));
     assert_eq!(signer(&lab.drive, &note).unwrap().as_deref(), Some("AZ7LOST"));
+    // The key could not be taken back for a week: the note stays as long as the key works, and goes after it.
+    let id = KeyId::from_hex(&note).unwrap();
+    let mut old: Kept = serde_json::from_slice(&share_records::one(&lab.drive, &id).unwrap().unwrap()).unwrap();
+    old.ends = now_unix() - 7 * 86_400;
+    keep(&lab.drive, &id, &old).unwrap();
+    assert_eq!(shown(), [made.id.clone()]);
+    assert_eq!(over(&lab.drive).unwrap(), [(String::from("AZ7LOST"), note.clone())]);
+    old.key_ends = Some(now_unix() - CLOCKS_SECS - 1);
+    keep(&lab.drive, &id, &old).unwrap();
+    assert_eq!(shown(), [made.id.clone()]);
+    assert_eq!(over(&lab.drive).unwrap(), []);
 }
 
 /// It is counted before anything is done: each small file of a link gets an object of its own.
@@ -239,4 +253,36 @@ fn more_than_a_browser_takes_is_refused_before_any_work() {
     assert!(!fits(&lab.drive, &["many/"]).unwrap() && fits(&lab.drive, &["in/", "c.txt"]).unwrap());
     assert!(matches!(lab.make(&["many/"], None), Err(DriveError::InvalidConfig(_))));
     assert_eq!(azul_storage::ops::list_all(lab.bucket.as_ref(), "").unwrap().len(), before);
+}
+
+/// A link that a server signs: no address stands in it, only passes that open its own files.
+#[test]
+fn a_link_of_a_server_has_passes_and_no_addresses() {
+    let lab = Lab::new();
+    let asked = Mutex::new(String::new());
+    let ask = |list: &str| {
+        *asked.lock().unwrap() = list.to_string();
+        Ok(LinkTicket::new(format!("https://token.example.test/l/{list}"), [7; 32]))
+    };
+    let wish = Wish { paths: &["in/", "c.txt"], ends: now_unix() + 300 * 86_400, password: None, signer: Some("AZ7KEY") };
+    let made = make(&lab.drive, Signs::Server(&ask), PAGE, &wish).unwrap();
+    assert!(made.served && made.url.contains("#l=https%3A%2F%2Ftoken.example.test%2Fl%2F"), "{}", made.url.as_str());
+    let (server, key) = open_key(&made.url, None).unwrap();
+    let list = asked.lock().unwrap().clone();
+    assert_eq!((server, key.id().to_hex(), made.id.clone()), (format!("https://token.example.test/l/{list}"), list.clone(), list));
+    for entry in open_share(lab.bucket.as_ref(), &key).unwrap().entries {
+        let object = entry.object.bucket_key();
+        let mac = azul_crypto::kdf::mac_sha256(&[7; 32], object.as_bytes()).unwrap();
+        // The token server computes the same (iso/crates/azlin-token, links.rs).
+        assert_eq!(entry.url.unwrap(), format!("pass:{}:{object}", crate::account::b64url(&mac[..16])));
+    }
+    assert!(mine(&lab.drive).unwrap()[0].served);
+    // Longer than its key can last, and what the storage signs only for days.
+    let wish = Wish { ends: now_unix() + 367 * 86_400, ..wish };
+    assert!(make(&lab.drive, Signs::Server(&ask), PAGE, &wish).is_err());
+    let wish = Wish { ends: now_unix() + 8 * 86_400, ..wish };
+    assert!(make(&lab.drive, Signs::Storage(&lab.signs), PAGE, &wish).is_err());
+    let refused = |_: &str| Err(DriveError::Denied { message: "no".into() });
+    assert!(make(&lab.drive, Signs::Server(&refused), PAGE, &wish).is_err());
+    assert_eq!(count(lab.bucket.as_ref()).unwrap(), 1, "what fails leaves nothing");
 }
