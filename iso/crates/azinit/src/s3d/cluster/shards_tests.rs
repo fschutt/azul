@@ -367,6 +367,7 @@ async fn a_shard_goes_to_another_server_and_back_over_a_link() {
     let both = vec![(1, id_of(&server_seed)), (2, id_of(&caller_seed))];
     let server_net = Net::new(&server_seed).unwrap();
     server_net.nodes().set(both.clone(), Default::default());
+    server_net.begin(crate::s3d::cluster::ControlPlane::Answered);
     let handler: Arc<dyn RpcHandler> = Arc::new(TestNode {
         svc: service(dir.path(), Arc::default()),
         net: server_net.clone(),

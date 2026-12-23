@@ -2,7 +2,7 @@
 //! ones that the signed map says were removed. The map takes servers out and puts none in. Looked up again whenever the node takes in
 //! another copy of the rows or of the map; a server that is not among them any more is refused from then on.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 
 use azlin_mesh::Id;
@@ -30,8 +30,8 @@ enum OwnRow {
 #[derive(Debug, PartialEq, Eq)]
 struct Listed {
     servers: Vec<(u64, Id)>,
-    /// Their addresses. One that is written as a name is not looked up.
-    at: BTreeSet<IpAddr>,
+    /// Who is at which address. One that is written as a name is not looked up; of two at one address the first counts.
+    at: BTreeMap<IpAddr, Id>,
     /// The nodes whose row names no id: nobody can link to them.
     without: Vec<u64>,
     own: OwnRow,
@@ -40,7 +40,7 @@ struct Listed {
 fn listed(rows: &ControlSnapshot, map: Option<&ClusterMap>, me: i64, my_id: &Id) -> Listed {
     let mut listed = Listed {
         servers: Vec::new(),
-        at: BTreeSet::new(),
+        at: BTreeMap::new(),
         without: Vec::new(),
         own: OwnRow::NoRow,
     };
@@ -57,8 +57,9 @@ fn listed(rows: &ControlSnapshot, map: Option<&ClusterMap>, me: i64, my_id: &Id)
         match id {
             Some(id) => {
                 listed.servers.push((node, id));
-                let at = row.cluster_addr.parse::<SocketAddr>();
-                listed.at.extend(at.map(|at| at.ip().to_canonical()));
+                if let Ok(at) = row.cluster_addr.parse::<SocketAddr>() {
+                    listed.at.entry(at.ip().to_canonical()).or_insert(id);
+                }
             }
             None => listed.without.push(node),
         }

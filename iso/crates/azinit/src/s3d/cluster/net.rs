@@ -2,12 +2,12 @@
 //! (`mesh_id` in its signed `nodes` row), and both ends of a link prove theirs ([`azlin_mesh`]). [`Nodes`] is the
 //! list that holds now; a link asks it when it is made and whenever something comes or goes on it, and every request asks it again.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use azlin_mesh::door::{Begun, Door};
-use azlin_mesh::me::NoMe;
+use azlin_mesh::me::{Members, NoMe};
 use azlin_mesh::{Id, Me, Member};
 use azlin_proto::keys::Seed;
 
@@ -27,8 +27,8 @@ enum List {
     NotRead,
     Is {
         nodes: Vec<(u64, Id)>,
-        /// Where they are, as far as their rows name addresses and no names.
-        at: BTreeSet<IpAddr>,
+        /// Who is at which address, as far as the rows name addresses and no names.
+        at: BTreeMap<IpAddr, Id>,
     },
 }
 
@@ -53,15 +53,18 @@ pub enum Named {
 impl Nodes {
     /// Takes `nodes` as all there are. A server that is not among them any more is refused from then on. `at` are their addresses: who
     /// comes from another one gets in as well when it proves that it is one of them, but fewer such may stand at the door at once.
-    pub fn set(&self, nodes: Vec<(u64, Id)>, at: BTreeSet<IpAddr>) {
+    pub fn set(&self, nodes: Vec<(u64, Id)>, at: BTreeMap<IpAddr, Id>) {
         *self.0.write().unwrap_or_else(PoisonError::into_inner) = List::Is { nodes, at };
     }
 
-    /// Whether one of them is at this address.
-    fn is_at(&self, address: IpAddr) -> bool {
+    /// The server that the list has at this address: one that is let in, and nobody else.
+    fn server_at(&self, address: IpAddr) -> Option<Id> {
         match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
-            List::NotRead => false,
-            List::Is { at, .. } => at.contains(&address),
+            List::NotRead => None,
+            List::Is { nodes, at } => {
+                let id = at.get(&address)?;
+                only_node(nodes, id).map(|_| *id)
+            }
         }
     }
 
@@ -111,13 +114,22 @@ fn only_node(nodes: &[(u64, Id)], id: &Id) -> Option<u64> {
     named.all(|(node, _)| node == first).then_some(*first)
 }
 
+/// What came of the question who is in the cluster, when this server started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlPlane {
+    Answered,
+    /// The server goes on with its copy of the rows. Who was taken out meanwhile is in until the next look that succeeds.
+    NotReached,
+}
+
 /// This server's part in the links: its keys, and the servers that it lets in and calls.
 #[derive(Clone)]
 pub struct Net {
     me: Arc<Me>,
     nodes: Arc<Nodes>,
-    /// Where somebody stands who has not proved yet which server it is.
-    door: Door,
+    members: Members,
+    /// Where somebody stands who has not proved yet which server it is. There is none before [`Net::begin`].
+    door: Arc<OnceLock<Door>>,
 }
 
 impl Net {
@@ -128,7 +140,7 @@ impl Net {
     /// The system gave no randomness, or the TLS library lacks what a link needs.
     pub fn new(seed: &Seed) -> Result<Net, NoLinks> {
         let nodes = Arc::new(Nodes::default());
-        let members = {
+        let members: Members = {
             let nodes = Arc::clone(&nodes);
             Arc::new(move |network: &str, id: &Id| {
                 if network == NETWORK {
@@ -139,18 +151,32 @@ impl Net {
             })
         };
         let provider = Arc::new(super::tls::hybrid_provider());
-        let me = Me::new(seed.mesh_keys(), provider, members).map_err(NoLinks)?;
-        // The rows say who is in, not the other servers: none is asked for a list, and none gets in before the rows were read.
-        let is_server = {
-            let nodes = Arc::clone(&nodes);
-            Arc::new(move |address| nodes.is_at(address))
-        };
-        let door = Door::new(vec![Begun::by_itself(NETWORK, is_server, 0, 0)]);
+        let me = Me::new(seed.mesh_keys(), provider, Arc::clone(&members)).map_err(NoLinks)?;
         Ok(Net {
             me: Arc::new(me),
             nodes,
-            door,
+            members,
+            door: Arc::default(),
         })
+    }
+
+    /// Opens the door. With this the server says that it has asked who is in the cluster now, or that nobody could be reached and it goes
+    /// on with its copy of the rows: so after the first look at the control plane and after the first [`Nodes::set`], and not before. It
+    /// is the control plane that is asked, not the other servers: `answered` says whether it did.
+    pub fn begin(&self, answered: ControlPlane) {
+        let nodes = Arc::clone(&self.nodes);
+        let answered = match answered {
+            ControlPlane::Answered => 1,
+            ControlPlane::NotReached => 0,
+        };
+        let begun = Begun::by_itself(
+            NETWORK,
+            Arc::clone(&self.members),
+            Arc::new(move |address| nodes.server_at(address)),
+            1,
+            answered,
+        );
+        self.door.get_or_init(|| Door::new(vec![begun]));
     }
 
     #[must_use]
@@ -158,9 +184,10 @@ impl Net {
         &self.me
     }
 
+    /// None before [`Net::begin`]: then nobody is answered.
     #[must_use]
-    pub const fn door(&self) -> &Door {
-        &self.door
+    pub fn door(&self) -> Option<&Door> {
+        self.door.get()
     }
 
     #[must_use]

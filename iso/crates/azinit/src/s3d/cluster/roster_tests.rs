@@ -93,7 +93,7 @@ fn the_list_is_the_signed_rows_and_the_map_puts_nobody_in() {
     assert_eq!(got.servers, vec![(1, one), (2, two), (3, three)]);
     assert_eq!(got.without, vec![4]);
     let at = |last: u8| std::net::IpAddr::from([10, 0, 0, last]);
-    assert_eq!(got.at, [at(1), at(2), at(3)].into());
+    assert_eq!(got.at, [(at(1), one), (at(2), two), (at(3), three)].into());
     assert_eq!(got.own, OwnRow::Right);
     let without_map = listed(&rows(&own, &others), None, 1, &one);
     assert_eq!(without_map, got, "a block store has no map");
@@ -122,6 +122,8 @@ fn a_server_that_the_map_says_was_removed_is_out_with_or_without_its_row() {
         vec![(1, ids[0]), (4, ids[3])],
         "the map took two out"
     );
+    let at: Vec<Id> = got.at.into_values().collect();
+    assert_eq!(at, vec![ids[0], ids[3]], "at the door as well");
 }
 
 #[test]

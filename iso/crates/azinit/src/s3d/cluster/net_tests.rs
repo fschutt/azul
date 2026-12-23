@@ -90,15 +90,24 @@ fn the_door_knows_the_addresses_of_the_servers() {
     let net = Net::new(&one).unwrap();
     let (server, stranger) = (IpAddr::from([10, 0, 0, 2]), IpAddr::from([10, 0, 0, 3]));
     let places = |of: IpAddr| {
-        let enter = |_| net.door().enter(Caller::At(of)).ok();
+        let door = net.door().unwrap();
+        let enter = |_| door.enter(Caller::At(of)).ok();
         (0..=MOST_FROM_SERVER)
             .map_while(enter)
             .collect::<Vec<_>>()
             .len()
     };
+    assert!(net.door().is_none(), "nobody is answered before the start");
+    net.begin(ControlPlane::NotReached);
     assert_eq!(places(server), MOST_FROM_STRANGER, "there is no list yet");
-    net.nodes()
-        .set(vec![(2, id_of(&two))], BTreeSet::from([server]));
+    net.nodes().set(
+        vec![(2, id_of(&two))],
+        BTreeMap::from([(server, id_of(&two))]),
+    );
     assert_eq!(places(server), MOST_FROM_SERVER);
     assert_eq!(places(stranger), MOST_FROM_STRANGER);
+    // an address whose server is not in the list any more is one of a stranger
+    net.nodes()
+        .set(Vec::new(), BTreeMap::from([(server, id_of(&two))]));
+    assert_eq!(places(server), MOST_FROM_STRANGER);
 }

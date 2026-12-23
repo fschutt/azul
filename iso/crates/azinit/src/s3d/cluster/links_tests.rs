@@ -80,6 +80,7 @@ impl Server {
         let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let net = Net::new(seed).unwrap();
+        net.begin(ControlPlane::Answered);
         let disk = Arc::new(Disk {
             net: net.clone(),
             does,
@@ -109,7 +110,7 @@ impl Server {
 
     fn knows(&self, servers: &[&Server]) {
         let listed = servers.iter().map(|s| (s.node, s.id)).collect();
-        let at = |s: &&Server| s.addr.parse::<SocketAddr>().unwrap().ip();
+        let at = |s: &&Server| (s.addr.parse::<SocketAddr>().unwrap().ip(), s.id);
         let at = servers.iter().map(at).collect();
         self.net.nodes().set(listed, at);
         let mut addrs = self.client.addr_override.write().unwrap();
@@ -376,7 +377,7 @@ async fn the_answer_of_an_id_that_names_another_node_meanwhile_does_not_count() 
     let renamed = async {
         three.disk.came.notified().await;
         let nodes = vec![(1, one.id), (2, two.id), (4, three.id)];
-        one.net.nodes().set(nodes, BTreeSet::new());
+        one.net.nodes().set(nodes, Default::default());
         three.disk.go.notify_one();
     };
     let (wrote, ()) = tokio::join!(one.write(3, b"piece"), renamed);

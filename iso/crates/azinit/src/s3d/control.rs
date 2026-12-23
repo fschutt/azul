@@ -686,6 +686,15 @@ impl Control {
         self.get().snap.block.is_some()
     }
 
+    /// Whether the control plane answered the last look at it. A node without one asked nobody.
+    pub fn reached(&self) -> super::cluster::ControlPlane {
+        let failed = self.last_error.read().unwrap_or_else(|p| p.into_inner());
+        match (&self.client, failed.as_ref()) {
+            (Some(_), None) => super::cluster::ControlPlane::Answered,
+            (None, _) | (Some(_), Some(_)) => super::cluster::ControlPlane::NotReached,
+        }
+    }
+
     /// Loads the cache (if any), then polls once. Errors from Turso are logged, not fatal.
     pub async fn start(self: &Arc<Self>) {
         match self.load_cache() {

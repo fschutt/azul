@@ -29,7 +29,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use azlin_mesh::{open as link, Id, Member};
+use azlin_mesh::{open as link, Member};
 use azlin_proto::admin_doc::PeerLink;
 use azlin_proto::budget::{Budget, Over};
 use azlin_proto::raft::Locator;
@@ -47,7 +47,7 @@ pub use crate::util::budget::{capped, collect_metered, BodyError};
 use crate::util::serve::{serve_conn, ConnLimits, Life, Permits};
 pub use caller::Peer;
 use conns::Conns;
-pub use net::{Net, Nodes};
+pub use net::{ControlPlane, Net, Nodes};
 pub use wrote::{NotKnown, NotStored, Wrote};
 
 #[derive(Debug, thiserror::Error)]
@@ -287,7 +287,11 @@ pub async fn serve_within(
                         log::debug!("cluster link from {peer}: {e}");
                         return;
                     }
-                    let place = match net.door().enter(peer) {
+                    let Some(door) = net.door() else {
+                        log::debug!("cluster link from {peer}: this server has not asked yet who is in the cluster");
+                        return;
+                    };
+                    let place = match door.enter(peer) {
                         Ok(place) => place,
                         Err(full) => {
                             log::debug!("cluster link from {peer}: {full}");

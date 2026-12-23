@@ -2172,6 +2172,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let net = cluster::Net::new(&cfg.seed)?;
     let mut roster = cluster::roster::Roster::default();
     roster.refresh(&control, &net);
+    // who is in was asked above, or the control plane was not reached: from here on the others are answered
+    net.begin(control.reached());
     let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(net.clone())));
     let cluster_listener =
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
