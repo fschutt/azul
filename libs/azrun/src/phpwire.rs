@@ -150,9 +150,10 @@ pub fn left_out(plan: &Plan) -> Vec<String> {
         Front::Missing(why) => {
             let command = &plan.run.command;
             let mut parts = without(command, plan);
-            // Where the settings cannot be read, nobody knows whether the app has one.
-            if settings(command, plan).map_or(true, |(found, _)| found.prepend.has_something()) {
-                parts.push("its start file (auto_prepend_file) at the addresses that its router answers");
+            match settings(command, plan) {
+                Ok((found, _)) if !found.prepend.has_something() => {}
+                Ok(_) => parts.push("its start file (auto_prepend_file) at the addresses that its router answers"),
+                Err(_) => parts.push("a start file (auto_prepend_file), if it has one, at the addresses that its router answers"),
             }
             said.push(format!("{}: the app runs without {}", why.text(), parts.join(", ")));
         }
@@ -280,7 +281,8 @@ impl Value {
     fn with_variables(text: &str) -> Value {
         match Value::of(text) {
             Value::Text(text) if !text.contains("${") => Value::Text(text),
-            Value::Text(text) if text.split("${").skip(1).all(|part| part.contains('}')) => Value::Filled(text),
+            // `$${` is no variable without quotes and one between them.
+            Value::Text(text) if !text.contains("$${") && text.split("${").skip(1).all(|part| part.contains('}')) => Value::Filled(text),
             Value::Text(_) | Value::Filled(_) | Value::Unread => Value::Unread,
             Value::Empty | Value::Unsaid => Value::Empty,
         }
@@ -290,6 +292,13 @@ impl Value {
         match self {
             Value::Unsaid | Value::Empty => false,
             Value::Text(_) | Value::Filled(_) | Value::Unread => true,
+        }
+    }
+
+    fn is_all_variables(&self) -> bool {
+        match self {
+            Value::Filled(text) => text.split("${").all(|part| part.split_once('}').map_or(part, |(_, behind)| behind).trim().is_empty()),
+            Value::Unsaid | Value::Empty | Value::Text(_) | Value::Unread => false,
         }
     }
 
@@ -370,7 +379,7 @@ impl Why {
             Why::File(path) => format!("the settings file {path:?} is none of this version, or cannot be read"),
             Why::Variable(name) => format!("{name} names more settings files"),
             Why::StartFile => "auto_prepend_file is not one plain text".to_string(),
-            Why::Relative(path) => format!("auto_prepend_file has no whole path ({path:?}), write it from / on"),
+            Why::Relative(path) => format!("auto_prepend_file does not begin with / ({path:?}), write the whole path"),
             Why::Folders => "open_basedir is not one plain text".to_string(),
             Why::Functions => "disable_functions is not one plain text".to_string(),
             Why::GetCfgVar => "disable_functions takes get_cfg_var out".to_string(),
@@ -485,7 +494,8 @@ impl Settings {
         if !goes_on(&self.prepend) {
             return Err(Why::StartFile);
         }
-        if !goes_on(&self.basedir) {
+        // Variables with nothing in them are no limit, and one more folder would make a limit of it that has nothing of the app.
+        if !goes_on(&self.basedir) || self.basedir.is_all_variables() {
             return Err(Why::Folders);
         }
         match self.taken_out() {
@@ -661,6 +671,8 @@ fn read_settings(text: &str) -> Settings {
     // such a part again: the sections after it belong to it, whatever their names are.
     let special = |line: &str| {
         let name = line.trim_start().strip_prefix('[').and_then(|name| name.split(']').next()).unwrap_or_default();
+        // PHP takes quotes off the name.
+        let name = name.trim_start().strip_prefix(['"', '\'']).map_or(name, |name| name.trim_end().trim_end_matches(['"', '\'']));
         name.len() > 4 && name.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("path") || start.eq_ignore_ascii_case("host"))
     };
     for line in text.lines().take_while(|line| !special(line)) {

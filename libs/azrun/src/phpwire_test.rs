@@ -97,6 +97,7 @@ fn the_settings_of_php_are_read_as_php_reads_them() {
         ("\"/app$\"", text("/app$")),
         ("'${MORE}'", Value::Unread),
         ("/app/${MORE", Value::Unread),
+        ("/a$${MORE}", Value::Unread),
         // It joins the parts of a line and counts with these signs; a text that does not end goes on in the next line, and so does a `$` at its end.
         ("/app$", Value::Unread),
         ("\"exec\",\"system\"", Value::Unread),
@@ -115,10 +116,12 @@ fn the_settings_of_php_are_read_as_php_reads_them() {
     }
     assert_eq!(read_settings("auto_prepend_file = '/a.php'\nopen_basedir=/app\nopen_basedir = /data\n; disable_functions = exec\n"), Settings { prepend: text("/a.php"), basedir: text("/data"), ..Settings::default() });
     // A part for a web server never ends, and one without a path or a name is a section like any other.
-    for part in ["PATH=/app/old", "Host = old.test", "pathological"] {
+    for part in ["PATH=/app/old", "Host = old.test", "pathological", "\"PATH=/app/old\""] {
         assert_eq!(read_settings(&format!("[PHP]\nopen_basedir = /app\n[{part}]\nopen_basedir = /old\n[mail]\ndisable_functions = exec\n")), Settings { basedir: text("/app"), ..Settings::default() }, "{part}");
     }
-    assert_eq!(read_settings("[PATH]\nopen_basedir = /app\n[mail]\ndisable_functions = exec\n"), Settings { basedir: text("/app"), disabled: text("exec"), ..Settings::default() });
+    for part in ["PATH", "'PATH'", " PATH=/app/old"] {
+        assert_eq!(read_settings(&format!("[{part}]\nopen_basedir = /app\n[mail]\ndisable_functions = exec\n")), Settings { basedir: text("/app"), disabled: text("exec"), ..Settings::default() }, "{part}");
+    }
 }
 
 /// The settings of a server come from the runner, whatever version of azproxy made the package, and a value of the version stays.
@@ -295,6 +298,13 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
     // PHP fills in a variable of the settings file in the word too.
     let filled = argv(&with_mail(&scratch.path().join("filled"), "open_basedir = ${BASE}:/tmp\n"), scratch.path(), &owned(&["php", "-c", "/app/azrun.ini", "x.php"])).0;
     assert!(filled.contains(" -d open_basedir=\"${BASE}:/tmp:/run/secrets/azl-prepend.php\" x.php"), "{filled}");
+    // Variables alone can be nothing, and that is no limit. With the files of the runner behind it, it would keep PHP out of the app.
+    for alone in ["${BASE}", "\"${BASE}\"", "${A}${B:-}"] {
+        let mut plan = with_mail(&scratch.path().join("alone"), &format!("open_basedir = {alone}\n"));
+        plan.run.command = owned(&["php", "-c", "/app/azrun.ini", "x.php"]);
+        assert!(!words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("azl-prepend.php"), "{alone}");
+        assert_eq!(left_out(&plan), ["open_basedir is not one plain text: it runs without mail()"], "{alone}");
+    }
     // Nobody knows what PHP reads here: the pages are there, and nothing is laid over what the version says.
     for (unknown, why) in [
         (&["php", "-c", "/etc/php.ini", "x.php"][..], "the settings file \"/etc/php.ini\""),

@@ -105,7 +105,9 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     ] {
         let plan = app(scratch.path(), ini, command);
         assert!(why.text().contains(said), "{}", why.text());
-        assert_eq!(left_out(&plan), [format!("{}: the app runs without its start file (auto_prepend_file) at the addresses that its router answers", why.text())], "{command}");
+        let nobody_knows = matches!(why, Why::Word(_) | Why::File(_));
+        let file = if nobody_knows { "a start file (auto_prepend_file), if it has one," } else { "its start file (auto_prepend_file)" };
+        assert_eq!(left_out(&plan), [format!("{}: the app runs without {file} at the addresses that its router answers", why.text())], "{command}");
         assert_eq!((front(&plan), router_for(&plan), prepend_for(&plan)), (Front::Missing(why), None, None), "{command}");
     }
     // PHP fills in the variable in what it is handed, so the path goes on as it stands.
@@ -116,7 +118,7 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     // An app without a start file of its own is told only what it misses.
     let mut plan = plan_in(scratch.path(), Processes::One, "");
     plan.run.command = words("php -c /app/azrun.ini -S 127.0.0.1:1 --what /app r.php");
-    assert!(left_out(&plan)[0].ends_with("its start file (auto_prepend_file) at the addresses that its router answers"), "nobody knows whether it has one");
+    assert!(left_out(&plan)[0].ends_with("the answers that are asked ahead, a start file (auto_prepend_file), if it has one, at the addresses that its router answers"));
     plan.run.command = words("php -c /app/azrun.ini -S 127.0.0.1:1 ${PORT}.php");
     assert_eq!(left_out(&plan), ["the router \"${PORT}.php\" of the command is known only when it starts: the app runs without the answers that are asked ahead"]);
     // An app that also misses its mail for this reason hears it in one line, and mail() is not taken out of PHP where nothing stands in for it.
@@ -125,7 +127,7 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
     assert_eq!(with_prepend(words(SERVER), &plan, &secrets), words(SERVER));
     let said = left_out(&plan);
-    assert!(said.len() == 1 && said[0].contains("write it from / on: the app runs without mail(), its start file"), "{said:?}");
+    assert!(said.len() == 1 && said[0].contains("write the whole path: the app runs without mail(), its start file"), "{said:?}");
     // A job of the same app has no router: PHP finds its start file by itself, and so does the one of the runner.
     let job = with_prepend(words("php -c /app/azrun.ini job.php"), &plan, &secrets).join(" ");
     assert!(job.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail\" -d azl.mail=1 job.php"), "{job}");
