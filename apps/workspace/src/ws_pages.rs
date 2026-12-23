@@ -426,11 +426,12 @@ fn save_name(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Opti
 fn save_address(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, cmds: &mut Vec<Cmd>) {
     let Some(PageSheet::Address { id }) = sheet else { return };
     let typed = st.drafts.address.clone();
+    let commands: Vec<String> = model.plan_page_sites(&ctx(f), id).map(|sites| sites.iter().map(|site| site.remove_command()).collect()).unwrap_or_default();
     let before = model.page(id).filter(|page| page.reports.iter().any(|report| report.live.is_some())).map(|page| page.address.clone()).unwrap_or_default();
     let result = model.set_page_address(&ctx(f), id, &typed);
     let now = model.page(id).map(|page| page.address.clone()).unwrap_or_default();
     // the servers go by the address: what they have under the old one stays until it is taken away there
-    let old = (!before.is_empty() && !before.eq_ignore_ascii_case(&now)).then(|| Words::new("azworkspace-pages-address-old").arg("host", &before));
+    let old = (!before.is_empty() && !before.eq_ignore_ascii_case(&now)).then(|| Words::new("azworkspace-pages-address-old").arg("host", &before).arg("command", commands.join("; ")));
     if done(result, |()| old.into_iter().collect(), cmds) {
         let behind = page_behind(f, st, model);
         back_to(f, behind.as_deref(), cmds);
