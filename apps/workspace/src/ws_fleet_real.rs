@@ -89,6 +89,7 @@ fn step_of(step: &Went) -> Step {
         Went::Unknown(why) => Step::Unknown(short(why)),
         Went::NoProgram => Step::NoProgram,
         Went::Skipped => Step::Skipped,
+        Went::NoList(why) => Step::NoList(short(&why.text())),
     }
 }
 

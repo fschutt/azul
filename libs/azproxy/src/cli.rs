@@ -52,6 +52,9 @@ use crate::{
     webclient::switch::Switch,
 };
 
+#[cfg(feature = "install")]
+use crate::proxylist::{AfterUpdate, Kept};
+
 /// The transport of a program that has its own way to the servers ([`Env::ssh`]). It has the rule for the key exchange itself.
 #[cfg(feature = "install")]
 #[derive(Clone)]
@@ -1460,8 +1463,8 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
 static NO_DNS: &str = "network-dns";
 
 /// The networks that `name` is in: by the files here, by the list that was signed last, and by the note of a removal that did not end. A list
-/// that could not be signed after the server was taken out still names it, and the servers that stay go by that list. A list that is damaged
-/// counts as one that names it: signing a new one says what is wrong with it.
+/// that could not be signed after the server was taken out still names it, and the servers that stay go by that list. A list that is damaged,
+/// or of another version, counts as one that names it: signing a new one says what is wrong with it.
 #[cfg(feature = "install")]
 fn still_in(home: &Home, name: &str) -> Vec<String> {
     let mut networks = machines::networks_of(home, name);
@@ -1469,7 +1472,12 @@ fn still_in(home: &Home, name: &str) -> Vec<String> {
     let left = std::fs::read_to_string(leaving_file(home, name)).unwrap_or_default();
     networks.extend(left.lines().filter(|network| known.iter().any(|one| one == network)).map(str::to_string));
     for network in known {
-        if crate::proxylist::saved(home, &network).map_or(true, |list| list.is_some_and(|list| list.members.iter().any(|member| member.name == name))) {
+        let names_it = match crate::proxylist::saved(home, &network) {
+            Ok(Kept::Nothing) => false,
+            Ok(Kept::List(list)) => list.members.iter().any(|member| member.name == name),
+            Ok(Kept::OtherForm) | Err(_) => true,
+        };
+        if names_it {
             networks.push(network);
         }
     }
@@ -1729,7 +1737,33 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
     crate::mesh::after_install(&home, &mesh_request, &installed.name, out)?;
-    let Some(network) = &mesh_request.network else { return Ok(exit::OK) };
+    let Some(network) = &mesh_request.network else {
+        // It may have another key than before, or be the last one of its network that had an older azproxy.
+        let mut status = exit::OK;
+        for name in machines::networks_of(&home, &installed.name) {
+            let done = crate::proxylist::after_update(&ssh, &home, &home.network(&name)?, env.resolve.unwrap_or(crate::mesh::system_resolve), env.now, &mut azul_crypto::rng::OsRng, err);
+            match &done {
+                AfterUpdate::Same => {}
+                AfterUpdate::Signed(published) => {
+                    say(out, &published.line())?;
+                    if !published.failed.is_empty() {
+                        status = exit::TRY_LATER;
+                    }
+                }
+                AfterUpdate::WaitsFor(servers) => say(out, &waits_for(&name, servers))?,
+                AfterUpdate::NotSigned(failure) => {
+                    status = failure.exit;
+                    let _ = writeln!(err, "azproxy: the server list of {name} was not signed: {}", failure.message);
+                }
+            }
+        }
+        return Ok(status);
+    };
+    let older = crate::proxylist::without_link(&home, &home.network(network)?)?;
+    if !older.is_empty() {
+        say(out, &waits_for(network, &older))?;
+        return Ok(exit::TRY_LATER);
+    }
     // The list first: a server that has a site and no list yet takes itself for the only one and starts an app beside its files.
     let changed = network_changed(&home, &ssh, env, network, &[], &mesh_request.dns, token.as_ref(), out, err)?;
     if crate::proxylist::undelivered(&home, network).contains(&installed.name) {
@@ -1738,6 +1772,12 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     }
     let brought = bring_sites(&home, &ssh, env, network, &installed.name, out, err)?;
     Ok(if brought == exit::OK { changed } else { brought })
+}
+
+/// The line about a network in which `servers` have an azproxy of another version.
+#[cfg(feature = "install")]
+fn waits_for(network: &str, servers: &[String]) -> String {
+    format!("the servers of {network} serve their sites and do not talk to each other until {} {} updated too\nNext: azproxy update --network {network}\n", servers.join(", "), if servers.len() == 1 { "is" } else { "are" })
 }
 
 /// Where the calls to Cloudflare go: the real API, or the loopback base that [`Env::cloudflare_api`] names.
@@ -2032,7 +2072,7 @@ fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &
     let network = home.network(name)?;
     let mut members: Vec<(String, Option<String>)> = network.members.iter().map(|member| (member.clone(), home.record(member).ok().map(|record| records::fingerprint(&record.bridge_public)))).collect();
     members.sort();
-    let signed: Vec<(String, Option<String>)> = crate::proxylist::saved(&home, name)?.map(|list| list.members.into_iter().map(|member| (member.name, Some(member.id))).collect()).unwrap_or_default();
+    let signed: Vec<(String, Option<String>)> = crate::proxylist::saved(&home, name)?.list().map(|list| list.members.into_iter().map(|member| (member.name, Some(member.id))).collect()).unwrap_or_default();
     if members == signed && crate::proxylist::undelivered(&home, name).is_empty() {
         return Ok(status);
     }
@@ -2043,7 +2083,7 @@ fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &
         say(out, &secrets_left(&home, name, &left.join(", ")))?;
     }
     let mut missing = crate::proxylist::undelivered(&home, name);
-    let unsigned = crate::proxylist::saved(&home, name)?.is_none_or(|list| !list.members.iter().map(|member| &member.name).eq(members.iter().map(|(name, _)| name)));
+    let unsigned = crate::proxylist::saved(&home, name)?.list().is_none_or(|list| !list.members.iter().map(|member| &member.name).eq(members.iter().map(|(name, _)| name)));
     if unsigned {
         missing = members.iter().map(|(name, _)| name.clone()).collect();
     }
@@ -2244,7 +2284,7 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     // A signed proxy list of a network comes the same way as a bundle of records.
     if bundle.starts_with(crate::proxylist::LIST_HEADER) {
         let taken = crate::proxylist::accept(&store, &bundle, env.now)?;
-        if let crate::proxylist::Taken::New { network, serial, .. } = &taken {
+        if let crate::proxylist::Taken::New { network, serial, .. } | crate::proxylist::Taken::InPlaceOfOther { network, serial } = &taken {
             changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::NETWORK, name: network, more: &format!("list {serial}"), ..Change::default() });
         }
         say(out, &format!("{}\n", taken.line()))?;

@@ -49,6 +49,11 @@ impl Hands for Memory {
         self.asked.push(format!("watch {name}"));
         Ok(self.watched.get(name).cloned())
     }
+
+    fn lists(&mut self, names: &[String]) -> Vec<(String, NoList)> {
+        self.asked.push(format!("lists {}", names.join(" ")));
+        self.without.clone()
+    }
 }
 
 fn names(list: &[&str]) -> Vec<String> {
