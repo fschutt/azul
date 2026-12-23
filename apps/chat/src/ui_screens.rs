@@ -88,10 +88,11 @@ fn title_of(kind: NewKind) -> &'static str {
 // ==== A new team, channel or message ====
 
 fn new_form(s: &ChatApp, app: &RefAny, form: &NewForm) -> Vec<Dom> {
+    let mut out = crate::my_name::rows(s, app);
     if form.kind == NewKind::Message {
-        return picker(s, app, form);
+        out.extend(picker(s, app, form));
+        return out;
     }
-    let mut out = Vec::new();
     // a team has text and voice channels; a loose channel is one of text
     if form.kind != NewKind::Team && s.team.is_some() {
         let kinds = [(NewKind::Channel, "azchat-kind-text"), (NewKind::Voice, "azchat-kind-voice")];
@@ -176,7 +177,7 @@ extern "C" fn on_new_name(mut data: RefAny, _info: CallbackInfo, state: TextInpu
 }
 
 /// Whether the key that is pressed is Enter.
-fn is_enter(info: &CallbackInfo) -> bool {
+pub(crate) fn is_enter(info: &CallbackInfo) -> bool {
     let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
     matches!(key, Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter))
 }
@@ -217,7 +218,9 @@ fn join_form(s: &ChatApp, app: &RefAny, link: &str) -> Vec<Dom> {
         .dom()
         .with_class("c-field")
         .with_id(ids::JOIN_FIELD);
-    vec![words("c-label", t("azchat-join-link")), div("c-input", vec![input]), answers(app, "azchat-join", ids::JOIN_RUN, Action::RunJoin)]
+    let mut out = crate::my_name::rows(s, app);
+    out.extend([words("c-label", t("azchat-join-link")), div("c-input", vec![input]), answers(app, "azchat-join", ids::JOIN_RUN, Action::RunJoin)]);
+    out
 }
 
 extern "C" fn on_join_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
