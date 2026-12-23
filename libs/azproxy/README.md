@@ -86,7 +86,7 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   index allows (the other half is for the second version of a rollout). A file of at most 1 MiB is kept; a file of more than
   16 KiB that has a br or gzip copy is kept as its copies. Every other body is read from the folder of the version at each request.
 * One table for a version: the headers of each file (the cache policy of the first `[[cache]]` that matches, `immutable` for a
-  name that carries its hash, `no-cache` for the others, then the rows of `[[header]]`), its tag, the redirects, the rewrites and the
+  name that looks like one with a hash (`azlin_sdt::hashed`; never for a page, nor for a page that stands in for a missing file), `no-cache` for the others, then the rows of `[[header]]`), its tag, the redirects, the rewrites and the
   page for a missing path are made when the version loads. A request meets the denied paths, the redirects, the rewrites that apply
   at once, the files, the rewrites that apply when no file is there, and the page for a missing path, in that order. The name of a
   file that is not there (`/app.js`) never gets the page of a rewrite that waits for a missing file: it is a 404 with `no-store`.
