@@ -254,7 +254,7 @@ fn an_app_that_runs_keeps_its_database_whatever_happens_to_the_configuration() {
     assert!(before.is_some());
     let path = rig.store.relay_dir().join("config.toml");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("browser = \"read\"", "browser = \"reads\"")).unwrap();
+    std::fs::write(&path, format!("{text}browser = \"reads\"\n")).unwrap();
     rig.look();
     let relay = rig.shared.relay().unwrap();
     assert_eq!((id(&rig), relay.visitors().is_none()), (before.clone(), true), "an unknown word closes the way of the visitors and not the one of the app");

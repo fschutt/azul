@@ -16,6 +16,20 @@ fn every_setting_survives_the_file_at_both_ends_of_its_range() {
     }
 }
 
+/// A better value of a new version has to reach every site whose owner said nothing.
+#[test]
+fn the_file_has_only_what_the_owner_has_set() {
+    let names = |config: &RelayConfig| config.to_toml().lines().map(|line| line.split(" = ").next().unwrap().to_string()).collect::<Vec<_>>();
+    let mut config = RelayConfig { address: Some("mysql://u@db.example.org:3306/blog".to_string()), engine: super::super::backend::BackendKind::MySql, ..RelayConfig::default() };
+    let own = ["site", "alias", "engine", "mode", "secret_name", "address", "who_may_write"];
+    assert_eq!(names(&config), own);
+    // The same number as the one of the program today is his word all the same, and it stays through the file.
+    let usual = config.pool_max;
+    change(&mut config, &format!("pool_max={usual}")).unwrap();
+    let config = RelayConfig::from_toml(&config.to_toml()).unwrap();
+    assert_eq!((names(&config).split_off(own.len()), config.pool_max), (vec!["pool_max".to_string()], usual));
+}
+
 #[test]
 fn one_wrong_value_changes_nothing() {
     let dir = TempDir::new("relay-settings");
