@@ -72,21 +72,32 @@ fn only_the_voices_that_agreed_are_on_the_tape_from_a_moment_after_the_yes() {
 #[test]
 fn a_wait_goes_on_after_a_gap_of_the_call() {
     let ben = vec![1_000i16; TURN];
-    let first_sound = |others: LeftOut, agreed_before: usize| {
-        let (mut tape, _turns) = Tape::new();
-        tape.set_voices(&BTreeSet::from([BEN]), others);
-        for _ in 0..agreed_before {
-            assert!(tape.turn([]));
-        }
+    let empty = |tape: &mut Tape, turns: usize| (0..turns).all(|_| tape.turn([]));
+    let first_sound = |mut tape: Tape| {
         tape.skip(100);
-        (0..200).find(|_| {
+        (0..100).find(|_| {
             assert!(tape.turn([(BEN, RATE, ben.as_slice())]));
             tape.has_sound()
         })
     };
-    assert_eq!(first_sound(LeftOut::Nobody, 10), Some(40), "the rest of the second after his yes");
-    assert_eq!(first_sound(LeftOut::Nobody, 60), Some(0), "everybody agreed long ago");
-    assert_eq!(first_sound(LeftOut::Somebody, 60), Some(HUSH as usize), "Cleo can have spoken in the gap, and is in his microphone");
+    let (mut tape, _turns) = Tape::new();
+    tape.set_voices(&BTreeSet::from([BEN]), LeftOut::Nobody);
+    assert!(empty(&mut tape, 10));
+    assert_eq!(first_sound(tape), Some(89), "the 40 turns that were left of the second after his yes, and the hush after his last word in it");
+
+    let after_a_while = |before: LeftOut, then: LeftOut, turns: usize| {
+        let (mut tape, _turns) = Tape::new();
+        tape.set_voices(&BTreeSet::from([BEN]), before);
+        assert!(empty(&mut tape, 60));
+        tape.set_voices(&BTreeSet::from([BEN]), then);
+        assert!(empty(&mut tape, turns));
+        first_sound(tape)
+    };
+    let hush = Some(HUSH as usize);
+    assert_eq!(after_a_while(LeftOut::Nobody, LeftOut::Nobody, 0), Some(0), "everybody agreed long ago");
+    assert_eq!(after_a_while(LeftOut::Somebody, LeftOut::Somebody, 0), hush, "Cleo can have spoken in the gap, and is in his microphone");
+    assert_eq!(after_a_while(LeftOut::Somebody, LeftOut::Nobody, 0), hush, "also when she left before its end");
+    assert_eq!(after_a_while(LeftOut::Somebody, LeftOut::Nobody, 60), Some(0), "she left before it");
 }
 
 #[test]

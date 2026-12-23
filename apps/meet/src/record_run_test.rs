@@ -83,8 +83,8 @@ fn the_recording_says_who_is_not_in_it_and_for_how_long() {
     let text = about("Ada", &own, Some(9_000), Some(&tape));
     let missing: Vec<_> = text["voices"].as_array().expect("everybody").iter().map(|v| v["missing_ms"].as_u64().expect("a number")).collect();
     assert_eq!(missing, [2_000, 0, 0, 2_000], "Emil until his yes and in the second after it");
-    assert_eq!(note(&text), "Not recorded: Dora and Cleo (2 s). 2 s of Emil are missing. 3 s of everybody else are missing.");
-    assert_eq!(note(&serde_json::json!({ "voices": [{ "name": "Ben", "in": [[0, 9]], "missing_ms": 0 }] })), "", "everybody is in it");
+    assert_eq!(note(&text), "Not recorded: Dora and Cleo (2 s). 2 s of Emil are missing. 3 s of everybody are missing because somebody spoke who was not recorded.");
+    assert_eq!(note(&serde_json::json!({ "voices": [{ "name": "Ben", "in": [[0, 9]], "missing_ms": 0 }], "lost_ms": 20 })), "", "everybody is in it");
 }
 
 /// The program can be killed long after the last word of anybody.

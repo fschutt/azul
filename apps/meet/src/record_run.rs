@@ -533,9 +533,11 @@ fn note(about: &serde_json::Value) -> String {
     if !nowhere.is_empty() {
         said.insert(0, t_args("azmeet-record-note-missing", &[("names", Arg::from(azul_appkit::l10n::and_list(nowhere)))]));
     }
-    for (key, silent) in [("azmeet-record-note-others", &about["left_out_ms"]), ("azmeet-record-note-lost", &about["lost_ms"])] {
-        if seconds(silent) > 0 {
-            said.push(t_args(key, &[("seconds", Arg::from(seconds(silent)))]));
+    // (a single turn that was lost is nothing anybody hears)
+    let lost = (about["lost_ms"].as_u64().unwrap_or(0) + 500) / 1_000;
+    for (key, silent) in [("azmeet-record-note-others", seconds(&about["left_out_ms"])), ("azmeet-record-note-lost", lost)] {
+        if silent > 0 {
+            said.push(t_args(key, &[("seconds", Arg::from(silent))]));
         }
     }
     said.join(" ")
@@ -686,10 +688,11 @@ pub(crate) extern "C" fn on_no(data: RefAny, _info: CallbackInfo) -> Update {
     answer(data, Answer::No)
 }
 
-/// Whether bytes of a connection that is not confirmed yet are worth keeping until it is: that a recording runs, and that it is over.
+/// Whether bytes of a connection that is not confirmed yet are worth keeping until it is: that a recording runs, what is in it of the
+/// person here from before, and that it is over.
 #[must_use]
 pub(crate) fn is_about_recording(bytes: &[u8]) -> bool {
-    matches!(decode(bytes), Some(Word::Started(_) | Word::Ended(_)))
+    matches!(decode(bytes), Some(Word::Started(_) | Word::Out(..) | Word::Ended(_)))
 }
 
 #[cfg(test)]
