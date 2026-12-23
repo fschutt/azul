@@ -28,7 +28,7 @@ schema = 1
 # They are the insets of the preset: ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs.
 # A test holds them to it.
 # `under_bars` puts the window under the status bar: the preset hides the bar and the app draws its own strip in the band.
-# The picture then keeps the band, so `crop_top` is 0. The gesture bar stays cropped.
+# The picture then keeps both bands: the app has its last row in the band of the gesture bar, and a crop would cut it.
 #
 # `quality` is the lossy WebP quality. `max_bytes` is the budget of one picture.
 [platform.mobile]
@@ -38,7 +38,7 @@ scale = 2
 preset = "pixel8"
 under_bars = true
 crop_top = 0
-crop_bottom = 24
+crop_bottom = 0
 quality = 75
 max_bytes = 100000
 
@@ -132,6 +132,7 @@ alt = "A trip plan with the outline and the styles in the sidebar and the first 
 platform = "desktop"
 name = "Home"
 key = "home"
+strip = false
 alt = "The Home tab of the ribbon above the trip plan."
 steps = [
   { op = "click", text = "HOME", text_de = "START" },
@@ -261,6 +262,7 @@ alt = "A budget workbook with the sheets in the sidebar and the first tab above 
 platform = "desktop"
 name = "Home"
 key = "home"
+strip = false
 alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
 steps = [
   { op = "click", text = "HOME", text_de = "START" },
@@ -303,6 +305,8 @@ key = "styles"
 alt = "The Home tab with the cell styles as chips, and every style in the drawer at the right."
 steps = [
   { op = "click", text = "HOME", text_de = "START" },
+  # beside the open sidebar the group is one button: the chips need the width
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
   # "All styles": the last place of the chips, under the fourth column
   { op = "click", selector = "#__azsheets_style-chips > div:nth-child(4) > button:nth-child(2)" },
 ]
@@ -848,6 +852,8 @@ platform = "desktop"
 name = "Notes"
 key = "notes"
 alt = "A room with the key sentences of the call written at its side, under the button Write notes."
+# No model fits into this little memory, so the key sentences are written, as on a computer with no model.
+env = { AZLIN_AI_FREE_MB = "256" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
 steps = [
   { op = "azmeet_load_sample" },

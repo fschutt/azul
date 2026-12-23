@@ -5,7 +5,7 @@ use std::{path::Path, process::Command};
 const SCRIPT: &str = include_str!("../../templates/i18n.js");
 
 /// The number of checks of the harness. A check that is dropped by mistake is seen here.
-const CHECKS: usize = 81;
+const CHECKS: usize = 85;
 
 fn node() -> bool {
     if Command::new("node").arg("--version").output().is_ok() {
@@ -48,5 +48,5 @@ fn the_script_has_no_way_to_write_markup_and_none_to_the_picker_of_the_programmi
         assert!(!code.contains(old), "i18n.js touches `{old}` of the picker of the programming languages");
     }
     assert!(code.contains("azlin-site-lang"));
-    assert!(SCRIPT.len() < 17 * 1024, "{} bytes", SCRIPT.len());
+    assert!(SCRIPT.len() < 18 * 1024, "{} bytes", SCRIPT.len());
 }

@@ -154,7 +154,7 @@ fn tile_card(app: &RefAny, tile: &Tile) -> Dom {
         CARD,
         vec![
             pieces::block("font-weight: bold;", pieces::text(name.as_str())),
-            pieces::flex_row("gap: 8px; min-width: 0px;", vec![if tile.empty() { grey_dot() } else { dot(tile.level) }, pieces::block("font-size: 17px; flex: 1 1 0px; min-width: 0px;", pieces::text(words))]),
+            pieces::flex_row("gap: 8px; min-width: 0px; align-self: stretch;", vec![if tile.empty() { grey_dot() } else { dot(tile.level) }, pieces::block("font-size: 17px; flex: 1 1 0px; min-width: 0px;", pieces::text(words))]),
             button(app, "azworkspace-tile-open", &format!("{id}-open"), Act::Open(tile.section)),
         ],
     )

@@ -236,9 +236,9 @@ class Data(unittest.TestCase):
         navigation = float(__import__("re").search(r"const ANDROID_NAVIGATION: f32 = ([0-9.]+);", source).group(1))
         mobile = ss.load()["platform"]["mobile"]
         self.assertEqual(mobile["preset"], "pixel8")
-        # A picture under the bars keeps the band of the status bar: the app draws its own strip there.
-        top = 0 if mobile.get("under_bars") else status
-        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (top, navigation))
+        # A picture under the bars keeps both bands: the app draws its own strip at the top and its last row at the foot.
+        bands = (0, 0) if mobile.get("under_bars") else (status, navigation)
+        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), bands)
 
     def test_under_bars_goes_to_the_preset_step_and_only_when_it_is_asked_for(self):
         m = small(broken('preset = "pixel8"\ncrop_top = 6', 'preset = "pixel8"\nunder_bars = true\ncrop_top = 0'))
@@ -464,6 +464,8 @@ class StandInService(unittest.TestCase):
         self.assertEqual(out[0]["args"], ["--worker", "http://127.0.0.1:9", "--name", "Alex"])
         self.assertEqual(out[1]["args"], ["--sample"])
         self.assertEqual(plan[0]["args"][1], "{service}")
+        self.assertEqual(out[0]["env"], {"AZ_E2E_ALLOW_HTTP": "http://127.0.0.1:*"}, "a scripted run answers no other request")
+        self.assertEqual(out[1]["env"], {})
 
 
 class DataFolder(unittest.TestCase):
@@ -665,12 +667,13 @@ class Scenarios(unittest.TestCase):
             "dpi": 192,
             "app_state": {"place": "home", "entries": [{"name": "fake.txt"}]},
         })
-        # a phone scene sets the preset (the window's environment) over the state, then settles; the picture is the only other step
+        # a phone scene sets the preset (the window's environment) over the state, then settles; a moment for what the state asks for in the background, and the picture
         self.assertEqual(scenario["steps"], [
             {"op": "set_display_preset", "preset": "pixel8"},
             {"op": "wait_frame"},
             {"op": "wait_frame"},
             {"op": "wait_settled", "timeout_ms": 3000},
+            {"op": "wait", "ms": 1500, "real": True},
             {"op": "take_screenshot"},
         ])
 
@@ -680,7 +683,7 @@ class Scenarios(unittest.TestCase):
         app = m["app"][0]
         scenario = ss.scenario(m, app, app["scene"][1])[0]
         self.assertEqual(scenario["setup"]["app_state"], {"place": "home"})
-        self.assertEqual(scenario["steps"], [{"op": "take_screenshot"}])
+        self.assertEqual([s["op"] for s in scenario["steps"]], ["wait", "take_screenshot"])
 
     def test_an_app_state_scene_can_name_a_json_file_of_the_repository(self):
         text = SMALL.replace(

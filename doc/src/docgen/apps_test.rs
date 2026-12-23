@@ -298,7 +298,7 @@ fn the_app_hero_uses_the_first_real_mobile_and_desktop_screens_with_their_own_me
     assert!(html.starts_with("<figure class=\"hero-devices hero-devices-pair\">\n"), "{html}");
     assert_eq!(html.matches("<img class=\"hero-devices-img ").count(), 2, "{html}");
     assert!(html.contains(
-        "<img class=\"hero-devices-img hero-devices-img-mobile\" src=\"/apps/review/mobile-1.webp\" alt=\"Notes on a phone\" width=\"412\" height=\"891\" loading=\"eager\" decoding=\"async\">"
+        "<img class=\"hero-devices-img hero-devices-img-mobile\" src=\"/apps/review/mobile-1.webp\" alt=\"Notes on a phone\" width=\"412\" height=\"915\" loading=\"eager\" decoding=\"async\">"
     ), "{html}");
     assert!(html.contains(
         "<img class=\"hero-devices-img hero-devices-img-desktop\" src=\"/apps/review/desktop-1.webp\" alt=\"A chart on a desktop\" width=\"1280\" height=\"800\" loading=\"eager\" fetchpriority=\"high\" decoding=\"async\">"
@@ -622,7 +622,7 @@ fn the_docs_page_renders_shot_markers_with_real_screens_or_placeholders() {
     );
     assert!(
         with_screens.contains(
-            "<figure class=\"pd-figure\"><img src=\"/apps/review/mobile-1.webp\" alt=\"notes on a mobile\" width=\"412\" height=\"891\" loading=\"lazy\"></figure>"
+            "<figure class=\"pd-figure\"><img src=\"/apps/review/mobile-1.webp\" alt=\"notes on a mobile\" width=\"412\" height=\"915\" loading=\"lazy\"></figure>"
         ),
         "{with_screens}"
     );
@@ -637,7 +637,7 @@ fn the_docs_page_renders_shot_markers_with_real_screens_or_placeholders() {
     );
     assert!(
         without_screens.contains(
-            "<figure class=\"pd-figure\"><img src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\" loading=\"lazy\"></figure>"
+            "<figure class=\"pd-figure\"><img src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"915\" loading=\"lazy\"></figure>"
         ),
         "{without_screens}"
     );
@@ -756,7 +756,7 @@ fn a_scene_with_no_picture_uses_a_properly_sized_placeholder() {
     let c = copy_with_sections();
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &[], Some(&c));
     assert!(html.contains("First feature") && html.contains("/apps/placeholder-desktop.svg"), "{html}");
-    assert!(html.contains("/apps/placeholder-mobile.svg") && html.contains("width=\"412\" height=\"891\""), "{html}");
+    assert!(html.contains("/apps/placeholder-mobile.svg") && html.contains("width=\"412\" height=\"915\""), "{html}");
 }
 // ---- the system of the visitor ------------------------------------------------------------------
 
