@@ -213,7 +213,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-pause"
+        "selector": "#workspace-page-remove"
       },
       {
         "op": "assert_exists",
@@ -377,7 +377,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-pause"
+        "selector": "#workspace-page-remove"
       },
       {
         "op": "find_node_by_text",
