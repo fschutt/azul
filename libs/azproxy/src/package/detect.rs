@@ -11,10 +11,10 @@
 use serde_json::Value as Json;
 
 use super::{
-    frameworks::{self, under},
+    frameworks,
     phpscan::{self, Base},
     recognise::{recognise, Recognised, Why},
-    walk::{self, Tree},
+    walk::{self, under, Tree},
 };
 
 /// The kind of a site.

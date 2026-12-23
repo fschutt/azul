@@ -1,5 +1,5 @@
 use super::*;
-use crate::package::walk::{tests::fixture, walk, LOOK_WALK};
+use crate::treewalk::{tests::fixture, walk, LOOK_WALK};
 
 fn of(files: &[(&str, &str)]) -> Recognised {
     let dir = fixture("pkg-recognise", files);
@@ -119,7 +119,7 @@ fn none_says_why() {
     assert_eq!(of(&[("index.html", "---\ntitle: x\n---\n")]), Recognised::None(Why::Template("index.html".to_string())));
     assert_eq!(of(&[("index.html", "<p>{{ page.title }}")]), Recognised::None(Why::Template("index.html".to_string())));
     let dir = fixture("pkg-recognise-cap", &[("a", "x"), ("b", "x"), ("c", "x")]);
-    let tree = walk(dir.path(), crate::package::walk::WalkLimits { max_files: 2, ..LOOK_WALK }).unwrap();
+    let tree = walk(dir.path(), crate::treewalk::WalkLimits { max_files: 2, ..LOOK_WALK }).unwrap();
     assert_eq!(recognise(&tree), Recognised::None(Why::TooMany));
 }
 

@@ -28,7 +28,6 @@ pub mod phpscan;
 pub mod places;
 pub mod project;
 pub mod propose;
-pub mod recognise;
 pub mod report;
 pub mod review;
 pub mod rewrite;
@@ -42,6 +41,8 @@ pub mod split;
 pub mod values;
 pub mod walk;
 pub mod workflow;
+
+pub use azlin_sdt::recognise;
 
 use std::{
     fs,
