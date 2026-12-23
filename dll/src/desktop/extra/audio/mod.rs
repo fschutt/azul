@@ -142,6 +142,27 @@ fn say_gone(what: &str, name: &str) {
     crate::plog_warn!("[audio] the {what} {name:?} is not there: the system's own is used");
 }
 
+/// Opens the chosen device, and the system's own where none is chosen, it is gone, or it does not open.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn chosen_or_own<D, T, E: core::fmt::Display>(
+    what: &str,
+    name: &str,
+    chosen: Option<D>,
+    own: impl FnOnce() -> Option<D>,
+    none: E,
+    open: impl Fn(D) -> Result<T, E>,
+) -> Result<T, E> {
+    match chosen {
+        Some(device) => match open(device) {
+            Ok(opened) => return Ok(opened),
+            Err(why) => crate::plog_warn!("[audio] the {what} {name:?} does not open ({why}): the system's own is used"),
+        },
+        None if !name.is_empty() => say_gone(what, name),
+        None => {}
+    }
+    own().map_or(Err(none), open)
+}
+
 /// This build's output device for `config`, the one called `device` (empty,
 /// or gone: the system's own), or a readable reason there is
 /// none (no device, no backend, or the device refuses the format).

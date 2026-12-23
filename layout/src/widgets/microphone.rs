@@ -11,8 +11,8 @@
 //! `Capability::Microphone`.
 //!
 //! The worker reads the platform capture backend the dll registers
-//! (AVAudioEngine / ALSA / cpal / AAudio); without one, or when it fails to
-//! open, it feeds a 440 Hz **test tone**. A headless / e2e run never opens the
+//! (AVAudioEngine / ALSA / cpal / AAudio); a build without one feeds a 440 Hz
+//! **test tone**, and a microphone that does not open gives no sound. A headless / e2e run never opens the
 //! real microphone: it gets the tone if it asked for a synthetic microphone,
 //! else nothing (`capture_common::mic_backend`, `request::mock::device`).
 
@@ -265,14 +265,16 @@ extern "C" fn mic_on_after_mount(mut data: RefAny, mut info: CallbackInfo) -> Up
 }
 
 /// Background worker: reads the microphone backend (the platform's, or a
-/// headless run's stand-in - `capture_common::mic_backend`), else the 440 Hz
-/// test tone, in chunks until the widget unmounts or the source ends.
+/// headless run's stand-in - `capture_common::mic_backend`), in a build without
+/// one the 440 Hz test tone, in chunks until the widget unmounts or the source ends.
 extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadReceiver) {
     let (rate, channels, device) = init
         .downcast_ref::<MicThreadInit>()
         .map_or((48_000, 1, AzString::from_const_str("")), |i| (i.sample_rate, i.channels, i.device.clone()));
 
-    let (source, handle) = open_mic(rate, channels, device.as_str());
+    let Some((source, handle)) = open_mic(mic_backend(), rate, channels, device.as_str()) else {
+        return;
+    };
     let mut buf: Vec<f32> = Vec::new();
     loop {
         // See `capture_common::terminate_requested`: a device read is not
@@ -300,39 +302,26 @@ extern "C" fn mic_worker(mut init: RefAny, mut sender: ThreadSender, mut recv: T
     (source.close)(handle);
 }
 
-/// Opens the microphone backend; where none is registered, or it fails to
-/// open, the 440 Hz test tone (`capture_common::test_tone_vtable`), announced
-/// once.
-fn open_mic(rate: u32, channels: u16, device: &str) -> (AudioCaptureVTable, u64) {
-    let backend = mic_backend();
+/// Opens the microphone backend; where none is registered, the 440 Hz test tone (`capture_common::test_tone_vtable`), announced once.
+/// `None`: there is a backend and its microphone does not open. A tone in its place would go to everybody in a call.
+fn open_mic(backend: Option<AudioCaptureVTable>, rate: u32, channels: u16, device: &str) -> Option<(AudioCaptureVTable, u64)> {
+    static TEST_TONE_ANNOUNCE: std::sync::Once = std::sync::Once::new();
     if let Some(backend) = backend {
         let handle = (backend.open)(rate, channels, device);
-        if handle != 0 {
-            return (backend, handle);
+        if handle == 0 {
+            eprintln!("[azul][microphone] the microphone does not open (missing, busy, refused, or libasound unavailable - see the lines above): no sound is captured");
+            return None;
         }
+        return Some((backend, handle));
     }
-
-    // Reaching here means a MicrophoneWidget is live and about to feed a
-    // synthetic 440 Hz TEST TONE instead of the microphone — the most
-    // misleading fallback in the tree if unannounced. Say why, once.
-    static TEST_TONE_ANNOUNCE: std::sync::Once = std::sync::Once::new();
-    let have_backend = backend.is_some();
     TEST_TONE_ANNOUNCE.call_once(|| {
-        if have_backend {
-            eprintln!(
-                "[azul][microphone] the platform microphone backend failed to open (device \
-                 missing/busy or libasound unavailable — see lines above) — feeding a \
-                 synthetic 440 Hz TEST TONE instead of the microphone"
-            );
-        } else {
-            eprintln!(
-                "[azul][microphone] no microphone backend is registered in this build/OS — \
-                 feeding a synthetic 440 Hz TEST TONE instead of the microphone"
-            );
-        }
+        eprintln!(
+            "[azul][microphone] no microphone backend is registered in this build/OS — \
+             feeding a synthetic 440 Hz TEST TONE instead of the microphone"
+        );
     });
     let tone = test_tone_vtable();
-    (tone, (tone.open)(rate, channels, device))
+    Some((tone, (tone.open)(rate, channels, device)))
 }
 
 /// Writeback (main thread): hand the captured frame to the user's `on_frame`
@@ -1045,6 +1034,25 @@ mod autotest_generated {
         for pair in samples.as_chunks::<2>().0 {
             assert_eq!(pair[0], pair[1], "both channels carry the same mono tone");
         }
+    }
+
+    #[test]
+    fn a_microphone_that_does_not_open_gives_nothing_and_no_test_tone() {
+        fn asked() -> &'static std::sync::Mutex<String> {
+            static ASKED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            &ASKED
+        }
+        fn refuses(_: u32, _: u16, device: &str) -> u64 {
+            *asked().lock().expect("no panic under it") = String::from(device);
+            0
+        }
+        let refusing = AudioCaptureVTable { open: refuses, ..test_tone_vtable() };
+        assert!(open_mic(Some(refusing), 8_000, 1, "Desk microphone").is_none());
+        assert_eq!(*asked().lock().expect("no panic under it"), "Desk microphone", "the chosen name reaches the backend");
+
+        let (tone, handle) = open_mic(None, 8_000, 1, "").expect("a build without a backend has the tone");
+        assert_ne!(handle, 0);
+        (tone.close)(handle);
     }
 
     #[test]
