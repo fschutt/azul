@@ -105,6 +105,15 @@ test("a refusal is red with the words of azproxy, and nothing is written", async
   assert.deepEqual([outputs, comments.length], ["", 0]);
 });
 
+test("a version that a server does not have is red with the name of the server, and the link is there", async () => {
+  const servers = [{ server: "203.0.113.7", state: "done", did: "preview" }, { server: "203.0.113.8", state: "not-reached", why: "server-unreachable", text: "nothing answers there" }];
+  const { code, out, outputs } = await step({ ...PREVIEW, end: "not-known", exit: 75, servers }, {}, 75);
+  assert.equal(code, 75);
+  assert.ok(out.includes("::error::Not every server of docs.example.org has version 14. 203.0.113.8: nothing answers there"), out);
+  assert.match(outputs, /did=preview\nversion=14\nlink=https/);
+  assert.equal(comments.length, 1);
+});
+
 test("an answer that is none is red", async () => {
   for (const answer of ["", "hello", "[]", "null", JSON.stringify({ ...PREVIEW, did: "x\ny" }), JSON.stringify({ ...PREVIEW, link: "https://docs.example.org/?azp-preview=0a\nversion=99" })]) {
     const { code, outputs } = await step(answer);

@@ -403,6 +403,42 @@ impl Done {
             Done::Same => "same",
         }
     }
+
+    /// `None` for a word that this program does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Done> {
+        [Done::Live, Done::Preview, Done::Waits, Done::Same].into_iter().find(|done| done.word() == word)
+    }
+}
+
+/// Whether the server of an upload answers with what became of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Now,
+    /// It makes the pages of the version and then answers with it.
+    Prepares,
+    /// It did not answer with it within the wait.
+    Soon,
+    /// No server runs for the site.
+    NoServer,
+}
+
+impl Shown {
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Shown::Now => "now",
+            Shown::Prepares => "prepares",
+            Shown::Soon => "soon",
+            Shown::NoServer => "no-server",
+        }
+    }
+
+    /// `None` for a word that this program does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Shown> {
+        [Shown::Now, Shown::Prepares, Shown::Soon, Shown::NoServer].into_iter().find(|shown| shown.word() == word)
+    }
 }
 
 fn write_ticket(site: &Store, signed: &Signed) -> Result<PathBuf, Failure> {

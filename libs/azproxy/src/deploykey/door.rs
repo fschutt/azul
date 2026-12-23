@@ -39,7 +39,7 @@ use serde_json::{json, Value};
 
 use super::{
     list,
-    take::{self, Done, Use, NUMBER_ROOM},
+    take::{self, Done, Shown, Use, NUMBER_ROOM},
     ticket::{self, Do, Signed, FRESH_SECONDS},
 };
 use crate::{
@@ -442,13 +442,14 @@ impl Upload<'_> {
         // "live" is said once the server answers with it.
         let answers = match done {
             Done::Live => match serving::wait_for(self.site, version, Duration::from_secs(serving::WAIT_SECONDS)) {
-                serving::Taken::Prepares => "prepares",
-                serving::Taken::NotYet => "soon",
-                _ => "now",
+                serving::Taken::Answers => Shown::Now,
+                serving::Taken::Prepares => Shown::Prepares,
+                serving::Taken::NotYet => Shown::Soon,
+                serving::Taken::NoServer => Shown::NoServer,
             },
-            _ => "now",
+            Done::Preview | Done::Waits | Done::Same => Shown::Now,
         };
-        json!({"v": 1, "did": done.word(), "version": version, "answers": answers, "next": next.max(version.saturating_add(1))})
+        json!({"v": 1, "did": done.word(), "version": version, "answers": answers.word(), "next": next.max(version.saturating_add(1))})
     }
 }
 

@@ -248,7 +248,8 @@ fn the_certificate_is_checked_for_the_name_of_the_site_whatever_address_is_asked
         sent
     };
     let sent = run(&good, &good).unwrap();
-    assert_eq!((sent.did.as_str(), sent.version, live_on(&bed.site)), ("live", 2, 2));
+    assert!(sent.servers.all_done().is_some(), "{:?}", sent.servers);
+    assert_eq!((sent.did, sent.version, live_on(&bed.site)), (Done::Live, 2, 2));
     // The certificate of another name, and one of an authority that nobody trusts.
     assert_eq!(run(&other, &other).unwrap_err().code, "deploy-connection");
     assert_eq!(run(&good, &pki::make(&[HOST], pki::LONG, 40)).unwrap_err().code, "deploy-connection");
@@ -268,7 +269,7 @@ fn one_server_that_was_taken_over_decides_nothing_wherever_it_stands() {
             answers.insert(at, lie);
             let agreed = agree(said(&answers)).unwrap();
             assert_eq!((agreed.may, agreed.next, agreed.site_id, agreed.servers.len()), (May::Live, 8, [1; 16], 2), "{lie:?} at {at}");
-            assert_eq!(agreed.odd.iter().map(|(at, no)| (at.address.ip().to_string(), no.code.as_str())).collect::<Vec<_>>(), [(format!("203.0.113.{at}"), ODD)]);
+            assert_eq!(agreed.odd.iter().map(|(at, no)| (at.address.ip().to_string(), no.code())).collect::<Vec<_>>(), [(format!("203.0.113.{at}"), ODD)]);
         }
     }
     // One of two: nobody can say which one it is, and the job ends with words.
@@ -282,11 +283,54 @@ fn one_server_that_was_taken_over_decides_nothing_wherever_it_stands() {
 
 #[test]
 fn what_became_of_a_version_is_the_word_of_most_servers() {
-    assert_eq!(done_by_most(&["same", "live"]).as_deref(), Some("live"), "one had it from the other already");
-    assert_eq!(done_by_most(&["preview", "live", "live"]).as_deref(), Some("live"));
-    assert_eq!(done_by_most(&["preview", "live"]), None);
-    assert_eq!(did_of(&json!({"did": "waits"})).as_deref(), Ok("waits"));
-    assert_eq!(did_of(&json!({"did": "\u{1b}[2J"})).unwrap_err().code, "deploy-answer");
+    assert_eq!(done_by_most(&[Done::Same, Done::Live]), Some(Done::Live), "one had it from the other already");
+    assert_eq!(done_by_most(&[Done::Preview, Done::Live, Done::Live]), Some(Done::Live));
+    assert_eq!(done_by_most(&[Done::Preview, Done::Live]), None);
+}
+
+#[test]
+fn a_version_is_live_on_a_server_only_when_its_answer_says_so() {
+    let row = |did: Value, answers: Value| row_of(&json!({"v": 1, "did": did, "version": 3, "answers": answers}));
+    assert_eq!(row(json!("waits"), json!("now")), outcome::Answer::Done(Done::Waits));
+    for (answers, end) in [("now", outcome::End::Done), ("prepares", outcome::End::NotKnown), ("soon", outcome::End::NotKnown), ("no-server", outcome::End::NotDone), ("later", outcome::End::NotKnown)] {
+        let row = row(json!("live"), json!(answers));
+        assert_eq!((row.end(), did(&row)), (end, Some(Done::Live)), "{answers}");
+    }
+    // An answer without the word, and a word of another version, were "live" once.
+    for did in [Value::Null, json!("gone"), json!("\u{1b}[2J")] {
+        assert!(matches!(row(did, json!("now")), outcome::Answer::NotKnown(_)));
+    }
+}
+
+/// The job is green only when every server of the site has the version.
+#[test]
+fn a_job_ends_red_when_a_server_refused_or_did_not_answer_and_names_it() {
+    let bed = Bed::new();
+    let stranger = Bed::new();
+    let secret = bed.key("GitHub", May::Live).to_text().to_string();
+    let docs = folder(&bed, "<h1>one</h1>");
+    let docs = docs.to_str().unwrap();
+    served(&[&bed.proxy, &stranger.proxy], &|addresses| {
+        let good = format!("http://{}", addresses[0]);
+        // One that does not take the key, and one where nobody is.
+        for (other, state, status, front) in [(format!("http://{}", addresses[1]), "refused", 1, "<h1>one</h1>"), ("http://127.0.0.1:9".to_string(), "not-reached", 75, "<h1>two</h1>")] {
+            folder(&bed, front);
+            let line = ["deploy", docs, "--key-env", "KEY", "--at", &good, "--at", &other];
+            let (code, out, err) = azproxy(&bed, &line, &[("KEY", &secret)]);
+            assert_eq!(code, status, "{out}{err}");
+            assert!(out.contains("is live on") && out.contains("NOT on"), "{out}");
+            let json: Vec<&str> = line.into_iter().chain(["--json"]).collect();
+            let (code, out, err) = azproxy(&bed, &json, &[("KEY", &secret)]);
+            let said: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+            assert_eq!((code, said["exit"].as_i64(), said["did"].as_str()), (status, Some(i64::from(status)), Some("live")), "{out}{err}");
+            let mut states: Vec<&str> = said["servers"].as_array().unwrap().iter().filter_map(|row| row["state"].as_str()).collect();
+            states.sort_unstable();
+            let mut want = ["done", state];
+            want.sort_unstable();
+            assert_eq!(states, want, "{out}");
+        }
+    });
+    assert_eq!(live_on(&stranger.site), 1);
 }
 
 #[test]

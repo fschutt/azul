@@ -34,6 +34,8 @@ function read(output) {
     link: like(said.link, /^https:\/\/[a-z0-9.-]+\/\?azp-preview=[0-9a-f]+$/),
     until: Number.isSafeInteger(said.until) ? new Date(said.until * 1000).toISOString().slice(0, 10) : "",
     error: said.error ? `${said.message ?? "azproxy failed"} (${said.error})` : "",
+    // The servers of the site that do not have the version, or of which it is not known.
+    without: Array.isArray(said.servers) ? said.servers.filter((row) => row?.state !== "done").map((row) => `${row?.server}: ${row?.text ?? row?.left?.[0]?.text ?? row?.state}`) : [],
   };
 }
 
@@ -106,7 +108,8 @@ const run = spawnSync("azproxy", args, { env: forProgram, encoding: "utf8", stdi
 if (run.error) fail(`azproxy did not run: ${run.error.message}`, 1);
 process.stdout.write(plain(run.stderr));
 const said = read(run.stdout);
-if (run.status !== 0) fail(said?.error || `azproxy ended with ${run.status}`, run.status || 1);
+// With a version the deploy reached some of the servers: the link and the outputs are given, and the step is red all the same.
+if (run.status !== 0 && (!said?.did || said.error)) fail(said?.error || `azproxy ended with ${run.status}`, run.status || 1);
 if (!said?.did || !said.version || !said.site || (said.did === "preview" && !said.link)) fail("azproxy gave an answer that this action does not know", 1);
 if (said.did === "same") said.did = "live";
 
@@ -117,3 +120,4 @@ if (env.DEPLOY_COMMENT === "true" && env.DEPLOY_PULL && env.DEPLOY_TOKEN) {
   // The version is on the servers: a comment that cannot be written does not make the job red.
   await comment(said).catch((error) => warn(`The pull request got no comment: ${error.message}. On GitHub the job needs "permissions: contents: read, pull-requests: write".`));
 }
+if (run.status !== 0) fail(`Not every server of ${said.site} has version ${said.version}. ${said.without.join("; ")}`, run.status || 1);
