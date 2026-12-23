@@ -563,7 +563,7 @@ fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
     use std::sync::atomic::Ordering::SeqCst;
     let bed = bed();
     let slow: Vec<String> = (0..6).map(|n| format!("SELECT SLOW FROM wp_x WHERE id = {n}")).collect();
-    let running = open_as_ann(&bed, "a1");
+    let running = open_as_ann(&bed, "a1", "/page");
     let mut app = bed.app("azl.a1");
     app.query("SET NAMES utf8mb4", 1);
     slow.iter().for_each(|text| drop(app.query(text, 5)));
@@ -571,7 +571,7 @@ fn a_visitor_gets_a_connection_while_a_person_opens_a_page() {
     thread::sleep(Duration::from_millis(150));
     drop(running);
     bed.db.slow.store(4_000, SeqCst);
-    let _running = open_as_ann(&bed, "b2");
+    let _running = open_as_ann(&bed, "b2", "/page");
     let mut own = bed.app("azl.b2");
     own.query("SET NAMES utf8mb4", 1);
     own.query("SELECT a FROM wp_y", 5);
@@ -631,7 +631,7 @@ fn an_app_that_lost_its_database_signs_in_again_only_when_it_is_back() {
     static CART: &str = "SELECT session_value FROM wp_woocommerce_sessions WHERE session_key = 't_1'";
     let bed = bed();
     let person = "0a1b2c3d4e5f60718293";
-    let _ann = open_as_ann(&bed, person);
+    let _ann = open_as_ann(&bed, person, "/page");
     for name in [super::super::front::VISITOR, person] {
         let user = format!("{APP_USER}.{name}");
         let mut app = bed.app(&user);
