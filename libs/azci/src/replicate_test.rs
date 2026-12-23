@@ -1316,7 +1316,11 @@ fn a_cached_build_that_left_the_list_makes_room_for_the_one_that_took_its_place(
     // a machine without the store says what is wrong with the build that it has
     let alone = Setup { own: None, master: None, cache: setup.cache.clone(), scratch: setup.scratch.clone() };
     let why = bring(&alone, &guard).unwrap_err();
-    assert_eq!(why, "greet 1 (wasm32-wasix): the signed list (serial 5) lacks this tool: refused before the download");
+    let refused = "greet 1 (wasm32-wasix): the signed list (serial 5) lacks this tool: refused before the download";
+    assert_eq!(why, refused);
+    let offline = Setup { own: None, master: Some(Location::Web("http://127.0.0.1:1/v1".to_string())), cache: setup.cache.clone(), scratch: setup.scratch.clone() };
+    let why = bring(&offline, &guard).unwrap_err();
+    assert!(why.starts_with(&format!("{refused}. The tool store has another build, and it did not answer: ")), "{why}");
     assert_eq!(bring(&setup, &guard).unwrap(), "2");
     // and from then on it needs the store no more
     assert_eq!(bring(&alone, &guard).unwrap(), "2");
