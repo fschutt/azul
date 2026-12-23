@@ -15,9 +15,16 @@ publish = false
 name = "azlin_mesh"
 path = "src/lib.rs"
 
+[features]
+default = []
+# `open`: the link for programs that work with tokio (azci, the storage server).
+tokio = ["dep:tokio", "dep:tokio-rustls"]
+
 [dependencies]
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "time", "rt"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, optional = true }
 
 [dev-dependencies]
 azlin-tls = { path = "../tls" }

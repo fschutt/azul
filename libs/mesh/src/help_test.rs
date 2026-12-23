@@ -24,7 +24,7 @@ pub fn keys() -> (VerifyKeys, SigningKeys) {
 
 /// An id that belongs to no keys.
 pub fn id(number: u8) -> Id {
-    Id::parse(&format!("{number:02x}").repeat(32)).unwrap()
+    Id::parse(&format!("{number:02x}").repeat(48)).unwrap()
 }
 
 pub fn server(name: &str, id: Id) -> Server {

@@ -1,9 +1,18 @@
 //! The network between the servers of one owner: azproxy, azci and the storage server use this one.
 //!
-//! - [`list`]: which servers are in it, signed by the owner. Text in, a decision out: no file, no socket, no clock.
-//! - [`kept`]: that list as a file, changed by one program at a time.
+//! What decides something knows no socket and no clock:
+//! - [`list`]: which servers are in it, signed by the owner. Text in, a decision out.
 //! - [`proof`]: how a server proves on a connection which one it is. Bytes in, bytes out.
-//! - [`link`]: a connection between two servers over TCP, for programs that work with threads.
+//! - [`standing`]: whether another server is up, from its answers and failures.
+//! - [`tell`]: the changes of each server by number, so that nobody misses one.
+//! - [`files`]: large files in pieces, each with its digest, from every server that has some.
+//!
+//! What is made of it:
+//! - [`kept`]: the list as a file, changed by one program at a time.
+//! - [`me`]: this server with its keys, and whom it lets in.
+//! - [`link`]: a connection between two servers over TCP, for programs that work with threads; `open` is the same for tokio (feature `tokio`).
+//! - [`peer`]: another server with its links; a question to it and its answer.
+//! - [`net`]: all servers of a network as its list names them now, and the questions that the crate answers itself.
 //!
 //! **What a member can do.** A server of the list is trusted with what the program gives to members, and with nothing else here: it cannot
 //! change the list, bring back an older one, speak for another server, or pass the proof of another server on. It can hold a newer
@@ -16,46 +25,59 @@
 use std::fmt;
 
 use azul_crypto::{
-    hash::{hash_role, HashRole},
+    hash::{hash_parts, HashRole},
     registry::SUITE_STRONG_1024,
     sig::VerifyKeys,
     SuiteId,
 };
 
+pub mod files;
 pub mod kept;
 pub mod link;
 pub mod list;
+pub mod me;
+pub mod net;
+#[cfg(feature = "tokio")]
+pub mod open;
+pub mod peer;
 pub mod proof;
+pub mod record;
+pub mod standing;
+pub mod tell;
+
+pub use me::{Me, Members};
 
 /// The suite of every signature here: a classical and a post-quantum one, and both must verify.
 pub const SUITE: SuiteId = SUITE_STRONG_1024;
 
-/// Which server: the hash of its public signing keys. Whoever has the id can check the keys, so the list needs no more than this.
+/// The digest of something, whole and not cut: SHA-384.
+pub type Digest = [u8; 48];
+
+/// The digest of `data` for one use; no two uses have the same `label`.
+pub(crate) fn digest(label: &str, data: &[u8]) -> Digest {
+    let whole = hash_parts(HashRole::Content.alg(), &[label.as_bytes(), &[0], data]);
+    std::array::from_fn(|at| whole.bytes.get(at).copied().unwrap_or(0))
+}
+
+/// Which server: the digest of its public signing keys. Whoever has the id can check the keys, so the list needs no more than this.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Id([u8; 32]);
+pub struct Id(Digest);
 
 impl Id {
     #[must_use]
     pub fn of(keys: &VerifyKeys) -> Id {
-        let mut data = b"azlin-mesh-id-1\0".to_vec();
-        data.extend_from_slice(&keys.to_bytes());
-        let digest = hash_role(HashRole::Id, &data);
-        let mut id = [0u8; 32];
-        for (to, from) in id.iter_mut().zip(&digest.bytes) {
-            *to = *from;
-        }
-        Id(id)
+        Id(digest("azlin-mesh-id-1", &keys.to_bytes()))
     }
 
     #[must_use]
-    pub const fn bytes(&self) -> &[u8; 32] {
+    pub const fn bytes(&self) -> &Digest {
         &self.0
     }
 
-    /// Reads 64 hexadecimal digits in lower case, the one way an id is written.
+    /// Reads 96 hexadecimal digits in lower case, the one way an id is written.
     #[must_use]
     pub fn parse(text: &str) -> Option<Id> {
-        <[u8; 32]>::try_from(unhex(text)?).ok().map(Id)
+        Digest::try_from(unhex(text)?).ok().map(Id)
     }
 }
 

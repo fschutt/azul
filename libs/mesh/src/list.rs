@@ -6,17 +6,22 @@
 //! network main
 //! serial 4
 //! issued 1800000000
-//! server fra1 3f9a..(64 digits) 203.0.113.10:443 [2001:db8::10]:443 | place 50.11,8.68 Frankfurt
+//! before 77aa..(96 digits) 41c0.. 9e02..
+//! server fra1 3f9a..(96 digits) 203.0.113.10:443 [2001:db8::10]:443 | place 50.11,8.68 Frankfurt
 //! server sfo1 9b21.. 198.51.100.7:443
 //! sig HEX
 //! ```
 //!
 //! The signature covers every byte before the line `sig`, and it is checked before anything of the body is believed. There is one way to write
-//! a list: a text that says the same in another way is refused. What stands after ` | ` belongs to the program.
+//! the part that is signed: a text that says the same in another way is refused. What stands after ` | ` belongs to the program.
 //!
-//! A server takes a list only when its serial is higher than the one it holds. Two lists with one serial and different content are a
-//! mistake of the owner's side (two programs signed at once): the one that is held stays, and it is said aloud, because a server that
-//! was taken out could stay a member for some of the others.
+//! **Which list holds** is decided by the serial alone: a server takes a higher one and never goes back. The time in `issued` is for people to read. No clock
+//! decides anything here: a server whose clock is wrong would refuse the list that takes a thief out, or its own.
+//!
+//! **Two changes at once.** When two computers of the owner sign the next list at the same moment, one of the two changes is lost, and a server that was taken
+//! out could be back. So a list names the ones that it was made from in `before` (their digests, the last one first). Who holds number 5 and gets another
+//! number 5 keeps his ([`Refused::Conflict`]); who gets number 6 that was not made from his number 5 takes it, for all must end with the same list, and
+//! hears that a change was lost ([`News::LostChange`]). The program must say both to the owner.
 
 use std::{
     fmt,
@@ -24,13 +29,12 @@ use std::{
 };
 
 use azul_crypto::{
-    hash::{hash_role, HashRole},
     policy::Policy,
-    sig::{self, SigSet, SigningKeys, VerifyKeys},
+    sig::{self, sigset_len, SigSet, SigningKeys, VerifyKeys},
     Rng,
 };
 
-use crate::{hex, unhex, valid_name, Id};
+use crate::{digest, hex, unhex, valid_name, Digest, Id, SUITE};
 
 static HEADER: &str = "azlin-servers 1";
 /// The domain of the signature: a signature for something else never verifies here.
@@ -40,8 +44,8 @@ pub const MOST_SERVERS: usize = 64;
 pub const MOST_ADDRESSES: usize = 4;
 pub const MOST_NOTE: usize = 200;
 pub const MOST_BYTES: usize = 128 * 1024;
-/// How far ahead of this server's clock a list may be dated, in seconds.
-pub const MOST_AHEAD: u64 = 24 * 3600;
+/// How many lists before it a list names.
+pub const MOST_BEFORE: usize = 8;
 
 /// Why a list is not taken.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +56,6 @@ pub enum Refused {
     NotSigned,
     /// It is the list of another network.
     OtherNetwork(String),
-    /// It is dated more than [`MOST_AHEAD`] in the future.
-    Future,
     /// The one that is held is newer.
     Older { serial: u64, held: u64 },
     /// The one that is held has this serial and another content.
@@ -66,7 +68,6 @@ impl fmt::Display for Refused {
             Refused::Malformed(why) => write!(out, "the list of servers cannot be read: {why}"),
             Refused::NotSigned => out.write_str("the list of servers is not signed by the owner"),
             Refused::OtherNetwork(name) => write!(out, "this is the list of the network {name}"),
-            Refused::Future => out.write_str("the list of servers is dated more than a day in the future: a clock is wrong"),
             Refused::Older { serial, held } => write!(out, "the list of servers has the number {serial}, and number {held} is here already"),
             Refused::Conflict { serial } => write!(out, "there are two different lists of servers with the number {serial}: the one that is here stays. Change the network once more, then all have the same list"),
         }
@@ -109,7 +110,7 @@ impl Server {
         if first != Some("server") {
             return Err(malformed("a line after the head starts with \"server\""));
         }
-        let id = Id::parse(id).ok_or_else(|| malformed(format!("the id of {name:?} is 64 hexadecimal digits")))?;
+        let id = Id::parse(id).ok_or_else(|| malformed(format!("the id of {name:?} is 96 hexadecimal digits")))?;
         let addresses = words.map(|word| word.parse().map_err(|_| malformed(format!("{word:?} is no address with a port")))).collect::<Result<Vec<SocketAddr>, Refused>>()?;
         Ok(Server { name: name.to_string(), id, addresses, note: note.to_string() })
     }
@@ -121,8 +122,10 @@ pub struct List {
     pub network: String,
     /// Rises with every list that the owner signs.
     pub serial: u64,
-    /// Seconds since 1970 when it was signed.
+    /// Seconds since 1970 when it was signed, by the clock of the owner. For people.
     pub issued: u64,
+    /// The digests of the lists it was made from, the last one first ([`MOST_BEFORE`] at most).
+    pub before: Vec<Digest>,
     /// In the order of their names.
     pub servers: Vec<Server>,
 }
@@ -131,7 +134,7 @@ impl List {
     /// The list of a network without servers, before the first one is signed.
     #[must_use]
     pub fn new(network: &str) -> List {
-        List { network: network.to_string(), serial: 0, issued: 0, servers: Vec::new() }
+        List { network: network.to_string(), serial: 0, issued: 0, before: Vec::new(), servers: Vec::new() }
     }
 
     #[must_use]
@@ -161,7 +164,12 @@ impl List {
     }
 
     fn body(&self) -> String {
-        let mut text = format!("{HEADER}\nnetwork {}\nserial {}\nissued {}\n", self.network, self.serial, self.issued);
+        let mut text = format!("{HEADER}\nnetwork {}\nserial {}\nissued {}\nbefore", self.network, self.serial, self.issued);
+        for digest in &self.before {
+            text.push(' ');
+            text.push_str(&hex(digest));
+        }
+        text.push('\n');
         for server in &self.servers {
             text.push_str(&server.line());
             text.push('\n');
@@ -169,10 +177,19 @@ impl List {
         text
     }
 
+    /// Which list this is, by all that it says.
+    #[must_use]
+    pub fn digest(&self) -> Digest {
+        digest("azlin-servers-list-1", self.body().as_bytes())
+    }
+
     /// What must hold for every list, one that is read and one that is about to be signed.
     fn check(&self) -> Result<(), Refused> {
         if !valid_name(&self.network) {
             return Err(malformed(format!("{:?} cannot name a network", self.network)));
+        }
+        if self.before.len() > MOST_BEFORE {
+            return Err(malformed(format!("a list names at most {MOST_BEFORE} lists before it")));
         }
         if self.servers.len() > MOST_SERVERS {
             return Err(malformed(format!("a network has at most {MOST_SERVERS} servers")));
@@ -210,8 +227,10 @@ impl List {
         let network = field("network")?.to_string();
         let mut number = |name: &str| field(name)?.parse::<u64>().map_err(|_| malformed(format!("the {name} is no number")));
         let (serial, issued) = (number("serial")?, number("issued")?);
+        let before = lines.next().and_then(|line| line.strip_prefix("before")).ok_or_else(|| malformed("there is no line \"before\""))?;
+        let before = before.split(' ').skip(1).take(MOST_BEFORE + 1).map(|word| unhex(word)?.try_into().ok()).collect::<Option<Vec<Digest>>>().ok_or_else(|| malformed("a list before it is named by 96 hexadecimal digits"))?;
         let servers = lines.take(MOST_SERVERS + 1).map(Server::parse).collect::<Result<Vec<Server>, Refused>>()?;
-        let list = List { network, serial, issued, servers };
+        let list = List { network, serial, issued, before, servers };
         list.check()?;
         if list.body() != body {
             return Err(malformed("it is not written the one way a list is written"));
@@ -232,11 +251,14 @@ impl Signed {
     ///
     /// # Errors
     ///
-    /// [`Refused::Malformed`] for a list that no server would take, or when the system gives no randomness.
+    /// [`Refused::Malformed`] for a list that no server would take, keys of another suite, or when the system gives no randomness.
     pub fn sign(list: List, owner: &SigningKeys, rng: &mut dyn Rng) -> Result<Signed, Refused> {
         list.check()?;
+        if owner.suite() != SUITE {
+            return Err(malformed("the owner signs with keys of suite 3"));
+        }
         let body = list.body();
-        let set = sig::sign(&Policy::strongest().at(list.issued), owner, DOMAIN, body.as_bytes(), rng).map_err(|error| malformed(format!("it could not be signed: {error}")))?;
+        let set = sig::sign(&Policy::strongest(), owner, DOMAIN, body.as_bytes(), rng).map_err(|error| malformed(format!("it could not be signed: {error}")))?;
         let text = format!("{body}sig {}\n", hex(&set.to_bytes()));
         if text.len() > MOST_BYTES {
             return Err(malformed(format!("a list has at most {MOST_BYTES} bytes")));
@@ -249,7 +271,7 @@ impl Signed {
     /// # Errors
     ///
     /// Every [`Refused`] but the ones that compare it with a list that is held.
-    pub fn open(text: &str, owner: &VerifyKeys, now: u64) -> Result<Signed, Refused> {
+    pub fn open(text: &str, owner: &VerifyKeys) -> Result<Signed, Refused> {
         if text.len() > MOST_BYTES {
             return Err(malformed(format!("it has more than {MOST_BYTES} bytes")));
         }
@@ -257,17 +279,14 @@ impl Signed {
         let at = lines.rfind('\n').map_or(0, |at| at + 1);
         let (body, last) = lines.split_at(at);
         let signature = last.strip_prefix("sig ").and_then(unhex).ok_or_else(|| malformed("the last line is no signature"))?;
-        let policy = Policy::strongest().at(now);
+        let policy = Policy::strongest();
         let set = SigSet::from_bytes(&signature, &policy.limits).map_err(|_| Refused::NotSigned)?;
-        // The same signature in another coding would be another text of the same serial.
-        if set.suite != owner.suite || set.to_bytes() != signature || !sig::verify(&policy, owner, DOMAIN, body.as_bytes(), &set).is_verified() {
+        // No more than the signature: whoever hands a list on could put something of his own behind it.
+        let is_whole = sigset_len(SUITE).is_ok_and(|length| signature.len() == length) && set.to_bytes() == signature;
+        if owner.suite != SUITE || set.suite != SUITE || !is_whole || !sig::verify(&policy, owner, DOMAIN, body.as_bytes(), &set).is_verified() {
             return Err(Refused::NotSigned);
         }
-        let list = List::parse(body)?;
-        if list.issued > now.saturating_add(MOST_AHEAD) {
-            return Err(Refused::Future);
-        }
-        Ok(Signed { list, text: text.to_string() })
+        Ok(Signed { list: List::parse(body)?, text: text.to_string() })
     }
 
     #[must_use]
@@ -287,36 +306,30 @@ pub fn said_serial(text: &str) -> Option<u64> {
     text.lines().nth(2)?.strip_prefix("serial ")?.parse().ok()
 }
 
-/// Which list a server holds, in 40 bytes: what servers tell each other all the time, so that the list itself travels only when it is needed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Which list a server holds, in 56 bytes: what servers tell each other all the time, so that the list itself travels only when it is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub serial: u64,
-    digest: [u8; 32],
+    digest: Digest,
 }
 
 impl Stand {
     /// Of the list that is held, or of none.
     #[must_use]
     pub fn of(held: Option<&Signed>) -> Stand {
-        held.map_or_else(Stand::default, |held| {
-            let mut digest = [0u8; 32];
-            for (to, from) in digest.iter_mut().zip(&hash_role(HashRole::Id, held.list.body().as_bytes()).bytes) {
-                *to = *from;
-            }
-            Stand { serial: held.list.serial, digest }
-        })
+        held.map_or(Stand { serial: 0, digest: [0; 48] }, |held| Stand { serial: held.list.serial, digest: held.list.digest() })
     }
 
     #[must_use]
-    pub fn bytes(&self) -> [u8; 40] {
-        let mut bytes = [0u8; 40];
+    pub fn bytes(&self) -> [u8; 56] {
+        let mut bytes = [0u8; 56];
         bytes[..8].copy_from_slice(&self.serial.to_be_bytes());
         bytes[8..].copy_from_slice(&self.digest);
         bytes
     }
 
     #[must_use]
-    pub fn read(bytes: &[u8; 40]) -> Stand {
+    pub fn read(bytes: &[u8; 56]) -> Stand {
         let (serial, digest) = bytes.split_at(8);
         Stand { serial: serial.iter().fold(0, |serial, byte| serial << 8 | u64::from(*byte)), digest: std::array::from_fn(|at| digest[at]) }
     }
@@ -330,13 +343,23 @@ pub fn better(held: Option<&Signed>, said: Stand) -> Option<&Signed> {
     held.filter(|signed| signed.list.serial > said.serial || (signed.list.serial == said.serial && Stand::of(held) != said))
 }
 
-/// What became of a list that was offered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Taken {
-    /// It is the one that is held now.
-    New(Signed),
-    /// It is the one that was held already.
+/// What a list that was offered changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// Nothing: it was here already.
     Same,
+    /// It holds from now on.
+    Newer,
+    /// It holds from now on, and it was not made from the one that was here: two changes were made at once, and one of them is lost. The owner must
+    /// hear it, for a server that he took out may be back.
+    LostChange,
+}
+
+/// The list that holds after one was offered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taken {
+    pub held: Signed,
+    pub news: News,
 }
 
 /// Judges the text `offered` against the list that is `held`. The one place that decides which of two lists holds.
@@ -344,27 +367,33 @@ pub enum Taken {
 /// # Errors
 ///
 /// Why it is not taken; what is held stays then.
-pub fn judge(held: Option<&Signed>, offered: &str, network: &str, owner: &VerifyKeys, now: u64) -> Result<Taken, Refused> {
+pub fn judge(held: Option<&Signed>, offered: &str, network: &str, owner: &VerifyKeys) -> Result<Taken, Refused> {
     if let Some(held) = held {
         if held.text == offered {
-            return Ok(Taken::Same);
+            return Ok(Taken { held: held.clone(), news: News::Same });
         }
         // An older list is refused by the number it says, before the work of a signature: a true one is no better.
         if let Some(serial) = said_serial(offered).filter(|serial| *serial < held.list.serial) {
             return Err(Refused::Older { serial, held: held.list.serial });
         }
     }
-    let signed = Signed::open(offered, owner, now)?;
+    let signed = Signed::open(offered, owner)?;
     let list = &signed.list;
     if list.network != network {
         return Err(Refused::OtherNetwork(list.network.clone()));
     }
-    match held.map(|held| held.list.serial) {
-        Some(held) if list.serial < held => Err(Refused::Older { serial: list.serial, held }),
-        // The signature is made with randomness: the same list signed twice has two texts and says one thing.
-        Some(serial) if list.serial == serial => if held.is_some_and(|held| held.list == *list) { Ok(Taken::Same) } else { Err(Refused::Conflict { serial }) },
-        _ => Ok(Taken::New(signed)),
+    let Some(held) = held else { return Ok(Taken { held: signed, news: News::Newer }) };
+    if list.serial < held.list.serial {
+        return Err(Refused::Older { serial: list.serial, held: held.list.serial });
     }
+    if list.serial == held.list.serial {
+        // The signature is made with randomness: the same list signed twice has two texts and says one thing.
+        return if *list == held.list { Ok(Taken { held: held.clone(), news: News::Same }) } else { Err(Refused::Conflict { serial: list.serial }) };
+    }
+    // Of a list that is further back than the ones it names, nobody can say whether it was made from it.
+    let back = usize::try_from(list.serial - held.list.serial - 1).unwrap_or(usize::MAX);
+    let is_from_held = back >= MOST_BEFORE || list.before.get(back) == Some(&held.list.digest());
+    Ok(Taken { held: signed, news: if is_from_held { News::Newer } else { News::LostChange } })
 }
 
 #[cfg(test)]

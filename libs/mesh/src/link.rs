@@ -1,185 +1,36 @@
 //! A connection between two servers over TCP, for programs that work with threads.
 //!
 //! 1. TLS 1.3 with hybrid key exchange only. The key of this TLS is made anew at each start of the program and proves nothing; there is no certificate.
-//! 2. The caller proves who it is ([`crate::proof`]). The answerer looks whether that is a member before it checks a signature, so a stranger costs a hash.
+//! 2. The caller proves who it is ([`crate::proof`]). The answerer looks whether that is a member before it checks the signature.
 //! 3. The answerer proves who it is. The caller sends its first question only when this is the server that it wanted.
 //!
-//! After that both sides send records: one byte that says what it is, four bytes of length, and the bytes. One question runs on a link at a time.
+//! After that both sides send records ([`crate::record`]). One question runs on a link at a time.
 //!
-//! **A server that is taken out of the list** loses its open links too: [`Link::question`] gives no question to the program without asking whether its sender is a
-//! member at that moment. And no link is older than [`LIFE`].
+//! **A server that is taken out of the list** loses its open links too, in both directions: every record asks [`Members`](crate::me::Members) before it goes out and
+//! before what came in reaches the program. And no link takes a question when it is older than [`LIFE`].
+//!
+//! **What the program does itself:**
+//! - It limits how many calls it answers at the same moment, by the address they come from ([`crate::list::List::has_address`]), before [`answer`]: a stranger costs a
+//!   handshake of TLS and a thread until `deadline`. Not by the id, which is only what he says until it is proven.
+//! - It limits the `Data` records of a question or an answer that it reads: one record is at most [`MOST_RECORD`] long, their number has no end here.
+//! - It asks [`Link::is_due`] and [`Link::is_stale`] before it puts a question on a link that has waited ([`crate::peer::Peer`] does).
 
 use std::{
     io::{self, Read, Write},
     net::TcpStream,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use azul_crypto::{rng::OsRng, sig::SigningKeys, Rng};
-use rustls::{
-    client::{
-        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-        Resumption,
-    },
-    crypto::{verify_tls13_signature_with_raw_key, CryptoProvider},
-    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime},
-    server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage},
-    sign::CertifiedKey,
-    ClientConfig, ClientConnection, Connection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme,
-};
+use rustls::{pki_types::ServerName, ClientConnection, Connection, ServerConnection};
 
 use crate::{
-    proof::{self, Claim, Part, EXPORTER, EXPORTER_BYTES},
-    Id, SUITE,
+    me::{Me, Proven, PROTOCOL},
+    proof::{self, EXPORTER, EXPORTER_BYTES},
+    record::{bad, head, late, read_head, Answer, Gathered, Kind, HEAD, PIECE, PROOF},
+    Id,
 };
-
-/// The name of the protocol in TLS: a listener that serves other things too knows a link by it.
-pub static PROTOCOL: &[u8] = b"azlin-mesh/1";
-/// The most bytes of one record.
-pub const MOST_RECORD: usize = 160 * 1024;
-/// How long a link may be used.
-pub const LIFE: Duration = Duration::from_secs(3600);
-/// The key exchanges that a computer of the future does not open: P-256 and X25519 with ML-KEM-768, P-384 with ML-KEM-1024.
-static HYBRID: [u16; 3] = [0x11EB, 0x11EC, 0x11ED];
-/// What stands before the 32 bytes of an Ed25519 key in its private (PKCS 8) form.
-static PRIVATE: [u8; 16] = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
-
-/// What a record is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// The start of a question.
-    Ask,
-    /// The start of an answer.
-    Reply,
-    /// A piece of what belongs to it.
-    Data,
-    /// Its end.
-    End,
-}
-
-/// The record of the two proofs. Nobody can send it once the link is there.
-const PROOF: u8 = 0;
-
-impl Kind {
-    const fn byte(self) -> u8 {
-        match self {
-            Kind::Ask => 1,
-            Kind::Reply => 2,
-            Kind::Data => 3,
-            Kind::End => 4,
-        }
-    }
-
-    const fn of(byte: u8) -> Option<Kind> {
-        match byte {
-            1 => Some(Kind::Ask),
-            2 => Some(Kind::Reply),
-            3 => Some(Kind::Data),
-            4 => Some(Kind::End),
-            _ => None,
-        }
-    }
-}
-
-fn bad(why: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, why.to_string())
-}
-
-fn denied(why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, why)
-}
-
-fn late() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "the other server did not answer in time")
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
-}
-
-/// Takes every key of TLS that signed its handshake: who the server is says the proof that follows, not this key.
-#[derive(Debug)]
-struct AnyKey(Arc<CryptoProvider>);
-
-impl ServerCertVerifier for AnyKey {
-    fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General("a link is TLS 1.3".to_string()))
-    }
-
-    fn verify_tls13_signature(&self, message: &[u8], key: &CertificateDer<'_>, signed: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature_with_raw_key(message, &SubjectPublicKeyInfoDer::from(key.as_ref()), signed, &self.0.signature_verification_algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
-    }
-
-    fn requires_raw_public_keys(&self) -> bool {
-        true
-    }
-}
-
-/// This server, ready to make links. One for the program.
-pub struct Me {
-    keys: SigningKeys,
-    id: Id,
-    calls: Arc<ClientConfig>,
-    answers: Arc<ServerConfig>,
-}
-
-impl std::fmt::Debug for Me {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.debug_struct("Me").field("id", &self.id).finish_non_exhaustive()
-    }
-}
-
-impl Me {
-    /// `keys` are the signing keys of this server, whose id the list names; `provider` does the TLS.
-    ///
-    /// # Errors
-    ///
-    /// Keys of another suite, a provider with a key exchange that is not hybrid (it is refused, not left out: the program would believe that it is used), or
-    /// one that knows no Ed25519.
-    pub fn new(keys: SigningKeys, provider: Arc<CryptoProvider>) -> Result<Me, String> {
-        if keys.suite() != SUITE {
-            return Err("a server signs with keys of suite 3".to_string());
-        }
-        if provider.kx_groups.is_empty() || provider.kx_groups.iter().any(|group| !HYBRID.contains(&u16::from(group.name()))) {
-            return Err("the TLS of a link takes hybrid key exchange only".to_string());
-        }
-        let text = |error: rustls::Error| error.to_string();
-        let mut private = PRIVATE.to_vec();
-        let mut seed = [0u8; 32];
-        OsRng.fill(&mut seed).map_err(|_| "the system gave no randomness".to_string())?;
-        private.extend_from_slice(&seed);
-        let key = provider.key_provider.load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private))).map_err(text)?;
-        let public = key.public_key().ok_or("the TLS provider does not give the public part of its key")?.as_ref().to_vec();
-        let key = CertifiedKey::new(vec![CertificateDer::from(public)], key);
-
-        let only = &[&rustls::version::TLS13];
-        let mut calls = ClientConfig::builder_with_provider(Arc::clone(&provider)).with_protocol_versions(only).map_err(text)?.dangerous().with_custom_certificate_verifier(Arc::new(AnyKey(Arc::clone(&provider)))).with_no_client_auth();
-        calls.alpn_protocols = vec![PROTOCOL.to_vec()];
-        calls.enable_sni = false;
-        // Each link has a key exchange and proofs of its own, and nothing comes on a link that nobody asked for (`Link::is_stale`).
-        calls.resumption = Resumption::disabled();
-        let mut answers = ServerConfig::builder_with_provider(provider).with_protocol_versions(only).map_err(text)?.with_no_client_auth().with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(Arc::new(key))));
-        answers.alpn_protocols = vec![PROTOCOL.to_vec()];
-        answers.send_tls13_tickets = 0;
-        answers.session_storage = Arc::new(NoServerSessionStorage {});
-        let id = Id::of(&keys.verify_keys());
-        Ok(Me { keys, id, calls: Arc::new(calls), answers: Arc::new(answers) })
-    }
-
-    #[must_use]
-    pub const fn id(&self) -> &Id {
-        &self.id
-    }
-}
+pub use crate::{me::LIFE, record::MOST_RECORD};
 
 /// The socket, with an end to its patience: each read and write gets what is left until `deadline`.
 struct Wire {
@@ -223,6 +74,9 @@ impl Write for Wire {
     }
 }
 
+trait Both: Read + Write {}
+impl<T: Read + Write> Both for T {}
+
 /// TLS over a socket, before anybody has said who he is.
 struct Unproven {
     tls: Connection,
@@ -246,32 +100,37 @@ impl Unproven {
         self.tls.export_keying_material([0u8; EXPORTER_BYTES], EXPORTER, None).map_err(bad)
     }
 
+    /// The bytes inside the TLS.
+    fn inside<T>(&mut self, run: impl FnOnce(&mut dyn Both) -> io::Result<T>) -> io::Result<T> {
+        match &mut self.tls {
+            Connection::Client(tls) => run(&mut rustls::Stream::new(tls, &mut self.wire)),
+            Connection::Server(tls) => run(&mut rustls::Stream::new(tls, &mut self.wire)),
+        }
+    }
+
     fn send(&mut self, kind: u8, bytes: &[u8]) -> io::Result<()> {
-        let length = u32::try_from(bytes.len()).ok().filter(|_| bytes.len() <= MOST_RECORD).ok_or_else(|| bad("a record is too long"))?;
-        let mut head = [kind, 0, 0, 0, 0];
-        head[1..].copy_from_slice(&length.to_be_bytes());
-        let mut tls = rustls::Stream::new(&mut self.tls, &mut self.wire);
-        tls.write_all(&head)?;
-        tls.write_all(bytes)?;
-        tls.flush()
+        let head = head(kind, bytes.len())?;
+        self.inside(|tls| {
+            tls.write_all(&head)?;
+            tls.write_all(bytes)?;
+            tls.flush()
+        })
     }
 
     fn receive(&mut self, most: usize) -> io::Result<(u8, Vec<u8>)> {
-        let mut tls = rustls::Stream::new(&mut self.tls, &mut self.wire);
-        let mut head = [0u8; 5];
-        tls.read_exact(&mut head)?;
-        let length = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
-        if length > most {
-            return Err(bad("a record is too long"));
-        }
-        let mut bytes = vec![0u8; length];
-        tls.read_exact(&mut bytes)?;
-        Ok((head[0], bytes))
+        self.inside(|tls| {
+            let mut head = [0u8; HEAD];
+            tls.read_exact(&mut head)?;
+            let (kind, length) = read_head(head, most)?;
+            let mut bytes = vec![0u8; length];
+            tls.read_exact(&mut bytes)?;
+            Ok((kind, bytes))
+        })
     }
 
-    fn claim(&mut self) -> io::Result<Claim> {
+    fn proof(&mut self) -> io::Result<Vec<u8>> {
         match self.receive(proof::most_bytes())? {
-            (PROOF, bytes) => Claim::read(&bytes).map_err(bad),
+            (PROOF, bytes) => Ok(bytes),
             _ => Err(bad("the other side does not say who it is")),
         }
     }
@@ -280,71 +139,56 @@ impl Unproven {
 /// A link that is open: both sides have proved who they are.
 pub struct Link {
     open: Unproven,
-    network: String,
-    peer: Id,
-    since: Instant,
+    who: Proven,
 }
 
 impl std::fmt::Debug for Link {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.debug_struct("Link").field("network", &self.network).field("peer", &self.peer).finish_non_exhaustive()
+        out.debug_struct("Link").field("network", &self.who.network).field("peer", &self.who.peer).finish_non_exhaustive()
     }
 }
 
-/// Opens a link on `stream` to the server `wanted` of `network`.
+/// Opens a link on `stream` to the server `wanted` of `network`, until `deadline` at the latest.
 ///
 /// # Errors
 ///
-/// `PermissionDenied` when another server is there or its proof does not hold; else the error of the connection. A server that does not know this one closes
-/// the connection without a word.
+/// `PermissionDenied` when `wanted` is no member, another server is there or its proof does not hold; else the error of the connection. A server that does not
+/// know this one closes the connection without a word.
 pub fn call(me: &Me, stream: TcpStream, network: &str, wanted: &Id, deadline: Instant) -> io::Result<Link> {
-    if *wanted == me.id {
-        return Err(denied("a server makes no link to itself"));
-    }
+    me.may_call(network, wanted)?;
     let name = ServerName::IpAddress(stream.peer_addr()?.ip().into());
     let tls = ClientConnection::new(Arc::clone(&me.calls), name).map_err(bad)?;
     let mut open = Unproven::open(tls.into(), stream, Vec::new(), deadline)?;
     let exporter = open.exporter()?;
-    let proof = proof::make(&me.keys, Part::Caller, network, wanted, &exporter, now(), &mut OsRng).map_err(bad)?;
-    open.send(PROOF, &proof)?;
-    let claim = open.claim()?;
-    if claim.id != *wanted || claim.network != network {
-        return Err(denied("another server is at this address than the list names"));
-    }
-    claim.check(Part::Answerer, &me.id, &exporter, now()).map_err(|why| denied(&why.to_string()))?;
-    Ok(Link { open, network: network.to_string(), peer: *wanted, since: Instant::now() })
+    open.send(PROOF, &me.call(network, wanted, &exporter)?)?;
+    let who = me.meet(&open.proof()?, network, wanted, &exporter)?;
+    Ok(Link { open, who })
 }
 
-/// Answers a call on `stream`; `held` is what was read from it already. `admits` says whether the network has this server as a member, and may refuse it when
-/// too much is going on: it is asked once the caller has said who it is and before its signature is checked.
+/// Answers a call on `stream`, until `deadline` at the latest; `held` is what was read from it already.
 ///
 /// # Errors
 ///
 /// `PermissionDenied` for a caller that is no member or does not prove it; else the error of the connection.
-pub fn answer(me: &Me, stream: TcpStream, held: Vec<u8>, admits: &mut dyn FnMut(&str, &Id) -> bool, deadline: Instant) -> io::Result<Link> {
+pub fn answer(me: &Me, stream: TcpStream, held: Vec<u8>, deadline: Instant) -> io::Result<Link> {
     let tls = ServerConnection::new(Arc::clone(&me.answers)).map_err(bad)?;
     let mut open = Unproven::open(tls.into(), stream, held, deadline)?;
-    let claim = open.claim()?;
-    if claim.id == me.id || !admits(&claim.network, &claim.id) {
-        return Err(denied("the caller is no other server of this network"));
-    }
-    let exporter = open.exporter()?;
-    claim.check(Part::Caller, &me.id, &exporter, now()).map_err(|why| denied(&why.to_string()))?;
-    let proof = proof::make(&me.keys, Part::Answerer, &claim.network, &claim.id, &exporter, now(), &mut OsRng).map_err(bad)?;
-    open.send(PROOF, &proof)?;
-    Ok(Link { open, network: claim.network, peer: claim.id, since: Instant::now() })
+    let proof = open.proof()?;
+    let (who, own) = me.admit(&proof, &open.exporter()?)?;
+    open.send(PROOF, &own)?;
+    Ok(Link { open, who })
 }
 
 impl Link {
     /// The server on the other side.
     #[must_use]
     pub const fn peer(&self) -> &Id {
-        &self.peer
+        &self.who.peer
     }
 
     #[must_use]
     pub fn network(&self) -> &str {
-        &self.network
+        &self.who.network
     }
 
     /// The socket, to end the link from another thread.
@@ -360,65 +204,108 @@ impl Link {
     ///
     /// # Errors
     ///
-    /// The error of the connection, or a record over [`MOST_RECORD`].
+    /// The error of the connection; `PermissionDenied` when the other side is no member now; `TimedOut` for a question on a link past its [`LIFE`]; a record over
+    /// [`MOST_RECORD`].
     pub fn send(&mut self, kind: Kind, bytes: &[u8], deadline: Instant) -> io::Result<()> {
         self.open.wire.deadline = deadline;
-        self.open.send(kind.byte(), bytes)
+        let sent = self.who.allows(kind).and_then(|()| self.open.send(kind.byte(), bytes));
+        self.who.note(sent)
     }
 
     /// Reads one record, until `deadline` at the latest. After an error the link is of no use.
     ///
     /// # Errors
     ///
-    /// The error of the connection, or a record that is none.
+    /// As [`Link::send`], or a record that is none.
     pub fn receive(&mut self, deadline: Instant) -> io::Result<(Kind, Vec<u8>)> {
         self.open.wire.deadline = deadline;
-        let (kind, bytes) = self.open.receive(MOST_RECORD)?;
-        Ok((Kind::of(kind).ok_or_else(|| bad("a record is of no known kind"))?, bytes))
+        let read = if self.who.is_broken { Err(io::ErrorKind::NotConnected.into()) } else { self.open.receive(MOST_RECORD) };
+        let read = read.and_then(|(kind, bytes)| {
+            let kind = Kind::of(kind).ok_or_else(|| bad("a record is of no known kind"))?;
+            self.who.allows(kind).map(|()| (kind, bytes))
+        });
+        self.who.note(read)
     }
 
-    /// Waits for the next question. `is_member` is asked when it has come: a server that was taken out while it was connected gets no answer any more.
+    /// Waits for the next question.
     ///
     /// # Errors
     ///
-    /// `PermissionDenied` for a server that is no member now, `TimedOut` for a link that is older than [`LIFE`]; else as [`Link::receive`].
-    pub fn question(&mut self, is_member: &dyn Fn(&str, &Id) -> bool, deadline: Instant) -> io::Result<Vec<u8>> {
-        let (kind, question) = self.receive(deadline)?;
-        if !is_member(&self.network, &self.peer) {
-            return Err(denied("the caller is no server of this network any more"));
-        }
-        if self.is_old() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "the link is too old"));
-        }
-        if kind == Kind::Ask { Ok(question) } else { Err(bad("a question does not start as one")) }
+    /// As [`Link::receive`].
+    pub fn question(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
+        let read = self.receive(deadline).and_then(|(kind, question)| if kind == Kind::Ask { Ok(question) } else { Err(bad("a question does not start as one")) });
+        self.who.note(read)
     }
 
-    /// Whether it is time for a new link. The caller looks before each question, a minute earlier than the answerer, who refuses.
+    /// Answers one question after the other until the link ends, and says why it ended. `answer` sends the answer to its end; an error of it ends the link.
+    /// Between two questions at most `wait` passes.
+    pub fn serve(&mut self, wait: Duration, answer: &mut dyn FnMut(&mut Link, Vec<u8>) -> io::Result<()>) -> io::Error {
+        loop {
+            if let Err(error) = self.question(Instant::now() + wait).and_then(|question| answer(self, question)) {
+                return error;
+            }
+        }
+    }
+
+    /// Sends a short answer whole: its first record, the body in pieces, its last record.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::send`].
+    pub fn reply(&mut self, first: &[u8], body: &[u8], end: &[u8], deadline: Instant) -> io::Result<()> {
+        self.send(Kind::Reply, first, deadline)?;
+        for piece in body.chunks(PIECE) {
+            self.send(Kind::Data, piece, deadline)?;
+        }
+        self.send(Kind::End, end, deadline)
+    }
+
+    /// Puts a question and reads the whole answer, whose body has at most `most` bytes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::receive`], or an answer that is none or too long.
+    pub fn ask(&mut self, words: &[u8], most: usize, deadline: Instant) -> io::Result<Answer> {
+        self.send(Kind::Ask, words, deadline)?;
+        let mut gathered = Gathered::new(most);
+        loop {
+            let next = self.receive(deadline).and_then(|(kind, bytes)| gathered.take(kind, bytes));
+            if let Some(answer) = self.who.note(next)? {
+                return Ok(answer);
+            }
+        }
+    }
+
+    /// Whether it is time for a new link: the caller looks before each question.
     #[must_use]
     pub fn is_due(&self) -> bool {
-        self.since.elapsed() + Duration::from_secs(60) >= LIFE
+        self.who.is_due()
     }
 
-    fn is_old(&self) -> bool {
-        self.since.elapsed() >= LIFE
-    }
-
-    /// Whether the other side has closed the link, or sent something that nobody asked for: a link that waited is looked at before it is used again.
+    /// Whether the other side has closed the link or sent something that nobody asked for, or something went wrong on it before: a link that waited is looked at
+    /// before it is used again.
     #[must_use]
     pub fn is_stale(&mut self) -> bool {
-        let waits = self.open.tls.process_new_packets().map_or(true, |state| state.plaintext_bytes_to_read() > 0 || state.peer_has_closed());
-        let stream = &self.open.wire.stream;
-        if waits || stream.set_nonblocking(true).is_err() {
+        self.who.is_broken = self.who.is_broken || self.looks_stale();
+        self.who.is_broken
+    }
+
+    fn looks_stale(&mut self) -> bool {
+        if self.open.tls.process_new_packets().map_or(true, |state| state.plaintext_bytes_to_read() > 0 || state.peer_has_closed()) {
             return true;
         }
-        let quiet = matches!(stream.peek(&mut [0u8; 1]), Err(ref error) if error.kind() == io::ErrorKind::WouldBlock);
-        !quiet || stream.set_nonblocking(false).is_err()
+        let stream = &self.open.wire.stream;
+        if stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let is_quiet = matches!(stream.peek(&mut [0u8; 1]), Err(ref error) if error.kind() == io::ErrorKind::WouldBlock);
+        stream.set_nonblocking(false).is_err() || !is_quiet
     }
 
     /// Makes the link look `age` older.
     #[cfg(test)]
     fn grow_old(&mut self, age: Duration) {
-        self.since = self.since.checked_sub(age).unwrap();
+        self.who.since = self.who.since.checked_sub(age).unwrap();
     }
 }
 

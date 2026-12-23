@@ -86,9 +86,9 @@ fn message(part: Part, network: &str, own: &Id, other: &Id, exporter: &[u8; EXPO
 /// # Errors
 ///
 /// Keys of another suite, or a system without randomness.
-pub fn make(keys: &SigningKeys, part: Part, network: &str, other: &Id, exporter: &[u8; EXPORTER_BYTES], now: u64, rng: &mut dyn Rng) -> Result<Vec<u8>, CryptoError> {
+pub fn make(keys: &SigningKeys, part: Part, network: &str, other: &Id, exporter: &[u8; EXPORTER_BYTES], rng: &mut dyn Rng) -> Result<Vec<u8>, CryptoError> {
     let public = keys.verify_keys();
-    let set = sig::sign(&Policy::strongest().at(now), keys, DOMAIN, &message(part, network, &Id::of(&public), other, exporter), rng)?;
+    let set = sig::sign(&Policy::strongest(), keys, DOMAIN, &message(part, network, &Id::of(&public), other, exporter), rng)?;
     let mut proof = vec![FORM, network.len().try_into().unwrap_or(u8::MAX)];
     proof.extend_from_slice(network.as_bytes());
     proof.extend_from_slice(&public.to_bytes());
@@ -129,8 +129,8 @@ impl Claim {
     /// # Errors
     ///
     /// [`NoProof::NotSigned`].
-    pub fn check(&self, part: Part, own: &Id, exporter: &[u8; EXPORTER_BYTES], now: u64) -> Result<(), NoProof> {
-        let policy = Policy::strongest().at(now);
+    pub fn check(&self, part: Part, own: &Id, exporter: &[u8; EXPORTER_BYTES]) -> Result<(), NoProof> {
+        let policy = Policy::strongest();
         let set = SigSet::from_bytes(&self.signature, &policy.limits).map_err(|_| NoProof::NotSigned)?;
         let good = set.suite == SUITE && sig::verify(&policy, &self.keys, DOMAIN, &message(part, &self.network, &self.id, own, exporter), &set).is_verified();
         if good { Ok(()) } else { Err(NoProof::NotSigned) }
