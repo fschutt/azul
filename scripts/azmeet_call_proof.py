@@ -591,8 +591,7 @@ def phase_peerchat(args, logs, out, worker, service, relay, procs):
     messages of a call can only come over the peers, sealed, and must still arrive and read. Needs the in-process stand-in."""
     label = "peerchat"
     if service is None:
-        log("peerchat phase SKIPPED: it needs the stand-in (the real service's setting is its own)")
-        return False
+        raise Failure("the phase needs the stand-in: the real service's setting is its own. Leave it out of --phases")
     service.chat_over_peers = True
     try:
         deadline = deadline_in(args.timeout)
@@ -665,9 +664,7 @@ def phase_relay(args, logs, out, worker, service, procs):
     relay_mod = m.iroh_relay_dev
     binary = relay_mod.find_binary(args.relay_bin)
     if not binary:
-        log("relay phase SKIPPED: no iroh-relay binary (%s)" % relay_mod.BUILD_COMMAND)
-        RESULTS["metrics"]["relay.skipped"] = "no iroh-relay binary"
-        return False
+        raise Failure("no iroh-relay binary (%s)" % relay_mod.BUILD_COMMAND)
     relay = relay_mod.DevRelay(binary, logs)
     procs.append(relay)
     try:
@@ -727,7 +724,8 @@ def main():
             server, worker = meet_standin.start(0, args.peer_ttl, os.path.join(args.out, "service-requests.jsonl"))
             service = server.service
             service.chat_over_peers = bool(args.chat_over_peers)
-            log("meetings service stand-in at %s (signatures %s)" % (worker, "verified" if meet_standin.Ed25519PublicKey else "NOT verified"))
+            log("meetings service stand-in at %s" % worker)
+            check("the stand-in verifies the signatures of the devices", meet_standin.Ed25519PublicKey is not None, "Python's module cryptography is missing")
         RESULTS["machine"] = {"cpus": os.cpu_count(), "load_at_start": os.getloadavg()[0] if hasattr(os, "getloadavg") else None, "platform": sys.platform,
                               "build": "release" if "/release/" in args.bin else "debug"}
         RESULTS["service"] = {"url": worker, "kind": "real" if args.worker_url else "stand-in",

@@ -1,6 +1,10 @@
 //! SSH keys: made, pasted and chosen; refused with a reason; never copied when chosen; never in a
 //! problem. The made key is also read by the real `ssh-keygen` when the machine has it.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{fs, process::Command};
 
 use azul_storage::testing::TempDir;
@@ -50,7 +54,7 @@ fn the_real_ssh_keygen_reads_a_made_key_and_agrees_on_its_fingerprint() {
     let dir = TempDir::new("ssh-keygen");
     let stored = generate_and_store(dir.path(), "check").unwrap();
     let Ok(listed) = Command::new("ssh-keygen").args(["-l", "-f", stored.path.as_str()]).output() else {
-        // this machine has no OpenSSH client: the runner has one and runs this check
+        leave_out(Needs::SshKeygen, "ssh-keygen does not start");
         return;
     };
     assert!(listed.status.success(), "{}", String::from_utf8_lossy(&listed.stderr));

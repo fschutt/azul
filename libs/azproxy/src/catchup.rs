@@ -559,14 +559,14 @@ impl CatchUp<'_> {
         // One line for all that is refused, whatever the peer sends.
         let mut refused: Vec<String> = Vec::new();
         for line in text.lines().take(released::MOST_RELEASES) {
-            let Some((host, issued)) = line.split_once(' ') else { continue };
-            let Ok(issued) = issued.parse::<u64>() else { continue };
+            let Some((host, issued, database)) = released::read_line(line) else { continue };
             // One that is too old to be taken is not asked for at every look.
             let over = now > issued.saturating_add(self.limits.record_days.saturating_mul(86_400));
             if over || asked.contains(&host) || shut.contains(&host) || !here.iter().any(|name| name == host) {
                 continue;
             }
             if issued < released::marks(self.store.root(), host).take || released::held(self.store.root(), host).is_some_and(|held| held.issued >= issued) {
+                self.note_database(host, issued, database, &mut lines);
                 continue;
             }
             if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
@@ -576,6 +576,7 @@ impl CatchUp<'_> {
             asked.push(host);
             let Some(bytes) = self.ask(address, peer.port, &of(What::Release { host: host.to_string() }), secret, released::MAX_RELEASE_BYTES as u64, proxylist::PEER_SECONDS) else { continue };
             let taken = String::from_utf8(bytes.to_vec()).map_err(|_| "it is not text".to_string()).and_then(|text| released::accept(self.store, &text, now, self.limits.record_days).map_err(|failure| failure.message));
+            self.note_database(host, issued, database, &mut lines);
             match taken {
                 // it named a later one and handed over the one that is here: nothing to say, whatever it names in the next look
                 Ok(released::Taken::Same(_)) => {}
@@ -590,6 +591,18 @@ impl CatchUp<'_> {
             lines.push(format!("releases of {} that are refused: {}. {first}", peer.name, refused.len()));
         }
         lines
+    }
+
+    /// Remembers what a peer says about the database of `host` beside its release.
+    fn note_database(&self, host: &str, issued: u64, database: released::Database, lines: &mut Vec<String>) {
+        match database {
+            released::Database::OnAFile => {}
+            released::Database::NotOnAFile => {
+                if let Err(failure) = released::note_address(self.store, host, issued) {
+                    lines.push(format!("{host}: that its database is at an address was not kept: {}", failure.message));
+                }
+            }
+        }
     }
 
     /// Asks a peer for the deploy keys of the sites where it holds something else than this server, and takes the newer lists. Gives the tickets of

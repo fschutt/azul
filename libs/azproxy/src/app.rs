@@ -94,7 +94,26 @@ pub fn socket_for(root: &Path) -> PathBuf {
 /// database that the relay hands to the app ([`AppWay::Door`]; without it the app does not start). A database for the visitors alone
 /// ([`AppWay::Apart`]) says nothing about the file of the app.
 pub(crate) fn has_database_elsewhere(store: &Store, host: &str) -> bool {
-    load_config(&relay_dir_for(store.proxy_root(), host)).is_ok_and(|config| config.engine == BackendKind::MySql && config.mode == RelayMode::Text)
+    address_of(store, host) == Address::Known
+}
+
+/// The address of the database that the relay hands to the app of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Address {
+    Known,
+    /// The settings of the relay are there and cannot be read.
+    Unreadable,
+    Missing,
+}
+
+pub(crate) fn address_of(store: &Store, host: &str) -> Address {
+    let folder = relay_dir_for(store.proxy_root(), host);
+    match load_config(&folder) {
+        Ok(config) if config.engine == BackendKind::MySql && config.mode == RelayMode::Text => Address::Known,
+        Ok(_) => Address::Missing,
+        Err(_) if matches!(fs::symlink_metadata(folder.join("config.toml")), Err(error) if error.kind() == io::ErrorKind::NotFound) => Address::Missing,
+        Err(_) => Address::Unreadable,
+    }
 }
 
 /// Whether the runner of this proxy has a home on this server: then its apps may have files here, also while it does not run.

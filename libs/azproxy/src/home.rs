@@ -430,6 +430,14 @@ impl Home {
         Ok(to)
     }
 
+    /// The records of the proxies that were taken out ([`Home::retire_record`]). One that cannot be read is not among them.
+    #[must_use]
+    pub fn removed_records(&self) -> Vec<ProxyRecord> {
+        let files = fs::read_dir(self.dir.join("removed-proxies")).into_iter().flatten().flatten();
+        let texts = files.filter_map(|file| Some((file.file_name().into_string().ok()?, String::from_utf8(perm::read_capped(&file.path(), crate::strict::MAX_BYTES as u64).ok()?).ok()?)));
+        texts.filter_map(|(name, text)| ProxyRecord::parse(&name, &text).ok()).collect()
+    }
+
     /// The folder of the places that proxies are declared to be at ([`crate::position`]), one file for each.
     #[must_use]
     pub fn places_dir(&self) -> PathBuf {

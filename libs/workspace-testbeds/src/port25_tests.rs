@@ -3,6 +3,10 @@
 //! that greet, refuse or stay silent. The script must read the greeting and send nothing. Nothing
 //! leaves the machine. The tests need the tools of a Linux server and are skipped where they are not.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -18,7 +22,11 @@ use azworkspace_core::{
 };
 
 fn tools() -> bool {
-    ["bash", "timeout", "getent"].iter().all(|t| Command::new("sh").arg("-c").arg(format!("command -v {t} >/dev/null")).status().is_ok_and(|s| s.success()))
+    let missing: Vec<&str> = ["bash", "timeout", "getent"].into_iter().filter(|t| !Command::new("sh").arg("-c").arg(format!("command -v {t} >/dev/null")).status().is_ok_and(|s| s.success())).collect();
+    if !missing.is_empty() {
+        leave_out(Needs::ServerTools, &missing.join(" "));
+    }
+    missing.is_empty()
 }
 
 fn run_script(script: &str) -> String {

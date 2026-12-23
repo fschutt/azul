@@ -191,13 +191,18 @@ impl Keys {
     ///
     /// `deploy-no-key` when there is none or more than one.
     pub fn find(&self, word: &str) -> Result<&Key, Refusal> {
-        let by_id = |key: &&Key| word.len() >= 8 && hex(&key.id).starts_with(word);
-        let found: Vec<&Key> = self.keys.iter().filter(|key| key.name == word || by_id(key)).collect();
-        match found.as_slice() {
+        match self.named(word).as_slice() {
             [one] => Ok(one),
             [] => Err(Refusal::new("deploy-no-key", format!("{} has no deploy key {word:?}: azproxy deploy-key list --site {} names them", self.site, self.site))),
             _ => Err(Refusal::new("deploy-no-key", format!("{word:?} names more than one deploy key of {}: use the id", self.site))),
         }
+    }
+
+    /// The keys that `word` names: by the name, or by the first eight or more digits of the id.
+    #[must_use]
+    pub fn named(&self, word: &str) -> Vec<&Key> {
+        let by_id = |key: &&Key| word.len() >= 8 && hex(&key.id).starts_with(word);
+        self.keys.iter().filter(|key| key.name == word || by_id(key)).collect()
     }
 
     /// Whether this list takes the place of `other`: by the serial, the time and the hash, so that every server decides the same.

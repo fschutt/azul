@@ -194,10 +194,9 @@ impl fmt::Debug for Made {
 }
 
 impl Made {
-    /// Reads `azproxy deploy-key create NAME --json`.
-    pub(crate) fn of_json(value: &Value) -> Option<Made> {
+    /// Reads `azproxy deploy-key create NAME --json`. `missed` are the servers without the new list, from the rows of the command.
+    pub(crate) fn of_json(value: &Value, missed: Vec<String>) -> Option<Made> {
         let key = Zeroizing::new(value.get("key")?.as_str()?.to_string());
-        let missed = rows(value, "failed").map(|one| text_of(one, "proxy")).collect();
         Some(Made { id: value.get("id")?.as_str()?.to_string(), name: text_of(value, "name"), key, missed })
     }
 }

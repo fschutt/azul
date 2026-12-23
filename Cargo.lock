@@ -1921,6 +1921,14 @@ dependencies = [
 [[package]]
 name = "azlin-mesh"
 version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-tls",
+ "rustls",
+ "rustls-rustcrypto-azul",
+ "tokio",
+ "tokio-rustls",
+]
 
 [[package]]
 name = "azlin-mesh-requests"
@@ -2666,6 +2674,7 @@ dependencies = [
  "azlin-mesh-requests",
  "azlin-page-approval",
  "azlin-sdt",
+ "azlin-space-kit",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",

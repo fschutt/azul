@@ -508,6 +508,18 @@ def phone_only_failures(table):
     return out
 
 
+# what a test may say in a run that ends with 0; every other word, also one that is new, is red
+FINE = {"PASS", "SKIP", "PENDING", "XFAIL", "N/A", "not run"}
+
+
+def ending(records):
+    """The exit code: 1 when a test is red or gave no verdict, and when no test ran at all."""
+    red = [r for r in records if r["verdict"] not in FINE]
+    ran = [r for r in records if r["verdict"] not in ("N/A", "not run")]
+    print(f"e2e_matrix: {'RED' if red or not ran else 'ok'}: {len(ran)} ran, {len(red)} red" + ("" if ran else ": no test ran"))
+    return 1 if red or not ran else 0
+
+
 # ---- command line ----------------------------------------------------------------------------------------------------------------------
 
 def main(argv):
@@ -552,7 +564,7 @@ def main(argv):
         print(render_markdown(table, scns))
         for file, test, p, verdict, detail in phone_only_failures(table):
             print(f"PHONE-ONLY {verdict}: {p}: {file} :: {test[:60]}: {detail[:160]}")
-        return 0
+        return ending([r for row in table.values() for r in row.values()])
     if args.cmd == "desktop":
         bins = dict(b.split("=", 1) for b in args.bin)
         records = run_desktop(scns, bins, out, azul_doc=args.azul_doc)
@@ -565,7 +577,7 @@ def main(argv):
     for r in records:
         verdicts[r["verdict"]] = verdicts.get(r["verdict"], 0) + 1
     print(f"{args.cmd}: {len(records)} tests: " + ", ".join(f"{v} {n}" for v, n in sorted(verdicts.items())))
-    return 0
+    return ending(records)
 
 
 if __name__ == "__main__":

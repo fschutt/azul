@@ -142,6 +142,7 @@ fn a_restart_that_is_asked_for_ends_the_process_and_starts_a_new_one() {
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     let first_pid = instance.view()["pid"].as_u64().unwrap();
     instance.restart("a request ran over its time");
+    assert!(instance.port().is_none() && instance.state() == State::Starting, "the old process gets no request any more: {}", instance.view());
     wait_until("the restart", || instance.view()["restarts"].as_u64().unwrap_or(0) >= 1 && instance.state() == State::Ready);
     let view = instance.view();
     assert_ne!(view["pid"].as_u64().unwrap(), first_pid);

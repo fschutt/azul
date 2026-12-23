@@ -173,3 +173,53 @@ fn many_small_wishes_hide_no_large_one() {
     let new = new_lines(&Asks::from_list(many).unwrap(), &Asks::from_list(Vec::new()).unwrap());
     assert!(new.iter().any(|line| line.contains("DB_URL")) && new.iter().any(|line| line.contains(".env")) && new.iter().any(|line| line.contains("and 160 more")), "{new:?}");
 }
+
+/// The commands for the servers of a network.
+#[cfg(feature = "install")]
+mod on_servers {
+    use super::*;
+    use crate::visitor::wiring::owner_side::{rows, Computer};
+
+    #[test]
+    fn a_key_is_called_stopped_only_where_a_server_said_so() {
+        let bed = Computer::new(&["a", "b"], &["a", "b"]);
+        let at = format!("--site {HOST} --network main");
+        let (code, text, heard) = bed.go(&format!("deploy-key create GitHub --may live {at}"));
+        assert_eq!((code, heard), (0, rows(&[("a", "done"), ("b", "done")])), "{text}");
+        bed.ssh.off.lock().unwrap().push("b".to_string());
+        bed.later();
+        let (code, text, heard) = bed.go(&format!("deploy-key revoke GitHub {at}"));
+        assert_eq!((code, heard), (75, rows(&[("a", "done"), ("b", "not-reached")])), "{text}");
+        assert!(text.contains("is stopped on a, and NOT on b") && text.contains("can still put versions there"), "{text}");
+        assert!(!text.contains("previews are closed"), "{text}");
+        // Said again when b is there: now it is so everywhere.
+        bed.ssh.off.lock().unwrap().clear();
+        bed.later();
+        let (code, text, heard) = bed.go(&format!("deploy-key revoke GitHub {at}"));
+        assert_eq!((code, heard), (0, rows(&[("a", "done"), ("b", "done")])), "{text}");
+        assert!(text.contains("is stopped on a, b") && text.contains("previews are closed"), "{text}");
+    }
+
+    #[test]
+    fn the_json_of_a_stop_has_a_row_for_each_server() {
+        let bed = Computer::new(&["a", "b"], &["a", "b"]);
+        let at = format!("--site {HOST} --network main");
+        assert_eq!(bed.go(&format!("deploy-key create GitHub --may live {at}")).0, 0);
+        bed.ssh.off.lock().unwrap().push("b".to_string());
+        bed.later();
+        let (code, text, _) = bed.go(&format!("deploy-key revoke GitHub {at} --json"));
+        let shown: Value = serde_json::from_str(text.lines().find(|line| line.starts_with('{')).unwrap_or_else(|| panic!("{text}"))).unwrap();
+        assert_eq!((code, shown["end"].as_str(), shown["exit"].as_i64(), shown["key"].as_str()), (75, Some("not-known"), Some(75), Some("GitHub")), "{shown}");
+        let states: Vec<Option<&str>> = shown["servers"].as_array().unwrap().iter().map(|row| row["state"].as_str()).collect();
+        assert_eq!(states, [Some("done"), Some("not-reached")], "{shown}");
+    }
+
+    #[test]
+    fn a_list_of_the_keys_with_a_silent_server_is_not_the_whole_one() {
+        let bed = Computer::new(&["a", "b"], &["a", "b"]);
+        let list = format!("deploy-key list --site {HOST} --network main");
+        assert_eq!(bed.go(&list).0, 0);
+        bed.ssh.off.lock().unwrap().push("b".to_string());
+        assert_eq!(bed.go(&list).0, 75);
+    }
+}

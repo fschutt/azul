@@ -12,7 +12,8 @@ they are named editing/TEXT/SCENE, `editing` as NAME runs these alone, and OUT/e
 scripts/ci/editing/known_red.txt and is `known`; a line of it that is green again is RED until it is taken out: the list only shrinks.
 
 OUT (default target/app-scenes) gets results.txt (file | ok, RED or skipped | passed | failed | seconds), one log a file, the pictures in
-shots/PROGRAM-FILE/, and why.txt: for each red file the steps that failed. Exit code 1 when one is red. Standard library only.
+shots/PROGRAM-FILE/, and why.txt: for each red file the steps that failed. Exit code 1 when one is red, when a NAME fits
+nothing, and when nothing ran. Standard library only.
 """
 
 import argparse
@@ -192,6 +193,7 @@ def main():
             file.write_text(json.dumps(tests, indent=1, ensure_ascii=False), encoding="utf-8")
             editing.append((text, scene, tests))
             work.append((Row(text.row, 0), label, str(file)))
+    unfit = [name for name in options.names if not any(name == row.program or name in label for row, label, _ in work)]
     unbuilt = {}
     for row, _, _ in work:
         if not (options.bins / row.program).is_file() and row.program not in unbuilt:
@@ -247,7 +249,12 @@ def main():
         words = {line.split(" | ")[0].removeprefix("editing/"): line.split(" | ")[1] for line in lines if line.startswith("editing/")}
         (out / "editing.txt").write_text(editing_scenes.table(editing, words) + "\n", encoding="utf-8")
     print(last)
-    return 1 if count["RED"] or not lines else 0
+    if unfit:
+        print(f"app_scenes: no program and no file has the name {', '.join(unfit)}")
+    if not count["ok"] and not count["RED"] and not count["known"]:
+        print("app_scenes: nothing ran")
+        return 1
+    return 1 if count["RED"] or unfit else 0
 
 
 if __name__ == "__main__":

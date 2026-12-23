@@ -34,11 +34,12 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws_jobs::WsJob,
+    ws_jobs::{TeamSave, WsJob},
     ws_fakes,
     ws_keystore::{OfAccount, StoreSsh},
     ws_lines::{self, Line},
     ws_nav::{Section, View},
+    ws_team::OnDisk,
 };
 
 /// The outside world a worker may touch. A run for users has the real one; `--sample` and the
@@ -326,6 +327,10 @@ pub(crate) enum Field {
     RecoveryCode,
     /// What the person calls the account.
     AccountName,
+    /// The folder of a shared workspace.
+    TeamFolder,
+    /// The code of somebody else's workspace. In memory only.
+    TeamCode,
     /// A text of the sheet of an opened `.sdt` file.
     File(crate::ws_openfile::FileField),
     /// A text of the pages (the file, the name and the address of a page, a share link being pasted).
@@ -389,6 +394,9 @@ pub(crate) struct Drafts {
     /// The recovery code as it is typed again, or typed to come back.
     pub(crate) recovery_code: String,
     pub(crate) account_name: String,
+    /// The folder of a shared workspace, and the code somebody sent.
+    pub(crate) team_folder: String,
+    pub(crate) team_code: String,
     pub(crate) person_local: String,
     /// The domain that was picked for the new person; none: the one whose mail works, else the first.
     pub(crate) person_domain: Option<String>,
@@ -434,6 +442,8 @@ impl Drafts {
             Field::PersonName => &self.person_name,
             Field::RecoveryCode => &self.recovery_code,
             Field::AccountName => &self.account_name,
+            Field::TeamFolder => &self.team_folder,
+            Field::TeamCode => &self.team_code,
             Field::PersonLocal => &self.person_local,
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
@@ -482,6 +492,8 @@ impl Drafts {
             Field::PersonName => &mut self.person_name,
             Field::RecoveryCode => &mut self.recovery_code,
             Field::AccountName => &mut self.account_name,
+            Field::TeamFolder => &mut self.team_folder,
+            Field::TeamCode => &mut self.team_code,
             Field::PersonLocal => &mut self.person_local,
             Field::GroupQuery => &mut self.group_query,
             Field::GroupName => &mut self.group_name,
@@ -623,6 +635,8 @@ pub(crate) enum Sheet {
     Recovery,
     /// The question before this computer forgets the account.
     ForgetAccount,
+    /// The shared workspace: where it is, the code to join, a code that was made.
+    Team(crate::ws_team::TeamSheet),
     /// A mailbox password shown once, with what ended when it replaced another one.
     Password { address: String, password: String, ended: Option<Box<azworkspace_core::access::mail::Ended>> },
     /// A person or a group, or a form about one (the people sections).
@@ -884,6 +898,8 @@ pub(crate) struct Ws {
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
     pub(crate) login: crate::ws_login::LoginUi,
+    /// What is known of the workspace when several people have it.
+    pub(crate) team: crate::ws_team::TeamUi,
     /// The recovery code: whether there is one, and the one that is shown.
     pub(crate) recovery: crate::ws_recovery::RecoveryUi,
     pub(crate) accounts_ui: crate::ws_accounts::AccountsUi,
@@ -910,6 +926,7 @@ impl Ws {
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
             Sheet::Recovery => crate::ws_recovery::closed(self),
             Sheet::ForgetAccount => crate::ws_accounts::closed(self),
+            Sheet::Team(_) => crate::ws_team::closed(self),
             // the form of a new server does not start with what was typed for another one
             Sheet::ChangeServer { .. } => {
                 for draft in [&mut self.drafts.server_name, &mut self.drafts.server_host, &mut self.drafts.server_port, &mut self.drafts.server_user] {
@@ -958,7 +975,12 @@ impl Ws {
         self.saving = true;
         self.save_again = false;
         self.keep_typed_server();
-        Some(WsJob::Save { dir: self.dir.clone(), workspace: Box::new(self.workspace.clone()) })
+        let team = match (&self.team.file, self.team.on_disk) {
+            (Some(file), _) => TeamSave::Write(Box::new(file.clone())),
+            (None, OnDisk::GivenUp) => TeamSave::Forget,
+            (None, OnDisk::AsItIs) => TeamSave::Leave,
+        };
+        Some(WsJob::Save { dir: self.dir.clone(), workspace: Box::new(self.workspace.clone()), team })
     }
 
     /// The computer slept, or the app was held, for more than five seconds: the person signs in again. Answers whether somebody
@@ -997,6 +1019,7 @@ impl Ws {
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::signed_out(self);
+        crate::ws_team::locked(self);
         self.let_go();
         self.close_keyring();
     }
@@ -1051,10 +1074,15 @@ impl Ws {
 
     fn read(home: PathBuf, dir: PathBuf, mut services: Services) -> Ws {
         let limits = Limits::default();
-        let (workspace, notice, unreadable) = match admin_model::load(&dir, &limits) {
+        let (workspace, notice, mut unreadable) = match admin_model::load(&dir, &limits) {
             Ok(loaded) => (loaded.workspace, loaded.notice, None),
             Err(words) => (Workspace::default(), None, Some(words)),
         };
+        // Without the file of a shared workspace this computer alone would decide about it: nothing is changed then.
+        let team = azworkspace_core::team_file::load(&dir).unwrap_or_else(|words| {
+            unreadable.get_or_insert(words);
+            None
+        });
         let releases = Releases { cache: load_releases(&dir), last: None, asked_at: 0 };
         let real = services.sample_dns.is_none();
         if real {
@@ -1062,6 +1090,8 @@ impl Ws {
             services.approved = Arc::new(Approved::default().with_list(crate::ws_mail_release::load(&dir, now)));
         }
         let mut ws = Ws::on(dir, workspace, limits, services, unreadable);
+        ws.team.file = team;
+        crate::ws_team::restore(&mut ws);
         ws.releases = releases;
         // the history is kept in the folder of the workspace, but only by a run that looks at the real world
         if real && ws.unreadable.is_none() {
@@ -1070,7 +1100,7 @@ impl Ws {
         ws.sync = crate::ws_sync::SyncState::open(&ws.dir);
         ws.mail_ui = crate::ws_mail_work::MailUi::open(&ws.dir);
         // a relay of a version that did not plan the line
-        let _changed = crate::ws_mail_relay::plan_spf(&mut ws);
+        crate::ws_mail_relay::plan_all_spf(&mut ws);
         ws.notice = notice;
         ws.home = home;
         ws
@@ -1166,6 +1196,7 @@ impl Ws {
             proving: None,
             recovery: crate::ws_recovery::RecoveryUi::default(),
             accounts_ui: crate::ws_accounts::AccountsUi::default(),
+            team: crate::ws_team::TeamUi::default(),
         }
     }
 

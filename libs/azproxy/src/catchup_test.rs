@@ -271,7 +271,7 @@ fn a_version_is_not_taken_while_the_settings_of_its_site_do_not_come() {
             self.asked.lock().unwrap().push(call.url.rsplit('/').find(|part| ["live", "access", "file", "pauses", "releases", "release"].contains(part)).unwrap().to_string());
             let (question, text) = match call.url.rsplit('/').next().unwrap() {
                 "live" => ("live", format!("{HOST} 7\naccess {HOST} 00\n")),
-                "releases" => ("releases", format!("{HOST} {NOW}\n")),
+                "releases" => ("releases", format!("{HOST} {NOW} -\n")),
                 "pauses" => ("pauses", String::new()),
                 _ => return Err("nothing comes".to_string()),
             };
@@ -332,7 +332,7 @@ fn a_server_that_was_off_shows_what_the_owner_released_on_the_network() {
     let dir = TempDir::new("azproxy-catchup");
     let (a, b, keys, owner) = staged_two(&dir);
     let two = two_is_live_on_a(&dir, &a, &keys);
-    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, issued: NOW };
+    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, database: released::Database::NotOnAFile, issued: NOW };
     released::apply(&a, &released::sign(&release, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let limits = Limits::default();
@@ -390,6 +390,28 @@ fn a_version_that_the_owner_tries_on_one_server_stays_there() {
     assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 1);
 }
 
+/// The site was released while it lived on a file, and the owner gave `a` the address of a database after that.
+#[test]
+fn a_release_from_before_the_address_starts_no_new_server_on_a_file() {
+    use released::Database;
+    let address = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
+    for (address, says) in [(None, Database::OnAFile), (Some(address), Database::NotOnAFile)] {
+        let dir = TempDir::new("azproxy-catchup");
+        let (a, b, keys, owner) = staged_two(&dir);
+        let two = two_is_live_on_a(&dir, &a, &keys);
+        let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, database: Database::OnAFile, issued: NOW };
+        released::apply(&a, &released::sign(&release, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+        if let Some(address) = &address {
+            crate::relay::store::save_config(&a.site(HOST).unwrap().relay_dir(), address).unwrap();
+        }
+        let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+        CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+        // The order of the owner comes over in both cases: a server that lives on a file already goes by it.
+        assert_eq!(released::held(b.root(), HOST), Some(release));
+        assert_eq!(released::database_of(b.root(), HOST), says);
+    }
+}
+
 /// A member that a stranger took over writes a release of its own into its folder.
 #[test]
 fn a_member_cannot_release_anything_itself() {
@@ -397,7 +419,7 @@ fn a_member_cannot_release_anything_itself() {
     let (a, b, keys, _) = staged_two(&dir);
     let two = two_is_live_on_a(&dir, &a, &keys);
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
-    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, issued: NOW };
+    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, database: released::Database::NotOnAFile, issued: NOW };
     std::fs::create_dir_all(released::dir(a.root())).unwrap();
     std::fs::write(released::dir(a.root()).join(format!("{HOST}.txt")), released::sign(&release, &stranger, NOW, &mut OsRng).unwrap()).unwrap();
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
@@ -438,7 +460,7 @@ fn a_peer_is_asked_for_a_release_once_in_a_look_and_refusals_are_one_line() {
                     *self.asked.lock().unwrap() += 1;
                     (format!("release|{host}"), self.text.clone().ok_or("nothing comes")?)
                 }
-                None if call.url.ends_with("/releases") => ("releases".to_string(), (0..200).map(|at| format!("{HOST} {}\n", u64::MAX - at)).collect()),
+                None if call.url.ends_with("/releases") => ("releases".to_string(), (0..200).map(|at| format!("{HOST} {} -\n", u64::MAX - at)).collect()),
                 None => ("live".to_string(), String::new()),
             };
             Ok(HttpReply { status: 200, headers: Vec::new(), body: seal(&self.key, "main", &question, text.as_bytes(), &mut OsRng).unwrap() })
@@ -460,7 +482,7 @@ fn a_site_that_is_made_again_does_not_get_the_release_from_before_its_removal() 
     let dir = TempDir::new("azproxy-catchup");
     let (a, b, keys, owner) = staged_two(&dir);
     let two = two_is_live_on_a(&dir, &a, &keys);
-    let release = |issued: u64| released::sign(&released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, issued }, &owner, NOW, &mut OsRng).unwrap();
+    let release = |issued: u64| released::sign(&released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: None, percent: 100, database: released::Database::NotOnAFile, issued }, &owner, NOW, &mut OsRng).unwrap();
     released::apply(&a, &release(NOW), NOW).unwrap();
     released::forget(&b, HOST, NOW + 60).unwrap();
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
@@ -493,7 +515,7 @@ fn a_version_that_was_taken_back_is_not_shown_while_the_other_peers_are_still_to
     let one = root_of(&a, 1);
     let two = two_is_live_on_a(&dir, &a, &keys);
     deploy(&dir, &c, &keys, 2, b"<h1>two</h1>");
-    let release = |percent: u8, issued: u64| released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: Some(one), percent, issued };
+    let release = |percent: u8, issued: u64| released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: Some(one), percent, database: released::Database::NotOnAFile, issued };
     released::apply(&a, &released::sign(&release(100, NOW), &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     released::apply(&c, &released::sign(&release(0, NOW + 1), &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone()), (C.parse().unwrap(), c.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
@@ -516,7 +538,7 @@ fn a_version_that_the_owner_took_back_is_not_taken_in_the_mode_auto_either() {
     set_plan(&b, |plan| plan.mode = crate::plan::Mode::Auto);
     let one = root_of(&a, 1);
     let two = two_is_live_on_a(&dir, &a, &keys);
-    let back = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: Some(one), percent: 0, issued: NOW };
+    let back = released::Release { network: "main".to_string(), host: HOST.to_string(), new: two, old: Some(one), percent: 0, database: released::Database::NotOnAFile, issued: NOW };
     released::accept(&b, &released::sign(&back, &owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
     let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
     let look = |now: u64| CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(now);

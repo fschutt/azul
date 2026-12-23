@@ -1,6 +1,10 @@
 //! X10: the harness's own rules H1 to H10 (planning/architecture.md section 1.4 rules 1 to 4 and 11; the
 //! code of `src/` is checked as if it were production code). A source scan.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -261,7 +265,7 @@ fn plan_path() -> Option<PathBuf> {
 #[test]
 fn x10_every_plan_section_the_code_cites_exists_in_the_plan() {
     let Some(path) = plan_path() else {
-        println!("SKIPPED: plan not present");
+        leave_out(Needs::Plan, "azul-apps is not beside this checkout");
         return;
     };
     let plan = fs::read_to_string(Path::new(&path)).expect("the plan is readable");
