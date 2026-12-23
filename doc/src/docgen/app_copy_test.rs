@@ -551,6 +551,20 @@ fn the_rules_for_sections_catch_what_the_owner_asked_for() {
     }
 }
 
+/// AzCompanion: a phone app beside the desktop app. A desktop picture of it is of another program.
+#[test]
+fn an_app_built_for_phones_only_shows_one_phone_picture() {
+    let mut scenes = scenes();
+    let mut one = section("Pages");
+    one.shots = vec![shot("document", Device::Mobile)];
+    let of = |scenes: &Scenes| problems_with(&with_sections(vec![one.clone()]), &manifest(), &SiteMap::embedded(), &[], scenes);
+    let refused = |found: &[String]| found.iter().any(|p| p.contains("the pictures are one desktop picture"));
+    assert!(refused(&of(&scenes)), "AzWriter has desktop scenes");
+    scenes.taken.get_mut("AzWriter").unwrap().retain(|(device, _)| device == "mobile");
+    let found = of(&scenes);
+    assert!(!refused(&found), "{found:?}");
+}
+
 #[test]
 fn an_app_has_at_most_six_sections_and_no_title_twice() {
     let seven: Vec<AppSection> = (0..7).map(|i| section(&format!("Feature {i}"))).collect();

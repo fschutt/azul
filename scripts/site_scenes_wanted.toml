@@ -14,15 +14,7 @@
 
 schema = 1
 
-# AzCompanion is built for phones only, and the job takes its pictures on Linux: these two come from a phone.
-[[scene]]
-package = "AzCompanion"
-device = "mobile"
-key = "touchpad"
-shows = "The touchpad with its four quick buttons."
-sample = "The demo that the button Demo starts: no Mac, no real file names."
-alt = "AzCompanion mobile interface showing touchpad area and four quick buttons."
-
+# A phone beside AzReview: the job takes one app in a picture, so this one is made by hand.
 [[scene]]
 package = "AzCompanion"
 device = "desktop"

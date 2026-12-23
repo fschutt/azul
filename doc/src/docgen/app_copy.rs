@@ -589,6 +589,13 @@ impl Scenes {
             .is_some_and(|keys| keys.contains(&(device.name().to_string(), key.to_string())))
     }
 
+    /// Whether the job takes phone pictures of the app and no desktop picture: an app that is built for phones only.
+    pub fn phone_only(&self, package: &str) -> bool {
+        self.taken
+            .get(package)
+            .is_some_and(|keys| !keys.is_empty() && keys.iter().all(|(device, _)| device == Device::Mobile.name()))
+    }
+
     fn wanted_scene(&self, package: &str, device: Device, key: &str) -> Option<&Wanted> {
         self.wanted
             .iter()
@@ -950,13 +957,14 @@ fn section_problems(
         // the pictures
         let shots = &section.shots;
         let devices: Vec<Device> = shots.iter().map(|s| s.device).collect();
-        let shape_ok = matches!(
-            devices.as_slice(),
-            [Device::Desktop] | [Device::Mobile, Device::Desktop]
-        );
+        let shape_ok = match devices.as_slice() {
+            [Device::Desktop] | [Device::Mobile, Device::Desktop] => true,
+            [Device::Mobile] => scenes.phone_only(package),
+            _ => false,
+        };
         if !shape_ok {
             out.push(format!(
-                "{what}: the pictures are one desktop picture, or a phone picture and then a desktop picture"
+                "{what}: the pictures are one desktop picture, or a phone picture and then a desktop picture (one phone picture for an app that is built for phones only)"
             ));
         }
         for shot in shots {
