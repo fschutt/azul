@@ -134,7 +134,7 @@ pub enum Stored {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
     Now,
-    /// There was no file.
+    /// There was no file. A service that runs may hold a list that it could not store: a command that hears this starts the service again.
     Before,
 }
 
@@ -738,7 +738,8 @@ impl Kept {
         self.offered(text, By::Owner)
     }
 
-    /// The same for a list that another server has sent by itself: it does not bring back a server whose file was taken away.
+    /// The same for a list that another server has sent by itself: it does not bring back a server whose file was taken away while this program runs. After a
+    /// new start without a file the first list that the owner has signed is taken.
     ///
     /// # Errors
     ///
