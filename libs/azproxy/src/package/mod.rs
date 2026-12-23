@@ -21,6 +21,7 @@ pub mod hostfiles;
 pub mod htaccess;
 pub mod outline;
 pub mod phpscan;
+pub mod project;
 pub mod propose;
 pub mod recognise;
 pub mod report;

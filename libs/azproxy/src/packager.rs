@@ -31,7 +31,10 @@ use crate::{
     cli::{home_of, say, Env},
     home::Home,
     limits::Limits,
-    package::browser::{BrowserPhp, Kit, KIT_DIR},
+    package::{
+        browser::{BrowserPhp, Kit, KIT_DIR},
+        project::{self, Look, Wanted},
+    },
 };
 
 /// The program version that `[build]` and `min_azproxy` are checked against.
@@ -56,6 +59,11 @@ pub(crate) fn failure(error: &SdtError) -> Failure {
 pub(crate) fn failure_of(path: &str, error: &SdtError) -> Failure {
     let exit = if error.kind == azlin_sdt::Kind::Io { exit::IO } else { exit::REFUSED };
     Failure::new(exit, error.code, format!("{path}: {error}"))
+}
+
+/// Reads the site file of a folder. A folder that has none is named in the sentence itself, every other fault starts with the folder.
+pub(crate) fn site_of(folder: &Path, limits: &SdtLimits) -> Result<sitefile::Site, Failure> {
+    sitefile::read(folder, PROGRAM_VERSION, limits).map_err(|error| if error.code == "sdt-pack-folder" { failure(&error) } else { failure_of(&folder.display().to_string(), &error) })
 }
 
 /// Writes what a build of `hosts` is into the list that `deploy`, `rollout` and `preview` read; a list that cannot be written is a
@@ -248,7 +256,8 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
 /// A usage failure (64) for words that do not fit, a refusal (2) for the first check that the folder fails (the sentence names the file
 /// and the way out), (74) for the disk, (78) for a damaged key file.
 pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    // A folder without a site file is a repository: the site is detected (package::repo_command), and FILE.sdt may wait.
+    // A folder without a site file is a project: a PHP site is taken apart (package::repo_command), and FILE.sdt may wait; finished pages get
+    // their azproxy.json (project::ready).
     let (from, to) = match parsed.positionals.as_slice() {
         [from, to] => (from, Some(to)),
         [from] if Path::new(from).is_dir() && !sitefile::present(Path::new(from)) => (from, None),
@@ -257,23 +266,41 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let home = home_of(env)?;
-    if Path::new(from).is_dir() && !sitefile::present(Path::new(from)) {
-        if parsed.has("allow-found") {
-            return Err(Failure::usage("package: --allow-found goes with a folder that has an azproxy.json, where it writes the files; for this one give --allow PATH"));
+    let folder = Path::new(from);
+    let is_new = folder.is_dir() && !sitefile::present(folder);
+    let hosts = parsed.values("site");
+    let wanted = Wanted::of(parsed, "package", hosts.first().copied())?;
+    if is_new {
+        if let Look::Php(name) = project::look(folder)? {
+            if parsed.has("allow-found") {
+                return Err(Failure::usage("package: --allow-found goes with a folder that has an azproxy.json, where it writes the files; for this one give --allow PATH"));
+            }
+            if let Some(flag) = wanted.flag() {
+                return Err(Failure::usage(format!("package: --{flag} goes with a folder of finished pages, and {from} is {name}")));
+            }
+            return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
         }
-        return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
     }
-    let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
-    for flag in ["overlay", "sql", "dry-run", "no-history", "fix-history"] {
+    let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt --site HOST")) };
+    for flag in ["overlay", "sql", "engine", "dry-run", "no-history", "fix-history"] {
         if parsed.has(flag) {
-            return Err(Failure::usage(format!("package: --{flag} goes with a folder that has no azproxy.json (azproxy package REPO --site HOST)")));
+            return Err(Failure::usage(format!("package: --{flag} goes with the folder of a PHP site that has no azproxy.json (azproxy package REPO --site HOST)")));
         }
     }
-    if Path::new(from).is_file() {
+    if folder.is_file() {
+        if let Some(flag) = wanted.flag() {
+            return Err(Failure::usage(format!("package: --{flag} goes with a folder")));
+        }
         return migrate(parsed, env, &home, &limits, (from.as_str(), to.as_str()), out, err);
     }
-    if parsed.has("site") {
-        return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST); the host of a folder is in its azproxy.json"));
+    if is_new && hosts.len() > 1 {
+        return Err(Failure::usage(format!("package: {from} has no azproxy.json: name one host with --site HOST, and write the others into the azproxy.json that azproxy makes")));
+    }
+    if !is_new && parsed.has("site") {
+        return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST) or a folder without azproxy.json; the host of this folder is in its azproxy.json"));
+    }
+    if folder.is_dir() {
+        project::ready(folder, &wanted, &limits.sdt, &mut OsRng, err)?;
     }
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| (*path).to_string()).collect();

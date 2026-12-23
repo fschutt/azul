@@ -36,6 +36,7 @@ use crate::{
     limits::Limits,
     machines, networks,
     outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason},
+    package::project::{self, Wanted},
     packager,
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
@@ -383,8 +384,7 @@ const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 fn look_at(path: &str, limits: &Limits) -> Result<Subject, Failure> {
     let target = Path::new(path);
     if target.is_dir() {
-        let site = azlin_sdt::sitefile::read(target, PROGRAM_VERSION, &limits.sdt).map_err(|error| if error.code == "sdt-pack-folder" { packager::failure(&error) } else { packager::failure_of(path, &error) })?;
-        return Ok(Subject::Folder(target.to_path_buf(), Box::new(site.meta)));
+        return Ok(Subject::Folder(target.to_path_buf(), Box::new(packager::site_of(target, &limits.sdt)?.meta)));
     }
     if !target.exists() {
         return Err(Failure::new(exit::REFUSED, "file-missing", format!("{path} is not there: give a folder with an azproxy.json, or a .sdt file (azproxy package FOLDER FILE.sdt makes one)")));
@@ -515,6 +515,9 @@ fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     if let Some(flag) = ["preview", "ask", "minutes", "commit", "at", "json"].iter().find(|flag| parsed.has(flag)) {
         return Err(Failure::usage(format!("deploy: --{flag} goes with a deploy key (--key-env NAME)")));
     }
+    if let Some(flag) = ["framework", "output"].iter().find(|flag| parsed.has(flag)).filter(|_| parsed.positionals.first().is_none_or(|word| word.contains("://"))) {
+        return Err(Failure::usage(format!("deploy: --{flag} goes with the folder of a project")));
+    }
     match parsed.positionals.first() {
         None => {
             refuse_acme_without_file(parsed, "a share (--percent)")?;
@@ -535,6 +538,16 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     limits.set_all(&parsed.values("limit"))?;
     if !parsed.has("root") {
         need_ssh()?;
+    }
+    let wanted = Wanted::of(parsed, "deploy", parsed.value("site"))?;
+    if Path::new(path).is_dir() {
+        // An azproxy.json is written for a site that has somewhere to go.
+        if let Some(host) = wanted.host {
+            deploy_scope(&home, parsed, host)?;
+        }
+        project::ready(Path::new(path), &wanted, &limits.sdt, &mut azul_crypto::rng::OsRng, err)?;
+    } else if let Some(flag) = wanted.flag() {
+        return Err(Failure::usage(format!("deploy: --{flag} goes with the folder of a project")));
     }
     let subject = look_at(path, &limits)?;
     let meta = subject.meta();
