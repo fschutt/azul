@@ -254,7 +254,7 @@ What lies over the People section on a desktop window (1280 x 800, flora), as di
 The Runners tab of the Runners section on a desktop window (1280 x 800, flora): the machines of the network and the servers that are runners. The machine that is pressed is beside the list: its state, which settings it follows and since when, and under Advanced what runs it takes, which secrets its runs get and who may send runs.
 
 1. The build server is open: its state, the version it follows, and Advanced with two changed settings
-2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to the defaults and Save
+2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save
 3. One more change, not saved yet: only one machine may send runs
 4. The change is saved and the runner follows the new version
 5. A runner that did not answer
@@ -623,7 +623,7 @@ What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flo
 The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the machines of the network and the servers that are runners. The machine that is pressed opens as a sheet: its state, which settings it follows and since when, and under Advanced what runs it takes, which secrets its runs get and who may send runs.
 
 1. The build server is open: its state, the version it follows, and Advanced with two changed settings
-2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to the defaults and Save
+2. Advanced is open: the runs it takes, the secrets, who may send runs, Back to defaults and Save
 3. One more change, not saved yet: only one machine may send runs
 4. The change is saved and the runner follows the new version
 5. A runner that did not answer
