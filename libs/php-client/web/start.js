@@ -81,7 +81,10 @@
       const version = /\/_azl\/m\/([0-9a-f]+)\.json$/.exec(request.url)?.[1];
       if (!version) continue;
       if (version !== cur && version !== prev) await lists.delete(request);
-      else for (const [hash] of Object.values((await (await lists.match(request)).json()).files)) named.add(hash);
+      else {
+        const list = await (await lists.match(request)).json();
+        for (const [hash] of [...Object.values(list.files), ...Object.values(list.forms || {}).flat()]) named.add(hash);
+      }
     }
     const files = await caches.open(FILES);
     for (const request of await files.keys()) if (!named.has(request.url.slice(request.url.lastIndexOf("/") + 1))) await files.delete(request);
