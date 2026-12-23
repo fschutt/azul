@@ -51,7 +51,7 @@ fn a_new_server_follows_links_gets_the_live_build_and_is_told_what_is_left_out()
     ]);
     let steps = plan(&picture, "new1", &kept, &|_| None);
     assert_eq!(steps[0], Step::Follow { host: "link.test".to_string(), link: "https://drive.example.org/l/abc#pk=00".to_string(), from: "fra1".to_string() });
-    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None });
+    assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None, put: Put::Known });
     assert_eq!(steps[2], Step::Skip { host: "old.test".to_string(), why: Skipped::OtherBuild { from: "fra1".to_string(), version: 2 } });
     let Step::Skip { why, .. } = &steps[2] else { panic!("{steps:?}") };
     assert_eq!(why.words("old.test", "main"), "version 2 is live on fra1, and the build of it is not on this computer: azproxy deploy FOLDER --site old.test --network main");
@@ -169,4 +169,22 @@ fn one_run_names_the_sites_that_are_too_many_and_the_next_run_brings_them() {
     let left = |there: Vec<SiteInfo>| plan(&listing(vec![("fra1", Ok(all.clone())), ("new1", Ok(there))]), "new1", &kept, &|_| None).into_iter().filter(|step| matches!(step, Step::Skip { why: Skipped::TooMany, .. })).count();
     assert_eq!(left(Vec::new()), 6);
     assert_eq!(left((0..MOST_SITES).map(follows).collect()), 0);
+}
+
+/// A site with a database address: the new server does not have it, and would begin with an empty file.
+#[test]
+fn a_site_with_a_database_address_is_not_told_to_be_live_elsewhere() {
+    let mut there = site("files.test", Some((7, 'a')), None, "staged", false);
+    there.services.relay = Some(crate::service_state::ServiceState::new(1, crate::service_state::Word::Ready, 0, "mysql"));
+    let on_a_file = site("files.test", Some((7, 'a')), None, "staged", false);
+    // Also when the server that is asked first still has a file.
+    for before in [vec![there.clone()], vec![on_a_file, there]] {
+        let rows = before.into_iter().zip(["fra1", "fra2"]).map(|(site, name)| (name, Ok(vec![site]))).chain([("new1", Ok(Vec::new()))]);
+        let steps = plan(&listing(rows.collect()), "new1", &kept, &|_| None);
+        assert!(matches!(&steps[..], [Step::Push { put: Put::AsSet, .. }]), "{steps:?}");
+    }
+    // One that does not answer may have it.
+    let on_a_file = site("files.test", Some((7, 'a')), None, "staged", false);
+    let steps = plan(&listing(vec![("fra1", Ok(vec![on_a_file])), ("fra2", Err("no answer".to_string())), ("new1", Ok(Vec::new()))]), "new1", &kept, &|_| None);
+    assert!(matches!(&steps[..], [Step::Push { put: Put::AsSet, .. }]), "{steps:?}");
 }

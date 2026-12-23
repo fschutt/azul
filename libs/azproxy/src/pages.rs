@@ -81,6 +81,7 @@ mod remote_pages {
 
     use super::Path;
     use crate::{
+        app_database::Rolled,
         builds,
         home::Home,
         issue,
@@ -219,12 +220,20 @@ mod remote_pages {
             return Err(Failure::usage("the new and the old build are the same"));
         }
         let dated = crate::released::after_last(home, &host, now);
-        let report = send(home, ssh, network, &[Body::Rollout { host: host.clone(), new, old: old_root, percent }], dated, rng)?;
+        let mut report = send(home, ssh, network, &[Body::Rollout { host: host.clone(), new, old: old_root, percent }], dated, rng)?;
         // The servers that took it tell one that was off, as after `azproxy deploy --network`. That one of them cannot does not undo the rollout.
-        let done: Vec<String> = report.proxies.iter().filter(|proxy| proxy.ok).map(|proxy| proxy.name.clone()).collect();
-        if !done.is_empty() {
-            let release = crate::released::Release { network: network.to_string(), host: host.clone(), new, old: old_root, percent, issued: dated };
-            let _ = crate::released::tell(ssh, home, &release, &done, now, rng, &mut Vec::new());
+        let answers: Vec<(String, Rolled)> = report.proxies.iter().map(|proxy| (proxy.name.clone(), Rolled::of(proxy.ok, &proxy.lines.join("\n")))).collect();
+        let (database, servers) = crate::app_database::release_for(&answers);
+        if !servers.is_empty() {
+            let release = crate::released::Release { network: network.to_string(), host: host.clone(), new, old: old_root, percent, database, issued: dated };
+            if let Ok((_, holders)) = crate::released::tell(ssh, home, &release, &servers, now, rng, &mut Vec::new()) {
+                for (proxy, (name, answer)) in report.proxies.iter_mut().zip(&answers) {
+                    if *answer == Rolled::NeedsAddress && holders.contains(name) {
+                        (proxy.ok, proxy.failure) = (true, None);
+                        proxy.lines.push(format!("{name}: {}", crate::app_database::FOLLOWS));
+                    }
+                }
+            }
         }
         crate::released::note_order(home, &host, dated);
         Ok(report)
