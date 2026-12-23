@@ -12,7 +12,7 @@ use azworkspace_core::{
     stalwart_plan::Secret,
 };
 
-use super::{all_of, answer_of, delivery_of, first_of, map_error, on_server, parse_audit, parse_audit_verify, parse_statements, serving, worst_of, AzproxyDatabases};
+use super::{all_of, Found, answer_of, delivery_of, first_of, map_error, on_server, parse_audit, parse_audit_verify, parse_statements, serving, worst_of, AzproxyDatabases};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 fn ran(status: i32, out: &str, why: &str) -> Ran {
