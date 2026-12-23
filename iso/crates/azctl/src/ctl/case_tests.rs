@@ -1,5 +1,5 @@
 use super::*;
-use crate::ctl::payments::{end_as_shown, ends};
+use crate::ctl::payments::{end_as_shown, ends, money_left};
 use azlin_proto::keys::BoxKey;
 use azlin_proto::master::MasterKey;
 
@@ -152,6 +152,25 @@ fn the_account_key_and_the_order_show_the_case() {
         end_as_shown(&ctl, "ck_1", &again, None, |due| due)
             .await
             .expect("as shown");
+        // the bank takes the money back while the operator reads the plan: it is not sent a second time, not by hand either
+        let left = money_left(&ctl, "ck_1").await.unwrap();
+        assert_eq!(left, 720);
+        ctl.client
+            .execute(
+                &format!("insert into payment_events(id, at, checkout_id, kind, amount_cents) values(8, {now}, 'ck_1', 'chargeback', 720)"),
+                vec![],
+            )
+            .await
+            .unwrap();
+        for asked in [None, Some(100)] {
+            let moved = end_as_shown(&ctl, "ck_1", &again, asked, |due| due)
+                .await
+                .expect_err("the money went back");
+            assert!(moved.to_string().contains("no money was asked for"), "{moved}");
+        }
+        assert_eq!(money_left(&ctl, "ck_1").await.unwrap(), 0);
+        assert!(again.more_than_due(Some(due), "EUR").is_none());
+        assert!(again.more_than_due(Some(due + 1), "EUR").is_some());
     });
 }
 

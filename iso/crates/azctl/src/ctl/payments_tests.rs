@@ -1036,6 +1036,14 @@ fn c6_ts4_refund_refuses_what_it_must_before_it_asks_a_provider() {
                 "{id}: {said}"
             );
         }
+        // the event 3 gave it back already
+        for amount in [None, Some("1.00")] {
+            let (kind, said) = refused(1, amount).await.expect("the money is back");
+            assert!(
+                kind == out::REFUSED && said.contains("went back already"),
+                "{said}"
+            );
+        }
         for (amount, part) in [
             ("0", "more than nothing"),
             ("9.99", "at most EUR 4.99"),

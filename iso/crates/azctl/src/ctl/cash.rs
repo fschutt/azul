@@ -689,6 +689,8 @@ pub async fn refund(
     if let Some(e) = &ends {
         a.steps
             .extend(super::case::steps(&id, e.drive.as_deref(), &e.settled));
+        a.warnings
+            .extend(e.more_than_due(asked, azlin_token::cash::CURRENCY));
     }
     a.steps.push(format!(
         "post a `refund` event for checkout {id} ({}) to {endpoint}, signed with the webhook secret: a refund in payment_events and a reversal in the tax journal",
