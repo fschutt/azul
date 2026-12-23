@@ -439,3 +439,23 @@ fn the_question_before_a_removal_does_not_outlast_a_sleep() {
     login(&mut two.ws, LoginAct::ForgetNow);
     assert!(two.has_berta() && !two.ws.suspended());
 }
+
+/// A removal that was cut off, and in the entry of every first account lies a key that the system does not show: it stays.
+#[test]
+fn a_removal_that_goes_on_takes_no_key_it_cannot_see() {
+    let _english = crate::l10n::in_english();
+    let two = two("accounts-unseen");
+    let (elsewhere, other) = (Mac::new(), TempDir::new("accounts-unseen-2"));
+    login(&mut elsewhere.start(&other), LoginAct::Create);
+    let foreign = elsewhere.peek(ACCOUNT_KEY_NAME).unwrap();
+    two.mac.put(ACCOUNT_KEY_NAME, &foreign);
+    two.mac.of_another_build(ACCOUNT_KEY_NAME);
+    let mut accounts = AccountsHere::load(two.home.path());
+    accounts.removes(&two.anna);
+    accounts.save(two.home.path(), &Limits::default()).unwrap();
+    let mut ws = two.mac.start(&two.home);
+    login(&mut ws, LoginAct::LogIn);
+    assert_eq!((ws.login.signed_in_id(), two.mac.questions()), (Some(two.berta.as_str()), 0));
+    assert_eq!(two.mac.peek(ACCOUNT_KEY_NAME), Some(foreign));
+    assert_eq!(AccountsHere::load(two.home.path()).going().count(), 1, "its line stays, and the next press looks again");
+}

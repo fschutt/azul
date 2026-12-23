@@ -120,6 +120,8 @@ pub(crate) enum Stays {
     KeyKept(KeyringError),
     /// The keyring says that it removed the key, and it is there.
     KeyThere,
+    /// The keyring reported an error, and does not say whether the key is there. The files are.
+    KeyNotKnown(KeyringError),
     /// Another window removes an account this moment, or brings one back.
     NotItsTurn,
     /// The mark that the account goes could not be written: nothing was begun.
@@ -140,6 +142,7 @@ impl Stays {
             | Stays::KeyThere
             | Stays::NotItsTurn
             | Stays::NotListed => Words::new("azworkspace-forget-failed"),
+            Stays::KeyNotKnown(_) => Words::new("azworkspace-forget-key-unknown"),
             Stays::NotMarked(words) => words.clone(),
         }
     }
@@ -149,7 +152,7 @@ impl Stays {
         match self {
             Stays::NoLogin(refusal) => refusal.code(),
             Stays::NotMarked(words) => words.key.clone(),
-            Stays::KeyKept(_) | Stays::KeyThere | Stays::NotItsTurn | Stays::NotListed => format!("{self:?}"),
+            Stays::KeyKept(_) | Stays::KeyThere | Stays::KeyNotKnown(_) | Stays::NotItsTurn | Stays::NotListed => format!("{self:?}"),
         }
     }
 }
@@ -556,7 +559,9 @@ fn remove(job: &Job, by: By, limits: &Limits) -> Came {
     }
     let key = if is_his { remove_key(job.keyring.as_ref(), job.quiet.as_ref()) } else { Key::Foreign };
     let stays = match key {
-        Key::Gone | Key::Foreign | Key::NotKnown(_) => None,
+        Key::Gone | Key::Foreign => None,
+        // the files stay as long as nobody knows that the key went
+        Key::NotKnown(ref error) => Some(Stays::KeyNotKnown(error.clone())),
         Key::There => Some(Stays::KeyThere),
         Key::Kept(ref error) => Some(Stays::KeyKept(error.clone())),
     };
@@ -597,17 +602,18 @@ fn rest(home: &Path, known: &Known, key: Key, limits: &Limits) -> Left {
     }
 }
 
-/// Goes on with the removal of `known`, which is marked: it was cut off. `quiet`, its keyring, asks nobody. The mark was written only after it
-/// was seen that the key is his, so the key goes, unless another account has the entry by now. The caller has the turn
-/// ([`account_remove::turn`]).
+/// Goes on with the removal of `known`, which is marked: it was cut off. `quiet`, its keyring, asks nobody. The mark does not say whose key lies
+/// in the entry that every first account has: one that cannot be seen there stays, and so does the line of the account. The caller has the
+/// turn ([`account_remove::turn`]).
 pub(crate) fn goes_on(home: &Path, known: &Known, quiet: &dyn KeyringStore, limits: &Limits) -> Left {
-    let is_taken = AccountsHere::load(home).all().any(|other| other.entry == known.entry);
+    // the name of an entry of its own is made of the id of its key
+    let is_own = known.entry == account::own_entry(known.id());
     let key = match holds(quiet, known.id()) {
         Holds::Nothing => Key::Gone,
-        Holds::Damaged if known.entry == account::own_entry(known.id()) => remove_key(quiet, quiet),
+        Holds::His => remove_key(quiet, quiet),
+        Holds::Damaged | Holds::NotKnown(_) if is_own => remove_key(quiet, quiet),
         Holds::Another | Holds::Damaged => Key::Foreign,
-        Holds::His | Holds::NotKnown(_) if is_taken => Key::Foreign,
-        Holds::His | Holds::NotKnown(_) => remove_key(quiet, quiet),
+        Holds::NotKnown(error) => Key::NotKnown(error),
     };
     rest(home, known, key, limits)
 }

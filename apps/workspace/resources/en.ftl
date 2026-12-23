@@ -3800,6 +3800,7 @@ azworkspace-forget-code-go = Go on
 azworkspace-forget-needs-login = An account is removed only after its login. You can create another account at any time.
 azworkspace-forget-files = { $path } could not be removed. AzWorkspace tries again at its next start.
 azworkspace-forget-key-left = The account was removed. Its key may still be on this computer. AzWorkspace removes it at the next login.
+azworkspace-forget-key-unknown = Your computer did not say whether the key was removed. The files of the account are still here.
 azworkspace-login-signed-out = Signed out
 azworkspace-login-session-expired = Your session expired. Log in again.
 azworkspace-login-sign-out-failed = Could not sign out: the file in { $path } could not be deleted.
