@@ -155,7 +155,7 @@ pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, ap
 }
 
 /// The file of document `id`, which nobody writes together on this device, is another one than the app knows: `markdown` was not written, and the
-/// document can go on with the file ([`AppState::meets`]), or was closed and had no text of its own. `false`: both were changed.
+/// document can go on with the file ([`AppState::meets`]). `false`: both were changed.
 pub(crate) fn go_on_with_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, markdown: &str, theirs: &[u8]) -> bool {
     let text = String::from_utf8_lossy(theirs);
     let read = storage::from_file_text(&text);
@@ -191,10 +191,6 @@ pub(crate) fn go_on_with_file(st: &mut AppState, info: &mut CallbackInfo, app: &
             newest = Some(doc.markdown());
         }
     } else {
-        if st.had_nothing_new(id, markdown) {
-            st.forget_closed(id);
-            return true;
-        }
         // It was closed: the text that was on its way is written again.
         if meets != Meets::SameText {
             return false;

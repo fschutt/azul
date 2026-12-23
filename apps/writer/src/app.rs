@@ -496,8 +496,8 @@ impl AppState {
         }
     }
 
-    /// Whether nothing of document `id`, which was closed, is only here: `markdown`, which was on its way, is the text that its file had. (Its
-    /// mark was new, or the Share sheet looked at the file.)
+    /// Whether the write of `markdown`, the text of document `id`, which was closed, had nothing new for its file. (Its mark was new, or the
+    /// Share sheet looked at the file.) This says nothing about a file that another device has written since: the text may be only here then.
     #[must_use]
     pub fn had_nothing_new(&self, id: &str, markdown: &str) -> bool {
         let known = self.closed_files.get(id).map(|known| known.text.as_str()).filter(|text| !text.is_empty());
