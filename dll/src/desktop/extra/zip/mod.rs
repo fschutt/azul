@@ -107,7 +107,7 @@ impl Zip {
         Self::from_archive(ZipFile::new())
     }
 
-    /// Parses a ZIP archive from `bytes`, refusing one with a path that leaves the folder it is unpacked into (`..`, an absolute path). Returns a handle without an archive (`is_valid` is false) for one that is refused or malformed, and without the `zip` feature: it takes no files and `to_file` writes nothing, so what could not be read is never replaced by an empty archive.
+    /// Parses a ZIP archive from `bytes`, refusing one with a path that leaves the folder it is unpacked into (`..`, an absolute path, a drive). Returns a handle without an archive (`is_valid` is false) for one that is refused or malformed, and without the `zip` feature: it takes no files and `to_file` writes nothing, so what could not be read is never replaced by an empty archive.
     ///
     /// An archive that unpacks to more than 1 GiB in one entry, to more than 2 GiB in all (a quarter of both on a 32-bit system), or has more than 100,000 entries is refused; `from_bytes_with_limits` asks for other limits.
     ///
@@ -171,7 +171,7 @@ impl Zip {
         }
     }
 
-    /// Read and parse a `.zip` off disk, as `from_bytes` does. A file that is not there or cannot be read gives a handle without an archive (`is_valid` is false).
+    /// Read and parse a `.zip` off disk, as `from_bytes` does. A file that is not there or cannot be read gives a handle without an archive (`is_valid` is false): a new archive starts with `create`.
     ///
     /// # Arguments
     ///
