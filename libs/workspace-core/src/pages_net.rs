@@ -105,12 +105,65 @@ pub struct ProxyReport {
     /// Resident dynamic app cache bytes reported by the proxy.
     #[serde(default)]
     pub app_cache_bytes: u64,
+    /// What does not work at the page on this machine.
+    #[serde(default)]
+    pub troubles: Vec<PageTrouble>,
+}
+
+/// One thing that does not work at a page on one machine. `note` is what the machine says about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PageTrouble {
+    /// The app does not answer: visitors get an error.
+    App { note: String },
+    /// The app has no way to its database.
+    Database { note: String },
+    /// The sign-in has no valid settings: the page is closed for everybody.
+    SignIn { note: String },
+    /// The server functions do not run.
+    Functions { note: String },
+    /// A job of the app (a backup, a clean-up) did not end well.
+    Job { name: String, note: String },
+    /// Something else, a damaged file or a certificate.
+    Site { note: String },
+}
+
+impl PageTrouble {
+    #[must_use]
+    pub fn words(&self) -> Words {
+        match self {
+            PageTrouble::App { note } => Words::new("azworkspace-pages-trouble-app").arg("note", note),
+            PageTrouble::Database { note } => Words::new("azworkspace-pages-trouble-database").arg("note", note),
+            PageTrouble::SignIn { note } => Words::new("azworkspace-pages-trouble-sign-in").arg("note", note),
+            PageTrouble::Functions { note } => Words::new("azworkspace-pages-trouble-functions").arg("note", note),
+            PageTrouble::Job { name, note } => Words::new("azworkspace-pages-trouble-job").arg("name", name).arg("note", note),
+            PageTrouble::Site { note } => Words::new("azworkspace-pages-trouble-site").arg("note", note),
+        }
+    }
+
+    /// Whether visitors see it.
+    #[must_use]
+    pub const fn level(&self) -> Level {
+        match self {
+            PageTrouble::App { .. } | PageTrouble::Database { .. } | PageTrouble::SignIn { .. } => Level::Fail,
+            PageTrouble::Functions { .. } | PageTrouble::Job { .. } | PageTrouble::Site { .. } => Level::Warn,
+        }
+    }
 }
 
 /// What a machine says about a page, as one value to compare: the live version, the staged ones (sorted), the rollout, pinned flag.
 type State<'a> = (Option<&'a str>, Vec<&'a str>, Option<(&'a str, u8)>, bool, bool);
 
 impl ProxyReport {
+    /// How bad it stands on this machine.
+    #[must_use]
+    pub fn level(&self) -> Level {
+        if self.reachable {
+            self.troubles.iter().map(PageTrouble::level).max().unwrap_or(Level::Ok)
+        } else {
+            Level::Fail
+        }
+    }
+
     fn state(&self) -> State<'_> {
         let mut staged: Vec<&str> = self.staged.iter().map(String::as_str).collect();
         staged.sort_unstable();

@@ -383,6 +383,33 @@ fn a_refused_announcement_is_named_in_the_state_tried_again_soon_and_heals() {
     assert_eq!(crate::sitelist::collect(&proxy_of(&dir), 150, Some(HOST)).unwrap()[0].problem, None);
 }
 
+/// The backup of the database of a site failed for days and nobody saw it: only the log of the runner had the line. It is a problem of the
+/// site now, and stays one through a deploy, until the backup ran again and ended well.
+#[test]
+fn a_job_that_fails_is_a_problem_of_the_site_until_it_ended_well() {
+    let dir = TempDir::new("app");
+    let shared = Shared::new(Some(version(&dir, 1)));
+    let store = store_of(&dir);
+    let fake = fake_runner(&socket_for(proxy_of(&dir).root()));
+    let mut last = String::new();
+    let mut look = |now: u64, jobs: &str| {
+        fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"{jobs}}}]}}}}}}"#));
+        sync(&store, &shared, now, &mut last, &mut |_| {});
+        crate::sitelist::collect(&proxy_of(&dir), now, Some(HOST)).unwrap().remove(0)
+    };
+    let backup = |word: &str, note: &str| format!(r#","jobs":[{{"name":"backup","last":"{word}","note":"{note}","seconds":60}}]"#);
+    let info = look(1_000, &backup("failed", "exit code 1"));
+    assert_eq!(info.problem.as_deref(), Some("the job backup: failed: exit code 1"));
+    assert_eq!(info.services.troubled_jobs().map(|job| job.since).collect::<Vec<_>>(), [940]);
+    let mut text = Vec::new();
+    crate::commands::status(&proxy_of(&dir), &crate::config::Config::default(), &Limits::default(), 1_000, Some(HOST), &mut text).unwrap();
+    assert!(String::from_utf8_lossy(&text).contains("job           backup, since 1 min ago: failed: exit code 1"), "{}", String::from_utf8_lossy(&text));
+    assert!(look(2_000, &backup("not-yet", "")).problem.is_some(), "a new start is no good news");
+    assert!(look(2_100, "").problem.is_some(), "a runner that says nothing about the jobs takes nothing back");
+    assert!(look(2_200, &backup("a-word-of-later", "")).problem.is_some_and(|text| text.contains("a-word-of-later")));
+    assert_eq!(look(3_000, &backup("done", "exit code 0")).problem, None);
+}
+
 /// A full disk: the line about the state is written once, not at every look.
 #[test]
 fn a_state_that_cannot_be_written_is_said_once() {

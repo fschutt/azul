@@ -129,12 +129,17 @@ pub struct Services {
     pub functions: Option<ServiceState>,
     /// The jobs of the app; none for an app without jobs.
     pub jobs: Vec<JobState>,
+    /// What else is wrong at the site, each in the sentence of the server that has it.
+    pub site: Vec<String>,
 }
+
+/// The most of these sentences that are read from another server.
+const MOST_SENTENCES: usize = 20;
 
 impl Services {
     #[must_use]
     pub fn load(store: &Store) -> Services {
-        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs: app_jobs::load(&store.jobs_state_file()) }
+        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs: app_jobs::load(&store.jobs_state_file()), site: Vec::new() }
     }
 
     /// The jobs whose last run asks for somebody to look.
@@ -151,15 +156,20 @@ impl Services {
 
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json), "jobs": self.jobs.iter().map(JobState::to_json).collect::<Vec<_>>() })
+        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json), "jobs": self.jobs.iter().map(JobState::to_json).collect::<Vec<_>>(), "site": self.site })
     }
 
     /// Reads what [`Services::to_json`] wrote; nothing from a proxy of an earlier version.
     #[must_use]
     pub fn from_json(value: Option<&Value>) -> Services {
         let one = |name: &str| value.and_then(|value| value.get(name)).and_then(ServiceState::from_json);
-        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions"), jobs: app_jobs::rows_of(value.and_then(|value| value.get("jobs"))) }
+        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions"), jobs: app_jobs::rows_of(value.and_then(|value| value.get("jobs"))), site: sentences(value.and_then(|value| value.get("site"))) }
     }
+}
+
+fn sentences(list: Option<&Value>) -> Vec<String> {
+    let short = |text: &str| text.chars().filter(|c| !c.is_control()).take(MOST_NOTE).collect::<String>();
+    list.and_then(Value::as_array).map(|list| list.iter().take(MOST_SENTENCES).filter_map(Value::as_str).map(short).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]
