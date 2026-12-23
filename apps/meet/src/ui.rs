@@ -191,6 +191,8 @@ pub(crate) struct RoomPage {
     pub key_line: String,
     /// The notes of the room: whether they are being written, how it went, and their first lines.
     pub notes: crate::write_notes::View,
+    /// The recordings of the room on this device, the newest first.
+    pub recordings: Vec<crate::record_run::Kept>,
 }
 
 /// One section of the statistics panel: a title and its lines.
@@ -384,6 +386,8 @@ pub(crate) struct CallView {
     pub link_strength: nav::Strength,
     /// The transcript of the call: the button, the banner, the question of the room.
     pub transcribe: crate::transcribe::View,
+    /// Who records, and what this person said to it.
+    pub recording: crate::record_run::View,
 }
 
 /// The battery, for the statistics.
@@ -450,6 +454,8 @@ pub(crate) struct DirectView {
     pub status: String,
     /// The recent direct calls, newest first.
     pub recents: Vec<RecentRow>,
+    /// The recordings of the direct calls on this device, the newest first.
+    pub recordings: Vec<crate::record_run::Kept>,
 }
 
 /// One recent direct call.
@@ -1462,6 +1468,9 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
             );
         }
         card = card.with_child(list);
+    }
+    if let Some(shelf) = crate::ui_record::shelf(&d.recordings, data) {
+        card = card.with_child(shelf);
     }
     Dom::create_div()
         .with_css(PAGE)

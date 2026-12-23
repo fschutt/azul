@@ -27,6 +27,10 @@ pub(crate) struct Playout {
     pub(crate) probes: BTreeMap<u64, audio_probe::AudioProbe>,
     /// The speaker the person picked, by name; `None`: the system's own. A change opens every sink anew on it.
     pub(crate) speaker: Option<String>,
+    /// The tape of this device's recording: it gets every turn, whether it plays on a device or not.
+    pub(crate) tape: Option<record_tape::Tape>,
+    /// The person turned the others' sound off: it goes on the tape and to no speaker.
+    pub(crate) unheard: bool,
 }
 
 /// The playout's key for the sound check's sink, next to the peers' keys. A peer's key is a hash
@@ -62,6 +66,8 @@ pub(crate) fn start_playout(play: bool, speaker: Option<String>) -> Arc<Mutex<Pl
         check_rate: MIC_RATE,
         probes: BTreeMap::new(),
         speaker,
+        tape: None,
+        unheard: false,
     }));
     let weak = Arc::downgrade(&shared);
     let spawned = std::thread::Builder::new()
@@ -83,6 +89,7 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
     let mut opened_on: Option<String> = None;
     loop {
         let turns = clock.due(started.elapsed().as_millis() as u64);
+        let skipped = clock.take_skipped();
         let wall = wall_ms();
         let mut out: Vec<(u64, u32, Vec<i16>)> = Vec::new();
         let (play, live, speaker) = {
@@ -90,10 +97,14 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                 return;
             };
             let mut playout = lock(&strong);
+            if let Some(tape) = playout.tape.as_mut() {
+                tape.skip(skipped);
+            }
             for _ in 0..turns {
                 // What this turn plays at the microphone's rate, mixed: the echo canceller's far
                 // end (peers at another rate play uncancelled - there is no resampler).
                 let mut mix: Vec<f32> = Vec::new();
+                let before = out.len();
                 let inner = &mut *playout;
                 for (handle, jitter) in inner.peers.iter_mut() {
                     if let Some(samples) = jitter.pop() {
@@ -112,6 +123,15 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                         }
                         out.push((*handle, jitter.sample_rate(), samples));
                     }
+                }
+                let heard = out[before..].iter().map(|(key, rate, samples)| (*key, *rate, samples.as_slice()));
+                if let Some(tape) = playout.tape.as_mut() {
+                    // (without a writer it stands still until `record_run::pump` takes it down)
+                    tape.turn(heard);
+                }
+                if playout.unheard {
+                    out.truncate(before);
+                    mix.clear();
                 }
                 // The sound check plays like one more peer, and is cancelled from the
                 // microphone like one: in a call nobody hears the test clip a second time.
@@ -278,6 +298,7 @@ pub(crate) fn send_audio(s: &mut MeetState, sample_rate: u32, channels: u16, sam
         return;
     }
     if s.remotes.is_empty() {
+        record_run::tap_mine(s, sample_rate, channels, samples);
         // Nobody listens: the first frame to the next peer starts with fresh audio.
         s.packetizer.reset();
         s.opus_framer.reset();
@@ -295,6 +316,7 @@ pub(crate) fn send_audio(s: &mut MeetState, sample_rate: u32, channels: u16, sam
     };
     // The person's own voice, as the others get it, goes to the transcript when they let the others write one.
     transcribe::tap_local(s, sample_rate, channels, samples);
+    record_run::tap_mine(s, sample_rate, channels, samples);
     let peers_opus: Vec<Option<bool>> = s.remotes.iter().map(|r| r.opus).collect();
     let opus = audio::send_opus(opus_encoder(s, sample_rate).is_some(), &peers_opus);
     let codec = if opus {
@@ -464,13 +486,16 @@ pub(crate) fn receive_audio(s: &mut MeetState, origin: u64, bytes: &[u8]) -> boo
     let stage_moved = s.speaker.observe(origin, level, now);
     // The voice goes to the transcript when its person agreed and this device writes one: hearing it or not is another matter.
     transcribe::tap_remote(s, origin, sample_rate, &packets);
-    if s.deafened {
+    // While this device records, what the person does not hear is on the tape all the same.
+    if s.deafened && s.recordings.own().is_none() {
         return stage_moved;
     }
     let play = s.play_audio;
+    let unheard = s.deafened;
     let speaker = s.speaker_name.clone();
     let shared = s.playout.get_or_insert_with(|| start_playout(play, speaker));
     let mut playout = lock(shared);
+    playout.unheard = unheard;
     let jitter = playout
         .peers
         .entry(origin)
@@ -508,6 +533,7 @@ pub(crate) fn drop_audio(s: &mut MeetState, origin: Option<u64>) {
             s.audio_codec_in.remove(&origin);
             s.proof.forget(Some(origin));
             s.transcription.forget_voice(Some(origin));
+            record_run::left(s, origin);
         }
         None => {
             s.opus_in.clear();
@@ -548,12 +574,14 @@ pub(crate) fn is_heard(s: &MeetState) -> bool {
 
 /// Sends `message` to the peers behind `handles`, reliably and in order.
 pub(crate) fn send_message_to(s: &MeetState, handles: &[u64], message: &[u8]) {
-    let Some(endpoint) = s.endpoint.as_ref() else {
-        return;
-    };
     for handle in handles {
-        endpoint.send_message(*handle, message.to_vec());
+        takes_message(s, *handle, message);
     }
+}
+
+/// Sends `message` to the peer behind `handle`; false when its queue is full, so that it has to be said again.
+pub(crate) fn takes_message(s: &MeetState, handle: u64, message: &[u8]) -> bool {
+    s.endpoint.as_ref().is_none_or(|endpoint| endpoint.send_message(handle, message.to_vec()))
 }
 
 /// The connection handles of every connected peer.

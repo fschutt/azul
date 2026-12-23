@@ -126,3 +126,17 @@ fn a_second_connection_of_a_peer_that_has_one_is_a_duplicate_in_the_call_and_whi
     assert_eq!(s.remotes.len(), 1, "the call lists Ada once: her second connection does not join");
     assert!(s.pending.iter().all(|p| p.node_id != "node-ada"), "and it does not wait on");
 }
+
+/// Ada's goodbye was lost, she calls again and records; then the end of her first connection is noticed.
+#[test]
+fn a_peer_that_is_here_again_is_listed_once_and_the_end_of_the_old_connection_ends_nothing() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Pia", make_kit());
+    crate::accept_peer(&mut s, 1, String::from("node-ada"));
+    crate::accept_peer(&mut s, 2, String::from("node-ada"));
+    assert_eq!(s.remotes.iter().map(|r| r.handle).collect::<Vec<_>>(), [2]);
+    let ada = s.remotes[0].key;
+    s.recordings.heard(ada, crate::record::Word::Started(3), 0);
+    assert!(crate::forget_peer(&mut s, 1).is_none(), "the old connection is forgotten already");
+    assert_eq!(s.recordings.theirs().count(), 1, "the mark stays while she records");
+}

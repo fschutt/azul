@@ -372,6 +372,8 @@ pub(crate) fn close_devices(s: &mut MeetState) {
 /// leaves the room itself). Returns the signed request that takes this endpoint off the room's
 /// list at once (without it the meeting server drops the record after its peer TTL).
 pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
+    // while the others can still hear that it is over
+    record_run::leave(s);
     if let Some(endpoint) = s.endpoint.as_ref() {
         for r in &s.remotes {
             endpoint.disconnect(r.handle);

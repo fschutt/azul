@@ -5,6 +5,7 @@ decoding a camera, how the delay and the rates are read from two reports. The pr
     python3 -I scripts/test_azmeet_call_proof.py
 """
 
+import math
 import os
 import sys
 import unittest
@@ -148,6 +149,16 @@ class TimingChecks(unittest.TestCase):
         self.assertTrue(any("at the sample rate" in n for n in warned), warned)
         self.assertTrue(any("pictures/s" in n for n in warned), warned)
         self.assertEqual([c["name"] for c in proof.RESULTS["checks"] if not c["ok"]], [])
+
+    def test_who_is_on_a_tape_is_read_by_their_pitch(self):
+        def tone(hz, loud, seconds=1.0):
+            return [loud * 32767 * math.sin(2 * math.pi * hz * n / proof.SAMPLE_RATE) for n in range(int(seconds * proof.SAMPLE_RATE))]
+        ada, ben = tone(proof.PITCH["Ada"], 0.2), tone(proof.PITCH["Ben"] + 0.3, 0.1)
+        both = [int(a + b) for a, b in zip(ada, ben)]
+        self.assertEqual(proof.on_tape(both, ["Ada", "Ben", "Cleo"])[0], ["Ada", "Ben"])
+        self.assertAlmostEqual(proof.loudness_at(both, proof.PITCH["Ben"]), 0.1, places=2)
+        self.assertEqual(proof.on_tape([0] * 48_000, ["Ada", "Ben", "Cleo"])[0], [])
+        self.assertEqual(proof.on_tape([], ["Ada"])[0], [])
 
 
 if __name__ == "__main__":

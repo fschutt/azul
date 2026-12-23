@@ -37,6 +37,8 @@ use std::collections::{BTreeMap, VecDeque};
 pub const PACKET_MS: u32 = 20;
 /// Version byte of an audio frame.
 pub const WIRE_VERSION: u8 = 1;
+/// The rates a voice can have. The rate of a frame comes from another computer, and devices are opened and samples are made after it.
+const SAMPLE_RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
 /// Codec byte: 16-bit signed PCM.
 pub const CODEC_PCM16: u8 = 1;
 /// Packets per frame: the newest and the ones before it.
@@ -104,14 +106,14 @@ fn frame_header(codec: u8, count: usize, sample_rate: u32, body: usize) -> Vec<u
 }
 
 /// A `codec` frame read up to its packets: (packet count, rate, the packets' bytes). `None` for
-/// another version or codec, no packets, a zero rate, or a frame shorter than its header.
+/// another version or codec, no packets, a rate that is none ([`SAMPLE_RATES`]), or a frame shorter than its header.
 fn read_header(bytes: &[u8], codec: u8) -> Option<(usize, u32, &[u8])> {
     let header = bytes.get(..HEADER_BYTES)?;
     if header[0] != WIRE_VERSION || header[1] != codec || header[2] == 0 {
         return None;
     }
     let sample_rate = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
-    if sample_rate == 0 {
+    if !SAMPLE_RATES.contains(&sample_rate) {
         return None;
     }
     Some((usize::from(header[2]), sample_rate, &bytes[HEADER_BYTES..]))
@@ -420,6 +422,8 @@ impl JitterBuffer {
 pub struct PlayoutClock {
     /// Turns handed out so far; turn k is due `k * 20` ms after the start.
     done: u64,
+    /// Turns that nobody got, since [`PlayoutClock::take_skipped`] asked last.
+    skipped: u64,
 }
 
 impl PlayoutClock {
@@ -434,11 +438,17 @@ impl PlayoutClock {
         let due = elapsed_ms / packet_ms + 1;
         let catch_up = (MAX_CATCH_UP_MS / packet_ms).max(1);
         if due.saturating_sub(self.done) > catch_up {
+            self.skipped += due - catch_up - self.done;
             self.done = due - catch_up;
         }
         let now = due.saturating_sub(self.done);
         self.done += now;
         now
+    }
+
+    /// How many turns were skipped since the last question.
+    pub fn take_skipped(&mut self) -> u64 {
+        std::mem::take(&mut self.skipped)
     }
 
     /// Milliseconds from `elapsed_ms` until the next turn is due.
@@ -1157,7 +1167,10 @@ mod tests {
     fn a_stalled_playout_skips_turns_instead_of_bursting() {
         let mut clock = PlayoutClock::new();
         assert_eq!(clock.due(0), 1);
+        assert_eq!(clock.take_skipped(), 0);
         assert_eq!(clock.due(1_000), MAX_CATCH_UP_MS / u64::from(PACKET_MS));
+        assert_eq!(clock.take_skipped(), 50 - MAX_CATCH_UP_MS / u64::from(PACKET_MS), "turns 1 to 50 were due");
+        assert_eq!(clock.take_skipped(), 0, "said once");
         assert_eq!(clock.due(1_020), 1);
     }
 

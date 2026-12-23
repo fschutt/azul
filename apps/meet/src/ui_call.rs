@@ -457,7 +457,8 @@ pub(crate) fn call(view: &CallView, data: &RefAny, actions: &Actions, window: &W
     if view.call.idle {
         root.add_child(scrim(data, call_ui::on_wake));
     }
-    if let Some(banner) = crate::ui_transcribe::banner(view, window.w, if small { TOP } else { 12.0 }) {
+    let top = if small { TOP } else { 12.0 };
+    if let Some(banner) = crate::ui_transcribe::banner(view, window.w, top) {
         root.add_child(banner);
     }
     if let Some(cards) = cards(view, data, actions, window, geometry) {
@@ -1222,6 +1223,9 @@ fn more_menu(view: &CallView, data: &RefAny, actions: &Actions, window: &Window,
             if view.call.fullscreen { ("fullscreen_exit", "azmeet-window") } else { ("fullscreen", "azmeet-fullscreen") };
         rows.push(menu_row(icon, &t(name), None, Some(ids::FULLSCREEN), data, call_ui::on_fullscreen));
     }
+    let on = view.recording.own.is_on();
+    let name = t(if on { "azmeet-record-stop" } else { "azmeet-record-start" });
+    rows.push(menu_row("fiber_manual_record", &name, Some(on), Some(ids::RECORD), data, crate::record_run::on_toggle));
     rows.push(menu_line());
     rows.push(menu_row("query_stats", &t("azmeet-tab-statistics"), None, Some(ids::STATISTICS_BUTTON), data, call_ui::on_statistics_panel));
     rows.push(menu_row("settings", &t("azmeet-settings"), None, Some(ids::SETTINGS_BUTTON), data, call_ui::on_call_settings));
