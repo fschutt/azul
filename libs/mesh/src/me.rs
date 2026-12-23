@@ -61,7 +61,7 @@ impl Member {
 pub type Members = Arc<dyn Fn(&str, &Id) -> Member + Send + Sync>;
 
 /// Why this server cannot make links.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum NoMe {
     /// Its signing keys are of another suite.
     OtherSuite,
