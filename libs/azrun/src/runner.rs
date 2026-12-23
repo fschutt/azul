@@ -120,7 +120,7 @@ struct Waits<'a>(&'a AtomicUsize);
 
 impl<'a> Waits<'a> {
     fn take(count: &'a AtomicUsize, most: usize) -> Option<Waits<'a>> {
-        count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |have| (have < most).then_some(have + 1)).ok().map(|_| Waits(count))
+        count.try_update(Ordering::SeqCst, Ordering::SeqCst, |have| (have < most).then_some(have + 1)).ok().map(|_| Waits(count))
     }
 }
 
