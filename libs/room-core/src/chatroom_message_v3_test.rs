@@ -28,7 +28,7 @@ fn pair() -> Pair {
     let key = crypto::RoomKey::generate().unwrap();
     let members: BTreeSet<String> = [ada.device().to_string(), ben.device().to_string()].into();
     for chat in [&mut ada_room, &mut ben_room] {
-        chat.rotate = false;
+        chat.new_key = NewKey::NotAsked;
         chat.keys.insert(
             key.id().to_string(),
             HeldKey { key: key.clone(), epoch: 1, sender: ada.device().to_string(), members: members.clone() },

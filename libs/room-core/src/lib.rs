@@ -38,6 +38,7 @@ pub mod entry;
 pub mod identity;
 pub mod invite;
 pub mod limits;
+pub(crate) mod new_key;
 pub mod posting;
 pub mod roomlist;
 pub mod routing;
