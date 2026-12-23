@@ -61,6 +61,7 @@ pub fn change(config: &mut RelayConfig, word: &str) -> Result<(), String> {
             return Err(format!("secret_columns takes up to {MAX_COLUMNS} names of columns, with commas between them"));
         }
         config.secret_columns = columns;
+        config.set.insert("secret_columns");
         return Ok(());
     }
     if name == "only_our_writes" {
@@ -69,11 +70,13 @@ pub fn change(config: &mut RelayConfig, word: &str) -> Result<(), String> {
             "off" => false,
             _ => return Err("only_our_writes is on or off".to_string()),
         };
+        config.set.insert("only_our_writes");
         return Ok(());
     }
     let setting = SETTINGS.iter().find(|setting| setting.name == name).ok_or_else(|| format!("{name:?} is no setting of a relay ({}, only_our_writes, secret_columns)", SETTINGS.iter().map(|setting| setting.name).collect::<Vec<_>>().join(", ")))?;
     let number: u64 = value.parse().ok().filter(|number| (setting.least..=setting.most).contains(number)).ok_or_else(|| format!("{name} is from {} to {}", setting.least, setting.most))?;
     (setting.set)(config, number);
+    config.set.insert(setting.name);
     Ok(())
 }
 
