@@ -251,7 +251,8 @@ fn a_failed_save_is_tried_again_without_the_keyring_and_beside_other_work() {
     w.ws.services.gate = azul_storage::keyring::KeyringGate::closed();
     w.ws.running = 1;
     let next = saved(&mut w.ws, Err(Words::new("azworkspace-model-save-failed")), false);
-    assert!(!next.save && !due(&w.ws, NOW) && due(&w.ws, NOW + WRITE_AGAIN_SECS));
+    assert!(!next.save && !save_due(&w.ws, NOW) && save_due(&w.ws, NOW + WRITE_AGAIN_SECS));
+    assert_eq!(w.ws.notice, None, "what the window says of something else stays");
     // it opens no keyring by itself: what was decided about access waits for the person
     w.ws.running = 0;
     let effects = ws_actions::reduce(&mut w.ws, Act::Access(AccessAct::Tick));

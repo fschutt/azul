@@ -56,11 +56,11 @@ fn the_list_names_words_that_exist() {
 fn each_answer_does_what_its_button_says() {
     let _words = crate::l10n::in_english();
     let mut closing = Closing::default();
-    answered(&mut closing, CloseGuardEventKind::Ask);
+    answered(&mut closing, &Held::Work, CloseGuardEventKind::Ask);
     assert!(closing.asking);
-    answered(&mut closing, CloseGuardEventKind::Cancel);
+    answered(&mut closing, &Held::Work, CloseGuardEventKind::Cancel);
     assert_eq!(closing, Closing::default());
-    answered(&mut closing, CloseGuardEventKind::Save);
+    answered(&mut closing, &Held::Work, CloseGuardEventKind::Save);
     let mut m = manager();
     busy(&mut m, "azworkspace-busy-install");
     m.closing = closing;
@@ -70,7 +70,7 @@ fn each_answer_does_what_its_button_says() {
     assert!(!due(&mut m), "what came of it is not on the disk yet");
     m.ws.saving = false;
     assert!(due(&mut m));
-    answered(&mut closing, CloseGuardEventKind::Discard);
+    answered(&mut closing, &Held::Work, CloseGuardEventKind::Discard);
     assert!(closing.now && !closing.asking);
 }
 
@@ -158,10 +158,57 @@ fn save_and_close_tries_once_more() {
         let mut m = manager();
         crate::ws_jobs::apply(&mut m.ws, failed());
         assert!(save_first(&mut m, CloseGuardEventKind::Cancel).is_none(), "\"Stay\" saves nothing");
-        answered(&mut m.closing, CloseGuardEventKind::Save);
+        let held_now = held(&m);
+        answered(&mut m.closing, &held_now, CloseGuardEventKind::Save);
         assert!(matches!(save_first(&mut m, CloseGuardEventKind::Save), Some(WsJob::Save { .. })));
         assert!(!due(&mut m) && m.closing.after, "it is being written");
         crate::ws_jobs::apply(&mut m.ws, answer);
         assert_eq!((due(&mut m), m.closing.after), (closes, closes));
     }
+}
+
+/// An update ran, and the question spoke of it alone: "Close now" lost a change that could not be written before.
+#[test]
+fn a_change_that_is_not_on_the_disk_is_named_beside_the_work() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    let why = Words::new("azworkspace-model-save-failed").arg("path", "/nowhere");
+    crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Err(why.clone())));
+    busy(&mut m, "azworkspace-busy-fleet-update");
+    assert_eq!(held(&m), Held::WorkUnsaved(why.clone()));
+    let held_now = held(&m);
+    answered(&mut m.closing, &held_now, CloseGuardEventKind::Save);
+    assert!(save_first(&mut m, CloseGuardEventKind::Save).is_some(), "it is tried once more, beside the work");
+    crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Err(why.clone())));
+    assert!(!due(&mut m) && m.closing.after, "the work runs");
+    m.ws.running = 0;
+    assert!(!due(&mut m) && !m.closing.after, "the window stays with the reason");
+    assert_eq!(held(&m), Held::Unsaved(why));
+}
+
+/// A save takes a moment: nobody is asked "Work is still running", and the window goes when it is done.
+#[test]
+fn a_close_in_the_middle_of_a_save_waits_for_it_and_asks_nothing() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    let _save = m.ws.take_save();
+    let held_now = held(&m);
+    answered(&mut m.closing, &held_now, CloseGuardEventKind::Ask);
+    assert!(!m.closing.asking && !due(&mut m));
+    crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Ok(())));
+    assert!(due(&mut m));
+}
+
+/// The timer wrote what the question was about: it stood there until somebody answered, and the next work asked by itself.
+#[test]
+fn a_question_goes_with_its_reason() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Err(Words::new("azworkspace-model-save-failed").arg("path", "/nowhere"))));
+    let held_now = held(&m);
+    answered(&mut m.closing, &held_now, CloseGuardEventKind::Ask);
+    assert!(m.closing.asking);
+    let _save = m.ws.take_save();
+    crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Ok(())));
+    assert!(!due(&mut m) && !m.closing.asking, "nothing closes that nobody told to");
 }

@@ -103,18 +103,21 @@ pub(crate) enum Held {
     Saving,
     /// A change that could not be written, and why.
     Unsaved(Words),
+    /// Work, and a change from before it that could not be written.
+    WorkUnsaved(Words),
 }
 
 pub(crate) fn held(m: &Manager) -> Held {
-    if works(m) {
-        return Held::Work;
-    }
-    if m.ws.saving || m.ws.save_again {
-        return Held::Saving;
-    }
-    match &m.ws.access_ui.last_save {
-        LastSave::Kept => Held::Nothing,
-        LastSave::Failed { why, .. } => Held::Unsaved(why.clone()),
+    let failed = match &m.ws.access_ui.last_save {
+        LastSave::Kept => None,
+        LastSave::Failed { why, .. } => Some(why.clone()),
+    };
+    match (works(m), m.ws.saving || m.ws.save_again, failed) {
+        (true, _, Some(why)) => Held::WorkUnsaved(why),
+        (true, _, None) => Held::Work,
+        (false, true, _) => Held::Saving,
+        (false, false, Some(why)) => Held::Unsaved(why),
+        (false, false, None) => Held::Nothing,
     }
 }
 
@@ -129,11 +132,16 @@ pub(crate) fn works(m: &Manager) -> bool {
 /// The timer: the work is done and written, and the window was to close then. A password that is shown once, a question or bad news keep it
 /// open: the person has to see them.
 pub(crate) fn due(m: &mut Manager) -> bool {
+    let held = held(m);
+    if held == Held::Nothing {
+        // what the question was about is over
+        m.closing.asking = false;
+    }
     if !m.closing.after {
         return false;
     }
-    let unsaved = match held(m) {
-        Held::Work | Held::Saving => return false,
+    let unsaved = match held {
+        Held::Work | Held::WorkUnsaved(_) | Held::Saving => return false,
         Held::Unsaved(_) => true,
         Held::Nothing => false,
     };
@@ -150,22 +158,31 @@ pub(crate) fn guarded(m: &Manager, app: &RefAny, content: Dom) -> Dom {
     let held = held(m);
     let (question, under, after) = match &held {
         Held::Unsaved(why) => (text("azworkspace-close-unsaved"), AzString::from(crate::ws_look::say(why)), text("azworkspace-close-save")),
+        Held::WorkUnsaved(why) => (text("azworkspace-close-question"), AzString::from(format!("{} {}", t("azworkspace-close-text"), crate::ws_look::say(why))), text("azworkspace-close-after")),
         Held::Nothing | Held::Work | Held::Saving => (text("azworkspace-close-question"), text("azworkspace-close-text"), text("azworkspace-close-after")),
     };
     CloseGuard::create(content, AzString::from("AzWorkspace"))
         .with_question(question, under)
         .with_labels(after, text("azworkspace-close-now"), text("azworkspace-close-stay"))
         .with_dirty(!m.closing.now && held != Held::Nothing)
-        .with_asking(m.closing.asking)
+        .with_asking(m.closing.asking && asks(&held))
         .with_on_event(app.clone(), on_guard as CloseGuardOnEventCallbackType)
         .dom()
 }
 
-/// What an answer changes.
-pub(crate) fn answered(closing: &mut Closing, kind: CloseGuardEventKind) {
-    closing.asking = kind == CloseGuardEventKind::Ask;
+/// Whether there is something to ask. A save takes a moment: the window goes when it is done.
+fn asks(held: &Held) -> bool {
+    match held {
+        Held::Work | Held::Unsaved(_) | Held::WorkUnsaved(_) => true,
+        Held::Nothing | Held::Saving => false,
+    }
+}
+
+/// What an answer changes, with what the window holds.
+pub(crate) fn answered(closing: &mut Closing, held: &Held, kind: CloseGuardEventKind) {
+    closing.asking = kind == CloseGuardEventKind::Ask && asks(held);
     match kind {
-        CloseGuardEventKind::Ask => {}
+        CloseGuardEventKind::Ask => closing.after = !asks(held),
         CloseGuardEventKind::Save => closing.after = true,
         CloseGuardEventKind::Discard => closing.now = true,
         CloseGuardEventKind::Cancel => closing.after = false,
@@ -174,14 +191,15 @@ pub(crate) fn answered(closing: &mut Closing, kind: CloseGuardEventKind) {
 
 /// "Save and close": what could not be written is tried once more, now.
 pub(crate) fn save_first(m: &mut Manager, kind: CloseGuardEventKind) -> Option<WsJob> {
-    let is_unsaved = matches!(held(m), Held::Unsaved(_));
+    let is_unsaved = matches!(held(m), Held::Unsaved(_) | Held::WorkUnsaved(_));
     (is_unsaved && kind == CloseGuardEventKind::Save).then(|| m.ws.take_save()).flatten()
 }
 
 extern "C" fn on_guard(mut data: RefAny, mut info: CallbackInfo, event: CloseGuardEvent) -> Update {
     let app = data.clone();
     let Some(mut m) = data.downcast_mut::<Manager>() else { return Update::DoNothing };
-    answered(&mut m.closing, event.kind);
+    let held = held(&m);
+    answered(&mut m.closing, &held, event.kind);
     let save = save_first(&mut m, event.kind);
     let limits = m.ws.limits.clone();
     drop(m);
