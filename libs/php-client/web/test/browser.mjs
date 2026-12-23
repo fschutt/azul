@@ -69,6 +69,7 @@ export class Browser {
     this.crypto = { subtle: { digest: (name, bytes) => ((this.hashed += bytes.byteLength), globalThis.crypto.subtle.digest(name, bytes)) } };
     this.later = 0; // milliseconds that the clock of the worker is ahead: a minute in no time
     this.faster = 1; // how many times faster the worker waits
+    this.hasty = false; // a page is there as soon as it has come, and not only when the worker is done with everything after it
     this.caches = {
       open: async (name) => {
         if (!this.stores.has(name)) this.stores.set(name, new Cache(this));
@@ -150,6 +151,7 @@ export class Browser {
     let answer;
     worker.handlers[name]?.({ ...event, waitUntil: (work) => waits.push(work), respondWith: (work) => (answer = work) });
     const result = answer && (await answer);
+    if (answer && this.hasty) return result;
     await Promise.all(waits);
     return result;
   }
@@ -240,7 +242,7 @@ export class Browser {
       const context = vm.createContext({
         navigator: { serviceWorker: container, locks: { request: async (name, options, work) => browser.lock(name, work) }, userAgent: "test", languages: ["en"] },
         MessageChannel: Channel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: browser.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
-        location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => ((tab.reloads += 1), (tab.id = `tab-${++browser.count}`)) },
+        location: { origin: ORIGIN, get href() { return ORIGIN + tab.path; }, reload: () => (tab.reloads += 1) },
         sessionStorage: { getItem: (name) => session.get(name) ?? null, setItem: (name, value) => session.set(name, value) },
         console: { debug: (...words) => tab.log.push(words.join(" ")) },
         Worker: class {
