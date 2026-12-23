@@ -422,6 +422,8 @@ pub enum Fault {
     TurnedAway(String),
     /// The node went away with the job, or its answer cannot be used: the job runs once more, on another node.
     Lost(String),
+    /// The job was sent whole and no answer came, so nobody knows whether it began: it is not started a second time by itself.
+    MaybeBegun(String),
 }
 
 /// A job that has been started.
@@ -688,6 +690,10 @@ pub fn drive_patient(
                     } else {
                         State::Waiting
                     }
+                }
+                Some(Fault::MaybeBegun(why)) => {
+                    done.end = Final::Failed(format!("{name}: {why}"));
+                    State::Done(done)
                 }
                 Some(Fault::Lost(why)) => {
                     let said = format!("{name}: {why}");

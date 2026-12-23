@@ -8,7 +8,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    mesh::{clean_text, same_code, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, UpdateState, NAME_CHARS},
+    mesh::{clean_text, same_code, Found, JoinRequest, Machine, MachineKind, MachineState, Machines, MeshBackend, MeshError, Removed, UpdateState, NAME_CHARS},
     runner_rules::{Follows, Hardware, Heavy, Rules, Runner, RunnerList},
     words::Words,
 };
@@ -167,7 +167,7 @@ impl MeshBackend for FakeMesh {
     }
 
     fn machines(&self) -> Result<Machines, MeshError> {
-        Ok(Machines { list: self.state().machines.clone(), missing: None })
+        Ok(Machines { list: self.state().machines.clone(), missing: None, relay: None })
     }
 
     fn requests(&self, now: u64) -> Result<Vec<JoinRequest>, MeshError> {
@@ -261,7 +261,7 @@ impl MeshBackend for FakeMesh {
         Ok(())
     }
 
-    fn remove(&self, id: &str, kind: MachineKind) -> Result<(), MeshError> {
+    fn remove(&self, id: &str, kind: MachineKind) -> Result<Removed, MeshError> {
         let mut state = self.state();
         state.calls.push(format!("remove {id}"));
         let before = state.machines.len();
@@ -269,7 +269,7 @@ impl MeshBackend for FakeMesh {
         if state.machines.len() == before {
             return Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", id)));
         }
-        Ok(())
+        Ok(Removed::Everywhere)
     }
 }
 

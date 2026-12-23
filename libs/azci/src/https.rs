@@ -52,6 +52,18 @@ pub struct Reply {
     pub body: Vec<u8>,
 }
 
+/// Whether a server is there and can be spoken to.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reached {
+    /// It answered, whatever it said.
+    Answered,
+    /// It has no key exchange that this machine offers.
+    NoHybrid,
+    /// It did not answer, for this reason.
+    NoAnswer(String),
+}
+
 impl Reply {
     /// The value of a header (the name in lower case).
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -198,6 +210,15 @@ impl Client {
         let result = self.run(call, started, &mut first_byte);
         self.note(call, result.as_ref().map(|r| r.status).unwrap_or(0), first_byte, started.elapsed(), result.as_ref().err().map(String::as_str));
         result
+    }
+
+    /// Asks the server of `url` whether it is there, within `seconds`.
+    pub fn reach(&self, url: &str, seconds: u64) -> Reached {
+        match self.agents.for_url(url).get(url).config().timeout_global(Some(Duration::from_secs(seconds))).build().call() {
+            Ok(_) => Reached::Answered,
+            Err(why) if self.agents.refusal(url, &why).is_some() => Reached::NoHybrid,
+            Err(why) => Reached::NoAnswer(self.agents.describe(url, &why)),
+        }
     }
 
     fn run(&self, call: &Call, started: Instant, first_byte: &mut Option<Duration>) -> Result<Reply, String> {

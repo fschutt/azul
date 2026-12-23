@@ -10,8 +10,8 @@
 //! job's code on the box and what is asked (`status`, `attach` from a byte of the log, `cancel`). The box answers it only
 //! to the machine that sent the job.
 //!
-//! The box checks, in this order: the signature of the body with the keys of the member that the CONNECTION belongs to (the
-//! id that iroh proved), the signer, that the job is for THIS box (a job signed for one box is no job for another), the
+//! The public keys of the sender come beside the envelope, and count when their digest is the id that the list has for the member whom the LINK
+//! proved (`link.rs`). The box checks, in this order: the signature of the body with those keys, the signer, that the job is for THIS box (a job signed for one box is no job for another), the
 //! time (at most 10 minutes valid, 60 seconds of clock skew), and that the nonce is new (it is kept on disk, so a restart
 //! of the box does not let a job in a second time). The tree hash covers the workflow's files too: a changed file is a
 //! different job and needs a new signature. The spec names no secret; the
@@ -30,9 +30,9 @@ use serde_json::{json, Value};
 
 use super::{
     blobs::valid_id,
-    devices::{Device, ROLE_AGENT, ROLE_FOUNDER, ROLE_MEMBER},
     keys::{self, Identity, DOMAIN_CONTROL, DOMAIN_JOB, MAX_SIG_BYTES},
     limits::*,
+    members::Member,
     seal::Sealed,
     util::{hex, s, unhex},
 };
@@ -110,7 +110,7 @@ pub fn sign(identity: &Identity, body: &Body) -> Result<Value, String> {
 /// A body for `target`, valid for [`JOB_VALID_S`] seconds from `now`, with a new nonce.
 pub fn new_body(identity: &Identity, target: &str, tree: &str, spec: &str, now: u64) -> Result<Body, String> {
     Ok(Body {
-        signer: identity.id_hex(),
+        signer: identity.id_text(),
         target: target.to_string(),
         tree: tree.to_string(),
         spec: spec.to_string(),
@@ -122,22 +122,22 @@ pub fn new_body(identity: &Identity, target: &str, tree: &str, spec: &str, now: 
     })
 }
 
-/// What the box makes of an envelope. `device` is the entry of the list for the connection's id (`remote`), `me` the id of
-/// the box. Every refusal says why, in words the person can act on.
-pub fn open(envelope: &Value, device: &Device, me: &str, remote: &str, now: u64) -> Result<Body, String> {
+/// What the box makes of an envelope. `member` is the sender as the link proved it and as the list has it, `keys_hex` are its public keys as it says,
+/// `me` is the id of the box. Every refusal says why, in words the person can act on.
+pub fn open(envelope: &Value, member: &Member, keys_hex: &str, me: &str, now: u64) -> Result<Body, String> {
     if envelope.get("v").and_then(Value::as_u64) != Some(1) {
         return Err("the job is of a version this AzCI does not read".to_string());
     }
-    if ![ROLE_MEMBER, ROLE_FOUNDER, ROLE_AGENT].contains(&device.role.as_str()) {
-        return Err(format!("the device {} has the role {}, which may not send jobs", device.name, device.role));
+    if !member.role.sends_jobs() {
+        return Err(format!("the machine {} has the role {}, which may not send jobs", member.name, member.role));
     }
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the job has no body")?;
     let sig_hex = envelope.get("sig").and_then(Value::as_str).ok_or("the job has no signature")?;
     let body_bytes = unhex(body_hex, MAX_BODY_BYTES)?;
     let signature = unhex(sig_hex, MAX_SIG_BYTES)?;
-    keys::verify(&device.verify_keys()?, DOMAIN_JOB, &body_bytes, &signature)?;
+    keys::verify(&keys::keys_of_id(&member.id, keys_hex)?, DOMAIN_JOB, &body_bytes, &signature)?;
     let body = Body::parse(&body_bytes)?;
-    check_who("job", device, &body.signer, &body.target, me, remote)?;
+    check_who("job", member, &body.signer, &body.target, me)?;
     if !valid_id(&body.tree) {
         return Err("the tree of the job is not a sha384".to_string());
     }
@@ -148,11 +148,11 @@ pub fn open(envelope: &Value, device: &Device, me: &str, remote: &str, now: u64)
     Ok(body)
 }
 
-/// The signer is the device of the list that the connection belongs to, and the message is for THIS box. `what` is the word the
+/// The signer is the member at the other end of the link, and the message is for THIS box. `what` is the word the
 /// refusal uses for the message (`job` or `message`).
-fn check_who(what: &str, device: &Device, signer: &str, target: &str, me: &str, remote: &str) -> Result<(), String> {
-    if signer != device.id || signer != remote {
-        return Err(format!("the {what} is signed by another device than the one on this connection"));
+fn check_who(what: &str, member: &Member, signer: &str, target: &str, me: &str) -> Result<(), String> {
+    if signer != member.id_text() {
+        return Err(format!("the {what} is signed by another machine than the one on this connection"));
     }
     if target != me {
         return Err(format!("the {what} is signed for another box"));
@@ -239,7 +239,7 @@ impl Control {
 /// A message for `target` that asks `op` of the job `job`, valid for [`JOB_VALID_S`] seconds from `now`, with a new nonce.
 pub fn new_control(identity: &Identity, target: &str, op: &str, job: &str, offset: u64, now: u64) -> Result<Control, String> {
     Ok(Control {
-        signer: identity.id_hex(),
+        signer: identity.id_text(),
         target: target.to_string(),
         op: op.to_string(),
         job: job.to_string(),
@@ -259,20 +259,20 @@ pub fn sign_control(identity: &Identity, control: &Control) -> Result<Value, Str
 }
 
 /// What the box makes of a signed message about a job: the checks of [`open`], and an operation and a code it knows.
-pub fn open_control(envelope: &Value, device: &Device, me: &str, remote: &str, now: u64) -> Result<Control, String> {
+pub fn open_control(envelope: &Value, member: &Member, keys_hex: &str, me: &str, now: u64) -> Result<Control, String> {
     if envelope.get("v").and_then(Value::as_u64) != Some(1) {
         return Err("the message is of a version this AzCI does not read".to_string());
     }
-    if ![ROLE_MEMBER, ROLE_FOUNDER, ROLE_AGENT].contains(&device.role.as_str()) {
-        return Err(format!("the device {} has the role {}, which may not control jobs", device.name, device.role));
+    if !member.role.sends_jobs() {
+        return Err(format!("the machine {} has the role {}, which may not control jobs", member.name, member.role));
     }
     let body_hex = envelope.get("body").and_then(Value::as_str).ok_or("the message has no body")?;
     let sig_hex = envelope.get("sig").and_then(Value::as_str).ok_or("the message has no signature")?;
     let body_bytes = unhex(body_hex, MAX_CONTROL_BYTES)?;
     let signature = unhex(sig_hex, MAX_SIG_BYTES)?;
-    keys::verify(&device.verify_keys()?, DOMAIN_CONTROL, &body_bytes, &signature)?;
+    keys::verify(&keys::keys_of_id(&member.id, keys_hex)?, DOMAIN_CONTROL, &body_bytes, &signature)?;
     let control = Control::parse(&body_bytes)?;
-    check_who("message", device, &control.signer, &control.target, me, remote)?;
+    check_who("message", member, &control.signer, &control.target, me)?;
     if !OPS.contains(&control.op.as_str()) {
         return Err(format!("the message asks {:?}, which a box does not know (it knows {})", control.op, OPS.join(", ")));
     }

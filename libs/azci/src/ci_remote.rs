@@ -228,15 +228,28 @@ pub fn note_fault(job: &Job, fault: &Fault) {
     let text = match fault {
         Fault::TurnedAway(why) => format!("turned-away {why}"),
         Fault::Lost(why) => format!("lost {why}"),
+        Fault::MaybeBegun(why) => format!("maybe-begun {why}"),
     };
     let _ = crate::fsio::write_whole(&job.dir.join("fault"), text);
+}
+
+/// Takes the note away: the machine answered.
+#[cfg(feature = "mesh")]
+pub fn forget_fault(job: &Job) {
+    // drop: a note that stays keeps the job from being started again
+    let _ = fs::remove_file(job.dir.join("fault"));
 }
 
 fn fault_of(job: &Job) -> Option<Fault> {
     let text = fs::read_to_string(job.dir.join("fault")).ok()?;
     let (kind, why) = text.split_once(' ').unwrap_or((text.as_str(), ""));
     let why = crate::textfmt::one_line(why, 400);
-    Some(if kind == "turned-away" { Fault::TurnedAway(why) } else { Fault::Lost(why) })
+    Some(match kind {
+        "turned-away" => Fault::TurnedAway(why),
+        "lost" => Fault::Lost(why),
+        // the word of another version too: what is not known is not started again
+        _ => Fault::MaybeBegun(why),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -457,7 +470,12 @@ impl Running for AwayRun {
         if let Some(fault) = fault_of(&self.job) {
             return match fault {
                 Fault::Lost(why) => self.lost(&state, why),
-                turned => {
+                Fault::MaybeBegun(why) => {
+                    self.fault = Some(Fault::MaybeBegun(format!("{why} (job {})", self.job.code)));
+                    crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
+                    Some(self.blank(&state))
+                }
+                turned @ Fault::TurnedAway(_) => {
                     self.fault = Some(turned);
                     // it never was a job over there: its folder would only fill the list of the failed jobs
                     let _ = fs::remove_dir_all(&self.job.dir);

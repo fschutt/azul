@@ -15,7 +15,7 @@
 //! `null` stands for the default (`crate::rights::Rule`). `senders` holds the ids of members, whose keys sign what they send: a name is
 //! only shown. A machine that the record does not name has the defaults.
 //!
-//! `epoch` of the state is a floor, and so is `settings` of the signed list of members, for a machine that has just joined. A record below
+//! `epoch` of the state is a floor, and so is the number of the settings in the signed list of members, for a machine that has just joined. A record below
 //! the floor is not taken. When the record or the state cannot be read any more the machine takes no job until a good record comes.
 
 use std::{collections::BTreeSet, path::Path, time::Duration};
@@ -29,11 +29,13 @@ use crate::{
     rights::{compute_hardware, Applied, HeavyRuns, Rule, Size},
 };
 
+use azlin_mesh::Id;
+
 use super::{
-    devices::{self, List},
     keys::{self, Owner, DOMAIN_RIGHTS, MAX_SIG_BYTES},
     limits::MAX_DEVICES,
-    util::{hex, unhex, unhex32, Home},
+    members::{self, network_id, Role, View},
+    util::{hex, unhex, Home},
 };
 
 /// The most bytes of the record.
@@ -105,7 +107,7 @@ impl Runner {
             let one = |name: &Value| name.as_str().filter(|name| good(name)).map(str::to_string).ok_or_else(|| damaged(format!("{key} holds something that is no name")));
             held.iter().map(one).collect::<Result<_, _>>().map(Some)
         };
-        let id = get("id")?.as_str().filter(|id| unhex32(id).is_ok()).ok_or_else(|| damaged("a machine has no id"))?.to_string();
+        let id = get("id")?.as_str().filter(|id| Id::parse(id).is_some()).ok_or_else(|| damaged("a machine has no id"))?.to_string();
         let heavy = match get("heavy")? {
             Value::Null => None,
             Value::Bool(on) => Some(*on),
@@ -118,15 +120,15 @@ impl Runner {
             compute: flag("compute")?,
             compute_idle: flag("compute_idle")?,
             secrets: list("secrets", MAX_NAMES, &|name| azlin_secrets::check_name(name).is_ok())?,
-            senders: list("senders", MAX_DEVICES, &|id| unhex32(id).is_ok())?,
+            senders: list("senders", MAX_DEVICES, &|id| Id::parse(id).is_some())?,
         };
         Ok(Runner { id, rule })
     }
 }
 
 impl Record {
-    fn empty(list: &List) -> Record {
-        Record { network: list.id(), epoch: 0, issued: 0, runners: Vec::new() }
+    fn empty(view: &View) -> Record {
+        Record { network: view.id(), epoch: 0, issued: 0, runners: Vec::new() }
     }
 
     /// The rule of the member `id`: its own, or the defaults.
@@ -155,7 +157,7 @@ impl Record {
 
     /// The record, signed by the owner of the network.
     pub fn sign(&self, owner: &Owner) -> Result<Value, String> {
-        if devices::network_id(&hex(&owner.verify.to_bytes())) != self.network {
+        if network_id(&owner.verify) != self.network {
             return Err("this is not the owner key of the network that the settings are for".to_string());
         }
         let body = self.body();
@@ -166,8 +168,8 @@ impl Record {
         Ok(json!({"v": 1, "body": hex(&body), "sig": hex(&signature)}))
     }
 
-    /// Reads a record for the network of `list`: the signature first, then the rest.
-    pub fn open(envelope: &Value, list: &List) -> Result<Record, Fault> {
+    /// Reads a record for the network of `view`: the signature first, then the rest.
+    pub fn open(envelope: &Value, view: &View) -> Result<Record, Fault> {
         let version = |value: &Value| match value["v"].as_u64() {
             Some(1) => Ok(()),
             Some(other) => Err(Fault::Later(format!("the form {other}"))),
@@ -176,13 +178,12 @@ impl Record {
         version(envelope)?;
         let part = |key: &str, most: usize| envelope[key].as_str().ok_or_else(|| damaged(format!("they have no {key}"))).and_then(|text| unhex(text, most).map_err(damaged));
         let (body, signature) = (part("body", MAX_RECORD_BYTES)?, part("sig", MAX_SIG_BYTES)?);
-        let owner = keys::verify_keys_of(list.owner_suite, &list.owner_keys).map_err(Fault::Signature)?;
-        keys::verify(&owner, DOMAIN_RIGHTS, &body, &signature).map_err(Fault::Signature)?;
+        keys::verify(&view.owner, DOMAIN_RIGHTS, &body, &signature).map_err(Fault::Signature)?;
         let value: Value = serde_json::from_slice(&body).map_err(|e| damaged(e.to_string()))?;
         version(&value)?;
         only_keys(value.as_object().ok_or_else(|| damaged("they are no object"))?, &BODY_KEYS)?;
         let network = value["network"].as_str().ok_or_else(|| damaged("they name no network"))?.to_string();
-        if network != list.id() {
+        if network != view.id() {
             return Err(Fault::OtherNetwork);
         }
         let runners = value["runners"].as_array().filter(|runners| runners.len() <= MAX_DEVICES).ok_or_else(|| damaged(format!("they have no list of at most {MAX_DEVICES} machines")))?;
@@ -244,37 +245,37 @@ fn there(path: &Path) -> Result<bool, Fault> {
     path.try_exists().map_err(|e| Fault::System(format!("{}: {e}", path.display())))
 }
 
-fn read(home: &Home, list: &List) -> Result<Option<Signed>, Fault> {
+fn read(home: &Home, view: &View) -> Result<Option<Signed>, Fault> {
     let path = home.rights_file();
     if !there(&path)? {
         return Ok(None);
     }
     let bytes = read_capped(&path, MAX_RECORD_BYTES * 3).map_err(Fault::System)?;
     let envelope: Value = serde_json::from_slice(&bytes).map_err(|e| damaged(format!("{}: {e}", path.display())))?;
-    let record = Record::open(&envelope, list)?;
+    let record = Record::open(&envelope, view)?;
     Ok(Some(Signed { record, envelope }))
 }
 
-fn list_of(home: &Home) -> Result<List, Fault> {
-    devices::load(home).map_err(Fault::System)?.map(|signed| signed.list).ok_or(Fault::NoNetwork)
+fn view_of(home: &Home) -> Result<View, Fault> {
+    members::load(home).map_err(Fault::System)?.map(|(_, view)| view).ok_or(Fault::NoNetwork)
 }
 
 /// The highest number of settings that this machine has seen, for the list that its owner signs next.
 pub fn seen(home: &Home) -> u64 {
     let noted = State::load(home).map_or(0, |state| state.epoch);
-    let held = list_of(home).and_then(|list| read(home, &list)).ok().flatten().map_or(0, |held| held.record.epoch);
+    let held = view_of(home).and_then(|view| read(home, &view)).ok().flatten().map_or(0, |held| held.record.epoch);
     noted.max(held)
 }
 
 /// The settings that this machine holds, checked again. `None`: the owner made none, or the machine is in no network. An error: there are
 /// some, and this machine does not have them any more, or not yet.
 pub fn load(home: &Home) -> Result<Option<Signed>, Fault> {
-    let list = match list_of(home) {
+    let view = match view_of(home) {
         Err(Fault::NoNetwork) => return Ok(None),
-        list => list?,
+        view => view?,
     };
-    let found = read(home, &list)?;
-    let seen = State::load(home)?.epoch.max(list.settings);
+    let found = read(home, &view)?;
+    let seen = State::load(home)?.epoch.max(view.settings);
     match found {
         None if seen > 0 => Err(Fault::Gone { seen }),
         Some(found) if found.record.epoch < seen => Err(Fault::Older { version: found.record.epoch, seen }),
@@ -289,14 +290,18 @@ pub fn envelope(home: &Home) -> Value {
 
 /// `me`: the member that is asked about; `None` for a machine outside the network.
 fn applied_by(home: &Home, me: Option<&str>, rule: impl FnOnce(&Record) -> Rule) -> Result<Option<Applied>, Refusal> {
-    let list = match list_of(home) {
+    let view = match view_of(home) {
         Err(Fault::NoNetwork) => return Ok(None),
-        list => list?,
+        view => view?,
     };
-    let member = me.map(|id| list.find(id).ok_or(Refusal::Outside)).transpose()?;
+    let member = me.map(|id| Id::parse(id).and_then(|id| view.find(&id)).ok_or(Refusal::Outside)).transpose()?;
     let (rule, version) = load(home)?.map_or_else(|| (Rule::default(), 0), |signed| (rule(&signed.record), signed.record.epoch));
-    let agent = member.is_some_and(|device| device.role == devices::ROLE_AGENT);
-    Ok(Some(Applied { rule, version, me: me.unwrap_or_default().to_string(), agent, keeper: list.founder().map(|device| device.id.clone()).unwrap_or_default() }))
+    // a machine whose role this azci does not know takes nothing either
+    let takes_none = member.is_some_and(|member| match member.role {
+        Role::Founder | Role::Member => false,
+        Role::Agent | Role::NotKnown => true,
+    });
+    Ok(Some(Applied { rule, version, me: me.unwrap_or_default().to_string(), agent: takes_none, keeper: view.founder().map(|member| member.id_text()).unwrap_or_default() }))
 }
 
 /// The rule for the member `me` as it holds on this machine now; `None` in no network.
@@ -307,7 +312,7 @@ pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, Refusal> {
 /// The folder of the network of this machine. Most machines are in none: they are not asked for a key.
 fn home_in_network() -> Result<Option<Home>, Refusal> {
     let dir = Home::dir_in(&|name| std::env::var(name).ok()).map_err(Fault::System)?;
-    if !there(&dir.join("members.json"))? {
+    if !there(&Home::without_keyring(dir).network_file())? {
         return Ok(None);
     }
     Home::open_quietly().map(Some).map_err(|why| Fault::System(why).into())
@@ -316,8 +321,9 @@ fn home_in_network() -> Result<Option<Home>, Refusal> {
 /// [`applied`] for this machine and this process.
 pub fn here() -> Result<Option<Applied>, Refusal> {
     let Some(home) = home_in_network()? else { return Ok(None) };
+    let view = view_of(&home)?;
     // a key that is gone makes the machine a stranger, not one with the defaults
-    let me = keys::own_id(&home).map_err(Fault::System)?.ok_or(Refusal::Outside)?;
+    let me = members::own(&home, &view).map_err(Fault::System)?.map(|member| member.id_text()).ok_or(Refusal::Outside)?;
     applied(&home, &me)
 }
 
@@ -327,7 +333,7 @@ pub fn of_named(name: &str) -> Result<Option<Applied>, Refusal> {
 }
 
 fn of_named_in(home: &Home, name: &str) -> Result<Option<Applied>, Refusal> {
-    let id = list_of(home)?.devices.into_iter().find(|device| device.name == name || device.id == name).map(|device| device.id);
+    let id = view_of(home)?.named(name).map(|member| member.id_text());
     match id {
         Some(id) => applied(home, &id),
         None => applied_by(home, None, Record::rule_of_stranger),
@@ -359,12 +365,12 @@ pub enum Offered {
 /// Offers settings to this machine; `from` is the name of the machine that brought them. What is refused is noted and changes nothing.
 pub fn offer(home: &Home, envelope: &Value, from: &str) -> Result<Offered, Fault> {
     let _alone = alone(home)?;
-    let list = list_of(home)?;
-    let held = read(home, &list).ok().flatten();
+    let view = view_of(home)?;
+    let held = read(home, &view).ok().flatten();
     let state = State::load(home);
-    let checked = Record::open(envelope, &list).and_then(|record| {
+    let checked = Record::open(envelope, &view).and_then(|record| {
         let noted = state.as_ref().map_or(0, |state| state.epoch);
-        let seen = noted.max(list.settings).max(held.as_ref().map_or(0, |held| held.record.epoch));
+        let seen = noted.max(view.settings).max(held.as_ref().map_or(0, |held| held.record.epoch));
         if record.epoch < seen {
             return Err(Fault::Older { version: record.epoch, seen });
         }
@@ -393,36 +399,37 @@ pub fn offer(home: &Home, envelope: &Value, from: &str) -> Result<Offered, Fault
 /// next number and kept. Machines that left the list go out of it. Settings that cannot be read are not taken for none: [`start_anew`].
 pub fn commit(home: &Home, owner: &Owner, change: impl FnOnce(&mut Record)) -> Result<Signed, String> {
     let _alone = alone(home)?;
-    let list = list_of(home)?;
-    let mut record = load(home)?.map_or_else(|| Record::empty(&list), |held| held.record);
+    let view = view_of(home)?;
+    let mut record = load(home)?.map_or_else(|| Record::empty(&view), |held| held.record);
     change(&mut record);
-    sign_next(home, owner, &list, record)
+    sign_next(home, owner, &view, record)
 }
 
 /// Signs the defaults for every machine, also when the settings here cannot be read any more.
 pub fn start_anew(home: &Home, owner: &Owner) -> Result<Signed, String> {
     let _alone = alone(home)?;
-    let list = list_of(home)?;
-    sign_next(home, owner, &list, Record::empty(&list))
+    let view = view_of(home)?;
+    sign_next(home, owner, &view, Record::empty(&view))
 }
 
 /// Signs `record` with the next number and keeps it, and signs the list with that number: whoever has the list knows then that older
 /// settings do not count any more.
-fn sign_next(home: &Home, owner: &Owner, list: &List, mut record: Record) -> Result<Signed, String> {
-    let is_member = |id: &String| list.find(id).is_some();
+fn sign_next(home: &Home, owner: &Owner, view: &View, mut record: Record) -> Result<Signed, String> {
+    let is_member = |id: &String| Id::parse(id).is_some_and(|id| view.find(&id).is_some());
     record.runners.retain(|runner| is_member(&runner.id));
     for runner in &mut record.runners {
         if let Some(senders) = &mut runner.rule.senders {
             senders.retain(is_member);
         }
     }
-    (record.epoch, record.issued) = (seen(home).max(list.settings) + 1, now_s());
+    (record.epoch, record.issued) = (seen(home).max(view.settings) + 1, now_s());
     let envelope = record.sign(owner)?;
     // what a member would refuse is not kept here either
-    Record::open(&envelope, list)?;
-    let me = keys::own_id(home)?.and_then(|id| list.find(&id).map(|device| device.name.clone())).unwrap_or_default();
+    Record::open(&envelope, view)?;
+    let me = members::own(home, view)?.map(|member| member.name.clone()).unwrap_or_default();
     keep(home, &envelope, record.epoch, &me)?;
-    devices::note_settings(home, owner, record.epoch)?;
+    let (network, _) = members::load(home)?.ok_or("this machine is in no network")?;
+    network.note_settings(owner, record.epoch)?;
     Ok(Signed { record, envelope })
 }
 
