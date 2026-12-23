@@ -11,9 +11,31 @@ fn plain(text: &str, table: &str) -> Plain {
 
 fn begin(answers: &Arc<Answers>, id: &str, who: &str, page: &str) -> (Running, Arc<Visit>) {
     let path = page.split('?').next().unwrap();
-    let running = Ahead::begin(answers, id.to_string(), key(who), key(page), key(path), false).unwrap();
-    let visit = answers.ahead.find(running.id()).unwrap();
+    let running = Ahead::begin(answers, id.to_string(), Who { name: key(who), from: [192, 0, 2, 1].into() }, key(page), key(path), false).unwrap();
+    let visit = answers.ahead.visit(running.id()).unwrap();
+    running.answered(Page::Made, Names::Same);
     (running, visit)
+}
+
+/// A page that asks one question, for a name from an address; how many were asked ahead.
+fn open(answers: &Arc<Answers>, (who, from): (&str, IpAddr), page: Page, names: Names) -> usize {
+    let running = Ahead::begin(answers, format!("page of {who}"), Who { name: key(who), from }, key("/list"), key("/list"), false).unwrap();
+    let visit = answers.ahead.visit(running.id()).unwrap();
+    let waiting = visit.waiting();
+    visit.saw(plain("options", "options"));
+    running.answered(page, names);
+    waiting
+}
+
+/// How many persons there are, and how many names.
+fn size(answers: &Answers) -> (usize, usize) {
+    let inner = answers.ahead.lock();
+    (inner.persons.len(), inner.names.len())
+}
+
+fn place(answers: &Answers, who: &str) -> Option<Place> {
+    let inner = answers.ahead.lock();
+    inner.person(&key(who))
 }
 
 /// Asks everything that waits, and says each text back.
@@ -173,13 +195,161 @@ fn a_page_whose_answers_nobody_uses_is_left_alone_and_the_lists_have_a_cap() {
     assert_eq!(visit.waiting(), 0, "the database is paid by its questions");
     drop(running);
     let long = "x".repeat(MOST_TEXT);
-    for person in 0..MOST_PERSONS + 20 {
+    for person in 0..150 {
         let texts: Vec<String> = (0..20).map(|at| format!("{at}{}", &long[4..])).collect();
         see(&answers, &format!("person {person}"), "/list", &texts.iter().map(|text| (text.as_str(), "t")).collect::<Vec<_>>());
     }
     let inner = answers.ahead.lock();
-    let bytes: usize = inner.persons.values().map(Person::bytes).sum();
-    assert!(inner.persons.len() <= MOST_PERSONS && bytes <= MOST_BYTES, "{} {bytes}", inner.persons.len());
+    let new: Vec<&Person> = inner.persons.values().filter(|person| person.standing() == Standing::New).collect();
+    let (most, most_bytes) = Standing::New.most();
+    assert!((1..=most).contains(&new.len()) && new.iter().map(|person| person.bytes()).sum::<usize>() <= most_bytes, "{}", new.len());
+    assert!(inner.person(&key("ann")).is_some(), "she is known");
+    assert_eq!(inner.names.len(), inner.persons.len());
+}
+
+/// Somebody sends one cookie after the other that he made up, and the app makes a page for each.
+#[test]
+fn names_that_somebody_makes_up_take_no_place_from_the_others() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let (office, home, stranger): (IpAddr, IpAddr, IpAddr) = ([192, 0, 2, 1].into(), [198, 51, 100, 1].into(), [203, 0, 113, 1].into());
+    for _ in 0..KNOWN_FROM {
+        let _ = open(&answers, ("ann", office), Page::Made, Names::Same);
+    }
+    let _ = open(&answers, ("bob", home), Page::Made, Names::Same);
+    for at in 0..200 {
+        let _ = open(&answers, (&format!("x{at}"), stranger), Page::Made, Names::Same);
+    }
+    assert_eq!((open(&answers, ("ann", office), Page::Made, Names::Same), open(&answers, ("bob", home), Page::Made, Names::Same)), (1, 1), "also the one who came once before");
+    // He comes back with each of them until they are known.
+    for at in 0..200 {
+        for _ in 0..KNOWN_FROM {
+            let _ = open(&answers, (&format!("y{at}"), stranger), Page::Made, Names::Same);
+        }
+    }
+    assert_eq!((open(&answers, ("ann", office), Page::Made, Names::Same), open(&answers, ("bob", home), Page::Made, Names::Same)), (1, 1));
+    let inner = answers.ahead.lock();
+    assert!(inner.persons.len() <= Standing::New.most().0 + Standing::Known.most().0, "{}", inner.persons.len());
+}
+
+/// All places are taken by real persons, each at a line of his own, when somebody comes with made-up names from three lines.
+#[test]
+fn made_up_names_from_a_few_lines_take_a_place_or_two_of_a_full_site() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let (most, _) = Standing::Known.most();
+    let visit = |who: &str, from: [u8; 4]| (0..KNOWN_FROM).for_each(|_| drop(open(&answers, (who, from.into()), Page::Made, Names::Same)));
+    let persons: Vec<(String, [u8; 4])> = (0..most).map(|at| (format!("person {at}"), [10, 0, u8::try_from(at).unwrap(), 1])).collect();
+    persons.iter().for_each(|(who, from)| visit(who, *from));
+    for at in 0..60u8 {
+        (1..=3).for_each(|line| visit(&format!("made up {at} at {line}"), [203, 0, line, at]));
+    }
+    let there = persons.iter().filter(|(who, _)| place(&answers, who).is_some()).count();
+    assert!(there + 6 >= most, "{there} of {most}");
+}
+
+#[test]
+fn all_addresses_of_a_line_are_one() {
+    let line = |text: &str| line_of(text.parse().unwrap());
+    assert_eq!(line("2001:db8:1:2::1"), line("2001:db8:1:ffff::9"));
+    assert_ne!(line("2001:db8:1:2::1"), line("2001:db8:2:2::1"));
+    assert_eq!((line("::ffff:192.0.2.1"), line("192.0.2.200")), (line("192.0.2.2"), line("192.0.2.2")));
+    assert_ne!(line("192.0.2.1"), line("192.0.3.1"));
+}
+
+/// Slow requests from one line leave places for the others.
+#[test]
+fn one_line_has_only_a_part_of_the_requests_that_run() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let begins = |at: usize, from: [u8; 4]| Ahead::begin(&answers, format!("{from:?} {at}"), Who { name: key("x"), from: from.into() }, key("/"), key("/"), false);
+    let running: Vec<Option<Running>> = (0..MOST_RUNNING).map(|at| begins(at, [203, 0, 113, 1])).collect();
+    assert_eq!(running.iter().flatten().count(), MOST_OF_A_LINE);
+    assert!(begins(0, [192, 0, 2, 1]).is_some());
+}
+
+/// An app that closes its connections gets names, and one that keeps them does not: no later request has the name of an earlier one, so each would cost
+/// it another connection.
+#[test]
+fn an_app_that_keeps_its_connections_gets_no_names() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let ahead = &answers.ahead;
+    assert!(!ahead.may_name(), "nobody knows yet");
+    (1..CLOSES_FROM).for_each(|_| ahead.closed(Closed::Another));
+    assert!(!ahead.may_name());
+    ahead.closed(Closed::Another);
+    assert!(ahead.may_name());
+    // Scripts that go on after their visitors left: the others close theirs.
+    for _ in 0..10 {
+        (1..LEFT_OPEN).for_each(|_| ahead.left_open());
+        ahead.closed(Closed::OfANamedOne);
+    }
+    assert!(ahead.may_name() && !ahead.is_kept());
+    // A job closes its own between the pages.
+    (0..LEFT_OPEN).for_each(|_| {
+        ahead.left_open();
+        ahead.closed(Closed::Another);
+    });
+    assert!(!ahead.may_name() && ahead.is_kept());
+    ahead.closed(Closed::OfANamedOne);
+    assert!(!ahead.may_name(), "one that is closed says little now");
+    ahead.lock().habit = Habit::Keeps { until: Instant::now() };
+    assert!(!ahead.may_name() && !ahead.is_kept(), "it is looked at anew");
+    ahead.left_open();
+    assert!(ahead.is_kept());
+}
+
+#[test]
+fn a_name_has_a_place_only_when_the_app_made_a_page_for_it() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let from = [192, 0, 2, 1].into();
+    let _ = open(&answers, ("eve", from), Page::NotMade, Names::Same);
+    let _ = open(&answers, ("eve", from), Page::NotMade, Names::Also(key("eve 2")));
+    // One whose answer never came, and one that the app answered without its database.
+    drop(Ahead::begin(&answers, "cut off".to_string(), Who { name: key("eve"), from }, key("/list"), key("/list"), false).unwrap());
+    begin(&answers, "a picture", "eve", "/list").0.answered(Page::Made, Names::Same);
+    assert_eq!(size(&answers), (0, 0));
+    assert_eq!(open(&answers, ("eve", from), Page::Made, Names::Same), 0);
+    assert_eq!(open(&answers, ("eve", from), Page::NotMade, Names::Same), 1);
+}
+
+#[test]
+fn a_new_name_is_the_one_of_the_same_person_until_he_signs_out() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let from = [192, 0, 2, 1].into();
+    let next = |at: usize| Names::Also(key(&format!("ann {at}")));
+    for at in 0..100 {
+        assert_eq!(open(&answers, (&format!("ann {at}"), from), Page::Made, next(at + 1)), usize::from(at > 0), "{at}");
+    }
+    assert_eq!(size(&answers), (1, MOST_NAMES), "the first ones are forgotten");
+    assert_eq!(open(&answers, ("ann 95", from), Page::NotMade, next(101)), 1, "a request that was on its way");
+    // Bob gets a name that is hers: it stays hers.
+    assert_eq!((open(&answers, ("bob", from), Page::Made, next(101)), open(&answers, ("bob", from), Page::Made, Names::Same)), (0, 1));
+    let hers = place(&answers, "ann 101");
+    assert!(hers.is_some() && hers == place(&answers, "ann 100") && hers != place(&answers, "bob"));
+    // She signs out while another page of hers is made.
+    let (late, visit) = begin(&answers, "late", "ann 101", "/list");
+    visit.saw(plain("options", "options"));
+    assert_eq!(open(&answers, ("ann 100", from), Page::Made, Names::Ended), 1);
+    drop(late);
+    assert_eq!((size(&answers), place(&answers, "ann 101")), ((1, 1), None), "bob alone");
+}
+
+/// The page is not over yet when the browser asks for the next one with the cookie that it got.
+#[test]
+fn a_new_name_counts_before_the_request_ends_that_brought_it() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    see(&answers, "ann 1", "/list", &[("options", "options")]);
+    let (running, _visit) = begin(&answers, "first", "ann 1", "/list");
+    running.answered(Page::Made, Names::Also(key("ann 2")));
+    let (_next, visit) = begin(&answers, "second", "ann 2", "/list");
+    assert_eq!(visit.waiting(), 1);
+    // Two first requests at the same time: the name that the second one brought is found when both are over.
+    let (one, asks) = begin(&answers, "one", "bob 1", "/list");
+    let (two, asks_too) = begin(&answers, "two", "bob 1", "/list");
+    [&asks, &asks_too].iter().for_each(|visit| visit.saw(plain("options", "options")));
+    one.answered(Page::Made, Names::Also(key("bob 2")));
+    two.answered(Page::Made, Names::Also(key("bob 3")));
+    drop((one, two));
+    let his = place(&answers, "bob 1");
+    assert!(his.is_some() && his == place(&answers, "bob 2") && his == place(&answers, "bob 3"));
 }
 
 #[test]

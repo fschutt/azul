@@ -474,6 +474,23 @@ fn the_database_is_asked_ahead_when_the_site_does_not_say_no() {
 }
 
 #[test]
+fn the_cookie_of_a_sign_in_is_never_one_of_a_visitor() {
+    let with = |cookies: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"\ncookies = {{ {cookies} }}")));
+    let cookies = read(WORDPRESS_EXAMPLE).unwrap().run.unwrap().cookies;
+    assert!(cookies.person.is_empty() && cookies.visitor.is_empty(), "every cookie that is not known may be a sign-in");
+    let cookies = with("person = [\"sid\"], visitor = [\"cart_*\", \"comment_author_*\"]").unwrap().run.unwrap().cookies;
+    assert_eq!((cookies.person, cookies.visitor), (vec!["sid".to_string()], vec!["cart_*".to_string(), "comment_author_*".to_string()]));
+    for wrong in ["visitor = [\"wordpress_*\"]", "visitor = [\"PHPSESSID\"]", "visitor = [\"*\"]", "person = [\"*\"]", "person = [\"\"]", "visitor = [\"a*b\"]", "others = [\"x\"]"] {
+        assert!(with(wrong).is_err(), "{wrong}");
+    }
+    // The example has `_ga*` in `allow_cookies`.
+    for both in ["_ga_member", "_ga*", "_g*", "*_ga_"] {
+        let error = with(&format!("person = [\"{both}\"]")).unwrap_err();
+        assert!(error.detail.contains("remove one of the two"), "{both}: {error}");
+    }
+}
+
+#[test]
 fn an_app_reaches_named_hosts_by_https_and_nothing_else() {
     let with = |reach: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"\nreach = [{reach}]")));
     assert!(read(WORDPRESS_EXAMPLE).unwrap().run.unwrap().reach.is_empty());

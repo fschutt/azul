@@ -889,6 +889,7 @@ pub(crate) fn from_table(table: &Table, marker_line: u32, options: &Options) -> 
     let run = run_table.as_ref().map(run::parse_run).transpose()?;
     let health = root.table_opt("health", &HEALTH_KEYS)?.map(|rd| run::parse_health(&rd)).transpose()?;
     let app_cache = root.table_opt("app_cache", &APP_CACHE_KEYS)?.map(|rd| run::parse_app_cache(&rd)).transpose()?;
+    run::check_cookies(&root, run.as_ref(), app_cache.as_ref())?;
     let relay = root.table_opt("relay", &RELAY_KEYS)?.map(|rd| run::parse_relay(&rd)).transpose()?;
     let deploy = parse_deploy(&root)?;
     // A proxy of before refuses a key it does not know, so the file has to say which one it is for.

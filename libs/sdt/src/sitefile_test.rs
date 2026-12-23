@@ -70,6 +70,15 @@ fn a_site_that_wants_nothing_asked_ahead_needs_a_proxy_that_knows_the_word() {
 }
 
 #[test]
+fn a_site_that_names_its_cookies_needs_a_proxy_that_reads_them() {
+    let template = TEMPLATES.iter().find(|template| template.name == "php").unwrap();
+    let text = crate::templates::fill(template.files.iter().find(|file| file.path == FILE).unwrap().text, "x", "x");
+    let site = read(&text.replacen("\"workdir\": \"/app\",", "\"workdir\": \"/app\", \"cookies\": { \"person\": [\"sid\"], \"visitor\": [\"currency\", \"cart_*\"] },", 1));
+    let cookies = site.meta.run.map(|run| (run.cookies.person, run.cookies.visitor)).unwrap();
+    assert_eq!((site.meta.min_azproxy.as_deref(), cookies), (Some("0.3.2"), (vec!["sid".to_string()], vec!["currency".to_string(), "cart_*".to_string()])));
+}
+
+#[test]
 fn the_templates_are_the_old_ones_in_the_new_form() {
     for (name, text) in OLD {
         let template = TEMPLATES.iter().find(|template| template.name == name).unwrap();
@@ -78,8 +87,13 @@ fn the_templates_are_the_old_ones_in_the_new_form() {
         // What is new in them on purpose: the kind php with its pages, and no min_azproxy written by hand.
         if name == "php" || name == "wordpress" || name == "laravel" {
             assert!(now.meta.web.php.is_some() && now.meta.site.kind == Kind::Wasix, "{name}");
-            assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "wordpress" { "0.3.1" } else { "0.3.0" }), "{name}: raised by the packager");
+            assert_eq!(now.meta.min_azproxy.as_deref(), Some(if name == "wordpress" { "0.3.2" } else { "0.3.0" }), "{name}: raised by the packager");
             before.web = now.meta.web.clone();
+        }
+        // The proxy knows no cookie of WordPress by itself.
+        if let Some((now, before)) = now.meta.run.as_ref().zip(before.run.as_mut()).filter(|_| name == "wordpress") {
+            assert_eq!(now.cookies.person, ["wordpress_logged_in_*"]);
+            before.cookies.clone_from(&now.cookies);
         }
         // What the builds of these write has its rules since then.
         if ["svelte", "next", "remix", "angular"].contains(&name) {

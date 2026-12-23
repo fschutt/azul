@@ -34,11 +34,12 @@ use zeroize::Zeroizing;
 use super::{
     backend::{BindValue, RelayError},
     dialect::{self, Reading, Server, Translator},
-    everybody::Reader,
+    everybody::{Holds, Owner, Waited},
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
     answers::{
+        ahead::{Closed, Reader},
         ends_silently,
         rows::LONGEST_TEXT,
         Answers,
@@ -51,11 +52,9 @@ use crate::{
 /// The name with which the app signs in.
 pub static APP_USER: &str = "azl";
 /// The name for a page that is made for everybody: nothing of any visitor is in the request, so it may get kept answers ([`super::everybody`]).
-/// The runner writes it for a request that says so ([`azrun::bridge::RENDERER`]).
+/// Only an app that never writes its user down has it, for it is the same at each request: a WordPress that is warmed up ([`azrun::workers`]). Every other
+/// request that has a name has one that is drawn by lot and good until it ends ([`crate::peers::ahead`]).
 pub static EVERYBODY: &str = "azl.e";
-/// The name, behind `azl.`, of every request of a visitor who is nobody the app knows ([`crate::peers::ahead`]). It has the form of the other names, which
-/// are drawn by lot ([`azrun::phpwire`]).
-pub const VISITOR: &str = "00000000000000000000";
 /// The most connections of the app that are open at once, whether they have a database connection yet or not.
 const MAX_CLIENTS: usize = 128;
 /// The longest command of the app.
@@ -71,7 +70,7 @@ const LONG_TIME: Duration = Duration::from_secs(60);
 /// The memory of all long commands of a site at one time: one of the longest and some more.
 const MAX_HELD: usize = 128 * 1024 * 1024;
 /// How long a connection of the app may be silent between two commands.
-const SILENT_MOST: Duration = Duration::from_secs(600);
+pub(super) const SILENT_MOST: Duration = Duration::from_secs(600);
 /// How long after a connection failed an app that signs in needs one that answers ([`super::everybody::line_for`]).
 const DOUBT: Duration = Duration::from_secs(30);
 /// The shortest time a packet of the database may take from its first byte to its last, and the time the app has to take one.
@@ -939,7 +938,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     }
     seq = seq.wrapping_add(1);
     let known = ct_eq(&native_scramble(shared.password.as_bytes(), &salt), &hello.auth);
-    // `azl.NAME`: a request that something is asked ahead for, or one of a visitor.
+    // `azl.NAME`: a request that has a name.
     let named = hello.user.strip_prefix(APP_USER).and_then(|rest| rest.strip_prefix('.')).filter(|_| hello.user != EVERYBODY);
     if !known || (hello.user != APP_USER && hello.user != EVERYBODY && named.is_none()) || shared.password.is_empty() {
         shared.refused.fetch_add(1, Ordering::Relaxed);
@@ -955,20 +954,17 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
         return send(&mut out, seq, &error_packet(1040, "08004", "Too many connections"));
     };
     let login = Login { flags: hello.flags & (CLIENT_FOUND_ROWS | CLIENT_IGNORE_SPACE), charset: hello.charset, deprecate_eof: false };
-    let reader = match (&target.answers, named) {
-        (Some(_), _) if hello.user == EVERYBODY => Some(Reader::Everybody),
-        (Some(_), Some(VISITOR)) => Some(Reader::Visitor),
-        (Some(answers), Some(id)) => answers.ahead.find(id).map(Reader::Person),
-        (Some(_) | None, None) | (None, Some(_)) => None,
-    };
-    if let Some(reader) = reader {
+    // A name that nobody knows is the one of a request that is over, or one that the app wrote down then: its questions are asked like any other.
+    let named = named.zip(target.answers.as_ref()).and_then(|(id, answers)| answers.ahead.find(id));
+    let everybody = target.answers.as_ref().filter(|_| hello.user == EVERYBODY).map(|_| Reader::Everybody);
+    if let Some(reader) = named.as_ref().map(|named| named.reader.clone()).or(everybody) {
         let line = match super::everybody::line_for(&target, login, &reader) {
             Ok(line) => line,
             Err(error) => return send(&mut out, seq, &failed(&error)),
         };
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
-        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), &reader, line);
+        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream, named.as_ref()), &reader, line);
     }
     let mut used = match target.take(login) {
         Ok(used) => used,
@@ -977,7 +973,7 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     send(&mut out, seq, &ok_packet())?;
     stream.set_read_timeout(Some(SILENT_MOST))?;
     let Some(conn) = used.conn.as_mut() else { return Ok(()) };
-    let clean = commands(&mut input, &mut out, conn, &target, login, (shared, stream), None).unwrap_or(false);
+    let clean = commands(&mut input, &mut out, conn, &target, login, (shared, stream, None), None).unwrap_or(false);
     // The app is gone; its place is free once the connection is reset.
     if let Some(conn) = used.conn.take().filter(|conn| clean && !conn.is_dirty()) {
         target.rest(login, conn);
@@ -1011,7 +1007,11 @@ pub(super) enum Command {
 }
 
 /// Reads the next command. A long one takes its memory from `held`.
-pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, (shared, stream): (&Shared, &UnixStream), held: &mut Held<'_>) -> io::Result<Command> {
+pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, (shared, stream, owner): (&Shared, &UnixStream, Option<Owner<'_>>), held: &mut Held<'_>, holds: Holds) -> io::Result<Command> {
+    match owner.map_or(Ok(Waited::Comes), |owner| owner.wait(input, stream, holds))? {
+        Waited::Comes => {}
+        Waited::GivenUp => return Ok(Command::Left),
+    }
     let found = read_with(input, MAX_COMMAND, &mut |bytes| {
         // Until the next command nobody waits ten minutes for the rest of this one.
         stream.set_read_timeout(Some(LONG_TIME))?;
@@ -1042,21 +1042,30 @@ pub(super) fn next_command(input: &mut BufReader<&UnixStream>, out: &mut BufWrit
     }
 }
 
+/// A command that began elsewhere, on a connection that was used before.
+pub(super) struct Begun {
+    /// The number of its last packet.
+    pub last: u8,
+    pub message: Vec<u8>,
+    /// What the translator knows of the statement before.
+    pub words: Translator,
+}
+
 /// Takes commands until the app leaves, `begun` before all others. Returns whether it left between two commands, so that the database connection
 /// can rest.
-pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream): (&Shared, &UnixStream), mut begun: Option<(u8, Vec<u8>)>) -> io::Result<bool> {
+pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, conn: &mut MySqlConn, target: &Target, login: Login, (shared, stream, owner): (&Shared, &UnixStream, Option<Owner<'_>>), mut begun: Option<Begun>) -> io::Result<bool> {
     // One that is begun may have settings already, which a new connection would lack.
     let mut first = begun.is_none();
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
     let mut prepared: Vec<String> = Vec::new();
-    let mut words = Translator::new(conn.server());
+    let mut words = begun.as_mut().map_or_else(|| Translator::new(conn.server()), |begun| std::mem::take(&mut begun.words));
     // What this app wrote since its last `COMMIT`. What it did before it came here is not known.
     let mut unseen = if begun.is_some() { Unseen::Since(Instant::now()) } else { Unseen::Nothing };
     loop {
         let mut held = Held::of(shared);
         let (last, message) = match begun.take() {
-            Some(begun) => begun,
-            None => match next_command(input, out, (shared, stream), &mut held)? {
+            Some(begun) => (begun.last, begun.message),
+            None => match next_command(input, out, (shared, stream, owner), &mut held, unseen.holds())? {
                 Command::Is(last, message) => (last, message),
                 Command::Refused => continue,
                 Command::Left => return Ok(true),
@@ -1068,7 +1077,12 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
         shared.commands.fetch_add(1, Ordering::Relaxed);
         let command = message.first().copied().unwrap_or(0);
         let refusal = match command {
-            COM_QUIT => return Ok(true),
+            COM_QUIT => {
+                if let Some(answers) = &target.answers {
+                    answers.ahead.closed(owner.map_or(Closed::Another, |_| Closed::OfANamedOne));
+                }
+                return Ok(true);
+            }
             COM_QUERY | COM_STMT_PREPARE => refused(&message[1..], target, conn.server()).or_else(|| resets(&message[1..], target, &mut words, conn)).map(|what| error_packet(1142, "42000", &format!("{what} is not run for an app of this site"))),
             COM_INIT_DB if message[1..] != *target.database().as_bytes() => Some(error_packet(1044, "42000", "Access denied: this site has one database, and it has another name")),
             COM_INIT_DB | COM_STATISTICS | COM_PING | COM_STMT_EXECUTE | COM_STMT_SEND_LONG_DATA | COM_STMT_CLOSE | COM_STMT_RESET | COM_STMT_FETCH | COM_RESET_CONNECTION => None,
@@ -1152,6 +1166,13 @@ enum Unseen {
 }
 
 impl Unseen {
+    fn holds(self) -> Holds {
+        match self {
+            Unseen::Nothing => Holds::Nothing,
+            Unseen::Since(_) => Holds::Writes,
+        }
+    }
+
     /// What `command` makes of it, and the text to tell: the one of the app, or the end of a transaction. `text` is the one of the app when it may
     /// write, and `has_prepared` says that it prepared one that does.
     fn after(self, command: u8, text: Option<String>, has_prepared: bool) -> (Option<String>, Unseen) {
