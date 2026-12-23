@@ -26,6 +26,7 @@ use crate::{
     job_memory,
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
+    rights::{self, Asked, Origin},
     secrets,
     tool_use::{self, Used},
 };
@@ -348,19 +349,20 @@ pub fn start(
     store: &Store,
     spec: &Spec,
     secrets: &[u8],
+    asked: Asked<'_>,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Job, String> {
-    let job = prepare(store, spec, fill)?;
+    let job = prepare(store, spec, asked, fill)?;
     launch(store, &job, secrets)?;
     Ok(job)
 }
 
-/// [`start`] for a job whose sender is known: `origin` is what the audit of a native step names as its requester (`local`, `ssh`).
+/// [`start`] for a job whose sender is known: `origin` is judged, and the audit of a native step names it as its requester (`local`, `ssh`).
 pub fn start_from(
     store: &Store,
     spec: &Spec,
     secrets: &[u8],
-    origin: &str,
+    origin: Origin<'_>,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Job, String> {
     start_in(store, spec, secrets, origin, None, fill)
@@ -372,12 +374,16 @@ pub fn start_in(
     store: &Store,
     spec: &Spec,
     secrets: &[u8],
-    origin: &str,
+    origin: Origin<'_>,
     checkout: Option<&Path>,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Job, String> {
-    let job = prepare(store, spec, fill)?;
-    note_origin(&job, origin)?;
+    let job = prepare(store, spec, Asked::By(origin), fill)?;
+    note_origin(&job, match origin {
+        Origin::Here => "local",
+        Origin::Ssh => "ssh",
+        Origin::Member(_) => "member",
+    })?;
     if let Some(checkout) = checkout {
         note_repo(&job, checkout)?;
     }
@@ -399,12 +405,14 @@ pub fn note_origin(job: &Job, origin: &str) -> Result<(), String> {
     crate::private::write(&job.dir.join("origin"), origin).map_err(|e| failed(job, format!("noting the origin of the job: {e}")))
 }
 
-/// A job with its files, not yet running.
+/// A job with its files, not yet running. `asked` says who wants it: the settings of this machine are asked before a file is copied.
 pub fn prepare(
     store: &Store,
     spec: &Spec,
+    asked: Asked<'_>,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Job, String> {
+    rights::admit(asked, &spec.command)?;
     crate::disk_guard::admit(store)?;
     crate::retention::admit(store)?;
     let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;

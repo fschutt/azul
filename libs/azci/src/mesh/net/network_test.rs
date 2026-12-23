@@ -136,3 +136,28 @@ fn a_member_that_was_removed_is_removed_also_when_the_others_cannot_be_reached()
     assert!(outcome.as_ref().unwrap_err().contains("relay"), "{outcome:?}");
     assert!(client::my_list(&home).unwrap().list.devices.iter().all(|d| d.name != "mac"));
 }
+
+#[test]
+fn a_member_becomes_an_agent_also_when_the_others_cannot_be_reached() {
+    let home = home_in("network-role", "home");
+    let mut list = client::my_list(&home).unwrap().list;
+    list.add(devices::Device::of(&Identity::generate().unwrap(), "helper", devices::ROLE_MEMBER)).unwrap();
+    let before = devices::commit(&home, &keys::load_owner(&home).unwrap().unwrap(), &list).unwrap().list.epoch;
+    let keep = scratch("network-role-store");
+    let store = Store { root: keep.to_path_buf() };
+    std::fs::create_dir_all(&store.root).unwrap();
+    std::fs::write(settings::file(&store), "[mesh]\nrelay = \"https://[\"\n").unwrap();
+    let role = || client::my_list(&home).unwrap().list.devices.iter().find(|d| d.name == "helper").unwrap().role.clone();
+
+    let (name, epoch, handed_to) = change_role(&store, &home, "helper", devices::ROLE_AGENT).unwrap();
+    assert_eq!((name.as_str(), epoch, role().as_str()), ("helper", before + 1, devices::ROLE_AGENT));
+    assert!(handed_to[0].1.is_err(), "{handed_to:?}");
+    assert_eq!(change_role(&store, &home, "helper", devices::ROLE_AGENT).unwrap(), ("helper".to_string(), before + 1, Vec::new()), "it is one already");
+    assert!(change_role(&store, &home, "pc", devices::ROLE_AGENT).unwrap_err().contains("owner key"));
+    assert!(change_role(&store, &home, "helper", devices::ROLE_FOUNDER).unwrap_err().contains("not a role"));
+    assert!(change_role(&store, &home, "nobody", devices::ROLE_AGENT).unwrap_err().contains("no member"));
+
+    std::fs::remove_file(home.owner_key_file()).unwrap();
+    assert!(change_role(&store, &home, "helper", devices::ROLE_MEMBER).unwrap_err().contains("owner key"));
+    assert_eq!(role(), devices::ROLE_AGENT);
+}

@@ -644,6 +644,7 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     crate::github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
     runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like)?;
+    steps.iter().try_for_each(|step| crate::rights::admit(crate::rights::Asked::By(crate::rights::Origin::Here), step))?;
     let work = stepwise::Workspace::new(store, &checkout, &like, "trace record")?;
     let records = record_steps(store, &work, &steps, &like, overhead)?;
     work.finish(records.iter().all(|s| s.passed));
@@ -660,7 +661,7 @@ fn record_steps(store: &Store, work: &stepwise::Workspace, steps: &[String], lik
     // the first guest of a run is slower than the others: one that does nothing pays for it
     if overhead {
         let nothing = Spec { command: "true".to_string(), ..like.clone() };
-        let job = runner::prepare(store, &nothing, |_| Ok(()))?;
+        let job = runner::prepare(store, &nothing, crate::rights::Asked::Judged, |_| Ok(()))?;
         runner::launch(store, &job, &[])?;
         runner::wait(&job);
     }
