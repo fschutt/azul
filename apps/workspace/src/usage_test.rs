@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::{entry, split_switches};
+use crate::wish::Wish;
 use crate::{ABOUT, SPEC};
 
 fn words(list: &[&str]) -> Vec<String> {
@@ -34,17 +35,22 @@ fn the_usage_is_the_kit_s_text_and_then_the_table_of_the_own_switches_one_on_eac
     }
 }
 
-/// Every switch of the table is taken out of the arguments by `split_switches`, and the key in its help is the key of an app.
+/// Every switch of the table is taken out of the arguments by `split_switches`, and the key in the help of `--apply` is the key of an app.
 #[test]
 fn every_switch_of_the_table_is_one_that_split_switches_takes() {
     for switch in OWN_SWITCHES.iter() {
-        let (apply, rest) = split_switches(words(&[switch.flag, "azwriter"])).expect("the usage names it, so it parses");
-        assert_eq!(apply.as_deref(), Some("azwriter"), "{}", switch.flag);
+        let value = match switch.value {
+            "<APP>" => "azwriter",
+            "<FOLDER>" => ".",
+            other => panic!("{}: a value for {other} belongs here", switch.flag),
+        };
+        let (wish, rest) = split_switches(words(&[switch.flag, value])).expect("the usage names it, so it parses");
+        assert_ne!(wish, Wish::Window, "{}", switch.flag);
         assert!(rest.is_empty(), "{rest:?}");
     }
     assert!(entry("azwriter").is_some(), "the key the usage gives as an example is the key of an app");
-    let (apply, rest) = split_switches(words(&["--apply=azwriter", "--size", "800x600"])).expect("both forms");
-    assert_eq!((apply.as_deref(), rest), (Some("azwriter"), words(&["--size", "800x600"])));
+    let (wish, rest) = split_switches(words(&["--apply=azwriter", "--size", "800x600"])).expect("both forms");
+    assert_eq!((wish, rest), (Wish::Update("azwriter".to_string()), words(&["--size", "800x600"])));
 }
 
 /// The help says what the program does: plain ASCII, no line over 260 characters, no negative word, no table of markdown.
@@ -78,11 +84,12 @@ fn the_negative_word_reader_finds_what_it_is_meant_to_find() {
 /// A switch nobody knows and a switch without its value are errors (stderr, the code 2), never a request for the help.
 #[test]
 fn a_switch_nobody_knows_and_a_missing_value_are_errors_and_no_request_for_the_help() {
-    for case in [&["--bogus"][..], &["--apply"], &["--apply", "nobody"], &["--size"]] {
+    for case in [&["--bogus"][..], &["--apply"], &["--apply", "nobody"], &["--deploy"], &["--size"]] {
         assert!(!azlin_start_mode::asks_for_help(&words(case)), "{case:?}");
     }
     assert!(split_switches(words(&["--apply"])).unwrap_err().starts_with("--apply needs"));
     assert!(split_switches(words(&["--apply", "nobody"])).unwrap_err().starts_with("--apply:"));
+    assert!(split_switches(words(&["--deploy"])).unwrap_err().starts_with("--deploy needs"));
     let (_, rest) = split_switches(words(&["--bogus"])).expect("the kit refuses it, not split_switches");
     let why = azul_appkit::AppArgs::parse(&SPEC, rest).expect_err("an unknown switch is an error");
     assert!(why.starts_with("unknown option"), "{why}");

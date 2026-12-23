@@ -27,7 +27,7 @@ use crate::{
     ws::Field,
     ws_actions::{Act, PathKind},
     ws_cli,
-    ws_deploy::{commands, default_version, why_not, why_not_roll_back, DeployAct, DeployField, DeploySheet, DeployUi, Made, SourceKind, MINUTE_CHOICES},
+    ws_deploy::{commands, default_version, pages_that_take, why_not, why_not_roll_back, DeployAct, DeployField, DeploySheet, DeployUi, Made, SourceKind, MINUTE_CHOICES},
     ws_domains::ago,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
@@ -200,6 +200,7 @@ fn served_by(model: &Workspace, page: &Page) -> String {
 pub(crate) fn sheet(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &DeploySheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
         DeploySheet::Deploy { page } => ("azworkspace-pages-sheet-deploy", deploy(st, model, f, app, sheet, page)),
+        DeploySheet::Into { folder } => ("azworkspace-pages-sheet-into", into(model, f, app, folder)),
         DeploySheet::Rollout { page } => ("azworkspace-pages-sheet-rollout", rollout(st, model, f, app, sheet, page)),
         DeploySheet::RollBack { page } => ("azworkspace-pages-sheet-rollback", roll_back(st, model, f, app, sheet, page)),
         DeploySheet::Preview { page } => ("azworkspace-pages-sheet-preview", preview(st, model, f, app, sheet, page)),
@@ -207,6 +208,23 @@ pub(crate) fn sheet(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAn
         DeploySheet::Memory { network } => ("azworkspace-pages-sheet-memory", memory_sheet(st, model, f, app, sheet, network)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
+}
+
+/// The question which page a folder goes to: the pages that take one now, and a new one.
+fn into(model: &Workspace, f: &Facts<'_>, app: &RefAny, folder: &str) -> Vec<Dom> {
+    let mut rows = vec![muted(folder).with_id("workspace-deploy-into-folder")];
+    rows.extend(said_words(f.notice));
+    let pages = pages_that_take(model, f);
+    let chips = pages.iter().filter_map(|id| model.page(id)).enumerate().map(|(at, page)| {
+        let text = if page.address.is_empty() { page.name.clone() } else { format!("{} ({})", page.name, page.address) };
+        chip(app, &text, &format!("workspace-deploy-into-{at}"), act(DeployAct::Form { page: page.id.clone(), folder: folder.to_string() }), false)
+    });
+    rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips.collect()));
+    rows.push(controls(vec![
+        button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(DeployAct::Back(None))),
+        primary(app, "azworkspace-pages-into-new", "workspace-deploy-into-new", act(DeployAct::NewPage(folder.to_string()))),
+    ]));
+    rows
 }
 
 fn deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &DeploySheet, page: &str) -> Vec<Dom> {

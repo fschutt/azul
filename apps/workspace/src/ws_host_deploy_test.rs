@@ -554,3 +554,24 @@ fn the_sheets_have_names_for_the_state_op() {
     assert_eq!(ws_deploy::name(&DeploySheet::Links { page: p() }), "preview-links");
     assert_eq!(DeploySheet::Links { page: p() }.page(), "p");
 }
+
+// ---- a folder of another program ----
+
+#[test]
+fn a_folder_that_was_handed_over_opens_the_question_and_a_new_page_leads_to_its_form() {
+    let (mut ws, _machines) = world_all_up();
+    assert_eq!(handed(&ws), None);
+    ws.handed = Some("/home/anna/blog".to_string());
+    let act = handed(&ws).expect("the folder waits, and somebody is there");
+    ws.open_section(crate::ws_nav::Section::Settings);
+    press(&mut ws, act);
+    assert_eq!((ws.section, &ws.handed), (Section::Pages, &None), "it is taken once");
+    assert_eq!(ws.sheet, Sheet::Deploy(DeploySheet::Into { folder: "/home/anna/blog".to_string() }));
+    press(&mut ws, deploy(DeployAct::NewPage("/home/anna/blog".to_string())));
+    assert_eq!(ws.sheet, Sheet::Pages(PageSheet::AddFor { folder: "/home/anna/blog".to_string() }));
+    ws.pages_ui.drafts.set(PageField::Address, "blog.example.org");
+    press(&mut ws, Act::Pages(PagesAct::SavePage));
+    let blog = page(&ws, "blog");
+    assert_eq!(ws.sheet, Sheet::Deploy(DeploySheet::Deploy { page: blog }), "{:?}", ws.notice);
+    assert_eq!(ws.deploy_ui.drafts.path, "/home/anna/blog");
+}
