@@ -243,6 +243,12 @@ impl Ws {
         done
     }
 
+    /// What did not go well while the person was elsewhere: the sheet it was asked in is closed, or shows something else.
+    pub(crate) fn tell_apart(&mut self, why: Words) {
+        self.log(azul_appkit::update::unix_now(), why.clone());
+        self.notice = Some(why);
+    }
+
     /// Work ends here before it is done: the activity has it, and the next sign-in tells it.
     pub(crate) fn leave(&mut self, left: Left) {
         self.log(azul_appkit::update::unix_now(), left.words());

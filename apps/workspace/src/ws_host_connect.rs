@@ -63,9 +63,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: ConnectAct, out: &mut Vec<Effect>) {
     carry(ws, cmds, Sheet::PageConnect, carry_out, out);
 }
 
-/// Puts an answer into the window and starts the next step. The answer of a flow that was closed or started again goes nowhere.
+/// Puts an answer into the window and starts the next step. Nothing follows the answer of a flow that was closed or started again: only
+/// what was not done is told.
 pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
     if flow != ws.connect_ui.flow {
+        if let Some(words) = answer.not_done() {
+            ws.tell_apart(words);
+        }
         return Next::nothing();
     }
     let pre = Pre::of(ws);

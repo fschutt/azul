@@ -334,6 +334,27 @@ pub(crate) enum Answer {
     KeyImported(Result<(), Words>),
 }
 
+impl Answer {
+    /// What a person has to know who closed the sheet, or signed out: a key or a change that did not come to its place.
+    pub(crate) fn not_done(self) -> Option<Words> {
+        match self {
+            Answer::KeySaved(Err(words)) | Answer::KeyImported(Err(words)) => Some(words),
+            Answer::Records(Err(stop)) | Answer::Registered(Err(stop)) => Some(stop.words),
+            Answer::KeySaved(Ok(()))
+            | Answer::KeyImported(Ok(()))
+            | Answer::Records(Ok(_))
+            | Answer::Registered(Ok(_))
+            | Answer::Found { .. }
+            | Answer::Versions(_)
+            | Answer::Looked { .. }
+            | Answer::Token(_)
+            | Answer::DcLink(_)
+            | Answer::Resolves(_)
+            | Answer::Certificate(_) => None,
+        }
+    }
+}
+
 fn token_stop(words: Words) -> Stop {
     Stop { step: Step::Token, words, fix: ConnectFix::NewToken }
 }

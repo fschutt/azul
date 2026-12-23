@@ -474,8 +474,7 @@ fn note_saved(ws: &mut Ws, saved: Outcome<()>) {
 /// What did not go well while the person was elsewhere (the sheet is closed, or shows another domain).
 fn note_apart(ws: &mut Ws, went: Outcome<()>) {
     if let Err(why) = went {
-        ws.log(now(), why.clone());
-        ws.notice = Some(why);
+        ws.tell_apart(why);
     }
 }
 
@@ -540,7 +539,7 @@ fn put_in(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Started { domain, session, scan, review, dnssec, saved } => {
             if ws.mover.domain != domain || ws.mover.phase != Phase::Starting {
-                note_apart(ws, saved);
+                note_apart(ws, review.map(|_| ()).and(saved));
                 return next;
             }
             ws.mover.key_kept = true;
@@ -569,7 +568,7 @@ fn put_in(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Pasted { session, file, review, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Review {
-                note_apart(ws, saved);
+                note_apart(ws, review.map(|_| ()).and(saved));
                 return next;
             }
             keep(ws, *session);
@@ -625,7 +624,7 @@ fn put_in(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Verified { session, result, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Verify {
-                note_apart(ws, saved);
+                note_apart(ws, result.map(|_| ()).and(saved));
                 return next;
             }
             let done = session.step == CoreStep::Done;
@@ -705,6 +704,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
         MoveAct::CheckAgain => {
             if matches!(ws.mover.phase, Phase::Review | Phase::Servers) && ws.running == 0 {
                 if let Some(job) = job_of(ws, |session, services, _| Job::Refresh { session, services }) {
+                    // what was said is of the look before
+                    ws.mover.problem = None;
                     work(ws, "azworkspace-move-busy-check", job, out);
                 }
             }
@@ -714,6 +715,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MoveAct, out: &mut Vec<Effect>) {
         MoveAct::Verify => {
             if ws.mover.phase == Phase::Verify && ws.running == 0 {
                 if let Some(job) = job_of(ws, |session, services, dir| Job::Verify { session, dir, services }) {
+                    ws.mover.problem = None;
                     work(ws, "azworkspace-move-busy-verify", job, out);
                 }
             }
