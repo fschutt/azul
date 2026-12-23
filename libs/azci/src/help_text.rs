@@ -1464,7 +1464,7 @@ pub static COMMANDS: &[Cmd] = &[
             "AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.",
             "AZCI_SERVICE=off: install, network create and join leave the service to you (a test bed, units written by hand).",
             "AZCI_LAN=off (or [lan] off = true in ci.toml): the questions and the answers on the local network are off (node discover, node announce, install --lan, the answer of its service).",
-            "AZCI_JOB_MEMORY=8G: the most memory of each job on this machine; the default is 4 GB or a quarter of the machine, the smaller one. A job asks for more with AZCI_MEMORY=8G in its env, up to three quarters of the machine. 0 on the machine takes the limit away. A step that takes more ends red as out of memory.",
+            "AZCI_JOB_MEMORY=8G: the most memory of each job on this machine; the default is 4 GB or a quarter of the machine, the smaller one. A job asks for more with AZCI_MEMORY=8G in its env, up to three quarters of the machine. A Rust project in WebAssembly wants 4 GB or more. 0 on the machine takes the limit away. A step that takes more ends red as out of memory.",
             "AZCI_METRICS=off: the measuring of steps is off. AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (256 MiB by default).",
             "AZCI_RUSTC_CACHE=off: the compile cache is off; it is on otherwise (RUSTC_WRAPPER=azci, AZCI_CACHE_DIR, AZCI_CACHE_PEERS).",
         ],
