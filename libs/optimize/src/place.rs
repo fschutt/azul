@@ -26,8 +26,16 @@ enum Found {
 const ENTRIES: usize = 1000;
 /// The tag that points to the GPS directory.
 const GPS: u16 = 0x8825;
-/// The longest name in XMP that is looked at.
+/// The most entries of a GPS directory: it has 32 tags.
+const GPS_ENTRIES: usize = 100;
+/// The last tag of a GPS directory, and the last kind of a value.
+const GPS_LAST: u16 = 31;
+const KIND_LAST: u16 = 13;
+/// The most bytes that one value of a GPS directory has: a sentence about the area, at most.
+const GPS_VALUE: usize = 4096;
+/// The longest name in XMP that is looked at, and the longest value.
 const NAME: usize = 64;
+const VALUE: usize = 256;
 /// An EXIF block is no longer than this in a file that does not say how long it is.
 const EXIF_BYTES: usize = 65_536;
 
@@ -43,8 +51,8 @@ pub fn take_out(bytes: &[u8]) -> Place {
     } else if bytes.get(4..8) == Some(b"ftyp") || bytes.starts_with(b"\0\0\0\x0cJXL ") {
         boxed(&mut out)
     } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
-        // A TIFF is one EXIF block with a picture in it.
-        tiff(&mut out).max(xmp(&mut out))
+        // A TIFF is one EXIF block with a picture in it. Of several pages only the first is looked at.
+        tiff(&mut out).max(xmp(&mut out)).max(pages(&out))
     } else if bytes.starts_with(b"II+\0") || bytes.starts_with(b"MM\0+") {
         Found::Unclear
     } else if bytes.starts_with(b"GIF8") {
@@ -110,14 +118,15 @@ fn png(out: &mut [u8]) -> Found {
     while let Some(head) = out.get(at..at + 8) {
         let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let kind = [head[4], head[5], head[6], head[7]];
-        let Some(end) = (at + 8).checked_add(len).filter(|end| end + 4 <= out.len()) else { break };
+        let Some(end) = (at + 8).checked_add(len).filter(|&end| end <= out.len().saturating_sub(4)) else { break };
         let data = &mut out[at + 8..end];
         let here = match &kind {
             b"eXIf" => tiff(data),
             b"tEXt" | b"zTXt" | b"iTXt" => note(&kind, data),
             _ => Found::Nothing,
         };
-        if here == Found::TakenOut {
+        // Of an unclear one a part may be gone.
+        if here != Found::Nothing {
             let sum = crc(&out[at + 4..end]).to_be_bytes();
             out[end..end + 4].copy_from_slice(&sum);
         }
@@ -169,24 +178,75 @@ fn webp(out: &mut [u8]) -> Found {
     found
 }
 
-/// Takes the GPS directory out of an EXIF block, and its entry in the first directory.
+/// How the numbers of an EXIF block are written.
+#[derive(Clone, Copy)]
+enum Order {
+    Little,
+    Big,
+}
+
+impl Order {
+    fn of(data: &[u8]) -> Option<Order> {
+        match data.get(..4)? {
+            b"II*\0" => Some(Order::Little),
+            b"MM\0*" => Some(Order::Big),
+            _ => None,
+        }
+    }
+
+    fn short(self, data: &[u8], at: usize) -> Option<u16> {
+        let bytes = data.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(match self {
+            Order::Little => u16::from_le_bytes(bytes),
+            Order::Big => u16::from_be_bytes(bytes),
+        })
+    }
+
+    fn long(self, data: &[u8], at: usize) -> Option<usize> {
+        let bytes = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(match self {
+            Order::Little => u32::from_le_bytes(bytes),
+            Order::Big => u32::from_be_bytes(bytes),
+        } as usize)
+    }
+}
+
+/// Whether a TIFF has a second page.
+fn pages(data: &[u8]) -> Found {
+    let next = Order::of(data).and_then(|order| {
+        let first = order.long(data, 4)?;
+        order.long(data, first + 2 + usize::from(order.short(data, first)?) * 12)
+    });
+    match next {
+        None | Some(0) => Found::Nothing,
+        Some(_) => Found::Unclear,
+    }
+}
+
+/// Takes the GPS directory out of an EXIF block, and its entry in the first directory. Nothing is written where the block does not look like
+/// one that a camera wrote: in a TIFF the picture lies beside it.
 fn tiff(data: &mut [u8]) -> Found {
-    let little = match data.get(..4) {
-        Some(b"II*\0") => true,
-        Some(b"MM\0*") => false,
-        _ => return Found::Unclear,
-    };
-    let short = |data: &[u8], at: usize| data.get(at..at.checked_add(2)?).map(|b| if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
-    let long = |data: &[u8], at: usize| data.get(at..at.checked_add(4)?).map(|b| (if little { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) }) as usize);
-    let Some(first) = long(data, 4) else { return Found::Unclear };
-    let Some(count) = short(data, first).map(usize::from).filter(|&count| count <= ENTRIES) else { return Found::Unclear };
-    let Some(entry) = (0..count).map(|n| first + 2 + n * 12).find(|&entry| short(data, entry) == Some(GPS)) else { return Found::Nothing };
-    let Some(gps) = long(data, entry + 8) else { return Found::Unclear };
+    let Some(order) = Order::of(data) else { return Found::Unclear };
+    let Some(first) = order.long(data, 4) else { return Found::Unclear };
+    let Some(count) = order.short(data, first).map(usize::from).filter(|&count| count <= ENTRIES) else { return Found::Unclear };
+    let Some(entry) = (0..count).map(|n| first + 2 + n * 12).find(|&entry| order.short(data, entry) == Some(GPS)) else { return Found::Nothing };
+    let Some(gps) = order.long(data, entry + 8) else { return Found::Unclear };
+    // The entries, and the address of the next directory.
+    let end = first + 2 + count * 12 + 4;
+    // Nothing of the head and of the first directory belongs to this one, whatever a broken file says.
+    let apart = |from: usize, to: usize| from >= 8 && (to <= first || from >= end);
+    // Behind the end of the block there is no directory, and its entry points to nothing.
+    let inside = order.short(data, gps).map_or(0, usize::from);
+    let from = gps.saturating_add(2);
+    let to = from.saturating_add(inside * 12);
+    let looks = |at: usize| order.short(data, at).is_some_and(|tag| tag <= GPS_LAST) && order.short(data, at + 2).is_some_and(|kind| (1..=KIND_LAST).contains(&kind));
+    if inside > GPS_ENTRIES || (inside > 0 && (to > data.len() || !apart(gps, to))) || !(0..inside).all(|n| looks(from + n * 12)) {
+        return Found::Unclear;
+    }
+    let mut found = Found::TakenOut;
     // The values of the directory, then the directory.
-    let inside = short(data, gps).map(usize::from).filter(|&count| count <= ENTRIES).unwrap_or(0);
-    for n in 0..inside {
-        let at = gps + 2 + n * 12;
-        let (Some(kind), Some(many), Some(value)) = (short(data, at + 2), long(data, at + 4), long(data, at + 8)) else { break };
+    for at in (0..inside).map(|n| from + n * 12) {
+        let (Some(kind), Some(many), Some(value)) = (order.short(data, at + 2), order.long(data, at + 4), order.long(data, at + 8)) else { continue };
         let size = match kind {
             3 | 8 => 2,
             4 | 9 | 11 | 13 => 4,
@@ -194,28 +254,37 @@ fn tiff(data: &mut [u8]) -> Found {
             _ => 1,
         };
         let len = many.saturating_mul(size);
-        // Nothing of the head and of the first directory is a value of this one, whatever a broken file says.
-        if len > 4 && value >= first + 2 + count * 12 + 4 {
-            if let Some(part) = value.checked_add(len).and_then(|end| data.get_mut(value..end)) {
-                part.fill(0);
-            }
+        // A value of up to four bytes stands in the entry itself.
+        if len <= 4 {
+            continue;
         }
-        if let Some(part) = data.get_mut(at..at + 12) {
-            part.fill(0);
+        let to = value.saturating_add(len);
+        match data.get_mut(value..to) {
+            Some(part) if len <= GPS_VALUE && apart(value, to) => part.fill(0),
+            Some(_) => found = Found::Unclear,
+            // It lies behind the block: nobody can read it there.
+            None => {}
         }
     }
-    // The entries behind it move up, with the address of the next directory; the count is one less.
-    let end = first + 2 + count * 12 + 4;
+    if let Some(entries) = data.get_mut(from..to) {
+        entries.fill(0);
+    }
     if end > data.len() {
         // The end of the directory is not there: the entry alone goes.
-        data[entry..entry + 12].fill(0);
-        return Found::TakenOut;
+        if let Some(entry) = data.get_mut(entry..entry + 12) {
+            entry.fill(0);
+        }
+        return found;
     }
+    // The entries behind it move up, with the address of the next directory; the count is one less.
     data.copy_within(entry + 12..end, entry);
     data[end - 12..end].fill(0);
     let less = (count - 1) as u16;
-    data[first..first + 2].copy_from_slice(&if little { less.to_le_bytes() } else { less.to_be_bytes() });
-    Found::TakenOut
+    data[first..first + 2].copy_from_slice(&match order {
+        Order::Little => less.to_le_bytes(),
+        Order::Big => less.to_be_bytes(),
+    });
+    found
 }
 
 /// Whether a name in XMP is one of a place: `GPSLatitude` of cameras, `GpsLongitude` of drones, `Latitude`.
@@ -240,6 +309,13 @@ fn xmp(data: &mut [u8]) -> Found {
         let over = |data: &[u8], at: usize| data[at..].iter().position(|byte| !byte.is_ascii_whitespace()).map_or(data.len(), |len| at + len);
         let (start, close) = match (before, data.get(over(data, end))) {
             (Some(b'<'), Some(b'>')) => (over(data, end) + 1, b'<'),
+            // An element with nothing in it.
+            (Some(b'<'), Some(b'/')) => continue,
+            // One with attributes: its value stands somewhere behind them.
+            (Some(b'<'), _) => {
+                found = Found::Unclear;
+                continue;
+            }
             (Some(space), Some(b'=')) if space.is_ascii_whitespace() => {
                 let open = over(data, over(data, end) + 1);
                 match data.get(open) {
@@ -249,12 +325,21 @@ fn xmp(data: &mut [u8]) -> Found {
             }
             _ => continue,
         };
-        let Some(len) = data[start..].iter().position(|&byte| byte == close) else { return Found::Unclear };
+        // The end of a value that was cut off is nowhere: what follows is the picture, and nothing is written.
+        let value = data[start..].iter().take(VALUE).take_while(|byte| byte.is_ascii_graphic() || byte.is_ascii_whitespace()).position(|&byte| byte == close);
+        let Some(len) = value else {
+            found = Found::Unclear;
+            continue;
+        };
         if data[start..start + len].iter().any(|byte| !byte.is_ascii_whitespace()) {
-            found = Found::TakenOut;
+            found = found.max(Found::TakenOut);
         }
         data[start..start + len].fill(b' ');
         from = start + len;
+        // Another element in it holds the value.
+        if close == b'<' && data.get(from + 1) != Some(&b'/') {
+            found = Found::Unclear;
+        }
     }
     found
 }

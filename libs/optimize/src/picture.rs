@@ -107,7 +107,7 @@ fn made(bytes: &[u8], wish: Wish) -> Result<Forms, Left> {
     } else if matches!(picture.profile, Profile::Other(_)) {
         Form::NotTried(NotTried::Colours)
     } else {
-        avif(&picture, wish.threads, most)
+        avif(&picture, wish.threads, most)?
     };
     let webp = if !picture.exact {
         Form::NotTried(NotTried::HasLoss)
@@ -184,30 +184,35 @@ fn strongest(low: usize, high: usize, least: f64, mut score: impl FnMut(usize) -
     good.map_or(Strongest::None, |(at, _)| Strongest::At(at))
 }
 
-fn avif(picture: &Pixels, threads: usize, most: usize) -> Form {
+/// The picture as AVIF.
+///
+/// # Errors
+///
+/// [`Left::Memory`]: this computer has no thread left just now. It says nothing about the picture, so it is not kept.
+fn avif(picture: &Pixels, threads: usize, most: usize) -> Result<Form, Left> {
     let speed = if picture.width * picture.height > LARGE { SPEED_LARGE } else { SPEED };
     let how = |quantizer: usize| How { quantizer, speed, halved: picture.halved, display_p3: matches!(picture.profile, Profile::DisplayP3(_)), threads };
-    let Some(pool) = avif::threads(threads) else { return Form::Refused };
+    let Some(pool) = avif::threads(threads) else { return Err(Left::Memory) };
     let part = sample(picture);
     let quantizer = match strongest(WEAKEST, STRONGEST, LOOKS_THE_SAME + 0.5, |quantizer| {
         let made = avif::write(&part.rgba, part.width, part.height, part.alpha, how(quantizer), &pool)?;
         alike(&part.rgba, &made.rgba, part.width, part.height, part.alpha).map(|(mean, _)| mean)
     }) {
         Strongest::At(quantizer) => quantizer,
-        Strongest::None => return Form::LooksDifferent,
-        Strongest::NoAnswer => return Form::Refused,
+        Strongest::None => return Ok(Form::LooksDifferent),
+        Strongest::NoAnswer => return Ok(Form::Refused),
     };
     // The sample says it for most pictures; one whose rest is harder gets a second try.
     for quantizer in [quantizer, quantizer * 3 / 4, quantizer / 2] {
-        let Some(made) = avif::write(&picture.rgba, picture.width, picture.height, picture.alpha, how(quantizer), &pool) else { return Form::Refused };
+        let Some(made) = avif::write(&picture.rgba, picture.width, picture.height, picture.alpha, how(quantizer), &pool) else { return Ok(Form::Refused) };
         if made.file.len() > most {
-            return Form::NotSmaller;
+            return Ok(Form::NotSmaller);
         }
         if same(picture, &made.rgba) {
-            return Form::Made(made.file);
+            return Ok(Form::Made(made.file));
         }
     }
-    Form::LooksDifferent
+    Ok(Form::LooksDifferent)
 }
 
 /// The picture as WebP without loss.
