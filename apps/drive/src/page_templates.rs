@@ -81,7 +81,7 @@ pub(crate) fn template(index: usize) -> Result<Chosen, Refused> {
 ///
 /// [`Refused::Malformed`] for a file that is over a cap or has a path a page cannot hold, after the text is filled in.
 pub(crate) fn files(chosen: &Chosen, folder_name: &str) -> Result<Vec<(String, String)>, Refused> {
-    let files = templates::render(chosen.template, folder_name);
+    let files = templates::render(chosen.template, folder_name, None);
     let sizes: Vec<(&str, usize)> = files.iter().map(|(path, text)| (path.as_str(), text.len())).collect();
     check(&sizes)?;
     Ok(files)
