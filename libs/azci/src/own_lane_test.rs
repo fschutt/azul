@@ -14,8 +14,7 @@ fn folder(name: &str) -> Scratch {
 }
 
 fn in_git(dir: &Path, args: &[&str]) -> String {
-    let who = ["-c", "user.name=a", "-c", "user.email=a@localhost", "-c", "commit.gpgsign=false"];
-    git_line(dir, &who.iter().chain(args).copied().collect::<Vec<_>>()).unwrap()
+    git::tests::plain_git(dir, args)
 }
 
 /// A repository with one commit and the origin `REPO`.
@@ -538,7 +537,7 @@ fn a_repository_that_points_to_another_folder_opens_none() {
     in_git(&planted, &["init", "-q"]);
     in_git(&planted, &["remote", "add", "origin", &format!("https://github.com/{REPO}")]);
     in_git(&planted, &["config", "core.worktree", other.to_str().unwrap()]);
-    assert_eq!(git_line(&planted, &["rev-parse", "--show-toplevel"]).unwrap(), other.display().to_string(), "git goes there, or this shows nothing");
+    assert_eq!(in_git(&planted, &["rev-parse", "--show-toplevel"]), other.display().to_string(), "git goes there, or this shows nothing");
     let refused = Refused::PointsAway { made: planted.clone(), to: other.clone() };
     assert_eq!(admitted(&base, &planted).unwrap_err(), refused);
     assert_eq!(admitted(&base, &planted.join("below")).unwrap_err(), refused);

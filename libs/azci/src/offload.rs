@@ -23,6 +23,7 @@ use std::{
 
 use crate::{
     forge::{Forge, ForgeNode, Github, Handle, RealGh, Request, Target},
+    git::{Repository, Trouble},
     job::Store,
     ready::{self, Ask},
     shell::quote,
@@ -278,8 +279,9 @@ pub fn gather(assume: &[(String, PathBuf)], most_bytes: u64) -> Result<Vec<Extra
 // the git of the checkout
 
 pub struct GitRepo {
-    pub root: PathBuf,
-    /// The remote of this checkout that is the repository of the forge.
+    /// The new objects are in it until they are pushed.
+    pub repository: Repository,
+    /// The address on github.com of the remote of this checkout that is the repository of the forge.
     pub remote: String,
     /// A copy of the index, which the commit is made in: the index of the checkout is not touched.
     pub index: PathBuf,
@@ -296,39 +298,41 @@ fn address_of(url: &str) -> Option<(String, String)> {
     Some((host.to_ascii_lowercase(), path.trim_end_matches('/').trim_end_matches(".git").to_string()))
 }
 
-/// The name of the remote whose address is the repository on github.com, from the lines of `git remote -v`: the host is github.com
-/// itself and the path is the repository.
-pub fn remote_of(listing: &str, repo: &str) -> Option<String> {
-    listing.lines().find_map(|line| {
-        let mut parts = line.split_whitespace();
-        let (name, url) = (parts.next()?, parts.next()?);
-        let (host, path) = address_of(url)?;
-        (host == "github.com" && path.eq_ignore_ascii_case(repo)).then(|| name.to_string())
-    })
+/// The address to push to: the first one that is the repository on github.com, where the host is github.com itself and the path is the repository. It is
+/// the address that counts and not the name of the remote, because a remote can have several, and git would push to all of them.
+pub fn remote_of(addresses: &[String], repo: &str) -> Option<String> {
+    let is_it = |url: &&String| address_of(url).is_some_and(|(host, path)| host == "github.com" && path.eq_ignore_ascii_case(repo));
+    addresses.iter().find(is_it).cloned()
+}
+
+/// The addresses that a push to each of the remotes goes to.
+fn addresses_of(repository: &Repository) -> Result<Vec<String>, Trouble> {
+    let mut found = Vec::new();
+    for remote in repository.remotes() {
+        found.extend(repository.line(&["remote", "get-url", "--push", "--all", "--", remote])?.lines().map(str::to_string));
+    }
+    Ok(found)
 }
 
 impl GitRepo {
     pub fn open(store: &Store, root: &Path, node: &ForgeNode) -> Result<GitRepo, String> {
-        let listing = git_in(root, &["remote", "-v"], &[], None)?;
-        let remote = remote_of(&listing, &node.repo)
+        let repository = Repository::at(root)?;
+        let remote = remote_of(&addresses_of(&repository)?, &node.repo)
             .ok_or_else(|| format!("no remote of this checkout is github.com/{}: add it with `git remote add`", node.repo))?;
         let index = crate::forge::folder(store).join(&node.name).join("index");
-        Ok(GitRepo { root: root.to_path_buf(), remote, index })
+        Ok(GitRepo { repository, remote, index })
     }
 
+    /// git with the copy of the index.
     fn git(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
-        git_in(&self.root, args, &[("GIT_INDEX_FILE", self.index.as_path())], stdin)
+        // git begins in the folder of the files, where a way that is no whole one leads elsewhere
+        let index = std::path::absolute(&self.index).map_err(|e| format!("{}: {e}", self.index.display()))?;
+        run_git(self.repository.command().env("GIT_INDEX_FILE", index).args(args), args, stdin)
     }
 }
 
-fn git_in(root: &Path, args: &[&str], envs: &[(&str, &Path)], stdin: Option<&[u8]>) -> Result<String, String> {
-    let mut command = Command::new("git");
-    // a look at the files starts the program that this setting names, and a job can have written the settings
-    command.args(["-c", "core.fsmonitor=false", "-C"]).arg(root).args(args).stderr(Stdio::piped()).stdout(Stdio::piped());
-    for (name, value) in envs {
-        command.env(name, value);
-    }
-    command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+fn run_git(command: &mut Command, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
+    command.stderr(Stdio::piped()).stdout(Stdio::piped()).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
     if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
         pipe.write_all(bytes).map_err(|e| format!("git: {e}"))?;
@@ -347,26 +351,34 @@ impl Repo for GitRepo {
         if let Some(parent) = self.index.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let real = git_in(&self.root, &["rev-parse", "--path-format=absolute", "--git-path", "index"], &[], None)?;
-        fs::copy(&real, &self.index).map_err(|e| format!("{real}: {e}"))?;
-        // the files git knows, as they are on disk now; a file that is only staged stays in the copy of the index
-        self.git(&["add", "-u"], None)?;
+        let real = self.repository.folder.join("index");
+        fs::copy(&real, &self.index).map_err(|e| format!("{}: {e}", real.display()))?;
+        // the files git knows, as they are on disk now; a file that is only staged stays in the copy of the index. Not `git add -u`: that one starts a
+        // git in each submodule, with the settings there
+        let top = self.repository.top.as_deref().ok_or("the repository has no files")?;
+        // the second folder counts: what git lists is named from the top
+        let top = top.to_str().ok_or("the folder of the repository is not UTF-8")?;
+        let changed = self.repository.out(&["-C", top, "diff-files", "--name-only", "-z", crate::git::NOT_IN_SUBMODULES])?;
+        self.git(&["-C", top, "update-index", "--remove", "-z", "--stdin"], Some(&changed))?;
         for extra in extras {
             let id = self.git(&["hash-object", "-w", "--stdin"], Some(&extra.bytes))?;
             let entry = format!("{},{id},{}", if extra.exec { "100755" } else { "100644" }, extra.path);
             self.git(&["update-index", "--add", "--cacheinfo", &entry], None)?;
         }
         let tree = self.git(&["write-tree"], None)?;
-        let parent = git_in(&self.root, &["rev-parse", "HEAD"], &[], None)?;
+        let parent = self.repository.line(&["rev-parse", "HEAD"])?;
         self.git(&["-c", "user.name=AzCI", "-c", "user.email=azci@localhost", "commit-tree", &tree, "-p", &parent, "-m", message], None)
     }
 
     fn push(&self, commit: &str, branch: &str) -> Result<(), String> {
-        git_in(&self.root, &["push", "--quiet", &self.remote, &format!("{commit}:refs/heads/{branch}")], &[], None).map(|_| ())
+        // the new commit is in the folder of the repository that is open
+        let reached = self.repository.reach_address(&self.remote)?;
+        let args = ["push", "--quiet", "--no-verify", "--recurse-submodules=no", "--", &self.remote, &format!("{commit}:refs/heads/{branch}")];
+        run_git(reached.command().args(args), &args, None).map(|_| ()).map_err(|why| why + &reached.note())
     }
 
     fn changes(&self) -> Result<Vec<String>, String> {
-        let said = git_in(&self.root, &["diff", "--name-only", "-z", "HEAD"], &[], None)?;
+        let said = run_git(self.repository.command().args(["diff", "--name-only", "-z", crate::git::NOT_IN_SUBMODULES, "HEAD"]), &["diff"], None)?;
         Ok(said.split('\0').filter(|name| !name.is_empty()).map(str::to_string).collect())
     }
 }

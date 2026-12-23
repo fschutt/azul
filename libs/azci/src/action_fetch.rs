@@ -11,14 +11,14 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, SystemTime},
 };
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
 use crate::{
-    fsio,
+    fsio, git,
     safe_tar,
     system::{self, Ended},
 };
@@ -128,29 +128,13 @@ impl GitHub {
     }
 }
 
-/// Runs git without the settings and the logins of the person; what it printed on its standard output.
-fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+/// Runs a git of `git.rs`, held to files not larger than the files of an action may be: a hostile repository does not fill the disk. What it printed on
+/// its standard output, which goes into a file of `folder`.
+fn run(folder: &Path, command: Command) -> Result<String, String> {
     let failed = |e: std::io::Error| format!("git: {e}");
     let (out, errors) = (folder.join("git.out"), folder.join("git.err"));
-    let mut command = git_program();
-    command
-        .arg("-C")
-        .arg(folder)
-        // only the transports named here, whatever an address says
-        .args(["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.file.allow=always"])
-        .args(["-c", "credential.helper=", "-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=initial", "-c", "gc.auto=0"])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "true")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("LC_ALL", "C")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(&out).map_err(failed)?)
-        .stderr(fs::File::create(&errors).map_err(failed)?);
+    let mut command = git::held(command, MOST_BYTES);
+    command.stdout(fs::File::create(&out).map_err(failed)?).stderr(fs::File::create(&errors).map_err(failed)?);
     let ended = system::run_limited_how(&mut command, LIMIT, Duration::from_secs(5)).map_err(failed)?;
     let read = |file: &Path| fsio::read_capped(file, 4 << 20).map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string()).unwrap_or_default();
     match ended {
@@ -159,19 +143,6 @@ fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
         Ended::Signal(number) => Err(format!("git was ended by {} (a repository of more than {} MiB is not taken)", system::signal_text(number), MOST_BYTES >> 20)),
         _ => Err(read(&errors).lines().last().unwrap_or("git failed and printed nothing").to_string()),
     }
-}
-
-/// git, held to files not larger than the files of an action may be: a hostile repository does not fill the disk.
-fn git_program() -> Command {
-    #[cfg(unix)]
-    {
-        let mut command = Command::new("sh");
-        // the unit of the limit is 512 bytes
-        command.args(["-c", &format!("ulimit -f {} && exec git \"$@\"", MOST_BYTES / 512), "git"]);
-        command
-    }
-    #[cfg(not(unix))]
-    Command::new("git")
 }
 
 /// The commit in the answer of `git ls-remote`: a tag goes before a branch of the same name, and a signed tag means the commit it names.
@@ -210,10 +181,10 @@ impl Source for GitHub {
         } else {
             vec![format!("refs/tags/{reference}"), format!("refs/tags/{reference}^{{}}"), format!("refs/heads/{reference}")]
         };
-        let address = self.address(repository);
-        let mut args = vec!["ls-remote", address.as_str()];
-        args.extend(patterns.iter().map(String::as_str));
-        let answer = git(&bench.0, &args)?;
+        let (source, nowhere) = (git::Source::public(&self.address(repository))?, git::Nowhere::new()?);
+        let mut ask = nowhere.command(&source);
+        ask.args(["ls-remote", "--", &source.address()]).args(&patterns);
+        let answer = run(&bench.0, ask)?;
         commit_in(&answer, reference).ok_or_else(|| format!("it has no tag and no branch {reference}"))
     }
 
@@ -221,14 +192,24 @@ impl Source for GitHub {
         let bench = Bench::new()?;
         let folder = bench.0.join("store.git");
         fs::create_dir(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
-        git(&folder, &["init", "-q", "--bare", "--template="])?;
-        git(&folder, &["-c", "fetch.fsckObjects=true", "-c", "fetch.fsck.zeroPaddedFilemode=ignore", "fetch", "-q", "--no-tags", "--depth=1", &self.address(repository), commit])?;
-        let there = git(&folder, &["rev-parse", "FETCH_HEAD^{commit}"])?;
+        git::init(&folder, git::Made::Bare, git::Format::of(commit))?;
+        let source = git::Source::public(&self.address(repository))?;
+        let mut fetch = git::own_from(&folder, None, &source);
+        fetch.args(["-c", "fetch.fsckObjects=true", "-c", "fetch.fsck.zeroPaddedFilemode=ignore"]).args(git::FETCH).args(["--no-tags", "--depth=1", "--", &source.address(), commit]);
+        run(&bench.0, fetch)?;
+        let own = |words: &[&str]| {
+            let mut command = git::own(&folder, None);
+            command.args(words);
+            run(&bench.0, command)
+        };
+        let there = own(&["rev-parse", "FETCH_HEAD^{commit}"])?;
         if there != commit {
             return Err(format!("the server gave the commit {there}"));
         }
+        // git begins in the folder of the repository, where a way that is no whole one leads elsewhere
+        let to = std::path::absolute(to).map_err(|e| fsio::io_error(to, &e))?;
         let file = to.to_str().ok_or("the folder of the store is not UTF-8")?;
-        git(&folder, &["-c", "tar.umask=0022", "archive", "--format=tar", "-o", file, commit]).map(|_| ())
+        own(&["-c", "tar.umask=0022", "archive", "--format=tar", "-o", file, commit]).map(|_| ())
     }
 }
 

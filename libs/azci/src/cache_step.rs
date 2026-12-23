@@ -28,7 +28,6 @@ use std::{
     fs,
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
     time::Instant,
 };
 
@@ -39,6 +38,7 @@ use crate::{
     cache_meta,
     cache_trust::{self, Pool, Signing, Trust, DOMAIN_STEP},
     clock::ago,
+    git::Repository,
     job_run::glob_match,
 };
 
@@ -403,9 +403,7 @@ fn repo_of(get: &dyn Fn(&str) -> Option<String>, root: &Path) -> String {
     if let Some(name) = get("GITHUB_REPOSITORY").filter(|n| !n.is_empty()) {
         return sanitize(&name);
     }
-    let origin = Command::new("git").arg("-C").arg(root).args(["remote", "get-url", "origin"]).output().ok().filter(|o| o.status.success());
-    if let Some(out) = origin {
-        let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if let Ok(url) = Repository::at(root).and_then(|repository| repository.address("origin")) {
         if !url.is_empty() {
             let id = cache::id_of(HashRole::Id, &[url.as_bytes()]);
             let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
@@ -445,14 +443,8 @@ impl StepRun {
 fn list_files(root: &Path) -> Result<Vec<String>, String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if root.join(".git").exists() {
-        let out = crate::own_lane::git_that_looks(root)
-            .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
-            .output()
-            .map_err(|e| format!("git: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("git ls-files: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        for name in out.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let list = Repository::as_the_person_sees_it(root)?.out(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+        for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
             names.insert(String::from_utf8_lossy(name).into_owned());
         }
     } else {

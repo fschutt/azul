@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use crate::{
     door::{Asked, Provided, Provider, Reply},
     door_http::Answer,
+    git::Repository,
     github::Facts,
     github_releases,
     github_rights::{self, Rights},
@@ -274,25 +275,24 @@ impl Local {
     }
 
     /// git in the clone, which reads what jobs have pushed here too.
-    fn in_the_clone(&self) -> Command {
-        let mut command = Command::new("git");
+    fn in_the_clone(&self, clone: &Repository) -> Command {
+        let mut command = clone.command();
         if let Some(objects) = self.pushed_objects() {
             command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
         }
         let (name, most) = crate::github_git::LARGEST_IN_MEMORY;
         command.env(name, most);
-        crate::own_lane::starts_little(&mut command, &self.clone);
         command
     }
 
     pub fn git(&self, args: &[&str]) -> Option<Vec<u8>> {
-        let out = self.in_the_clone().args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        out.status.success().then_some(out.stdout)
+        crate::git::out(self.in_the_clone(&Repository::at(&self.clone).ok()?).args(args)).ok()
     }
 
     /// What git prints, when it is no more than `most` bytes.
     pub fn git_text(&self, args: &[&str], most: usize) -> Option<Vec<u8>> {
-        let mut child = self.in_the_clone().args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let clone = Repository::at(&self.clone).ok()?;
+        let mut child = self.in_the_clone(&clone).args(args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let mut bytes = Vec::new();
         let read = child.stdout.take().map(|out| out.take(most as u64 + 1).read_to_end(&mut bytes));
         let whole = matches!(read, Some(Ok(_))) && bytes.len() <= most;

@@ -165,12 +165,22 @@ fn a_link_in_the_assumed_files_is_refused_not_followed() {
 
 #[test]
 fn the_remote_of_the_checkout_is_the_one_whose_address_is_the_repository() {
-    let listing = "origin\thttps://github.com/fschutt/azul.git (fetch)\norigin\thttps://github.com/fschutt/azul.git (push)\n\
-                   fork\tgit@github.com:other/azul.git (fetch)\nmirror\thttps://github.com/xfschutt/azul (fetch)\n";
-    assert_eq!(remote_of(listing, "fschutt/azul"), Some("origin".to_string()));
-    assert_eq!(remote_of(listing, "other/azul"), Some("fork".to_string()));
-    assert_eq!(remote_of(listing, "x/y"), None);
-    assert_eq!(remote_of("", "fschutt/azul"), None);
+    let all = ["https://github.com/xfschutt/azul", "https://github.com/fschutt/azul.git", "git@github.com:other/azul.git"].map(str::to_string);
+    assert_eq!(remote_of(&all, "fschutt/azul").as_ref(), Some(&all[1]));
+    assert_eq!(remote_of(&all, "other/azul").as_ref(), Some(&all[2]));
+    assert_eq!(remote_of(&all, "x/y"), None);
+    assert_eq!(remote_of(&[], "fschutt/azul"), None);
+}
+
+#[test]
+fn a_remote_that_is_not_pushed_to_is_none() {
+    let dir = scratch("no-push");
+    git_here(&dir, &["init", "--quiet"]);
+    git_here(&dir, &["remote", "add", "origin", "https://github.com/fschutt/azul"]);
+    let of = || remote_of(&addresses_of(&Repository::at(&dir).unwrap()).unwrap(), "fschutt/azul");
+    assert_eq!(of().as_deref(), Some("https://github.com/fschutt/azul"));
+    git_here(&dir, &["remote", "set-url", "--push", "origin", "no_push"]);
+    assert_eq!(of(), None);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -428,15 +438,11 @@ fn the_files_of_the_assumed_jobs_are_what_the_commit_is_given() {
 
 #[test]
 fn only_the_host_github_com_names_the_repository_of_a_remote() {
-    let listing = "evil\thttps://evilgithub.com/fschutt/azul (push)\n\
-                   dots\thttps://github.com.evil.net/fschutt/azul (push)\n\
-                   path\thttps://example.com/github.com/fschutt/azul (push)\n\
-                   scp\tgit@evilgithub.com:fschutt/azul.git (push)\n";
-    assert_eq!(remote_of(listing, "fschutt/azul"), None);
-    let real = "origin\thttps://user:secret@GitHub.com/FSchutt/azul.git/ (push)\n";
-    assert_eq!(remote_of(real, "fschutt/azul"), Some("origin".to_string()));
-    assert_eq!(remote_of("ssh\tssh://git@github.com:22/fschutt/azul.git (push)\n", "fschutt/azul"), Some("ssh".to_string()));
-    assert_eq!(remote_of("scp\tgit@github.com:fschutt/azul (push)\n", "fschutt/azul"), Some("scp".to_string()));
+    let others = ["https://evilgithub.com/fschutt/azul", "https://github.com.evil.net/fschutt/azul", "https://example.com/github.com/fschutt/azul", "git@evilgithub.com:fschutt/azul.git"];
+    assert_eq!(remote_of(&others.map(str::to_string), "fschutt/azul"), None);
+    for real in ["https://user:secret@GitHub.com/FSchutt/azul.git/", "ssh://git@github.com:22/fschutt/azul.git", "git@github.com:fschutt/azul"] {
+        assert_eq!(remote_of(&[real.to_string()], "fschutt/azul").as_deref(), Some(real));
+    }
 }
 
 #[test]
@@ -550,7 +556,7 @@ fn the_changes_of_a_checkout_are_the_tracked_files_that_differ_from_head() {
     fs::write(dir.join("sub/deep.txt"), "one").unwrap();
     git_here(&dir, &["add", "."]);
     git_here(&dir, &["commit", "--quiet", "-m", "one"]);
-    let repo = GitRepo { root: dir.clone(), remote: "origin".to_string(), index: dir.join("azci-index") };
+    let repo = GitRepo { repository: Repository::at(&dir).unwrap(), remote: String::new(), index: dir.join("azci-index") };
     assert_eq!(repo.changes(), Ok(Vec::new()));
     fs::write(dir.join("edited.txt"), "two").unwrap();
     fs::write(dir.join("sub/deep.txt"), "two").unwrap();
