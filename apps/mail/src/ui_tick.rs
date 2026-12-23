@@ -217,7 +217,12 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 extern "C" fn on_tick(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
     let mut callback_info = info.callback_info;
-    let changed = with_app(&mut data, |s, app| tick(s, &mut callback_info, app)).unwrap_or(false);
+    let changed = with_app(&mut data, |s, app| {
+        // the model that sorted mail goes when nothing asked it for the time of the settings
+        s.kept_kev.let_go_if_idle(azul_localai::keep::now_ms(), azul_appkit::ai_page::settings_of_ref(&s.kit).idle_minutes);
+        tick(s, &mut callback_info, app)
+    })
+    .unwrap_or(false);
     if changed {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {

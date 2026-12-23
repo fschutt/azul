@@ -344,6 +344,7 @@ azmeet-notes-failed = Failed to write notes: { $why }
 azmeet-notes-no-folder = File saving is disabled for this session, so notes cannot be created.
 azmeet-notes-not-saved = Notes were generated, but file saving is disabled for this session.
 azmeet-notes-local-problem = The model on this computer did not write the notes, so the key sentences were written. Why: { $why }
+azmeet-notes-on-battery = On battery: written without the model.
 azmeet-transcribe-title = Transcript
 
 # The call's window, the start page and the lobby.

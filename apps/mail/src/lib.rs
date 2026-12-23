@@ -230,6 +230,8 @@ pub(crate) struct MailApp {
     pub(crate) kit: RefAny,
     /// The On-device AI page's state (azlin-appkit `ai_page`): the models, their downloads, the setting.
     pub(crate) ai: RefAny,
+    /// The model that sorts mail on this computer, kept between two passes for the idle time of the settings.
+    pub(crate) kept_kev: KeptKev,
     /// The spelling of the message windows (azlin-appkit `spelling`): the dictionaries, the marks.
     pub(crate) spelling: RefAny,
     /// The screen `--screen` asked for.
@@ -651,6 +653,11 @@ impl MailApp {
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
             azul_appkit::ai_page::AiPanel::create(&kit, models, keyrings.clone())
         };
+        let kept_kev = KeptKev::default();
+        azul_appkit::ai_page::AiPanel::on_delete(&ai, {
+            let kept = kept_kev.clone();
+            std::sync::Arc::new(move || kept.let_go())
+        });
         let run_id = new_id();
         let spelling = azul_appkit::spelling::create(&kit);
         let mut app = MailApp {
@@ -659,6 +666,7 @@ impl MailApp {
             root,
             kit,
             ai,
+            kept_kev,
             screen,
             accounts,
             tls_memory: azmail_core::tls::TlsMemory::new(),
@@ -1760,7 +1768,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         read_apps: read_apps || !apps_for_team.is_empty(),
         apps_for_team,
     };
-    info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai, models, ai_power }), app, sync_thread));
+    info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai, models, ai_power, kept: s.kept_kev.clone() }), app, sync_thread));
 }
 
 /// Stops a running Send / Receive: the thread sees TerminateThread between batches, writes what
@@ -1781,7 +1789,11 @@ struct SyncJob {
     models: PathBuf,
     /// Whether the model waits for the charger.
     ai_power: azul_localai::page::Settings,
+    kept: KeptKev,
 }
+
+/// The place of the model that sorts mail.
+pub(crate) type KeptKev = azul_localai::keep::Kept<azul_localai::local::LocalKev>;
 
 /// How often the drive of an Azlin account is asked for the app IDs the admin set.
 const APPS_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -1865,9 +1877,9 @@ struct SyncMessage {
 /// account, the outbox first (the copies it files in Sent go into the drive with this
 /// Send/Receive), then the drive's folders. The connections block here, never in a callback.
 extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((job, ai, models, ai_power)) = init
+    let Some((job, ai, models, ai_power, kept)) = init
         .downcast_ref::<SyncJob>()
-        .map(|job| (SyncInit::clone(&job.init), job.ai.clone(), job.models.clone(), job.ai_power))
+        .map(|job| (SyncInit::clone(&job.init), job.ai.clone(), job.models.clone(), job.ai_power, job.kept.clone()))
     else {
         return;
     };
@@ -1890,7 +1902,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
         // An OAuth account's access token that runs out is renewed before the sign-in.
         match renew_oauth(&job, &mut sender) {
             Ok(job) => {
-                let outcome = run_sync(&job, ai.as_ref(), &models, ai_power, &mut sender, &mut receiver);
+                let outcome = run_sync(&job, ai.as_ref(), &models, (ai_power, &kept), &mut sender, &mut receiver);
                 (outcome, retry_outboxes(&job))
             }
             Err(why) => (Err(why), Vec::new()),
@@ -2377,7 +2389,7 @@ fn run_sync(
     job: &SyncInit,
     ai: Option<&azul_localai::remote::Remote>,
     models: &Path,
-    ai_power: azul_localai::page::Settings,
+    (ai_power, kept): (azul_localai::page::Settings, &KeptKev),
     sender: &mut ThreadSender,
     receiver: &mut ThreadReceiver,
 ) -> Result<SyncReport, SyncError> {
@@ -2437,7 +2449,7 @@ fn run_sync(
                 sort_with_provider(&mut report, &store, &ai_rules, remote, job.background.as_ref(), &limits);
             } else {
                 let power = azul::sensor::BatteryState::query();
-                sort_with_local(&mut report, &store, &ai_rules, models, &limits, ai_power.waits(power.present, power.charging));
+                sort_with_local(&mut report, &store, &ai_rules, models, &limits, ai_power.waits(power.present, power.charging), kept);
             }
         }
         Ok(_) => {}
@@ -2447,10 +2459,10 @@ fn run_sync(
 }
 
 /// The sorting pass with the Kev model of this device (`models` is the models folder): the words decide first, and the model answers
-/// what they cannot, loaded when the first question reaches it and freed when the pass ends. With no Kev model installed only the words
-/// decide. With `waits` (the battery) the pass stops at the first mail that needs the model
-/// and says nothing: what the words decided before it is kept, and the next pass goes on at that mail. A model or a runtime that cannot be
-/// loaded stops the pass the same way, and its sentence is kept in `report.ai_problem`.
+/// what they cannot, loaded when the first question reaches it and kept for the next pass (`kept`, the idle time of the settings). With
+/// no Kev model installed only the words decide. With `waits` (the battery) the pass stops at the first mail that needs the model and says
+/// nothing: what the words decided before it is kept, and the next pass goes on at that mail. A model or a runtime that cannot be loaded
+/// stops the pass the same way, and its sentence is kept in `report.ai_problem`.
 fn sort_with_local(
     report: &mut SyncReport,
     store: &MailStore,
@@ -2458,11 +2470,11 @@ fn sort_with_local(
     models: &Path,
     limits: &azul_localai::limits::Limits,
     waits: bool,
+    kept: &KeptKev,
 ) {
     let models = azul_localai::store::ModelStore::at(models);
-    let mut kev = azul_localai::local::LocalKev::of(&models);
-    if waits && kev.is_some() {
-        // (Cancelled is the stop that was asked for; anything else is a fault of the mail folder)
+    if waits && azul_localai::local::LocalKev::of(&models).is_some() {
+        // (Stopped is the stop that was asked for; anything else is a fault of the mail folder)
         match ai_run::after_sync(store, rules, Some(&mut NotNow), limits, &|| false) {
             Ok(outcome) => report.ai = Some(outcome),
             Err(SyncError::Stopped) => {}
@@ -2470,17 +2482,34 @@ fn sort_with_local(
         }
         return;
     }
-    let classifier = kev.as_mut().map(|kev| kev as &mut dyn azul_localai::ask::Classifier);
+    kept.with(
+        &azul_localai::keep::now_ms,
+        |kev| kev.fits(&models),
+        || azul_localai::local::LocalKev::of(&models),
+        |kev| sort_with_kev(report, store, rules, kev, limits),
+        azul_localai::local::LocalKev::is_good,
+    );
+    // The only Kev file here is the ONNX one of the catalog: say why the words decide alone.
+    if report.ai_problem.is_none() {
+        report.ai_problem = azul_localai::local::kev_onnx_only(&models).map(str::to_string);
+    }
+}
+
+/// [`sort_with_local`] with the model in hand, or with none.
+fn sort_with_kev(
+    report: &mut SyncReport,
+    store: &MailStore,
+    rules: &[azul_localai::sorter::Rule],
+    mut kev: Option<&mut azul_localai::local::LocalKev>,
+    limits: &azul_localai::limits::Limits,
+) {
+    let classifier = kev.as_deref_mut().map(|kev| kev as &mut dyn azul_localai::ask::Classifier);
     match ai_run::after_sync(store, rules, classifier, limits, &|| false) {
         Ok(outcome) => report.ai = Some(outcome),
         Err(why) => {
             report.ai_problem = Some(kev.as_ref().and_then(|k| k.problem()).map_or_else(|| why.to_string(), str::to_string));
             report.ai_problem_said = kev.as_ref().and_then(|k| k.said()).cloned();
         }
-    }
-    // The only Kev file here is the ONNX one of the catalog: say why the words decide alone.
-    if report.ai_problem.is_none() {
-        report.ai_problem = azul_localai::local::kev_onnx_only(&models).map(str::to_string);
     }
 }
 
