@@ -95,9 +95,15 @@ function pathOf(url) {
   }
 }
 
-/** A file of a version from the cache, by its hash. */
-async function kept(list, path) {
-  const file = Object.hasOwn(list.files, path) ? list.files[path] : null;
+/** The file of a version at a path, [hash, size]; of a picture the first form that `accept` names, [hash, size, kind], as the server does it. */
+function fileOf({ files, forms = {} }, path, accept) {
+  if (!Object.hasOwn(files, path)) return null;
+  const named = (accept || "").toLowerCase().split(/\s*,\s*/).filter((kind) => !/;\s*q=0(\.0*)?$/.test(kind)).map((kind) => kind.split(/\s*;/)[0]);
+  return (Object.hasOwn(forms, path) && forms[path].find((form) => named.includes(form[2]))) || files[path];
+}
+
+/** A file from the cache, by its hash. */
+async function kept(file) {
   return file ? (await caches.open(FILES)).match(key(`/_azl/f/${file[0]}`)) : null;
 }
 
@@ -119,12 +125,13 @@ async function forTab(event, path) {
     // The tab is older than what is kept. The server perhaps has its version, and is asked for that one and not for the current one.
     return fetch(key(event.request.url), { headers: { "Azl-Version": version }, credentials: "same-origin" });
   }
-  if (!list || !Object.hasOwn(list.files, path)) return null;
-  const have = await kept(list, path);
+  const file = list && fileOf(list, path, event.request.headers.get("Accept"));
+  if (!file) return null;
+  const have = await kept(file);
   if (have) return have;
   // WordPress writes style.css?ver=7.2: the query is no part of a file.
-  const answer = await fetch(key(event.request.url), { headers: { "Azl-Version": version }, credentials: "same-origin" });
-  if (answer.status === 200 && !answer.redirected) event.waitUntil(keep(list.files[path], answer.clone()).catch(() => {}));
+  const answer = await fetch(key(event.request.url), { headers: { "Azl-Version": version, ...(file[2] && { Accept: file[2] }) }, credentials: "same-origin" });
+  if (answer.status === 200 && !answer.redirected) event.waitUntil(keep(file, answer.clone()).catch(() => {}));
   return answer;
 }
 
@@ -175,7 +182,7 @@ async function fromPhp(event, version, list, url, path) {
 async function fromApp(list, path) {
   const route = list.routes[best(list.routes.map(([pattern]) => pattern), path)];
   const file = Object.hasOwn(list.files, path) ? path : route?.[1];
-  const page = file && (await kept(list, file));
+  const page = file && (await kept(fileOf(list, file)));
   if (!page) return null;
   const headers = new Headers(page.headers);
   for (const [pattern, set] of list.headers) if (covers(pattern, path)) for (const name of Object.keys(set)) headers.set(name, set[name]);
@@ -204,7 +211,7 @@ async function byName(event, path) {
   const now = await stateNow();
   for (const version of [now?.cur, now?.prev]) {
     const list = await listOf(version);
-    const have = list && (await kept(list, path));
+    const have = list && (await kept(fileOf(list, path)));
     if (have) return have;
   }
   return null;
