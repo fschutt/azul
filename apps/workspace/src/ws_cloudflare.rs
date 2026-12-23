@@ -52,6 +52,17 @@ pub(crate) enum Cf {
     Problem(Words),
 }
 
+/// Whether the key that a write would take now was checked. What stands on the card ([`Cf`]) is about the last call and stays there when
+/// the key changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeyCheck {
+    /// It was not, or another key took its place.
+    #[default]
+    Open,
+    /// It works.
+    Good,
+}
+
 /// The longest a key may be: Cloudflare's are 40 characters.
 const KEY_MAX: usize = 256;
 
@@ -151,6 +162,7 @@ pub(crate) fn type_key(ws: &mut Ws, owner: &KeyFor, text: &str) {
     if ws.drafts.cf_token.text_for(owner) != text {
         if let Some(view) = ws.domains.iter_mut().find(|view| view.name == owner.domain) {
             view.cf = Cf::Idle;
+            view.cf_key = KeyCheck::Open;
         }
     }
     ws.drafts.cf_token = PastedKey::typed(owner, text);
@@ -164,7 +176,9 @@ pub(crate) fn company_changed(ws: &mut Ws, domain: &str) {
         // the key of another domain stays in its field
         PastedKey::For(..) | PastedKey::None => {}
     }
-    ws.domain_view(domain).cf = Cf::Idle;
+    let view = ws.domain_view(domain);
+    view.cf = Cf::Idle;
+    view.cf_key = KeyCheck::Open;
     if ws.zone_ui.open.as_deref() == Some(domain) {
         match company_of(ws, domain) {
             Some(Company::Other(_)) => leave_zone(ws),
@@ -183,6 +197,7 @@ pub(crate) fn said(ws: &mut Ws, domain: &str, company: Company, cf: Cf) {
 /// The key of `domain` that was checked is gone: the next one is checked before anything is written.
 fn check_again(ws: &mut Ws, domain: &str) {
     if let Some(view) = ws.domains.iter_mut().find(|view| view.name == domain) {
+        view.cf_key = KeyCheck::Open;
         match view.cf {
             Cf::Ready { .. } | Cf::ReadyAt { .. } => view.cf = Cf::Idle,
             Cf::Idle | Cf::Done(_) | Cf::Problem(_) => {}
@@ -197,19 +212,26 @@ pub(crate) fn name_company(ws: &mut Ws, company: Company) {
     }
 }
 
-/// Whether the key that "Add DNS records" would take now was checked.
-pub(crate) fn may_write(ws: &Ws, domain: &str) -> bool {
-    match ws.domain_view_of(domain).map(|view| &view.cf) {
-        Some(Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_)) => true,
-        Some(Cf::Idle | Cf::Problem(_)) | None => false,
+/// Whether "Add DNS records" may write: the key it would take now was checked, and the last call worked.
+pub(crate) fn may_write(view: &DomainView) -> bool {
+    match (view.cf_key, &view.cf) {
+        (KeyCheck::Good, Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_)) => true,
+        (KeyCheck::Good, Cf::Idle | Cf::Problem(_)) | (KeyCheck::Open, _) => false,
     }
 }
 
 /// Puts the end of a check on the card, unless another key stands in the field by now.
 pub(crate) fn check_ended(ws: &mut Ws, domain: &str, company: Company, key: &KeyFrom, cf: Cf) {
-    if token(ws, domain).is_ok_and(|(_, now)| now == *key) {
-        said(ws, domain, company, cf);
+    if !token(ws, domain).is_ok_and(|(of, now)| of == company && now == *key) {
+        return;
     }
+    let good = match cf {
+        Cf::Ready { .. } | Cf::ReadyAt { .. } => KeyCheck::Good,
+        Cf::Idle | Cf::Done(_) | Cf::Problem(_) => KeyCheck::Open,
+    };
+    let view = ws.domain_view(domain);
+    view.cf = cf;
+    view.cf_key = good;
 }
 
 /// Where the key for a call comes from.
@@ -367,7 +389,7 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     let mut out = vec![heading(&t_args("azworkspace-cf-title", &[("host", Arg::from(preset.name))]))];
     out.extend(key_part(ws, app, &owner));
     let running = ws.running > 0;
-    let ready = matches!(view.cf, Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_));
+    let ready = may_write(view);
     let check = if running {
         idle_button(app, "azworkspace-cf-check", "workspace-cf-check", Act::CfCheck(domain.clone()), "azworkspace-busy")
     } else {

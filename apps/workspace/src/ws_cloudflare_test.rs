@@ -393,3 +393,31 @@ fn a_key_that_was_not_checked_writes_nothing() {
     assert_eq!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Idle);
     assert!(reduce(&mut ws, write).is_empty());
 }
+
+/// What was written stays on the card. The next write needs a key that was checked: neither the saved one that takes the place of a pasted
+/// one, nor one that was typed while the write ran.
+#[test]
+fn after_a_write_another_key_is_checked_first() {
+    let mut ws = window();
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    press(&mut ws, write.clone());
+    assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "the same key once more");
+    let _added = ws.workspace.add_domain(CASE_NO_TEMPLATE, &Limits::default());
+    press(&mut ws, Act::OpenDomain(CASE_NO_TEMPLATE.to_string()));
+    press(&mut ws, Act::OpenDomain(CASE_CONNECT.to_string()));
+    let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
+    assert!(!may_write(view));
+    let Cf::Done(report) = view.cf.clone() else { panic!("the report stays on the card, not {:?}", view.cf) };
+    assert!(reduce(&mut ws, write.clone()).is_empty());
+
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    let running = reduce(&mut ws, write);
+    assert_eq!(running.len(), 1);
+    paste(&mut ws, CASE_CONNECT, "another-key");
+    let end = ws_jobs::WsResult::CfWritten { domain: CASE_CONNECT.to_string(), company: Company::Cloudflare, result: Ok(*report) };
+    ws_jobs::apply(&mut ws, end);
+    assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+}

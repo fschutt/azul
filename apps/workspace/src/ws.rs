@@ -585,6 +585,8 @@ pub(crate) struct DomainView {
     pub(crate) looked_at: u64,
     /// Where the lines stand at Cloudflare, for a domain whose names are kept there.
     pub(crate) cf: crate::ws_cloudflare::Cf,
+    /// Whether the key that a write would take now is the one that was checked.
+    pub(crate) cf_key: crate::ws_cloudflare::KeyCheck,
 }
 
 impl DomainView {
@@ -600,6 +602,7 @@ impl DomainView {
             adv: None,
             looked_at: 0,
             cf: crate::ws_cloudflare::Cf::default(),
+            cf_key: crate::ws_cloudflare::KeyCheck::Open,
         }
     }
 
