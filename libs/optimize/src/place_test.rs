@@ -148,6 +148,74 @@ fn notes_that_cannot_be_followed_are_no_answer() {
 }
 
 #[test]
+fn a_value_that_was_cut_off_costs_no_byte_of_the_picture() {
+    // The sign that would end it stands in the picture.
+    assert_eq!(take_out(b"\xff\xd8<x a:GpsLatitude=\"48.1\xff\xdb\0\x43\"\xff\xd9"), Place::Unclear(None));
+    assert_eq!(take_out(&[b"\xff\xd8<x a:GpsLatitude=\"", &[b'4'; 300][..], b"\""].concat()), Place::Unclear(None));
+    // The one before it goes, and the sum of the note is the one of what is there now.
+    let png = |text: &[u8]| {
+        let data = [b"XML:com.adobe.xmp\0\0\0\0\0", text].concat();
+        let mut out = [&b"\x89PNG\r\n\x1a\n"[..], &(data.len() as u32).to_be_bytes(), b"iTXt", &data].concat();
+        let sum = crc(&out[12..]);
+        out.extend_from_slice(&sum.to_be_bytes());
+        out
+    };
+    let (with, without) = (png(b"<x a:GpsLatitude='48' a:GpsLongitude='11"), png(b"<x a:GpsLatitude='  ' a:GpsLongitude='11"));
+    assert_eq!(take_out(&with), Place::Unclear(Some(without)));
+}
+
+#[test]
+fn an_element_whose_value_stands_elsewhere_is_unclear() {
+    for text in ["<exif:GPSLatitude xml:lang='x'>48</exif:GPSLatitude>", "<exif:GPSAltitude><rdf:Seq><rdf:li>48</rdf:li></rdf:Seq></exif:GPSAltitude>"] {
+        assert_eq!(take_out(format!("GIF89a{text}").as_bytes()), Place::Unclear(None), "{text}");
+    }
+    assert_eq!(take_out(b"GIF89a<exif:GPSLatitude/><exif:GPSLongitude></exif:GPSLongitude>"), Place::NotNamed);
+}
+
+/// A TIFF with the values, the GPS directory and a picture in front of its first directory. `next`: the address of a second page.
+fn tiff(little: bool, gps: u32, many: u32, next: u32) -> Vec<u8> {
+    let mut out = if little { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
+    put(&mut out, little, 100, 4);
+    out.extend_from_slice(&[7; 24]);
+    put(&mut out, little, 1, 2);
+    put(&mut out, little, 2, 2);
+    put(&mut out, little, 5, 2);
+    put(&mut out, little, many, 4);
+    put(&mut out, little, 8, 4);
+    out.resize(100, 9);
+    put(&mut out, little, 1, 2);
+    put(&mut out, little, 0x8825, 2);
+    put(&mut out, little, 4, 2);
+    put(&mut out, little, 1, 4);
+    put(&mut out, little, gps, 4);
+    put(&mut out, little, next, 4);
+    out
+}
+
+#[test]
+fn a_tiff_whose_directory_stands_last_loses_the_numbers_too() {
+    for little in [true, false] {
+        match take_out(&tiff(little, 32, 3, 0)) {
+            Place::TakenOut(out) => {
+                assert_eq!(out[8..32], [0; 24], "the numbers");
+                assert_eq!(out[34..46], [0; 12], "their entry");
+                assert_eq!(out[46..100], [9; 54], "the picture");
+                assert_eq!(out[100..102], [0, 0], "no entry is left");
+            }
+            other => panic!("{other:?}"),
+        }
+        // A directory that is none: the picture stays.
+        for gps in [46, 60, 99] {
+            assert_eq!(take_out(&tiff(little, gps, 3, 0)), Place::Unclear(None), "{gps}");
+        }
+        // A value that is longer than any: the picture stays, and the owner hears of it.
+        assert!(matches!(take_out(&[tiff(little, 32, 1000, 0), vec![9; 9000]].concat()), Place::Unclear(Some(out)) if out[46..100] == [9; 54]));
+        // The second page is not looked at.
+        assert!(matches!(take_out(&tiff(little, 32, 3, 8)), Place::Unclear(Some(out)) if out[8..32] == [0; 24]));
+    }
+}
+
+#[test]
 fn the_place_that_was_found_goes_also_when_other_notes_cannot_be_followed() {
     let (whole, mut odd) = (jpeg(&exif(true, true)), jpeg(&exif(true, true)));
     odd[12] = b'?';
