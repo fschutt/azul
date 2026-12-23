@@ -231,7 +231,8 @@ const state = (report, key) => report.jobs.find((job) => job.key === key)?.state
   yes(repo.jobs[0].blockers.some((entry) => entry.what === "secrets.CLOUDFLARE_API_TOKEN" && entry.step === null), "a secret of the job is named");
   yes(repo.jobs[0].blockers.some((entry) => entry.step === 4 && entry.what === "npx"), "the step that reaches the network is named");
 
-  const unknown = read("unknown-tool.yml");
+  eq(state(read("unknown-tool.yml"), "lint"), "ready", "cargo fmt has its rustfmt from the package of rustc");
+  const unknown = read("unknown-tool.yml", storeOf(rows([["bash", "1"], ["cargo", "1.100.1"], ["coreutils", "1"]])));
   eq(unknown.jobs.map((job) => [job.key, job.state]), [["lint", "tool"], ["odd", "tool"]], "a tool that the store does not have");
   const odd = unknown.jobs[1].blockers.map((entry) => [entry.step, entry.what, entry.kind]);
   eq(odd, [[2, "frobnicate", "tool"], [3, "some-org/market-action", "tool"], [4, "actions/setup-java", "tool"]], "each blocked step is named");
