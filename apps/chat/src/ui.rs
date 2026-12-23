@@ -52,6 +52,7 @@ use azul_room_core::{
 };
 
 use crate::{
+    backup_run::{LastCopy, Standing},
     actions::{self, Action},
     clock::Clock,
     ids,
@@ -186,10 +187,10 @@ pub(crate) struct BackupState {
     pub signed_in: bool,
     /// The person turned the backup on (it is on by default while a drive is signed in).
     pub on: bool,
-    /// Segments waiting to be copied.
+    /// The segments written since the last copy ([`ChatApp::keep`]).
     pub waiting: usize,
-    /// When the last copy finished, ms; 0 for never.
-    pub last_ms: u64,
+    /// How the last copy ended.
+    pub last: LastCopy,
     /// The history key is here (kept in the keyring, or made from the identity file).
     pub has_key: bool,
     /// A copy or a restore runs.
@@ -831,7 +832,8 @@ impl ChatApp {
         let kept = store.append(room, records);
         let written = kept.is_ok();
         match kept {
-            Ok(_) => {
+            Ok(segments) => {
+                self.backup.waiting += segments;
                 if let Err(e) = store.write_index(&self.index) {
                     self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
                 }
@@ -1495,12 +1497,10 @@ fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
             .dom()
             .with_id(id)
     };
-    let backup_note = if !s.backup.signed_in {
-        t("azchat-backup-not-signed-in")
-    } else if s.backup.waiting > 0 {
-        t_args("azchat-backup-waiting", &[("count", Arg::from(s.backup.waiting))])
-    } else {
-        t("azchat-backup-up-to-date")
+    let backup_note = match s.backup.standing() {
+        Standing::NoDrive => t("azchat-backup-not-signed-in"),
+        Standing::Whole => t("azchat-backup-up-to-date"),
+        Standing::Off | Standing::NoKey | Standing::NotLooked | Standing::Failed(_) | Standing::Behind(_) => crate::ui_screens::storage_words(&s.backup),
     };
     let mut rows = vec![
         kit::row(
@@ -1623,6 +1623,7 @@ extern "C" fn on_drive_dir_blur(mut data: RefAny, mut info: CallbackInfo, state:
         kit::set_value(&s.kit, info, "drive_dir", &text);
         s.history = None;
         s.backup.has_key = false;
+        s.backup.forget_copy();
         crate::identity::start_backup(s, info);
     })
 }
