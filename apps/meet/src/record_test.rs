@@ -14,7 +14,7 @@ fn every_word_comes_back_as_it_was_and_nothing_else_is_one() {
     for word in [Word::Started(1), Word::Ended(u32::MAX), Word::Yes(0), Word::No(258), Word::In(7), Word::Out(65_536, Stays::Nothing), Word::Out(6, Stays::WhatWasSaid), Word::Seen(9)] {
         assert_eq!(decode(&encode(word)), Some(word));
     }
-    for bad in [&[][..], &[15, 1], &[15, 4, 0, 0, 0, 0], &[16, 3, 0, 0, 0, 0], &[14, 1, 0, 0, 0, 0], &[15, 1, 0, 0, 0, 0, 0]] {
+    for bad in [&[][..], &[15, 1], &[15, 5, 0, 0, 0, 0], &[16, 3, 0, 0, 0, 0], &[14, 1, 0, 0, 0, 0], &[15, 1, 0, 0, 0, 0, 0]] {
         assert_eq!(decode(bad), None, "{bad:?}");
     }
 }
