@@ -155,13 +155,15 @@ fn links_in_a_circle_end_and_what_a_link_leaves_behind_is_told() {
     assert_eq!(choose(&work, &lines("a/bro*"), Hidden::LeftOut, Seen::Here).map(|chosen| (chosen.files.len(), chosen.broken)), Ok((0, 1)));
     // in a guest a full path is one of the guest: a program of the system is no file of the job, and what stands in /tmp is not seen from here
     let inside = job("circle-guest", &["venv/a.js"]);
-    symlink("/usr/bin/python3", inside.join("venv/python")).unwrap();
+    symlink("/usr/lib/node_modules", inside.join("venv/modules")).unwrap();
     let guest = |line: &str| choose(&inside, &lines(line), Hidden::LeftOut, Seen::At(PathBuf::from("/work")));
     assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, 0, 1)));
+    symlink("/opt/hostedtoolcache/Python/3.14/x64/bin/python3", inside.join("venv/python")).unwrap();
+    assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, 0, 2)));
     assert!(matches!(guest("venv"), Err(Refused::Link { .. })));
     // what a step can have put there itself is told
     for (count, place) in ["/tmp/build", "/opt/sdk", "/usr/local/include", "/home/runner/cache"].iter().enumerate() {
         symlink(place, inside.join(format!("venv/link{count}"))).unwrap();
-        assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, count + 1, 1)), "{place}");
+        assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, count + 1, 2)), "{place}");
     }
 }

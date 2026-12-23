@@ -299,7 +299,9 @@ impl Search<'_> {
 
     /// What stands at the end of a path that leads out. `target`: the full path that a link on its way names; `None` when it climbs out.
     fn outside(&self, path: &[String], target: Option<&Path>) -> Outside {
-        let of_system = |target: &Path| SYSTEM.iter().any(|folder| target.starts_with(folder)) && !target.starts_with(LOCAL);
+        // the python of a venv is a link to a program, wherever that one was put
+        let program = |target: &Path| target.parent().is_some_and(|folder| folder.ends_with("bin") || folder.ends_with("sbin"));
+        let of_system = |target: &Path| program(target) || (SYSTEM.iter().any(|folder| target.starts_with(folder)) && !target.starts_with(LOCAL));
         match &self.seen {
             Seen::Here if self.at(path).is_dir() => Outside::Folder,
             Seen::Here => Outside::File,
