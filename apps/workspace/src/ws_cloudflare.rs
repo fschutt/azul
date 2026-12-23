@@ -1,11 +1,11 @@
-//! The lines of a domain whose names are kept at Cloudflare: the app writes them with a key the
-//! user pastes. The key is checked first (the key works, the domain is in the account), then the
-//! lines are added in one call. A line of the user's own that is in the way is left alone unless
-//! the user says to replace it.
+//! The lines of a domain whose names are kept at Cloudflare or at one of the companies of
+//! `providers`: the app writes them with a key the user pastes. The key is checked first (the key
+//! works, the domain is in the account), then the lines are added. A line of the user's own that is
+//! in the way is left alone unless the user says to replace it.
 //!
 //! The key is in the field and in the one job that uses it, and nowhere else: not in
 //! `workspace.json`, not in a log, not on a command line. The client, the plan and the writing are
-//! the core crate's (`cloudflare`, `dns_writer`). This file holds what the page knows and draws it.
+//! the core crate's (`cloudflare`, `providers`, `dns_writer`). This file holds what the page knows and draws it.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -14,28 +14,34 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     checks::Level,
-    cloudflare::{Written, Zone},
+    cloudflare::{Cloudflare, Endpoints, Zone},
+    dns_writer::{CloudflareWriter, DnsWriter, Wanted, WriteReport},
+    limits::Limits,
     presets::{self, Api, DnsHost, Preset},
+    providers::{self, ProviderId, ProviderWriter, SavedKey, Site, SystemPace},
     stalwart_plan::Secret,
     words::Words,
 };
 
+use azul_storage::transport::Transport;
+
 use crate::{
     ws::{DomainView, Field, Ws},
-    ws_actions::Act,
+    ws_actions::{current_domain, Act},
+    ws_connect::pasted_fields,
     ws_look::{self, button, controls, dot, heading, idle_button, muted, plain, primary, secret_field},
 };
 
-/// Where the lines of one domain stand at Cloudflare.
+/// Where the lines of one domain stand at the company that keeps its names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Cf {
     /// Nothing asked yet.
     #[default]
     Idle,
-    /// The key works and the domain is in the account.
+    /// The key works and the domain is in the account (only Cloudflare says the name of the account).
     Ready { zone: String, account: String },
     /// The lines were written.
-    Done(Box<Written>),
+    Done(Box<WriteReport>),
     /// Why the last call did not work, in words.
     Problem(Words),
 }
@@ -43,9 +49,49 @@ pub(crate) enum Cf {
 /// The longest a key may be: Cloudflare's are 40 characters.
 const KEY_MAX: usize = 256;
 
-/// The key typed, as a secret, or why it cannot be one.
-pub(crate) fn token(ws: &Ws) -> Result<Secret, Words> {
+/// The company of a preset that takes a key of its own; `None` is Cloudflare.
+fn company(preset: &Preset) -> Option<ProviderId> {
+    ProviderId::from_slug(preset.id)
+}
+
+/// The company that keeps the names of `domain`, when it is another one than Cloudflare.
+pub(crate) fn company_of(ws: &Ws, domain: &str) -> Option<ProviderId> {
+    ws.domain_view_of(domain).and_then(|view| native_preset(ws, view)).and_then(company)
+}
+
+/// Opens `domain`, or the list. A key that was pasted for another domain leaves the field: it is never sent to the
+/// company of this one.
+pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
+    let before = current_domain(ws);
+    ws.domain_open = domain;
+    if before == current_domain(ws) {
+        return;
+    }
+    ws.drafts.cf_token.clear();
+    if let Some(view) = before.and_then(|name| ws.domains.iter_mut().find(|view| view.name == name)) {
+        if matches!(view.cf, Cf::Ready { .. }) {
+            view.cf = Cf::Idle;
+        }
+    }
+}
+
+/// The line at the bottom names the company that is asked.
+pub(crate) fn name_company(ws: &mut Ws, company: Option<ProviderId>) {
+    if let (Some(id), Some(busy)) = (company, ws.busy.as_mut()) {
+        busy.words = Words::new("azworkspace-busy-company").arg("host", id.name());
+    }
+}
+
+/// The key typed for `company`, as a secret, or why it cannot be one.
+pub(crate) fn token(ws: &Ws, company: Option<ProviderId>) -> Result<Secret, Words> {
     let text = ws.drafts.cf_token.trim();
+    if let Some(id) = company {
+        if text.is_empty() {
+            return Err(Words::new("azworkspace-pageconnect-provider-key-empty"));
+        }
+        SavedKey::new(id, &pasted_fields(id, text)?)?;
+        return Ok(Secret::new(text));
+    }
     if text.is_empty() || text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
         return Err(Words::new("azworkspace-cf-token-shape"));
     }
@@ -64,7 +110,39 @@ pub(crate) fn native_preset(ws: &Ws, view: &DomainView) -> Option<&'static Prese
         .domain(&view.name)
         .and_then(|d| d.provider.as_deref())
         .and_then(|name| presets::PRESETS.iter().find(|p| p.name == name));
-    by_servers.or(by_record).filter(|p| p.api == Api::Native)
+    by_servers.or(by_record).filter(|p| p.api == Api::Native || company(p).is_some())
+}
+
+/// Asks the company whether the key works and the domain is in its account.
+pub(crate) fn check(http: &dyn Transport, limits: &Limits, domain: &str, company: Option<ProviderId>, key: Secret) -> Result<Zone, Words> {
+    let Some(id) = company else {
+        let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
+        client.verify_token()?;
+        return client.find_zone(domain)?.ok_or_else(|| Words::new("azworkspace-cf-no-zone").arg("domain", domain));
+    };
+    let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
+    let pace = SystemPace;
+    providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?.check(domain)?;
+    Ok(Zone {
+        id: String::new(),
+        name: domain.to_string(),
+        status: "active".to_string(),
+        name_servers: Vec::new(),
+        account_id: String::new(),
+        account_name: String::new(),
+    })
+}
+
+/// Writes the lines at the company (`replace`: also the lines of the user's that are in the way).
+pub(crate) fn write(http: &dyn Transport, limits: &Limits, wanted: &Wanted, company: Option<ProviderId>, key: Secret, replace: bool) -> Result<WriteReport, Words> {
+    let Some(id) = company else {
+        let client = Cloudflare::new(http, key, Endpoints::production(), limits.clone());
+        return CloudflareWriter { client: &client, replace_conflicts: replace }.write(wanted);
+    };
+    let key = SavedKey::new(id, &pasted_fields(id, key.expose())?)?;
+    let pace = SystemPace;
+    let api = providers::connect(id, &key, &Site::Production, http, &pace, limits.clone())?;
+    ProviderWriter { api: api.as_ref(), replace_conflicts: replace }.write(wanted)
 }
 
 /// What a check of the key found: the domain's zone, or why not.
@@ -77,7 +155,7 @@ pub(crate) fn checked(zone: Result<Zone, Words>) -> Cf {
 }
 
 /// What the writing found.
-pub(crate) fn written(result: Result<Written, Words>) -> Cf {
+pub(crate) fn written(result: Result<WriteReport, Words>) -> Cf {
     match result {
         Ok(done) => Cf::Done(Box::new(done)),
         Err(words) => Cf::Problem(words),
@@ -101,15 +179,27 @@ fn line(id: &str, level: Level, text: &str) -> Dom {
     pieces::flex_row("gap: 8px; align-items: flex-start;", vec![dot(level), plain(text)]).with_id(id)
 }
 
-/// The card of the names page for a domain at Cloudflare.
+/// What to paste and where the company makes it, and the field for it.
+fn key_part(ws: &Ws, app: &RefAny, company: Option<ProviderId>) -> Vec<Dom> {
+    let field = |label: &str| secret_field(app, Field::CfToken, &ws.drafts.cf_token, label, "azworkspace-cf-key-placeholder", "workspace-cf-token", "gap: 3px; max-width: 420px;");
+    let Some(id) = company else {
+        return vec![plain(&t("azworkspace-cf-lead")), muted(&t("azworkspace-cf-where")), field("azworkspace-cf-key")];
+    };
+    let mut out = vec![plain(&ws_look::say(&id.help()))];
+    if id.key_fields().len() > 1 {
+        let names: Vec<String> = id.key_fields().iter().map(|part| t(part.label)).collect();
+        out.push(muted(&t_args("azworkspace-cf-parts", &[("names", Arg::from(names.join(", ")))])).with_id("workspace-cf-parts"));
+    }
+    out.push(field("azworkspace-pageconnect-provider-key-field"));
+    out
+}
+
+/// The card of the names page for a domain whose company takes a key.
 pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, lines: usize) -> Vec<Dom> {
     let domain = view.name.clone();
-    let mut out = vec![
-        heading(&t_args("azworkspace-cf-title", &[("host", Arg::from(preset.name))])),
-        plain(&t("azworkspace-cf-lead")),
-        muted(&t("azworkspace-cf-where")),
-        secret_field(app, Field::CfToken, &ws.drafts.cf_token, "azworkspace-cf-key", "azworkspace-cf-key-placeholder", "workspace-cf-token", "gap: 3px; max-width: 420px;"),
-    ];
+    let company = company(preset);
+    let mut out = vec![heading(&t_args("azworkspace-cf-title", &[("host", Arg::from(preset.name))]))];
+    out.extend(key_part(ws, app, company));
     let running = ws.running > 0;
     let ready = matches!(view.cf, Cf::Ready { .. } | Cf::Done(_));
     let check = if running {
@@ -130,12 +220,18 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     out.push(controls(row));
     match &view.cf {
         Cf::Idle => {}
+        Cf::Ready { zone, account } if account.is_empty() => out.push(line(
+            "workspace-cf-ready",
+            Level::Ok,
+            &t_args("azworkspace-cf-ready-plain", &[("domain", Arg::from(zone.as_str())), ("host", Arg::from(preset.name)), ("count", Arg::from(lines))]),
+        )),
         Cf::Ready { zone, account } => out.push(line(
             "workspace-cf-ready",
             Level::Ok,
             &t_args("azworkspace-cf-ready", &[("domain", Arg::from(zone.as_str())), ("account", Arg::from(account.as_str())), ("count", Arg::from(lines))]),
         )),
-        Cf::Done(done) => {
+        Cf::Done(report) => {
+            let done = &report.written;
             out.push(line(
                 "workspace-cf-done",
                 Level::Ok,
@@ -157,10 +253,14 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
                 out.push(muted(&t("azworkspace-cf-replace-note")));
                 out.push(controls(vec![button(app, "azworkspace-cf-replace", "workspace-cf-replace", Act::CfWrite { domain: domain.clone(), replace: true })]));
             }
+            for note in &report.notes {
+                out.push(line("workspace-cf-note", Level::Warn, &ws_look::say(note)));
+            }
         }
         Cf::Problem(words) => out.push(line("workspace-cf-problem", Level::Warn, &ws_look::say(words))),
     }
-    if let Some(key) = preset.trap_key {
+    // what to watch for when a line is typed by hand is no help here, only what Cloudflare does with a line it holds
+    if let Some(key) = preset.trap_key.filter(|_| company.is_none()) {
         out.push(muted(&t(key)));
     }
     out

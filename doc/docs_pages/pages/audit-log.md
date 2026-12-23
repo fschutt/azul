@@ -28,7 +28,7 @@ Audit                          shop     chain intact up to 4,212
 
 ## Use it
 
-- Find out why a visitor saw an error: look for a `refused` line at that time.
+- Find out why a visitor saw an error: choose Stopped and Last hour, or type a statement, an action or a reason in Filter.
 - Hand the export to an auditor. The chain tells them whether the log was changed.
 
 ## Reference
@@ -36,6 +36,7 @@ Audit                          shop     chain intact up to 4,212
 - Columns: time, statement, decision, reason, rows.
 - Decisions: `allowed`, `refused`. Reason example: `AZ_DENIED_UNREGISTERED`.
 - Buttons: Verify, Export JSON, Export CSV.
+- Filter: a word, All, Ran or Stopped, and Any time, Last hour, Last 24 hours or Last 7 days. The screen reads the newest 1,000 entries.
 
 ## Limits
 
