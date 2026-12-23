@@ -88,7 +88,7 @@ fn a_local_file_has_a_share_row_after_open_where_the_platform_shares() {
     assert!(!with[2].danger);
     assert!(labels.contains(&"azdrive-sheet-share"));
     assert_eq!(item_rows(&file("a.pdf"), true, true).len(), 7, "a cloud file: no Share");
-    assert_eq!(item_rows(&folder("src"), false, true).len(), 10, "a folder: no Share, but New website, Package as website and Send to admin");
+    assert_eq!(item_rows(&folder("src"), false, true).len(), 10, "a folder: no Share, but New from template, Package as website and Send to admin");
     assert_eq!(item_rows(&file("a.pdf"), false, false).len(), 7, "no share sheet: no Share");
     assert_eq!(with.len(), 8);
 }
@@ -99,9 +99,9 @@ fn a_local_folder_has_a_package_as_page_row_before_properties() {
     let rows = item_rows(&folder("site"), false, false);
     let names = labels(&rows);
     let at = names.iter().position(|label| *label == "azdrive-menu-package-page").expect("the row of a local folder");
-    assert_eq!(names[at - 1], "azdrive-menu-new-website");
+    assert_eq!(names[at - 1], "azdrive-menu-new-template");
     assert_eq!(rows[at - 1].act, ItemAct::Do(Action::NewWebsite(NewIn::SelectedFolder)));
-    assert!(labels(&item_rows(&folder("site"), true, false)).contains(&"azdrive-menu-new-website"), "a cloud folder too");
+    assert!(labels(&item_rows(&folder("site"), true, false)).contains(&"azdrive-menu-new-template"), "a cloud folder too");
     assert_eq!(names[at + 1], "azdrive-menu-send-page");
     assert_eq!(names[at + 2], "azdrive-menu-properties");
     assert_eq!(rows[at].act, ItemAct::Do(Action::PackageAsPage));

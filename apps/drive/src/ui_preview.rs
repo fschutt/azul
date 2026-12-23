@@ -6,7 +6,11 @@
 //! needs saying (a sync conflict, a failed transfer, only the start of a long text shown: the widget's
 //! `PreviewBanner`), its words in short and its own (?) for the rest.
 //!
-//! The pane shows the selected item (the first one while none is). On a phone the selection IS the
+//! The pane comes for one selected item that it can show and goes again (`pane` has the rules, [`come_and_go`] runs them); the View tab can
+//! make it stay, or turn it off, as its cross does. A small handle at the edge brings it back ([`with_handle`]). A phone's is a sheet from
+//! below that is swiped away.
+//!
+//! The pane shows the selected item (the first one while none is). While the sheet of a phone is there, the selection IS the
 //! row at the TOP EDGE of the folder view while the list scrolls ([`follow_scroll`], from the view's
 //! scroll callback; the rules are `follow`'s): the pane is a virtual view of its own, so a change
 //! of the row draws that pane again ([`redraw_pane`]) and the rows in place - not the window; a
@@ -17,7 +21,7 @@
 
 use azcloud_kit::sync::session::FileState;
 use azul::{
-    callbacks::{PreviewOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn},
+    callbacks::{ButtonOnClickCallbackType, PreviewOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn},
     dom::{DomId, NodeId},
     prelude::*,
     str::String as AzString,
@@ -28,21 +32,220 @@ use azul::{
         PreviewEventKind, SidebarSurface,
     },
 };
-use azul_appkit::l10n::label;
+use azul_appkit::{drawer, l10n::label};
 
 use crate::{
-    actions::{self, Action, Toggle},
+    actions,
+    browse::Entry,
     follow, ids,
     jobs::PreviewContent,
-    model::{clamped_preview_size, Settings},
+    look,
+    model::{clamped_preview_size, PaneShows, PaneWhen, Settings},
+    pane::{self, By, Step, Under},
+    preview::{is_playable_audio, no_preview_reason, preview_kind},
     save_settings, sync_view, ui_panes, ui_view, with_state, DriveState, PreviewState,
 };
 
+// ==== The pane comes and goes ====
+
+/// Why the preview has only a sentence for a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotShown {
+    /// Its bytes are not where the preview would read them.
+    Synced(&'static str),
+    /// Nothing here draws such a file.
+    Kind(&'static str),
+}
+
+impl NotShown {
+    /// The key of the sentence.
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            NotShown::Synced(key) | NotShown::Kind(key) => key,
+        }
+    }
+
+    /// The word for scripts.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            NotShown::Synced(_) => "synced",
+            NotShown::Kind(_) => "none",
+        }
+    }
+}
+
+/// Why the preview cannot show the file.
+pub(crate) fn not_shown(s: &DriveState, entry: &Entry) -> Option<NotShown> {
+    // A synced file in the cloud only, or one that a plain drive's listing shows from its sync index.
+    let note = s.current_drive_id().and_then(|drive| {
+        let state = s.sync_view.store.file_state(&drive, &entry.key)?;
+        sync_view::preview_note(&state, sync_view::from_index(s, &drive, &entry.key))
+    });
+    note.map(NotShown::Synced).or_else(|| no_preview_reason(preview_kind(&entry.name)).filter(|_| !is_playable_audio(&entry.name)).map(NotShown::Kind))
+}
+
+/// The item that the pane is good for now: the one that is selected alone, if the pane has something to show of it.
+pub(crate) fn wanted(s: &DriveState) -> Option<String> {
+    let entry = s.single_selected().filter(|_| s.selection.len() == 1)?;
+    let is_good = match s.settings.pane_shows {
+        PaneShows::Preview => !entry.is_folder && not_shown(s, entry).is_none(),
+        PaneShows::Details => true,
+    };
+    is_good.then(|| entry.key.clone())
+}
+
+/// Whether the preview's own content is fetched: the pane is there, or it comes in a moment.
+pub(crate) fn loads(s: &DriveState) -> bool {
+    s.settings.pane_shows == PaneShows::Preview
+        && match s.settings.pane_when {
+            PaneWhen::Auto => s.has_room_for_pane() && (s.pane.is_there() || wanted(s).is_some()),
+            PaneWhen::Always => true,
+            PaneWhen::Off => false,
+        }
+}
+
+/// The switch of the View tab, and its key, for the preview or the details. What shows is turned off. What does not show comes: by itself
+/// from now on when there is something for it, else to stay.
+pub(crate) fn switch(s: &mut DriveState, what: PaneShows) {
+    if s.preview_shown() && s.settings.pane_shows == what {
+        s.settings.pane_when = PaneWhen::Off;
+        return;
+    }
+    s.settings.pane_shows = what;
+    let wanted = wanted(s);
+    s.settings.pane_when = if wanted.is_some() && s.has_room_for_pane() { PaneWhen::Auto } else { PaneWhen::Always };
+    s.pane.set(wanted.as_deref());
+}
+
+/// How long the pane waits after what the person does now, ms.
+fn wait_now(info: &CallbackInfo, s: &DriveState) -> u64 {
+    let by = if info.get_current_keyboard_state().current_virtual_keycode.is_some() {
+        By::Keys
+    } else {
+        let edge = s.window_width - s.preview_px();
+        let under_pane = info.get_cursor_relative_to_viewport().into_option().is_some_and(|at| at.x >= edge);
+        By::Click(if under_pane { Under::Pane } else { Under::Files })
+    };
+    let double_click = u64::from(info.get_system_style().input.double_click_time_ms).clamp(200, 900);
+    pane::wait_ms(s.view_layout(), s.phone, by, double_click)
+}
+
+/// The selection may have changed: the pane comes, goes or stays.
+pub(crate) fn come_and_go(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    if s.settings.pane_when != PaneWhen::Auto {
+        return;
+    }
+    let wanted = wanted(s);
+    if !s.pane.is_news(wanted.as_deref()) {
+        return;
+    }
+    let wait = wait_now(info, s);
+    match s.pane.wants(wanted.as_deref(), wait) {
+        Step::Stays => {}
+        Step::Changed => came_or_went(info, app, s),
+        Step::Waits(number) => {
+            let get_time = info.get_system_time_fn();
+            info.add_timer(
+                TimerId::unique(),
+                Timer::create(RefAny::new(Wait { app: app.clone(), number }), on_waited, get_time)
+                    .with_delay(Duration::System(SystemTimeDiff::from_millis(wait))),
+            );
+        }
+    }
+}
+
+/// What a wait carries.
+struct Wait {
+    app: RefAny,
+    number: u64,
+}
+
+/// A wait is over: the pane comes or goes, unless the selection changed again.
+extern "C" fn on_waited(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let mut info = info.callback_info;
+    let Some((mut handle, number)) = data.downcast_ref::<Wait>().map(|wait| (wait.app.clone(), wait.number)) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let app = handle.clone();
+    let Some(mut guard) = handle.downcast_mut::<DriveState>() else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let s = &mut *guard;
+    let wanted = wanted(s);
+    if s.settings.pane_when != PaneWhen::Auto || !s.pane.waited(number, wanted.as_deref()) {
+        return TimerCallbackReturn::terminate_unchanged();
+    }
+    came_or_went(&mut info, &app, s);
+    TimerCallbackReturn::terminate_and_refresh_dom()
+}
+
+/// The pane came, went or shows something else: the files have another width.
+pub(crate) fn came_or_went(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    if !s.quick_look {
+        s.clear_preview();
+    }
+    s.view_width = 0.0;
+    if s.phone {
+        s.view_scroll.1 = 0.0;
+    }
+    // The icons may have flowed into other rows: the item stays in view.
+    if let Some(key) = s.selection.focus().map(str::to_string) {
+        ui_view::reveal_item(info, s, &key);
+    }
+    actions::load_preview(info, app, s);
+    actions::print_panes(s);
+}
+
+/// Whether the handle stands at the edge: there is something to show, and no pane that shows it or is about to.
+pub(crate) fn has_handle(s: &DriveState) -> bool {
+    let is_away = match s.settings.pane_when {
+        PaneWhen::Auto => !s.has_room_for_pane() || s.pane.is_put_away(),
+        PaneWhen::Always => false,
+        PaneWhen::Off => true,
+    };
+    is_away && wanted(s).is_some()
+}
+
+/// The files with the handle at their edge that brings the pane back.
+pub(crate) fn with_handle(s: &DriveState, app: &RefAny, files: Dom) -> Dom {
+    if !has_handle(s) {
+        return files;
+    }
+    let (icon, place) = if s.phone {
+        ("expand_less", "left: 50%; margin-left: -36px; bottom: 0px; width: 72px; height: 28px; border-radius: 14px 14px 0px 0px;")
+    } else {
+        ("chevron_left", "right: 0px; top: 50%; margin-top: -32px; width: 18px; height: 64px; border-radius: 9px 0px 0px 9px;")
+    };
+    let handle = Dom::create_div()
+        .with_css(format!("position: absolute; z-index: 4; {place} {}", look::PANE_HANDLE))
+        .with_child(Dom::create_icon(AzString::from(icon)).with_css("font-size: 18px;"))
+        .with_callback(EventFilter::Hover(HoverEventFilter::Click), app.clone(), on_handle)
+        .with_id(ids::PREVIEW_HANDLE)
+        .with_accessibility_name(label("azdrive-preview-show"));
+    Dom::create_div()
+        .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; min-height: 0px;")
+        .with_child(files)
+        .with_child(handle)
+}
+
+extern "C" fn on_handle(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    info.stop_propagation();
+    with_state(&mut data, &mut info, |info, app, s| {
+        let when = if s.has_room_for_pane() { PaneWhen::Auto } else { PaneWhen::Always };
+        actions::set_pane_when(info, app, s, when);
+    })
+}
+
+/// The cross of the pane.
+extern "C" fn on_close(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |info, app, s| actions::set_pane_when(info, app, s, PaneWhen::Off))
+}
+
 // ==== The widget ====
 
-/// The preview for the window now (open or closed: the user's View tab says).
+/// The preview for the window now, there or away.
 pub(crate) fn preview(s: &DriveState, app: &RefAny, dark: bool) -> Preview {
-    let details = s.settings.details_pane && !s.settings.preview_pane;
+    let details = s.settings.pane_shows == PaneShows::Details;
     let pane = if details {
         ui_view::on_page(ui_panes::details_pane(s))
     } else {
@@ -62,6 +265,7 @@ pub(crate) fn preview(s: &DriveState, app: &RefAny, dark: bool) -> Preview {
         })
         .with_form(s.form)
         .with_surface(SidebarSurface::Theme)
+        .with_header_end(drawer::close_button("azdrive-preview-close", app.clone(), on_close as ButtonOnClickCallbackType, s.phone).with_id(ids::PREVIEW_CLOSE))
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
     if !details {
         // What there is to say about the item: behind the (?), never in the pane.
@@ -154,7 +358,7 @@ pub(crate) fn follow_scroll(
     offset: f32,
     settled: bool,
 ) {
-    if !follow::follows_scroll(s.phone) || ui_view::uses_icon_grid(s) {
+    if !s.follows_scroll() || ui_view::uses_icon_grid(s) {
         return;
     }
     let top = top_key(s);
@@ -163,6 +367,8 @@ pub(crate) fn follow_scroll(
     let step = s.follow.scrolled(offset, top.as_deref(), &selected);
     if let follow::Step::Select(key) = step {
         s.selection.click(&key);
+        let wanted = wanted(s);
+        s.pane.moves_to(&key, wanted.as_deref());
         s.type_ahead.clear();
         s.print_selection();
         println!("AZDRIVE_FOLLOW {key} {offset:.0}");
@@ -170,7 +376,7 @@ pub(crate) fn follow_scroll(
         ui_view::redraw_rows(info);
     }
     if follow::load_due(settled) {
-        actions::request_preview(info, app, s);
+        actions::load_preview(info, app, s);
     }
 }
 
@@ -179,7 +385,7 @@ pub(crate) fn follow_scroll(
 /// [`follow::WATCH_MS`] ms and lets the selection and the preview follow its top edge; it ends itself
 /// when the list has rested. One timer at a time.
 pub(crate) fn start_watch(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    if !follow::follows_scroll(s.phone) || ui_view::uses_icon_grid(s) {
+    if !s.follows_scroll() || ui_view::uses_icon_grid(s) {
         return;
     }
     if !s.follow.start_watch(s.view_scroll.0) {
@@ -248,36 +454,41 @@ pub(crate) fn keep_size(settings: &mut Settings, bottom: bool, size: f32) {
     }
 }
 
-/// The View tab's switch that closes the pane now: the preview pane's, else the details pane's (the two share the
-/// pane); `None` while the pane is closed.
+/// A sheet that is let go lower than this was swiped away, px: the widget's lowest open height is 212.
+const SWIPED_AWAY_PX: f32 = 110.0;
+
+/// Whether the sheet of a phone was swiped away, and not only made smaller.
 #[must_use]
-pub(crate) fn collapse_toggle(settings: &Settings) -> Option<Toggle> {
-    if settings.preview_pane {
-        Some(Toggle::PreviewPane)
-    } else if settings.details_pane {
-        Some(Toggle::DetailsPane)
-    } else {
-        None
+pub(crate) fn is_swiped_away(when: PaneWhen, bottom: bool, size: f32) -> bool {
+    match when {
+        PaneWhen::Auto => bottom && size <= SWIPED_AWAY_PX,
+        PaneWhen::Always | PaneWhen::Off => false,
     }
 }
 
-/// The pane is dragged (its size now), or let go (where it stays), or its foot row "Collapse" is clicked (the pane closes as the
-/// View tab's switch for it does).
+/// The pane is dragged (its size now), or let go (where it stays), or its foot row "Collapse" is clicked, which is its cross once more.
 extern "C" fn on_preview(mut data: RefAny, mut info: CallbackInfo, event: PreviewEvent) -> Update {
     let bottom = event.dock == PreviewDock::Bottom;
     match event.kind {
-        PreviewEventKind::Collapsed => with_state(&mut data, &mut info, |info, app, s| {
-            if let Some(which) = collapse_toggle(&s.settings) {
-                actions::run_action(info, app, s, Action::Toggle(which));
-            }
-        }),
+        PreviewEventKind::Collapsed => on_close(data, info),
         PreviewEventKind::Resized => {
             if let Some(mut s) = data.downcast_mut::<DriveState>() {
+                let before = s.settings.preview_height;
+                s.pane.dragged(before);
                 keep_size(&mut s.settings, bottom, event.size);
             }
             Update::DoNothing
         }
         PreviewEventKind::Settled => with_state(&mut data, &mut info, |info, app, s| {
+            let before = s.pane.drag_ended();
+            if is_swiped_away(s.settings.pane_when, bottom, event.size) {
+                if let Some(height) = before {
+                    s.settings.preview_height = height;
+                }
+                s.pane.put_away();
+                came_or_went(info, app, s);
+                return;
+            }
             keep_size(&mut s.settings, bottom, event.size);
             save_settings(info, app, s);
         }),

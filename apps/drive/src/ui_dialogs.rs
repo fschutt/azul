@@ -34,7 +34,7 @@ use crate::{
     browse,
     fileops::{ConflictChoice, JobState},
     ids,
-    model::{StartPlace, ViewLayout},
+    model::{PaneShows, PaneWhen, StartPlace, ViewLayout},
     save_settings, with_state, DriveState, Popup, PropertiesState,
 };
 
@@ -1307,18 +1307,14 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                         Toggle::NavigationPane,
                         s.settings.navigation_pane(),
                     ),
-                    setting_check(
+                    pane_choice(
                         app,
                         "azdrive-options-preview-pane",
-                        Toggle::PreviewPane,
-                        s.settings.preview_pane,
+                        &PaneWhen::ALL.map(PaneWhen::label),
+                        PaneWhen::ALL.iter().position(|when| *when == s.settings.pane_when),
+                        on_pane_when,
                     ),
-                    setting_check(
-                        app,
-                        "azdrive-options-details-pane",
-                        Toggle::DetailsPane,
-                        s.settings.details_pane,
-                    ),
+                    pane_choice(app, "azdrive-options-pane-shows", &["azdrive-preview-title", "azdrive-pane-details"], PANE_SHOWS.iter().position(|what| *what == s.settings.pane_shows), on_pane_shows),
                 ]),
             ),
         ],
@@ -1594,6 +1590,35 @@ extern "C" fn on_default_layout(mut data: RefAny, mut info: CallbackInfo, index:
     with_state(&mut data, &mut info, |info, app, s| {
         if let Some(layout) = ViewLayout::ALL.get(index) {
             actions::set_layout(info, app, s, *layout);
+        }
+    })
+}
+
+/// What the pane beside the files can show, in the order of the drop-down.
+const PANE_SHOWS: [PaneShows; 2] = [PaneShows::Preview, PaneShows::Details];
+
+/// A setting with its name and its choices in a drop-down.
+fn pane_choice(app: &RefAny, name: &str, choices: &[&str], chosen: Option<usize>, on_choice: DropDownOnChoiceChangeCallbackType) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; padding: 4px 0px;")
+        .with_child(Dom::create_span_with_text(l10n::label(name)).with_css("min-width: 130px;"))
+        .with_child(DropDown::create(l10n::labels(choices)).with_selected(chosen.unwrap_or_default()).with_accessibility_name(l10n::label(name)).with_on_choice_change(app.clone(), on_choice).dom())
+}
+
+extern "C" fn on_pane_when(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+    with_state(&mut data, &mut info, |info, app, s| {
+        if let Some(when) = PaneWhen::ALL.get(index) {
+            crate::actions::set_pane_when(info, app, s, *when);
+        }
+    })
+}
+
+extern "C" fn on_pane_shows(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+    with_state(&mut data, &mut info, |info, app, s| {
+        if let Some(what) = PANE_SHOWS.get(index) {
+            s.settings.pane_shows = *what;
+            let when = s.settings.pane_when;
+            crate::actions::set_pane_when(info, app, s, when);
         }
     })
 }

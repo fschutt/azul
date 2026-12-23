@@ -488,6 +488,9 @@ pub fn backstage_page(name: &str) -> AzString {
 pub const PREVIEW_PANE: AzString = AzString::from_const_str("__azdrive_preview_pane");
 /// A phone's preview pane as a virtual view of its own (it draws the item at the list's top edge).
 pub const PREVIEW_VIEW: AzString = AzString::from_const_str("__azdrive_preview_view");
+/// The pane's cross, and the handle at the edge that brings it back.
+pub const PREVIEW_CLOSE: AzString = AzString::from_const_str("__azdrive_preview_close");
+pub const PREVIEW_HANDLE: AzString = AzString::from_const_str("__azdrive_preview_handle");
 /// Under the preview: the item's name, kind, what it is, Open and Copy link.
 pub const PREVIEW_INFO: AzString = AzString::from_const_str("__azdrive_preview_info");
 pub const PREVIEW_TEXT: AzString = AzString::from_const_str("__azdrive_preview_text");

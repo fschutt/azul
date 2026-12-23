@@ -71,7 +71,7 @@ pub(crate) fn frame(s: &DriveState, app: &RefAny, look: &Look) -> Dom {
     let pages = s.backstage_shown();
     let body = match pages {
         Some(page) => ui_dialogs::backstage(s, app, page, s.phone),
-        None => ui_view::content(s, app, s.content_size(look.window)),
+        None => ui_preview::with_handle(s, app, ui_view::content(s, app, s.content_size(look.window))),
     };
     let preview = ui_preview::preview(s, app, look.dark);
     let mut frame = AppFrame::create(header, body)

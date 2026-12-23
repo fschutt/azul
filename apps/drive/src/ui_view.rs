@@ -345,7 +345,7 @@ extern "C" fn on_background_click(mut data: RefAny, mut info: CallbackInfo) -> U
         if s.current_drive().is_some() && !s.selection.is_empty() {
             s.selection.clear();
             s.print_selection();
-            s.clear_preview();
+            actions::request_preview(info, app, s);
         }
         s.selected_drive = None;
         s.selected_pin = None;

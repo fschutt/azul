@@ -98,7 +98,7 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
     // A website is made inside the folder.
     if entry.is_folder {
         let at = rows.len() - 2;
-        rows.insert(at, row("azdrive-menu-new-website", "language", ItemAct::Do(Action::NewWebsite(NewIn::SelectedFolder)), false));
+        rows.insert(at, row("azdrive-menu-new-template", "dashboard_customize", ItemAct::Do(Action::NewWebsite(NewIn::SelectedFolder)), false));
     }
     // A folder of this computer can be made a page, before Properties and Delete.
     if entry.is_folder && !cloud {

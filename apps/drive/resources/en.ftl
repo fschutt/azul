@@ -499,7 +499,12 @@ azdrive-quick-access = Quick access
 azdrive-options-panes = Panes
 azdrive-options-navigation-pane = Navigation pane
 azdrive-options-preview-pane = Preview pane
-azdrive-options-details-pane = Details pane
+azdrive-options-pane-shows = Shows
+azdrive-pane-auto = Automatic
+azdrive-pane-always = Always
+azdrive-pane-off = Off
+azdrive-preview-show = Show preview
+azdrive-preview-close = Close preview
 azdrive-options-s3-at = s3://{ $bucket } at { $endpoint }
 azdrive-options-redeem-voucher = Redeem voucher
 azdrive-options-restore = Restore as of…
@@ -2888,8 +2893,9 @@ azdrive-forge-open-failed = Could not open it: { $why }
 azdrive-forge-no-local-file = This clone has no file { $path }.
 
 # New website, Package as website, /deploy (new_website.rs, page_deploy.rs)
-azdrive-menu-new-website = New website
-azdrive-ribbon-new-website = New website
+azdrive-menu-new-template = New from template
+azdrive-menu-more-templates = More templates…
+azdrive-website-title-of = New { $name } website in “{ $place }”
 azdrive-website-title = New website in “{ $place }”
 azdrive-website-search = Search
 azdrive-website-group-websites = Websites

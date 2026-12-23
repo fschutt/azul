@@ -47,19 +47,14 @@ fn the_dragged_size_is_kept_for_its_dock_and_capped() {
     assert_eq!(settings.preview_height, PREVIEW_SIZE_MAX);
 }
 
-/// The foot row "Collapse" turns off the pane that shows: the preview pane, else the details pane; with no pane there is nothing
-/// to turn off.
+/// A sheet that comes by itself is swiped away when it is let go near the foot. One that always stays is only made smaller, and a pane at the
+/// right has a cross.
 #[test]
-fn collapse_turns_off_the_pane_that_shows() {
-    let mut settings = Settings::default();
-    settings.preview_pane = true;
-    settings.details_pane = false;
-    assert_eq!(collapse_toggle(&settings), Some(Toggle::PreviewPane));
-    settings.preview_pane = false;
-    settings.details_pane = true;
-    assert_eq!(collapse_toggle(&settings), Some(Toggle::DetailsPane));
-    settings.details_pane = false;
-    assert_eq!(collapse_toggle(&settings), None);
+fn a_sheet_is_swiped_away_near_the_foot() {
+    assert!(is_swiped_away(PaneWhen::Auto, true, 48.0));
+    assert!(!is_swiped_away(PaneWhen::Auto, true, 212.0));
+    assert!(!is_swiped_away(PaneWhen::Always, true, 48.0));
+    assert!(!is_swiped_away(PaneWhen::Auto, false, 48.0));
 }
 
 /// A text file whose preview shows only its start says so in the banner (a plain remark), with how big

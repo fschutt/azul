@@ -22,6 +22,7 @@ use azul::{
     vec::StyledTextRunVec,
 };
 use azcloud_kit::azlin_contract::BucketOp;
+use azlin_sdt::starters::MadeWith;
 use azul_appkit::l10n::{label, t, Phrase, Text};
 use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, Drive, DriveError, LocalDrive, S3Drive};
 use azul_storage_azul::{azul_transport::AzulTransport};
@@ -35,10 +36,10 @@ use crate::{
     keys::{self, Command, Key, Mods, Step},
     l10n::drive_error_text,
     listing,
-    model::{self, GroupBy, ViewLayout},
-    new_website::NewIn,
+    model::{self, GroupBy, PaneShows, PaneWhen, ViewLayout},
+    new_website::{self, NewIn},
     open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn, transfer_actions,
-    ui_view,
+    ui_preview, ui_view,
     website_folder::{self, Offer},
     with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
     Renaming, Slot, TransferJob, UndoOp,
@@ -105,8 +106,11 @@ pub(crate) enum Action {
     Share,
     Email,
     Zip,
-    /// "New website": the window that makes the folder of one.
+    /// "More templates": the window with the whole list.
     NewWebsite(NewIn),
+    /// A template of the menu "New from template".
+    NewFromTemplate(NewIn, MadeWith),
+    TemplateMenu,
     /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
     PackageAsPage,
     /// The folder is a website: AzWorkspace opens its deploy form with it.
@@ -121,6 +125,9 @@ pub(crate) enum Action {
     Upload,
     // View
     Toggle(Toggle),
+    /// When the pane beside the files is there.
+    PaneWhen(PaneWhen),
+    PaneMenu,
     SetLayout(ViewLayout),
     SortMenu,
     SortBy(Column),
@@ -326,6 +333,8 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::Email
             | Action::Zip
             | Action::NewWebsite(_)
+            | Action::NewFromTemplate(..)
+            | Action::TemplateMenu
             | Action::PackageAsPage
             | Action::DeployToAzPages
             | Action::SendPage
@@ -365,6 +374,8 @@ pub(crate) fn refused_read_only(action: &Action) -> bool {
             | Action::Upload
             | Action::Zip
             | Action::NewWebsite(_)
+            | Action::NewFromTemplate(..)
+            | Action::TemplateMenu
             | Action::PackageAsPage
             | Action::DeployToAzPages
             | Action::SendPage
@@ -424,7 +435,8 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         Action::NewFolder | Action::NewItemMenu | Action::NewTextDocument
         | Action::NewEmptyFile | Action::Upload | Action::SelectAll
         | Action::InvertSelection => need_folder(),
-        Action::NewWebsite(into) => crate::new_website::place(s, *into).err().map(String::from),
+        Action::NewWebsite(into) | Action::NewFromTemplate(into, _) => new_website::place(s, *into).err().map(String::from),
+        Action::TemplateMenu => new_website::place(s, NewIn::OpenFolder).err().map(String::from),
         Action::SendPage => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
         Action::DeployToAzPages => need_folder().or_else(|| website_folder::why_not(s).map(|why| String::from(why.key()))),
         Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
@@ -608,6 +620,8 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Properties => show_properties(info, app, s),
         Action::Open | Action::Edit => open_selected(info, app, s),
         Action::OpenMenu => open_menu_below(info, open_items(app)),
+        Action::PaneMenu => open_menu_below(info, pane_items(app, s)),
+        Action::PaneWhen(when) => set_pane_when(info, app, s, when),
         Action::SelectAll => select_all(info, app, s),
         Action::SelectNone => {
             s.selection.clear();
@@ -630,7 +644,9 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Versions => {}
         Action::Email => email_selected(s),
         Action::Zip => zip_selected(info, app, s),
-        Action::NewWebsite(into) => crate::new_website::open(s, into),
+        Action::NewWebsite(into) => new_website::open(s, into, None),
+        Action::NewFromTemplate(into, with) => new_website::open(s, into, Some(with)),
+        Action::TemplateMenu => open_menu_below(info, template_items(app, s, NewIn::OpenFolder)),
         Action::PackageAsPage => package_as_page(info, app, s, false, ""),
         Action::DeployToAzPages => website_folder::deploy(info, app, s),
         Action::SendPage => crate::page_send::open_form(info, app, s),
@@ -1851,6 +1867,7 @@ pub(crate) fn click_item(
     }
     s.type_ahead.clear();
     s.print_selection();
+    s.pane.chosen();
     request_preview(info, app, s);
 }
 
@@ -3332,6 +3349,12 @@ pub(crate) fn open_properties(
 /// and the details pane's metadata of a cloud file.
 pub(crate) fn request_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     website_folder::see_selected(info, app, s);
+    ui_preview::come_and_go(info, app, s);
+    load_preview(info, app, s);
+}
+
+/// What the pane shows of its item is fetched.
+pub(crate) fn load_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     let Some(entry) = s.preview_subject().cloned() else {
         s.clear_preview();
         return;
@@ -3343,14 +3366,14 @@ pub(crate) fn request_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
     let local = s
         .current_drive_id()
         .is_some_and(|id| s.is_local_drive(&id));
-    if s.settings.details_pane && entry.is_folder && local {
+    let details = s.settings.pane_shows == PaneShows::Details && s.settings.pane_when != PaneWhen::Off;
+    if details && entry.is_folder && local {
         // The details pane says how many items the folder holds: one cheap count.
         if let Some(index) = s.current_drive() {
             crate::request_counts(info, app, s, index, vec![entry.key.clone()]);
         }
     }
-    if s.settings.details_pane && !entry.is_folder && !local && !s.metadata.contains_key(&entry.key)
-    {
+    if details && !entry.is_folder && !local && !s.metadata.contains_key(&entry.key) {
         if let Some(drive) = open_current(s) {
             spawn(
                 info,
@@ -3364,7 +3387,7 @@ pub(crate) fn request_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
         }
     }
     // Quick Look shows the preview too, with the preview pane closed.
-    if !s.settings.preview_pane && !s.quick_look {
+    if !ui_preview::loads(s) && !s.quick_look {
         return;
     }
     if s.preview.as_ref().is_some_and(|p| p.key == entry.key) {
@@ -3377,30 +3400,15 @@ pub(crate) fn request_preview(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
         });
         return;
     }
-    // A synced file in the cloud only (or one a plain drive's listing shows from its sync
-    // index) previews as a sentence: its bytes are not where the preview would read them.
-    if let Some(note) = s.current_drive_id().and_then(|drive| {
-        let state = s.sync_view.store.file_state(&drive, &entry.key)?;
-        let from_index = crate::sync_view::from_index(s, &drive, &entry.key);
-        crate::sync_view::preview_note(&state, from_index)
-    }) {
-        println!("AZDRIVE_PREVIEW synced {}", entry.key);
+    if let Some(why) = ui_preview::not_shown(s, &entry) {
+        println!("AZDRIVE_PREVIEW {} {}", why.word(), entry.key);
         s.preview = Some(PreviewState {
             key: entry.key.clone(),
-            content: Some(PreviewContent::Message(Text::key(note))),
+            content: Some(PreviewContent::Message(Text::key(why.key()))),
         });
         return;
     }
     let kind = preview::preview_kind(&entry.name);
-    let playable = preview::is_playable_audio(&entry.name);
-    if let Some(reason) = preview::no_preview_reason(kind).filter(|_| !playable) {
-        println!("AZDRIVE_PREVIEW none {}", entry.key);
-        s.preview = Some(PreviewState {
-            key: entry.key.clone(),
-            content: Some(PreviewContent::Message(Text::key(reason))),
-        });
-        return;
-    }
     let Some(drive_id) = s.current_drive_id() else {
         return;
     };
@@ -3844,24 +3852,39 @@ pub(crate) fn sort_by(
     save_settings(info, app, s);
 }
 
-/// A View setting on or off. The preview pane and the details pane share the
-/// window's right side, as in Explorer: turning one on turns the other off.
+/// When the pane beside the files is there, from now on.
+pub(crate) fn set_pane_when(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, when: PaneWhen) {
+    s.settings.pane_when = when;
+    s.pane.chosen();
+    let wanted = ui_preview::wanted(s);
+    s.pane.set(wanted.as_deref());
+    pane_changed(info, app, s);
+    save_settings(info, app, s);
+}
+
+/// The pane shows something else, or is there at other times.
+fn pane_changed(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    ui_preview::came_or_went(info, app, s);
+}
+
+/// For scripts: which panes show.
+pub(crate) fn print_panes(s: &DriveState) {
+    let shown = |what| s.preview_shown() && s.settings.pane_shows == what;
+    let when = match s.settings.pane_when {
+        PaneWhen::Auto => "auto",
+        PaneWhen::Always => "always",
+        PaneWhen::Off => "off",
+    };
+    println!("AZDRIVE_PANES {} {} {} {when}", s.settings.navigation_pane(), shown(PaneShows::Preview), shown(PaneShows::Details));
+}
+
+/// A View setting on or off. The preview and the details share the window's right side, as in Explorer.
 fn toggle(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, which: Toggle) {
     let settings = &mut s.settings;
     match which {
         Toggle::NavigationPane => settings.toggle_navigation_pane(),
-        Toggle::PreviewPane => {
-            settings.preview_pane = !settings.preview_pane;
-            if settings.preview_pane {
-                settings.details_pane = false;
-            }
-        }
-        Toggle::DetailsPane => {
-            settings.details_pane = !settings.details_pane;
-            if settings.details_pane {
-                settings.preview_pane = false;
-            }
-        }
+        Toggle::PreviewPane => ui_preview::switch(s, PaneShows::Preview),
+        Toggle::DetailsPane => ui_preview::switch(s, PaneShows::Details),
         Toggle::ItemCheckboxes => settings.item_checkboxes = !settings.item_checkboxes,
         Toggle::Extensions => settings.show_extensions = !settings.show_extensions,
         Toggle::HiddenItems => settings.show_hidden = !settings.show_hidden,
@@ -3872,10 +3895,6 @@ fn toggle(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, which: Togg
         }
         Toggle::IndexCloudFiles => settings.index_cloud_files = !settings.index_cloud_files,
     }
-    println!(
-        "AZDRIVE_PANES {} {} {}",
-        s.settings.navigation_pane(), s.settings.preview_pane, s.settings.details_pane
-    );
     match which {
         Toggle::HiddenItems => {
             let keys = s.visible_keys();
@@ -3892,10 +3911,7 @@ fn toggle(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, which: Togg
             s.counts_asked.clear();
             request_view_work(info, app, s);
         }
-        Toggle::PreviewPane | Toggle::DetailsPane => {
-            s.clear_preview();
-            request_preview(info, app, s);
-        }
+        Toggle::PreviewPane | Toggle::DetailsPane => pane_changed(info, app, s),
         Toggle::IndexCloudFiles => {
             println!("AZDRIVE_INDEX_CLOUD_FILES {}", s.settings.index_cloud_files);
             // The open drive's index reads (or forgets) its files in the cloud now.
@@ -3937,15 +3953,31 @@ fn delete_items(app: &RefAny, s: &DriveState) -> Vec<MenuItem> {
     ]
 }
 
-/// New: a folder, a website, a text document, an empty file.
+/// The templates that are used most, and the way to the whole list.
+fn template_items(app: &RefAny, s: &DriveState, into: NewIn) -> Vec<MenuItem> {
+    let disabled = why_not(s, &Action::NewWebsite(into)).is_some();
+    let mut items: Vec<MenuItem> = new_website::MOST_USED
+        .into_iter()
+        .filter_map(new_website::starter_of)
+        .map(|starter| menu_item_of(app, AzString::from(starter.name), Action::NewFromTemplate(into, starter.with), disabled))
+        .collect();
+    items.push(MenuItem::Separator);
+    items.push(menu_item(app, "azdrive-menu-more-templates", Action::NewWebsite(into), disabled));
+    items
+}
+
+/// New: a folder, a text document, an empty file.
 fn new_items(app: &RefAny) -> Vec<MenuItem> {
     vec![
         menu_item(app, "azdrive-menu-new-folder", Action::NewFolder, false),
-        menu_item(app, "azdrive-menu-new-website", Action::NewWebsite(NewIn::OpenFolder), false),
-        MenuItem::Separator,
         menu_item(app, "azdrive-menu-new-text", Action::NewTextDocument, false),
         menu_item(app, "azdrive-menu-new-empty", Action::NewEmptyFile, false),
     ]
+}
+
+/// When the pane beside the files is there.
+fn pane_items(app: &RefAny, s: &DriveState) -> Vec<MenuItem> {
+    PaneWhen::ALL.into_iter().map(|when| check_item(app, when.label(), Action::PaneWhen(when), s.settings.pane_when == when)).collect()
 }
 
 /// Open's choices.
@@ -4103,7 +4135,7 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
             item("azdrive-menu-zip", Action::Zip),
         ]);
         if one_folder {
-            items.push(item("azdrive-menu-new-website", Action::NewWebsite(NewIn::SelectedFolder)));
+            items.push(submenu("azdrive-menu-new-template", template_items(app, s, NewIn::SelectedFolder)));
             let deploy = || {
                 let disabled = why_not(s, &Action::DeployToAzPages).is_some();
                 menu_item_of(app, AzString::from(website_folder::deploy_label(s)), Action::DeployToAzPages, disabled)
@@ -4176,10 +4208,10 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
                 "azdrive-menu-new",
                 vec![
                     item("azdrive-menu-new-folder", Action::NewFolder),
-                    item("azdrive-menu-new-website", Action::NewWebsite(NewIn::OpenFolder)),
                     item("azdrive-menu-new-text", Action::NewTextDocument),
                 ],
             ),
+            submenu("azdrive-menu-new-template", template_items(app, s, NewIn::OpenFolder)),
             MenuItem::Separator,
             item("azdrive-menu-properties", Action::Properties),
         ]);

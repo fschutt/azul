@@ -63,10 +63,9 @@ use azul_appkit::{
 
 use crate::{
     actions::{self, action_ref, on_action, why_not, Action, ActionRef, Toggle},
-    new_website::NewIn,
     browse::Place,
     ids,
-    model::ViewLayout,
+    model::{PaneShows, ViewLayout},
     sync_view::SyncAction,
     ui_location, with_state, DriveState,
 };
@@ -334,13 +333,7 @@ fn home_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                     "azdrive-ribbon-new-folder",
                     Action::NewFolder,
                 )),
-                large(button(
-                    s,
-                    app,
-                    "language",
-                    "azdrive-ribbon-new-website",
-                    Action::NewWebsite(NewIn::OpenFolder),
-                )),
+                large(menu_button(s, app, "dashboard_customize", "azdrive-menu-new-template", Action::TemplateMenu)),
                 small(menu_button(
                     s,
                     app,
@@ -517,20 +510,12 @@ fn view_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
                     Toggle::NavigationPane,
                     settings.navigation_pane(),
                 )),
-                small(toggle_button(
-                    app,
-                    "preview",
-                    "azdrive-ribbon-preview-pane",
-                    Toggle::PreviewPane,
-                    settings.preview_pane,
-                )),
-                small(toggle_button(
-                    app,
-                    "view_sidebar",
-                    "azdrive-ribbon-details-pane",
-                    Toggle::DetailsPane,
-                    settings.details_pane,
-                )),
+                // Its face shows it or turns it off, its arrow has the three times it can be there.
+                small(
+                    toggle_button(app, "preview", "azdrive-ribbon-preview-pane", Toggle::PreviewPane, s.preview_shown() && settings.pane_shows == PaneShows::Preview)
+                        .with_on_arrow_click(action_ref(app, Action::PaneMenu), on_action as ButtonOnClickCallbackType),
+                ),
+                small(toggle_button(app, "view_sidebar", "azdrive-ribbon-details-pane", Toggle::DetailsPane, s.preview_shown() && settings.pane_shows == PaneShows::Details)),
             ],
         ))
         .with_group(group(

@@ -80,7 +80,7 @@ pub(crate) fn preview_pane(s: &DriveState, app: &RefAny, _dark: bool) -> Dom {
     let subject = s.preview_subject();
     // On a phone the row changes with every row the list scrolls past: the pane keeps the picture
     // it had until the settled row's own content is in, instead of flashing a loading notice.
-    let keep = s.preview.as_ref().filter(|_| crate::follow::follows_scroll(s.phone));
+    let keep = s.preview.as_ref().filter(|_| s.follows_scroll());
     let current = s
         .preview
         .as_ref()
