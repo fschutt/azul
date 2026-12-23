@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     io::Write as _,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Where a device keeps its own copy of a document. It holds what the person wrote and nobody else has yet, so it
@@ -18,6 +18,12 @@ pub trait Files: Send {
     ///
     /// The old one is still there.
     fn save(&mut self, name: &str, bytes: &[u8]) -> std::io::Result<()>;
+    /// The copy is damaged: it goes beside as it is, and this one is empty.
+    ///
+    /// # Errors
+    ///
+    /// It stays where it is.
+    fn put_aside(&mut self) -> std::io::Result<()>;
 }
 
 /// How often a file goes to the disk itself, and not only to the system.
@@ -62,5 +68,13 @@ impl Files for Folder {
         }
         drop(file);
         std::fs::rename(&new, self.at.join(name))
+    }
+
+    fn put_aside(&mut self) -> std::io::Result<()> {
+        let name = self.at.file_name().unwrap_or_default().to_string_lossy();
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        std::fs::rename(&self.at, self.at.with_file_name(format!("{name}-damaged-{now}")))?;
+        self.synced.clear();
+        azul_storage::durable::create_private_dirs(&self.at)
     }
 }

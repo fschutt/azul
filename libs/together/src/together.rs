@@ -10,7 +10,7 @@ use std::{
 };
 
 use azlin_doc_sync::{
-    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Pace, Peers, Person, Replica, Rights, Role,
+    Actor, Cursor, Device, Entry, Journal, LinkError, Links, Log, Message, Node, Pace, Peers, Person, Replica, Rights, Role,
     Session, Spot, Standing, Store,
 };
 use azlin_space_kit::{
@@ -595,7 +595,7 @@ impl Together {
     ///
     /// # Errors
     ///
-    /// The invitation is none, or the device's own copy cannot be read.
+    /// The invitation is none, or the device's own copy cannot be read and cannot be put aside.
     pub fn open(setup: Setup, name: &str, files: Box<dyn Files>) -> Result<Together, String> {
         let (jobs, inbox) = channel();
         let jobs = Jobs(jobs);
@@ -678,7 +678,12 @@ impl Together {
             }
         }
         if let Some(person) = out.person {
-            out.begin(person)?;
+            if let Err(why) = out.begin(person) {
+                // The document is in its folder, only the last steps of this person may be in the copy: it is kept, and nobody
+                // is shut out of the document by it.
+                out.files.put_aside().map_err(|e| format!("{why}; {e}"))?;
+                out.begin(person)?;
+            }
         }
         Ok(out)
     }

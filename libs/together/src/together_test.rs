@@ -401,3 +401,33 @@ fn a_link_that_was_stopped_is_stopped_also_when_the_document_is_closed_at_once()
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
+
+#[test]
+fn a_damaged_copy_is_kept_beside_and_shuts_nobody_out_of_the_document() {
+    let mut w = World::new();
+    let (anna, ben) = members(&w, SpaceRole::Editor);
+    let (a, b) = (w.add(on_drive(&anna), "a"), w.add(on_drive(&ben), "b"));
+    w.until("both are there", |w| !w.it(a).others().is_empty() && !w.it(b).others().is_empty());
+    w.type_in(b, 0, "one ").unwrap();
+    w.all_have("one ", &[a, b]);
+    w.until("it is in the log", |w| w.it(b).document().unwrap().is_saved());
+    w.sites[b].it = None;
+    for handle in w.wires.iter().map(|x| x.0).collect::<Vec<_>>() {
+        w.cut(handle);
+    }
+    let steps = w.own("b").join(FILE_STEPS);
+    let whole = std::fs::read(&steps).unwrap();
+    std::fs::write(&steps, &whole[..whole.len() / 2]).unwrap();
+    let files = Folder::new(&w.own("b")).unwrap();
+    let again = Together::open(on_drive(&ben), "b", Box::new(files)).unwrap();
+    w.sites[b] = Site { it: Some(again), up: true, ..w.sites[b] };
+    let node = hex(&w.sites[b].node);
+    w.it(b).ready(Place { node, relay: None });
+    w.all_have("one ", &[a, b]);
+    w.type_in(b, 4, "two ").unwrap();
+    w.all_have("one two ", &[a, b]);
+    let beside = std::fs::read_dir(w.own.path()).unwrap().map(|e| e.unwrap().path());
+    let beside: Vec<PathBuf> = beside.filter(|p| p.to_string_lossy().contains("b-damaged-")).collect();
+    assert_eq!(beside.len(), 1);
+    assert_eq!(std::fs::read(beside[0].join(FILE_STEPS)).unwrap().len(), whole.len() / 2, "it is kept as it was");
+}

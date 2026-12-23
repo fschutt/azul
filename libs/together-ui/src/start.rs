@@ -97,19 +97,20 @@ impl Starting {
                 How::Home(_) => String::from("own"),
                 How::Link(invite) => format!("own-{}", hex(&Document::number_of_link(&invite.secret).map_err(|e| e.to_string())?)),
             };
-            let left = left_by_others(&wish.own, &name).map_err(|e| format!("{}: {e}", wish.own.display()))?;
             let files = Folder::new(&wish.own.join(&name)).map_err(|e| e.to_string())?;
             let setup = match wish.how {
                 How::Home(home) => home.setup(),
                 How::Link(invite) => Setup::Invited { secret: invite.secret, places: invite.places, guest },
             };
             let live = Live::open(setup, &wish.name, Box::new(files), key, wish.relay)?;
+            // (Now: a damaged copy was put aside when it was opened.)
+            let left = left_by_others(&wish.own, &name).map_err(|e| format!("{}: {e}", wish.own.display()))?;
             LiveDoc::new(live, wish.doc, &wish.own.join("file"), left).map_err(|e| e.to_string())
         }))
     }
 }
 
-/// What this person wrote under earlier links to the document and nobody else has, the oldest first.
+/// What this person wrote under earlier links to the document, or into a copy that is damaged now, and nobody else has: the oldest first.
 fn left_by_others(folder: &Path, name: &str) -> std::io::Result<Vec<Left>> {
     let all = match std::fs::read_dir(folder) {
         Ok(all) => all.collect::<std::io::Result<Vec<_>>>()?,
