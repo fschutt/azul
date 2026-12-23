@@ -999,6 +999,8 @@ impl Ws {
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::signed_out(self);
+        // a check that goes on is stopped, and the tab starts over at the next sign-in
+        self.ci_ui = crate::ws_ci::CiUi::default();
         self.let_go();
         self.close_keyring();
     }

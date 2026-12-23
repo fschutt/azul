@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Read, Sources, Start};
+use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Read, Sources, Start, Stop};
 use azul::prelude::*;
 use azul_appkit::update::{read_json, write_json};
 use azworkspace_core::words::Words;
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ws::Ws,
-    ws_actions::{work_quietly, Act, Effect},
+    ws_actions::{Act, Effect},
     ws_jobs::{Next, WsJob},
     ws_nav::{Section, View},
 };
@@ -64,7 +64,7 @@ pub(crate) enum Shown {
     #[default]
     Nothing,
     Opening(PathBuf),
-    Repository { root: PathBuf, files: Vec<FileRow> },
+    Repository { root: PathBuf, files: Vec<FileRow>, more_files: usize },
     File(FileRow),
     /// It could not be opened, and why.
     Not(PathBuf, NotOpened),
@@ -81,17 +81,25 @@ pub(crate) enum Check {
     Failed(String),
 }
 
-/// The workflow that is open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The workflow that is open. A check that goes on is told to stop when it closes.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Flow {
     pub(crate) path: PathBuf,
+    /// The answer of an earlier check of the same file is not taken for this one: this is the mark of the one that belongs to it.
+    stop: Stop,
     pub(crate) check: Check,
     /// The job whose steps are shown, by its key.
     pub(crate) job: Option<String>,
 }
 
+impl Drop for Flow {
+    fn drop(&mut self) {
+        self.stop.set();
+    }
+}
+
 /// What the window knows of the tab.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct CiUi {
     pub(crate) last: Last,
     pub(crate) shown: Shown,
@@ -145,7 +153,7 @@ pub(crate) enum Job {
     /// Opens `path` and puts it on the list in the file `list`.
     Open { path: PathBuf, list: PathBuf },
     /// Says where the jobs of this workflow run.
-    Judge { path: PathBuf, sources: Sources },
+    Judge { path: PathBuf, sources: Sources, stop: Stop },
 }
 
 /// What the work found.
@@ -153,7 +161,7 @@ pub(crate) enum Job {
 pub(crate) enum Answer {
     Last(Vec<PathBuf>),
     Opened { path: PathBuf, opened: Opened, last: Vec<PathBuf>, kept: Kept },
-    Judged { path: PathBuf, judged: Judged },
+    Judged { path: PathBuf, stop: Stop, judged: Judged },
 }
 
 fn read_list(list: &Path) -> Vec<PathBuf> {
@@ -183,12 +191,13 @@ pub(crate) fn run(job: Job) -> Answer {
             let kept = if last == before { Kept::Yes } else { write_json(&list, &List { paths: last.clone() }).map_or_else(|error| Kept::No(error.to_string()), |()| Kept::Yes) };
             Answer::Opened { path, opened, last, kept }
         }
-        Job::Judge { path, sources } => Answer::Judged { judged: workflows_view::judge(&path, sources), path },
+        Job::Judge { path, sources, stop } => Answer::Judged { judged: workflows_view::judge(&path, sources, &stop), path, stop },
     }
 }
 
-fn job(ws: &mut Ws, job: Job, out: &mut Vec<Effect>) {
-    work_quietly(ws, WsJob::Ci(Box::new(job)), out);
+/// A look is no work the window counts: what waits for the end of the work (a server, an access that is taken away) does not wait for it.
+fn job(job: Job, out: &mut Vec<Effect>) {
+    out.push(Effect::Job(Box::new(WsJob::Ci(Box::new(job)))));
 }
 
 fn list_of(ws: &Ws) -> PathBuf {
@@ -203,13 +212,14 @@ fn open(ws: &mut Ws, path: PathBuf, out: &mut Vec<Effect>) {
     }
     ws.ci_ui.shown = Shown::Opening(path.clone());
     let list = list_of(ws);
-    job(ws, Job::Open { path, list }, out);
+    job(Job::Open { path, list }, out);
 }
 
 /// Opens the workflow at `path` and asks where its jobs run.
 fn open_flow(ws: &mut Ws, path: PathBuf) -> Job {
-    ws.ci_ui.flow = Some(Flow { path: path.clone(), check: Check::Going, job: None });
-    Job::Judge { path, sources: ws.services.backends.ci }
+    let stop = Stop::default();
+    ws.ci_ui.flow = Some(Flow { path: path.clone(), stop: stop.clone(), check: Check::Going, job: None });
+    Job::Judge { path, sources: ws.services.backends.ci, stop }
 }
 
 /// The tab was opened: the list is read once.
@@ -217,7 +227,7 @@ pub(crate) fn look_at_list(ws: &mut Ws, out: &mut Vec<Effect>) {
     if ws.view() == View::CiJobs && ws.ci_ui.last == Last::NotRead {
         ws.ci_ui.last = Last::Asked;
         let list = list_of(ws);
-        job(ws, Job::Last(list), out);
+        job(Job::Last(list), out);
     }
 }
 
@@ -238,7 +248,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: CiAct, out: &mut Vec<Effect>) {
         CiAct::Close => (ws.ci_ui.shown, ws.ci_ui.flow) = (Shown::Nothing, None),
         CiAct::OpenFlow(path) => {
             let next = open_flow(ws, path);
-            job(ws, next, out);
+            job(next, out);
         }
         CiAct::CloseFlow => ws.ci_ui.flow = None,
         CiAct::Job(key) => {
@@ -270,11 +280,11 @@ fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened) -> Next {
         Opened::Not(_) => None,
     };
     ws.ci_ui.shown = match opened {
-        Opened::Repository { root, files } => Shown::Repository { root, files },
+        Opened::Repository { root, files, more_files } => Shown::Repository { root, files, more_files },
         Opened::File(row) => Shown::File(row),
         Opened::Not(why) => Shown::Not(path, why),
     };
-    let job = ws.ci_ui.flow.take().and_then(|flow| flow.job);
+    let job = ws.ci_ui.flow.take().and_then(|mut flow| flow.job.take());
     let jobs = flow.map(|path| open_flow(ws, path)).map(|job| WsJob::Ci(Box::new(job))).into_iter().collect();
     if let Some(flow) = &mut ws.ci_ui.flow {
         flow.job = job;
@@ -282,9 +292,9 @@ fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened) -> Next {
     Next { jobs, ..Next::default() }
 }
 
-fn take_judged(ui: &mut CiUi, path: &Path, judged: Judged) {
-    // another workflow was opened while this one was looked at
-    let Some(flow) = ui.flow.as_mut().filter(|flow| flow.path == path) else { return };
+fn take_judged(ui: &mut CiUi, path: &Path, stop: &Stop, judged: Judged) {
+    // another workflow was opened while this one was looked at, or the same one again
+    let Some(flow) = ui.flow.as_mut().filter(|flow| flow.stop == *stop) else { return };
     flow.check = match judged.jobs {
         Jobs::Placed(places) => Check::Placed(places),
         Jobs::Broken => Check::Broken,
@@ -315,8 +325,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             take_opened(ws, path, opened)
         }
-        Answer::Judged { path, judged } => {
-            take_judged(&mut ws.ci_ui, &path, judged);
+        Answer::Judged { path, stop, judged } => {
+            take_judged(&mut ws.ci_ui, &path, &stop, judged);
             Next::default()
         }
     }

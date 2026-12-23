@@ -15,7 +15,7 @@
 //! code is 0 when every job passed, was unchanged or was left out on purpose, 1 when a job failed and 3 when a job could not run here.
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -863,25 +863,41 @@ pub fn exit_code(done: &[Done]) -> u8 {
     }
 }
 
+/// A job as the others wait for it.
+pub struct Waits<'a> {
+    pub id: &'a str,
+    pub needs: &'a [String],
+    pub always: bool,
+}
+
 /// What becomes of each job once the jobs it needs are counted: a job that needs one that is left out or blocked is left out.
 pub fn effective(entries: &[Entry]) -> Vec<Fate> {
-    let mut fates: Vec<Fate> = entries.iter().map(|e| e.fate.clone()).collect();
+    let waits: Vec<Waits<'_>> = entries.iter().map(|e| Waits { id: &e.id, needs: &e.needs, always: e.always }).collect();
+    settled(&waits, entries.iter().map(|e| e.fate.clone()).collect())
+}
+
+/// [`effective`] for the jobs `waits`, whose fates alone are `fates`.
+pub fn settled(waits: &[Waits<'_>], mut fates: Vec<Fate>) -> Vec<Fate> {
+    let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+    for (at, job) in waits.iter().enumerate() {
+        places.entry(job.id).or_insert(at);
+    }
     loop {
         let mut changed = false;
-        for at in 0..entries.len() {
+        for (at, job) in waits.iter().enumerate() {
             if fates[at] != Fate::Run {
                 continue;
             }
-            for need in &entries[at].needs {
-                let broken = match entries.iter().position(|e| e.id == *need) {
+            for need in job.needs {
+                let broken = match places.get(need.as_str()) {
                     None => {
                         fates[at] = Fate::Block(format!("it needs {need}, which is not in this run"));
                         changed = true;
                         break;
                     }
-                    Some(i) => match &fates[i] {
+                    Some(i) => match &fates[*i] {
                         Fate::Run => None,
-                        Fate::Skip(_) | Fate::Lane(_) | Fate::Block(_) if entries[at].always => None,
+                        Fate::Skip(_) | Fate::Lane(_) | Fate::Block(_) if job.always => None,
                         Fate::Skip(_) => Some((format!("it needs {need}, which was left out"), false)),
                         Fate::Lane(_) => Some((format!("it needs {need}, which was left out"), true)),
                         Fate::Block(_) => Some((format!("it needs {need}, which could not run"), false)),

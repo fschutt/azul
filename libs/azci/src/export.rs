@@ -76,6 +76,10 @@ pub(crate) type Flat<'a> = (&'a Step, usize, Scope);
 /// says it is left out). Each step has the inputs of the action it is in: the `with` of the step that uses it, else the defaults.
 pub(crate) fn flat<'a>(workflow: &'a Workflow, steps: &'a [Step], depth: usize, scope: &mut Scope, out: &mut Vec<Flat<'a>>) {
     for step in steps {
+        // over the limit already: whoever asked refuses the job, and actions in actions make no list of millions first
+        if out.len() > MOST_STEPS {
+            return;
+        }
         out.push((step, depth, scope.clone()));
         if let (What::Uses { action, .. }, Some(id)) = (&step.what, &step.id) {
             // a cache of GitHub is not kept here, so every restore is a miss

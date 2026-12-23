@@ -49,11 +49,19 @@ fn the_list_of_what_was_opened_last_is_read_at_the_next_start() {
 fn an_answer_for_a_workflow_that_is_not_open_any_more_is_dropped() {
     let mut ws = shown("ci-jobs");
     let (row, _) = ws.ci_ui.open().expect("a workflow");
-    let late = run(Job::Judge { path: row.path.clone(), sources: Sources::Kept });
+    let path = row.path.clone();
+    let late = || run(Job::Judge { path: path.clone(), sources: Sources::Kept, stop: Stop::default() });
+    // the same file, changed and opened again: the check of the older text ends last
+    let old = late();
+    std::fs::write(&path, "jobs: \"half").expect("the file");
+    press(&mut ws, Act::Ci(CiAct::Again));
+    assert_eq!(ws.ci_ui.flow.as_ref().expect("a workflow").check, Check::Broken);
+    let _next = apply(&mut ws, old);
+    assert_eq!(ws.ci_ui.flow.as_ref().expect("a workflow").check, Check::Broken);
+    let old = late();
     press(&mut ws, Act::Ci(CiAct::Close));
-    let before = ws.ci_ui.clone();
-    let next = apply(&mut ws, late);
-    assert_eq!((ws.ci_ui.clone(), next.jobs.len()), (before, 0));
+    let next = apply(&mut ws, old);
+    assert_eq!((&ws.ci_ui.shown, ws.ci_ui.flow.is_none(), next.jobs.len()), (&Shown::Nothing, true, 0));
 }
 
 #[test]
@@ -67,4 +75,20 @@ fn a_folder_or_a_workflow_file_that_is_dropped_is_opened() {
     let mut ws = window();
     press(&mut ws, Act::Ci(CiAct::Open(PathBuf::from("/no/such/ci.yml"))));
     assert_eq!((ws.view(), ws.ci_ui.shown.clone()), (View::CiJobs, Shown::Not(PathBuf::from("/no/such/ci.yml"), NotOpened::Gone)));
+}
+
+#[test]
+fn a_check_is_no_work_that_anything_waits_for_and_ends_with_its_workflow() {
+    let mut ws = shown("ci-jobs-last");
+    let Last::Known(paths) = ws.ci_ui.last.clone() else { panic!("a list") };
+    let mut out = Vec::new();
+    reduce(&mut ws, CiAct::Open(paths[0].clone()), &mut out);
+    let answer = run(Job::Open { path: paths[0].clone(), list: list_of(&ws) });
+    let next = crate::ws_jobs::answered(&mut ws, None, crate::ws_jobs::WsResult::Ci(Box::new(answer)));
+    assert_eq!((next.jobs.len(), ws.running), (1, 0), "the check that follows is not counted either");
+    let stop = ws.ci_ui.flow.as_ref().expect("a workflow").stop.clone();
+    assert!(!stop.is_set());
+    ws.lock();
+    assert!(stop.is_set());
+    assert_eq!(ws.ci_ui, CiUi::default(), "the next sign-in starts over");
 }

@@ -1368,7 +1368,7 @@ pub(crate) fn settle(ws: &mut Ws, result: WsResult) -> Next {
 /// The window after the answer of work that began in its turn `turn`: what was found for the workspace of another account is not put into
 /// this one, and the window is free when nothing runs any more.
 pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next {
-    // a save is no work the window shows, and neither is the monitor's or a look at the runs: only the other answers end a "running"
+    // a save is no work the window shows, and neither is the monitor's or a look at the runs or the CI jobs: only the other answers end a "running"
     let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
         || matches!(&result, WsResult::File(answer) if crate::ws_openfile::is_progress(answer) || crate::ws_openfile::is_quiet(answer))
         || matches!(&result, WsResult::Fleet(answer) if crate::ws_fleet::is_progress(answer))
@@ -1379,7 +1379,7 @@ pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next
         // the window went on without it already
         || matches!(&result, WsResult::Login(answer) if answer.stop.is_set())
         || matches!(&result, WsResult::Account(answer) if answer.is_stopped());
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::Monitor(_) | WsResult::Runs(_) | WsResult::Ci(_)) {
         ws.running = ws.running.saturating_sub(1);
     }
     let next = if turn.is_none_or(|turn| turn == ws.turn) {
@@ -1391,7 +1391,8 @@ pub(crate) fn answered(ws: &mut Ws, turn: Option<u64>, result: WsResult) -> Next
         }
         Next::nothing()
     };
-    ws.running += next.jobs.len();
+    // the same looks that are not taken off above
+    ws.running += next.jobs.iter().filter(|job| !matches!(job, WsJob::Ci(_))).count();
     ws.holds |= next.jobs.iter().any(|job| crate::ws_close::holds(job, None));
     if ws.running == 0 {
         ws.busy = None;

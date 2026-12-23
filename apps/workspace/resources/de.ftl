@@ -5019,6 +5019,11 @@ azworkspace-ci-own-machine-label = Auf eigenem Rechner: { $why }
 azworkspace-ci-nowhere-label = Kann nicht laufen: { $why }
 azworkspace-ci-left-condition-label = Ausgelassen: Bedingung nicht erfüllt
 azworkspace-ci-left-publishes-label = Ausgelassen: veröffentlicht etwas
+azworkspace-ci-left-needs-label = Ausgelassen: braucht { $job }
+azworkspace-ci-no-engine-label = Nicht auf diesem Rechner
+azworkspace-ci-not-known-label = Nicht bekannt: { $why }
+# $count: how many jobs, steps or files there are beside the ones in the list
+azworkspace-ci-more-label = { $count } weitere
 azworkspace-ci-system-unknown-label = ein System, das erst im Lauf feststeht
 azworkspace-ci-why-needs = braucht { $name }
 azworkspace-ci-why-no-tool = kein Werkzeug für { $name }

@@ -254,15 +254,25 @@ fn branch_of(repo: &Path, full: &str) -> Option<String> {
     (!other).then(|| branch.to_string())
 }
 
+/// The most bytes of the file that names the branch, and of the one that names the folder of a worktree.
+const LARGEST_HEAD: u64 = 4 << 10;
+
 /// The branch that a checkout is on, read from its files. `None` for a head that is on no branch.
 pub fn of_checkout(root: &Path) -> Option<RunRef> {
     let dot = root.join(".git");
     // a second worktree of a repository has a file there that names its folder
-    let folder = match fs::read_to_string(&dot) {
-        Ok(text) => root.join(text.trim().strip_prefix("gitdir:")?.trim()),
-        Err(_) => dot,
+    let folder = if dot.is_dir() {
+        dot
+    } else {
+        let text = crate::fsio::read_text_capped(&dot, LARGEST_HEAD).ok()?;
+        let named = text.trim().strip_prefix("gitdir:")?.trim();
+        // the folder of a repository is on this computer: Windows signs in at the host that such a name begins with
+        if named.starts_with("\\\\") || named.starts_with("//") {
+            return None;
+        }
+        root.join(named)
     };
-    let head = fs::read_to_string(folder.join("HEAD")).ok()?;
+    let head = crate::fsio::read_text_capped(&folder.join("HEAD"), LARGEST_HEAD).ok()?;
     RunRef::parse(head.trim().strip_prefix("ref: ")?).ok()
 }
 

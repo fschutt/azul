@@ -29,6 +29,10 @@ const DEEPEST_YAML: usize = 64;
 const MOST_JOBS: usize = 1_000;
 const MOST_EXPANDED: usize = 5_000;
 const MOST_STEPS: usize = 2_000;
+/// What the jobs of a file weigh with every cell of their matrices ([`weight`]), called files included: each cell has a copy of its own.
+const MOST_WEIGHT: usize = 2_000_000;
+/// How often the jobs of a file wait for one another, every cell counted.
+const MOST_NEEDS: usize = 1_000_000;
 /// GitHub's own limit for the cells of one matrix.
 pub const MOST_CELLS: usize = 256;
 const DEEPEST_ACTION: usize = 5;
@@ -314,6 +318,8 @@ pub struct Workflow {
     /// What the file was read for: the event and, for a dispatch, every input with the value it has (given, or the default
     /// of the file). Empty when the reader was told nothing about the run.
     pub facts: Context,
+    /// What its jobs weigh with every cell, against [`MOST_WEIGHT`].
+    pub weight: usize,
 }
 
 /// What the reader is given besides the text.
@@ -1079,6 +1085,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     };
     out.events = events_of(&yaml);
 
+    let weight_of_env = workflow_env_yaml.map_or(0, weight);
     // a job can read the ref through a variable of the whole file
     let env_speaks = holds_the_ref(workflow_env_yaml);
     // (key, needs as written) for each expanded job
@@ -1109,7 +1116,12 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             reader.note(format!("job {key}: the matrix has no cells"));
         }
         let needed = texts(get(job, "needs"));
+        let each = weight(job) + weight_of_env;
         for cell in &cells {
+            out.weight += each;
+            if out.weight > MOST_WEIGHT {
+                return Err(format!("{file}: the matrices make it too large: job {key} with {} cells", cells.len()));
+            }
             if out.jobs.len() >= MOST_EXPANDED {
                 reader.note(format!("more than {MOST_EXPANDED} jobs after the matrices, the rest are not read"));
                 break;
@@ -1223,6 +1235,10 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     for job in &out.jobs {
         ids.entry(job.key.clone()).or_default().push(job.id.clone());
     }
+    let count: usize = needs.iter().flat_map(|(_, wanted)| wanted).filter_map(|key| ids.get(key)).map(Vec::len).sum();
+    if count > MOST_NEEDS {
+        return Err(format!("{file}: its jobs wait for one another more than {MOST_NEEDS} times"));
+    }
     for (index, wanted) in needs {
         let mut resolved = Vec::new();
         for key in wanted {
@@ -1240,6 +1256,17 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     out.diagnostics = reader.diagnostics;
     out.settle();
     Ok(out)
+}
+
+/// What a part of a file takes when it is copied: its values, and one more for every 64 bytes of a text.
+fn weight(yaml: &Yaml) -> usize {
+    match yaml {
+        Yaml::Null | Yaml::Bool(_) | Yaml::Number(_) => 1,
+        Yaml::String(text) => 1 + text.len() / 64,
+        Yaml::Sequence(list) => 1 + list.iter().map(weight).sum::<usize>(),
+        Yaml::Mapping(map) => 1 + map.iter().map(|(key, value)| weight(key) + weight(value)).sum::<usize>(),
+        Yaml::Tagged(tagged) => 1 + weight(&tagged.value),
+    }
 }
 
 fn unique_id(jobs: &[Job], id: String) -> String {
@@ -1432,6 +1459,12 @@ impl Workflow {
                 jobs.push(job);
                 continue;
             }
+            if self.weight + called.weight > MOST_WEIGHT {
+                self.diagnostics.push(format!("{}: the called workflow would make this one too large", job.id));
+                jobs.push(job);
+                continue;
+            }
+            self.weight += called.weight;
             let outer = if job.name.is_empty() { job.key.clone() } else { job.name.clone() };
             let mut ids = Vec::new();
             for mut inner in called.jobs {

@@ -198,16 +198,25 @@ pub(crate) fn plain_relative(path: &str) -> bool {
 
 /// `*` in a pattern is any text. Nothing else is special.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == text,
-        Some((head, tail)) => {
-            let Some(rest) = text.strip_prefix(head) else { return false };
-            if !tail.contains('*') {
-                return rest.ends_with(tail) && rest.len() >= tail.len();
+    let (pattern, text) = (pattern.as_bytes(), text.as_bytes());
+    let (mut at, mut here) = (0, 0);
+    // the last star, and where the text goes on behind what it stands for: only that one is tried again, so a pattern of many stars ends too
+    let mut star: Option<(usize, usize)> = None;
+    while here < text.len() {
+        match (pattern.get(at), star) {
+            (Some(b'*'), _) => {
+                star = Some((at + 1, here));
+                at += 1;
             }
-            (0..=rest.len()).filter(|i| rest.is_char_boundary(*i)).any(|i| glob_match(tail, &rest[i..]))
+            (Some(letter), _) if *letter == text[here] => (at, here) = (at + 1, here + 1),
+            (_, Some((behind, from))) => {
+                star = Some((behind, from + 1));
+                (at, here) = (behind, from + 1);
+            }
+            (_, None) => return false,
         }
     }
+    pattern[at..].iter().all(|letter| *letter == b'*')
 }
 
 /// The first command of a script (or of a script of the checkout it starts) that sends data out.

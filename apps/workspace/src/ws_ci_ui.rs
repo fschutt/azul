@@ -95,7 +95,6 @@ fn cause_words(cause: &Cause) -> Words {
 fn why_text(why: &Why) -> String {
     match why {
         Why::Needs(cause) => say(&cause_words(cause)),
-        Why::Systems(all) => say(&needs(&all.iter().map(|os| system(*os)).collect::<Vec<_>>().join(", "))),
         Why::Said(text) => text.clone(),
     }
 }
@@ -105,9 +104,12 @@ fn place_line(place: &Place) -> (Dom, String) {
     match place {
         Place::Here => (dot(Level::Ok), t("azworkspace-ci-here-label")),
         Place::OwnMachine(why) => (dot(Level::Warn), t_args("azworkspace-ci-own-machine-label", &[("why", Arg::from(why_text(why)))])),
+        Place::NoEngine => (grey_dot(), t("azworkspace-ci-no-engine-label")),
+        Place::NotKnown(why) => (grey_dot(), t_args("azworkspace-ci-not-known-label", &[("why", Arg::from(why_text(why)))])),
         Place::Nowhere(why) => (dot(Level::Fail), t_args("azworkspace-ci-nowhere-label", &[("why", Arg::from(why_text(why)))])),
         Place::LeftOut(Left::Condition) => (grey_dot(), t("azworkspace-ci-left-condition-label")),
         Place::LeftOut(Left::Publishes) => (grey_dot(), t("azworkspace-ci-left-publishes-label")),
+        Place::LeftOut(Left::Needs(job)) => (grey_dot(), t_args("azworkspace-ci-left-needs-label", &[("job", Arg::from(job.as_str()))])),
     }
 }
 
@@ -132,7 +134,7 @@ fn flow_row(app: &RefAny, file: &FileRow, index: usize, picked: bool) -> Dom {
     let id = format!("workspace-ci-flow-{index}");
     match &file.read {
         Read::Flow(flow) => {
-            let count = i64::try_from(flow.jobs.len()).unwrap_or(i64::MAX);
+            let count = whole(flow.jobs.len() + flow.more_jobs);
             let cells = vec![lines(&flow.name, below(&file_line(&file.file, flow))), quiet(&t_args("azworkspace-ci-job-count", &[("count", Arg::from(count))]))];
             let inside = pieces::flex_row(&format!("{ROW} {}", if picked { PICKED } else { "" }), cells);
             pressable(app, inside, &flow.name, act(CiAct::OpenFlow(file.path.clone()))).with_id(id)
@@ -144,13 +146,23 @@ fn flow_row(app: &RefAny, file: &FileRow, index: usize, picked: bool) -> Dom {
     }
 }
 
+/// How many more there are than the ones that are shown.
+fn more(count: usize) -> Option<Dom> {
+    (count > 0).then(|| muted(&t_args("azworkspace-ci-more-label", &[("count", Arg::from(whole(count)))])))
+}
+
+fn whole(count: usize) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
 /// The steps of a job, numbered.
 fn steps(job: &JobRow) -> Dom {
     let row = |(at, step): (usize, &String)| {
         let number = pieces::block("font-size: 12px; opacity: 0.6; width: 20px; flex-shrink: 0; text-align: right;", pieces::text(format!("{}", at + 1)));
         pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![number, pieces::block(&format!("font-size: 12px; {ONE_LINE}"), pieces::text(step.as_str()))])
     };
-    pieces::column("gap: 3px; padding: 4px 10px 8px 18px; min-width: 0px;", job.steps.iter().enumerate().map(row).collect()).with_id("workspace-ci-steps")
+    let rows = job.steps.iter().enumerate().map(row).chain(more(job.more_steps)).collect();
+    pieces::column("gap: 3px; padding: 4px 10px 8px 18px; min-width: 0px;", rows).with_id("workspace-ci-steps")
 }
 
 /// A job: where it runs, what it waits for, and its steps when it is open.
@@ -169,7 +181,7 @@ fn job_row(app: &RefAny, job: &JobRow, index: usize, check: &Check, is_open: boo
     if !job.after.is_empty() {
         texts.push(below(&t_args("azworkspace-ci-after-label", &[("jobs", Arg::from(job.after.join(", ")))])));
     }
-    let count = i64::try_from(job.steps.len()).unwrap_or(i64::MAX);
+    let count = whole(job.steps.len() + job.more_steps);
     let cells = vec![mark, pieces::column("gap: 1px; flex-grow: 1; min-width: 0px;", texts), quiet(&t_args("azworkspace-ci-step-count", &[("count", Arg::from(count))]))];
     let head = pressable(app, pieces::flex_row(&format!("{ROW} {}", if is_open { PICKED } else { "" }), cells), &name, act(CiAct::Job(job.key.clone()))).with_id(format!("workspace-ci-job-{index}"));
     let mut parts = vec![head];
@@ -192,6 +204,7 @@ fn detail(app: &RefAny, file: &FileRow, open: &ws_ci::Flow) -> Dom {
             }
             let rows: Vec<Dom> = flow.jobs.iter().enumerate().map(|(i, job)| job_row(app, job, i, &open.check, open.job.as_ref() == Some(&job.key))).collect();
             children.push(pieces::column("gap: 6px; min-width: 0px;", rows).with_id("workspace-ci-jobs"));
+            children.extend(more(flow.more_jobs));
         }
         Read::Broken(why) => {
             children.push(heading(&file.file));
@@ -226,17 +239,17 @@ fn buttons(app: &RefAny, ui: &ws_ci::CiUi) -> Dom {
     }];
     row.push(button(app, "azworkspace-ci-open-file-button", "workspace-ci-open-file", act(CiAct::PickFile)));
     match ui.shown {
-        Shown::Repository { .. } | Shown::File(_) | Shown::Not(..) => {
-            row.push(button(app, "azworkspace-ci-again-button", "workspace-ci-again", act(CiAct::Again)));
-            row.push(button(app, "azworkspace-ci-close-button", "workspace-ci-close", act(CiAct::Close)));
-        }
+        Shown::Repository { .. } | Shown::File(_) | Shown::Not(..) => row.push(button(app, "azworkspace-ci-again-button", "workspace-ci-again", act(CiAct::Again))),
         Shown::Nothing | Shown::Opening(_) => {}
+    }
+    if ui.shown != Shown::Nothing {
+        row.push(button(app, "azworkspace-ci-close-button", "workspace-ci-close", act(CiAct::Close)));
     }
     controls(row)
 }
 
 /// The workflows of a repository and the open one.
-fn repository(ws: &Ws, app: &RefAny, files: &[FileRow]) -> Dom {
+fn repository(ws: &Ws, app: &RefAny, files: &[FileRow], more_files: usize) -> Dom {
     let open = ws.ci_ui.open();
     // a phone shows the list, or the workflow that was picked from it
     if ws.phone {
@@ -245,7 +258,7 @@ fn repository(ws: &Ws, app: &RefAny, files: &[FileRow]) -> Dom {
             return pieces::column("gap: 12px; min-width: 0px;", vec![back, detail(app, file, flow)]);
         }
     }
-    let rows: Vec<Dom> = files.iter().enumerate().map(|(i, file)| flow_row(app, file, i, open.is_some_and(|(row, _)| row.path == file.path))).collect();
+    let rows: Vec<Dom> = files.iter().enumerate().map(|(i, file)| flow_row(app, file, i, open.is_some_and(|(row, _)| row.path == file.path))).chain(more(more_files)).collect();
     let width = if ws.phone { "" } else { "width: 320px; flex-shrink: 0;" };
     let list = pieces::column(&format!("gap: 6px; min-width: 0px; {width}"), rows).with_id("workspace-ci-flows");
     if ws.phone {
@@ -267,7 +280,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match &ui.shown {
         Shown::Nothing => children.extend(last(app, ui)),
         Shown::Opening(_) => children.push(muted(&t("azworkspace-ci-reading-label")).with_id("workspace-ci-reading")),
-        Shown::Repository { files, .. } => children.push(repository(ws, app, files)),
+        Shown::Repository { files, more_files, .. } => children.push(repository(ws, app, files, *more_files)),
         Shown::File(_) => children.extend(ui.open().map(|(file, flow)| detail(app, file, flow))),
         Shown::Not(_, why) => {
             children.push(plain(&not_opened(why)).with_id("workspace-ci-not-opened"));

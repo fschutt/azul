@@ -6,9 +6,15 @@
 //! store and GitHub on top of that, as `azci check` does, when it is let ([`Sources`]). A worker makes both calls.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -16,7 +22,7 @@ use crate::{
     apt,
     catalogue::Catalogue,
     check, ci_files,
-    ci_run::{self, Fate},
+    ci_run::{self, Fate, Waits},
     dircache::Listing,
     door_guest,
     door_reach::Reach,
@@ -34,6 +40,14 @@ pub use crate::{verdict::Cause, workflow::Os};
 const MOST_FILES: usize = 200;
 /// The longest name and reason that is handed out.
 const LONGEST: usize = 200;
+/// The most jobs of a file, and the most steps of a job, that are handed out. The rest is a number.
+const MOST_ROWS: usize = 200;
+/// The most names in a line: what a job waits for, what starts a workflow, the packages it needs.
+const MOST_NAMES: usize = 10;
+/// The most names of steps of a whole repository.
+const MOST_STEPS: usize = 50_000;
+/// A check asks nobody any more after this time.
+const LIMIT: Duration = Duration::from_secs(60);
 
 /// What starts a workflow.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,6 +87,8 @@ pub struct JobRow {
     pub after: Vec<String>,
     /// The names of its steps.
     pub steps: Vec<String>,
+    /// How many steps there are beside these.
+    pub more_steps: usize,
 }
 
 /// What a workflow file holds.
@@ -83,6 +99,8 @@ pub struct Flow {
     pub starts: Vec<Start>,
     /// In the order in which they run.
     pub jobs: Vec<JobRow>,
+    /// How many jobs there are beside these.
+    pub more_jobs: usize,
 }
 
 /// What reading a workflow file came to.
@@ -105,7 +123,12 @@ pub struct FileRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Opened {
-    Repository { root: PathBuf, files: Vec<FileRow> },
+    Repository {
+        root: PathBuf,
+        files: Vec<FileRow>,
+        /// How many files there are beside these.
+        more_files: usize,
+    },
     File(FileRow),
     Not(NotOpened),
 }
@@ -128,10 +151,14 @@ pub enum NotOpened {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Here,
+    /// It could run on a computer like this one, but there is no engine for this system.
+    NoEngine,
     /// On a machine that runs the programs of the job itself, and why.
     OwnMachine(Why),
     /// Nowhere, and why.
     Nowhere(Why),
+    /// What it runs could not be found out.
+    NotKnown(Why),
     LeftOut(Left),
 }
 
@@ -139,19 +166,19 @@ pub enum Place {
 pub enum Why {
     /// What the job needs.
     Needs(Cause),
-    /// The systems that the job names.
-    Systems(Vec<Os>),
     /// Anything else, as azci says it.
     Said(String),
 }
 
 /// Why a run leaves a job out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Left {
     /// Its `if:` is false, or the one of a job that it needs.
     Condition,
     /// It publishes something, and a run here does not.
     Publishes,
+    /// It waits for this job, which does not run here.
+    Needs(String),
 }
 
 /// The file as it is now, and what was found of its jobs.
@@ -194,6 +221,72 @@ impl Source for Nobody {
     }
 }
 
+/// What tells a check that nobody waits for it any more.
+#[derive(Clone, Debug, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for Stop {
+    fn eq(&self, other: &Stop) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Stop {}
+
+/// GitHub for one check: each action is asked for once, whatever the answer was, and nothing is asked after [`LIMIT`] or a stop.
+struct Patient<'a> {
+    github: GitHub,
+    began: Instant,
+    stop: &'a Stop,
+    commits: RefCell<BTreeMap<(String, String), Result<String, String>>>,
+    failed: RefCell<BTreeMap<(String, String), String>>,
+}
+
+impl Patient<'_> {
+    fn new(stop: &Stop) -> Patient<'_> {
+        Patient { github: GitHub::public(), began: Instant::now(), stop, commits: RefCell::default(), failed: RefCell::default() }
+    }
+
+    fn may_ask(&self) -> Result<(), String> {
+        if self.stop.is_set() || self.began.elapsed() > LIMIT { Err("the check took too long".to_string()) } else { Ok(()) }
+    }
+}
+
+impl Source for Patient<'_> {
+    fn commit_of(&self, repository: &str, reference: &str) -> Result<String, String> {
+        let key = (repository.to_string(), reference.to_string());
+        if let Some(known) = self.commits.borrow().get(&key) {
+            return known.clone();
+        }
+        self.may_ask()?;
+        let answer = self.github.commit_of(repository, reference);
+        self.commits.borrow_mut().insert(key, answer.clone());
+        answer
+    }
+
+    fn files(&self, repository: &str, commit: &str, to: &Path) -> Result<(), String> {
+        let key = (repository.to_string(), commit.to_string());
+        if let Some(why) = self.failed.borrow().get(&key) {
+            return Err(why.clone());
+        }
+        self.may_ask()?;
+        self.github.files(repository, commit, to).inspect_err(|why| {
+            self.failed.borrow_mut().insert(key, why.clone());
+        })
+    }
+}
+
 fn short(text: &str) -> String {
     crate::textfmt::one_line(&plain(text), LONGEST)
 }
@@ -221,11 +314,25 @@ pub fn open(path: &Path) -> Opened {
     if let Some(error) = crate::workflow::FOLDERS.iter().find_map(|folder| fs::read_dir(root.join(folder)).err().filter(|error| error.kind() != io::ErrorKind::NotFound)) {
         return Opened::Not(not_opened(&error));
     }
-    let files: Vec<FileRow> = crate::workflow::find(&root).iter().take(MOST_FILES).map(|file| row(file)).collect();
-    if files.is_empty() {
+    let found = crate::workflow::find(&root);
+    if found.is_empty() {
         return Opened::Not(NotOpened::NoWorkflows);
     }
-    Opened::Repository { root, files }
+    let mut left = MOST_STEPS;
+    let files = found.iter().take(MOST_FILES).map(|file| within(row(file), &mut left)).collect();
+    Opened::Repository { root, files, more_files: found.len().saturating_sub(MOST_FILES) }
+}
+
+/// The row with no more steps than are `left` for the files that follow it too.
+fn within(mut row: FileRow, left: &mut usize) -> FileRow {
+    if let Read::Flow(flow) = &mut row.read {
+        for job in &mut flow.jobs {
+            job.more_steps += job.steps.len().saturating_sub(*left);
+            job.steps.truncate(*left);
+            *left -= job.steps.len();
+        }
+    }
+    row
 }
 
 fn not_opened(error: &io::Error) -> NotOpened {
@@ -266,22 +373,33 @@ fn row_of(path: &Path, found: &Result<Workflow, String>) -> FileRow {
 fn flow_of(workflow: &Workflow, name: String) -> Flow {
     let starts: BTreeSet<Start> = workflow.events.iter().map(|event| Start::of(event)).collect();
     let keys: BTreeMap<&str, &str> = workflow.jobs.iter().map(|job| (job.id.as_str(), job.key.as_str())).collect();
-    let times = |key: &str| workflow.jobs.iter().filter(|job| job.key == key).count();
-    let named = |job: &Job| if times(&job.key) == 1 { short(&job.name) } else { short(&job.key) };
+    let mut times: BTreeMap<&str, usize> = BTreeMap::new();
+    for job in &workflow.jobs {
+        *times.entry(job.key.as_str()).or_default() += 1;
+    }
     let jobs = in_order(workflow);
-    let after = |job: &Job| {
+    let named: BTreeMap<&str, String> = jobs.iter().map(|job| (job.key.as_str(), name_of_job(job, times[job.key.as_str()]))).collect();
+    let row = |job: &&Job| {
         let needed: BTreeSet<&str> = job.needs.iter().filter_map(|id| keys.get(id.as_str()).copied()).collect();
-        jobs.iter().filter(|other| needed.contains(other.key.as_str())).map(|other| named(other)).collect()
+        let after = jobs.iter().filter(|other| needed.contains(other.key.as_str())).take(MOST_NAMES).filter_map(|other| named.get(other.key.as_str()).cloned()).collect();
+        let (steps, more_steps) = steps_of(job);
+        JobRow { key: job.key.clone(), name: named[job.key.as_str()].clone(), times: times[job.key.as_str()], after, steps, more_steps }
     };
-    let rows = jobs.iter().map(|job| JobRow { key: job.key.clone(), name: named(job), times: times(&job.key), after: after(job), steps: steps_of(job) }).collect();
-    Flow { name, starts: starts.into_iter().collect(), jobs: rows }
+    let rows = jobs.iter().take(MOST_ROWS).map(row).collect();
+    Flow { name, starts: starts.into_iter().take(MOST_NAMES).collect(), jobs: rows, more_jobs: jobs.len().saturating_sub(MOST_ROWS) }
 }
 
-fn steps_of(job: &Job) -> Vec<String> {
+/// The name that the file gives a job. One that runs `times` times has a name for each time: then it is the key.
+fn name_of_job(job: &Job, times: usize) -> String {
+    if times == 1 { short(&job.name) } else { short(&job.key) }
+}
+
+/// The names of the steps, and how many there are beside these.
+fn steps_of(job: &Job) -> (Vec<String>, usize) {
     match &job.reusable {
         // a call that is left here was not read
-        Some(called) => vec![short(called)],
-        None => job.steps.iter().map(|step| short(&check::step_label(step))).collect(),
+        Some(called) => (vec![short(called)], 0),
+        None => (job.steps.iter().take(MOST_ROWS).map(|step| short(&check::step_label(step))).collect(), job.steps.len().saturating_sub(MOST_ROWS)),
     }
 }
 
@@ -331,16 +449,16 @@ fn tools_from(sources: Sources) -> Result<Catalogue, String> {
     }
 }
 
-/// Reads the workflow file at `path` again and says of each job where it runs.
+/// Reads the workflow file at `path` again and says of each job where it runs. `stop`: nobody waits for the answer any more.
 #[must_use]
-pub fn judge(path: &Path, sources: Sources) -> Judged {
+pub fn judge(path: &Path, sources: Sources, stop: &Stop) -> Judged {
     let (workflow, root) = match read(path) {
         Ok(found) => found,
         Err(why) => return Judged { row: row_of(path, &Err(why)), jobs: Jobs::Broken },
     };
     let reach = root.as_deref().map_or_else(|| Ok(Reach::none()), |root| reach_of(path, root));
     let source: &dyn Source = match sources {
-        Sources::Asked => &GitHub::public(),
+        Sources::Asked => &Patient::new(stop),
         Sources::Kept => &Nobody,
     };
     let jobs = match (tools_from(sources), reach) {
@@ -354,46 +472,113 @@ fn places_of(path: &Path, workflow: &Workflow, root: Option<&Path>, tools: &Cata
     let report = check::check_from(source, workflow, tools, root, reach);
     // the indexes of the packages are not fetched for a look: the table judges them, as it does for a run
     let verdicts = verdict::judge(workflow, &report, &apt::Table::builtin(), tools, None);
-    let folder = path.parent().unwrap_or_else(|| Path::new("."));
-    let listing = Listing::new(root.unwrap_or(folder));
-    let place = |job: &&Job| {
-        let verdict = verdicts.jobs.iter().find(|verdict| verdict.job == job.key);
-        let cells: Vec<&Job> = workflow.jobs.iter().filter(|cell| cell.key == job.key).collect();
-        (job.key.clone(), place_of(workflow, &cells, verdict, &listing))
-    };
-    workflow.defined().iter().map(place).collect()
+    let listing = root.map_or_else(Listing::none, Listing::new);
+    let of_key: BTreeMap<&str, &JobVerdict> = verdicts.jobs.iter().map(|verdict| (verdict.job.as_str(), verdict)).collect();
+    let verdict = |job: &Job| of_key.get(job.key.as_str()).copied();
+    let alone: Vec<Fate> = workflow.jobs.iter().map(|job| ci_run::fate_of(workflow, job, verdict(job), &listing)).collect();
+    // a run leaves out what waits for a job that it leaves out
+    let waits: Vec<Waits<'_>> = workflow.jobs.iter().map(|job| Waits { id: &job.id, needs: &job.needs, always: job.status_check }).collect();
+    let together = ci_run::settled(&waits, alone.clone());
+    let left_out: BTreeMap<&str, &Job> = workflow.jobs.iter().zip(&together).filter(|(_, fate)| **fate != Fate::Run).map(|(job, _)| (job.id.as_str(), job)).collect();
+    let engine = engine_here();
+    let mut places: BTreeMap<String, Place> = BTreeMap::new();
+    for ((job, alone), together) in workflow.jobs.iter().zip(alone).zip(&together) {
+        let place = match (alone, together) {
+            (Fate::Run, Fate::Run) => match engine {
+                Engine::Any => Place::Here,
+                Engine::NoneForThisSystem => Place::NoEngine,
+            },
+            (Fate::Run, Fate::Skip(_) | Fate::Lane(_) | Fate::Block(_)) => {
+                let need = job.needs.iter().find_map(|need| left_out.get(need.as_str()));
+                Place::LeftOut(Left::Needs(need.map_or_else(String::new, |job| short(&job.name))))
+            }
+            (fate, _) => place_of(job, verdict(job), fate),
+        };
+        // a job with a matrix has the place of the cell that asks for most
+        let known = places.entry(job.key.clone()).or_insert_with(|| place.clone());
+        if weight(&place) > weight(known) {
+            *known = place;
+        }
+    }
+    places
 }
 
-/// The place of a job with all its cells: the one of the cell that asks for most.
-fn place_of(workflow: &Workflow, cells: &[&Job], verdict: Option<&JobVerdict>, listing: &Listing) -> Place {
-    let others: BTreeSet<Os> = cells.iter().filter(|job| job.condition != Tri::False && job.reusable.is_none()).map(|job| job.platform.os).filter(|os| *os != Os::Linux).collect();
-    let weight = |place: &Place| match place {
+/// Whether there is an engine for the jobs on this system.
+enum Engine {
+    /// It is here, or a run fetches it.
+    Any,
+    NoneForThisSystem,
+}
+
+fn engine_here() -> Engine {
+    let own = std::env::var_os("AZCI_WASMER").is_some();
+    if own || crate::runtime::target(std::env::consts::OS, std::env::consts::ARCH).is_some() { Engine::Any } else { Engine::NoneForThisSystem }
+}
+
+/// How much a place asks for.
+fn weight(place: &Place) -> usize {
+    match place {
         Place::LeftOut(Left::Condition) => 0,
         Place::LeftOut(Left::Publishes) => 1,
-        Place::Here => 2,
-        Place::OwnMachine(_) => 3,
-        Place::Nowhere(_) => 4,
-    };
-    let of_cell = |job: &&Job| match ci_run::fate_of(workflow, job, verdict, listing) {
+        Place::LeftOut(Left::Needs(_)) => 2,
+        Place::Here => 3,
+        Place::NoEngine => 4,
+        Place::OwnMachine(_) => 5,
+        Place::NotKnown(_) => 6,
+        Place::Nowhere(_) => 7,
+    }
+}
+
+/// The place of one cell of a job that does not run here, by itself.
+fn place_of(job: &Job, verdict: Option<&JobVerdict>, fate: Fate) -> Place {
+    match fate {
         Fate::Run => Place::Here,
         Fate::Skip(_) if job.condition == Tri::False => Place::LeftOut(Left::Condition),
         Fate::Skip(_) => Place::LeftOut(Left::Publishes),
-        Fate::Lane(said) => Place::Nowhere(why_of(verdict, said)),
-        Fate::Block(_) if !others.is_empty() => Place::OwnMachine(Why::Systems(others.iter().copied().collect())),
+        Fate::Lane(said) => by_lane(why_of(verdict, &said), Place::Nowhere),
+        Fate::Block(_) if matches!(job.platform.os, Os::Mac | Os::Windows) && job.reusable.is_none() => Place::OwnMachine(Why::Needs(Cause::System(job.platform.os))),
         Fate::Block(said) => match verdict.map(|verdict| verdict.lane) {
-            Some(Lane::Native) => Place::OwnMachine(why_of(verdict, said)),
-            Some(Lane::Tool | Lane::GitHubOnly) => Place::Nowhere(why_of(verdict, said)),
+            Some(Lane::Native) => by_lane(why_of(verdict, &said), Place::OwnMachine),
+            Some(Lane::Tool | Lane::GitHubOnly) => by_lane(why_of(verdict, &said), Place::Nowhere),
             // its programs are fine: the run itself refuses it
             Some(Lane::Wasm) | None => Place::Nowhere(Why::Said(short(&said))),
         },
-    };
-    cells.iter().map(of_cell).max_by_key(weight).unwrap_or(Place::Here)
+    }
+}
+
+/// The place `of_lane`, unless the reason is that something is not known.
+fn by_lane(why: Why, of_lane: fn(Why) -> Place) -> Place {
+    match why {
+        Why::Needs(Cause::NotRead(_) | Cause::MadeUp | Cause::System(Os::Unknown)) => Place::NotKnown(why),
+        Why::Needs(_) | Why::Said(_) => of_lane(why),
+    }
 }
 
 /// The first blocker of the lane that decides, else what the run says.
-fn why_of(verdict: Option<&JobVerdict>, said: String) -> Why {
+fn why_of(verdict: Option<&JobVerdict>, said: &str) -> Why {
     let deciding = verdict.and_then(|verdict| verdict.blockers.iter().find(|blocker| blocker.lane == verdict.lane));
-    deciding.map_or_else(|| Why::Said(short(&said)), |blocker| Why::Needs(blocker.cause.clone()))
+    deciding.map_or_else(|| Why::Said(short(said)), |blocker| Why::Needs(shown(&blocker.cause)))
+}
+
+/// The cause with every text of the file cut and made plain.
+fn shown(cause: &Cause) -> Cause {
+    match cause {
+        Cause::System(os) => Cause::System(*os),
+        Cause::Native(name) => Cause::Native(short(name)),
+        Cause::NoTool(name) => Cause::NoTool(short(name)),
+        Cause::MadeUp => Cause::MadeUp,
+        Cause::LineBreak(name) => Cause::LineBreak(short(name)),
+        Cause::Container => Cause::Container,
+        Cause::Services => Cause::Services,
+        Cause::NotRead(name) => Cause::NotRead(short(name)),
+        Cause::Packages(names) => Cause::Packages(names.iter().take(MOST_NAMES).map(|name| short(name)).collect()),
+        Cause::Secret(name) => Cause::Secret(short(name)),
+        Cause::Context(name) => Cause::Context(short(name)),
+        Cause::Network(name) => Cause::Network(short(name)),
+        Cause::Closed { program, hosts } => Cause::Closed { program: short(program), hosts: short(hosts) },
+        Cause::Artifact(name) => Cause::Artifact(short(name)),
+        Cause::Output(name) => Cause::Output(short(name)),
+    }
 }
 
 #[cfg(test)]

@@ -59,7 +59,7 @@ fn a_repository_shows_every_workflow_and_the_one_that_cannot_be_read() {
     // a folder in the repository opens the repository
     fs::create_dir_all(root.join("src")).expect("a folder");
     for picked in [root.to_path_buf(), root.join("src")] {
-        let Opened::Repository { root: open, files } = open(&picked) else { panic!("{} is a repository", picked.display()) };
+        let Opened::Repository { root: open, files, more_files: 0 } = open(&picked) else { panic!("{} is a repository", picked.display()) };
         assert_eq!(open, root.to_path_buf());
         let names: Vec<&str> = files.iter().map(|file| file.file.as_str()).collect();
         assert_eq!(names, ["ci.yml", "nightly.yaml", "release.yml"]);
@@ -95,15 +95,64 @@ fn what_is_no_workflow_says_why() {
 fn a_check_says_of_each_job_where_it_runs_and_asks_nobody() {
     let root = repository("check", &[(".github/workflows/ci.yml", CI)]);
     let path = root.join(".github/workflows/ci.yml");
-    let judged = judge(&path, Sources::Kept);
+    let judged = judge(&path, Sources::Kept, &Stop::default());
     assert_eq!(flow(&judged.row).jobs.len(), 4);
     let Jobs::Placed(places) = judged.jobs else { panic!("{:?}", judged.jobs) };
     assert_eq!(places["lint"], Place::Here);
-    assert!(matches!(&places["mac"], Place::OwnMachine(Why::Systems(all)) if *all == [Os::Mac]), "{:?}", places["mac"]);
-    assert_ne!(places["publish"], Place::Here);
+    assert_eq!(places["mac"], Place::OwnMachine(Why::Needs(Cause::System(Os::Mac))));
+    assert_eq!(places["publish"], Place::LeftOut(Left::Publishes));
 
     fs::write(&path, "jobs: \"half").expect("the file");
-    let judged = judge(&path, Sources::Kept);
+    let judged = judge(&path, Sources::Kept, &Stop::default());
     assert_eq!(judged.jobs, Jobs::Broken);
     assert!(matches!(judged.row.read, Read::Broken(_)));
+}
+
+/// The places of the jobs of this workflow in a repository.
+fn places(name: &str, text: &str) -> BTreeMap<String, Place> {
+    let root = repository(name, &[(".github/workflows/ci.yml", text)]);
+    match judge(&root.join(".github/workflows/ci.yml"), Sources::Kept, &Stop::default()).jobs {
+        Jobs::Placed(places) => places,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_job_that_waits_for_one_that_does_not_run_here_is_left_out() {
+    let job = |name: &str, more: &str| format!("  {name}:\n    runs-on: ubuntu-latest\n{more}    steps:\n      - run: sort a\n");
+    let text = format!("on: push\njobs:\n  app:\n    name: Mac app\n    runs-on: macos-latest\n    steps:\n      - run: sort a\n{}{}{}", job("report", "    needs: app\n"), job("mail", "    needs: report\n"), job("last", "    needs: app\n    if: always()\n"));
+    let places = places("waits", &text);
+    assert_eq!(places["report"], Place::LeftOut(Left::Needs("Mac app".to_string())));
+    assert_eq!(places["mail"], Place::LeftOut(Left::Needs("report".to_string())));
+    assert_eq!(places["last"], Place::Here);
+}
+
+#[test]
+fn a_file_that_would_fill_the_memory_is_refused_or_cut() {
+    let steps = "      - run: sort a\n".repeat(1_000);
+    let cells: Vec<String> = (0..256).map(|cell| cell.to_string()).collect();
+    let jobs: String = (0..20).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    strategy: {{matrix: {{cell: [{}]}}}}\n    steps:\n{steps}", cells.join(", "))).collect();
+    let root = repository("large", &[(".github/workflows/ci.yml", &format!("on: push\njobs:\n{jobs}"))]);
+    let Opened::File(file) = open(&root.join(".github/workflows/ci.yml")) else { panic!("a workflow file") };
+    assert!(matches!(&file.read, Read::Broken(why) if why.contains("too large")), "{:?}", file.read);
+
+    let many: String = (0..300).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {}\n", "x".repeat(5_000))).collect();
+    let root = repository("many", &[(".github/workflows/ci.yml", &format!("on: push\njobs:\n{many}"))]);
+    let path = root.join(".github/workflows/ci.yml");
+    let Opened::File(file) = open(&path) else { panic!("a workflow file") };
+    assert_eq!((flow(&file).jobs.len(), flow(&file).more_jobs), (MOST_ROWS, 100));
+    let Jobs::Placed(places) = judge(&path, Sources::Kept, &Stop::default()).jobs else { panic!("the jobs are placed") };
+    assert!(format!("{:?}", places["job0"]).len() < 2 * LONGEST, "{:?}", places["job0"]);
+}
+
+#[test]
+fn a_pattern_of_many_stars_and_a_file_in_no_repository_end() {
+    let stars = format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/cache@v4\n        with:\n          path: x\n          key: ${{{{ hashFiles('{}') }}}}\n", "*".repeat(100_000));
+    assert_eq!(places("stars", &stars).len(), 1);
+    let root = repository("alone", &[]);
+    fs::remove_dir_all(root.join(".github")).expect("no repository");
+    fs::write(root.join("ci.yml"), CI).expect("a file");
+    // the folder of the test is in the repository of azul: what is asked is only that it answers
+    let Opened::File(file) = open(&root.join("ci.yml")) else { panic!("a workflow file") };
+    assert_eq!(flow(&file).jobs.len(), 4);
 }
