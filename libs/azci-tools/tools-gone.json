@@ -78,8 +78,16 @@
    "version": "1.8.1",
    "target": "wasm32-wasix",
    "digest": "sha384:e91defb1dd87af67b6c236901794b25b6c87b8df9bce73bf068488be7fdd015f592ecb1dd1e5d945661f6c1c8da92fce",
-   "instead": "jq 1.8.1-r2 wasm32-wasix-e83",
-   "reason": "our build before 1.8.1-r2, which has the newer C library"
+   "instead": "jq 1.8.2 wasm32-wasix-e83",
+   "reason": "jq 1.8.2 mends three advisories of 7.0 or more (CVE-2026-39979, CVE-2026-32316, CVE-2026-49839)"
+  },
+  {
+   "name": "jq",
+   "version": "1.8.1-r2",
+   "target": "wasm32-wasix-e83",
+   "digest": "sha384:05d2632134836607264f0ef774f9c53f768026a1141b93eead57e2406e2d048259f713b0ee85a41c3fac25f97274a5d3",
+   "instead": "jq 1.8.2 wasm32-wasix-e83",
+   "reason": "jq 1.8.2 mends three advisories of 7.0 or more (CVE-2026-39979, CVE-2026-32316, CVE-2026-49839)"
   },
   {
    "name": "lua5.4",
