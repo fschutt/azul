@@ -24,6 +24,8 @@ use crate::{
 /// The most steps of one job, and the most bytes of all the files of an export.
 const MOST_STEPS: usize = 500;
 const MOST_BYTES: usize = 4 << 20;
+/// The bytes that the steps of one job take with the local actions opened, each with what is known in it.
+pub(crate) const MOST_OPENED: usize = 32 << 20;
 /// How deep a composite action may open another.
 pub(crate) const DEEPEST_ACTION: usize = 3;
 
@@ -74,12 +76,33 @@ pub(crate) type Flat<'a> = (&'a Step, usize, Scope);
 
 /// The steps of a job as they run: the local composite actions opened, a step with an action that is not local kept (the script
 /// says it is left out). Each step has the inputs of the action it is in: the `with` of the step that uses it, else the defaults.
-pub(crate) fn flat<'a>(workflow: &'a Workflow, steps: &'a [Step], depth: usize, scope: &mut Scope, out: &mut Vec<Flat<'a>>) {
+///
+/// # Errors
+///
+/// It has too many steps, or they are too large.
+pub(crate) fn flat<'a>(workflow: &'a Workflow, job: &'a Job) -> Result<Vec<Flat<'a>>, String> {
+    let (mut out, mut size) = (Vec::new(), 0);
+    open_steps(workflow, &job.steps, 0, &mut Scope::of(job), &mut out, &mut size);
+    if out.len() > MOST_STEPS {
+        return Err(format!("job {} has {} steps, more than {MOST_STEPS}", job.id, out.len()));
+    }
+    if size > MOST_OPENED {
+        return Err(too_large(job));
+    }
+    Ok(out)
+}
+
+pub(crate) fn too_large(job: &Job) -> String {
+    format!("job {} is too large: its steps take more than {} MiB with what is filled in", job.id, MOST_OPENED >> 20)
+}
+
+fn open_steps<'a>(workflow: &'a Workflow, steps: &'a [Step], depth: usize, scope: &mut Scope, out: &mut Vec<Flat<'a>>, size: &mut usize) {
     for step in steps {
-        // over the limit already: whoever asked refuses the job, and actions in actions make no list of millions first
-        if out.len() > MOST_STEPS {
+        // over a limit already: the job is refused, and actions in actions make no list of millions first
+        if out.len() > MOST_STEPS || *size > MOST_OPENED {
             return;
         }
+        *size += step.size() + scope.size();
         out.push((step, depth, scope.clone()));
         if let (What::Uses { action, .. }, Some(id)) = (&step.what, &step.id) {
             // a cache of GitHub is not kept here, so every restore is a miss
@@ -92,7 +115,7 @@ pub(crate) fn flat<'a>(workflow: &'a Workflow, steps: &'a [Step], depth: usize, 
                 if let Some(local) = workflow.action(action) {
                     let inputs = scope.bind(local, with);
                     scope.push(inputs);
-                    flat(workflow, &local.steps, depth + 1, scope, out);
+                    open_steps(workflow, &local.steps, depth + 1, scope, out, size);
                     scope.pop();
                 }
             }
@@ -140,16 +163,12 @@ pub fn job_files(workflow: &Workflow, job: &Job, folder: &str, unknown: Unknown)
 /// secret, an output of another job): the variable is not set in the script, and the line says what it was.
 pub fn job_files_with(workflow: &Workflow, job: &Job, folder: &str, unknown: Unknown) -> Result<(Vec<File>, Vec<String>), String> {
     let name = file_name(&job.id);
-    let mut steps = Vec::new();
-    flat(workflow, &job.steps, 0, &mut Scope::of(job), &mut steps);
+    let steps = flat(workflow, job)?;
     let mut unresolved: Vec<String> = Vec::new();
     let mut say_open = |main: &mut String, place: &str, indent: &str, what: &str, text: &str| {
         main.push_str(&format!("# {indent}unresolved: {what} = {}\n", text.replace('\n', " ")));
         unresolved.push(format!("unresolved: job {}, {place}: {what} = {text}", job.id));
     };
-    if steps.len() > MOST_STEPS {
-        return Err(format!("job {} has {} steps, more than {MOST_STEPS}", job.id, steps.len()));
-    }
     let mut files = Vec::new();
     let mut main = String::new();
     main.push_str("#!/usr/bin/env bash\n");

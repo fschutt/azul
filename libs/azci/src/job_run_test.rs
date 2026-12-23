@@ -1795,3 +1795,17 @@ fn sudo_in_a_guest_runs_what_follows() {
     }
     assert_eq!(run("sudo false").0, Some(1));
 }
+
+#[test]
+fn a_job_whose_steps_would_fill_the_memory_is_refused() {
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-large-steps-{}", std::process::id())));
+    fs::create_dir_all(top.join("large")).unwrap();
+    fs::write(top.join("large/action.yml"), format!("runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: 'echo {}'\n", "x".repeat(200_000))).unwrap();
+    let planned = |uses: usize| {
+        let text = format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n{}", "      - uses: ./large\n".repeat(uses));
+        let workflow = workflow::read(&text, "t.yml", &ReadOptions { root: Some(top.to_path_buf()), ..ReadOptions::default() }).unwrap();
+        plan(&workflow, &workflow.jobs[0], Unknown::Skip, &top).map(|plan| plan.steps.len())
+    };
+    assert_eq!(planned(2), Ok(4));
+    assert!(planned(200).unwrap_err().contains("too large"));
+}

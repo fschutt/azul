@@ -980,15 +980,43 @@ fn names_that_many_jobs_wait_for_are_counted_also_those_of_a_called_file() {
     let cells: Vec<String> = (0..256).map(|cell| cell.to_string()).collect();
     let matrix = format!("strategy: {{matrix: {{cell: [{}]}}}}", cells.join(", "));
     let (long, plain) = ("k".repeat(4_000), "    runs-on: x\n    steps: []\n");
-    let two = |key: &str| format!("jobs:\n  {key}:\n    {matrix}\n{plain}  after:\n    needs: {key}\n    {matrix}\n{plain}");
+    // the reader of YAML takes a long key only in this form
+    let two = |key: &str| format!("jobs:\n  ? {key}\n  :\n    {matrix}\n{plain}  after:\n    needs: {key}\n    {matrix}\n{plain}");
     assert_eq!(read_text(&two("short")).jobs.len(), 512);
     assert!(read(&two(&long), "t.yml", &Options::default()).unwrap_err().contains("too often"));
 
-    let root = written("called-names", &[(".github/workflows/inner.yml", &format!("on: workflow_call\njobs:\n  {long}:\n    {matrix}\n{plain}"))]);
+    let root = written("called-names", &[(".github/workflows/inner.yml", &format!("on: workflow_call\njobs:\n  ? {long}\n  :\n    {matrix}\n{plain}"))]);
     let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
     let text = format!("jobs:\n  call:\n    uses: ./.github/workflows/inner.yml\n  after:\n    needs: call\n    {matrix}\n{plain}");
     let mut workflow = read(&text, "t.yml", &options).unwrap();
     workflow.include_called(&options);
     assert_eq!(workflow.jobs.len(), 257, "the caller stays one job");
     assert!(workflow.diagnostics.iter().any(|line| line.contains("too large")), "{:?}", workflow.diagnostics);
+}
+
+#[test]
+fn what_a_caller_hands_to_every_called_job_is_counted() {
+    let cells: Vec<String> = (0..256).map(|cell| cell.to_string()).collect();
+    let jobs: String = (0..10).map(|job| format!("  job{job}:\n    runs-on: x\n    strategy: {{matrix: {{cell: [{}]}}}}\n    steps: []\n", cells.join(", "))).collect();
+    let root = written("handed", &[(".github/workflows/inner.yml", &format!("on: workflow_call\njobs:\n{jobs}"))]);
+    let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
+    let given = |inputs: usize, name: &str| {
+        let with: String = (0..inputs).map(|input| format!("      in{input}: ${{{{ matrix.long }}}}\n")).collect();
+        let text = format!("jobs:\n  call:\n    name: {name}\n    strategy: {{matrix: {{long: [{}]}}}}\n    uses: ./.github/workflows/inner.yml\n    with:\n{with}", "x".repeat(10_000));
+        let mut workflow = read(&text, "t.yml", &options).unwrap();
+        workflow.include_called(&options);
+        workflow
+    };
+    assert_eq!(given(1, "short").jobs.len(), 2_560);
+    for refused in [given(200, "short"), given(1, &"${{ matrix.long }}".repeat(20))] {
+        assert_eq!(refused.jobs.len(), 1, "the caller stays one job");
+        assert!(refused.diagnostics.iter().any(|line| line.contains("too large")), "{:?}", refused.diagnostics);
+    }
+}
+
+#[test]
+fn a_matrix_of_many_long_lines_is_an_ordinary_one() {
+    let row = |cell: usize| format!("          - {{{}}}\n", (0..12).map(|field| format!("field{field}: value {cell} of {field}")).collect::<Vec<_>>().join(", "));
+    let job = |key: &str| format!("  {key}:\n    runs-on: x\n    strategy:\n      matrix:\n        include:\n{}    steps:\n      - run: make\n", (0..256).map(row).collect::<String>());
+    assert_eq!(read_text(&format!("jobs:\n{}{}{}", job("a"), job("b"), job("c"))).jobs.len(), 768);
 }
