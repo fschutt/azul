@@ -584,23 +584,22 @@ impl LayoutWindow {
 
     /// The editor the focus was in has gone with a rebuild, and `page` has one with the same DOM id: it shows
     /// another document now. Who wrote in the one before goes on in this one, from its top.
-    pub fn follow_the_editor(&mut self, gone: &NodeData, dom: DomId, page: &StyledDom) -> bool {
+    pub(crate) fn follow_the_editor(&mut self, gone: &NodeData, dom: DomId, page: &StyledDom) {
         let id_of = |node: &NodeData| {
             let ids = node.attributes().as_ref();
             ids.iter().find_map(|attribute| attribute.as_id().map(String::from))
         };
         let Some(id) = id_of(gone).filter(|_| gone.is_contenteditable()) else {
-            return false;
+            return;
         };
         let nodes = page.node_data.as_ref();
         let Some(next) = nodes.iter().position(|node| node.is_contenteditable() && node.has_id(&id)) else {
-            return false;
+            return;
         };
         self.focus_mounted_autofocus(DomNodeId {
             dom,
             node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(next))),
         });
-        true
     }
 
     /// The focus is in `host` again: the caret, or what was selected, is there again. `false` when nothing

@@ -649,6 +649,9 @@ pub mod paste_html;
 /// The sounds of a control that is pressed and of a menu that opens or closes.
 #[cfg(feature = "text_layout")]
 pub mod control_sounds;
+/// What a node still hears when it leaves its page: that it goes, and that it lost the focus.
+#[cfg(feature = "text_layout")]
+pub mod leaving_nodes;
 /// The caret and the selection of an editor the focus went away from.
 #[cfg(feature = "text_layout")]
 pub mod left_editing;

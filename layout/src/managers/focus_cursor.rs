@@ -404,8 +404,10 @@ impl FocusManager {
 }
 
 impl FocusManager {
-    /// The nodes whose focus this manager dropped because a DOM rebuild did
-    /// not carry them over, drained by whoever is in a position to tell them.
+    /// The nodes of `dom` whose focus this manager dropped because a DOM rebuild
+    /// did not carry them over, drained by whoever is in a position to tell them:
+    /// each document is rebuilt on its own, and the old nodes that can be told
+    /// are at hand only then. The other documents' stay for their own rebuild.
     ///
     /// Clearing the focus is right - the arena index now denotes a different
     /// element - but doing it as a plain field write was not: an app that
@@ -413,8 +415,23 @@ impl FocusManager {
     /// nothing at all when its focused node was unmounted, and no line was
     /// logged either, which is why this cost a live reconcile session to
     /// find.
-    pub fn take_focus_lost_to_unmount(&mut self) -> Vec<DomNodeId> {
-        core::mem::take(&mut self.focus_lost_to_unmount)
+    pub fn take_focus_lost_to_unmount(&mut self, dom: DomId) -> Vec<DomNodeId> {
+        let (of_dom, of_others) = core::mem::take(&mut self.focus_lost_to_unmount)
+            .into_iter()
+            .partition(|lost| lost.dom == dom);
+        self.focus_lost_to_unmount = of_others;
+        of_dom
+    }
+
+    /// The nodes of `dom` some seat has the focus in.
+    #[must_use]
+    pub fn focused_nodes_in(&self, dom: DomId) -> Vec<NodeId> {
+        self.focused_node
+            .iter()
+            .chain(self.seat_focus.values())
+            .filter(|focused| focused.dom == dom)
+            .filter_map(|focused| focused.node.into_crate_internal())
+            .collect()
     }
 
     fn record_focus_lost_to_unmount(&mut self, lost: DomNodeId) {
@@ -3992,12 +4009,12 @@ mod focus_lost_to_unmount_tests {
         );
         assert_eq!(fm.focused_node, None, "the index means another element now");
         assert_eq!(
-            fm.take_focus_lost_to_unmount(),
+            fm.take_focus_lost_to_unmount(DomId::ROOT_ID),
             vec![node(7)],
             "and the node that lost it is named, once"
         );
         assert!(
-            fm.take_focus_lost_to_unmount().is_empty(),
+            fm.take_focus_lost_to_unmount(DomId::ROOT_ID).is_empty(),
             "draining it twice reports it twice"
         );
     }
@@ -4011,7 +4028,7 @@ mod focus_lost_to_unmount_tests {
             &NodeIdMap::from_pairs([(NodeId::new(7), NodeId::new(21))]),
         );
         assert_eq!(fm.focused_node, Some(node(21)));
-        assert!(fm.take_focus_lost_to_unmount().is_empty());
+        assert!(fm.take_focus_lost_to_unmount(DomId::ROOT_ID).is_empty());
     }
 
     #[test]
@@ -4024,6 +4041,26 @@ mod focus_lost_to_unmount_tests {
             &NodeIdMap::from_pairs([(NodeId::new(4), NodeId::new(9))]),
         );
         assert_eq!(fm.seat_focus.get(&1), Some(&node(9)));
-        assert_eq!(fm.take_focus_lost_to_unmount(), vec![node(5)]);
+        assert_eq!(fm.take_focus_lost_to_unmount(DomId::ROOT_ID), vec![node(5)]);
+    }
+
+    #[test]
+    fn a_focus_lost_in_a_view_waits_for_the_rebuild_of_that_view() {
+        let view = DomId { inner: 3 };
+        let in_view = DomNodeId {
+            dom: view,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(7))),
+        };
+        let mut fm = FocusManager::new();
+        fm.focused_node = Some(in_view);
+        assert_eq!(fm.focused_nodes_in(view), vec![NodeId::new(7)]);
+        assert!(fm.focused_nodes_in(DomId::ROOT_ID).is_empty());
+
+        fm.remap_node_ids(view, &NodeIdMap::default());
+        assert!(
+            fm.take_focus_lost_to_unmount(DomId::ROOT_ID).is_empty(),
+            "node 7 of the window's page is another node"
+        );
+        assert_eq!(fm.take_focus_lost_to_unmount(view), vec![in_view]);
     }
 }
