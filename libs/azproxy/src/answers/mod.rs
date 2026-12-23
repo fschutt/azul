@@ -32,10 +32,8 @@ use crate::sqlgate::{
 
 /// How old an answer may be at most while the database answers and nobody looks for writes that went past every proxy.
 pub const LONGEST: Duration = Duration::from_secs(300);
-/// The same where every answer is asked again in turn, so that a change of somebody else is seen after this time at most, and where the database says
-/// when a table was written ([`crate::relay::watch`]).
+/// The same where every answer is asked again in turn, so that a change of somebody else is seen after this time at most.
 const LONGEST_IN_TURN: Duration = Duration::from_secs(600);
-const LONGEST_TOLD: Duration = Duration::from_secs(3_600);
 /// The same where only the apps of the network write: each write is known, and this is for what nobody thought of.
 const LONGEST_OURS: Duration = Duration::from_secs(86_400);
 /// How long after an answer that changed by itself the word of another server may come, that it was an app that wrote.
@@ -128,7 +126,7 @@ pub enum Watched {
     No = 0,
     /// Every answer is asked again in turn while the site has visitors.
     InTurn = 1,
-    /// The database says when a table was written.
+    /// That too, and the database says when a table was written ([`crate::relay::watch`]): most writes are seen within half a minute.
     Told = 2,
     /// There are none: the owner says that only the apps of the network write.
     Ours = 3,
@@ -295,8 +293,7 @@ impl Answers {
     #[must_use]
     pub fn longest_now(&self) -> Duration {
         match self.watched.load(Ordering::Relaxed) {
-            1 => LONGEST_IN_TURN,
-            2 => LONGEST_TOLD,
+            1 | 2 => LONGEST_IN_TURN,
             3 => LONGEST_OURS,
             _ => LONGEST,
         }
@@ -668,7 +665,7 @@ impl Answers {
         let now = Instant::now();
         let tick = self.written.now();
         let is_visited = self.is_visited();
-        let in_turn = self.watched.load(Ordering::Relaxed) == Watched::InTurn as u8;
+        let in_turn = [Watched::InTurn as u8, Watched::Told as u8].contains(&self.watched.load(Ordering::Relaxed));
         let mut old: Vec<(f64, Key)> = inner
             .entries
             .iter()
