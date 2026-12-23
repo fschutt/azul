@@ -171,6 +171,9 @@ test('E2E tests round-trip through their project files (one test per file, CLI f
     assert.deepStrictEqual(back.steps.map((s) => [s.op, s.params]),
         [['click', { selector: '#login' }], ['assert_text', { selector: '#msg', expected: 'Hi' }]]);
     assert.strictEqual(L.testFromFile({ steps: [] }, 'tests/smoke.json').name, 'smoke');
+    const whole = { name: 'Login', setup: { width: 400 }, description: 'why', steps: [{ op: 'click', x: 1 }] };
+    assert.deepStrictEqual(L.testFile(L.testFromFile(whole)), whole, 'what the page does not show stays in the file');
+    for (const other of [[whole], { rows: [1] }, 'text', null]) assert.throws(() => L.testFromFile(other, 'tests/rows.json'), /steps/);
     assert.deepStrictEqual(
         L.testPaths([{ name: 'Log in' }, { name: 'log-in' }, { name: '' }, { name: '../x' }]),
         ['tests/log-in.json', 'tests/log-in-2.json', 'tests/test.json', 'tests/x.json']);
@@ -184,6 +187,39 @@ test('the project tests replace browser tests of the same name and keep the othe
     assert.strictEqual(merged[1].steps.length, 1);
     assert.strictEqual(merged[1].id, 2, 'a replaced test keeps its id (the selection stays on it)');
     assert.ok(merged[2].id != null && merged[2].id !== 1 && merged[2].id !== 2);
+});
+
+test('a saved file says what the page loaded or saved last, and one path is written once', () => {
+    assert.deepStrictEqual(L.tabFile({ path: 'a.css', text: 'new', content: 'old', dirty: true }), { path: 'a.css', content: 'new', was: 'old' });
+    const tests = [{ id: 1, name: 'Login', steps: [] }];
+    const files = L.pageFiles(tests, { 'a b': 1, 'a-b': 2 }, { 'tests/login.json': 'loaded' });
+    assert.deepStrictEqual(files.map((f) => [f.path, f.was]),
+        [['tests/login.json', 'loaded'], ['snapshots/a-b.json', undefined], ['snapshots/a-b.json', undefined]]);
+    assert.ok(files[0].content.endsWith('\n') && JSON.parse(files[0].content).name === 'Login');
+    assert.deepStrictEqual(L.pageFiles(null, null, {}), []);
+
+    const known = L.knownAfterSave({ 'tests/login.json': 'loaded', other: 'x' }, files, 0);
+    assert.deepStrictEqual(known, { 'tests/login.json': files[0].content, other: 'x' }, 'not the snapshots: two of them have one path');
+    const tab = { path: 'tests/login.json', content: 'typed', was: 'loaded' };
+    assert.deepStrictEqual(L.knownAfterSave(known, [tab].concat(files.slice(0, 1)), 1), { other: 'x' },
+        'the tab was written, so the test of the window is not in the file');
+});
+
+test('a file is known after loading only when the page saves all of it again', () => {
+    const text = (v) => JSON.stringify(v);
+    const read = {
+        'tests/login.json': text({ name: 'Login', setup: { width: 400 }, steps: [] }),
+        'tests/no-name.json': text({ steps: [] }),
+        'tests/elsewhere.json': text({ name: 'Other', steps: [] }),
+        'snapshots/x.json': text({ alias: 'x', state: 1 }),
+        'snapshots/z.json': text({ alias: 'x', state: 2 }),
+        'snapshots/y.json': text({ alias: 'y', state: { a: [1] } }),
+    };
+    const tests = ['login', 'no-name', 'elsewhere'].map((n) => L.testFromFile(JSON.parse(read['tests/' + n + '.json']), n + '.json'));
+    const files = L.pageFiles(tests, { x: 2, y: { a: [1] } }, {});
+    const known = L.knownAfterLoad({ 'tests/elsewhere.json': 'old', 'tests/mine.json': 'mine' }, read, files);
+    assert.deepStrictEqual(Object.keys(known).sort(), ['snapshots/y.json', 'tests/login.json', 'tests/mine.json', 'tests/no-name.json']);
+    assert.strictEqual(known['tests/login.json'], read['tests/login.json']);
 });
 
 test('two tests of one name are both kept, and an equal test keeps its breakpoints', () => {

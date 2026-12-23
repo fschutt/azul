@@ -269,25 +269,28 @@
 
     /** A browser-side E2E test as its project file (the CLI format). */
     function testFile(t) {
-        return {
-            name: t.name,
+        return Object.assign({ name: t.name }, t.more, {
             steps: (t.steps || []).map(function (s) {
                 var step = { op: s.op };
                 var params = s.params || {};
                 Object.keys(params).forEach(function (k) { if (k !== 'op') step[k] = params[k]; });
                 return step;
             }),
-        };
+        });
     }
 
-    /** A project test file as a browser-side test. */
+    /** A project test file as a browser-side test. `more`: what else is in the file (`setup`, `config`), which the page does not show. */
     function testFromFile(json, pathOrName) {
-        var name = (json && json.name) || stem(pathOrName) || 'Test';
+        if (!json || !Array.isArray(json.steps)) throw new Error('not a test: it has no list "steps"');
+        var more = Object.assign({}, json);
+        delete more.name;
+        delete more.steps;
         return {
-            name: name,
-            steps: ((json && json.steps) || []).map(function (s) {
-                var params = {};
-                Object.keys(s || {}).forEach(function (k) { if (k !== 'op') params[k] = s[k]; });
+            name: json.name || stem(pathOrName) || 'Test',
+            more: more,
+            steps: json.steps.map(function (s) {
+                var params = Object.assign({}, s);
+                delete params.op;
                 return { op: s.op, params: params, breakpoint: false };
             }),
         };
@@ -352,6 +355,59 @@
             if (Object.prototype.hasOwnProperty.call(own, s.alias) && sameText(own[s.alias]) !== sameText(s.state)) lost.push('snapshot ' + s.alias);
         });
         return lost;
+    }
+
+    function fileText(json) { return JSON.stringify(json, null, 2) + '\n'; }
+
+    /** A file for `project_save`. `was`: the text that the page loaded or saved last. */
+    function tabFile(tab) { return { path: tab.path, content: tab.text, was: tab.content }; }
+
+    /** The tests and snapshots of the page as files for `project_save`. `known`: by its path, the text of each file that the page loaded or
+     *  saved last. */
+    function pageFiles(tests, snapshots, known) {
+        var paths = testPaths(tests);
+        return (tests || []).map(function (t, i) { return { path: paths[i], content: fileText(testFile(t)) }; })
+            .concat(Object.keys(snapshots || {}).map(function (alias) {
+                return { path: snapshotPath(alias), content: fileText(snapshotFile(alias, snapshots[alias])) };
+            }))
+            .map(function (f) { return Object.assign(f, { was: known[f.path] }); });
+    }
+
+    /** Whether everything that is in the file `file` is also in `now` (both as JSON): a name that `now` does not have has nothing in it. */
+    function holds(now, file) {
+        if (!file || !now || typeof file !== 'object' || typeof now !== 'object') return now === file;
+        if (Array.isArray(file) !== Array.isArray(now)) return false;
+        if (Array.isArray(file) && file.length !== now.length) return false;
+        return Object.keys(file).every(function (k) {
+            if (Object.prototype.hasOwnProperty.call(now, k)) return holds(now[k], file[k]);
+            var there = file[k];
+            return there === null || there === '' || (typeof there === 'object' && !Object.keys(there).length);
+        });
+    }
+
+    /** `known` after a project was loaded. `read`: path -> text of the files that were read; `files`: what the page would save now. A file
+     *  is known only when the page would save all of it again. */
+    function knownAfterLoad(known, read, files) {
+        var after = Object.assign({}, known);
+        Object.keys(read).forEach(function (path) {
+            var now = files.filter(function (f) { return f.path === path; });
+            if (now.length === 1 && holds(JSON.parse(now[0].content), JSON.parse(read[path]))) after[path] = read[path];
+            else delete after[path];
+        });
+        return after;
+    }
+
+    /** `known` after `files` were saved, the first `tabs` of them open tabs. A test or snapshot whose file went to another text (one is
+     *  written for each path, the first) is not known to be in it. */
+    function knownAfterSave(known, files, tabs) {
+        var after = Object.assign({}, known);
+        var taken = {};
+        files.forEach(function (f, i) {
+            if (taken[f.path]) delete after[f.path];
+            else if (i >= tabs) after[f.path] = f.content;
+            taken[f.path] = true;
+        });
+        return after;
     }
 
     function snapshotPath(alias) { return 'snapshots/' + slug(alias, 'snapshot') + '.json'; }
@@ -428,7 +484,8 @@
         flattenTree: flattenTree, findEntry: findEntry, hasPath: hasPath, parentPath: parentPath,
         baseName: baseName, ancestorsOf: ancestorsOf, joinPath: joinPath, renamedPath: renamedPath,
         isValidName: isValidName, slug: slug, testFile: testFile, testFromFile: testFromFile,
-        testPaths: testPaths, mergeTests: mergeTests, lostByLoading: lostByLoading, snapshotPath: snapshotPath,
+        testPaths: testPaths, mergeTests: mergeTests, lostByLoading: lostByLoading,
+        tabFile: tabFile, pageFiles: pageFiles, knownAfterLoad: knownAfterLoad, knownAfterSave: knownAfterSave, snapshotPath: snapshotPath,
         snapshotFile: snapshotFile, snapshotFromFile: snapshotFromFile,
         newFileTemplate: newFileTemplate, iconOf: iconOf,
     };
@@ -453,6 +510,7 @@
         selected: null,          // selected tree path
         tabs: [],                // {path, lang, content, text, dirty, binary, size}
         active: null,            // active tab path
+        known: {},               // path -> text: the tests and snapshots loaded from or saved into this project last
         last: null,              // the project to re-open after a reload
         recent: [],
         miniOpen: true,
@@ -522,6 +580,7 @@
     // ── open / close ──
 
     function adopt(info) {
+        if (!S.info || !info || S.info.root !== info.root) S.known = {};
         S.info = info;
         S.tree = info && info.tree ? info.tree : null;
         if (info && info.open && info.root) remember(info.root);
@@ -721,14 +780,16 @@
     /** Files changed on the disk: a tab without changes of its own shows the new text, so that saving it does not bring the old one back. */
     async function rereadTabs() {
         var tabs = S.tabs.filter(function (t) { return !t.dirty; });
+        var changed = false;
         for (var i = 0; i < tabs.length; i++) {
             try {
                 var f = await call({ op: 'project_read_file', path: tabs[i].path });
-                if (tabs[i].dirty) continue;
+                if (tabs[i].dirty || (f.content || '') === tabs[i].content) continue;
+                changed = true;
                 Object.assign(tabs[i], { size: f.size, binary: !!f.binary, content: f.content || '', text: f.content || '' });
             } catch (err) { report('Open ' + tabs[i].path, err); }
         }
-        renderEditor();
+        if (changed) renderEditor();
     }
 
     function closeTab(path) {
@@ -748,30 +809,44 @@
         return '';
     }
 
+    /** Saves `files`, or with `onlyFiles` false also what the window has: all of it or nothing. `null`: cancelled. */
+    async function saveFiles(files, onlyFiles) {
+        return callAsking({ op: 'project_save', files: files, only_files: onlyFiles },
+            'These have something else in them. Replace them?', 'Replace files');
+    }
+
+    /** `file` (`tabFile`) of `tab` was saved with the answer `res`. Whether the window took it over, when it is something for the window. */
+    function tabSaved(tab, file, res) {
+        var saved = (res.files || []).filter(function (f) { return f.path === file.path; })[0] || {};
+        tab.content = file.content;
+        tab.dirty = tab.text !== tab.content;
+        var applied = describeApplied(saved, tab.path);
+        if (saved.apply_error) {
+            var msg = 'Saved ' + tab.path + ', but not applied: ' + saved.apply_error;
+            app.log(msg, 'error');
+            setStatus(msg, 'error');
+        } else {
+            var ok = 'Saved ' + tab.path + (applied ? ' - ' + applied : '');
+            app.log(ok, 'info');
+            setStatus(ok, 'ok');
+        }
+        if (saved.applied === 'component' && root.azDnd) {
+            root.azDnd.renderPalette();
+            root.azDnd.refresh();
+            if (app.state.libraryList) app.handlers.loadLibraries();
+        } else if (saved.applied === 'document' && root.azDnd) {
+            root.azDnd.refresh();
+        }
+        return !saved.apply_error;
+    }
+
     async function saveTab(tab) {
         if (!tab || tab.binary) return false;
-        var text = tab.text;
+        var file = tabFile(tab);
         try {
-            var res = await call({ op: 'project_write_file', path: tab.path, content: text });
-            tab.content = text;
-            tab.dirty = tab.text !== tab.content;
-            var applied = describeApplied(res || {}, tab.path);
-            if (res && res.apply_error) {
-                var msg = 'Saved ' + tab.path + ', but not applied: ' + res.apply_error;
-                app.log(msg, 'error');
-                setStatus(msg, 'error');
-            } else {
-                var ok = 'Saved ' + tab.path + (applied ? ' - ' + applied : '');
-                app.log(ok, 'info');
-                setStatus(ok, 'ok');
-            }
-            if (res && res.applied === 'component' && root.azDnd) {
-                root.azDnd.renderPalette();
-                root.azDnd.refresh();
-                if (app.state.libraryList) app.handlers.loadLibraries();
-            } else if (res && res.applied === 'document' && root.azDnd) {
-                root.azDnd.refresh();
-            }
+            var res = await saveFiles([file], true);
+            if (!res) return false;
+            tabSaved(tab, file, res);
             renderTabs();
             refreshTree();
             return true;
@@ -790,34 +865,25 @@
     async function saveProject() {
         if (!isOpen()) { promptOpen(); return; }
         try {
-            for (var i = 0; i < S.tabs.length; i++) {
-                if (S.tabs[i].dirty) await saveTab(S.tabs[i]);
-            }
-            var res = await call({ op: 'project_save' });
-            var written = (res && res.written) || [];
-            var tests = app.state.tests || [];
-            var paths = testPaths(tests);
-            for (var t = 0; t < tests.length; t++) {
-                await call({ op: 'project_write_file', path: paths[t],
-                    content: JSON.stringify(testFile(tests[t]), null, 2) + '\n' });
-                written.push(paths[t]);
-            }
-            var snaps = app.state.snapshots || {};
-            var aliases = Object.keys(snaps);
-            for (var s = 0; s < aliases.length; s++) {
-                var sp = snapshotPath(aliases[s]);
-                await call({ op: 'project_write_file', path: sp,
-                    content: JSON.stringify(snapshotFile(aliases[s], snaps[aliases[s]]), null, 2) + '\n' });
-                written.push(sp);
-            }
-            ((res && res.errors) || []).forEach(function (e) { app.log('Save project: ' + e, 'warning'); });
+            var tabs = S.tabs.filter(function (t) { return t.dirty && !t.binary; });
+            var files = tabs.map(tabFile).concat(pageFiles(app.state.tests, app.state.snapshots, S.known));
+            var res = await saveFiles(files, false);
+            if (!res) return;
+            S.known = knownAfterSave(S.known, files, tabs.length);
+            var allTaken = tabs.map(function (tab, i) { return tabSaved(tab, files[i], res); }).every(Boolean);
+            renderTabs();
+            await rereadTabs();
+            var written = res.written || [];
+            var errors = res.errors || [];
+            errors.forEach(function (e) { app.log('Save project: ' + e, 'warning'); });
             // Show what was saved.
             written.forEach(function (p) { ancestorsOf(p).forEach(function (a) { S.expanded.add(a); }); });
             saveStore();
             await refreshTree();
             var msg = 'Saved project ' + (S.info.name || '') + ': ' + written.length + ' file(s)';
             app.log(msg + ' - ' + written.join(', '), 'info');
-            setStatus(msg, 'ok');
+            if (errors.length || !allTaken) setStatus(msg + ', with warnings in the log', 'error');
+            else setStatus(msg, 'ok');
         } catch (err) { report('Save project', err); }
     }
 
@@ -835,6 +901,7 @@
             var tests = [];
             var snapshots = [];
             var unread = [];
+            var read = {};
             var files = flattenTree(S.tree, new Set(ancestorsOf('tests/x').concat(['tests', 'snapshots'])))
                 .filter(function (r) { return r.kind === 'file'; });
             for (var i = 0; i < files.length; i++) {
@@ -848,6 +915,7 @@
                     } else {
                         snapshots.push(snapshotFromFile(json, files[i].path));
                     }
+                    read[files[i].path] = f.content;
                 } catch (e) { unread.push('Load ' + files[i].path + ': ' + e.message); }
             }
             var res = await callAsking(
@@ -860,6 +928,7 @@
                 app.state.tests = mergeTests(app.state.tests, tests);
                 if (app.ui.renderTestList) app.ui.renderTestList();
             }
+            S.known = knownAfterLoad(S.known, read, pageFiles(app.state.tests, app.state.snapshots, {}));
             if (app.handlers.save) app.handlers.save();
             if (app.ui.renderSnapshots) app.ui.renderSnapshots();
             if (root.azDnd) {
@@ -935,8 +1004,11 @@
     async function writeSnapshot(alias) {
         if (!isOpen()) return;
         try {
-            await call({ op: 'project_write_file', path: snapshotPath(alias),
-                content: JSON.stringify(snapshotFile(alias, app.state.snapshots[alias]), null, 2) + '\n' });
+            var one = {};
+            one[alias] = app.state.snapshots[alias];
+            var files = pageFiles([], one, S.known);
+            if (!await saveFiles(files, true)) return;
+            S.known = knownAfterSave(S.known, files, 0);
             refreshTree();
         } catch (err) { report('Save snapshot to the project', err); }
     }
@@ -1724,7 +1796,7 @@
         C.project_rename = { desc: 'Rename / move inside the project', examples: ['/project_rename from a.css to styles/a.css'],
             params: [P('from', 'a.css'), P('to', 'styles/a.css')] };
         C.project_delete = { desc: 'Delete a file or folder', examples: ['/project_delete path notes'], params: [P('path', 'notes')] };
-        C.project_save = { desc: 'Save the document and user components into the project', examples: ['/project_save'], params: [] };
+        C.project_save = { desc: 'Save the document and user components into the project', examples: ['/project_save', '/project_save replace true'], params: [TRUE('replace')] };
         C.project_load = { desc: 'Load components, stylesheets and the document', examples: ['/project_load', '/project_load replace true'], params: [TRUE('replace')] };
         C.project_export_zip = { desc: 'The project as a ZIP (data URI)', examples: ['/project_export_zip'], params: [] };
         C.project_import_zip = { desc: 'Unpack a ZIP (base64) into the project', examples: ['/project_import_zip data UEsDB…'],

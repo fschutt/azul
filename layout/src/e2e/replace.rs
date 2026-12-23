@@ -1,9 +1,11 @@
 //! Replacing what a person has already: one check for everything that brings files or components in (a component library, a zip, a
-//! project that is loaded). With something of theirs in the way nothing changes, and the answer names it ([`WouldReplace`]); only a call
-//! that says so replaces it. Files go in all together or not at all ([`put_all`]).
+//! project that is loaded) or saves over them. With something of theirs in the way nothing changes, and the answer names it
+//! ([`WouldReplace`]); only a call that says so replaces it. Files go in all together or not at all ([`put_all`]).
 
 use std::{
+    borrow::Cow,
     fs,
+    hash::{DefaultHasher, Hasher as _},
     io::{self, Write as _},
     path::{Path, PathBuf},
 };
@@ -64,6 +66,82 @@ pub(super) struct NewFile<'a> {
     pub bytes: &'a [u8],
     /// A file is there, and this one takes its place.
     pub replaces: bool,
+}
+
+/// What a file had in it, to tell later whether it is still the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Content(u64);
+
+impl Content {
+    #[must_use]
+    pub(super) fn of(bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
+        Self(hasher.finish())
+    }
+}
+
+/// A file that the window saves.
+#[derive(Debug)]
+pub(super) struct SavedFile<'a> {
+    pub path: PathBuf,
+    /// Its path in the project, for the messages.
+    pub name: String,
+    pub text: Cow<'a, str>,
+    /// What is in it now; `None`: there is no such file.
+    pub there: Option<Content>,
+    /// What was in it when the window loaded or saved it last, when all of that is still in the window.
+    pub known: Option<Content>,
+}
+
+/// What saving a file does to the one that is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Saving {
+    New,
+    Unchanged,
+    /// It replaces what the window loaded or saved itself.
+    OverItsOwn,
+    /// It replaces what this window has not seen: the person is asked.
+    OverAnother,
+}
+
+impl SavedFile<'_> {
+    fn saving(&self) -> Saving {
+        match self.there {
+            None => Saving::New,
+            Some(there) if there == Content::of(self.text.as_bytes()) => Saving::Unchanged,
+            Some(there) if self.known == Some(there) => Saving::OverItsOwn,
+            Some(_) => Saving::OverAnother,
+        }
+    }
+}
+
+/// Saves `files` below `root`, all of them or none ([`put_all`]). `also`: what else would be replaced by it, for the same question.
+///
+/// # Errors
+/// What the disk said; see [`put_all`].
+pub(super) fn save_all(root: &Path, files: &[SavedFile<'_>], also: Vec<String>, replace: Replace) -> Result<Outcome<()>, String> {
+    let mut others = also;
+    let mut new = Vec::new();
+    for file in files {
+        let replaces = match file.saving() {
+            Saving::Unchanged => continue,
+            Saving::New => false,
+            Saving::OverItsOwn => true,
+            Saving::OverAnother => {
+                others.push(file.name.clone());
+                true
+            }
+        };
+        new.push(NewFile { path: file.path.clone(), name: file.name.clone(), bytes: file.text.as_bytes(), replaces });
+    }
+    if let Some(question) = replace.question(others) {
+        return Ok(Outcome::WouldReplace(question));
+    }
+    if !new.is_empty() {
+        put_all(root, &[], &new)?;
+    }
+    Ok(Outcome::Done(()))
 }
 
 /// Makes `folders` and puts `files` below `root`, all of it or nothing: everything is written into a folder of its own beside the
