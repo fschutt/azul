@@ -272,6 +272,26 @@ fn a_workspace_of_one_person_stays_as_it_is() {
     assert_eq!(ws.unreadable.as_ref().map(|words| words.key.as_str()), Some("azworkspace-team-not-read"));
 }
 
+/// The file of the workspace could not be read, the window had an empty one, and the next look took every server and every person away from
+/// everybody.
+#[test]
+fn a_workspace_that_cannot_be_read_takes_nothing_from_the_others() {
+    let (at_anna, folder) = (Desk::new("team-anna"), TempDir::new("team-folder"));
+    let ws = anna(&at_anna, &folder);
+    at_anna.save(&ws);
+    let before = list_of(&folder).1;
+    std::fs::write(at_anna.dir.path().join(azworkspace_core::admin_model::FILE), r#"{"format": 9999}"#).unwrap();
+    let mut again = at_anna.start();
+    assert!(again.unreadable.is_some() && again.workspace.is_empty() && again.team.file.is_some());
+    // she is signed in, and the timer comes
+    (again.login, again.team.changed) = (ws.login, true);
+    assert!(!due(&again, u64::MAX));
+    let mut out = Vec::new();
+    reduce(&mut again, TeamAct::Look, &mut out);
+    assert!(out.is_empty() && !again.team.busy);
+    assert_eq!((&again.team.problem, list_of(&folder).1), (&again.unreadable, before));
+}
+
 #[test]
 fn the_timer_looks_after_a_change_and_once_a_minute() {
     let (at_anna, folder) = (Desk::new("team-anna"), TempDir::new("team-folder"));

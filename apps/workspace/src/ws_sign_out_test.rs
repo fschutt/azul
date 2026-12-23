@@ -87,7 +87,6 @@ fn what_a_screen_waited_for_is_let_go() {
     assert_eq!(ws.left_off, [Left::TestMail]);
 }
 
-/// Every sentence exists, in both languages.
 /// A server that had only the mail on it was told to be on the list of azproxy still.
 #[test]
 fn an_ended_server_without_azproxy_is_on_no_list() {
@@ -98,6 +97,7 @@ fn an_ended_server_without_azproxy_is_on_no_list() {
     assert_eq!(after_sign_out(&job), AfterSignOut::Goes);
 }
 
+/// Every sentence exists, in both languages.
 #[test]
 fn each_kind_has_its_sentence() {
     const ALL: [Left; 15] = [

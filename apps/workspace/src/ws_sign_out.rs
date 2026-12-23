@@ -261,6 +261,8 @@ impl Ws {
     pub(crate) fn tell_left(&mut self) {
         if let Some(left) = std::mem::take(&mut self.left_off).into_iter().next() {
             self.notice = Some(left.words());
+            // the news of a shared workspace come a second later, and are told with it
+            self.team.told = vec![left.words()];
         }
     }
 }

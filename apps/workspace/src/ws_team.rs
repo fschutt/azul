@@ -158,6 +158,11 @@ fn start(ws: &mut Ws, call: Call, place: Place, send: Vec<Change>, out: &mut Vec
     if ws.team.busy {
         return;
     }
+    // The workspace of this computer could not be read, and the window has an empty one: all that the list has would be signed as taken away.
+    if let Some(words) = &ws.unreadable {
+        ws.team.problem = Some(words.clone());
+        return;
+    }
     let begins = matches!(call, Call::Share { .. } | Call::Join { .. });
     let job = Job {
         call,
@@ -400,10 +405,11 @@ fn one_of(all: &[Words]) -> Option<Words> {
     }
 }
 
-/// The window is locked: the list stays, and no connection, no code and nothing that was asked for.
+/// The window is locked: the list stays, and no connection, no code and nothing that was asked for. A look that runs is still waited for:
+/// a second one beside it would put an older list over a newer one.
 pub(crate) fn locked(ws: &mut Ws) {
     keep_untold(ws);
-    ws.team = TeamUi { file: ws.team.file.take(), on_disk: ws.team.on_disk, ..TeamUi::default() };
+    ws.team = TeamUi { file: ws.team.file.take(), on_disk: ws.team.on_disk, busy: ws.team.busy, ..TeamUi::default() };
 }
 
 /// What the notice still says of the changes of the others is told again to whoever comes back to them.
@@ -480,7 +486,7 @@ pub(crate) fn restore(ws: &mut Ws) {
 
 /// Whether the timer looks now: the key of the account was proven in this run, and the list is a minute old, or the person here changed something.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.team.file.is_none() || !ws.is_of_the_team() || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
+    if ws.unreadable.is_some() || ws.team.file.is_none() || !ws.is_of_the_team() || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
         return false;
     }
     let rested = now.saturating_sub(ws.team.asked_at);
