@@ -3822,7 +3822,7 @@ mod autotest_generated {
             vec![SystemChange::SetFocus {
                 new_focus: new,
                 old_focus: old,
-                visible: false
+                moved_by: FocusMovedBy::PressOrApp
             }]
         );
     }
@@ -3935,7 +3935,7 @@ mod autotest_generated {
                 Some(&SystemChange::SetFocus {
                     new_focus: new,
                     old_focus: old,
-                    visible: false
+                    moved_by: FocusMovedBy::PressOrApp
                 })
             );
             assert_eq!(
@@ -4131,7 +4131,7 @@ mod autotest_generated {
             Some(&SystemChange::SetFocus {
                 new_focus: Some(dnid(0, 4)),
                 old_focus: None,
-                visible: false,
+                moved_by: FocusMovedBy::PressOrApp,
             }),
             "a `NONE` node id must decode to `None`, not to node 0"
         );

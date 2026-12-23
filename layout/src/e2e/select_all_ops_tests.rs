@@ -385,3 +385,75 @@ fn the_select_all_shortcut_over_two_paragraphs_is_a_selection_the_queries_report
         failures(&result)
     );
 }
+
+/// Two filled fields, `#one` ("One") and `#two` ("Two"), and an area with several lines, `#notes` ("Notes"). None of them
+/// does anything when it takes the focus.
+fn form() -> StyledDom {
+    use crate::widgets::text_area::TextArea;
+    let mut dom = Dom::create_body()
+        .with_child(TextInput::create().with_text("One".into()).dom().with_id("one".into()))
+        .with_child(TextInput::create().with_text("Two".into()).dom().with_id("two".into()))
+        .with_child(TextArea::create().with_text("Notes".into()).dom().with_id("notes".into()));
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { font-size: 16px; width: 400px; }");
+    StyledDom::create(&mut dom, css)
+}
+
+/// Runs `steps` on [`form`] and holds its three texts against `texts`.
+fn assert_the_form_reads(steps: Vec<serde_json::Value>, texts: [&str; 3]) {
+    let mut all = vec![serde_json::json!({ "op": "wait_frame" })];
+    all.extend(steps);
+    for (selector, expected) in ["#one", "#two", "#notes"].into_iter().zip(texts) {
+        all.push(serde_json::json!({ "op": "assert_text", "selector": selector, "expected": expected }));
+    }
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "tab_type_tab_type",
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 400, "window_height": 300, "dpi": 96 },
+        "steps": all,
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let result = run_e2e_test_with_dom(&test, Some(form()));
+    assert!(result.status == "pass" && result.steps_failed == 0, "{texts:?}:\n{}", failures(&result));
+}
+
+/// The key with its modifiers, pressed and let go, and the frame after it.
+fn pressed(key: &str, modifiers: serde_json::Value) -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({ "op": "key_down", "key": key, "modifiers": modifiers.clone() }),
+        serde_json::json!({ "op": "key_up", "key": key, "modifiers": modifiers }),
+        serde_json::json!({ "op": "wait_frame" }),
+    ]
+}
+
+fn typed(text: &str) -> Vec<serde_json::Value> {
+    vec![serde_json::json!({ "op": "text_input", "text": text }), serde_json::json!({ "op": "wait_frame" })]
+}
+
+/// Data entry is Tab, type, Tab, type: each field of one line takes the focus with its value selected, and what is typed
+/// replaces it. The area with several lines takes a caret behind its text.
+#[test]
+fn tab_into_a_filled_field_selects_its_value() {
+    let tab = || pressed("Tab", serde_json::json!({}));
+    let steps = [tab(), typed("x"), tab(), typed("y"), tab(), typed("z")].concat();
+    assert_the_form_reads(steps, ["x", "y", "Notesz"]);
+}
+
+/// Shift+Tab goes back into a field that was written in: its value is selected, not only its caret put back.
+#[test]
+fn shift_tab_back_into_a_field_selects_its_value() {
+    let tab = || pressed("Tab", serde_json::json!({}));
+    let back = pressed("Tab", serde_json::json!({ "shift": true }));
+    let steps = [tab(), typed("ab"), tab(), back, typed("c")].concat();
+    assert_the_form_reads(steps, ["c", "Two", "Notes"]);
+}
+
+/// A press into a field puts a caret there and selects nothing, also after the keyboard has walked.
+#[test]
+fn a_press_into_a_filled_field_selects_nothing() {
+    let press = vec![
+        serde_json::json!({ "op": "click", "selector": "#two" }),
+        serde_json::json!({ "op": "wait_frame" }),
+    ];
+    let steps = [pressed("Tab", serde_json::json!({})), press, typed("x")].concat();
+    assert_the_form_reads(steps, ["One", "Twox", "Notes"]);
+}
