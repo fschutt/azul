@@ -264,10 +264,11 @@ pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, String> {
 
 /// [`applied`] for this machine and this process.
 pub fn here() -> Result<Option<Applied>, String> {
-    let home = Home::open_quietly()?;
-    if !home.members_file().is_file() {
+    // most machines are in no network: they are not asked for a key
+    if !Home::dir_in(&|name| std::env::var(name).ok()).is_ok_and(|dir| dir.join("members.json").exists()) {
         return Ok(None);
     }
+    let home = Home::open_quietly()?;
     let me = keys::own_id(&home)?.unwrap_or_default();
     applied(&home, &me)
 }

@@ -264,6 +264,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
         crate::lan::answer_in_the_background(store, &name, quiet.clone());
         let watching = tokio::spawn(server.clone().watch());
         let sums = tokio::spawn(super::stats_net::watch(server.clone(), bound.endpoint.clone()));
+        let step = tokio::spawn(server.clone().keep_in_step(bound.endpoint.clone()));
         tokio::select! {
             _ = server.clone().run(bound.endpoint.clone()) => {}
             _ = stop.notified() => {}
@@ -271,6 +272,7 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
         quiet.store(true, std::sync::atomic::Ordering::Relaxed);
         watching.abort();
         sums.abort();
+        step.abort();
         if let Some(beating) = beating {
             beating.abort();
             listener::clear_beat(&server.home);

@@ -98,6 +98,19 @@ fn every_step_of_a_workflow_job_counts() {
 }
 
 #[test]
+fn a_job_of_a_file_is_judged_with_what_it_calls() {
+    let keep = folder("rights-file");
+    let flows = keep.join(".github/workflows");
+    std::fs::create_dir_all(&flows).unwrap();
+    std::fs::write(flows.join("ci.yml"), "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo build\n  all:\n    uses: ./.github/workflows/more.yml\n").unwrap();
+    std::fs::write(flows.join("more.yml"), "on: workflow_call\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - if: github.ref == 'x'\n        run: cargo test\n").unwrap();
+    let builds_only = applied(Rule { tests: false, ..Rule::default() });
+    let takes = |name: &str| builds_only.takes_job(Origin::Here, &flows.join("ci.yml"), name, &keep);
+    assert_eq!(takes("build"), Ok(()));
+    assert!(takes("all / check").unwrap_err().contains("no tests"), "a job is what the workflow that it calls is");
+}
+
+#[test]
 fn a_kind_that_is_off_is_refused_from_everybody() {
     let (build, test) = (kinds_of("cargo build"), kinds_of("cargo test"));
     let no_tests = applied(Rule { tests: false, ..Rule::default() });

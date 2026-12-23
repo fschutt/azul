@@ -196,11 +196,15 @@ pub fn admit(asked: Asked<'_>, command: &str) -> Result<(), String> {
     }
 }
 
-/// Holds a job of a workflow against the rule of this machine: `root` is its checkout.
-pub fn admit_job(origin: Origin<'_>, workflow: &Workflow, key: &str, root: &std::path::Path) -> Result<(), String> {
-    match here()? {
-        Some(applied) => applied.takes(&kinds_of_job(workflow, key, root)?, origin, Size::here()),
-        None => Ok(()),
+impl Applied {
+    /// Holds the job `name` of the workflow `file` against the rule. `root` is the checkout with the scripts that the job starts.
+    pub fn takes_job(&self, origin: Origin<'_>, file: &std::path::Path, name: &str, root: &std::path::Path) -> Result<(), String> {
+        // nothing is known about the run: a step that may be left out counts
+        let options = crate::workflow::Options { root: Some(root.to_path_buf()), ..Default::default() };
+        let mut workflow = crate::workflow::read_file(file, &options)?;
+        workflow.include_called(&options);
+        let keys: BTreeSet<String> = crate::export::chosen(&workflow, &[name.to_string()])?.iter().map(|job| job.key.clone()).collect();
+        keys.iter().try_for_each(|key| self.takes(&kinds_of_job(&workflow, key, root)?, origin, Size::here()))
     }
 }
 

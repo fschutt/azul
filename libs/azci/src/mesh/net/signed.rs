@@ -319,6 +319,12 @@ impl Senders {
         Ok(())
     }
 
+    /// Every job of the file with its sender, the newest last.
+    pub fn all(&self) -> Vec<(String, String)> {
+        let text = fs::read_to_string(&self.file).unwrap_or_default();
+        text.lines().filter_map(|line| line.split_once(' ')).map(|(code, device)| (code.to_string(), device.to_string())).collect()
+    }
+
     /// The id of the device that sent the job `code`.
     pub fn of(&self, code: &str) -> Option<String> {
         let text = fs::read_to_string(&self.file).ok()?;
