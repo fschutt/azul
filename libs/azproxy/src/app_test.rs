@@ -1368,7 +1368,7 @@ fn a_memory_cap_that_is_not_in_force_is_always_said() {
     for standing in Standing::ALL {
         let told = MemoryCap::read(&serde_json::json!({ "memory_cap": standing.word() }));
         assert_eq!(told, MemoryCap::Said(standing));
-        let (line, good) = (told.line().unwrap(), matches!(standing, Standing::InForce | Standing::LittleRoom));
+        let (line, good) = (told.line().unwrap(), matches!(standing, Standing::InForce | Standing::LittleRoom | Standing::NotMeasured));
         assert_eq!((line.to_lowercase().starts_with("not in force"), told.problem().is_some()), (!good, !good && standing != Standing::ByHand), "{line}");
     }
     let silent = MemoryCap::read(&serde_json::json!({ "walls": "files" }));

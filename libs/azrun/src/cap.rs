@@ -17,9 +17,10 @@
 //! | `app-N` | nobody: it holds the groups of the processes of one version | [`Allowance::app_cap`] |
 //! | `app-N/p-M` | one process of the app and what it starts; they end together | [`Allowance::process_cap`] |
 //! | `job-N` | one job | [`Allowance::start_cap`] |
-//! | `functions-N` | the host of the sandboxes of server functions, and the sandboxes of all sites | [`Caps::functions`] |
+//! | `functions-N` | nobody: it holds the groups of the hosts of sandboxes, one host for each package that sites chose | [`Caps::functions`] |
+//! | `functions-N/p-M` | a host and all its sandboxes; one of them ends, not all | the same |
 //!
-//! The host compiles the program of the sandboxes before the first one is there. A sandbox has no group of its own: it sets limits for itself ([`crate::sys::split::limit_memory`]). They do not count a file in
+//! A host compiles the program of its sandboxes before the first one is there. A sandbox has no group of its own: it sets limits for itself ([`crate::sys::split::limit_memory`]). They do not count a file in
 //! memory, but no file of such a process can grow at all ([`crate::sys::split::limit_files`]). Shared memory without a file counts for neither; the
 //! engine asks for none.
 
@@ -94,8 +95,11 @@ impl Allowance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
     InForce,
-    /// In force, and the apps hold so much now that one that takes too much would meet the limit of all apps before its own.
+    /// In force, and there is so little left now that a process that takes too much would meet the limit of all apps, or the end of the memory of the
+    /// server, before its own cap.
     LittleRoom,
+    /// In force, and what the apps hold, or the server has left, cannot be read.
+    NotMeasured,
     /// In force, and the system refused a group to a process that runs now.
     SomeWithout,
     /// The unit of the service is from before the caps.
@@ -111,7 +115,7 @@ pub enum Standing {
 }
 
 impl Standing {
-    pub const ALL: [Standing; 8] = [Standing::InForce, Standing::LittleRoom, Standing::SomeWithout, Standing::OlderUnit, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
+    pub const ALL: [Standing; 9] = [Standing::InForce, Standing::LittleRoom, Standing::NotMeasured, Standing::SomeWithout, Standing::OlderUnit, Standing::ByHand, Standing::NoGroups, Standing::NoController, Standing::Refused];
 
     /// The word in the state of the runner.
     #[must_use]
@@ -119,6 +123,7 @@ impl Standing {
         match self {
             Standing::InForce => "in-force",
             Standing::LittleRoom => "little-room",
+            Standing::NotMeasured => "not-measured",
             Standing::SomeWithout => "some-without",
             Standing::OlderUnit => "older-unit",
             Standing::ByHand => "by-hand",
@@ -138,7 +143,8 @@ impl Standing {
     pub const fn sentence(self) -> &'static str {
         match self {
             Standing::InForce => "in force: an app that takes too much ends alone",
-            Standing::LittleRoom => "in force, with little room: the apps hold so much that one that takes too much can end another one, too",
+            Standing::LittleRoom => "in force, with little room: there is so little memory left that an app that takes too much can slow or end another one, too",
+            Standing::NotMeasured => "in force: whether there is memory enough for an app that takes too much to end alone cannot be read",
             Standing::SomeWithout => "NOT in force for some processes: the system refused them a control group, and the log of their site says why",
             Standing::OlderUnit => "NOT in force: the service of the app runner is older than the cap: run azproxy install --runner for it once",
             Standing::ByHand => "not in force: a person started the app runner, not its service",
@@ -215,10 +221,31 @@ pub struct Caps {
     most_mib: Option<u64>,
     processors: u64,
     next: AtomicU64,
+    /// What the server has free now, the swap with it, in MiB.
+    free_mib: fn() -> Option<u64>,
     /// The processes that run without a group although the caps are in force.
     without: Arc<AtomicU64>,
-    /// The groups that are there beside the ones of jobs, by name, and what one process of each may take.
-    there: Arc<Mutex<BTreeMap<String, u64>>>,
+    /// The groups of processes that are there, by folder.
+    there: Arc<Mutex<BTreeMap<PathBuf, Entry>>>,
+    /// The group of the server functions, from the first host on.
+    functions: Mutex<Option<AppGroup>>,
+}
+
+/// The group of a process, as [`Caps::standing`] looks at it.
+#[derive(Clone, Debug)]
+struct Entry {
+    cap_mib: Arc<AtomicU64>,
+    /// The group above it with its cap, when there is one below the one of the service.
+    all: Option<(PathBuf, u64)>,
+}
+
+/// The caps of one more process.
+struct Numbers {
+    /// The one for all processes together.
+    all_mib: Option<u64>,
+    cap_mib: u64,
+    /// What it may have in the swap besides.
+    swap_mib: u64,
 }
 
 impl Default for Caps {
@@ -276,7 +303,7 @@ fn group_of_a_process(dir: PathBuf, cap_mib: u64, swap_mib: u64, ends: Ends, abo
         File::create(dir.join("cgroup.procs"))
     };
     match set() {
-        Ok(procs) => Ok(Group { dir, procs, cap_mib: AtomicU64::new(cap_mib), ends, told: Mutex::default(), above, _listed: None }),
+        Ok(procs) => Ok(Group { dir, procs, cap_mib: Arc::new(AtomicU64::new(cap_mib)), ends, told: Mutex::default(), above, _listed: None }),
         Err(error) => {
             remove(&dir);
             Err(error)
@@ -381,7 +408,7 @@ impl Place {
 impl Caps {
     fn new(home: Result<PathBuf, Standing>, service: room::Service) -> Caps {
         let processors = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) as u64;
-        Caps { home, slows_mib: service.slows_mib, most_mib: service.most_mib, processors, next: AtomicU64::new(0), without: Arc::default(), there: Arc::default() }
+        Caps { home, slows_mib: service.slows_mib, most_mib: service.most_mib, processors, next: AtomicU64::new(0), free_mib: room::free_with_swap_mib, without: Arc::default(), there: Arc::default(), functions: Mutex::default() }
     }
 
     /// Takes the group that the unit of this service hands to the runner: the runner itself goes into a group below it, because a group that holds
@@ -404,7 +431,7 @@ impl Caps {
     /// Groups in the folder `home`, for a test: no kernel looks at them.
     #[cfg(test)]
     pub(crate) fn at(home: PathBuf, service_mib: u64) -> Caps {
-        Caps { processors: 4, ..Caps::new(Ok(home), room::Service { slows_mib: Some(service_mib), most_mib: Some(service_mib) }) }
+        Caps { processors: 4, free_mib: || Some(100_000), ..Caps::new(Ok(home), room::Service { slows_mib: Some(service_mib), most_mib: Some(service_mib) }) }
     }
 
     /// How the caps stand now.
@@ -412,22 +439,49 @@ impl Caps {
         match &self.home {
             Err(standing) => *standing,
             Ok(_) if self.without.load(Ordering::SeqCst) > 0 => Standing::SomeWithout,
-            Ok(home) if self.has_little_room(home) => Standing::LittleRoom,
-            Ok(_) => Standing::InForce,
+            Ok(home) => self.has_room(home),
         }
     }
 
-    /// Whether a process of an app, or the server functions, would meet the limit of the service before their own cap, with what the others hold now.
-    fn has_little_room(&self, home: &Path) -> bool {
-        let (Some(most), Some(all)) = (self.most_mib, held_in(home)) else { return false };
+    /// Whether each process that is there could go up to its cap, with what all the others hold now: the ones of its own app, too.
+    fn has_room(&self, home: &Path) -> Standing {
         let there = self.there.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        there.into_iter().any(|(name, cap)| held_in(&home.join(name)).is_some_and(|own| all.saturating_sub(own) + cap > most))
+        if there.is_empty() {
+            return Standing::InForce;
+        }
+        let (Some(held), Some(free)) = (held_in(home), (self.free_mib)()) else { return Standing::NotMeasured };
+        for (dir, entry) in there {
+            let cap = entry.cap_mib.load(Ordering::SeqCst);
+            // What the process holds, what its app holds, and what the app would hold with the process at its cap.
+            let read = || -> Option<(u64, u64, u64)> {
+                let own = held_in(&dir)?;
+                let Some((above, above_cap)) = &entry.all else { return Some((own, own, cap)) };
+                let app = held_in(above)?;
+                Some((own, app, (app.saturating_sub(own) + cap).min(*above_cap)))
+            };
+            let Some((own, app, then)) = read() else {
+                if dir.exists() {
+                    return Standing::NotMeasured;
+                }
+                // It has ended since the list was read.
+                continue;
+            };
+            // Above the first limit of the service the system slows every app, and ends none for its own cap.
+            if self.slows_mib.is_some_and(|slows| held.saturating_sub(app) + then > slows) || cap.saturating_sub(own) > free {
+                return Standing::LittleRoom;
+            }
+        }
+        Standing::InForce
     }
 
-    /// Notes a group for as long as the returned value lives.
-    fn list(&self, name: String, cap_mib: u64) -> Listed {
-        self.there.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone(), cap_mib);
-        Listed { name, there: Arc::clone(&self.there) }
+    /// Notes the group of a process for as long as the returned value lives.
+    fn list(&self, group: &Group) -> Listed {
+        let all = group.above.iter().find_map(|above| match above.whose {
+            Whose::App | Whose::Functions => Some((above.dir.clone(), above.cap_mib)),
+            Whose::AllApps => None,
+        });
+        self.there.lock().unwrap_or_else(PoisonError::into_inner).insert(group.dir.clone(), Entry { cap_mib: Arc::clone(&group.cap_mib), all });
+        Listed { dir: group.dir.clone(), there: Arc::clone(&self.there) }
     }
 
     /// What an app with these limits may hold on this server.
@@ -451,32 +505,44 @@ impl Caps {
         }
     }
 
-    /// The group for the processes of one version.
-    fn app(&self, home: &Path, allowance: &Allowance) -> io::Result<AppGroup> {
-        let name = self.name(home, APP);
-        let dir = home.join(&name);
+    /// The group above the processes of a version, or above the hosts of the server functions.
+    fn group_of_all(&self, home: &Path, kind: &str, numbers: &Numbers, ends: Ends) -> io::Result<AppGroup> {
+        let dir = home.join(self.name(home, kind));
         fs::create_dir(&dir)?;
-        let app = AppGroup { dir, cap_mib: allowance.app_cap, next: AtomicU64::new(0), _listed: self.list(name, allowance.process_cap) };
-        if let Some(cap) = app.cap_mib {
-            fs::write(app.dir.join("memory.max"), (cap << 20).to_string())?;
+        let all = AppGroup { dir, cap_mib: numbers.all_mib, next: AtomicU64::new(0) };
+        if let Some(cap) = all.cap_mib {
+            fs::write(all.dir.join("memory.max"), (cap << 20).to_string())?;
         }
-        fs::write(app.dir.join("cgroup.subtree_control"), "+memory")?;
-        Ok(app)
+        if ends == Ends::OneOfThem && all.dir.join("memory.swap.max").exists() {
+            // Several hosts have no more of the swap together than one.
+            fs::write(all.dir.join("memory.swap.max"), (numbers.swap_mib << 20).to_string())?;
+        }
+        fs::write(all.dir.join("cgroup.subtree_control"), "+memory")?;
+        Ok(all)
+    }
+
+    /// The place for one more process in the group `all`, which is made when it is not there.
+    fn one_more(&self, all: &mut Option<AppGroup>, kind: &str, numbers: &Numbers, ends: Ends, say: &dyn Fn(&str)) -> Place {
+        let Ok(home) = &self.home else { return Place::NoCaps };
+        let made = || -> io::Result<Group> {
+            if all.is_none() {
+                *all = Some(self.group_of_all(home, kind, numbers, ends)?);
+            }
+            let Some(all) = all.as_ref() else { return Err(io::ErrorKind::NotFound.into()) };
+            let whose = match ends {
+                Ends::Together => Whose::App,
+                Ends::OneOfThem => Whose::Functions,
+            };
+            let above = all.cap_mib.map(|cap_mib| Above::of(&all.dir, whose, cap_mib)).into_iter().chain(self.above_all(home)).collect();
+            group_of_a_process(all.dir.join(format!("p-{}", all.next.fetch_add(1, Ordering::SeqCst))), numbers.cap_mib, numbers.swap_mib, ends, above)
+        };
+        self.place(made, say)
     }
 
     /// The place for one more process of a version. Its group `app` is made when it is not there. `say` hears what the system refused.
     #[must_use]
     pub fn process(&self, app: &mut Option<AppGroup>, allowance: &Allowance, cap_mib: u64, say: &dyn Fn(&str)) -> Place {
-        let Ok(home) = &self.home else { return Place::NoCaps };
-        let made = || -> io::Result<Group> {
-            if app.is_none() {
-                *app = Some(self.app(home, allowance)?);
-            }
-            let Some(app) = app.as_ref() else { return Err(io::ErrorKind::NotFound.into()) };
-            let above = app.cap_mib.map(|cap_mib| Above::of(&app.dir, Whose::App, cap_mib)).into_iter().chain(self.above_all(home)).collect();
-            group_of_a_process(app.dir.join(format!("p-{}", app.next.fetch_add(1, Ordering::SeqCst))), cap_mib, allowance.process, Ends::Together, above)
-        };
-        self.place(made, say)
+        self.one_more(app, APP, &Numbers { all_mib: allowance.app_cap, cap_mib, swap_mib: allowance.process }, Ends::Together, say)
     }
 
     /// The place of a job. It has its own group beside the app: a job that takes too much ends no page.
@@ -486,30 +552,28 @@ impl Caps {
         self.place(|| group_of_a_process(home.join(self.name(home, JOB)), allowance.start_cap, allowance.process, Ends::Together, self.above_all(home).into_iter().collect()), say)
     }
 
-    /// What the server functions of all sites may hold together, in MiB: half of what the service gives, so that they never take the memory of the apps,
-    /// and at least what the compiler needs.
+    /// What the server functions of all sites may hold together, in MiB: half of what the service gives, so that the apps keep the other half, and at
+    /// least what the compiler needs, which is more than half on a small server.
     fn functions_mib(&self) -> u64 {
         let half = self.slows_mib.or_else(room::total_mib).unwrap_or(0) / 2;
         half.max(start_mib(self.processors).min(self.slows_mib.unwrap_or(u64::MAX)))
     }
 
-    /// The place for a host of sandboxes: it compiles their program and splits them off, all in this group. When they take too much together, the system
-    /// ends one of them.
+    /// The place for a host of sandboxes: it compiles their program and splits them off, all in this group. The hosts have one cap together. When it is
+    /// met, the system ends one process, a sandbox before its host.
     #[must_use]
     pub fn functions(&self, say: &dyn Fn(&str)) -> Place {
-        let Ok(home) = &self.home else { return Place::NoCaps };
-        let made = || -> io::Result<Group> {
-            let (name, cap) = (self.name(home, FUNCTIONS), self.functions_mib());
-            let mut group = group_of_a_process(home.join(&name), cap, cap, Ends::OneOfThem, self.above_all(home).into_iter().collect())?;
-            group._listed = Some(self.list(name, cap));
-            Ok(group)
-        };
-        self.place(made, say)
+        let cap = self.functions_mib();
+        let mut all = self.functions.lock().unwrap_or_else(PoisonError::into_inner);
+        self.one_more(&mut all, FUNCTIONS, &Numbers { all_mib: Some(cap), cap_mib: cap, swap_mib: cap }, Ends::OneOfThem, say)
     }
 
     fn place(&self, make: impl FnOnce() -> io::Result<Group>, say: &dyn Fn(&str)) -> Place {
         match make() {
-            Ok(group) => Place::Capped(group),
+            Ok(mut group) => {
+                group._listed = Some(self.list(&group));
+                Place::Capped(group)
+            }
             Err(error) => {
                 say(&format!("the next process runs without its memory cap: {error}"));
                 self.without()
@@ -551,23 +615,22 @@ fn prepare(home: &Path) -> Result<(), (Standing, Option<io::Error>)> {
 /// The entry of a group that is there ([`Caps::list`]).
 #[derive(Debug)]
 struct Listed {
-    name: String,
-    there: Arc<Mutex<BTreeMap<String, u64>>>,
+    dir: PathBuf,
+    there: Arc<Mutex<BTreeMap<PathBuf, Entry>>>,
 }
 
 impl Drop for Listed {
     fn drop(&mut self) {
-        self.there.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.name);
+        self.there.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.dir);
     }
 }
 
-/// The group of one version of an app. It is removed, with what is still in it, when this is dropped.
+/// The group of one version of an app, or of the server functions. It is removed, with what is still in it, when this is dropped.
 #[derive(Debug)]
 pub struct AppGroup {
     dir: PathBuf,
     cap_mib: Option<u64>,
     next: AtomicU64,
-    _listed: Listed,
 }
 
 impl Drop for AppGroup {
@@ -580,6 +643,7 @@ impl Drop for AppGroup {
 #[derive(Clone, Copy, Debug)]
 enum Whose {
     App,
+    Functions,
     AllApps,
 }
 
@@ -607,6 +671,7 @@ impl Above {
     fn end(&self) -> End {
         match self.whose {
             Whose::App => End::AppCap { cap_mib: self.cap_mib },
+            Whose::Functions => End::FunctionsCap { cap_mib: self.cap_mib },
             Whose::AllApps => End::AllAppsCap { cap_mib: self.cap_mib },
         }
     }
@@ -617,7 +682,7 @@ impl Above {
 pub struct Group {
     dir: PathBuf,
     procs: File,
-    cap_mib: AtomicU64,
+    cap_mib: Arc<AtomicU64>,
     ends: Ends,
     /// The ends that somebody has heard of already ([`Group::one_ended_for_memory`]).
     told: Mutex<Counted>,
@@ -679,7 +744,13 @@ impl Group {
         let now = self.counted()?;
         let how = self.how(None);
         how.is_for_memory().then(|| {
-            *self.told.lock().unwrap_or_else(PoisonError::into_inner) = now;
+            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+            told.ended += 1;
+            // Of several that ended together each one is told, for the same reason.
+            if told.ended == now.ended {
+                told.met = now.met;
+            }
+            drop(told);
             self.is_there();
             how
         })

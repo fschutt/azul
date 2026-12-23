@@ -840,8 +840,9 @@ impl Instance {
         live.state = state;
         live.since = Instant::now();
         drop(live);
-        // Its group goes with its last process.
-        *self.app_group() = None;
+        // Its group goes with its last process, and not while the lock is held: the state of the runner waits for that.
+        let gone = self.app_group().take();
+        drop(gone);
         self.changed.notify_all();
     }
 

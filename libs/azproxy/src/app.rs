@@ -372,7 +372,7 @@ impl OfRunner for Standing {
         match self {
             Standing::InForce | Standing::ByHand => false,
             // Nothing is broken, and the memory of the apps stands beside it in the status.
-            Standing::LittleRoom => false,
+            Standing::LittleRoom | Standing::NotMeasured => false,
             Standing::SomeWithout | Standing::OlderUnit | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
         }
     }

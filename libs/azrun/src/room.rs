@@ -50,6 +50,13 @@ pub fn total_mib() -> Option<u64> {
     field(&fs::read_to_string("/proc/meminfo").ok()?, "MemTotal")
 }
 
+/// The MiB that the server has free, the ones of the swap with them. `None` on a system that does not say it.
+#[must_use]
+pub fn free_with_swap_mib() -> Option<u64> {
+    let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
+    Some(field(&meminfo, "MemAvailable")? + field(&meminfo, "SwapFree")?)
+}
+
 /// The MiB that are free for this program and what it starts. `None` on a system that does not say it.
 #[must_use]
 pub fn free_mib() -> Option<u64> {

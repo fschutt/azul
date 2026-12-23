@@ -15,7 +15,8 @@
 //! and sets the memory for the one call.
 //!
 //! The program is a package of the tools folder, which only the owner of the server fills; a site chooses one of them and brings none. The host with all its
-//! sandboxes is in a control group with a memory cap of its own ([`Caps::functions`]) from before its program begins, so the compiler has it too.
+//! sandboxes is in a control group with a memory cap ([`Caps::functions`], one cap for all hosts) from before its program begins, so the compiler has it
+//! too.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -130,9 +131,12 @@ impl Host {
             } else if let Some(process) = process("started") {
                 locked(&process).pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
                 self.place.is_there();
-            } else if let Some(process) = process("ended") {
-                let for_memory = value.get("signal").is_some_and(Value::is_number).then(|| self.place.one_ended_for_memory()).flatten();
-                locked(&process).ended = Some(for_memory.map_or_else(|| value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string(), |how| how.to_string()));
+            } else if value.get("ended").is_some() {
+                // The system ends with signal 9. Each of its ends is taken off the count, also when nobody waits for that sandbox any more.
+                let for_memory = (value.get("signal").and_then(Value::as_i64) == Some(9)).then(|| self.place.one_ended_for_memory()).flatten();
+                if let Some(process) = process("ended") {
+                    locked(&process).ended = Some(for_memory.map_or_else(|| value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string(), |how| how.to_string()));
+                }
             }
         }
     }
