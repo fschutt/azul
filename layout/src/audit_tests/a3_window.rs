@@ -1210,7 +1210,7 @@ fn a_hover_that_fades_changes_no_list_from_its_first_frame() {
             Some(value.unwrap_or(*color))
         })
     };
-    // The pointer enters or leaves the box, as the shell applies it (`apply_hover_restyle`).
+    // The pointer enters or leaves the box, as the shell applies it (`LayoutWindow::restyle_hovered`).
     let state_change = |lw: &mut LayoutWindow, enters: bool| {
         let before = lw.node_states(root, [node]);
         let (entered_nodes, left_nodes) = if enters {

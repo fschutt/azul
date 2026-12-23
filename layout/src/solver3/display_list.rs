@@ -8650,16 +8650,9 @@ where
                 .get_filter(node_data, &dom_id, node_state)
             {
                 if let Some(filter_vec) = filter_vec_value.get_property() {
-                    let current_color = || {
-                        let color = self
-                            .ctx
-                            .styled_dom
-                            .css_property_cache
-                            .ptr
-                            .get_text_color_or_default(node_data, &dom_id, node_state)
-                            .inner;
-                        super::getters::system_colors_resolved(self.ctx.styled_dom, color)
-                    };
+                    // (The one resolution of it: an icon follows a fade of the text beside it.)
+                    let current_color =
+                        || super::getters::get_used_text_color(self.ctx.styled_dom, dom_id, node_state);
                     let filters: Vec<_> = filter_vec
                         .as_ref()
                         .iter()

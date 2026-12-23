@@ -1486,16 +1486,13 @@ mod retained_list_tests {
         gpu.window.frame_report.reset_counters();
 
         // The pointer enters the label's text (the span is node 1 of the map's DOM, its text 2).
-        let tier = crate::desktop::shell2::common::event::apply_hover_restyle(
-            &mut gpu.window,
-            BTreeMap::from([(
-                child,
-                HoverChange {
-                    left_nodes: Vec::new(),
-                    entered_nodes: vec![NodeId::new(2), NodeId::new(1)],
-                },
-            )]),
-        );
+        let tier = gpu.window.restyle_hovered(BTreeMap::from([(
+            child,
+            HoverChange {
+                left_nodes: Vec::new(),
+                entered_nodes: vec![NodeId::new(2), NodeId::new(1)],
+            },
+        )]));
         assert_eq!(
             tier,
             ProcessEventResult::ShouldReRenderCurrentWindow,
@@ -1535,16 +1532,13 @@ mod retained_list_tests {
         assert_eq!(gpu.window.frame_report.layout_passes, 0, "no layout ran");
 
         // And the pointer leaves it.
-        let tier = crate::desktop::shell2::common::event::apply_hover_restyle(
-            &mut gpu.window,
-            BTreeMap::from([(
-                child,
-                HoverChange {
-                    left_nodes: vec![NodeId::new(2), NodeId::new(1)],
-                    entered_nodes: Vec::new(),
-                },
-            )]),
-        );
+        let tier = gpu.window.restyle_hovered(BTreeMap::from([(
+            child,
+            HoverChange {
+                left_nodes: vec![NodeId::new(2), NodeId::new(1)],
+                entered_nodes: Vec::new(),
+            },
+        )]));
         assert_eq!(tier, ProcessEventResult::ShouldReRenderCurrentWindow);
         let frame = gpu
             .present_lightweight()

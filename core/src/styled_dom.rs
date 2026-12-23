@@ -225,6 +225,27 @@ impl RestyleResult {
         }
     }
 
+    /// The part of this restyle that something is painted or laid out from: without the properties that paint nothing
+    /// (`cursor`), and with what the others alone ask for.
+    #[must_use]
+    pub fn what_is_painted(&self) -> Self {
+        let mut painted = Self { gpu_only_changes: true, ..Self::default() };
+        painted.take_in(
+            self.changed_nodes
+                .iter()
+                .filter_map(|(node, changes)| {
+                    let paints: Vec<ChangedCssProperty> = changes
+                        .iter()
+                        .filter(|change| !crate::diff::paints_nothing(change.current_prop.get_type()))
+                        .cloned()
+                        .collect();
+                    (!paints.is_empty()).then_some((*node, paints))
+                })
+                .collect(),
+        );
+        painted
+    }
+
     /// Merge another `RestyleResult` into this one
     pub fn merge(&mut self, other: Self) {
         for (node_id, changes) in other.changed_nodes {

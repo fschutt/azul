@@ -3465,7 +3465,17 @@ pub struct DomGenerations {
     /// Per DOM: what its list was made for besides the layout and the texts
     /// (`LayoutWindow::list_look`). None: something was raised or settled since that the list
     /// does not show.
-    list_looks: BTreeMap<DomId, u64>,
+    list_looks: BTreeMap<DomId, ListLook>,
+}
+
+/// What a list of a DOM shows besides the layout, the texts, the carets and the selections
+/// (`LayoutWindow::list_look`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListLook {
+    /// The generation of the styles.
+    styles: u64,
+    /// The theme, the focus, the rings of the seats: what no restyle of a few nodes changes.
+    around: u64,
 }
 
 impl DomGenerations {
@@ -10569,7 +10579,7 @@ impl LayoutWindow {
     /// first: the solver reuses the boxes of the nodes the diff does not name, and the state a
     /// node is in (hovered, focused, within a focus) is no part of what it compares, so a
     /// restyle that changes a padding or a size under such a state was laid out as it was. The
-    /// shell has always staged it (`apply_focus_restyle`, `apply_hover_restyle`); the headless
+    /// shell has always staged it (`apply_focus_restyle`, `LayoutWindow::show_restyle`); the headless
     /// runner's ports did not, and the padding `.frame:focus-within { padding: 8px }` gives a
     /// frame never reached the layout (`tests/e2e/css23_proof.json`).
     ///
@@ -12681,19 +12691,7 @@ impl LayoutWindow {
         }
         let restyled = layout_result.styled_dom.restyle_on_drag_state(node, state, on);
         let _faded = self.seed_state_change_transitions(dom_id, &before, &restyled.changed_nodes);
-        if restyled.changed_nodes.is_empty() {
-            return ProcessEventResult::ShouldReRenderCurrentWindow;
-        }
-        self.stage_css_dirty(dom_id, &restyled);
-        if restyled.needs_layout {
-            return ProcessEventResult::ShouldIncrementalRelayout;
-        }
-        if restyled.gpu_only_changes && self.publish_gpu_only_restyle(dom_id, &restyled.changed_nodes) {
-            self.serve_paint_dirt(dom_id);
-        } else if !self.patch_restyled_decorations(dom_id, &restyled.changed_nodes) {
-            self.regenerate_display_list_for_dom(dom_id);
-        }
-        ProcessEventResult::ShouldReRenderCurrentWindow
+        self.show_restyle(dom_id, &restyled)
     }
 
     /// `:dragging` on the node that is dragged, as the drag of a node begins.
@@ -32421,6 +32419,14 @@ impl LayoutWindow {
     /// no restyle, no bar and no focus that it was not made for, and no text on its way to another colour (the text
     /// painted now would have the colour of another moment than the ones around it).
     fn kept_list_is_current(&mut self, dom_id: DomId) -> bool {
+        self.kept_list_lacks_only(dom_id, &BTreeMap::new())
+            && self.dom_generations.list_looks.get(&dom_id) == Some(&self.list_look(dom_id))
+    }
+
+    /// Whether the list that is kept for `dom_id` shows the page as it is now but for its texts, carets and selections
+    /// and for the restyle `changed`, which has just been made ([`Self::kept_list_is_current`] knows of none). The
+    /// styles have another generation since: that nothing else is owed is read from what is staged.
+    fn kept_list_lacks_only(&mut self, dom_id: DomId, changed: &azul_core::events::RestyleNodes) -> bool {
         use azul_css::props::property::CssPropertyType as Ty;
         let settled = self
             .layout_results
@@ -32429,24 +32435,29 @@ impl LayoutWindow {
         if settled {
             self.dom_generations.list_looks.remove(&dom_id);
         }
-        let restyled = self.pending_css_dirty.as_ref().is_some_and(|(dom, nodes)| *dom == dom_id && !nodes.is_empty())
+        let another = |nodes: &[(NodeId, azul_css::props::property::RelayoutScope)]| {
+            nodes.iter().any(|(node, _)| !changed.contains_key(node))
+        };
+        let restyled = self.pending_css_dirty.as_ref().is_some_and(|(dom, nodes)| *dom == dom_id && another(nodes))
             || self.css_dirty_waiting.get(&dom_id).is_some_and(|nodes| !nodes.is_empty());
         let a_text_fades = dom_id == DomId::ROOT_ID
             && self.css_transitions.iter().any(|fade| {
                 // What a list takes by key, or a box paints outside its text.
                 !matches!(fade.prop_type, Ty::Transform | Ty::Opacity | Ty::BackgroundContent | Ty::BackgroundColor)
             });
-        !restyled && !a_text_fades && self.dom_generations.list_looks.get(&dom_id) == Some(&self.list_look(dom_id))
+        let around = self.list_look(dom_id).around;
+        !restyled && !a_text_fades && self.dom_generations.list_looks.get(&dom_id).is_some_and(|look| look.around == around)
     }
 
-    /// What the list of `dom_id` shows besides the layout, the texts, the carets and the selections, in one number: the
-    /// generation of the styles, the theme, the focus, the rings of the seats.
-    fn list_look(&self, dom_id: DomId) -> u64 {
+    /// What the list of `dom_id` shows besides the layout, the texts, the carets and the selections, in two numbers: the
+    /// generation of the styles; and the theme, the focus, the rings of the seats.
+    fn list_look(&self, dom_id: DomId) -> ListLook {
         use core::hash::{Hash, Hasher};
         let mut h = azul_core::hash::FastHasher::new();
+        let mut generation = 0;
         if let Some(result) = self.layout_results.get(&dom_id) {
             let styles = result.styled_dom.get_css_property_cache();
-            styles.cascade_epoch.hash(&mut h);
+            generation = styles.cascade_epoch;
             styles
                 .dynamic_context
                 .as_deref()
@@ -32455,7 +32466,7 @@ impl LayoutWindow {
         }
         self.focus_manager.get_focused_node().hash(&mut h);
         format!("{:?}", self.seat_focus_rings()).hash(&mut h);
-        h.finish()
+        ListLook { styles: generation, around: h.finish() }
     }
 
     /// The list of `dom_id` shows the page as it is now ([`Self::kept_list_is_current`]).
@@ -32832,22 +32843,15 @@ impl LayoutWindow {
         let Some(lr) = self.layout_results.get(&dom_id) else {
             return Vec::new();
         };
-        let patched: Vec<String> = lr
-            .display_list
-            .items
-            .iter()
-            .map(|i| format!("{i:?}"))
-            .collect();
+        let shown = |window: &Self, list: &DisplayList| -> Vec<String> {
+            (0..list.items.len()).map(|i| window.shown_item(dom_id, list, i)).collect()
+        };
+        let patched = shown(self, &lr.display_list);
         self.regenerate_display_list_for_dom(dom_id);
         let Some(lr) = self.layout_results.get(&dom_id) else {
             return Vec::new();
         };
-        let wholesale: Vec<String> = lr
-            .display_list
-            .items
-            .iter()
-            .map(|i| format!("{i:?}"))
-            .collect();
+        let wholesale = shown(self, &lr.display_list);
         // `AZ_PATCH_VERIFY_DUMP=<dir>`: write both lists in full, one item per
         // line, so a mismatch can be read side by side (the report below is
         // index-aligned and clipped, which is enough to SEE a drift but not
@@ -32884,6 +32888,29 @@ impl LayoutWindow {
             }
         }
         out
+    }
+
+    /// Item `i` of `list`, a list of `dom_id`, in words, as the renderers show it: a background that is bound to a key
+    /// has the key's colour, whatever colour stands in the item. (A state of the pointer changes the key alone, so a list
+    /// that is kept has the colour of the moment it was built at, and the checks took that for a fault.)
+    pub(crate) fn shown_item(&self, dom_id: DomId, list: &DisplayList, i: usize) -> String {
+        use solver3::display_list::DisplayListItem;
+        let value = || {
+            let _bound = list.color_binding(i)?;
+            let node = list.node_mapping.get(i).copied().flatten()?;
+            self.gpu_state_manager.caches.get(&dom_id)?.color_value(node)
+        };
+        match &list.items[i] {
+            DisplayListItem::Rect { bounds, color, border_radius } => {
+                let item = DisplayListItem::Rect {
+                    bounds: *bounds,
+                    color: value().unwrap_or(*color),
+                    border_radius: *border_radius,
+                };
+                format!("{item:?}")
+            }
+            item => format!("{item:?}"),
+        }
     }
 
     /// Whether the carets of the display lists are drawn NOW: the primary's
@@ -33101,12 +33128,13 @@ impl LayoutWindow {
 
     /// A restyle that changed nothing but the DECORATIONS of a few nodes of `dom_id` - their
     /// background, border colours, shadows (a `:hover { background }` on one label of a map) -
-    /// shown without building the DOM's display list again: each node's background-and-border
-    /// run is painted alone, by the build's own function, and put into the list that is kept
+    /// and the COLOUR of their texts (a link, a row of a menu), shown without building the DOM's
+    /// display list again: each node's background-and-border run and each text is painted alone,
+    /// by the build's own functions, and put into the list that is kept
     /// (`solver3::display_list::node_patch`). Returns `true` when the list now shows the
-    /// styles as they are; `false`, and nothing changed, when it cannot be done this way (a
-    /// property that is no decoration, a node the patch cannot place, a caret or selection
-    /// tween in flight): the caller builds the list ([`Self::regenerate_display_list_for_dom`]).
+    /// styles as they are; `false` when it cannot be done this way (another property, a node
+    /// the patch cannot place, a caret or selection tween in flight): the caller builds the
+    /// list ([`Self::regenerate_display_list_for_dom`]).
     ///
     /// `regenerate_display_list_for_dom` walks every node of the DOM and emits every item
     /// again: 12,470 nodes and 17,495 items for a map view, on every enter and every leave of
@@ -33116,48 +33144,73 @@ impl LayoutWindow {
         dom_id: DomId,
         changed: &azul_core::events::RestyleNodes,
     ) -> bool {
-        use azul_css::props::property::CssPropertyType as Ty;
+        use crate::solver3::display_list::node_patch;
 
+        if changed.is_empty() || !self.display_list_options.patching {
+            return false;
+        }
+        // A caret or selection tween builds its frames from a list built anew.
+        if self.text_edit_manager.tween.is_active() {
+            return false;
+        }
+        let Some(node_patch::RestylePaint { mut boxes, inks }) = node_patch::RestylePaint::of(changed) else {
+            return false;
+        };
+        let texts = {
+            let Some(result) = self.layout_results.get(&dom_id) else {
+                return false;
+            };
+            // Under increased contrast the letters and the borders on a background take the colour they can be seen in
+            // on it: more changes than the box.
+            let read_on_it = solver3::presentation::Presentation::of(&result.styled_dom).more_contrast;
+            if read_on_it && !(boxes.is_empty() && inks.is_empty()) {
+                return false;
+            }
+            if inks.is_empty() {
+                BTreeSet::new()
+            } else {
+                match node_patch::painted_in_the_colour_of(&result.styled_dom, &result.layout_tree, &inks) {
+                    Some(reach) => {
+                        for node in reach.boxes {
+                            boxes.insert(node, node_patch::BoxPaint::Decorations);
+                        }
+                        reach.texts
+                    }
+                    None => return false,
+                }
+            }
+        };
+        if !texts.is_empty() && !self.kept_list_lacks_only(dom_id, changed) {
+            return false;
+        }
+        if !boxes.is_empty() && !self.patch_decorations(dom_id, &boxes) {
+            return false;
+        }
+        if !texts.is_empty() && !self.patch_texts(dom_id, &texts) {
+            return false;
+        }
+        if boxes.is_empty() && texts.is_empty() {
+            // Nothing of it is painted (the pointer's shape, a box that is not shown).
+            self.serve_paint_dirt(dom_id);
+            self.note_list_look(dom_id);
+        }
+        true
+    }
+
+    /// The boxes of [`Self::patch_restyled_decorations`]: the background-and-border runs of `changed` are painted into
+    /// the list, or change by the value of their colour key. `false`: the caller builds the list.
+    fn patch_decorations(
+        &mut self,
+        dom_id: DomId,
+        changed: &BTreeMap<NodeId, solver3::display_list::node_patch::BoxPaint>,
+    ) -> bool {
         use crate::solver3::display_list::node_patch;
 
         /// A restyle that paints the runs of more nodes than this builds the list. (Nodes
         /// whose state colour is a VALUE are not counted: they touch no list.)
         const MAX_NODES: usize = 8;
 
-        if changed.is_empty() || !self.display_list_options.patching {
-            return false;
-        }
-        // What the background-and-border run of a node is painted from, and nothing else is.
-        let decoration = |ty: Ty| {
-            matches!(
-                ty,
-                Ty::BackgroundContent
-                    | Ty::BackgroundColor
-                    | Ty::BackgroundPosition
-                    | Ty::BackgroundSize
-                    | Ty::BackgroundRepeat
-                    | Ty::BorderTopColor
-                    | Ty::BorderRightColor
-                    | Ty::BorderBottomColor
-                    | Ty::BorderLeftColor
-                    | Ty::BoxShadowTop
-                    | Ty::BoxShadowRight
-                    | Ty::BoxShadowBottom
-                    | Ty::BoxShadowLeft
-            )
-        };
-        let only_decorations = changed.values().all(|changes| {
-            !changes.is_empty()
-                && changes.iter().all(|change| {
-                    decoration(change.current_prop.get_type())
-                        && decoration(change.previous_prop.get_type())
-                })
-        });
-        // A caret or selection tween builds its frames from a list built anew.
-        if !only_decorations || self.text_edit_manager.tween.is_active() {
-            return false;
-        }
-
+        let keys_before = self.gpu_state_manager.caches.get(&dom_id).map(GpuValueCache::dl_emission_fingerprint);
         // The light and the colour keys a build of this list runs under.
         let _light = azul_core::light::LightScope::enter(
             self.effective_light(),
@@ -33191,16 +33244,11 @@ impl LayoutWindow {
                 return false;
             };
             let cache = self.gpu_state_manager.caches.get(&dom_id);
-            for (node, changes) in changed {
-                let background_alone = changes.iter().all(|change| {
-                    matches!(
-                        change.current_prop.get_type(),
-                        Ty::BackgroundContent | Ty::BackgroundColor
-                    ) && matches!(
-                        change.previous_prop.get_type(),
-                        Ty::BackgroundContent | Ty::BackgroundColor
-                    )
-                });
+            for (node, paint) in changed {
+                let background_alone = match paint {
+                    node_patch::BoxPaint::Background => true,
+                    node_patch::BoxPaint::Decorations => false,
+                };
                 let bound = background_alone
                     && cache
                         .and_then(|cache| cache.color_key(*node))
@@ -33227,7 +33275,23 @@ impl LayoutWindow {
         // it has - a state's, or one a settled fade left - would bind the run to a colour
         // the cascade does not say. (Only these keys go here: the list is kept, and a
         // rect of another node that is bound to a key shows that key's value.)
+        //
+        // A node the build bound to a state's colour keeps its key, with the colour it has now: a build binds it
+        // again, with a see-through rect while it has no background. (It lost the key here, and the list was no
+        // longer the one a build makes.)
+        let binds_states = self.switches.state_colors_from_the_build();
         for node in &nodes {
+            let stays = binds_states
+                && !fading.contains(node)
+                && self.dom_generations.state_colors.get(&dom_id).is_some_and(|bound| bound.contains(node));
+            let color = (self.layout_results.get(&dom_id).filter(|_| stays))
+                .and_then(|result| solid_background_of(&result.styled_dom, *node));
+            if let (Some(color), Some(cache)) = (color, self.gpu_state_manager.caches.get_mut(&dom_id)) {
+                if cache.color_key(*node).is_some() {
+                    let _before = cache.set_color_value(*node, color);
+                    continue;
+                }
+            }
             if let Some(bound) = self.dom_generations.state_colors.get_mut(&dom_id) {
                 let _was_bound = bound.remove(node);
             }
@@ -33363,13 +33427,23 @@ impl LayoutWindow {
             }
             self.work.note_state_color_writes(by_value.len());
         }
+        // The keys that went are bound by nothing any more and the ones that came are bound: a list that was made for
+        // the keys before is one for the keys there are now. (The next letter found another set of keys than the list
+        // was kept under, and built it.)
+        let keys_now = self.gpu_state_manager.caches.get(&dom_id).map(GpuValueCache::dl_emission_fingerprint);
         if cache_holds_it == Some(true) {
             if let Some(cached) = solver_cache
                 .as_mut()
                 .and_then(|cache| cache.cached_display_list.as_mut())
             {
                 cached.5 = layout_result.display_list.clone();
+                if let (Some(now), true) = (keys_now, Some(cached.2) == keys_before) {
+                    cached.2 = now;
+                }
             }
+        }
+        if dom_id == DomId::ROOT_ID && keys_before.is_some() && self.root_display_list_gpu_fingerprint == keys_before {
+            self.root_display_list_gpu_fingerprint = keys_now;
         }
 
         // The list changed outside a layout pass, as a rebuild of it does: the patch
@@ -33659,19 +33733,22 @@ impl LayoutWindow {
         let items_of = |window: &Self| -> Vec<String> {
             window.layout_results.get(&dom_id).map_or_default(|result| {
                 let list = &result.display_list;
+                // (Not the ground a text run is said to be on, `uniform_text_bgs`: it is a hint, and a state of the
+                // pointer that changes a background by its key leaves the hint of the runs on it as it was.)
                 let beside = |i: usize| {
                     format!(
-                        " of {:?} {:?}, key {:?}, ground {:?}, ink {:?}, selected {:?}",
+                        " of {:?} {:?}, key {:?}, ink {:?}, selected {:?}",
                         list.node_mapping.get(i),
                         list.layout_node_mapping.get(i),
                         list.color_bindings.get(i),
-                        list.uniform_text_bgs.get(i),
                         list.text_ink.get(i),
                         list.text_selection_colors.get(i),
                     )
                 };
-                let mut items: Vec<String> = (list.items.iter().enumerate())
-                    .map(|(i, item)| format!("{item:?}{}", if tables { beside(i) } else { String::new() }))
+                let mut items: Vec<String> = (0..list.items.len())
+                    .map(|i| {
+                        format!("{}{}", window.shown_item(dom_id, list, i), if tables { beside(i) } else { String::new() })
+                    })
                     .collect();
                 items.push(format!("carets {:?}, fixed {:?}", list.carets, list.fixed_position_item_ranges));
                 items

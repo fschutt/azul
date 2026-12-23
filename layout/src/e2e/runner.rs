@@ -1474,36 +1474,10 @@ impl Runner {
 
         let mut result = dismissal;
 
-        // ── 2. INCREMENTAL `:hover` RESTYLE ──────────────────────────────
-        // Enter/leave targets of THIS pass, restyled now so pure-CSS `:hover`
-        // rules take effect without a DOM regeneration.
-        {
-            let mut per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange> = BTreeMap::new();
-            for ev in &synthetic_events {
-                let is_enter = ev.event_type == azul_core::events::EventType::MouseEnter;
-                let is_leave = ev.event_type == azul_core::events::EventType::MouseLeave;
-                if !is_enter && !is_leave {
-                    continue;
-                }
-                let Some(node) = ev.target.node.into_crate_internal() else {
-                    continue;
-                };
-                let entry = per_dom.entry(ev.target.dom).or_insert_with(|| {
-                    azul_core::styled_dom::HoverChange {
-                        left_nodes: Vec::new(),
-                        entered_nodes: Vec::new(),
-                    }
-                });
-                if is_enter {
-                    entry.entered_nodes.push(node);
-                } else {
-                    entry.left_nodes.push(node);
-                }
-            }
-            if !per_dom.is_empty() {
-                result = result.max(apply_hover_restyle(&mut self.layout_window, per_dom));
-            }
-        }
+        // ── 2. `:hover` AND `:active` ────────────────────────────────────
+        // The targets of THIS pass, restyled now so pure-CSS rules take effect without a DOM
+        // regeneration: the shells' own function.
+        result = result.max(self.layout_window.show_pointer_states(&synthetic_events));
 
         // The hit test the callbacks (and the click-to-focus pass below) see.
         let hit_test_for_dispatch = self
@@ -4942,6 +4916,15 @@ impl Runner {
             // set. Without this arm the runner fell through to DoNothing, so
             // the headless harness could not see the device bug at all.
             DefaultAction::ActivateFocusedElement { target } => {
+                // Pressed until the key goes up (`show_pointer_states`), as in the shells.
+                let mut pressed_look = ProcessEventResult::DoNothing;
+                if let Some(node) = target.node.into_crate_internal() {
+                    self.layout_window.focus_manager.pressed_by_key = true;
+                    pressed_look = self.layout_window.restyle_pressed(
+                        &BTreeMap::from([(target.dom, vec![node])]),
+                        azul_layout::state_looks::PressedBefore::Stay,
+                    );
+                }
                 let click = azul_core::events::SyntheticEvent::new(
                     azul_core::events::EventType::Click,
                     azul_core::events::EventSource::User,
@@ -4950,7 +4933,7 @@ impl Runner {
                     azul_core::events::EventData::None,
                 );
                 let (r, _update, _, _) = self.dispatch_events_propagated(&[click]);
-                (r, false)
+                (pressed_look.max(r), false)
             }
             // An arrow key that spatial navigation turned into a SCROLL of a
             // named container. Port of the dll arm, through the same
@@ -5272,61 +5255,6 @@ fn drive_the_caret_timer(layout_window: &mut LayoutWindow, action: azul_layout::
         }
         CursorBlinkTimerAction::NoChange => {}
     }
-}
-
-/// Port of the DLL's `apply_hover_restyle` (`.../common/event.rs`): apply this
-/// pass's `MouseEnter` / `MouseLeave` targets to the styled DOM so pure-CSS
-/// `:hover` rules take effect without a DOM regeneration.
-fn apply_hover_restyle(
-    layout_window: &mut LayoutWindow,
-    changes_per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange>,
-) -> ProcessEventResult {
-    use azul_core::diff::ChangeAccumulator;
-
-    let mut result = ProcessEventResult::DoNothing;
-    for (dom_id, hover_change) in changes_per_dom {
-        // The states before the flip: a declared `animation` fades from them.
-        let before = layout_window.node_states(
-            dom_id,
-            hover_change
-                .left_nodes
-                .iter()
-                .chain(hover_change.entered_nodes.iter())
-                .copied(),
-        );
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let restyle_result =
-            layout_result
-                .styled_dom
-                .restyle_on_state_change(None, Some(hover_change), None);
-        // Before the empty check, as in the shell: a property in mid-fade is
-        // invisible to the restyle's diff, and its reversal is still owed.
-        let _faded = layout_window.seed_state_change_transitions(dom_id, &before, &restyle_result.changed_nodes);
-        if restyle_result.changed_nodes.is_empty() {
-            continue;
-        }
-        // As the shell does: the layout pass that follows lays out the nodes this names.
-        layout_window.stage_css_dirty(dom_id, &restyle_result);
-        let r = if restyle_result.gpu_only_changes {
-            ProcessEventResult::ShouldReRenderCurrentWindow
-        } else {
-            let mut accumulator = ChangeAccumulator::new();
-            accumulator.merge_restyle_result(&restyle_result);
-            if accumulator.needs_layout() {
-                ProcessEventResult::ShouldIncrementalRelayout
-            } else if accumulator.needs_paint_only() {
-                // The list of the DOM the pointer entered or left (a `VirtualView`'s
-                // child), not the root's.
-                repaint_restyled_dom(layout_window, dom_id)
-            } else {
-                ProcessEventResult::ShouldReRenderCurrentWindow
-            }
-        };
-        result = result.max(r);
-    }
-    result
 }
 
 /// Port of `parse_node_type_from_str` (dll/.../common/event.rs) — the `insert_node`

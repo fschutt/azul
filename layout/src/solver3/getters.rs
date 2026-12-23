@@ -3766,6 +3766,69 @@ pub fn get_border_info(
     info
 }
 
+/// What a node paints in the colour of its text ([`get_used_text_color`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InTheTextColour {
+    /// Its text alone.
+    ItsText,
+    /// Its border, its background or its outline too: `currentcolor`.
+    ItsBoxToo,
+    /// What is drawn inside it too: an icon that is flooded with the text colour, an SVG shape.
+    WhatIsInsideToo,
+}
+
+/// What `node_id` paints in the colour of its text, for a change of that colour alone. (A colour that is not declared
+/// counts as the text's, also on a side that turns out to be transparent.)
+#[must_use]
+pub fn what_is_in_the_text_colour(
+    styled_dom: &StyledDom,
+    node_id: NodeId,
+    node_state: &StyledNodeState,
+) -> InTheTextColour {
+    use azul_css::props::{
+        basic::color::is_current_color_token,
+        style::{border::BorderStyle, filter::StyleFilter, StyleBackgroundContent},
+    };
+
+    let flooded = get_filter(styled_dom, node_id, node_state).is_some_and(|filters| {
+        filters.as_ref().iter().any(|filter| matches!(filter, StyleFilter::Flood(color) if is_current_color_token(*color)))
+    });
+    if flooded || styled_dom.node_data.as_container()[node_id].get_svg_data().is_some() {
+        return InTheTextColour::WhatIsInsideToo;
+    }
+    let info = declared_border_info(styled_dom, node_id, node_state);
+    macro_rules! in_the_text_colour {
+        ($side:ident) => {{
+            let style = info.styles.$side.as_ref().and_then(|v| v.get_property()).map_or(BorderStyle::None, |s| s.inner);
+            !matches!(style, BorderStyle::None | BorderStyle::Hidden)
+                && info.colors.$side.as_ref().and_then(|v| v.get_property()).is_none()
+        }};
+    }
+    let border = in_the_text_colour!(top)
+        || in_the_text_colour!(right)
+        || in_the_text_colour!(bottom)
+        || in_the_text_colour!(left);
+    let background = own_background(styled_dom, node_id, node_state)
+        .0
+        .iter()
+        .any(|layer| matches!(layer, StyleBackgroundContent::Color(color) if is_current_color_token(*color)));
+    let outline = || {
+        outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+            cache.get_outline_style(data, id, state).copied()
+        })
+        .is_some_and(|style| !matches!(style.inner, BorderStyle::None | BorderStyle::Hidden))
+            && outline_value(styled_dom, node_id, node_state, |cache, data, id, state| {
+                cache.get_outline_color(data, id, state).copied()
+            })
+            .is_none()
+    };
+    if border || background || outline() {
+        InTheTextColour::ItsBoxToo
+    } else {
+        InTheTextColour::ItsText
+    }
+}
+
 /// How the outline of a box is painted (CSS UI 4 s4), every length in px: `None` from
 /// [`get_outline_info`] when it paints nothing.
 #[derive(Copy, Clone, Debug, PartialEq)]

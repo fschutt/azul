@@ -263,19 +263,6 @@ fn repaint_restyled_dom(layout_window: &mut LayoutWindow, dom_id: DomId) -> Proc
     ProcessEventResult::ShouldReRenderCurrentWindow
 }
 
-/// Patches restyled decorations (background, border color, shadow) into the existing
-/// display list via `patch_restyled_decorations`, falling back to a full DOM display-list rebuild.
-fn repaint_restyled_nodes(
-    layout_window: &mut LayoutWindow,
-    dom_id: DomId,
-    restyle_result: &azul_core::styled_dom::RestyleResult,
-) -> ProcessEventResult {
-    if layout_window.patch_restyled_decorations(dom_id, &restyle_result.changed_nodes) {
-        return ProcessEventResult::ShouldReRenderCurrentWindow;
-    }
-    repaint_restyled_dom(layout_window, dom_id)
-}
-
 /// Applies an incremental `:seat-focus` restyle for a non-primary seat across affected DOMs.
 fn apply_seat_focus_restyle(
     layout_window: &mut LayoutWindow,
@@ -434,163 +421,6 @@ fn stage_css_dirty(
     restyle_result: &azul_core::styled_dom::RestyleResult,
 ) {
     layout_window.stage_css_dirty(dom_id, restyle_result);
-}
-
-/// Applies an incremental `:active` restyle for press and release transitions; on release,
-/// deactivates all active nodes in the DOM because the pointer may have moved off target.
-fn apply_active_restyle(
-    layout_window: &mut LayoutWindow,
-    pressed_per_dom: BTreeMap<DomId, Vec<NodeId>>,
-    released: bool,
-) -> ProcessEventResult {
-    use azul_core::diff::ChangeAccumulator;
-
-    let mut result = ProcessEventResult::DoNothing;
-    let dom_ids: Vec<DomId> = if released {
-        layout_window.layout_results.keys().copied().collect()
-    } else {
-        pressed_per_dom.keys().copied().collect()
-    };
-    for dom_id in dom_ids {
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let deactivated: Vec<NodeId> = if released {
-            layout_result
-                .styled_dom
-                .styled_nodes
-                .as_container()
-                .internal
-                .iter()
-                .enumerate()
-                .filter(|(_, n)| n.styled_node_state.active)
-                .map(|(i, _)| NodeId::new(i))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // Per CSS Selectors 4, `:active` applies to the target and its ancestors;
-        // MouseDown hits only the deepest node, so walk up the hierarchy here.
-        let activated = {
-            let hierarchy = layout_result.styled_dom.node_hierarchy.as_container();
-            let mut out = Vec::new();
-            for node in pressed_per_dom.get(&dom_id).cloned().unwrap_or_default() {
-                let mut cur = Some(node);
-                while let Some(n) = cur {
-                    if !out.contains(&n) {
-                        out.push(n);
-                    }
-                    cur = hierarchy
-                        .get(n)
-                        .and_then(azul_core::styled_dom::NodeHierarchyItem::parent_id);
-                }
-            }
-            out
-        };
-        if deactivated.is_empty() && activated.is_empty() {
-            continue;
-        }
-        // The states before the flip: a declared `animation` fades from them.
-        let before = layout_window.node_states(
-            dom_id,
-            deactivated.iter().chain(activated.iter()).copied(),
-        );
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let restyle_result = layout_result.styled_dom.restyle_on_state_change(
-            None, // focus
-            None, // hover
-            Some(azul_core::styled_dom::ActiveChange {
-                deactivated,
-                activated,
-            }),
-        );
-        let _faded = layout_window.seed_state_change_transitions(dom_id, &before, &restyle_result.changed_nodes);
-
-        if restyle_result.changed_nodes.is_empty() {
-            continue;
-        }
-
-        stage_css_dirty(layout_window, dom_id, &restyle_result);
-
-        let r = if restyle_result.gpu_only_changes {
-            gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
-        } else {
-            let mut accumulator = ChangeAccumulator::new();
-            accumulator.merge_restyle_result(&restyle_result);
-            if accumulator.needs_layout() {
-                ProcessEventResult::ShouldIncrementalRelayout
-            } else if accumulator.needs_paint_only() {
-                repaint_restyled_nodes(layout_window, dom_id, &restyle_result)
-            } else {
-                // No layout or paint changes (e.g., cursor-only property); clear staged diff and request repaint.
-                layout_window.serve_paint_dirt(dom_id);
-                ProcessEventResult::ShouldReRenderCurrentWindow
-            }
-        };
-
-        result = result.max_self(r);
-    }
-    result
-}
-
-/// Applies an incremental `:hover` restyle for `MouseEnter` / `MouseLeave` targets and
-/// classifies the resulting `ProcessEventResult`.
-pub(crate) fn apply_hover_restyle(
-    layout_window: &mut LayoutWindow,
-    changes_per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange>,
-) -> ProcessEventResult {
-    use azul_core::diff::ChangeAccumulator;
-
-    let mut result = ProcessEventResult::DoNothing;
-    for (dom_id, hover_change) in changes_per_dom {
-        // The states before the flip: a declared `animation` fades from them.
-        let before = layout_window.node_states(
-            dom_id,
-            hover_change
-                .left_nodes
-                .iter()
-                .chain(hover_change.entered_nodes.iter())
-                .copied(),
-        );
-        let Some(layout_result) = layout_window.layout_results.get_mut(&dom_id) else {
-            continue;
-        };
-        let restyle_result = layout_result.styled_dom.restyle_on_state_change(
-            None, // focus
-            Some(hover_change),
-            None, // active
-        );
-        // Before the empty check: a property in mid-fade is invisible to the
-        // restyle's diff (its override answers for both states), and its
-        // reversal is still owed.
-        let _faded = layout_window.seed_state_change_transitions(dom_id, &before, &restyle_result.changed_nodes);
-        if restyle_result.changed_nodes.is_empty() {
-            continue;
-        }
-
-        stage_css_dirty(layout_window, dom_id, &restyle_result);
-
-        // Classify restyle changes: GPU-only updates, paint-only display-list rebuilds, or incremental relayout.
-        let r = if restyle_result.gpu_only_changes {
-            gpu_only_restyle_result(layout_window, dom_id, &restyle_result)
-        } else {
-            let mut accumulator = ChangeAccumulator::new();
-            accumulator.merge_restyle_result(&restyle_result);
-            if accumulator.needs_layout() {
-                ProcessEventResult::ShouldIncrementalRelayout
-            } else if accumulator.needs_paint_only() {
-                repaint_restyled_nodes(layout_window, dom_id, &restyle_result)
-            } else {
-                // No layout or paint changes (e.g., cursor-only property); clear staged diff and request repaint.
-                layout_window.serve_paint_dirt(dom_id);
-                ProcessEventResult::ShouldReRenderCurrentWindow
-            }
-        };
-        result = result.max(r);
-    }
-    result
 }
 
 // CSD resize edges
@@ -10554,70 +10384,10 @@ pub trait PlatformWindow {
             lw.hover_manager.mark_hover_changes_delivered();
         }
 
-        // Apply incremental `:hover` restyles for this pass's `MouseEnter` / `MouseLeave` targets.
-        let hover_restyle_result: Option<ProcessEventResult> = {
-            use std::collections::BTreeMap;
-            let mut per_dom: BTreeMap<DomId, azul_core::styled_dom::HoverChange> = BTreeMap::new();
-            for ev in &synthetic_events {
-                let is_enter = ev.event_type == azul_core::events::EventType::MouseEnter;
-                let is_leave = ev.event_type == azul_core::events::EventType::MouseLeave;
-                if !is_enter && !is_leave {
-                    continue;
-                }
-                let Some(node) = ev.target.node.into_crate_internal() else {
-                    continue;
-                };
-                let entry = per_dom.entry(ev.target.dom).or_insert_with(|| {
-                    azul_core::styled_dom::HoverChange {
-                        left_nodes: Vec::new(),
-                        entered_nodes: Vec::new(),
-                    }
-                });
-                if is_enter {
-                    entry.entered_nodes.push(node);
-                } else {
-                    entry.left_nodes.push(node);
-                }
-            }
-            if per_dom.is_empty() {
-                None
-            } else {
-                self.get_layout_window_mut()
-                    .map(|lw| apply_hover_restyle(lw, per_dom))
-            }
-        };
-
-        // The `:active` twin of the block above — see `apply_active_restyle`.
-        let active_restyle_result: Option<ProcessEventResult> = {
-            use std::collections::BTreeMap;
-            let mut pressed: BTreeMap<DomId, Vec<NodeId>> = BTreeMap::new();
-            let mut released = false;
-            let mut key_up = false;
-            for ev in &synthetic_events {
-                match ev.event_type {
-                    azul_core::events::EventType::MouseDown => {
-                        if let Some(node) = ev.target.node.into_crate_internal() {
-                            pressed.entry(ev.target.dom).or_default().push(node);
-                        }
-                    }
-                    azul_core::events::EventType::MouseUp => released = true,
-                    azul_core::events::EventType::KeyUp => key_up = true,
-                    _ => {}
-                }
-            }
-            // Clear `pressed_by_key` on key-up or pointer release.
-            if key_up || released {
-                if let Some(lw) = self.get_layout_window_mut() {
-                    released |= core::mem::take(&mut lw.focus_manager.pressed_by_key);
-                }
-            }
-            if pressed.is_empty() && !released {
-                None
-            } else {
-                self.get_layout_window_mut()
-                    .map(|lw| apply_active_restyle(lw, pressed, released))
-            }
-        };
+        // `:hover` and `:active` for the nodes the pointer entered, left, pressed or let go in this pass.
+        let states_shown = self
+            .get_layout_window_mut()
+            .map_or(ProcessEventResult::DoNothing, |lw| lw.show_pointer_states(&synthetic_events));
 
         // Arm one-shot long-press wakeup timer on MouseDown so motionless holds trigger `detect_long_press`.
         {
@@ -11547,8 +11317,10 @@ pub trait PlatformWindow {
                                         lw.focus_manager.pressed_by_key = true;
                                         let mut pressed = std::collections::BTreeMap::new();
                                         pressed.insert(target.dom, vec![node]);
-                                        result =
-                                            result.max(apply_active_restyle(lw, pressed, false));
+                                        result = result.max(lw.restyle_pressed(
+                                            &pressed,
+                                            azul_layout::state_looks::PressedBefore::Stay,
+                                        ));
                                     }
                                 }
 
@@ -12089,15 +11861,8 @@ pub trait PlatformWindow {
         let r = self.apply_system_change(&SystemChange::FinalizePendingFocusChanges);
         result = result.max(r);
 
-        // Fold incremental `:hover` restyle outcome into the pass result.
-        if let Some(r) = hover_restyle_result {
-            result = result.max(r);
-        }
-
-        // ...and its `:active` twin.
-        if let Some(r) = active_restyle_result {
-            result = result.max(r);
-        }
+        // The new looks of `:hover` and `:active` ask for their frame.
+        result = result.max(states_shown);
 
         // Fold drag-autoscroll timer start outcome.
         if let Some(r) = autoscroll_start_result {
@@ -14757,13 +14522,12 @@ mod paint_restyle_tests {
     use azul_layout::{
         callbacks::ExternalSystemCallbacks,
         solver3::display_list::{DisplayList, DisplayListItem},
+        state_looks::PressedBefore,
         window::LayoutWindow,
         window_state::FullWindowState,
     };
 
-    use super::{
-        apply_active_restyle, apply_focus_restyle, apply_hover_restyle, apply_seat_focus_restyle,
-    };
+    use super::{apply_focus_restyle, apply_seat_focus_restyle};
 
     /// What every state of a label paints: `rgba(66, 134, 244, 0.35)`.
     const STATE: ColorU = ColorU {
@@ -15010,7 +14774,7 @@ mod paint_restyle_tests {
                 entered_nodes: vec![NodeId::new(HOVER_TEXT), NodeId::new(HOVER_LABEL)],
             },
         )]);
-        let tier = apply_hover_restyle(&mut page.lw, enter);
+        let tier = page.lw.restyle_hovered(enter);
         assert_a_repaint_of_the_view(&page, tier, before, "enter", 0, patches_of_the_enter);
         assert_eq!(painted(&page, page.child), 1, "the label is painted in its hover colour");
 
@@ -15027,7 +14791,7 @@ mod paint_restyle_tests {
                 entered_nodes: Vec::new(),
             },
         )]);
-        let tier = apply_hover_restyle(&mut page.lw, leave);
+        let tier = page.lw.restyle_hovered(leave);
         assert_a_repaint_of_the_view(&page, tier, before, "leave", 0, 0);
         assert_eq!(painted(&page, page.child), 0, "and loses it");
     }
@@ -15053,7 +14817,7 @@ mod paint_restyle_tests {
         );
         // The press lands on the deepest node, the text; its span is active with it.
         let press = BTreeMap::from([(page.child, vec![NodeId::new(ACTIVE_TEXT)])]);
-        let tier = apply_active_restyle(&mut page.lw, press, false);
+        let tier = page.lw.restyle_pressed(&press, PressedBefore::Stay);
         assert_a_repaint_of_the_view(&page, tier, before, "press", 0, patches_of_the_press);
         assert_eq!(painted(&page, page.child), 1, "the pressed label is painted active");
 
@@ -15062,7 +14826,7 @@ mod paint_restyle_tests {
             list_of(&page, page.child),
         );
         page.lw.frame_report.reset_counters();
-        let tier = apply_active_restyle(&mut page.lw, BTreeMap::new(), true);
+        let tier = page.lw.restyle_pressed(&BTreeMap::new(), PressedBefore::LetGo);
         assert_a_repaint_of_the_view(&page, tier, before, "release", 0, 0);
         assert_eq!(painted(&page, page.child), 0, "and is not after the release");
     }
