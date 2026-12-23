@@ -98,6 +98,8 @@ pub struct Runner {
     /// Numbers for the files that are being written ([`crate::files`]).
     file_numbers: AtomicU64,
     sites: Mutex<BTreeMap<String, Site>>,
+    /// The sites that are paused, and until when that holds without another word: known also before a version of the site starts.
+    paused: Mutex<BTreeMap<String, Instant>>,
     /// The log of each site that has an app or server functions: one for both.
     books: Mutex<BTreeMap<String, Arc<Logs>>>,
     /// The sandboxes of the server functions, made when the first site has some.
@@ -121,7 +123,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new() });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new() });
         let housekeeping = Arc::clone(&runner);
         let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
         runner
@@ -414,7 +416,7 @@ impl Runner {
         if let Some((_, old_schedule)) = site.schedule.take() {
             old_schedule.stop();
         }
-        site.schedule = Some((version, Schedule::start(&instance, kill_after)));
+        site.schedule = Some((version, Schedule::start(&instance, kill_after, locked(&self.paused).get(site_name).copied())));
         shared.logs.line("runner", &format!("v{version} is live"));
         if let Some(old) = before.filter(|number| *number != version).and_then(|number| site.versions.get(&number)).filter(|_| instance.plan.mode != Mode::Preview) {
             if !instance.plan.run.overlap {
@@ -569,6 +571,22 @@ impl Runner {
         let path = mounts::live_folder(&self.ctx.home, site_name, folder, 0, false);
         let files = mounts::has_files(&path, self.ctx.limits.quota_walk_entries).map_err(|error| ApiError::new(500, format!("{}: {error}", path.display())))?;
         Ok(json!({ "site": site_name, "folder": folder, "files": files }))
+    }
+
+    /// Pauses every job of a site for `seconds` (0 ends it; at most ten minutes are taken), whether it is announced yet or not.
+    pub fn pause_jobs(&self, site_name: &str, seconds: u64) -> Value {
+        let until = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds.min(600)));
+        let mut paused = locked(&self.paused);
+        paused.retain(|_, until| *until > Instant::now());
+        match until {
+            Some(until) => paused.insert(site_name.to_string(), until),
+            None => paused.remove(site_name),
+        };
+        drop(paused);
+        if let Some((_, schedule)) = locked(&self.sites).get(site_name).and_then(|site| site.schedule.as_ref()) {
+            schedule.pause(until);
+        }
+        json!({ "site": site_name, "paused_seconds": seconds.min(600) })
     }
 
     /// Leaves the jobs on a clock of a site to another server for `seconds` (0 takes them back; at most ten minutes are taken).

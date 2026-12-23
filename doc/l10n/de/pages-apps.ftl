@@ -2,14 +2,17 @@
 # `azul-doc l10n sync-pages --site <folder>` writes this file from a built site. Change the English at its source and write the file again.
 
 t-005053d82b = Notes
+t-0c8487fe07 = Die Startseite auf einem Handy mit „Neue Besprechung“, einem Feld für einen Code oder Link und den nächsten Besprechungen.
 t-0e6677ace0 = Eine Budget-Arbeitsmappe mit den Blättern in der Seitenleiste und dem ersten Tab über dem Raster.
 t-1118a58500 = Die Companion-Ansicht mit Schnellbefehl-Tasten und Prüfleinwand.
 t-12c5238602 = Writer
 t-1aa9d22fa6 = Drive
 t-1d318e9d0c = Chat
 t-278ba32054 = Review Companion
+t-2f5c868e32 = Der Schritt mit den Apps, die installiert werden, in Gruppen und mit einem Kästchen für jede App.
 t-35429c9dc2 = Entwicklung
 t-3643189d1a = Code
+t-36c36955ca = Die Startseite mit „Neue Besprechung“, einem Feld für einen Code oder Link, den nächsten Besprechungen und den Räumen.
 t-40c343e761 = Eine Rust-Datei im Code-Editor auf einem Handy.
 t-4104856391 = Sheets
 t-47ff50cf5b = Eine Foliensammlung mit der Folienliste links und der Titelfolie in der Mitte.
@@ -19,8 +22,10 @@ t-52e47ef875 = Der Kanal „general“ mit den Unterhaltungen am Rand in drei Ab
 t-531fbf3b7b = Das Adressbuch mit den Gruppen links, einer Liste mit A-bis-Z-Leiste und einer Kontaktkarte.
 t-61421943c3 = Quelldateien als Papierseiten mit Tinten-Werkzeugen und dem Dateibaum.
 t-69fcc2065d = { -azlin } Workspace
+t-6c149f29ce = Der Kanal general auf einem Handy: Nachrichten mit Reaktionen, eine Sprachnachricht, ein Anruf zum Beitreten und unten das Eingabefeld.
 t-6d74f1aee4 = Meet
 t-83442f07f5 = Builder
+t-84bec5c82d = Am Rand die Teams, daneben die Kanäle eines Teams mit seinen Sprachkanälen, der Kanal general mit einer Sprachnachricht und einem Bild und rechts die Personen.
 t-85bf8b62a7 = Eine geöffnete Notiz auf einem Handy mit Überschrift, Liste und Checkliste.
 t-863c3337ee = Der Startbildschirm mit „New meeting“, „New chat room“, „Schedule“, „Join with a link or a code“ und „Your rooms“.
 t-88dfafc85a = Die erste Seite des Einrichtungsassistenten. Er fragt nach der Adresse eines Speicherservers und einer Team-Drive-ID.

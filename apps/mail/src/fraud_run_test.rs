@@ -44,7 +44,11 @@ impl Home {
     }
 
     fn marks(&self) -> BTreeSet<String> {
-        Marks::read(&self.dir.folder(), "me").new_accounts
+        Marks::read(&self.dir.folder(), "me").or_empty().unwrap().new_accounts
+    }
+
+    fn memory(&self) -> Memory {
+        kept::read(&MailStore::new(account::account_dir(&self.dir.folder(), "me"))).or_empty().unwrap()
     }
 
     fn file(&self, name: &str) -> String {
@@ -138,19 +142,34 @@ fn a_contact_that_is_gone_is_forgotten() {
     mail.pass(Some(&["dora@firm.example".to_string()]));
     assert!(!mail.file(iban::FILE).contains("{}"));
     mail.pass(None);
-    assert!(Memory::from_json(mail.file(iban::FILE).as_bytes()).is_ok_and(|m| !m.is_empty()), "contacts that were not read forget nobody");
+    assert!(!mail.memory().is_empty(), "contacts that were not read forget nobody");
     mail.pass(Some(&[]));
-    assert!(Memory::from_json(mail.file(iban::FILE).as_bytes()).is_ok_and(|m| m.is_empty()));
+    assert!(mail.memory().is_empty());
 }
 
+/// No pass begins anew over a file that is there and cannot be used: an empty memory would take the next account it meets for
+/// the sender's own.
 #[test]
-fn a_broken_memory_is_not_written_over() {
-    let mail = Home::new("fraud-broken");
-    mail.arrives("inbox", "one", 3, DE);
-    let own = MailStore::new(account::account_dir(&mail.dir.folder(), "me"));
-    own.put(iban::FILE, b"not json").unwrap();
-    assert!(after_sync(&mail.dir.folder(), "me", &MailStore::new(mail.dir.folder()), None, &mail.ring, NOW).is_err());
-    assert_eq!(mail.file(iban::FILE), "not json");
+fn a_file_that_cannot_be_used_ends_the_pass_and_nothing_is_written() {
+    for name in [iban::FILE, MARKS, ANSWERS] {
+        for text in ["not json", "", "{}", "{\"version\":2,\"new_accounts\":[],\"read_to\":{},\"senders\":{},\"honest\":[],\"right\":[]}"] {
+            let mail = Home::new("fraud-broken");
+            mail.arrives("inbox", "one", 3, DE);
+            mail.pass(None);
+            mail.arrives("inbox", "two", 1, GB);
+            mail.pass(None);
+            assert_eq!(mail.marks().len(), 1);
+            let root = mail.dir.folder();
+            Answers::save(&root, "me", Answer::Honest("a@b.example".into())).unwrap();
+            MailStore::new(account::account_dir(&root, "me")).put(name, text.as_bytes()).unwrap();
+            let files = || [iban::FILE, MARKS, ANSWERS].map(|name| mail.file(name));
+            let before = files();
+            mail.arrives("inbox", "three", 0, DE);
+            let ended = after_sync(&root, "me", &MailStore::new(root.clone()), None, &mail.ring, NOW);
+            assert!(ended.as_ref().is_err_and(|why| why.starts_with(name)), "{name} with {text}: {ended:?}");
+            assert_eq!(files(), before, "{name} with {text}");
+        }
+    }
 }
 
 #[test]
@@ -172,9 +191,9 @@ fn a_mail_that_makes_itself_old_teaches_nothing() {
     mail.pass(None);
     let forged = mail.arrives_dated("inbox", "two", 0, 60, GB);
     assert_eq!(mail.pass(None).marked, 1, "the server's date counts, not the mail's");
-    // read again, much later: the marks are lost, or the server numbered the folder anew
+    // read again, much later: the server numbered the folder anew
     let own = MailStore::new(account::account_dir(&mail.dir.folder(), "me"));
-    own.put(MARKS, b"{}").unwrap();
+    kept::write(&own, &Marks::default()).unwrap();
     let later = |days: i64| after_sync(&mail.dir.folder(), "me", &MailStore::new(mail.dir.folder()), None, &mail.ring, NOW + days * DAY).unwrap();
     assert_eq!(later(100).marked, 0, "nobody is told about an old mail");
     let next = mail.arrives("inbox", "three", 0, GB);
@@ -193,7 +212,7 @@ fn an_answer_is_added_to_what_others_wrote() {
             threads.spawn(move || Answers::save(&root, "me", Answer::Honest(format!("a{n}@b.example"))).unwrap());
         }
     });
-    assert_eq!(Answers::read(&root, "me").unwrap().honest.len(), 8);
+    assert_eq!(Answers::read(&root, "me").or_empty().unwrap().honest.len(), 8);
     // a file that cannot be read stays as it is, and the person is told
     MailStore::new(account::account_dir(&root, "me")).put(ANSWERS, b"{ broken").unwrap();
     assert!(Answers::save(&root, "me", Answer::Honest("c@d.example".into())).is_err());

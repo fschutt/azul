@@ -12,6 +12,7 @@
  *          data-i18n-args='{"":{"n":"3"},"aria-label":{"n":"3"}}'   values of { $n }, by slot ("" is the text)
  *          data-i18n-en           the text stays English (the element gets lang="en" in another language)
  *          data-lang-href="de"    the page of this link is also at /de/...
+ *          data-src-de="..."      the picture in German: the address of its file
  * Page:    <html data-i18n-areas="shell,front"> names the dictionaries the page needs.
  * Switcher: the links with data-site-lang, one line of codes in the footer; the code of the page's language is in square
  *          brackets. The choice is kept in localStorage 'azlin-site-lang'.
@@ -306,6 +307,17 @@
     }
   }
 
+  /* Shows the pictures that have a file in `lang` (data-src-<code>), every other one in English. */
+  function repicture(doc, lang) {
+    var pictures = doc.querySelectorAll('img');
+    for (var i = 0; i < pictures.length; i++) {
+      var own_file = lang === 'en' ? null : pictures[i].getAttribute('data-src-' + lang.toLowerCase());
+      var memo = memory(pictures[i]);
+      if (own_file && !memo.src) memo.src = pictures[i].getAttribute('src');
+      if (memo.src) pictures[i].setAttribute('src', own_file || memo.src);
+    }
+  }
+
   var SELECTOR = '[data-i18n],[data-i18n-t],[data-i18n-dc],[data-i18n-attr],[data-i18n-en]';
 
   /* Sets the words of the page to `dict` (key to message) in `lang`. English restores the page. */
@@ -320,6 +332,7 @@
       }
     }
     relink(doc, lang);
+    repicture(doc, lang);
     var html = doc.documentElement;
     html.setAttribute('lang', lang);
     html.setAttribute('dir', 'ltr');

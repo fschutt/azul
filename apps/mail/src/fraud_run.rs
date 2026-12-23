@@ -9,6 +9,9 @@
 //! | [`MARKS`] | the pass | mails with a bank account that is new for their sender, how far each folder was read |
 //! | [`crate::phish::iban::FILE`] | the pass | keyed fingerprints of senders and their accounts, no number and no address |
 //!
+//! A file that is there and cannot be used is left as it is, and the pass does nothing ([`crate::kept`]). An empty memory would
+//! take the next account it meets for the sender's own, and marks that are lost come back for mails of the last days only.
+//!
 //! The key of the fingerprints is in the keyring ([`key_name`]). The pass uses the keyring of work that runs by itself: it never
 //! asks the person for anything, and does nothing when the keyring is not open.
 
@@ -23,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account,
     folders::Role,
+    kept::{self, Kept},
     phish::{
         self,
         iban::{self, Accounts, Key, Memory},
@@ -52,21 +56,20 @@ const NEW_FOR: i64 = 14 * 24 * 60 * 60;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answers {
     /// "This is not a fraud": senders, lower case.
-    #[serde(default)]
     pub honest: BTreeSet<String>,
     /// "The account is right": mails by their own bytes ([`identity`]).
-    #[serde(default)]
     pub right: BTreeSet<String>,
 }
 
+impl kept::Contents for Answers {
+    const FILE: &'static str = ANSWERS;
+    const VERSION: u64 = 1;
+}
+
 impl Answers {
-    /// Reads what an account's file holds; nothing when there is none.
-    ///
-    /// # Errors
-    ///
-    /// The file is there and cannot be read.
-    pub fn read(root: &DriveFolder, account_id: &str) -> Result<Answers, String> {
-        read_file(&MailStore::new(account::account_dir(root, account_id)), ANSWERS)
+    /// Reads an account's file.
+    pub fn read(root: &DriveFolder, account_id: &str) -> Kept<Answers> {
+        kept::read(&MailStore::new(account::account_dir(root, account_id)))
     }
 
     /// Adds a sender or a mail.
@@ -90,9 +93,9 @@ impl Answers {
         let folder = account::account_dir(root, account_id);
         let _held = LockDir::new(folder.path().join(LOCKS)).lock_best_effort(ANSWERS, LOCK_WAIT).map_err(|e| e.to_string())?;
         let store = MailStore::new(folder);
-        let mut answers: Answers = read_file(&store, ANSWERS)?;
+        let mut answers: Answers = kept::read(&store).or_empty()?;
         answers.add(answer);
-        write_file(&store, ANSWERS, &answers)
+        Ok(kept::write(&store, &answers)?)
     }
 }
 
@@ -107,32 +110,21 @@ pub enum Answer {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marks {
     /// Mails with a bank account that is new for their sender, by their own bytes.
-    #[serde(default)]
     pub new_accounts: BTreeSet<String>,
     /// The highest number of a mail that was read, by folder.
-    #[serde(default)]
     read_to: BTreeMap<String, u32>,
 }
 
+impl kept::Contents for Marks {
+    const FILE: &'static str = MARKS;
+    const VERSION: u64 = 1;
+}
+
 impl Marks {
-    /// What an account's file holds; nothing when there is none or it cannot be read: a mark that is lost is found again.
-    #[must_use]
-    pub fn read(root: &DriveFolder, account_id: &str) -> Marks {
-        read_file(&MailStore::new(account::account_dir(root, account_id)), MARKS).unwrap_or_default()
+    /// Reads an account's file.
+    pub fn read(root: &DriveFolder, account_id: &str) -> Kept<Marks> {
+        kept::read(&MailStore::new(account::account_dir(root, account_id)))
     }
-}
-
-fn read_file<T: Default + for<'a> Deserialize<'a>>(store: &MailStore, name: &str) -> Result<T, String> {
-    match store.get(name) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{name}: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        Err(e) => Err(format!("{name}: {e}")),
-    }
-}
-
-fn write_file<T: Serialize>(store: &MailStore, name: &str, value: &T) -> Result<(), String> {
-    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
-    store.put(name, text.as_bytes()).map_err(|e| format!("{name}: {e}"))
 }
 
 /// A mail by its own bytes: the same after it was moved.
@@ -183,21 +175,17 @@ pub struct Passed {
 ///
 /// # Errors
 ///
-/// A list of mail cannot be read, or a file cannot be written.
+/// A list of mail cannot be read, one of the files is there and cannot be used (none is written then), or one cannot be written.
 pub fn after_sync(root: &DriveFolder, account_id: &str, store: &MailStore, contacts: Option<&[String]>, ring: &dyn KeyringStore, now: i64) -> Result<Passed, String> {
     let own = MailStore::new(account::account_dir(root, account_id));
-    let marks_file = own.get(MARKS);
-    let mut marks: Marks = marks_file.as_ref().ok().and_then(|bytes| serde_json::from_slice(bytes).ok()).unwrap_or_default();
-    // a file that is there and broken is left alone, and nothing is compared with half a memory
-    let mut memory = match own.get(iban::FILE) {
-        Ok(bytes) => Memory::from_json(&bytes)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Memory::default(),
-        Err(e) => return Err(e.to_string()),
-    };
+    let marks_file: Kept<Marks> = kept::read(&own);
+    let never_ran = marks_file == Kept::NotThereYet;
+    let mut marks = marks_file.or_empty()?;
+    let mut memory: Memory = kept::read(&own).or_empty()?;
     // the first pass of all reads the history: there an old mail teaches, whatever it says. Later nothing a mail says about its
     // own age teaches a new account; that is the person's to say
-    let is_first = memory.is_empty() && marks_file.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-    let answers = Answers::read(root, account_id)?;
+    let is_first = memory.is_empty() && never_ran;
+    let answers = Answers::read(root, account_id).or_empty()?;
     let (mails, read_to) = new_mails(store, &marks.read_to)?;
     let mut found: Vec<Found> = mails
         .iter()
@@ -235,10 +223,10 @@ pub fn after_sync(root: &DriveFolder, account_id: &str, store: &MailStore, conta
     }
     marks.read_to = read_to;
     if memory != before.1 {
-        own.put(iban::FILE, memory.to_json().as_bytes()).map_err(|e| e.to_string())?;
+        kept::write(&own, &memory)?;
     }
     if marks != before.0 {
-        write_file(&own, MARKS, &marks)?;
+        kept::write(&own, &marks)?;
     }
     Ok(passed)
 }
@@ -247,7 +235,7 @@ pub fn after_sync(root: &DriveFolder, account_id: &str, store: &MailStore, conta
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn mark_for_sample(root: &DriveFolder, account_id: &str, mail: &[u8]) -> Result<(), String> {
     let marks = Marks { new_accounts: BTreeSet::from([identity(mail)]), ..Marks::default() };
-    write_file(&MailStore::new(account::account_dir(root, account_id)), MARKS, &marks)
+    Ok(kept::write(&MailStore::new(account::account_dir(root, account_id)), &marks)?)
 }
 
 /// The mails nobody read yet, the oldest first, and how far each folder is read then. Junk, Trash, Sent and Drafts teach nothing.

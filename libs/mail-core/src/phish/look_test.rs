@@ -596,6 +596,38 @@ fn nothing_a_sender_writes_makes_a_fraud_honest() {
 }
 
 #[test]
+fn a_text_that_cannot_be_read_does_not_look_harmless() {
+    let around = person();
+    let mail = |rest: &str| format!("From: a@mailer.example\r\nSubject: x\r\n{rest}");
+    let two = "Content-Type: multipart/alternative; boundary=\"q\"\r\n\r\n--q\r\nContent-Type: text/plain\r\n\r\nhi\r\n--q\r\nContent-Type: text/html\r\n";
+    for (text, why) in [
+        ("hello, this is no mail".to_string(), "no head"),
+        (mail("Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n<p>*pay*</p>\r\n"), "said to be base64"),
+        (mail(&format!("{two}Content-Transfer-Encoding: base64\r\n\r\n<p>*pay*</p>\r\n--q--\r\n")), "a page beside a harmless text"),
+        (mail(&format!("{two}\r\n<p>pay</p>\r\n")), "a page without an end"),
+        (mail("Content-Type: multipart/mixed; boundary=\"q\"\r\n\r\npay here\r\n"), "parts that are not there"),
+        (mail("Content-Type: multipart/mixed\r\n\r\npay here\r\n"), "parts that nothing divides"),
+        (mail("Content-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\n\r\nbegin 644 a\r\n#86)C\r\nend\r\n"), "an encoding that some programs know"),
+        (mail("pay here\r\n"), "a text without an empty line before it"),
+    ] {
+        let look = look(text.as_bytes(), &around, &[]);
+        assert!(look.signs.contains(&Sign::Unreadable) && look.is_suspicious(), "{why}: {look:?}");
+    }
+    for (text, why) in [
+        (String::new(), "nothing"),
+        (mail(""), "a head alone"),
+        (mail("\r\n"), "an empty mail"),
+        (mail("\r\nhello\r\n"), "a text"),
+        (mail(&format!("{two}\r\n<p>hi</p>\r\n--q--\r\n")), "a text and a page"),
+        (mail("Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n"), "a file alone"),
+        (mail("Content-Type: multipart/mixed; boundary=\"q\"\r\n\r\n--q\r\nContent-Type: text/plain\r\n\r\nhi\r\n--q\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=a.csv\r\nContent-Transfer-Encoding: base64\r\n\r\n*!*\r\n--q--\r\n"), "a broken file beside a text"),
+    ] {
+        let look = look(text.as_bytes(), &around, &[]);
+        assert!(!look.signs.contains(&Sign::Unreadable), "{why}: {look:?}");
+    }
+}
+
+#[test]
 fn an_honest_mail_that_looked_like_a_fraud_gets_no_warning() {
     let around = person();
     let told = |from: &str, subject: &str, body: &str| {
@@ -686,6 +718,23 @@ fn an_encrypted_fraud_is_a_fraud() {
         "numbered through all documents"
     );
     assert_eq!(inside.sender, "a@mailer.example");
+}
+
+#[test]
+fn a_document_of_an_encrypted_mail_that_cannot_be_read_is_said() {
+    let outside = b"From: a@mailer.example\r\nSubject: ...\r\n\r\nencrypted\r\n";
+    let readable = b"Content-Type: text/plain\r\n\r\nhi\r\n";
+    let broken = b"Content-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n<p>*pay*</p>\r\n";
+    let around = person();
+    let signs = |documents: &[&[u8]]| {
+        let shown = Shown {
+            documents,
+            ..Shown::default()
+        };
+        look_shown(outside, shown, &around).signs
+    };
+    assert!(signs(&[broken, readable]).contains(&Sign::Unreadable));
+    assert!(!signs(&[readable]).contains(&Sign::Unreadable));
 }
 
 #[test]

@@ -110,14 +110,21 @@ if [ "$status" -ne 0 ]; then
 fi
 
 python3 scripts/site_screens.py pack "$WORK/shots" "$OUT"
+# The same scenes in German: the pictures of the German pages, <slug>/<platform>-<n>.de.webp next to the English ones.
+python3 scripts/site_screens.py scenarios "$WORK/scenarios-de" --lang de
+python3 scripts/site_screens.py run target/debug "$WORK/scenarios-de" "$WORK/shots-de" || { echo "site screens: a German scene failed, see the lines above"; exit 1; }
+python3 scripts/site_screens.py pack "$WORK/shots-de" "$OUT" --lang de
+phase german
 # One picture per app for a look at the set: the phone screens, then the desktop screens, in one row.
 # It is not part of the site.
 python3 scripts/site_screens.py contact "$OUT" "$WORK/contact"
+python3 scripts/site_screens.py contact "$OUT" "$WORK/contact" --lang de
 phase pack
 # The hero pictures of the products: a desktop window and a phone, composed from the pictures of the scenes. They land in $OUT/heroes, which
 # rides in the same artifact. A partial run makes them only when it names `heroes`.
 if [ -z "${SITE_SCREENS_ONLY:-}" ] || [[ ",$SITE_SCREENS_ONLY," == *",heroes,"* ]]; then
   python3 scripts/site_screens.py heroes "$WORK/shots" "$OUT/heroes"
+  python3 scripts/site_screens.py heroes "$WORK/shots-de" "$OUT/heroes" --lang de
   phase heroes
 fi
 du -ab "$OUT" | sort -k2

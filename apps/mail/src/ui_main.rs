@@ -2495,9 +2495,9 @@ pub(crate) fn message_body(s: &MailApp, open: &crate::OpenMessage, view: &messag
     }
 }
 
-/// How a mail in HTML scrolls sideways ([`document`]). Down it does not: the box is as tall as the mail, and the bar at
-/// its foot, which stands over the empty foot of the paper, would ask for a second one beside it.
-const SIDEWAYS: &str = "overflow-x: auto; overflow-y: hidden; -azul-scrollbar-visibility: always;";
+/// How a mail in HTML scrolls sideways ([`document`]). Down it has nothing to scroll: the box is as tall as the mail and
+/// the bar at its foot.
+const SIDEWAYS: &str = "overflow-x: auto; -azul-scrollbar-visibility: always;";
 
 /// One document on its paper: its sanitized HTML, else its text.
 pub(crate) fn document(s: &MailApp, html: Option<&html::Sanitized>, text: &str) -> Dom {

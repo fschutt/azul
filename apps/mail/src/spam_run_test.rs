@@ -186,3 +186,24 @@ fn a_look_reads_the_list_of_senders_first_and_a_list_that_cannot_be_used_stops_t
     assert!(found.learned.is_err());
     assert_eq!(found.rows, Ok(Vec::new()), "nothing is suggested over a list that cannot be read");
 }
+
+/// The person's answers and what the model said are signs of the look: without them it would call a mail a fraud that the person
+/// called honest, or miss one.
+#[test]
+fn a_look_without_the_answers_or_the_models_word_suggests_nothing_and_says_why() {
+    let dir = TempDir::new("spam-run-signs");
+    let root = dir.folder();
+    let mut account = crate::sample::sample_account();
+    account.imap.host = "imap.example.org".into();
+    let store = MailStore::new(account::mail_root(&root, &account));
+    write_folder(&store, INBOX, &[letter(1, "Shop <win@spam.example>", SPAMMY)]);
+    write_folder(&store, JUNK, &[]);
+    let own = MailStore::new(account::account_dir(&root, &account.id));
+    for (folder, name) in [(&own, crate::fraud_run::ANSWERS), (&store, crate::ai_run::SUSPECTS_FILE)] {
+        folder.put(name, b"{ not json").unwrap();
+        let found = look(&root, &account, &[], &[]);
+        assert!(found.rows.as_ref().is_err_and(|why| why.starts_with(name)), "{name}: {found:?}");
+        folder.delete(name).unwrap();
+        assert_eq!(look(&root, &account, &[], &[]).rows.map(|rows| rows.len()), Ok(1), "{name} is gone");
+    }
+}
