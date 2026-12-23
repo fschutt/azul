@@ -38,8 +38,8 @@ use crate::{
     fleet::{look, look_at, query_of, sign_in, Standing, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
-    random::hex_token,
     proxylist::{after_update, AfterUpdate},
+    random::hex_token,
     remote::{pick, pick_key, Remote},
     server_program::{newest, program, Listed, Part, Release, ServerSource, TRIPLES},
     unit::{Instance, Mode},
@@ -690,18 +690,17 @@ pub enum Step {
     NoProgram,
     /// The run ended before its turn.
     Skipped,
-    /// It runs the new programs and serves its sites, and it does not have the list of the servers of its network that they read. It talks to no other
-    /// server until then.
+    /// It runs the new programs and serves its sites, and the list that they read is not on all servers of its network. Servers without it talk to no other.
     NoList(NoList),
 }
 
-/// Why a server has no list that its program reads.
+/// Why the list of a network is not on all of its servers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoList {
     /// The list of `network` is signed when these servers have the new programs too.
     WaitsFor { network: String, servers: Vec<String> },
-    /// The list was signed, and the server did not take it: the reason.
-    NotTaken { network: String, why: String },
+    /// The list was signed, and `server` did not take it: the reason. It may be another server of the network than the one of this step.
+    NotTaken { network: String, server: String, why: String },
     /// The list could not be signed: the reason.
     NotSigned { network: String, why: String },
 }
@@ -712,7 +711,7 @@ impl NoList {
     pub fn text(&self) -> String {
         match self {
             NoList::WaitsFor { network, servers } => format!("the server list of {network} waits until {} {} updated too", servers.join(", "), if servers.len() == 1 { "is" } else { "are" }),
-            NoList::NotTaken { network, why } => format!("it did not take the server list of {network}: {why}"),
+            NoList::NotTaken { network, server, why } => format!("{server} did not take the server list of {network}: {why}"),
             NoList::NotSigned { network, why } => format!("the server list of {network} was not signed: {why}"),
         }
     }
@@ -734,7 +733,7 @@ impl Step {
             Step::Unknown(why) => format!("LOOK AT IT, nobody knows what it runs: {why}"),
             Step::NoProgram => "not changed: the release has no program for it".to_string(),
             Step::Skipped => "not updated".to_string(),
-            Step::NoList(why) => format!("updated, and it talks to no other server yet: {}", why.text()),
+            Step::NoList(why) => format!("updated, and not all servers talk to each other yet: {}", why.text()),
         }
     }
 }
@@ -752,7 +751,7 @@ impl Rollout {
         self.servers.iter().all(|(_, step)| matches!(step, Step::Updated | Step::Current | Step::NoList(_)))
     }
 
-    /// Whether every server has the list of its network.
+    /// Whether the list of every network is on all of its servers.
     #[must_use]
     pub fn is_listed(&self) -> bool {
         !self.servers.iter().any(|(_, step)| matches!(step, Step::NoList(_)))
@@ -783,7 +782,8 @@ pub trait Hands {
     /// The server does not answer.
     fn watch(&mut self, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure>;
 
-    /// Every server has the new programs: signs the lists of their networks anew where that is needed. Returns the servers that have none that they can read.
+    /// Every server has the new programs: signs the lists of their networks anew where that is needed. Returns the servers of a network whose list is not
+    /// on all of its servers, with the reason.
     fn lists(&mut self, names: &[String]) -> Vec<(String, NoList)>;
 }
 
@@ -907,11 +907,18 @@ impl Hands for Fleet<'_> {
             if here().next().is_none() {
                 continue;
             }
+            let of_all = |why: NoList| here().map(|name| (name.clone(), why.clone())).collect::<Vec<_>>();
             match after_update(self.ssh, self.home, &found, crate::mesh::system_resolve, crate::clock::now(), &mut OsRng, &mut std::io::sink()) {
                 AfterUpdate::Same => {}
-                AfterUpdate::Signed(published) => without.extend(published.failed.into_iter().map(|(name, why)| (name, NoList::NotTaken { network: network.clone(), why }))),
-                AfterUpdate::WaitsFor(servers) => without.extend(here().map(|name| (name.clone(), NoList::WaitsFor { network: network.clone(), servers: servers.clone() }))),
-                AfterUpdate::NotSigned(failure) => without.extend(here().map(|name| (name.clone(), NoList::NotSigned { network: network.clone(), why: failure.message.clone() }))),
+                AfterUpdate::Signed(published) => {
+                    for (server, why) in published.failed {
+                        let why = NoList::NotTaken { network: network.clone(), server: server.clone(), why };
+                        // One that this run did not touch has no step of its own.
+                        without.extend(if names.contains(&server) { vec![(server, why)] } else { of_all(why) });
+                    }
+                }
+                AfterUpdate::WaitsFor(servers) => without.extend(of_all(NoList::WaitsFor { network: network.clone(), servers })),
+                AfterUpdate::NotSigned(failure) => without.extend(of_all(NoList::NotSigned { network: network.clone(), why: failure.message })),
             }
         }
         without

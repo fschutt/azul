@@ -121,7 +121,7 @@ fn a_server_without_a_list_that_it_can_read_is_named_and_not_taken_back() {
     assert_eq!(steps(&done), [("a", &Step::Updated), ("b", &Step::NoList(why))]);
     assert!(done.complete() && !done.is_listed());
     assert!(!hands.asked.iter().any(|asked| asked.starts_with("back")));
-    assert_eq!(heard.last().unwrap(), "b updated, and it talks to no other server yet: the server list of main waits until z is updated too");
+    assert_eq!(heard.last().unwrap(), "b updated, and not all servers talk to each other yet: the server list of main waits until z is updated too");
 }
 
 /// Finding 4 of the review of 22 December: a server whose end is not known was called "not changed" and kept the new programs while
