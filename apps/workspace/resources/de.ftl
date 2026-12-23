@@ -3909,6 +3909,7 @@ azworkspace-team-place-taken = Dort gibt es schon einen gemeinsamen Arbeitsberei
 azworkspace-team-place-unfit = Dort lässt sich kein Arbeitsbereich freigeben ({ $why }).
 azworkspace-team-failed = Der gemeinsame Arbeitsbereich ließ sich nicht lesen ({ $why }).
 azworkspace-team-put-back = Die gemeinsame Liste wurde auf dem Laufwerk berichtigt. Einzelne Änderungen können fehlen.
+azworkspace-team-older-here = Dieser Computer hatte einen älteren Stand des gemeinsamen Arbeitsbereichs. Jetzt hat er den aller anderen.
 azworkspace-team-code-bad = Dieser Code gilt nicht ({ $why }).
 azworkspace-team-not-expected = { $address } steht nicht in der Liste oder ist schon dabei.
 azworkspace-team-not-read = { $path } ließ sich nicht lesen. Bis dahin wird nichts geändert.

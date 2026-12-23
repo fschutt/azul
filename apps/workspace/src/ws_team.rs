@@ -237,6 +237,7 @@ fn start_anew(ws: &mut Ws, out: &mut Vec<Effect>) {
         me.account = Some(file.account).filter(|account| !account.is_empty()).or(me.account.take());
     }
     team::nobody_is_in(&mut ws.workspace);
+    ws.workspace.list_read = 0;
     ws.team = TeamUi { on_disk: OnDisk::GivenUp, ..TeamUi::default() };
     out.push(Effect::Save);
     open_sheet(ws, TeamSheet::Share);
@@ -336,6 +337,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         let mut merged = before.merge(&file.state, &found.sent, &mut ws.workspace);
         merged.overtaken.extend(found.overtaken);
+        ws.workspace.list_read = file.state.read;
         let keys: Vec<team::Key> = found.undone.iter().map(|one| one.key.clone()).collect();
         if !keys.is_empty() {
             file.state.undo(&keys, &mut ws.workspace);
@@ -475,13 +477,25 @@ fn say_my_account(ws: &mut Ws, file: &TeamFile) {
     }
 }
 
-/// The file of the workspace is gone or was put aside, and the signed list is there: the workspace is what the list says.
+/// The file of the workspace is gone, was put aside or is older than the signed list beside it: the workspace is what the list says. Else the next
+/// look would sign that the person here took away whatever is missing.
 pub(crate) fn restore(ws: &mut Ws) {
-    let Some(state) = ws.team.file.as_ref().filter(|file| file.state.read > 0).map(|file| file.state.clone()) else { return };
-    if ws.unreadable.is_none() && ws.workspace.is_empty() {
-        own_numbers(ws);
-        state.put_all(&mut ws.workspace);
+    if ws.unreadable.is_some() {
+        return;
     }
+    let Some(file) = ws.team.file.as_mut().filter(|file| file.state.read > 0) else { return };
+    let is_older = ws.workspace.list_read < file.state.read && file.me().is_some();
+    let is_empty = ws.workspace.is_empty();
+    if !is_older && !is_empty {
+        return;
+    }
+    if !is_empty {
+        add_new(&mut file.news, vec![Words::new("azworkspace-team-older-here")]);
+    }
+    let state = file.state.clone();
+    own_numbers(ws);
+    state.put_all(&mut ws.workspace);
+    ws.workspace.list_read = state.read;
 }
 
 /// Whether the timer looks now: the key of the account was proven in this run, and the list is a minute old, or the person here changed something.

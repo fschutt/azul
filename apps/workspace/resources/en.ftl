@@ -3909,6 +3909,7 @@ azworkspace-team-place-taken = Somebody shares a workspace there already. Ask fo
 azworkspace-team-place-unfit = A workspace cannot be shared there ({ $why }).
 azworkspace-team-failed = The shared workspace could not be read ({ $why }).
 azworkspace-team-put-back = The shared list was put right on the drive. Some changes may be missing.
+azworkspace-team-older-here = This computer had an older state of the shared workspace. Now it has the one of everybody else.
 azworkspace-team-code-bad = This code does not work ({ $why }).
 azworkspace-team-not-expected = { $address } is not in the list, or is in already.
 azworkspace-team-not-read = Could not read { $path }. Nothing is changed until it can be read.

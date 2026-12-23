@@ -292,6 +292,40 @@ fn a_workspace_that_cannot_be_read_takes_nothing_from_the_others() {
     assert_eq!((&again.team.problem, list_of(&folder).1), (&again.unreadable, before));
 }
 
+/// The file of the workspace came back out of a backup, or a version that knows no list had saved it: whatever was missing in it was signed as
+/// taken away.
+#[test]
+fn an_older_workspace_beside_the_list_takes_nothing_from_the_others() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    at_anna.save(&anna);
+    let path = at_anna.dir.path().join(azworkspace_core::admin_model::FILE);
+    let backup = std::fs::read(&path).unwrap();
+    let _ben = ben(&at_ben, &folder, &mut anna);
+    anna.workspace.servers[0].name = "Website".to_string();
+    look(&mut anna);
+    // changed since, and not in the list yet: a start does not lose it
+    anna.workspace.add_domain("example.net", &Limits::default()).unwrap();
+    at_anna.save(&anna);
+    let mut again = at_anna.start();
+    assert_eq!((&again.workspace.domains, waits_untold(&again)), (&anna.workspace.domains, false));
+
+    let mut no_list: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    no_list.as_object_mut().unwrap().remove("list_read");
+    no_list["people"].as_array_mut().unwrap().iter_mut().for_each(|person| drop(person.as_object_mut().unwrap().remove("member")));
+    look(&mut anna);
+    at_anna.save(&anna);
+    for older in [backup, serde_json::to_vec(&no_list).unwrap()] {
+        std::fs::write(&path, older).unwrap();
+        again = at_anna.start();
+        let list = &again.team.file.as_ref().unwrap().state;
+        assert_eq!(list.changes(&again.workspace), Vec::new());
+        assert!(again.workspace.people.iter().all(|person| person.member.is_some()) && again.workspace.people.len() == 2);
+        assert_eq!((again.workspace.servers[0].name.as_str(), again.workspace.list_read), ("Website", list.read));
+        assert!(waits_untold(&again), "she is told");
+    }
+}
+
 #[test]
 fn the_timer_looks_after_a_change_and_once_a_minute() {
     let (at_anna, folder) = (Desk::new("team-anna"), TempDir::new("team-folder"));
