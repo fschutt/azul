@@ -19382,6 +19382,9 @@ impl LayoutWindow {
     /// Ctrl/Cmd+A with no focus is the engine's select-all when text can be
     /// selected ([`Self::select_all_target`]): the key goes to the app's
     /// handlers first, and an app that consumed it keeps it.
+    ///
+    /// A key of the caret has no other effect in a field of one line, also when it found nothing
+    /// there and the app heard it ([`Self::give_back_the_keys_at_the_edge_of_a_line`]).
     #[must_use]
     pub fn keyboard_default_action(
         &self,
@@ -19390,6 +19393,9 @@ impl LayoutWindow {
         prevented: bool,
         editing: Option<&crate::default_actions::EditingQueryState>,
     ) -> azul_core::events::DefaultActionResult {
+        if !prevented && self.is_caret_key_of_a_field(keyboard_state, focused_node) {
+            return azul_core::events::DefaultActionResult::default();
+        }
         let decided = self.with_spatial_navigation_env(|env| {
             crate::default_actions::determine_keyboard_default_action_with_env(
                 keyboard_state,
