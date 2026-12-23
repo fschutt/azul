@@ -3,9 +3,12 @@
 //! The playout thread hands over one turn of 20 ms ([`Tape::turn`]) and never waits: when the disk is too slow, a turn is lost, counted, and
 //! silence in the file, so that everything after it stays at its time. The writer keeps the file playable: once a second the header says
 //! how much is in it, so a crash costs a second at most. The file is WAV, 48 kHz, mono, 16 bit (345 MB an hour).
+//!
+//! The recorder's microphone can pick up from the loudspeaker what somebody says who did not agree, and the echo canceller takes most of it
+//! out, not all. So this device's own voice is left out while such a voice sounds and for a moment after ([`HUSH`]).
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
     io::{self, Seek, SeekFrom, Write},
     path::Path,
@@ -18,8 +21,18 @@ pub const RATE: u32 = 48_000;
 pub const TURN: usize = 960;
 /// How many turns may wait for the disk: 5 s.
 const WAITING: usize = 250;
+/// The length of a turn, ms.
+const TURN_MS: u64 = 20;
 /// How much of this device's own voice may wait for its turn: 200 ms, as a jitter buffer keeps.
 const MINE_AT_MOST: usize = TURN * 10;
+/// How much of it waits before the first turn takes some, 60 ms: the microphone gives it in chunks of its own length.
+const MINE_AT_FIRST: usize = TURN * 3;
+/// For how many turns after a voice that did not agree the microphone still hears it: 400 ms.
+const HUSH: u64 = 20;
+/// From this loudness on a voice counts as sounding (of 1; -46 dB).
+const SOUNDS: f32 = 0.005;
+/// The rates a voice can have.
+const RATES: std::ops::RangeInclusive<u32> = 8_000..=192_000;
 /// The bytes of the header.
 const HEADER: u64 = 44;
 /// The most bytes of sound a WAV header can name, in whole turns.
@@ -31,10 +44,16 @@ pub type Turn = (u64, Vec<i16>);
 /// The end of the playout thread.
 #[derive(Debug)]
 pub struct Tape {
-    voices: BTreeSet<u64>,
+    /// Whose voice goes on it, from which turn on.
+    voices: BTreeMap<u64, u64>,
     mine: VecDeque<f32>,
+    /// Enough of `mine` waits to begin with.
+    flows: bool,
+    /// Until this turn a voice that did not agree can be in the microphone.
+    hush: u64,
     at: u64,
     lost: u64,
+    left_out: u64,
     out: SyncSender<Turn>,
 }
 
@@ -43,20 +62,32 @@ impl Tape {
     #[must_use]
     pub fn new() -> (Tape, Receiver<Turn>) {
         let (out, turns) = sync_channel(WAITING);
-        (Tape { voices: BTreeSet::new(), mine: VecDeque::new(), at: 0, lost: 0, out }, turns)
+        let tape = Tape { voices: BTreeMap::new(), mine: VecDeque::new(), flows: false, hush: 0, at: 0, lost: 0, left_out: 0, out };
+        (tape, turns)
     }
 
-    /// Whose voices go on it from now on (`Recordings::voices`).
-    pub fn set_voices(&mut self, voices: BTreeSet<u64>) {
-        self.voices = voices;
+    /// Whose voices go on it (`Recordings::voices`): one that is taken out at once, one that is new after what the call still had to play
+    /// ([`crate::record::AFTER_A_YES_MS`]).
+    pub fn set_voices(&mut self, voices: &BTreeSet<u64>) {
+        self.voices.retain(|key, _| voices.contains(key));
+        let from = self.at + crate::record::AFTER_A_YES_MS / TURN_MS;
+        for key in voices {
+            self.voices.entry(*key).or_insert(from);
+        }
     }
 
     /// This device's own voice, mono at `rate`. Who records is in the recording.
     pub fn push_mine(&mut self, rate: u32, samples: &[f32]) {
-        self.mine.extend(at_rate(rate, samples));
+        self.mine.extend(at_rate(rate, samples, MINE_AT_MOST));
         while self.mine.len() > MINE_AT_MOST {
             self.mine.pop_front();
         }
+    }
+
+    /// The call skipped `turns` (the computer slept, a device blocked): they are silence, and everything after them stays at its time.
+    pub fn skip(&mut self, turns: u64) {
+        self.at += turns;
+        self.lost += turns;
     }
 
     /// The next turn: what is played of each voice (key, rate, samples), of which only those that agreed are mixed. False when the writer
@@ -64,15 +95,23 @@ impl Tape {
     pub fn turn<'a>(&mut self, played: impl IntoIterator<Item = (u64, u32, &'a [i16])>) -> bool {
         let mut mix = vec![0.0f32; TURN];
         for (key, rate, samples) in played {
-            if self.voices.contains(&key) {
-                let voice: Vec<f32> = samples.iter().map(|v| f32::from(*v) / 32_768.0).collect();
-                for (m, v) in mix.iter_mut().zip(at_rate(rate, &voice)) {
+            let voice: Vec<f32> = samples.iter().take(TURN * 4).map(|v| f32::from(*v) / 32_768.0).collect();
+            if self.voices.get(&key).is_some_and(|from| *from <= self.at) {
+                for (m, v) in mix.iter_mut().zip(at_rate(rate, &voice, TURN)) {
+                    *m += v;
+                }
+            } else if sounds(&voice) {
+                self.hush = self.at + HUSH;
+            }
+        }
+        if let Some(mine) = self.next_of_mine() {
+            if self.at < self.hush {
+                self.left_out += u64::from(sounds(&mine));
+            } else {
+                for (m, v) in mix.iter_mut().zip(mine) {
                     *m += v;
                 }
             }
-        }
-        for m in &mut mix {
-            *m += self.mine.pop_front().unwrap_or(0.0);
         }
         let turn = mix.into_iter().map(|v| (v * 32_767.0).clamp(-32_768.0, 32_767.0) as i16).collect();
         let at = self.at;
@@ -87,19 +126,46 @@ impl Tape {
         }
     }
 
-    /// The turns the disk was too slow for.
+    /// A turn of this device's own voice; none until enough of it waits, at the beginning and after a gap.
+    fn next_of_mine(&mut self) -> Option<Vec<f32>> {
+        self.flows = self.mine.len() >= if self.flows { TURN } else { MINE_AT_FIRST };
+        self.flows.then(|| self.mine.drain(..TURN).collect())
+    }
+
+    /// Where the sound is, ms from its beginning.
     #[must_use]
-    pub fn lost(&self) -> u64 {
-        self.lost
+    pub fn at_ms(&self) -> u64 {
+        self.at * TURN_MS
+    }
+
+    /// How much is silence because the disk was too slow or the call skipped it, ms.
+    #[must_use]
+    pub fn lost_ms(&self) -> u64 {
+        self.lost * TURN_MS
+    }
+
+    /// How long this device's own voice was left out because of one that did not agree, ms.
+    #[must_use]
+    pub fn left_out_ms(&self) -> u64 {
+        self.left_out * TURN_MS
     }
 }
 
-/// `samples` at `rate` as samples at [`RATE`], each between its two neighbours.
-fn at_rate(rate: u32, samples: &[f32]) -> Vec<f32> {
-    if rate == RATE || rate == 0 || samples.is_empty() {
-        return samples.to_vec();
+/// Whether anything can be heard in `samples`.
+fn sounds(samples: &[f32]) -> bool {
+    samples.iter().map(|v| v * v).sum::<f32>() > SOUNDS * SOUNDS * samples.len() as f32
+}
+
+/// `samples` at `rate` as samples at [`RATE`], each between its two neighbours, `most` of them. Nothing for a rate no voice has: it comes
+/// from another computer.
+fn at_rate(rate: u32, samples: &[f32], most: usize) -> Vec<f32> {
+    if !RATES.contains(&rate) || samples.is_empty() {
+        return Vec::new();
     }
-    let count = (samples.len() as u64 * u64::from(RATE) / u64::from(rate)) as usize;
+    if rate == RATE {
+        return samples[..samples.len().min(most)].to_vec();
+    }
+    let count = ((samples.len() as u64 * u64::from(RATE) / u64::from(rate)) as usize).min(most);
     let step = f64::from(rate) / f64::from(RATE);
     (0..count)
         .map(|i| {
@@ -130,40 +196,51 @@ fn header(bytes: u32) -> [u8; HEADER as usize] {
     h
 }
 
-/// Writes every turn to `path` until the tape is let go; the length in ms. A file that is there is not touched.
+/// What [`write`] made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    /// The length, ms.
+    pub ms: u64,
+    /// It ended because a file holds no more.
+    pub full: bool,
+}
+
+/// Writes every turn to `path` until the tape is let go, and calls `each_second` whenever a second of it is safe. A file that is there is
+/// not touched.
 ///
 /// # Errors
 ///
 /// What the disk said. What was written before it stays, and plays.
-pub fn write(path: &Path, turns: &Receiver<Turn>) -> io::Result<u64> {
+pub fn write(path: &Path, turns: &Receiver<Turn>, each_second: &mut dyn FnMut()) -> io::Result<Written> {
     let mut file = File::options().write(true).create_new(true).open(path)?;
     file.write_all(&header(0))?;
-    let result = write_turns(&mut file, turns);
-    let bytes = file.stream_position()?.saturating_sub(HEADER).min(MOST_BYTES);
-    // (whole turns only: a full disk can cut the last one in the middle)
-    let bytes = bytes / (TURN as u64 * 2) * (TURN as u64 * 2);
-    seal(&mut file, bytes)?;
-    file.sync_all()?;
-    result.map(|()| bytes * 1_000 / (u64::from(RATE) * 2))
+    let mut written = 0;
+    let result = write_turns(&mut file, turns, &mut written, each_second);
+    // the whole turns: a full disk can cut the last one in the middle
+    let sealed = seal(&mut file, written * TURN as u64 * 2).and_then(|()| file.sync_all());
+    let full = result?;
+    sealed?;
+    Ok(Written { ms: written * TURN_MS, full })
 }
 
-fn write_turns(file: &mut File, turns: &Receiver<Turn>) -> io::Result<()> {
-    let mut written = 0u64;
+/// Writes the turns and counts them in `written`; whether the file is full.
+fn write_turns(file: &mut File, turns: &Receiver<Turn>, written: &mut u64, each_second: &mut dyn FnMut()) -> io::Result<bool> {
     for (at, samples) in turns {
         // the turns that were lost are silence
-        while written <= at {
-            if (written + 1) * TURN as u64 * 2 > MOST_BYTES {
-                return Ok(());
+        while *written <= at {
+            if (*written + 1) * TURN as u64 * 2 > MOST_BYTES {
+                return Ok(true);
             }
-            let bytes: Vec<u8> = if written == at { samples.iter().flat_map(|v| v.to_le_bytes()).collect() } else { vec![0; TURN * 2] };
+            let bytes: Vec<u8> = if *written == at { samples.iter().flat_map(|v| v.to_le_bytes()).collect() } else { vec![0; TURN * 2] };
             file.write_all(&bytes)?;
-            written += 1;
+            *written += 1;
             if written.is_multiple_of(50) {
-                seal(file, written * TURN as u64 * 2)?;
+                seal(file, *written * TURN as u64 * 2)?;
+                each_second();
             }
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Writes how much sound is in the file into its header, and goes back to the end of it.

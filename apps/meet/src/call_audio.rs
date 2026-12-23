@@ -89,6 +89,7 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
     let mut opened_on: Option<String> = None;
     loop {
         let turns = clock.due(started.elapsed().as_millis() as u64);
+        let skipped = clock.take_skipped();
         let wall = wall_ms();
         let mut out: Vec<(u64, u32, Vec<i16>)> = Vec::new();
         let (play, live, speaker) = {
@@ -96,6 +97,9 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                 return;
             };
             let mut playout = lock(&strong);
+            if let Some(tape) = playout.tape.as_mut() {
+                tape.skip(skipped);
+            }
             for _ in 0..turns {
                 // What this turn plays at the microphone's rate, mixed: the echo canceller's far
                 // end (peers at another rate play uncancelled - there is no resampler).
@@ -570,12 +574,14 @@ pub(crate) fn is_heard(s: &MeetState) -> bool {
 
 /// Sends `message` to the peers behind `handles`, reliably and in order.
 pub(crate) fn send_message_to(s: &MeetState, handles: &[u64], message: &[u8]) {
-    let Some(endpoint) = s.endpoint.as_ref() else {
-        return;
-    };
     for handle in handles {
-        endpoint.send_message(*handle, message.to_vec());
+        takes_message(s, *handle, message);
     }
+}
+
+/// Sends `message` to the peer behind `handle`; false when its queue is full, so that it has to be said again.
+pub(crate) fn takes_message(s: &MeetState, handle: u64, message: &[u8]) -> bool {
+    s.endpoint.as_ref().is_none_or(|endpoint| endpoint.send_message(handle, message.to_vec()))
 }
 
 /// The connection handles of every connected peer.
