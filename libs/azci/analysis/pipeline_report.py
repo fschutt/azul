@@ -179,11 +179,11 @@ def measured(folder, key, job):
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    # a job that failed or did not run completely is no sample of how long it takes; one that was approximated or assumed is, with its word
-    result = data.get("result")
-    if result in ("failed", "did not run completely") or not data.get("wall_ms"):
+    # only a job that passed is a sample of how long it takes; what its pass rested on stands beside it
+    if data.get("result") != "passed" or not data.get("wall_ms"):
         return None
-    return data["wall_ms"] / 1000, result
+    rested = [word for word in ("assumed", "approximated") if data.get(word)]
+    return data["wall_ms"] / 1000, ", ".join(["passed", *rested])
 
 
 def calibrate(folder, plan_path, github, lanes_path=None):

@@ -1,5 +1,5 @@
 id = "azci-job-publisher-never"
-title = "a step that publishes is never run, and the report says so; the steps around it run"
+title = "a step that publishes is left out, the steps around it run, and the job is no pass"
 guards = ["learnings:12.8.5"]
 kind = "fact"
 owner = "app"
@@ -30,5 +30,5 @@ timeout = 600
 env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
 
 [pass]
-stdout_has = ["never run here:", "step 1: passed", "step 3: passed", "step 2: not run", "azci exit 0"]
-stdout_not = ["step 2: passed", "panicked"]
+stdout_has = ["gh release create", "step 1: passed", "step 3: passed", "step 2: left out", "job pub in a guest: partly", "azci exit 3"]
+stdout_not = ["step 2: passed", "in a guest: passed", "panicked"]
