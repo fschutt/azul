@@ -13,7 +13,7 @@ use std::sync::Arc;
 use azworkspace_core::{
     connect::ConnectBackend,
     connect_fake::FakeConnect,
-    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow},
+    databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, SiteNeed, StatementRow},
     databases_backend_fake::FakeDatabases,
     fleet::FleetBackend,
     fleet_fake::FakeFleet,
@@ -218,6 +218,10 @@ impl InstallBackend for Unbuilt {
 impl DatabasesBackend for Unbuilt {
     fn is_sample(&self) -> bool {
         false
+    }
+
+    fn need(&self, _host: &str) -> Result<SiteNeed, DatabasesError> {
+        Err(DatabasesError::NotBuilt(DATABASES))
     }
 
     fn bind(&self, _plan: &BindPlan) -> Result<DbDelivery, DatabasesError> {
