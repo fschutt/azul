@@ -7830,7 +7830,7 @@ pub trait PlatformWindow {
             SystemChange::SetDragOverState { target, active } => {
                 match (target.node.into_crate_internal(), self.get_layout_window_mut()) {
                     (Some(node), Some(layout_window)) => {
-                        let state = azul_core::styled_dom::DragState::DragOver;
+                        let state = azul_core::styled_dom::DragPseudoClass::DragOver;
                         layout_window.change_drag_state(target.dom, node, state, *active)
                     }
                     (None, _) | (_, None) => ProcessEventResult::DoNothing,

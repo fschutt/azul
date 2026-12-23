@@ -167,7 +167,7 @@ pub(crate) const fn state_is_raised(
 
 /// The two states a drag gives to nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DragState {
+pub enum DragPseudoClass {
     /// `:dragging`: the node that is dragged.
     Dragging,
     /// `:drag-over`: the node it would be dropped on.
@@ -3219,15 +3219,15 @@ impl StyledDom {
 
     /// `node` takes or drops a state of the drag, as [`Self::restyle_on_state_change`] does it for the pointer and the focus.
     #[must_use]
-    pub fn restyle_on_drag_state(&mut self, node: NodeId, state: DragState, on: bool) -> RestyleResult {
+    pub fn restyle_on_drag_state(&mut self, node: NodeId, state: DragPseudoClass, on: bool) -> RestyleResult {
         let changes = match state {
-            DragState::Dragging => self.restyle_nodes_state(
+            DragPseudoClass::Dragging => self.restyle_nodes_state(
                 &[node],
                 on,
                 |node_state, val| node_state.dragging = val,
                 azul_css::dynamic_selector::PseudoStateType::Dragging,
             ),
-            DragState::DragOver => self.restyle_nodes_state(
+            DragPseudoClass::DragOver => self.restyle_nodes_state(
                 &[node],
                 on,
                 |node_state, val| node_state.drag_over = val,

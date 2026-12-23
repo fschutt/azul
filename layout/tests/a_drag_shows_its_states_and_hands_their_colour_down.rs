@@ -8,7 +8,7 @@ use azul_core::{
     events::ProcessEventResult,
     geom::{LogicalPosition, LogicalSize},
     resources::RendererResources,
-    styled_dom::{DragState, NodeHierarchyItemId, StyledDom},
+    styled_dom::{DragPseudoClass, NodeHierarchyItemId, StyledDom},
 };
 use azul_css::props::basic::ColorU;
 use azul_layout::{
@@ -77,15 +77,15 @@ fn the_words_of_a_dragged_row_and_of_its_drop_target_take_the_colour_of_the_stat
     let mut lw = page(".row:dragging { color: #ff0000; } .zone:drag-over { color: #0000ff; }");
     assert_eq!(painted(&lw), [BLACK, BLACK], "at rest");
 
-    let shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragState::Dragging, true);
+    let shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragPseudoClass::Dragging, true);
     assert_eq!(shown, ProcessEventResult::ShouldReRenderCurrentWindow, "a colour asks for no layout");
     assert_eq!(painted(&lw), [RED, BLACK], "the row is dragged");
 
-    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragState::DragOver, true);
+    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragPseudoClass::DragOver, true);
     assert_eq!(painted(&lw), [RED, BLUE], "over the zone");
 
-    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragState::DragOver, false);
-    let _shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragState::Dragging, false);
+    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragPseudoClass::DragOver, false);
+    let _shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragPseudoClass::Dragging, false);
     assert_eq!(painted(&lw), [BLACK, BLACK], "and the colours go with the states");
 }
 
@@ -93,7 +93,7 @@ fn the_words_of_a_dragged_row_and_of_its_drop_target_take_the_colour_of_the_stat
 fn a_drop_target_paints_its_own_look() {
     let mut lw = page(".zone { background: #ffffff; } .zone:drag-over { background: #ff0000; }");
     let at_rest = lw.frame_report.clone();
-    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragState::DragOver, true);
+    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragPseudoClass::DragOver, true);
     assert_eq!(background(&lw, ZONE), RED);
     assert!(
         lw.frame_report.dl_rebuilds > at_rest.dl_rebuilds || lw.frame_report.dl_node_patches > at_rest.dl_node_patches,
@@ -105,9 +105,9 @@ fn a_drop_target_paints_its_own_look() {
 fn a_rule_with_the_state_left_of_its_subject_is_cascaded_there_and_back() {
     let mut lw = page(".row { background: #0000ff; } .row:dragging + .zone { background: #ff0000; }");
     let at_rest = background(&lw, ZONE);
-    let _shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragState::Dragging, true);
+    let _shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragPseudoClass::Dragging, true);
     assert_eq!(background(&lw, ZONE), RED);
-    let _shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragState::Dragging, false);
+    let _shown = lw.change_drag_state(DomId::ROOT_ID, ROW, DragPseudoClass::Dragging, false);
     assert_eq!(background(&lw, ZONE), at_rest);
 }
 
@@ -115,7 +115,7 @@ fn a_rule_with_the_state_left_of_its_subject_is_cascaded_there_and_back() {
 fn a_state_that_moves_a_box_asks_for_a_layout() {
     let mut lw = page(".zone:drag-over { height: 40px; }");
     assert_eq!(
-        lw.change_drag_state(DomId::ROOT_ID, ZONE, DragState::DragOver, true),
+        lw.change_drag_state(DomId::ROOT_ID, ZONE, DragPseudoClass::DragOver, true),
         ProcessEventResult::ShouldIncrementalRelayout
     );
 }
@@ -124,7 +124,7 @@ fn a_state_that_moves_a_box_asks_for_a_layout() {
 fn a_node_that_is_not_there_changes_nothing() {
     let mut lw = page("");
     assert_eq!(
-        lw.change_drag_state(DomId::ROOT_ID, NodeId::new(99), DragState::Dragging, true),
+        lw.change_drag_state(DomId::ROOT_ID, NodeId::new(99), DragPseudoClass::Dragging, true),
         ProcessEventResult::DoNothing
     );
 }
@@ -140,7 +140,7 @@ fn the_end_of_a_drag_takes_both_states_and_the_drag() {
         1,
     ));
     let _shown = lw.raise_dragging_state();
-    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragState::DragOver, true);
+    let _shown = lw.change_drag_state(DomId::ROOT_ID, ZONE, DragPseudoClass::DragOver, true);
     let drag = lw
         .gesture_drag_manager
         .get_drag_context_mut()

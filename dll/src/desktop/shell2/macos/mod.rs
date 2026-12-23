@@ -62,7 +62,7 @@ use objc2_foundation::{
 use rust_fontconfig::FcFontCache;
 
 use super::common::debug_server::LogCategory;
-use super::common::zoom::{Frame, Zoom};
+use super::common::zoom::{ScreenFrame, Zoom};
 
 /// Number of `windowDidResize:` notifications observed across macOS windows.
 pub(super) static WINDOW_DID_RESIZE_SEEN: core::sync::atomic::AtomicUsize =
@@ -343,18 +343,18 @@ extern "C" fn open_scene_valves_on_main(_context: *mut std::ffi::c_void) {
 }
 
 /// `rect` as the arithmetic of [`Zoom`] takes it.
-fn frame_of(rect: NSRect) -> Frame {
-    Frame { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height }
+fn frame_of(rect: NSRect) -> ScreenFrame {
+    ScreenFrame { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height }
 }
 
 /// `frame` as AppKit takes it.
-fn ns_rect_of(frame: Frame) -> NSRect {
+fn ns_rect_of(frame: ScreenFrame) -> NSRect {
     NSRect::new(NSPoint::new(frame.x, frame.y), NSSize::new(frame.width, frame.height))
 }
 
 /// The usable part of the screen `window` is on: without the menu bar and the Dock. A window that is
 /// not on a screen yet counts for the main one.
-fn usable_frame(window: &NSWindow, mtm: MainThreadMarker) -> Option<Frame> {
+fn usable_frame(window: &NSWindow, mtm: MainThreadMarker) -> Option<ScreenFrame> {
     let screen = window.screen().or_else(|| NSScreen::mainScreen(mtm))?;
     Some(frame_of(screen.visibleFrame()))
 }
@@ -8748,7 +8748,7 @@ impl MacOSWindow {
     }
 
     /// Sets the frame that `next` answers for the window's frame now and the usable part of its screen.
-    fn zoom_with(&mut self, next: impl FnOnce(&mut Zoom, Frame, Frame) -> Frame) {
+    fn zoom_with(&mut self, next: impl FnOnce(&mut Zoom, ScreenFrame, ScreenFrame) -> ScreenFrame) {
         let Some(usable) = usable_frame(&self.window, self.mtm) else {
             return;
         };
