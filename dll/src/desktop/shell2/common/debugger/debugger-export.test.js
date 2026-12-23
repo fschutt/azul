@@ -92,6 +92,13 @@ test('an app answer is a project: its files, the one in file_name first', () => 
     assert.deepStrictEqual(L.projectFiles({ file_name: 'x.rs', code: '' }), []);
 });
 
+test('the question before a replacement lists ten names and says how many more there are', () => {
+    const names = (n) => Array.from({ length: n }, (_, i) => 'styles/' + i + '.css');
+    assert.deepStrictEqual(L.replacedNames(names(2)), ['styles/0.css', 'styles/1.css']);
+    assert.strictEqual(L.replacedNames(names(10)).length, 10);
+    assert.deepStrictEqual(L.replacedNames(names(13)).slice(9), ['styles/9.css', 'and 3 more']);
+});
+
 test('each stylesheet source asks get_css_rules for what the server can resolve', () => {
     assert.deepStrictEqual(L.rulesMessage({ kind: 'node', node: 7 }),
         { op: 'get_css_rules', source: 'node', node: 7 });

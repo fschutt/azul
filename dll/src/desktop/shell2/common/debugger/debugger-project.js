@@ -306,19 +306,52 @@
         });
     }
 
+    function sameTest(a, b) { return sameText(testFile(a)) === sameText(testFile(b)); }
+
+    /** For each of `loaded` the place of the test in `current` that it stands for: the same one, else one of its name, else -1.
+     *  Two tests can have one name, so each place is given once. */
+    function placesOf(current, loaded) {
+        var taken = {};
+        function take(t, fits) {
+            var at = current.findIndex(function (own, i) { return !taken[i] && own.name === t.name && fits(own, t); });
+            if (at >= 0) taken[at] = true;
+            return at;
+        }
+        return loaded.map(function (t) { return take(t, sameTest); })
+            .map(function (at, i) { return at >= 0 ? at : take(loaded[i], function () { return true; }); });
+    }
+
     /** Project tests replace browser tests of the same name (keeping their id). */
     function mergeTests(current, loaded) {
         var out = (current || []).slice();
-        (loaded || []).forEach(function (t, i) {
-            var at = -1;
-            for (var j = 0; j < out.length; j++) if (out[j].name === t.name) { at = j; break; }
-            if (at >= 0) {
-                out[at] = Object.assign({}, t, { id: out[at].id });
-            } else {
-                out.push(Object.assign({}, t, { id: Date.now() + i + Math.random() }));
-            }
+        placesOf(out, loaded || []).forEach(function (at, i) {
+            var t = loaded[i];
+            if (at < 0) out.push(Object.assign({}, t, { id: Date.now() + i + Math.random() }));
+            else if (!sameTest(out[at], t)) out[at] = Object.assign({}, t, { id: out[at].id });
         });
         return out;
+    }
+
+    /** `v` as text, the same for the same content whatever the order of its keys. */
+    function sameText(v) {
+        return JSON.stringify(v, function (key, value) {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+            var sorted = {};
+            Object.keys(value).sort().forEach(function (k) { sorted[k] = value[k]; });
+            return sorted;
+        });
+    }
+
+    /** The tests and snapshots of the page that those of a project (`tests`, `snapshots`) would replace with something else. */
+    function lostByLoading(ownTests, tests, ownSnapshots, snapshots) {
+        var lost = placesOf(ownTests || [], tests).map(function (at, i) {
+            return at >= 0 && !sameTest(ownTests[at], tests[i]) ? 'test ' + tests[i].name : '';
+        }).filter(Boolean);
+        snapshots.forEach(function (s) {
+            var own = ownSnapshots || {};
+            if (Object.prototype.hasOwnProperty.call(own, s.alias) && sameText(own[s.alias]) !== sameText(s.state)) lost.push('snapshot ' + s.alias);
+        });
+        return lost;
     }
 
     function snapshotPath(alias) { return 'snapshots/' + slug(alias, 'snapshot') + '.json'; }
@@ -395,7 +428,7 @@
         flattenTree: flattenTree, findEntry: findEntry, hasPath: hasPath, parentPath: parentPath,
         baseName: baseName, ancestorsOf: ancestorsOf, joinPath: joinPath, renamedPath: renamedPath,
         isValidName: isValidName, slug: slug, testFile: testFile, testFromFile: testFromFile,
-        testPaths: testPaths, mergeTests: mergeTests, snapshotPath: snapshotPath,
+        testPaths: testPaths, mergeTests: mergeTests, lostByLoading: lostByLoading, snapshotPath: snapshotPath,
         snapshotFile: snapshotFile, snapshotFromFile: snapshotFromFile,
         newFileTemplate: newFileTemplate, iconOf: iconOf,
     };
@@ -458,8 +491,15 @@
 
     // ── server ──
 
-    async function call(msg) {
-        var res = await app.api.post(msg);
+    async function call(msg) { return answered(msg, await app.api.post(msg)); }
+
+    /** `call` for what can replace something (`app.api.postAsking`). `null`: cancelled. */
+    async function callAsking(msg, question, yes) {
+        var res = await app.api.postAsking(msg, question, yes);
+        return res && (answered(msg, res) || {});
+    }
+
+    function answered(msg, res) {
         if (!res || res.status !== 'ok') {
             throw new Error((res && res.message) || ('"' + msg.op + '" failed'));
         }
@@ -678,6 +718,19 @@
         return tab;
     }
 
+    /** Files changed on the disk: a tab without changes of its own shows the new text, so that saving it does not bring the old one back. */
+    async function rereadTabs() {
+        var tabs = S.tabs.filter(function (t) { return !t.dirty; });
+        for (var i = 0; i < tabs.length; i++) {
+            try {
+                var f = await call({ op: 'project_read_file', path: tabs[i].path });
+                if (tabs[i].dirty) continue;
+                Object.assign(tabs[i], { size: f.size, binary: !!f.binary, content: f.content || '', text: f.content || '' });
+            } catch (err) { report('Open ' + tabs[i].path, err); }
+        }
+        renderEditor();
+    }
+
     function closeTab(path) {
         var tab = tabOf(path);
         if (!tab) return;
@@ -775,19 +828,13 @@
         } catch (e) { return false; }
     }
 
-    async function loadProject(opts) {
-        opts = opts || {};
+    async function loadProject() {
         if (!isOpen()) { promptOpen(); return; }
-        if (!opts.silent) {
-            var d = root.azDnd && root.azDnd.state.doc;
-            var busy = d && d.active && d.root && (d.root.children || []).length;
-            if (busy && !confirm('Load the project into the window? Its document.json replaces the document you are editing.')) return;
-        }
         try {
-            var res = (await call({ op: 'project_load' })) || {};
             await refreshTree();
             var tests = [];
-            var snapshots = 0;
+            var snapshots = [];
+            var unread = [];
             var files = flattenTree(S.tree, new Set(ancestorsOf('tests/x').concat(['tests', 'snapshots'])))
                 .filter(function (r) { return r.kind === 'file'; });
             for (var i = 0; i < files.length; i++) {
@@ -799,12 +846,16 @@
                     if (role === 'test') {
                         tests.push(testFromFile(json, files[i].path));
                     } else {
-                        var snap = snapshotFromFile(json, files[i].path);
-                        app.state.snapshots[snap.alias] = snap.state;
-                        snapshots++;
+                        snapshots.push(snapshotFromFile(json, files[i].path));
                     }
-                } catch (e) { app.log('Load ' + files[i].path + ': ' + e.message, 'warning'); }
+                } catch (e) { unread.push('Load ' + files[i].path + ': ' + e.message); }
             }
+            var res = await callAsking(
+                { op: 'project_load', also: lostByLoading(app.state.tests, tests, app.state.snapshots, snapshots) },
+                'Replace these in the window with those of the project?', 'Replace');
+            if (!res) return;
+            unread.forEach(function (what) { app.log(what, 'warning'); });
+            snapshots.forEach(function (snap) { app.state.snapshots[snap.alias] = snap.state; });
             if (tests.length) {
                 app.state.tests = mergeTests(app.state.tests, tests);
                 if (app.ui.renderTestList) app.ui.renderTestList();
@@ -820,7 +871,7 @@
                 + (res.components || []).length + ' component(s), '
                 + (res.stylesheets || []).length + ' stylesheet(s), '
                 + (res.document ? 'the document, ' : 'no document.json, ')
-                + tests.length + ' test(s), ' + snapshots + ' snapshot(s)';
+                + tests.length + ' test(s), ' + snapshots.length + ' snapshot(s)';
             app.log(msg, (res.errors || []).length ? 'warning' : 'info');
             setStatus(msg, (res.errors || []).length ? 'error' : 'ok');
         } catch (err) { report('Load project', err); }
@@ -850,10 +901,14 @@
         var reader = new FileReader();
         reader.onload = async function (e) {
             try {
-                var res = await call({ op: 'project_import_zip', data: e.target.result });
+                var res = await callAsking({ op: 'project_import_zip', data: e.target.result },
+                    'Replace these files of the project with those in ' + file.name + '?', 'Replace files');
+                if (!res) return;
                 await refreshTree();
-                app.log('Imported ' + file.name + ': ' + ((res && res.written) || []).length + ' file(s)', 'info');
-                if (confirm('Load the imported project into the window now?')) await loadProject({ silent: true });
+                await rereadTabs();
+                app.log('Imported ' + file.name + ': ' + (res.written || []).length + ' file(s)', 'info');
+                if ((res.left_out || []).length) app.log('Not imported: ' + res.left_out.join(', '), 'warning');
+                if (confirm('Load the imported project into the window now?')) await loadProject();
             } catch (err) { report('Import ZIP', err); }
         };
         reader.readAsDataURL(file);
@@ -1654,9 +1709,10 @@
         var C = app.schema && app.schema.commands;
         if (!C) return;
         var P = function (name, ph, optional) { return { name: name, type: 'text', placeholder: ph, optional: !!optional }; };
+        var TRUE = function (name) { return { name: name, type: 'bool', placeholder: 'true', optional: true }; };
         C.project_info = { desc: 'The open project (tree) or the suggested folder', examples: ['/project_info'], params: [] };
         C.project_open = { desc: 'Open (create: true = create) a project folder', examples: ['/project_open path ~/my-app create true'],
-            params: [P('path', '~/my-app'), { name: 'create', type: 'text', placeholder: 'true', optional: true }] };
+            params: [P('path', '~/my-app'), TRUE('create')] };
         C.project_close = { desc: 'Close the project', examples: ['/project_close'], params: [] };
         C.project_list = { desc: 'The project file tree', examples: ['/project_list'], params: [] };
         C.project_read_file = { desc: 'Read a project file', examples: ['/project_read_file path styles/app.css'], params: [P('path', 'styles/app.css')] };
@@ -1664,14 +1720,15 @@
             examples: ['/project_write_file path styles/app.css content "body { color: red }"'],
             params: [P('path', 'styles/app.css'), P('content', 'body { }')] };
         C.project_create = { desc: 'Create a file or folder', examples: ['/project_create path notes directory true'],
-            params: [P('path', 'notes'), { name: 'directory', type: 'text', placeholder: 'true', optional: true }] };
+            params: [P('path', 'notes'), TRUE('directory')] };
         C.project_rename = { desc: 'Rename / move inside the project', examples: ['/project_rename from a.css to styles/a.css'],
             params: [P('from', 'a.css'), P('to', 'styles/a.css')] };
         C.project_delete = { desc: 'Delete a file or folder', examples: ['/project_delete path notes'], params: [P('path', 'notes')] };
         C.project_save = { desc: 'Save the document and user components into the project', examples: ['/project_save'], params: [] };
-        C.project_load = { desc: 'Load components, stylesheets and the document', examples: ['/project_load'], params: [] };
+        C.project_load = { desc: 'Load components, stylesheets and the document', examples: ['/project_load', '/project_load replace true'], params: [TRUE('replace')] };
         C.project_export_zip = { desc: 'The project as a ZIP (data URI)', examples: ['/project_export_zip'], params: [] };
-        C.project_import_zip = { desc: 'Unpack a ZIP (base64) into the project', examples: ['/project_import_zip data UEsDB…'], params: [P('data', 'base64')] };
+        C.project_import_zip = { desc: 'Unpack a ZIP (base64) into the project', examples: ['/project_import_zip data UEsDB…'],
+            params: [P('data', 'base64'), TRUE('replace')] };
     }
 
     // ── install ──
@@ -1758,7 +1815,7 @@
             var opened = await call({ op: 'project_open', path: last });
             adopt(opened);
             app.log('Re-opened project ' + (opened.name || '') + ' (' + opened.root + ')', 'info');
-            if (await windowIsFresh()) await loadProject({ silent: true });
+            if (await windowIsFresh()) await loadProject();
         } catch (err) {
             app.log('Could not re-open the last project ' + last + ': ' + err.message, 'warning');
             renderAll();

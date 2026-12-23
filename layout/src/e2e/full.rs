@@ -766,6 +766,8 @@ pub enum ResponseData {
     ExportedCode(ExportedCodeResponse),
     /// Component library imported successfully
     ImportedLibrary(ImportedLibraryResponse),
+    /// Nothing was imported or loaded: it would replace what is named, and the call did not say `replace`.
+    WouldReplace(super::replace::WouldReplace),
     /// Component library exported as JSON
     ExportedLibrary(ExportedLibraryResponse),
     /// Component preview image (CPU-rendered)
@@ -4398,7 +4400,8 @@ pub enum DebugEvent {
     ImportComponentLibrary {
         /// The library definition in JSON form
         library: ExportedLibraryResponse,
-        /// Whether a component takes the place of one of the same name. Without it such a file is refused, with the names.
+        /// Whether a component takes the place of one of the same name that has something else in it. Without it nothing changes then,
+        /// and the answer is `would_replace` with the names.
         #[serde(default)]
         replace: bool,
     },
@@ -4765,13 +4768,25 @@ pub enum DebugEvent {
     /// Save the builder document and every user component into the project.
     ProjectSave,
     /// Load the project's components, stylesheets and document into the builder.
-    ProjectLoad,
+    ProjectLoad {
+        /// Whether components and a document of the window go that have something else in them. Without it nothing changes then, and the
+        /// answer is `would_replace` with the names.
+        #[serde(default)]
+        replace: bool,
+        /// What the page would lose of its own by it, its tests and snapshots: named in the same answer.
+        #[serde(default)]
+        also: Vec<String>,
+    },
     /// The whole project as a zip: `{download_url, filename, size_bytes, file_count}`.
     ProjectExportZip,
     /// Unpack a zip into the project; every entry is checked before one is written.
     ProjectImportZip {
         /// The archive, base64 or a `data:` URI.
         data: String,
+        /// Whether files of the project are replaced. Without it nothing is written while one of the same name is there, and the answer
+        /// is `would_replace` with the names.
+        #[serde(default)]
+        replace: bool,
     },
 
     // ── AzBuilder quick exports (layout/src/e2e/export.rs) ──
@@ -6846,6 +6861,14 @@ fn run_project_op(
         drop(guard);
         drop(map_guard);
         outcome
+    };
+    let result = match result {
+        Ok(super::replace::Outcome::Done(reply)) => Ok(reply),
+        Ok(super::replace::Outcome::WouldReplace(question)) => {
+            send_ok(request, None, Some(ResponseData::WouldReplace(question)));
+            return false;
+        }
+        Err(e) => Err(e),
     };
     finish_builder_op(request, callback_info, result)
 }
@@ -26869,14 +26892,10 @@ fn serve_debug_event(
                     enum_models: azul_core::xml::ComponentEnumModelVec::from_const_slice(&[]),
                 };
 
-                // Insert or replace in the component map
                 let mut map_guard = component_map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let empty_libs = ComponentLibraryVec::from_const_slice(&[]);
-                let mut libs = core::mem::replace(&mut map_guard.libraries, empty_libs)
-                    .into_library_owned_vec();
+                let there = map_guard.libraries.as_ref().iter().find(|l| l.name.as_str() == lib_name);
                 // A file does not put its components in the place of the built-in ones.
-                if libs.iter().any(|l| l.name.as_str() == lib_name && !l.modifiable) {
-                    map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                if there.is_some_and(|l| !l.modifiable) {
                     drop(map_guard);
                     send_err(
                         request,
@@ -26884,36 +26903,29 @@ fn serve_debug_event(
                     );
                     return needs_update;
                 }
+                let was_update = there.is_some();
                 // Nor in the place of the person's own without a word: a file of somebody else can have the same names.
-                let taken: Vec<String> = libs
-                    .iter()
-                    .filter(|l| l.name.as_str() == lib_name)
-                    .flat_map(|l| l.components.as_ref())
-                    .map(|c| c.id.name.as_str().to_string())
-                    .filter(|name| new_lib.components.as_ref().iter().any(|c| c.id.name.as_str() == name))
-                    .collect();
-                if !taken.is_empty() && !*replace {
-                    map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                let new = new_lib.components.as_ref().iter().map(|def| (lib_name.as_str(), def));
+                let same = super::project::components_replaced(&map_guard, new);
+                if let Some(question) = super::replace::Replace::from(*replace).question(same) {
                     drop(map_guard);
-                    send_err(
-                        request,
-                        format!("Library '{lib_name}' has components of these names already: {}. With \"replace\": true the ones in the file take their place", taken.join(", ")),
-                    );
+                    send_ok(request, None, Some(ResponseData::WouldReplace(question)));
                     return needs_update;
                 }
-                let was_update =
-                    if let Some(existing) = libs.iter_mut().find(|l| l.name.as_str() == lib_name) {
-                        let mut components = core::mem::replace(&mut existing.components, ComponentDefVec::from_const_slice(&[]))
-                            .into_library_owned_vec();
-                        components.retain(|c| !taken.iter().any(|name| name == c.id.name.as_str()));
-                        components.extend(new_lib.components.into_library_owned_vec());
-                        existing.components = ComponentDefVec::from_vec(components);
-                        true
-                    } else {
-                        libs.push(new_lib);
-                        false
-                    };
-                map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                if was_update {
+                    for def in new_lib.components.into_library_owned_vec() {
+                        if let Err(e) = super::project::upsert_component(&mut map_guard, &lib_name, def) {
+                            drop(map_guard);
+                            send_err(request, e);
+                            return needs_update;
+                        }
+                    }
+                } else {
+                    let empty_libs = ComponentLibraryVec::from_const_slice(&[]);
+                    let mut libs = core::mem::replace(&mut map_guard.libraries, empty_libs).into_library_owned_vec();
+                    libs.push(new_lib);
+                    map_guard.libraries = ComponentLibraryVec::from_vec(libs);
+                }
                 drop(map_guard);
 
                 send_ok(
@@ -28032,12 +28044,15 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::ProjectLoad => {
+        DebugEvent::ProjectLoad { replace, also } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::Load,
+                super::project::ProjectOp::Load {
+                    replace: (*replace).into(),
+                    also,
+                },
             );
         }
 
@@ -28050,12 +28065,15 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::ProjectImportZip { data } => {
+        DebugEvent::ProjectImportZip { data, replace } => {
             needs_update |= run_project_op(
                 request,
                 callback_info,
                 component_map,
-                super::project::ProjectOp::ImportZip { data },
+                super::project::ProjectOp::ImportZip {
+                    data,
+                    replace: (*replace).into(),
+                },
             );
         }
 

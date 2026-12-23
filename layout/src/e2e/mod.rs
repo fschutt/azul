@@ -49,6 +49,9 @@ mod builder;
 // into (the `project_*` ops), every path confined to the project root.
 mod project;
 
+// What an import may replace: the check, the answer that asks, and files that go in all together.
+mod replace;
+
 // AzBuilder's quick exports ("Compile CSS to…", "Subtree → code",
 // "Component → code") and what Export > Code writes.
 mod export;
