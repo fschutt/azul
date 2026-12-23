@@ -71,11 +71,11 @@ fn a_repository_of_plain_pages_is_served_without_what_belongs_to_its_making() {
     let dir = fixture("project-plain", &files);
     let said = run(&dir, &wanted(None, None)).unwrap();
     assert!(said.contains("Static HTML, the pages are in .") && said.contains("functions is code"), "{said}");
-    assert_eq!(meta(&dir).package.exclude, ["/.git", "/.gitignore", "/README.md", "/functions", "/node_modules"]);
+    assert_eq!(meta(&dir).package.exclude, ["/.git", "/.github", "/.gitignore", "/README.md", "/functions", "/node_modules"]);
     // A chapter of a handbook is no code.
     let dir = fixture("project-handbook", &[("index.html", "<p>"), ("functions/index.html", "<p>"), ("functions/show.js", "x")]);
     assert!(!run(&dir, &wanted(None, None)).unwrap().contains("functions"));
-    assert!(meta(&dir).package.exclude.is_empty());
+    assert_eq!(meta(&dir).package.exclude, ["/.git", "/.github"]);
 }
 
 #[test]

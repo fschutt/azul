@@ -65,6 +65,17 @@ fn the_azproxy_json_that_is_there_stays_and_names_the_folder_and_the_host() {
 }
 
 #[test]
+fn a_version_file_without_a_version_is_named_and_finished_pages_do_not_serve_their_workflow() {
+    let dir = fixture("workflow-version", &[HEAD, ("package.json", ASTRO), ("astro.config.mjs", "x"), (".nvmrc", "$(id)\n")]);
+    let (_, said) = run(&dir, "", Some(HOST)).unwrap();
+    assert!(said.contains("azproxy: what stands in .nvmrc is no version") && !text(&dir, workflow::PATH).contains("node-version"), "{said}");
+    let dir = fixture("workflow-plain", &[HEAD, ("index.html", "<p>")]);
+    run(&dir, "", Some(HOST)).unwrap();
+    assert!(dir.path().join(workflow::PATH).is_file());
+    assert_eq!(site_of(dir.path(), &SdtLimits::default()).unwrap().meta.package.exclude, ["/.git", "/.github"]);
+}
+
+#[test]
 fn a_refusal_writes_nothing() {
     let refused = |files: &[(&str, &str)], host: Option<&str>| {
         let dir = fixture("workflow-refused", files);

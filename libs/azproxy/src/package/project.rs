@@ -168,7 +168,7 @@ pub(super) fn chosen(tree: &Tree, shown: &str, found: Recognised, wanted: &Wante
         (Recognised::Several(projects), _) => projects,
         (Recognised::None(_), Some(framework)) => return Ok(named(tree, framework)),
         (Recognised::None(why), None) => {
-            return Err(refused("project-unknown", format!("{shown} has no azproxy.json, and {}. Name what makes the site and the folder of its finished pages: --framework NAME --output DIR (the names: {})", why.text(), ids().join(", "))));
+            return Err(refused("project-unknown", format!("what makes the pages of {shown} is not known: {}. Name it and the folder of the finished pages: --framework NAME --output DIR (the names: {})", why.text(), ids().join(", "))));
         }
     };
     let mut fit: Vec<&Project> = list.iter().filter(|project| wanted.framework.is_none_or(|framework| framework == project.framework)).collect();
@@ -182,7 +182,7 @@ pub(super) fn chosen(tree: &Tree, shown: &str, found: Recognised, wanted: &Wante
         ([], Some(framework)) => Ok(named(tree, framework)),
         ([] | [_, _, ..], _) => {
             let choices: Vec<String> = list.iter().map(|project| format!("{} (--framework {}{})", project.text(), project.framework.id(), project.output.folder().map_or_else(String::new, |folder| format!(" --output {folder}")))).collect();
-            Err(refused("project-several", format!("{shown} has no azproxy.json and more than one site. Name the one to serve: {}", choices.join(", "))))
+            Err(refused("project-several", format!("{shown} has more than one site. Name the one that is meant: {}", choices.join(", "))))
         }
     }
 }
@@ -425,7 +425,13 @@ fn template_of(shown: &str, project: &Project) -> Result<&'static Template, Fail
 pub(super) fn write_file(tree: &Tree, project: &Project, host: &str, place: &str, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
     let folder = tree.root.as_path();
     let template = template_of(&folder.display().to_string(), project)?;
-    let files = if is_finished(folder, place, project.framework) { of_the_finished(tree, place)? } else { of_the_sources(tree, project, place)? };
+    let mut files = if is_finished(folder, place, project.framework) { of_the_finished(tree, place)? } else { of_the_sources(tree, project, place)? };
+    // the history of the project and its workflow are no pages, also when they come after this file
+    if place == "." {
+        files.exclude.extend(["/.git", "/.github"].map(str::to_string));
+        files.exclude.sort();
+        files.exclude.dedup();
+    }
     let rules = hostfiles::read(files.redirects.as_deref(), files.headers.as_deref(), host, &files.pages, rules_of(template)?);
     let facts = ProjectFacts { name: host, host, root: place, exclude: &files.exclude, not_found: rules.not_found.as_deref(), redirects: &rules.redirects, rewrites: &rules.rewrites, headers: &rules.headers };
     let text = sitefill::of_project(template, &facts, PROGRAM_VERSION).map_err(|error| failure(&error))?;

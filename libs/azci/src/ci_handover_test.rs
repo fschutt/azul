@@ -62,6 +62,16 @@ fn the_folder_of_the_upload_is_read_from_the_workflow() {
     assert_eq!(of_flow(off), at("a"));
 }
 
+/// The workflow that azproxy and the window write (`libs/sdt/src/workflow.rs`): its writer and the reader here are held together by this file.
+#[test]
+fn the_workflow_that_azproxy_writes_is_read_whole() {
+    let flow = workflow::read(include_str!("../../sdt/testdata/pages.yml"), "pages.yml", &Options::default()).unwrap();
+    let [job] = flow.jobs.as_slice() else { panic!("{:?}", flow.jobs) };
+    let deploy = crate::ci_pages::deploy_of(&flow, job).unwrap();
+    assert_eq!((&deploy.uploaded, deploy.wanted), (&at("dist"), true));
+    assert!(crate::ci_pages::uploads(job) && crate::ci_pages::is_own_deploy(job, job.steps.len() - 1));
+}
+
 #[test]
 fn the_nearest_file_whose_folder_is_the_one_of_the_pages_goes_with_them() {
     let (top, docs) = (site("www"), site("./build/"));
