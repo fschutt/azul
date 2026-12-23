@@ -11,7 +11,7 @@ fn record(name: &str, login: &str, instance: Option<&str>) -> ProxyRecord {
         key: "/k".into(),
         bind: "127.0.0.1".to_string(),
         port: if instance.is_some() { 8081 } else { 8080 },
-        bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)),
+        bridge_public: vec![4; 32], link: crate::fixtures::link(4),
         version: "azproxy_0.1.0".to_string(),
         object: None,
         drive: None,

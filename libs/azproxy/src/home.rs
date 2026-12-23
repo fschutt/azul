@@ -92,9 +92,8 @@ pub struct ProxyRecord {
     pub port: u16,
     /// The public key of the proxy: what names it in a record and a certificate account (32 bytes for suite 1, 1,665 for suite 3).
     pub bridge_public: Vec<u8>,
-    /// The id under which the other servers of a network know it ([`crate::store::Store::link_key`]). A server that was installed by an older program has said none:
-    /// it can be in no list until `azproxy install` runs again.
-    pub link: Option<azlin_mesh::Id>,
+    /// The id under which the other servers of a network know it ([`crate::store::Store::link_key`]).
+    pub link: azlin_mesh::Id,
     /// The program version on the server.
     pub version: String,
     /// What the proxy follows, once it is connected: an object of a drive, or the address of a public link.
@@ -125,9 +124,7 @@ impl ProxyRecord {
             hex(&self.bridge_public),
             self.version.chars().filter(|c| !c.is_control()).collect::<String>().replace(' ', "_"),
         );
-        if let Some(link) = &self.link {
-            text.push_str(&format!("link {link}\n"));
-        }
+        text.push_str(&format!("link {}\n", self.link));
         if let Some(object) = &self.object {
             text.push_str(&format!("object {object}\n"));
         }
@@ -169,7 +166,7 @@ impl ProxyRecord {
         let port: u16 = lines.line("port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port"))?;
         let bridge_public = azlin_sdt::keys::public_from_text(lines.line("bridge-public")?).map_err(|_| bad("bridge-public"))?;
         let version = lines.line("version")?.to_string();
-        let link = lines.optional("link")?.map(|text| azlin_mesh::Id::parse(text).ok_or_else(|| bad("link"))).transpose()?;
+        let link = azlin_mesh::Id::parse(lines.line("link")?).ok_or_else(|| bad("link"))?;
         let object = lines.optional("object")?.map(str::to_string);
         if let Some(object) = &object {
             // What the proxy follows: a name in a drive, or the address of a public link.
