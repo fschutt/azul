@@ -1663,7 +1663,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                     crate::bring::Certificate::Nothing => {}
                     crate::bring::Certificate::Order { host, from } => orders.push((host, from)),
                     crate::bring::Certificate::Ask { host, from, others } => {
-                        let command = cert_command(home, network, &host)?.join(" ");
+                        let command = bring_words(home, network, &host)?.join(" ");
                         say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {command}\n", others.join(", ")))?;
                         // The site is there and has no certificate that a browser takes: the install is not done.
                         if status == exit::OK {
@@ -1724,7 +1724,7 @@ fn bring_certificates(orders: &[(String, String)], new: &str, order: BringOrder<
 /// The words after `azproxy cert` that order the certificate of `host` for `network`: with `--staging` when this computer has only an account at
 /// the staging service for it.
 #[cfg(feature = "install")]
-fn cert_command(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
+fn bring_words(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
     let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
     if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
         words.push("--staging".to_string());
@@ -1740,7 +1740,7 @@ fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &s
     if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && !acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
         return Err(Failure::new(exit::TRY_LATER, "acme", format!("the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}")));
     }
-    let words = cert_command(home, network, host)?;
+    let words = bring_words(home, network, host)?;
     let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
     match cert_acme_command(&args::parse(cert, &words)?, env, out, err)? {
         exit::OK => Ok(format!("{host}: every server of {network} has its certificate")),
