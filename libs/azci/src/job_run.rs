@@ -1673,8 +1673,7 @@ pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&P
     if tools.contains("git") {
         return Some("its steps run git, and the repository is on the machine that starts the run".to_string());
     }
-    let asks = |step: &Planned| step.act.script().is_some_and(|(script, interpreter)| shell::commands(script, kind_of(interpreter)).iter().any(|command| crate::door_reach::is_github_call(command, &|| None)));
-    if plan.is_some_and(|plan| plan.steps.iter().any(asks)) {
+    if plan.is_some_and(|plan| asks_github(&plan.root, plan)) {
         return Some("its steps ask GitHub, and azci answers from the runs of the machine that starts the run".to_string());
     }
     let mut flat = Vec::new();

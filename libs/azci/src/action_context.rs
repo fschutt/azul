@@ -156,7 +156,7 @@ pub fn report_beside(artifacts: &std::path::Path) -> Option<Json> {
     let name = artifacts.file_name()?.to_str()?;
     let art = artifacts.parent().filter(|folder| folder.file_name().is_some_and(|name| name == "art"))?;
     let text = fsio::read_text_capped(&art.parent()?.join(format!("{name}.json")), LARGEST_REPORT).ok()?;
-    serde_json::from_str(&text).ok().filter(Json::is_object)
+    Some(crate::ci_ask::report_in(&text)).filter(Json::is_object)
 }
 
 /// Puts the steps of one place (a job, a composite action) with their outputs. `ids` are all the ids of that place.

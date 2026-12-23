@@ -27,6 +27,7 @@ use std::{
 use crate::{
     ci_run::Fate,
     dircache::Listing,
+    end::Cause,
     follow::{self, StepLine},
     job::{Job, Spec, State, Status, Store},
     job_run::{self, StepReport},
@@ -135,7 +136,7 @@ pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdic
     match crate::ci_run::fate_of(workflow, job, None, listing) {
         Fate::Run if unmet(job).is_some() => Fate::Block(unmet(job).unwrap_or_default()),
         Fate::Run => match verdict {
-            Some(v) if v.lane == Lane::GitHubOnly => Fate::Lane(format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
+            Some(v) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
             _ => Fate::Run,
         },
         other => other,

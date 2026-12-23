@@ -154,6 +154,13 @@ impl Left {
         Ok(Left { number, step: text("step")?, cause: Cause::named(&cause).ok_or_else(|| format!("the cause {cause:?} is not known here"))?, what: text("what")?, agreed })
     }
 
+    /// Marks it as agreed when azci.json names its step. Only a step that sends something out can be named there.
+    pub fn agree(&mut self, named: &[String]) {
+        if self.cause.only_sends() && named.contains(&self.step) {
+            self.agreed = Agreed::InAzciJson;
+        }
+    }
+
     /// `step 4 Publish: cargo publish sends to the registry`
     pub fn told(&self) -> String {
         let front = match self.number {
@@ -594,8 +601,81 @@ pub fn of_report(report: &Value) -> Result<Verdict, String> {
     Ok(verdict)
 }
 
+/// The verdict that the summary of a run stands for (`run.json`). Its jobs are judged again: a summary whose word is another one than its jobs make
+/// says nothing.
+pub fn of_run(summary: &Value) -> Result<Verdict, String> {
+    let word = summary["state"].as_str().ok_or("the summary of the run does not say how it ended")?;
+    // the one who cancelled it is not among the jobs
+    if word == Verdict::Cancelled.word() {
+        return Ok(Verdict::Cancelled);
+    }
+    let mut parts = Vec::new();
+    for row in summary["jobs"].as_array().ok_or("the summary of the run has no jobs")? {
+        let (end, without) = Final::of_row(row)?;
+        parts.extend(end.parts(row["id"].as_str().unwrap_or("a job"), &without));
+    }
+    parts.extend(left_of_json(&summary["left_out"])?.into_iter().map(Part::LeftOut));
+    parts.extend(summary["missing"].as_array().ok_or("the summary of the run does not say what is missing")?.iter().map(|_| Part::Failed));
+    let verdict = judge(parts);
+    if verdict.word() != word {
+        return Err(format!("the summary of the run says {:?}, and its jobs say {:?}", crate::textfmt::cut(word, 80), verdict.word()));
+    }
+    Ok(verdict)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // a job of a run
+
+/// What `azci job` says of the job that it ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Judged {
+    pub end: Final,
+    /// What it passed without, as azci.json says.
+    pub without: Vec<Left>,
+    pub basis: Basis,
+}
+
+impl Judged {
+    pub fn failed(why: String) -> Judged {
+        Judged { end: Final::Failed(why), without: Vec::new(), basis: Basis::default() }
+    }
+}
+
+/// The first step of a report that ended in one of these ways: `step 4 Build: exit 1`.
+fn first_step(report: &Value, is: impl Fn(StepEnd) -> bool) -> Option<String> {
+    let step = report["steps"].as_array()?.iter().find(|step| step["state"].as_str().and_then(StepEnd::of_tag).is_some_and(&is))?;
+    let reason = step["reason"].as_str().filter(|reason| !reason.is_empty()).map_or(String::new(), |reason| format!(": {reason}"));
+    Some(plain(&crate::textfmt::cut(&format!("step {} {}{reason}", step["n"], step["label"].as_str().unwrap_or("")), MOST_TEXT)))
+}
+
+/// How a job of a run ended, out of the exit code of `azci job` and its report. The two have to say the same: a code without its report, or a
+/// report that says something else, is a failure and never a pass.
+pub fn of_job(exit: Option<i32>, report: &Value) -> Judged {
+    let said = exit.map_or_else(|| "a signal".to_string(), |code| format!("exit {code}"));
+    let verdict = match of_report(report) {
+        Ok(verdict) => verdict,
+        Err(_) if exit == Some(i32::from(CANCELLED_EXIT)) => Verdict::Cancelled,
+        Err(why) => return Judged::failed(format!("azci job ended with {said}, but {why}")),
+    };
+    if exit != Some(i32::from(verdict.exit_code())) {
+        return Judged::failed(format!("azci job ended with {said}, and its report says {:?}", verdict.word()));
+    }
+    // one that was cancelled may have no report at all
+    let basis = match (Basis::of_json(report), &verdict) {
+        (Ok(basis), _) => basis,
+        (Err(_), Verdict::Cancelled) => Basis::default(),
+        (Err(why), Verdict::Passed { .. } | Verdict::Partly(_) | Verdict::Failed | Verdict::TimedOut | Verdict::NotRun | Verdict::Lost) => return Judged::failed(format!("azci job ended with {said}, but its report cannot be read: {why}")),
+    };
+    let why = match &verdict {
+        Verdict::Passed { .. } | Verdict::Partly(_) | Verdict::Cancelled => String::new(),
+        Verdict::Failed => first_step(report, |end| matches!(end, StepEnd::Failed | StepEnd::NoResult | StepEnd::TimedOut)).unwrap_or_else(|| "a step failed".to_string()),
+        Verdict::TimedOut => first_step(report, |end| end == StepEnd::JobTimedOut).unwrap_or_else(|| "the time of the job was over".to_string()),
+        Verdict::NotRun => first_step(report, |end| end == StepEnd::CouldNotRun).unwrap_or_else(|| "none of its steps could run here".to_string()),
+        Verdict::Lost => "nobody knows how its steps ended".to_string(),
+    };
+    let (end, without) = Final::of(verdict, why);
+    Judged { end, without, basis }
+}
 
 /// How a job of a run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -619,6 +699,20 @@ pub enum Final {
 }
 
 impl Final {
+    /// The end of a job with this verdict, and what it passed without. `why`: what stopped it.
+    fn of(verdict: Verdict, why: String) -> (Final, Vec<Left>) {
+        let end = match verdict {
+            Verdict::Passed { without } => return (Final::Passed, without),
+            Verdict::Partly(left) => Final::Partly(left),
+            Verdict::Failed => Final::Failed(why),
+            Verdict::TimedOut => Final::TimedOut(why),
+            Verdict::NotRun => Final::Blocked(why),
+            Verdict::Cancelled => Final::Cancelled,
+            Verdict::Lost => Final::Lost(why),
+        };
+        (end, Vec::new())
+    }
+
     pub fn standing(&self) -> Standing {
         match self {
             Final::Passed => Standing::Passed,
@@ -722,6 +816,19 @@ impl Final {
             Final::LeftOut(cause, why) => vec![Part::LeftOut(Left { number: None, step: id.to_string(), cause: *cause, what: why.clone(), agreed: Agreed::No })],
             Final::Blocked(_) => vec![Part::NotRun],
         }
+    }
+
+    /// The same end with other parts left out: `change` takes the list of what the job left out, agreed or not. An end that left nothing out by itself
+    /// stays as it is.
+    pub fn judged_again(self, without: Vec<Left>, change: impl FnOnce(&mut Vec<Left>)) -> (Final, Vec<Left>) {
+        let mut left = match self {
+            Final::Partly(left) => left,
+            Final::Passed => without,
+            other @ (Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_)) => return (other, without),
+        };
+        change(&mut left);
+        // the job ran and nothing in it failed: what it left out decides
+        Final::of(judge(std::iter::once(Part::Passed).chain(left.into_iter().map(Part::LeftOut))), String::new())
     }
 
     /// The end of a job in the summary of its run ([`Final::put_into`]), with what it passed without. A row that cannot be read is an error.

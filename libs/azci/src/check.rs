@@ -2150,12 +2150,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             at = crate::ci_run::ref_of(&crate::ci_run::Arguments::default(), &root, Some(&name), &crate::ci_run::variable)?.0;
             let mut selection = ci_files::select(&root, &name, at.as_ref())?;
             notes = selection.notes;
-            // a check starts nothing: a file that is out because the branch is not known is looked at, and its line says what keeps it out
-            let open = at.as_ref().is_none_or(|at| name.starts_with("pull_request") && at.base().is_none());
-            if open {
-                selection.files.extend(std::mem::take(&mut selection.kept_out).into_iter().map(|(file, _)| file));
-                selection.files.sort();
-            }
+            // a check starts nothing: a file of which nobody knows whether it is started is looked at, and its line says why
+            selection.files.extend(std::mem::take(&mut selection.open).into_iter().map(|(file, _)| file));
+            selection.files.sort();
             if selection.files.is_empty() {
                 return Err(format!("{word} starts no workflow file here:\n  {}", notes.join("\n  ")));
             }

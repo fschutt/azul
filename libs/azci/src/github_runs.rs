@@ -16,7 +16,7 @@ use crate::{
     door_http::Answer,
     github_api::{broken, encoded, good, missing, number_of, only_here, paged, question, unknown, wrote, Local, Said},
     job::Code,
-    runs_view::{self, JobRow, RunRow, Standing},
+    runs_view::{self, JobRow, RunRow},
 };
 
 /// How many runs are looked at.
@@ -76,15 +76,9 @@ impl Local {
         found
     }
 
-    /// A run is green when it ended with 0: one whose jobs were left to GitHub, or whose files did not arrive, is none.
-    fn state_of_run(&self, run: &Run) -> (&'static str, Option<&'static str>) {
-        let answer = run.row.standing.answer();
-        if answer == Standing::Passed.answer() && runs_view::exit_of_run(&run.dir) != Some(0) { Standing::Failed.answer() } else { answer }
-    }
-
     fn run_json(&self, run: &Run) -> Value {
         let id = run.code.value();
-        let (status, conclusion) = self.state_of_run(run);
+        let (status, conclusion) = run.row.standing.answer();
         let at = crate::clock::iso_time(run.row.started_ms);
         let ended = crate::clock::iso_time(run.row.started_ms + run.row.seconds * 1000);
         let path = files_of(run).first().cloned().unwrap_or_default();
