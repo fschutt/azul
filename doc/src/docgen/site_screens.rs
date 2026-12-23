@@ -370,6 +370,11 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
     if app_bytes > budget {
         problems.push(format!("{slug}: {app_bytes} bytes of pictures, the budget of this app is {budget}"));
     }
+    let english: Vec<_> = app.screens.iter().map(|s| (s.file.clone(), (s.pixel_width, s.pixel_height))).collect();
+    let codes = site_pictures::released_languages().map_err(|e| vec![e.to_string()])?;
+    let budget_of = |file: &str| app.screens.iter().find(|s| s.file == file).map_or(0, |s| data.platform[s.platform.word()].max_bytes);
+    let (in_languages, wrong) = site_pictures::language_files(dir, &english, &codes, budget_of);
+    problems.extend(wrong.into_iter().map(|p| format!("{slug}: {p}")));
     let mut files: Vec<String> = match fs::read_dir(dir) {
         Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
         Err(e) => {
@@ -379,7 +384,7 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
     };
     files.sort();
     for f in files {
-        if f != "screens.json" && !app.screens.iter().any(|s| s.file == f) {
+        if f != "screens.json" && !app.screens.iter().any(|s| s.file == f) && !in_languages.contains(&f) {
             problems.push(format!("{slug}: {f} is in the folder but not in screens.json"));
         }
     }
@@ -472,6 +477,7 @@ pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow:
         Err(problems) => anyhow::bail!("the app screenshots are not fit for the site:\n  {}", problems.join("\n  ")),
     };
     let input = input_dir(project_root);
+    let codes = site_pictures::released_languages()?;
     let mut copied = 0;
     for app in &apps {
         let to = site_root.join("apps").join(&app.slug);
@@ -479,6 +485,13 @@ pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow:
         for screen in &app.screens {
             fs::copy(input.join(&app.slug).join(&screen.file), to.join(&screen.file))?;
             copied += 1;
+            for file in codes.iter().filter_map(|code| site_pictures::language_file(&screen.file, code)) {
+                let from = input.join(&app.slug).join(&file);
+                if from.is_file() {
+                    fs::copy(from, to.join(&file))?;
+                    copied += 1;
+                }
+            }
         }
     }
     println!("  [OK] {copied} app screenshots of {} apps copied to /apps/", apps.len());

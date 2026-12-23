@@ -8,6 +8,11 @@
 //! HTML, so the markdown of the guide and the blog, the templates and the generated pages all
 //! get the same.
 //!
+//! A picture may have a file for another language of the site next to it: `desktop-1.de.webp` next to
+//! `desktop-1.webp` (`site_pictures::language_file`). A page under `/de/` shows that file. Every other
+//! page names it in `data-src-de`, and the script of the languages (`doc/templates/i18n.js`) shows it to a reader of
+//! German. A picture with no such file is the English one in every language.
+//!
 //! [`verify_tree`] holds the result: a picture without a size, whose size the pass could not
 //! read, fails the build. A picture may be left out of the rule only by an entry in [`ALLOWED`]
 //! with its reason. A picture that has a light and a dark file must have the same size in both,
@@ -322,6 +327,8 @@ pub struct Report {
     pub sized: usize,
     /// Pictures that had one.
     pub had_size: usize,
+    /// Pictures that have a file for another language.
+    pub in_languages: usize,
     /// Pages that were rewritten.
     pub pages_changed: usize,
     /// Pictures whose address was one folder off in the twin of a page and was corrected.
@@ -350,7 +357,7 @@ fn allowed(src: &str) -> bool {
 
 /// One page: the same HTML with a size and the loading hints in every `<img>` that lacks them.
 /// The problems it finds are added to `report`.
-fn annotate_page(root: &Path, page: &Path, html: &str, write: bool, cache: &mut Cache, report: &mut Report) -> String {
+fn annotate_page(root: &Path, page: &Path, html: &str, write: bool, languages: &[String], cache: &mut Cache, report: &mut Report) -> String {
     let mut out = String::with_capacity(html.len() + 256);
     let mut at = 0;
     let shown = page.strip_prefix(root).unwrap_or(page).display().to_string();
@@ -373,11 +380,42 @@ fn annotate_page(root: &Path, page: &Path, html: &str, write: bool, cache: &mut 
                 }
             }
         }
+        let mut add = String::new();
+        if write {
+            let shown_in = Path::new(&shown).components().next().map(|c| c.as_os_str().to_string_lossy().into_owned());
+            let english = resolve(root, page, &src).and_then(|f| fs::canonicalize(f).ok());
+            for code in languages {
+                let (Some(named), Some(english)) = (site_pictures::language_file(&src, code), &english) else { continue };
+                let Some(file) = resolve(root, page, &named) else { continue };
+                match (file_size(cache, english), file_size(cache, &file)) {
+                    (Ok(a), Ok(b)) if a != b => {
+                        report.problems.push(format!("{shown}: the picture {named} is {}x{}, the English one {}x{}", b.0, b.1, a.0, a.1));
+                        continue;
+                    }
+                    (_, Err(e)) => {
+                        report.problems.push(format!("{shown}: the picture {named} {e}"));
+                        continue;
+                    }
+                    _ => {}
+                }
+                let old = format!("src=\"{src}\"");
+                if shown_in.as_deref() == Some(code.as_str()) && tag_text.contains(&old) {
+                    tag_text = tag_text.replacen(&old, &format!("src=\"{named}\""), 1);
+                    src = named;
+                    report.in_languages += 1;
+                    break;
+                }
+                let attr = format!("data-src-{}", code.to_ascii_lowercase());
+                if attribute(&a, &attr).is_none() {
+                    add.push_str(&format!(" {attr}=\"{named}\""));
+                    report.in_languages += 1;
+                }
+            }
+        }
         let tag = tag_text.as_str();
         let width = attribute(&a, "width");
         let height = attribute(&a, "height");
         let (w, h) = (width.and_then(pixels), height.and_then(pixels));
-        let mut add = String::new();
         let (mut now_w, mut now_h) = (w, h);
         let sized = w.is_some() && h.is_some();
         let broken = (width.is_some() && w.is_none()) || (height.is_some() && h.is_none());
@@ -452,9 +490,10 @@ pub fn annotate_pages(root: &Path, pages: &[PathBuf]) -> anyhow::Result<Report> 
 fn process_pages(root: &Path, pages: &[PathBuf], write: bool) -> anyhow::Result<Report> {
     let mut cache = Cache::new();
     let mut report = Report::default();
+    let languages = site_pictures::released_languages()?;
     for page in pages {
         let Ok(html) = fs::read_to_string(page) else { continue };
-        let changed = annotate_page(root, page, &html, write, &mut cache, &mut report);
+        let changed = annotate_page(root, page, &html, write, &languages, &mut cache, &mut report);
         if write && changed != html {
             fs::write(page, changed)?;
             report.pages_changed += 1;
