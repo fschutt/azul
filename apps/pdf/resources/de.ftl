@@ -96,7 +96,6 @@ azpdf-open-damaged = { $title } ist beschädigt: { $why }
 azpdf-shortcut-next-hit = Der nächste Treffer
 azpdf-shortcut-previous-hit = Der vorherige Treffer
 azpdf-shortcut-save-copy = Die ausgefüllte oder unterschriebene Kopie speichern
-azpdf-saved = { $name } gespeichert
 azpdf-not-filled = Das Formular konnte nicht ausgefüllt werden: { $why }
 azpdf-sample-not-made = Das Beispiel-PDF konnte nicht erstellt werden: { $why }
 azpdf-recent-not-saved = Die Liste der zuletzt geöffneten Dokumente konnte nicht gespeichert werden: { $why }
