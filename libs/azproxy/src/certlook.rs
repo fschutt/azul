@@ -103,6 +103,14 @@ pub fn browser_roots() -> RootCertStore {
     RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() }
 }
 
+/// Whether browsers trust this chain (the leaf first) for `host` at the time `now`.
+#[must_use]
+pub fn trusted(chain: &[CertificateDer<'_>], host: &str, roots: RootCertStore, now: u64) -> bool {
+    let (Some((leaf, rest)), Ok(name)) = (chain.split_first(), ServerName::try_from(host.to_string())) else { return false };
+    let Ok(verifier) = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::new(azlin_tls::strict_provider())).build() else { return false };
+    verifier.verify_server_cert(leaf, rest, &name, &[], UnixTime::since_unix_epoch(Duration::from_secs(now))).is_ok()
+}
+
 /// Shakes hands with `address` for `host` and says what was shown. `Ok(None)`: something answers there and showed no certificate
 /// for the host (it is no TLS server, or it has none for this name).
 ///

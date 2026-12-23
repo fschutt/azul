@@ -132,7 +132,7 @@ pub fn change_here(proxy: &Store, site: &str, change: &Change, keys: &SigningKey
 #[cfg(feature = "install")]
 pub(crate) use remote::{hand_out, id_of, run_command};
 #[cfg(feature = "install")]
-pub use remote::{before_push, change, check_on, give, read, Holding, Read, Report, Trust};
+pub use remote::{asks_for_sign_in, before_push, change, check_on, give, read, Holding, Read, Report, Trust};
 
 #[cfg(feature = "install")]
 mod remote {
@@ -293,6 +293,12 @@ mod remote {
 
     fn note_file(home: &Home, site: &str) -> PathBuf {
         home.dir().join("access").join(format!("{site}.txt"))
+    }
+
+    /// Whether this computer knows that `site` has settings that ask its visitors to sign in.
+    #[must_use]
+    pub fn asks_for_sign_in(home: &Home, site: &str) -> bool {
+        note_file(home, site).is_file()
     }
 
     /// Notes on this computer that a site has settings, so that a deploy from here knows it. Only settings that say so make it a site for

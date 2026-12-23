@@ -510,10 +510,11 @@ fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, 
 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
 /// Nothing is deleted. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
-fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
+pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
     crate::released::forget(store, host, issued)?;
+    crate::netsite::forget(store, host, issued)?;
     if !from.is_dir() {
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));

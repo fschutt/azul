@@ -344,7 +344,7 @@ fn a_server_that_was_off_shows_what_the_owner_released_on_the_network() {
     // Nothing more is asked for: neither the file nor the release.
     net.asked.lock().unwrap().clear();
     assert!(look().is_empty());
-    assert!(net.asked.lock().unwrap().iter().all(|url| url.ends_with("/live") || url.ends_with("/pauses") || url.ends_with("/releases")), "{:?}", net.asked.lock().unwrap().len());
+    assert!(net.asked.lock().unwrap().iter().all(|url| ["/live", "/sites", "/pauses", "/releases"].iter().any(|end| url.ends_with(end))), "{:?}", net.asked.lock().unwrap().len());
 }
 
 #[test]
@@ -563,4 +563,188 @@ fn a_site_whose_settings_did_not_come_is_taken_from_no_server() {
     let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &Lost(net) }.look(NOW);
     assert!(lines.iter().any(|line| line.contains("did not answer")), "{lines:?}");
     assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 1, "{lines:?}");
+}
+
+/// The text of the owner that the site is one of the network `main`.
+fn on_network(keys: &Keyset, owner: &azul_crypto::sig::SigningKeys, change: impl FnOnce(&mut netsite::NetworkSite)) -> String {
+    let mut site = netsite::NetworkSite { network: "main".to_string(), host: HOST.to_string(), publisher: keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, gone: false, issued: NOW };
+    change(&mut site);
+    netsite::sign(&site, owner, NOW, &mut OsRng).unwrap()
+}
+
+/// `b` as it is when it joins: in the signed list, with no site.
+fn without_the_site(b: &Store) {
+    crate::control::remove_site(b, HOST, NOW, NOW - 100).unwrap();
+    assert!(b.site_names().is_empty());
+}
+
+#[test]
+fn a_server_that_joins_makes_the_site_and_takes_its_version_and_its_mode() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    without_the_site(&b);
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let look = || CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    assert!(look().is_empty() && b.site_names().is_empty(), "a site that the owner gave to one server stays there");
+    netsite::apply(&a, &on_network(&keys, &owner, |_| ()), NOW).unwrap();
+    let lines = look();
+    assert!(lines.iter().any(|line| line.contains("a new site here")) && lines.iter().any(|line| line.contains("version 1 taken from a (accepted: version 1 is live")), "{lines:?}");
+    let site = b.site(HOST).unwrap();
+    assert_eq!((live_of(&site).unwrap().0, crate::plan::Plan::load(&site).unwrap().mode), (1, crate::plan::Mode::Staged));
+    assert_eq!(crate::status::load_publisher(&site).unwrap(), Some(keys.owner.publisher()));
+    net.asked.lock().unwrap().clear();
+    assert!(look().is_empty(), "nothing is said twice");
+    assert!(!net.asked.lock().unwrap().iter().any(|url| url.contains("/file/") || url.contains("/site/")));
+    // and the next version waits for the owner there, as on the others
+    two_is_live_on_a(&dir, &a, &keys);
+    look();
+    assert_eq!(live_of(&site).unwrap().0, 1);
+}
+
+/// `a` is in the hands of a stranger and shows an old version; `c` shows the newer one.
+#[test]
+fn a_new_server_takes_the_highest_version_and_the_next_one_when_that_does_not_come() {
+    const C: &str = "203.0.113.3";
+    struct Broken(Net);
+    impl Transport for Broken {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            if call.url.contains("/file/") && call.url.ends_with("/3") {
+                return Err("the line is cut".to_string());
+            }
+            self.0.send(call)
+        }
+    }
+    let dir = TempDir::new("azproxy-catchup");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (a, b, c) = (server(&dir, "a", &public), server(&dir, "b", &public), server(&dir, "c", &public));
+    let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), addresses: vec![address.parse().unwrap()], place: None, port: None };
+    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &a, A), member("b", &b, B), member("c", &c, C)] };
+    let signed = sign(&list, &owner, NOW, &mut OsRng).unwrap();
+    let keys = keyset();
+    for store in [&a, &b, &c] {
+        take_list(store, &signed, NOW).unwrap();
+    }
+    deploy(&dir, &a, &keys, 1, b"<h1>one</h1>");
+    deploy(&dir, &c, &keys, 3, b"<h1>three</h1>");
+    for store in [&a, &c] {
+        netsite::apply(store, &on_network(&keys, &owner, |_| ()), NOW).unwrap();
+    }
+    let net = || Net { servers: vec![(A.parse().unwrap(), a.clone()), (C.parse().unwrap(), c.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &Broken(net()) }.look(NOW);
+    assert!(lines.iter().any(|line| line.contains("version 3 of c did not come")), "{lines:?}");
+    assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 1, "a page is better than none");
+    without_the_site(&b);
+    let again = on_network(&keys, &owner, |site| site.issued = NOW + 5);
+    netsite::apply(&a, &again, NOW).unwrap();
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net() }.look(NOW + 5);
+    assert_eq!(live_of(&b.site(HOST).unwrap()).unwrap().0, 3, "{lines:?}");
+}
+
+#[test]
+fn a_site_for_some_visitors_shows_nothing_on_a_new_server_before_its_settings_are_there() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    without_the_site(&b);
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let look = || CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    // The text is from before the settings, and `a` says that it has some.
+    netsite::apply(&a, &on_network(&keys, &owner, |_| ()), NOW).unwrap();
+    let file = crate::visitor::access::file(&a.site(HOST).unwrap());
+    azdrive_cli::tools::perm::make_private_dir(file.parent().unwrap()).unwrap();
+    azdrive_cli::tools::perm::write_file(&file, b"settings that do not name b\n", 0o600, true).unwrap();
+    assert!(live_text(&a, "nobody", NOW).contains(&format!("closed {HOST}\n")));
+    let lines = look();
+    assert_eq!(lines.iter().filter(|line| line.contains("only some visitors may see it")).count(), 1, "{lines:?}");
+    assert!(b.site_names() == [HOST] && live_of(&b.site(HOST).unwrap()).is_none());
+    assert!(look().is_empty(), "said once, not at every look");
+    assert!(!net.asked.lock().unwrap().iter().any(|url| url.contains("/file/")));
+    // The text says so too, for servers that say nothing.
+    std::fs::remove_file(&file).unwrap();
+    netsite::apply(&a, &on_network(&keys, &owner, |site| (site.closed, site.issued) = (true, NOW + 1)), NOW).unwrap();
+    look();
+    assert!(live_of(&b.site(HOST).unwrap()).is_none());
+}
+
+#[test]
+fn a_site_that_the_owner_took_from_the_network_goes_from_a_server_that_was_off_and_does_not_come_back() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    for store in [&a, &b] {
+        netsite::apply(store, &on_network(&keys, &owner, |_| ()), NOW).unwrap();
+    }
+    // b is off, and the owner removes the site everywhere
+    crate::control::remove_site(&a, HOST, NOW, NOW + 10).unwrap();
+    netsite::apply(&a, &on_network(&keys, &owner, |site| (site.gone, site.issued) = (true, NOW + 11)), NOW).unwrap();
+    // a new server asks b first, which still has it
+    let net = |of: &Store, address: &str, from: &str| Net { servers: vec![(address.parse().unwrap(), of.clone())], from: from.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let lines = CatchUp { store: &a, limits: &Limits::default(), transport: &net(&b, B, A) }.look(NOW + 12);
+    assert!(lines.is_empty() && a.site_names().is_empty(), "b does not bring it back: {lines:?}");
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net(&a, A, B) }.look(NOW + 12);
+    assert!(lines.iter().any(|line| line.contains("took it away from the network main")) && b.site_names().is_empty(), "{lines:?}");
+    assert!(b.sites_dir().join(".removed").is_dir(), "the folder is kept");
+    // The owner puts another site of that name on b: the word from before is over.
+    deploy(&dir, &b, &keys, 4, b"<h1>new</h1>");
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net(&a, A, B) }.look(NOW + 13);
+    assert!(lines.is_empty() && b.site_names() == [HOST], "{lines:?}");
+}
+
+/// A file that is refused is not sent again every minute.
+#[test]
+fn a_version_that_was_refused_is_asked_for_again_hours_later() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, _) = staged_two(&dir);
+    let _ = keys;
+    let other = keyset();
+    std::fs::remove_file(a.site(HOST).unwrap().publisher_file()).unwrap();
+    set_plan(&a, |plan| plan.mode = crate::plan::Mode::Auto);
+    deploy(&dir, &a, &other, 5, b"<h1>of somebody else</h1>");
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let files = |now: u64| {
+        net.asked.lock().unwrap().clear();
+        let _ = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(now);
+        net.asked.lock().unwrap().iter().filter(|url| url.contains("/file/")).count()
+    };
+    assert_eq!((files(NOW), files(NOW + 60), files(NOW + REFUSED_SECONDS)), (1, 0, 1));
+}
+
+/// The certificate goes from `a` to a server that has none, and the renewed one after it.
+#[test]
+fn a_certificate_and_its_renewal_reach_the_other_servers() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b, keys, owner) = staged_two(&dir);
+    let limits = Limits::default();
+    let one = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 30 * 86_400), 1, 2);
+    let two = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 90 * 86_400), 1, 3);
+    let blocks = |pem: &[u8]| -> Vec<String> { String::from_utf8(pem.to_vec()).unwrap().split_inclusive("-----END CERTIFICATE-----\n").map(str::to_string).collect() };
+    // the renewal comes with the same certificate of the authority
+    let renewed = [blocks(&two.chain_pem)[0].clone(), blocks(&one.chain_pem)[1].clone()].concat();
+    let put = |store: &Store, chain: &[u8], key: &[u8]| {
+        let site = store.site(HOST).unwrap();
+        azdrive_cli::tools::perm::make_private_dir(&site.tls_dir()).unwrap();
+        azdrive_cli::tools::perm::write_file(&site.bundle_file(), &crate::certs::join_bundle(chain, key), 0o600, true).unwrap();
+    };
+    let certificates = |store: &Store| crate::certs::Keeper::new(std::sync::Arc::new(crate::tls::Certificates::new()), crate::tls::Policy::Hybrid, HOST.to_string()).look(&store.site(HOST).unwrap(), &limits, NOW).0;
+    put(&a, &one.chain_pem, &one.key_pem);
+    let shown = certificates(&a).sha256;
+    assert_eq!(certificates(&b).state, crate::certs::State::SelfSigned);
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let look = || CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
+    assert!(look().is_empty(), "the owner did not put the site on the network: its key stays");
+    netsite::apply(&a, &on_network(&keys, &owner, |_| ()), NOW).unwrap();
+    let lines = look();
+    assert!(lines.iter().any(|line| line.contains("certificate") && line.contains("30 days left") && line.ends_with("from a")), "{lines:?}");
+    assert_eq!(certificates(&b).sha256, shown);
+    assert!(look().is_empty());
+    put(&a, renewed.as_bytes(), &two.key_pem);
+    certificates(&a);
+    assert!(look().iter().any(|line| line.contains("90 days left")));
+    assert_eq!(certificates(&b).sha256, certificates(&a).sha256);
+    // One of another authority that ends later is not as good.
+    let stranger = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 900 * 86_400), 7, 8);
+    put(&a, &stranger.chain_pem, &stranger.key_pem);
+    certificates(&a);
+    let lines = look();
+    assert!(lines.len() == 1 && lines[0].contains("is refused"), "{lines:?}");
+    assert_ne!(certificates(&b).sha256, certificates(&a).sha256);
+    assert!(look().is_empty(), "said once");
 }

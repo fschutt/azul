@@ -1,0 +1,140 @@
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{
+    certs::Keeper,
+    netsite::NetworkSite,
+    pki,
+    plan::Mode,
+};
+
+const NOW: u64 = 1_800_000_000;
+const HOST: &str = "a.test";
+const WWW: &str = "www.a.test";
+
+/// A server with the site `a.test`, which the owner put on the network `main` (the text was checked when it was taken).
+fn server(dir: &TempDir, name: &str, hosts: &[&str]) -> Store {
+    let store = Store::new(dir.path().join(name));
+    let folder = netsite::dir(store.root());
+    perm::make_private_dir(store.root()).unwrap();
+    perm::make_private_dir(&folder).unwrap();
+    for host in hosts {
+        store.ensure_site(host).unwrap();
+        let text = NetworkSite { network: "main".to_string(), host: (*host).to_string(), publisher: [1; 32], mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW };
+        perm::write_file(&folder.join(format!("{host}.txt")), format!("{}sig 00\n", text.body()).as_bytes(), 0o600, true).unwrap();
+    }
+    store
+}
+
+fn put(store: &Store, host: &str, pki: &pki::Pki) {
+    let site = store.site(host).unwrap();
+    perm::make_private_dir(&site.tls_dir()).unwrap();
+    perm::write_file(&site.bundle_file(), &certs::join_bundle(&pki.chain_pem, &pki.key_pem), 0o600, true).unwrap();
+}
+
+fn look(store: &Store, host: &str) -> CertStatus {
+    Keeper::new(std::sync::Arc::new(tls::Certificates::new()), Policy::Hybrid, host.to_string()).look(&store.site(host).unwrap(), &Limits::default(), NOW).0
+}
+
+fn member(name: &str) -> Member {
+    Member { name: name.to_string(), id: "ab".repeat(16), addresses: Vec::new(), place: None, port: None }
+}
+
+/// Puts the site under an authority on `store`, as `azproxy cert HOST --acme` does; the thumbprint of its account.
+fn on_authority(store: &Store, names: &[&str]) -> String {
+    let key = azul_crypto::compat::Es256Key::from_secret(&[if store.root().ends_with("a") { 7u8 } else { 9u8 }; 32]).unwrap();
+    let settings = Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: Way::Http, names: names.iter().map(|name| (*name).to_string()).collect() };
+    perm::make_private_dir(&store.acme_dir()).unwrap();
+    perm::write_file(&store.acme_account_file(), crate::acme::key_pem(&key).as_bytes(), 0o600, true).unwrap();
+    let thumbprint = crate::acme::thumbprint(&key);
+    perm::write_file(&store.acme_thumbprint_file(), format!("{thumbprint}\n").as_bytes(), 0o600, true).unwrap();
+    perm::write_file(&store.site(HOST).unwrap().acme_file(), settings.to_text().as_bytes(), 0o600, true).unwrap();
+    thumbprint
+}
+
+#[test]
+fn a_new_server_answers_the_authority_as_the_others_do_and_orders_nothing() {
+    let dir = TempDir::new("azproxy-certshare");
+    let limits = Limits::default();
+    let (a, b) = (server(&dir, "a", &[HOST, WWW]), server(&dir, "b", &[HOST, WWW]));
+    put(&a, HOST, &pki::make(&[HOST, WWW], pki::LONG, 1));
+    let thumbprint = on_authority(&a, &[WWW]);
+    let shown = look(&a, HOST);
+    look(&b, HOST);
+    let line = line(&a, HOST, "main", &limits).unwrap();
+    let (host, digest, end) = read_line(line.trim_end()).unwrap();
+    assert_eq!((host, digest.to_string(), end), (HOST, hex(&shown.sha256.unwrap()), shown.not_after));
+    assert!(super::line(&a, HOST, "other", &limits).is_none() && wants(&b, HOST, "main", digest, end, NOW) && !wants(&b, HOST, "other", digest, end, NOW) && !wants(&b, HOST, "main", digest, NOW - 1, NOW));
+    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(line) if line.contains("taken")));
+    let site = b.site(HOST).unwrap();
+    assert_eq!(Settings::load(&site).unwrap(), Settings::load(&a.site(HOST).unwrap()).unwrap());
+    assert_eq!(Store::read_text(&b.acme_thumbprint_file()).unwrap().trim(), thumbprint);
+    assert_eq!(acme_site::orderer_of_site(&site).as_deref(), Some("eu1"), "the server that gave it orders the next one");
+    assert!(!site.acme_hold_file().exists());
+    assert_eq!(look(&b, HOST).sha256, shown.sha256);
+    assert!(!wants(&b, HOST, "main", digest, end, NOW));
+    assert_eq!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::OursIsAsGood);
+    // A person took the site off the authority here: it does not come back to it.
+    for file in [site.acme_file(), site.acme_orderer_file()] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let longer = pki::make(&[HOST, WWW], (pki::LONG.0, pki::LONG.1 + 86_400), 1);
+    put(&a, HOST, &longer);
+    look(&a, HOST);
+    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    let _ = take(&b, HOST, "main", &given, &limits, NOW);
+    assert!(!site.acme_file().exists());
+}
+
+#[test]
+fn what_does_not_go_together_is_refused_and_the_self_signed_one_is_never_handed_out() {
+    let dir = TempDir::new("azproxy-certshare");
+    let limits = Limits::default();
+    let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
+    look(&a, HOST);
+    look(&b, HOST);
+    assert!(line(&a, HOST, "main", &limits).is_none() && export(&a, HOST, "main", None, &limits, NOW).is_none(), "it has only its own");
+    put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
+    on_authority(&a, &[]);
+    look(&a, HOST);
+    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut value: Value = serde_json::from_slice(&given).unwrap();
+        change(&mut value);
+        value.to_string().into_bytes()
+    };
+    let bad: [(&str, Vec<u8>); 5] = [
+        ("not the account", changed(&|value| value["acme"]["thumbprint"] = "another".into())),
+        ("a name the certificate does not have", changed(&|value| value["acme"]["settings"] = value["acme"]["settings"].as_str().unwrap().replace("challenge http-01\n", "challenge http-01\nnames b.test\n").into())),
+        ("no name of a server", changed(&|value| value["acme"]["orderer"] = "../x".into())),
+        ("another version", changed(&|value| value["v"] = 2.into())),
+        ("no answer", b"nothing".to_vec()),
+    ];
+    for (what, bytes) in bad {
+        assert!(take(&b, HOST, "main", &bytes, &limits, NOW).is_err(), "{what}");
+        let site = b.site(HOST).unwrap();
+        assert!(!site.bundle_file().exists() && !site.acme_file().exists() && !b.acme_account_file().exists(), "{what}: nothing is left of it");
+    }
+    let other = pki::make(&["b.test"], pki::LONG, 1);
+    let foreign = json!({"v": 1, "bundle": String::from_utf8(certs::join_bundle(&other.chain_pem, &other.key_pem)).unwrap(), "acme": null}).to_string();
+    assert_eq!(take(&b, HOST, "main", foreign.as_bytes(), &limits, NOW).unwrap_err().code, "certificate-host");
+}
+
+/// A server that already works with an account of its own keeps it: it takes the certificate and orders none.
+#[test]
+fn a_server_with_another_account_takes_the_certificate_alone() {
+    let dir = TempDir::new("azproxy-certshare");
+    let limits = Limits::default();
+    let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
+    put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
+    on_authority(&a, &[]);
+    look(&a, HOST);
+    let own = on_authority(&b, &[]);
+    std::fs::remove_file(b.site(HOST).unwrap().acme_file()).unwrap();
+    let given = export(&a, HOST, "main", Some(&member("eu1")), &limits, NOW).unwrap();
+    assert!(matches!(take(&b, HOST, "main", &given, &limits, NOW).unwrap(), Shared::Taken(_)));
+    let site = b.site(HOST).unwrap();
+    assert!(site.bundle_file().exists() && !site.acme_file().exists() && !site.acme_hold_file().exists());
+    assert_eq!(Store::read_text(&b.acme_thumbprint_file()).unwrap().trim(), own);
+}
