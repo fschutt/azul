@@ -232,8 +232,18 @@ fn add_form(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
         "workspace-database-bind-host",
         "gap: 3px;",
     ));
+    rows.extend(access_choice(st, app));
     rows.push(foot(app, vec![primary(app, "azworkspace-databases-add", "workspace-database-add-go", act(DatabasesAct::Add))]));
     rows
+}
+
+/// What the page may do with the database: read, or read and write.
+fn access_choice(st: &DatabasesUi, app: &RefAny) -> Vec<Dom> {
+    let one = |access: DbAccess, id: &str| chip(app, &t(access.label_key()), id, act(DatabasesAct::Access(access)), st.access == access);
+    vec![
+        heading(&t("azworkspace-databases-access")),
+        pieces::flex_row("gap: 8px; flex-wrap: wrap;", vec![one(DbAccess::ReadOnly, "workspace-database-access-ro"), one(DbAccess::ReadWrite, "workspace-database-access-rw")]),
+    ]
 }
 
 /// The question before a database leaves the list. Its provider keeps it.
@@ -283,14 +293,7 @@ fn bind_form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, i
         "workspace-database-bind-alias",
         "gap: 3px;",
     ));
-    rows.push(heading(&t("azworkspace-databases-access")));
-    rows.push(pieces::flex_row(
-        "gap: 8px; flex-wrap: wrap;",
-        vec![
-            chip(app, &t(DbAccess::ReadOnly.label_key()), "workspace-database-access-ro", act(DatabasesAct::Access(DbAccess::ReadOnly)), st.access == DbAccess::ReadOnly),
-            chip(app, &t(DbAccess::ReadWrite.label_key()), "workspace-database-access-rw", act(DatabasesAct::Access(DbAccess::ReadWrite)), st.access == DbAccess::ReadWrite),
-        ],
-    ));
+    rows.extend(access_choice(st, app));
     rows.push(foot(app, vec![primary(app, "azworkspace-databases-bind-go", "workspace-database-bind-go", act(DatabasesAct::Bind))]));
     rows
 }

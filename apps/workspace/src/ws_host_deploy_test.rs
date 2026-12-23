@@ -15,13 +15,13 @@ use azworkspace_core::{
 
 use super::*;
 use crate::{
-    ws::Services,
+    ws::{Field, Services},
     ws_deploy::{SourceKind, LOOK_EVERY_SECS, SILENT_SECS},
     ws_actions::{reduce as reduce_act, Act},
     ws_backends::Backends,
     ws_e2e::press,
     ws_lines::Place,
-    ws_pages::PageSheet,
+    ws_pages::{PageField, PageSheet, PagesAct},
 };
 
 /// The sample with two networks of pages, and the stand-in machines that match it. The second machine of `main` is behind.
@@ -255,6 +255,24 @@ fn a_removed_page_leaves_its_servers_first_and_then_the_list() {
     assert!(machines.site_on("pages-vm-1", "www.example.org").is_none());
     assert!(ws.workspace.page(&company).is_none());
     assert_eq!(ws.sheet, Sheet::None);
+    assert_eq!(ws.notice.as_ref().and_then(|words| words.get("host")), Some("www.example.org"));
+}
+
+#[test]
+fn a_page_that_moves_to_another_address_says_that_the_old_one_still_answers_and_its_database_goes_with_the_page() {
+    let (mut ws, _machines) = world_all_up();
+    let company = page(&ws, "Company site");
+    press(&mut ws, deploy(DeployAct::Look));
+    press(&mut ws, Act::Pages(PagesAct::Sheet(PageSheet::Address { id: company.clone() })));
+    ws.keep_draft(&Field::Pages(PageField::Address), "new.example.org");
+    press(&mut ws, Act::Pages(PagesAct::SaveAddress));
+    assert_eq!((notice_key(&ws), ws.notice.as_ref().and_then(|words| words.get("host"))), (Some("azworkspace-pages-address-old"), Some("www.example.org")));
+    let (actor, today, limits) = (ws.actor(), ws.today(), Limits::default());
+    let c = PagesCtx { actor: &actor, today, limits: &limits };
+    let db = ws.workspace.add_database(&c, "Shop", "mysql://db.example.net:3306/shop").expect("a database").id;
+    ws.workspace.bind_site(&c, &db, "new.example.org", "main", azworkspace_core::databases::DbAccess::ReadOnly).expect("bound");
+    ws.workspace.remove_page(&c, &company).expect("removed");
+    assert!(ws.workspace.database(&db).expect("the database").bindings.is_empty());
 }
 
 #[test]
