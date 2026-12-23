@@ -6,7 +6,7 @@ handle go, and that said 'ended with 0': waitpid saw a program that had passed, 
 The other threads wait now until the first has said how the process ended, the child of a
 fork says its own end, and a thread that a signal ends never counts as ended well.
 
-Fork branch ci-wip/azci-engine-24 at af08d0047d79, commit af08d00.
+Fork branch ci-wip/azci-engine-24 at 488863056b05, commits af08d00, 4888630.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after fork-where-asked.patch.
 
 diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
@@ -61,10 +61,10 @@ index 70e612f..6b05d0c 100644
      drop(child_handle);
 diff --git a/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c b/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c
 new file mode 100644
-index 0000000..eb33e8b
+index 0000000..5edac67
 --- /dev/null
 +++ b/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,51 @@
 +//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
 +//#ExpectedStdout: ok
 +
@@ -79,6 +79,8 @@ index 0000000..eb33e8b
 +#include <unistd.h>
 +
 +#define CHILDREN 24
++// The closing of the files takes a moment then, in which the other thread ends.
++#define FILES 4000
 +
 +static int computes;
 +
@@ -90,6 +92,8 @@ index 0000000..eb33e8b
 +
 +int main(void) {
 +  int bad = 0;
++  for (int i = 0; i < FILES; i++)
++    if (dup(0) < 0) return 2;
 +  for (computes = 0; computes < 2; computes++) {
 +    pid_t child[CHILDREN];
 +    for (int i = 0; i < CHILDREN; i++) {
