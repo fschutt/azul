@@ -2658,6 +2658,17 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
                 height: inputs.known_dimensions.height.unwrap_or(0.0),
             });
         }
+        // A row that is as wide as its content where some room is left (an item of a column that is not stretched).
+        let inputs = match self.fitted_width_of_a_row(node_idx, fc, &inputs) {
+            Some(width) if inputs.run_mode == RunMode::ComputeSize && inputs.axis == taffy::RequestedAxis::Horizontal => {
+                return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
+            }
+            Some(width) => LayoutInput {
+                known_dimensions: Size { width: Some(width), height: inputs.known_dimensions.height },
+                ..inputs
+            },
+            None => inputs,
+        };
         if inputs.run_mode == RunMode::ComputeSize
             && inputs.axis == taffy::RequestedAxis::Horizontal
             && fc == FormattingContext::Flex
@@ -2667,34 +2678,8 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
                 FlexDirection::Row | FlexDirection::RowReverse
             )
         {
-            // Asked before: the answer, and nothing in the subtree is touched
-            // - the row's last final layout still describes it.
-            if let Some(width) = self.width_only_answer_kept(node_idx, &inputs) {
-                drop(crate::probe::Probe::span("taffy_width_only_row_hit"));
-                return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
-            }
-            drop(crate::probe::Probe::span("taffy_width_only_row"));
-            #[cfg(test)]
-            WIDTH_ONLY_ROW_RUNS.with(|n| n.set(n.get() + 1));
-            self.width_only_rows.push(node_idx);
-            let was_current = self.final_layout_current(node_idx);
-            let writes_before = self.unrestored_writes();
-            let output = compute_flexbox_layout(self, node_id, inputs);
-            self.width_only_rows.pop();
-            // This bypasses `compute_cached_layout`, which marks what it
-            // computes stale; the row's items still answered their width
-            // questions in it (an item's min-content measure lays its text out
-            // at that width), so the row's last final layout no longer
-            // describes its subtree and the next one runs again - unless every
-            // one of those answers was found or taken back
-            // (`MeasureJournal`): then the row holds what it held.
-            let untouched = was_current
-                && self.measure_journal_on()
-                && self.unrestored_writes() == writes_before;
-            self.set_final_layout_current(node_idx, untouched);
-            self.keep_width_only_answer(node_idx, &inputs, output.size.width);
             return LayoutOutput::from_outer_size(Size {
-                width: output.size.width,
+                width: self.width_of_a_row(node_idx, inputs),
                 height: 0.0,
             });
         }
@@ -3257,6 +3242,90 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             style.flex_direction,
             FlexDirection::Column | FlexDirection::ColumnReverse
         ) && style.size.height == Dimension::auto()
+    }
+
+    /// The width a flex row answers to a width-only question ([`Self::compute_child_layout`]), or answered before.
+    fn width_of_a_row(&mut self, node_idx: usize, inputs: LayoutInput) -> f32 {
+        // Asked before: the answer, and nothing in the subtree is touched
+        // - the row's last final layout still describes it.
+        if let Some(width) = self.width_only_answer_kept(node_idx, &inputs) {
+            drop(crate::probe::Probe::span("taffy_width_only_row_hit"));
+            return width;
+        }
+        drop(crate::probe::Probe::span("taffy_width_only_row"));
+        #[cfg(test)]
+        WIDTH_ONLY_ROW_RUNS.with(|n| n.set(n.get() + 1));
+        self.width_only_rows.push(node_idx);
+        let was_current = self.final_layout_current(node_idx);
+        let writes_before = self.unrestored_writes();
+        let output = compute_flexbox_layout(self, node_idx.into(), inputs);
+        self.width_only_rows.pop();
+        // This bypasses `compute_cached_layout`, which marks what it
+        // computes stale; the row's items still answered their width
+        // questions in it (an item's min-content measure lays its text out
+        // at that width), so the row's last final layout no longer
+        // describes its subtree and the next one runs again - unless every
+        // one of those answers was found or taken back
+        // (`MeasureJournal`): then the row holds what it held.
+        let untouched = was_current
+            && self.measure_journal_on()
+            && self.unrestored_writes() == writes_before;
+        self.set_final_layout_current(node_idx, untouched);
+        self.keep_width_only_answer(node_idx, &inputs, output.size.width);
+        output.size.width
+    }
+
+    /// The width of a flex row that is as wide as its content where `inputs` say how much room there is:
+    /// `min(max-content, max(min-content, room))` (CSS Sizing 3, fit-content). `None`: not such a row.
+    ///
+    /// taffy's answer there is the sum of the flex BASES: an item with `flex: 1 1 0px` counted nothing, and the words of
+    /// the cards in AzWorkspace's overview stood in a box of no width, one under the other and all but the first out of
+    /// sight. Its sum stays the least the content counts: a wrapping row of items with `flex: 1 1 260px` around less
+    /// content than that keeps them beside each other.
+    fn fitted_width_of_a_row(&mut self, node_idx: usize, fc: FormattingContext, inputs: &LayoutInput) -> Option<f32> {
+        let AvailableSpace::Definite(room) = inputs.available_space.width else {
+            return None;
+        };
+        if fc != FormattingContext::Flex
+            || inputs.known_dimensions.width.is_some()
+            || !self.is_flex_row_with_a_basis_inside(node_idx)
+        {
+            return None;
+        }
+        // The room is that of the row's margin box, except in a grid, which takes the margins off itself.
+        let node = self.tree.get(LayoutNodeId::new(node_idx))?;
+        let margins = node.box_props.unpack().margin;
+        let in_a_grid = node
+            .parent
+            .and_then(|parent| self.tree.get(LayoutNodeId::new(parent)))
+            .is_some_and(|parent| parent.formatting_context == FormattingContext::Grid);
+        let left = if in_a_grid { room } else { (room - (margins.left + margins.right).max(0.0)).max(0.0) };
+        let question = |width: AvailableSpace| LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            axis: taffy::RequestedAxis::Horizontal,
+            available_space: Size { width, height: inputs.available_space.height },
+            ..*inputs
+        };
+        let bases = self.width_of_a_row(node_idx, question(inputs.available_space.width));
+        let widest = self.width_of_a_row(node_idx, question(AvailableSpace::MaxContent)).max(bases);
+        if widest <= left {
+            return Some(widest);
+        }
+        let narrowest = self.width_of_a_row(node_idx, question(AvailableSpace::MinContent));
+        Some(narrowest.max(left).min(widest))
+    }
+
+    /// Whether `node_idx` is a flex row without a width of its own that holds an item whose `flex-basis` is not its
+    /// content or its width: the row whose items' bases say less than what is in it.
+    fn is_flex_row_with_a_basis_inside(&self, node_idx: usize) -> bool {
+        let style = self.get_taffy_style(node_idx);
+        matches!(style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
+            && style.size.width == Dimension::auto()
+            && self
+                .tree
+                .children(node_idx)
+                .iter()
+                .any(|item| self.get_taffy_style(*item).flex_basis != Dimension::auto())
     }
 
     /// Whether the width `node_idx` answers when asked how wide it is comes

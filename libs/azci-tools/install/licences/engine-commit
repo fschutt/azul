@@ -1,0 +1,2 @@
+# The commit of https://github.com/fschutt/wasmer that the published engine is built from, and the features of its program (../SERVER-FILES.md).
+16662a59906d5853bdeaeb73ce08177e56c6a5ed sys,wat,wast,journal,wasmer-artifact-create,static-artifact-create,cranelift,singlepass,wasm-c-api,napi-v8

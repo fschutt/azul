@@ -92,6 +92,35 @@ fn a_proxy_answers_503_until_the_first_look_and_then_serves_the_site_without_a_r
 }
 
 #[test]
+fn while_a_version_is_not_loaded_a_pause_of_any_name_holds_for_its_site_and_no_longer() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    let store = proxy.ensure_site("pages.test").unwrap();
+    proxy.ensure_site("empty.test").unwrap();
+    let limits = Limits::default();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    let file = dir.path().join("one.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+    let word = crate::pause::Pause { network: "main".to_string(), host: "www.other.test".to_string(), paused: true, issued: 1_799_999_000 };
+    let folder = proxy.root().join("pauses/main");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("www.other.test.txt"), format!("{}sig 00\n", word.body())).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let mut lazy = start_with(&proxy, &local(0), &limits, &clock, &mut |_| {}, true).unwrap();
+    let run = lazy.fleet.run("pages.test").expect("the site runs");
+    // the site could be the paused one under another name: nobody sees it, and its runner hears it before the version is announced
+    lazy.fleet.scan(&mut |_| {});
+    assert!(run.shared.get().is_none() && run.shared.is_paused());
+    assert!(!lazy.fleet.run("empty.test").expect("it runs").shared.is_paused(), "a site without a version waits for nothing");
+    run.shared.set_arc(Arc::new(load_current(&run.store, &limits, &mut |_| {}).expect("the version")));
+    lazy.fleet.scan(&mut |_| {});
+    assert!(!run.shared.is_paused() && get(lazy.addr, "/").starts_with("HTTP/1.1 200 "));
+    lazy.stop();
+}
+
+#[test]
 fn a_proxy_that_serves_opens_its_listeners_first_and_loads_each_live_version_in_the_thread_of_its_site() {
     let dir = TempDir::new("azproxy-serve");
     let keys = keyset();

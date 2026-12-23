@@ -370,12 +370,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "run" => return run_form(&store, rest),
         "mesh" | "join" | "leave" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
-        "node" => {
-            if let Some(hint) = mesh::verbs::hint(rest) {
-                eprintln!("{hint}");
-            }
-            node::command(&store, rest)?
-        }
+        "node" => node::command(&store, rest)?,
         "install" if rest.iter().any(|a| a == "--ssh" || a == "--lan") => return mesh::verbs::install(&store, rest),
         "__install-service" => return mesh::install_listener(&store, rest),
         "uninstall" => return uninstall(&store, rest),
@@ -793,7 +788,6 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     } else {
         // the code alone on stdout, so that CODE=$(azci run ...) holds it; what a person reads goes to stderr
         say(&job.code.to_string());
-        update_hint(store);
     }
     Ok(0)
 }
@@ -803,18 +797,6 @@ fn attach(job: &Job) -> Result<u8, String> {
     let options = logs::Options { follow: true, tail: None, since_ms: None, timestamps: false };
     logs::show(job, &options, &mut io::stdout().lock()).map_err(|e| format!("logs: {e}"))?;
     Ok(exit_code(&job.state()))
-}
-
-/// After the code: the nodes that run another build of azci than this machine, from what was read of them before. Only for
-/// a person at a terminal; it sends nothing. `AZCI_UPDATE_HINT=off` turns it off.
-fn update_hint(store: &Store) {
-    use io::IsTerminal;
-    if !io::stderr().is_terminal() {
-        return;
-    }
-    if let Some(text) = update::hint(store, std::env::var("AZCI_UPDATE_HINT").ok().as_deref()) {
-        eprintln!("{text}");
-    }
 }
 
 /// Takes `-n NAME` and `--network NAME` out of the arguments of `azci run` (not out of the command after `--`): the network that the
@@ -929,14 +911,13 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
             if run.json || run.and_wait || run.attach || run.out.is_some() {
                 return Err("--json, --and-wait, --attach and --out are for a job on this machine or on a member of the mesh: on an ssh node `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
             }
-            update::refresh(store, node, std::env::var("AZCI_UPDATE_HINT").ok().as_deref());
+            update::refresh(store, node);
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             // unsealed here: the node needs no key. Before anything is sent: a node that may not see them gets no job
             let secrets = secrets_of(&run.wanted, Some(&node.name))?;
             tool_use::give(node, store, &run.spec.tools)?;
             let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
             say(&code);
-            update_hint(store);
         }
         Some("get") => say(&node::get(node, &args[1..])?.display().to_string()),
         Some("status" | "wait" | "logs" | "files" | "cancel" | "metrics") => return node::forward(node, args),

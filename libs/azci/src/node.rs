@@ -706,9 +706,7 @@ pub(crate) fn program_for(store: &Store, named: Option<&Path>, os: &str, cpu: &s
 }
 
 fn add(store: &Store, args: &[String]) -> Result<(), String> {
-    let node = add_node(store, args)?;
-    crate::say(&format!("Next: azci run --node {} -- 'ls'", node.name));
-    Ok(())
+    add_node(store, args).map(|_| ())
 }
 
 /// The key a person logs in with when none is named: the first of the usual names in the folder of ssh below `home`.

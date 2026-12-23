@@ -393,6 +393,31 @@ fn a_client_that_sends_records_with_nothing_in_them_holds_up_nobody_and_is_gone(
     bed.finish();
 }
 
+/// The last request and the goodbye of the TLS layer in one packet, on a socket that stays open: nothing more comes that would wake the thread.
+#[test]
+fn a_client_that_says_goodbye_with_its_last_request_gets_the_answer_and_the_end() {
+    let pki = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits { read_seconds: 600, ..Limits::default() }, Some(&pki));
+    let config = pki::client_config(&pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+    let mut stream = rustls::StreamOwned::new(rustls::ClientConnection::new(config, HOST.to_string().try_into().unwrap()).unwrap(), bed.connect());
+    stream.write_all(&request("/a")).unwrap();
+    assert_eq!(read_answer(&mut stream).1, b"small");
+    let mut packet = Vec::new();
+    stream.conn.writer().write_all(&request("/a")).unwrap();
+    stream.conn.send_close_notify();
+    while stream.conn.wants_write() {
+        stream.conn.write_tls(&mut packet).unwrap();
+    }
+    stream.sock.write_all(&packet).unwrap();
+    let mut rest = Vec::new();
+    while stream.conn.read_tls(&mut stream.sock).expect("the end, and not the silence of a server that waits") > 0 {
+        stream.conn.process_new_packets().unwrap();
+        let _ = stream.conn.reader().read_to_end(&mut rest);
+    }
+    assert!(rest.ends_with(b"small"));
+    bed.finish();
+}
+
 /// Whoever has more to do is in two lists, and has one turn in a round all the same.
 #[test]
 fn a_client_that_asks_without_end_leaves_the_others_their_turn_and_gets_every_answer() {

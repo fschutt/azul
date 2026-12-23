@@ -176,6 +176,18 @@ impl LocalKev {
         present(store, &KEV_0_6B_GGUF).then(|| Self { store: store.clone(), loaded: None, problem: None, said: None })
     }
 
+    /// Whether it is still what [`LocalKev::of`] would give: the files are there.
+    #[must_use]
+    pub fn fits(&self, store: &ModelStore) -> bool {
+        self.store.root() == store.root() && present(store, &KEV_0_6B_GGUF)
+    }
+
+    /// Whether a model is in memory and nothing went wrong with it: worth keeping for the next pass.
+    #[must_use]
+    pub fn is_good(&self) -> bool {
+        self.loaded.is_some() && self.problem.is_none()
+    }
+
     /// Why a question could not be asked: the sentence of the runtime or the store, when one failed.
     #[must_use]
     pub fn problem(&self) -> Option<&str> {
@@ -249,6 +261,19 @@ impl LocalWriter {
     #[must_use]
     pub fn spec(&self) -> &'static ModelSpec {
         self.spec
+    }
+
+    /// Whether it is still what [`LocalWriter::of`] would give: the memory it holds itself counts as free.
+    #[must_use]
+    pub fn fits(&self, store: &ModelStore, free_mb: Option<u64>) -> bool {
+        let own = if self.loaded.is_some() { u64::from(self.spec.ram_mb) } else { 0 };
+        self.store.root() == store.root() && pick_writer(|spec| present(store, spec), free_mb.map(|free| free + own)).is_some_and(|spec| spec.id == self.spec.id)
+    }
+
+    /// Whether a model is in memory and nothing went wrong with it: worth keeping for the next notes.
+    #[must_use]
+    pub fn is_good(&self) -> bool {
+        self.loaded.is_some() && self.problem.is_none()
     }
 
     /// Why a text could not be written: the sentence of the runtime or the store, when one failed.

@@ -154,17 +154,244 @@ fn close_the_rest_at_exec() {
     }
 }
 
+/// Landlock: rules that a process gives itself and never gets rid of, nor the ones that it starts. What no rule allows is refused.
+#[cfg(target_os = "linux")]
+mod landlock {
+    use std::{
+        io,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+            unix::fs::OpenOptionsExt,
+        },
+        path::Path,
+    };
+
+    /// `struct landlock_ruleset_attr`, `struct landlock_path_beneath_attr` and `struct landlock_net_port_attr` of linux/landlock.h.
+    #[repr(C)]
+    struct Ruleset {
+        fs: u64,
+        net: u64,
+        scoped: u64,
+    }
+    #[repr(C, packed)]
+    struct Beneath {
+        allowed: u64,
+        parent: i32,
+    }
+    #[repr(C)]
+    struct Port {
+        allowed: u64,
+        port: u64,
+    }
+
+    const EXECUTE: u64 = 1;
+    const READ_FILE: u64 = 1 << 2;
+    /// Files are read and folders listed.
+    pub const READ: u64 = READ_FILE | 1 << 3;
+    /// A program is started.
+    pub const RUN: u64 = EXECUTE | READ_FILE;
+    /// Files, folders, links, sockets and pipes are made, changed, moved and taken away: all but devices (6 and 11) and starting a program.
+    pub const WRITE: u64 = READ | 1 << 1 | 1 << 4 | 1 << 5 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 15;
+    /// The rights that a rule for one file can hold: start, write, read, cut, and the calls of a device.
+    const OF_A_FILE: u64 = EXECUTE | 1 << 1 | READ_FILE | 1 << 14 | 1 << 15;
+    pub const BIND: u64 = 1;
+    pub const CONNECT: u64 = 2;
+
+    /// The version of this kernel, 0 without Landlock.
+    pub fn version() -> u32 {
+        // SAFETY: without a structure and with the flag 1 the call only gives the number back.
+        let version = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<Ruleset>(), 0usize, 1u32) };
+        u32::try_from(version).unwrap_or(0)
+    }
+
+    /// Every right on files that a version knows: 13 of them at first, then linking, cutting and device calls.
+    const fn rights(version: u32) -> u64 {
+        (1u64 << match version {
+            0 | 1 => 13,
+            2 => 14,
+            3 | 4 => 15,
+            _ => 16,
+        }) - 1
+    }
+
+    /// Rules that allow nothing yet: no file, from version 4 no TCP, from version 6 no signal to a process outside.
+    pub fn begin(version: u32) -> io::Result<OwnedFd> {
+        let wanted = Ruleset { fs: rights(version), net: BIND | CONNECT, scoped: 0b11 };
+        let size = match version {
+            0..=3 => 8usize,
+            4 | 5 => 16,
+            _ => 24,
+        };
+        // SAFETY: the call reads `size` bytes of `wanted`, whose layout is the one of linux/landlock.h; the descriptor it gives is nobody else's.
+        unsafe {
+            let fd = libc::syscall(libc::SYS_landlock_create_ruleset, &wanted, size, 0u32);
+            if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(OwnedFd::from_raw_fd(i32::try_from(fd).unwrap_or(-1))) }
+        }
+    }
+
+    /// Allows `wanted` for `path` and what is below it.
+    pub fn allow(rules: &OwnedFd, version: u32, path: &Path, wanted: u64) -> io::Result<()> {
+        let place = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(path)?;
+        let of_it = if place.metadata()?.is_dir() { u64::MAX } else { OF_A_FILE };
+        let rule = Beneath { allowed: wanted & of_it & rights(version), parent: place.as_raw_fd() };
+        // SAFETY: the call reads one rule for files (kind 1); `place` is open until it returns.
+        if unsafe { libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1u32, &rule, 0u32) } != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    /// Allows `wanted` for a TCP port. For a version from 4 on.
+    pub fn allow_port(rules: &OwnedFd, port: u16, wanted: u64) -> io::Result<()> {
+        let rule = Port { allowed: wanted, port: u64::from(port) };
+        // SAFETY: the call reads one rule for a port (kind 2).
+        if unsafe { libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 2u32, &rule, 0u32) } != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    /// Puts the rules on this thread, for good, after [`super::no_new_rights`]. Calls the system and nothing else: it runs between fork and exec too.
+    pub fn enter(rules: RawFd) -> io::Result<()> {
+        // SAFETY: a plain call of the system on this thread; a descriptor that holds no rules is an error.
+        if unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules, 0u32) } != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+}
+
+/// From here on no program that this process starts gets more rights than it has. The kernel asks for it before it takes walls from a process.
+#[cfg(target_os = "linux")]
+fn no_new_rights() -> std::io::Result<()> {
+    // SAFETY: a plain call of the system that sets one flag of this thread.
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) } != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// A filter of the calls of the system (seccomp). Landlock does not look at a connection to a unix socket, and the socket of the runner, with the
+/// files of every site behind it, belongs to the user that the apps run as. An engine needs no such socket, so it gets none: `socket(AF_UNIX)`
+/// says that there is no such kind. A pair of joined sockets has no path and is given. `io_uring` makes sockets without that call and is refused,
+/// and so is every call in the numbers of another processor.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod calls {
+    use std::io;
+
+    const fn step(code: u16, yes: u8, no: u8, k: u32) -> libc::sock_filter {
+        libc::sock_filter { code, jt: yes, jf: no, k }
+    }
+    /// Reads a word of the call: its number at 0, the processor at 4, the first argument at 16.
+    const LOAD: u16 = 0x20;
+    const IS: u16 = 0x15;
+    const FROM: u16 = 0x35;
+    const ANSWER: u16 = 0x06;
+    const ALLOW: u32 = 0x7fff_0000;
+    const ERROR: u32 = 0x0005_0000;
+    #[cfg(target_arch = "x86_64")]
+    const PROCESSOR: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const PROCESSOR: u32 = 0xc000_00b7;
+    /// The numbers of these two calls are the same on both processors but for `socket`.
+    const IO_URING_SETUP: u32 = 425;
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    static FILTER: [libc::sock_filter; 12] = [
+        step(LOAD, 0, 0, 4),
+        step(IS, 0, 9, PROCESSOR),
+        step(LOAD, 0, 0, 0),
+        // the second set of numbers of x86-64
+        step(FROM, 7, 0, 0x4000_0000),
+        step(IS, 0, 2, libc::SYS_socket as u32),
+        step(LOAD, 0, 0, 16),
+        step(IS, 2, 1, libc::AF_UNIX as u32),
+        step(IS, 2, 0, IO_URING_SETUP),
+        step(ANSWER, 0, 0, ALLOW),
+        step(ANSWER, 0, 0, ERROR | libc::EAFNOSUPPORT as u32),
+        step(ANSWER, 0, 0, ERROR | libc::ENOSYS as u32),
+        step(ANSWER, 0, 0, ERROR | libc::EPERM as u32),
+    ];
+
+    const SET_FILTER: libc::c_ulong = 1;
+    /// Linux before 5.16 otherwise switches off a guess of the processor (Speculative Store Bypass) for every process with a filter, and PHP
+    /// gets slower. The filter is no wall against such guesses, and without it they were allowed too.
+    const KEEP_SPEED: libc::c_ulong = 4;
+
+    /// Puts the filter on this thread, for good, after [`super::no_new_rights`]. Runs between fork and exec: it calls the system and nothing else.
+    pub fn enter() -> io::Result<()> {
+        let program = libc::sock_fprog { len: 12, filter: FILTER.as_ptr().cast_mut() };
+        // SAFETY: the call copies the twelve steps of `FILTER` and changes nothing.
+        if unsafe { libc::syscall(libc::SYS_seccomp, SET_FILTER, KEEP_SPEED, std::ptr::from_ref(&program)) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+/// The version of Landlock of this kernel: 0 without it (and on every other system), the ports of the machine from 4 on.
+#[must_use]
+pub fn landlock_version() -> u32 {
+    #[cfg(target_os = "linux")]
+    return landlock::version();
+    #[cfg(not(target_os = "linux"))]
+    0
+}
+
+/// The walls of a process that is about to be started, ready for [`own_group`].
+#[derive(Debug)]
+pub struct Rules {
+    /// None on a kernel without Landlock: the filter of the calls stands there too.
+    #[cfg(target_os = "linux")]
+    fd: Option<std::os::fd::OwnedFd>,
+}
+
+/// Writes the walls down for the kernel; `None` on another system than Linux. A folder of the system that is not there is passed over; one of the app
+/// that is not there is an error.
+///
+/// # Errors
+///
+/// The error of the system, with the path it is about.
+#[cfg(target_os = "linux")]
+pub fn rules(walls: &crate::walls::Walls) -> std::io::Result<Option<Rules>> {
+    use std::io;
+    let version = landlock::version();
+    if version == 0 {
+        return Ok(Some(Rules { fd: None }));
+    }
+    let fd = landlock::begin(version)?;
+    let named = |path: &std::path::Path, error: io::Error| io::Error::new(error.kind(), format!("the walls of the app: {}: {error}", path.display()));
+    for (list, rights) in [(&walls.run, landlock::RUN), (&walls.read, landlock::READ), (&walls.write, landlock::WRITE)] {
+        for path in list {
+            landlock::allow(&fd, version, path, rights).map_err(|error| named(path, error))?;
+        }
+    }
+    for (list, rights) in [(crate::walls::SYSTEM_RUN, landlock::RUN), (crate::walls::SYSTEM_READ, landlock::READ), (crate::walls::SYSTEM_WRITE, landlock::WRITE)] {
+        for path in list.iter().map(std::path::Path::new) {
+            match landlock::allow(&fd, version, path, rights) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(named(path, error)),
+                _ => {}
+            }
+        }
+    }
+    if version >= 4 {
+        for port in &walls.bind {
+            landlock::allow_port(&fd, *port, landlock::BIND)?;
+        }
+        for port in &walls.connect {
+            landlock::allow_port(&fd, *port, landlock::CONNECT)?;
+        }
+    }
+    Ok(Some(Rules { fd: Some(fd) }))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn rules(_walls: &crate::walls::Walls) -> std::io::Result<Option<Rules>> {
+    Ok(None)
+}
+
 /// Makes the child that `command` starts begin with an empty signal mask and in a process group of its own: the engine then gets
 /// TERM and KILL like any process, although the runner blocks them. It gets no file that this process was started with, and on Linux the
 /// system ends it when the thread that started it is gone (the thread that owns a process waits for it, so that is the end of the runner).
+/// With `rules` it begins behind them.
 #[cfg(unix)]
-pub fn own_group(command: &mut Command) {
+pub fn own_group(command: &mut Command, rules: Option<Rules>) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
+    #[cfg(not(target_os = "linux"))]
+    drop(rules);
     #[cfg(target_os = "linux")]
     let parent = i32::try_from(std::process::id()).unwrap_or(0);
     // SAFETY: the closure runs between fork and exec and calls only pthread_sigmask, sigemptyset, prctl, getppid and the calls of
-    // `close_the_rest_at_exec`, which are async-signal-safe; it takes no lock and allocates nothing.
+    // `close_the_rest_at_exec`, which are async-signal-safe, as are the calls of `landlock::enter` and `calls::enter`; it takes no lock and allocates nothing.
     unsafe {
         command.pre_exec(move || {
             #[cfg(target_os = "linux")]
@@ -179,13 +406,22 @@ pub fn own_group(command: &mut Command) {
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            #[cfg(target_os = "linux")]
+            if let Some(rules) = &rules {
+                no_new_rights()?;
+                if let Some(fd) = &rules.fd {
+                    landlock::enter(std::os::fd::AsRawFd::as_raw_fd(fd))?;
+                }
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                calls::enter()?;
+            }
             Ok(())
         });
     }
 }
 
 #[cfg(not(unix))]
-pub fn own_group(_command: &mut Command) {}
+pub fn own_group(_command: &mut Command, _rules: Option<Rules>) {}
 
 /// What the host of the sandboxes needs of the system ([`crate::functions::inside`]): it splits off a process for each sandbox.
 #[cfg(target_os = "linux")]
@@ -369,53 +605,14 @@ pub mod split {
     ///
     /// The error of the system, for a kernel that has Landlock and refuses.
     pub fn confine(read: &std::path::Path) -> io::Result<u32> {
-        /// `struct landlock_ruleset_attr` and `struct landlock_path_beneath_attr` of linux/landlock.h.
-        #[repr(C)]
-        struct Ruleset {
-            fs: u64,
-            net: u64,
-            scoped: u64,
+        super::no_new_rights()?;
+        let version = super::landlock::version();
+        if version > 0 {
+            let rules = super::landlock::begin(version)?;
+            super::landlock::allow(&rules, version, read, super::landlock::READ)?;
+            super::landlock::enter(rules.as_raw_fd())?;
         }
-        #[repr(C, packed)]
-        struct Beneath {
-            allowed: u64,
-            parent: i32,
-        }
-        const READ_FILE: u64 = 1 << 2;
-        const READ_DIR: u64 = 1 << 3;
-        // SAFETY: the three calls of Landlock read the structures that are passed, whose layout is the one of linux/landlock.h; the sizes are
-        // the ones this kernel knows by its version. The descriptor of the rules is owned by `rules`, and `folder` is open until the end.
-        unsafe {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong);
-            let version = libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<Ruleset>(), 0usize, 1u32);
-            if version < 1 {
-                return Ok(0);
-            }
-            // Every right on files that this version knows: 13 of them at first, then linking, cutting and device calls.
-            let rights = match version {
-                1 => 13,
-                2 => 14,
-                3 | 4 => 15,
-                _ => 16,
-            };
-            let wanted = Ruleset { fs: (1u64 << rights) - 1, net: 0b11, scoped: 0b11 };
-            let size = match version {
-                1..=3 => 8usize,
-                4 | 5 => 16,
-                _ => 24,
-            };
-            let fd = libc::syscall(libc::SYS_landlock_create_ruleset, &wanted, size, 0u32);
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let rules = OwnedFd::from_raw_fd(i32::try_from(fd).unwrap_or(-1));
-            let folder = std::fs::File::open(read)?;
-            let rule = Beneath { allowed: READ_FILE | READ_DIR, parent: folder.as_raw_fd() };
-            if libc::syscall(libc::SYS_landlock_add_rule, rules.as_raw_fd(), 1u32, &rule, 0u32) != 0 || libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(u32::try_from(version).unwrap_or(1))
-        }
+        Ok(version)
     }
 
     /// Ends this process without the work that a program does at its end: in a child that work is the parent's.

@@ -613,6 +613,10 @@ fn pass_dns(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8) -> Vec<Strin
 }
 
 fn pass_dns_waiting(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8, sleep: &(dyn Fn(u64) + Sync)) -> Vec<String> {
+    pass_dns_with(proxy, authority, now, seed, sleep, &mut Memory::default())
+}
+
+fn pass_dns_with(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8, sleep: &(dyn Fn(u64) + Sync), memory: &mut Memory) -> Vec<String> {
     let handle = Arc::clone(authority);
     let connect = move |address: &str, _: u64| -> Result<Box<dyn Transport>, String> {
         if address == acme_dns::CLOUDFLARE_API {
@@ -622,7 +626,7 @@ fn pass_dns_waiting(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8, slee
         }
     };
     let mut log = Vec::new();
-    Renewer { proxy, limits: &limits(), connect: &connect, sleep }.pass(now, &mut SeqRng::counting(seed, 4096), &mut |line| log.push(line.to_string()));
+    Renewer { proxy, limits: &limits(), connect: &connect, sleep }.pass_with(&|| now, &mut SeqRng::counting(seed, 4096), memory, &mut |line| log.push(line.to_string()));
     log
 }
 
@@ -1169,6 +1173,37 @@ fn a_request_that_cannot_be_kept_is_not_ordered_at_every_pass() {
         said += pass_dns(&proxy, &authority, NOW + 70 + 10 * step, 2).iter().filter(|line| line.contains("the request cannot be kept")).count();
     }
     assert_eq!((orders(&authority), said), (1, 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_open_request_that_cannot_be_taken_away_orders_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    std::fs::rename(site.acme_now_file(), Request::open_file(&site)).unwrap();
+    let mode = |bits: u32| std::fs::set_permissions(site.state_dir(), std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o500);
+    // root may write everywhere
+    if std::fs::write(site.state_dir().join("probe"), "").is_ok() {
+        mode(0o700);
+        return;
+    }
+    let before = orders(&authority);
+    // the state of the site cannot be kept either: the program remembers it as long as it runs
+    let (mut said, mut memory) = (0, Memory::default());
+    for step in 0..5 {
+        said += pass_dns_with(&proxy, &authority, NOW + 70 + 10 * step, 2, &no_sleep, &mut memory).iter().filter(|line| line.contains("the request cannot be kept")).count();
+    }
+    assert_eq!((orders(&authority) - before, said), (0, 1), "each pass would order one, until the limit of the week");
+    mode(0o700);
+    pass_dns(&proxy, &authority, NOW + 70 + 86_400, 2);
+    assert!(orders(&authority) == before + 1 && !Request::is_open(&site), "the folder can be written again");
+    // a site that is removed now does not come back, and nothing is left of the try
+    assert!(Request::can_end(&site).is_ok() && !Request::is_open(&site) && std::fs::read_dir(site.state_dir()).unwrap().flatten().all(|file| !file.file_name().to_string_lossy().ends_with(".try")));
+    std::fs::remove_dir_all(site.state_dir()).unwrap();
+    assert!(Request::can_end(&site).is_err() && !site.state_dir().exists());
 }
 
 #[test]
