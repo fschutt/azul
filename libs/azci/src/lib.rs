@@ -170,6 +170,7 @@ mod compile_room;
 mod own_box;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod own_filter;
+mod own_box_setup;
 mod own_jail;
 mod own_lane;
 mod own_limits;
@@ -349,6 +350,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_jail::try_it(),
         _ => {}
+    }
+    if own_box_setup::is_asked(args) {
+        return own_box_setup::command();
     }
     let store = open_folders()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once

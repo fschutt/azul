@@ -207,6 +207,483 @@ impl Raised {
             command.arg(format!("--property={limit}"));
         }
         command.arg("--").arg(std::env::current_exe().map_err(|e| e.to_string())?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
+        let first = stand(command).inspect_err(|_| drop(gone(name)))?;
+        Ok(Raised { first, name: name.to_string(), own: own.to_path_buf(), socket, steps: std::cell::Cell::new(0) })
+    }
+
+    /// The command that asks the box for a step. What the step gets stands in a file for this user only, never in the list of the processes.
+    fn step(&self, request: &Request) -> Command {
+        let number = self.steps.get();
+        self.steps.set(number + 1);
+        let file = self.own.join(format!("step-{number}.json"));
+        // a file that is not there is an error of the step
+        let _ = serde_json::to_string(request).map(|text| private::write(&file, text));
+        let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azci")));
+        command.arg(own_jail::STEP).arg(&self.socket).arg(file);
+        command
+    }
+
+    /// Stops everything in the box, or lets it go on.
+    fn freeze(&self, rests: bool) -> Result<(), String> {
+        let scope = scope_of(&self.name);
+        let said = |e: std::io::Error| format!("the box of the job is gone or does not answer: {e}");
+        fs::write(scope.join("cgroup.freeze"), if rests { "1" } else { "0" }).map_err(said)?;
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let events = fs::read_to_string(scope.join("cgroup.events")).map_err(said)?;
+            if !events.contains("populated 1") {
+                return Err("the box of the job is gone".to_string());
+            }
+            if events.contains(if rests { "frozen 1" } else { "frozen 0" }) {
+                return Ok(());
+            }
+            if Instant::now() > until {
+                return Err("the box of the job does not come to rest".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The folders where it writes, but for its mounts.
+    fn writes(&self) -> Vec<PathBuf> {
+        let over = fs::read_dir(&self.own).into_iter().flatten().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("over-")).map(|entry| entry.path().join("up"));
+        std::iter::once(self.own.join("box/up")).chain(over).collect()
+    }
+
+    /// Ends it. It rests until it is gone: no program of the job runs once more.
+    fn end(&mut self) -> bool {
+        let taken = gone(&self.name);
+        let _ = self.first.kill();
+        let _ = self.first.wait();
+        let _ = fs::remove_file(&self.socket);
+        taken
+    }
+}
+
+/// Folders that every program of the box may look into.
+fn open_to_read(folders: &[PathBuf]) -> Result<(), String> {
+    #[cfg(unix)]
+    for folder in folders {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).map_err(|e| fsio::io_error(folder, &e))?;
+    }
+    let _ = folders;
+    Ok(())
+}
+
+/// `azci __box-try`: whether this machine lets azci make a box.
+pub const TRY: &str = "__box-try";
+
+/// Whether this machine can make the box of a native job, else why not. Without one it runs no native job.
+pub fn possible(store: &Path) -> Result<(), String> {
+    let no = |why: String| format!("a native job runs in a closed box, and {why}");
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return Err(no("azci makes one on Linux on x86-64 only".to_string()));
+    }
+    // the program of a test is not azci
+    if cfg!(test) {
+        return Err(no("the program of a test makes none".to_string()));
+    }
+    let folder = store.join(FOLDER);
+    private::make_folder(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
+    if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
+        return Err(no("its limits need cgroups of version 2".to_string()));
+    }
+    own_limits::slice().map_err(&no)?;
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut tried = Command::new(&own);
+    let said = tried.arg(TRY).stdin(Stdio::null()).output().map_err(|e| no(e.to_string()))?;
+    if said.status.success() {
+        return Ok(());
+    }
+    Err(no(format!("{}. The administrator of the machine changes that once: sudo {} native box", last_lines(&String::from_utf8_lossy(&said.stderr)), own.display())))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the images
+
+fn release_of(label: &str) -> &'static Release {
+    let codename = apt_index::image_of(label).map_or("noble", |image| image.codename);
+    RELEASES.iter().find(|release| release.codename == codename).unwrap_or(&RELEASES[0])
+}
+
+fn key(parts: &[&str]) -> String {
+    let bytes: Vec<&[u8]> = parts.iter().flat_map(|part| [part.as_bytes(), b"\0".as_slice()]).collect();
+    let id = crate::cache::id_of(azul_crypto::hash::HashRole::Id, &bytes);
+    id[id.len() - 16..].to_string()
+}
+
+/// The folder of the layers of the images, below that of the boxes.
+const LAYERS: &str = "layers";
+/// How long a layer stays that no job used, in seconds.
+const LAYER_S: u64 = 8 * 86_400;
+/// What a box may take that installs packages.
+const IMAGE_LIMITS: Limits = Limits { cpus: 2, memory: 2048, disk: 10 * 1024, files: 1_000_000, processes: 512, open: 4096, log: 50, minutes: IMAGE_SECONDS / 60 };
+/// Where Ubuntu has its packages: the only hosts that such a box reaches. apt checks what comes by the keys of the base system.
+static ARCHIVES: [&str; 2] = ["archive.ubuntu.com", "security.ubuntu.com"];
+
+/// The layer `key`, made by `make` in a folder of its own when it is not there. Two jobs that need it make it once.
+fn layer(folder: &Path, key: &str, make: impl FnOnce(&Path) -> Result<(), String>) -> Result<PathBuf, String> {
+    let all = folder.join(LAYERS);
+    private::make_folder(&all).map_err(|e| fsio::io_error(&all, &e))?;
+    let (there, used) = (all.join(key), all.join(format!("{key}.used")));
+    let _held = fsio::lock_file_for(&all.join(format!("{key}.lock")), IMAGE_WAIT)?.ok_or_else(|| format!("the layer {key} is being made by another job for too long"))?;
+    if !there.is_dir() {
+        let part = all.join(format!("{key}.part"));
+        crate::own_lane::remove_tree(&part)?;
+        private::make_folder(&part).map_err(|e| fsio::io_error(&part, &e))?;
+        make(&part).inspect_err(|_| drop(crate::own_lane::remove_tree(&part)))?;
+        open_to_read(std::slice::from_ref(&part))?;
+        fs::rename(&part, &there).map_err(|e| fsio::io_error(&there, &e))?;
+    }
+    private::write(&used, "").map_err(|e| fsio::io_error(&used, &e))?;
+    Ok(there)
+}
+
+/// A layer that a script makes over `below` in a box of its own, whose door leads to the packages of Ubuntu.
+fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result<PathBuf, String> {
+    layer(folder, key, |part| {
+        let name = format!("azci-image-{key}");
+        let own = folder.join("run").join(&name);
+        let _held = fsio::lock_file(&own.with_extension("lock"))?.ok_or("the layer is being made")?;
+        let made = (|| {
+            private::make_folder(&own).map_err(|e| fsio::io_error(&own, &e))?;
+            own_programs(&own.join("programs"), None)?;
+            let seen = own.join("seen");
+            private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
+            let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
+            let mounts = vec![Mount { from: canonical(&seen)?, below: PathBuf::new(), to: SEEN.to_string(), how: How::Write, upper: PathBuf::new() }];
+            let mut raised = Raised::up(&name, &canonical(&own)?, below.to_vec(), mounts, IMAGE_LIMITS, Some((&seen, &door.address().to_string())))?;
+            let log = own.join("made.txt");
+            let ended = (|| {
+                let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
+                let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
+                let request = Request { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), end: false };
+                let mut command = raised.step(&request);
+                command.stdin(Stdio::null()).stdout(out).stderr(errors);
+                match system::run_limited_how(&mut command, Duration::from_secs(IMAGE_SECONDS), Duration::from_secs(10)).map_err(|e| e.to_string())? {
+                    system::Ended::Code(0) => Ok(()),
+                    _ => Err(last_lines(&fsio::read_text_capped(&log, 4 << 20).unwrap_or_default())),
+                }
+            })();
+            let taken = raised.end();
+            ended?;
+            if !taken {
+                return Err("the box of the layer does not end".to_string());
+            }
+            fs::remove_dir(part).and_then(|()| fs::rename(own.join("box/up"), part)).map_err(|e| fsio::io_error(part, &e))
+        })();
+        crate::own_lane::remove_tree(&own)?;
+        let _ = fs::remove_file(own.with_extension("lock"));
+        made
+    })
+}
+
+fn canonical(path: &Path) -> Result<PathBuf, String> {
+    fs::canonicalize(path).map_err(|e| fsio::io_error(path, &e))
+}
+
+/// The last lines that say something, for an error.
+fn last_lines(text: &str) -> String {
+    let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).rev().take(3).collect();
+    lines.reverse();
+    if lines.is_empty() { "it ended without a word".to_string() } else { lines.join(" / ") }
+}
+
+/// The layers of the image for `needs`, the top one first, made when they are not there.
+fn image_for(folder: &Path, needs: &Needs, say: &mut dyn FnMut(&str)) -> Result<Vec<PathBuf>, String> {
+    let release = release_of(&needs.label);
+    let context = folder.join("context");
+    private::make_folder(&context).map_err(|e| fsio::io_error(&context, &e))?;
+    let archive = context.join(release.file);
+    let whole = |archive: &Path| crate::runtime::sha256(archive).is_ok_and(|digest| digest == release.sha256);
+    if !whole(&archive) {
+        say(&format!("the base system of Ubuntu {} is fetched", release.folder));
+        let url = format!("https://cdimage.ubuntu.com/ubuntu-base/releases/{}/release/{}", release.folder, release.file);
+        let part = context.join(format!("{}.{}", release.file, std::process::id()));
+        apt_index::download_with("curl", &url, &part, MOST_BASE_BYTES, 600)?;
+        if !whole(&part) {
+            let _ = fs::remove_file(&part);
+            return Err(format!("{url} is not the file that azci expects (SHA-256 {})", release.sha256));
+        }
+        fs::rename(&part, &archive).map_err(|e| fsio::io_error(&archive, &e))?;
+    }
+    let common = COMMON.split_whitespace().collect::<Vec<_>>().join(" ");
+    let now = crate::clock::now_s();
+    let base = layer(folder, &key(&["base", release.sha256]), |part| {
+        let file = fs::File::open(&archive).map_err(|e| fsio::io_error(&archive, &e))?;
+        crate::safe_tar::unpack_system(flate2::read::GzDecoder::new(file), part).map(drop).map_err(|why| format!("{}: {why}", release.file))
+    })?;
+    let week = (now / (7 * 86_400)).to_string();
+    let common_key = key(&[release.sha256, &common, PREPARE, &week]);
+    if !folder.join(LAYERS).join(&common_key).is_dir() {
+        say("the image of the boxes is made: once a week, some minutes");
+    }
+    let programs = scripted(folder, &common_key, std::slice::from_ref(&base), &format!("PACKAGES='{common}'\n{PREPARE}")).map_err(|why| format!("the image of the box: {why}"))?;
+    let below = vec![programs, base];
+    let wanted: BTreeSet<&str> = needs.packages.iter().map(String::as_str).filter(|name| !common.split(' ').any(|there| there == *name)).collect();
+    if wanted.is_empty() {
+        return Ok(below);
+    }
+    let list = wanted.into_iter().collect::<Vec<_>>().join(" ");
+    let script = format!("PACKAGES='{list}'\nset -e\nexport DEBIAN_FRONTEND=noninteractive\napt-get update -q\napt-get install -y -q $PACKAGES\n");
+    match scripted(folder, &key(&[&common_key, &list, &(now / 86_400).to_string()]), &below, &script) {
+        Ok(top) => Ok(std::iter::once(top).chain(below).collect()),
+        Err(why) => {
+            say(&format!("the packages of the job ({list}) are left to its step: {why}"));
+            Ok(below)
+        }
+    }
+}
+
+/// Takes a box away with everything that runs in it, and says whether it is gone. One that is not there is. On a machine whose disk is busy the
+/// kernel can take a minute to end it.
+fn gone(name: &str) -> bool {
+    let scope = scope_of(name);
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        // the kernel ends all of them in one go, also those that rest
+        let _ = fs::write(scope.join("cgroup.kill"), "1");
+        match fs::read_to_string(scope.join("cgroup.events")) {
+            Err(e) => return e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(19),
+            Ok(events) if events.contains("populated 0") => return true,
+            Ok(_) if Instant::now() > until => return false,
+            Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// The name of the box of the job with this folder.
+pub fn name_of(job: &Path) -> String {
+    format!("azci-{}", job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()))
+}
+
+/// Whether the box `name` of an earlier job is gone from this machine; one that stands is taken away.
+pub fn gone_from(name: &str) -> bool {
+    let plain = name.strip_prefix("azci-").is_some_and(|code| code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    !plain || gone(name)
+}
+
+/// Removes what the job with the folder `job` wrote there: its files that go, and those that it and azci handed each other. Its box is gone.
+fn cleared(job: &Path) {
+    for path in ["tmp", "seen"].map(|name| job.join(name)) {
+        if let Err(why) = crate::own_lane::remove_tree(&path) {
+            eprintln!("AzCI: {} stays: {why}", path.display());
+        }
+    }
+}
+
+/// Makes a folder that the jobs of a repository share anew when they left more there than its `most` megabytes. Only while no box of another
+/// job stands: one could read it. `own`: the name of the box that starts. Its folder below `run` is there already, as that of each box that stands
+/// or could not be taken away, so of two that start here one sees the other.
+fn in_bounds(store: &Path, own: &str, shared: &[(PathBuf, u64)], say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let folder = store.join(FOLDER);
+    fsio::locked(&folder.join("shared"), || {
+        let alone = fs::read_dir(folder.join("run")).into_iter().flatten().flatten().all(|entry| entry.file_name() == own || !entry.path().is_dir());
+        for (path, most) in shared.iter().filter(|_| alone) {
+            let (megabytes, _) = own_limits::taken(std::slice::from_ref(path), u64::MAX)?;
+            if megabytes > *most {
+                say(&format!("{} is made anew: the jobs left {megabytes} MB there, and it may have {most}", path.display()));
+                crate::own_lane::remove_tree(path)?;
+            }
+        }
+        shared.iter().try_for_each(|(path, _)| private::make_folder(path).map_err(|e| fsio::io_error(path, &e)))
+    })
+}
+
+/// Removes boxes whose azci is gone, and layers that nobody uses any more.
+fn sweep(folder: &Path) {
+    for entry in fs::read_dir(folder.join("run")).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()) {
+        let lock = entry.path().with_extension("lock");
+        if fsio::lock_file(&lock).is_ok_and(|held| held.is_some()) {
+            // a job can hold its first process, and then the box outlives an azci that was killed
+            if gone(&entry.file_name().to_string_lossy()) {
+                if let (Some(store), Some(code)) = (folder.parent(), entry.file_name().to_str().and_then(|name| name.strip_prefix("azci-"))) {
+                    cleared(&store.join("jobs").join(code));
+                }
+                let _ = crate::own_lane::remove_tree(&entry.path());
+                let _ = fs::remove_file(lock);
+            }
+        }
+    }
+    // a layer that no job took for some days, while no box stands that could lie on it
+    let stands = fs::read_dir(folder.join("run")).into_iter().flatten().flatten().any(|entry| entry.path().is_dir());
+    for used in fs::read_dir(folder.join(LAYERS)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !stands && path.extension().is_some_and(|end| end == "used")) {
+        let old = fs::metadata(&used).and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() > LAYER_S);
+        let free = old && fsio::lock_file(&used.with_extension("lock")).is_ok_and(|held| held.is_some());
+        if free && crate::own_lane::remove_tree(&used.with_extension("")).is_ok() {
+            let _ = fs::remove_file(&used);
+        }
+    }
+}
+
+/// The bytes of the images, for the line about the disk.
+pub fn bytes(store: &Path) -> u64 {
+    own_limits::taken(&[store.join(FOLDER).join(LAYERS)], u64::MAX).map_or(0, |(megabytes, _)| megabytes << 20)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the box
+
+/// The checkout inside: the same for each job of a repository, and the one GitHub has.
+pub fn checkout_of(repo: &str) -> String {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    format!("/home/runner/work/{name}/{name}")
+}
+
+/// The libraries that this program has loaded, with its loader: a box can have an older C library.
+fn libraries_in(maps: &str) -> Vec<PathBuf> {
+    let paths: BTreeSet<PathBuf> = maps.lines().filter_map(|line| line.split_whitespace().nth(5)).filter(|path| path.contains(".so")).map(PathBuf::from).collect();
+    paths.into_iter().collect()
+}
+
+/// `sudo` of a box: the job is root of it already, so the command behind the options runs as it is. A shell that it is asked for is one.
+static SUDO: &str = r#"#!/bin/bash
+shell=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s|--shell|-i|--login) shell=yes; shift;;
+    -v|--validate|-k|-K|-l|--list) exit 0;;
+    -u|-g|-C|-D|-h|-p|-R|-r|-t|-U|-T) shift 2;;
+    --) shift; break;;
+    -*) shift;;
+    [A-Za-z_]*=*) export "$1"; shift;;
+    *) break;;
+  esac
+done
+if [ -n "$shell" ]; then
+  if [ $# -eq 0 ]; then exec /bin/bash; else exec /bin/bash -c "$*"; fi
+fi
+[ $# -gt 0 ] || { echo "sudo: a command is needed" >&2; exit 1; }
+exec "$@"
+"#;
+
+/// Puts this program, its libraries, the script that starts it (`rustc`: the wrapper of the compile cache), `sudo`, and in `rust` the programs
+/// of rustup into `folder`, which the box only reads.
+fn own_programs(folder: &Path, rustup: Option<&Path>) -> Result<(), String> {
+    private::make_folder(folder).map_err(|e| fsio::io_error(folder, &e))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let libraries = libraries_in(&fs::read_to_string("/proc/self/maps").unwrap_or_default());
+    let loader = libraries.iter().filter_map(|path| path.file_name()?.to_str()).find(|name| name.starts_with("ld-linux")).map(str::to_string);
+    for (from, name) in libraries.iter().filter_map(|path| Some((path.clone(), path.file_name()?.to_owned()))).chain([(exe, "azci".into())]) {
+        let to = folder.join(&name);
+        if fs::hard_link(&from, &to).is_err() {
+            fs::copy(&from, &to).map_err(|e| fsio::io_error(&from, &e))?;
+        }
+    }
+    // in Perl, which each Ubuntu has: cargo hands rustc variables such as `CARGO_BIN_EXE_git-remote-x`, and a shell drops a name with a hyphen
+    let start = loader.map_or(format!("'{PROGRAMS}/azci'"), |loader| format!("'{PROGRAMS}/{loader}', '--library-path', '{PROGRAMS}', '{PROGRAMS}/azci'"));
+    if let Some(rustup) = rustup {
+        let bin = folder.join("rust");
+        private::make_folder(&bin).map_err(|e| fsio::io_error(&bin, &e))?;
+        if fs::hard_link(rustup, bin.join("rustup")).is_err() {
+            fs::copy(rustup, bin.join("rustup")).map_err(|e| fsio::io_error(rustup, &e))?;
+        }
+        #[cfg(unix)]
+        for name in ["cargo", "rustc", "rustdoc", "rustfmt", "cargo-fmt", "cargo-clippy", "clippy-driver"] {
+            let _ = std::os::unix::fs::symlink("rustup", bin.join(name));
+        }
+    }
+    for (name, text) in [("rustc", format!("#!/usr/bin/perl\nexec({start}, @ARGV) or die \"azci: $!\";\n")), ("sudo", SUDO.to_string())] {
+        let script = folder.join(name);
+        fs::write(&script, text).map_err(|e| fsio::io_error(&script, &e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).map_err(|e| fsio::io_error(&script, &e))?;
+        }
+    }
+    Ok(())
+}
+
+impl Sealed {
+    /// Makes the box of a job and waits until it stands. `door`: the address of the door of azci, the only way out of the box.
+    pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, String> {
+        possible(outside.store)?;
+        let folder = outside.store.join(FOLDER);
+        let runs = folder.join("run");
+        private::make_folder(&runs).map_err(|e| fsio::io_error(&runs, &e))?;
+        sweep(&folder);
+        own_limits::disk_has_room(&folder, outside.limits, outside.files)?;
+        let name = name_of(outside.job);
+        let room = own_limits::room(&folder.join("room"), &name, outside.limits, outside.stop, say)?;
+        let began = Instant::now();
+        let image = image_for(&folder, needs, say)?;
+        // the packages of the job can have taken the room
+        own_limits::disk_has_room(&folder, outside.limits, outside.files)?;
+        let own = runs.join(&name);
+        let held = fsio::lock_file(&own.with_extension("lock"))?.ok_or("the job has a box already")?;
+        let seen = outside.job.join("seen");
+        private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
+        let checkout = checkout_of(outside.repo);
+        let home = |name: &str, below: &str| std::env::var_os(name).filter(|home| !home.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::home_folder().map(|home| home.join(below)));
+        let rustup = home("RUSTUP_HOME", ".rustup").filter(|folder| folder.is_dir());
+        let proxy = home("CARGO_HOME", ".cargo").map(|folder| folder.join("bin/rustup")).filter(|file| file.is_file());
+        private::make_folder(&own).map_err(|e| fsio::io_error(&own, &e))?;
+        let own = canonical(&own)?;
+        own_programs(&own.join("programs"), proxy.as_deref())?;
+        // what cargo of this repository fetched, from job to job: jobs write there, azci never does. Its settings and programs go with the box
+        let cargo = folder.join("cargo").join(outside.repo.replace('/', "--"));
+        let most_cache = crate::own_lane::most_cache_mb(outside.store).saturating_mul(2);
+        in_bounds(outside.store, &name, &[(cargo.clone(), MOST_CARGO_MB), (outside.cache.clone(), most_cache)], say)?;
+        for name in ["registry", "git"] {
+            private::make_folder(&cargo.join(name)).map_err(|e| fsio::io_error(&cargo, &e))?;
+        }
+        let mut mounts: Vec<(PathBuf, String, &str)> = vec![
+            (outside.files.to_path_buf(), checkout.clone(), "rw"),
+            (outside.temporary.to_path_buf(), TEMPORARY.to_string(), "rw"),
+            (seen.clone(), SEEN.to_string(), "rw"),
+            (own.join("programs/sudo"), "/usr/bin/sudo".to_string(), "ro"),
+            (own.join("programs/sudo"), "/usr/local/bin/sudo".to_string(), "ro"),
+            (cargo.join("registry"), format!("{HOME}/.cargo/registry"), if outside.keeps { "rw" } else { "O" }),
+            (cargo.join("git"), format!("{HOME}/.cargo/git"), if outside.keeps { "rw" } else { "O" }),
+        ];
+        // a place reads the objects of the clone, and a worktree the repository it belongs to: by their full paths, and never written
+        mounts.extend(repository_of(outside.files).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
+        if outside.persons {
+            let submodules = crate::own_lane::submodules(outside.files);
+            // a folder that something is mounted on cannot be renamed: without this a job puts a repository of its own in the place of a submodule
+            let above: BTreeSet<PathBuf> = submodules.iter().flat_map(|(path, _)| path.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
+            for at in above {
+                // one that was never fetched is an empty folder, and stays one
+                let (folder, absent) = (outside.files.join(&at), submodules.contains(&(at.clone(), false)));
+                if fs::symlink_metadata(&folder).is_ok_and(|meta| !meta.is_dir()) {
+                    return Err(format!("{}: a submodule belongs there, and it is no folder", folder.display()));
+                }
+                fs::create_dir_all(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
+                mounts.push((folder, format!("{checkout}/{}", at.display()), if absent { "ro" } else { "rw" }));
+            }
+            mounts.push((outside.files.join(".git"), format!("{checkout}/.git"), "ro"));
+            // the settings of the repository can hold a login: the box gets some that say how it is stored and nothing else
+            for (number, at) in std::iter::once(PathBuf::new()).chain(submodules.into_iter().filter(|(_, there)| *there).map(|(path, _)| path)).enumerate() {
+                let files = outside.files.join(&at);
+                let config = own.join(format!("{number}.gitconfig"));
+                private::write(&config, crate::own_lane::plain_settings(&files)).map_err(|e| fsio::io_error(&config, &e))?;
+                let common = crate::own_lane::common_folder(&files).ok_or_else(|| format!("{}: its repository is not known", files.display()))?;
+                let inside = common.strip_prefix(outside.files).map_or_else(|_| common.display().to_string(), |below| format!("{checkout}/{}", below.display()));
+                if number > 0 {
+                    mounts.push((files.join(".git"), format!("{checkout}/{}/.git", at.display()), "ro"));
+                }
+                mounts.push((config, format!("{inside}/config"), "ro"));
+            }
+        }
+        mounts.extend(rustup.map(|folder| (folder, format!("{HOME}/.rustup"), "O")));
+        mounts.extend(needs.node.clone().map(|folder| (folder, NODE.to_string(), "ro")));
+        mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
+        let limits = outside.limits;
+        let files = canonical(outside.files)?;
+        let mounts = mounts.into_iter().map(|(from, to, how)| {
+            let how = match how { "rw" => How::Write, "ro" => How::Read, _ => How::Over };
+            // below the checkout an earlier job can have left links: that part of the path is not followed here
+            let (from, below) = match from.strip_prefix(outside.files) {
+                Ok(below) => (files.clone(), below.to_path_buf()),
+                Err(_) => (canonical(&from)?, PathBuf::new()),
+            };
+            Ok(Mount { from, below, to, how, upper: PathBuf::new() })
+        }).collect::<Result<Vec<Mount>, String>>()?;
+        // what is there before the job writes
+        let shared = if outside.keeps { vec![cargo, outside.cache.clone()] } else { Vec::new() };
+        let begun = own_limits::taken(&shared, u64::MAX)?;
         let raised = Raised::up(&name, &own, image, mounts, limits, door.map(|door| (seen.as_path(), door)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
