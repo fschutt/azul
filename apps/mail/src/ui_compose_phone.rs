@@ -82,8 +82,8 @@ pub(crate) fn column(s: &crate::MailApp, c: &Compose, app: &RefAny, azlin: bool)
         .with_child(top_tools(c, app));
     if c.is_local() {
         column.add_child(local_bar(c));
-    } else if azlin {
-        column.add_child(azlin_bar(c));
+    } else if let Some(bar) = azlin_bar(c).filter(|_| azlin) {
+        column.add_child(bar);
     }
     if let Some(bar) = refused_bar(c) {
         column.add_child(bar);

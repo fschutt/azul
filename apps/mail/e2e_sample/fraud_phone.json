@@ -333,7 +333,7 @@
       },
       {
         "op": "click",
-        "text": "The account is right"
+        "text": "Bank Account Is Correct"
       },
       {
         "op": "wait_frame"
@@ -411,7 +411,7 @@
       },
       {
         "op": "click",
-        "text": "This is not a fraud"
+        "text": "Not a Fraud"
       },
       {
         "op": "wait_frame"

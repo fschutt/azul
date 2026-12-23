@@ -27,12 +27,12 @@ fn a_sensitivity_is_held_between_0_and_100_and_a_number_that_is_none_is_zero() {
 #[test]
 fn what_a_rule_does_is_said_in_english() {
     let _words = crate::l10n::in_english();
-    assert_eq!(describe(&Action::Label { name: "Invoices".into() }), "Adds the label “Invoices”");
+    assert_eq!(describe(&Action::Label { name: "Invoices".into() }), "Adds label “Invoices”");
     assert_eq!(describe(&Action::Category { name: "promotions".into() }), "Sorts it into Promotions");
     assert_eq!(describe(&Action::Category { name: "my own".into() }), "Sorts it into my own");
     assert_eq!(describe(&Action::Folder { name: "Receipts".into() }), "Suggests filing it in “Receipts”");
-    assert_eq!(describe(&Action::Archive), "Suggests archiving it");
-    assert_eq!(describe(&Action::MarkRead), "Suggests marking it as read");
+    assert_eq!(describe(&Action::Archive), "Suggests archiving");
+    assert_eq!(describe(&Action::MarkRead), "Suggests marking as read");
 }
 
 #[test]

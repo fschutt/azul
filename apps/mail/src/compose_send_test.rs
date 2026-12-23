@@ -103,7 +103,7 @@ fn the_window_names_who_did_not_get_it_and_why() {
     let waiting = [recipient("dan@example.org", Pending, "greylisted")];
     assert_eq!(
         refused_text(&refused, &[], 2),
-        "Not delivered to ben@example.org (550 no such user). Everyone else has it."
+        "Not delivered to ben@example.org (550 no such user). All other recipients have received it."
     );
     assert_eq!(
         refused_text(&refused, &waiting, 2),

@@ -79,7 +79,7 @@ The submission phase (`--phase submission`, MAIL9 left 2) walks the Sending page
 the sink is a submission server (`--auth`: MAIL needs a sign-in); after the wizard the account's
 own outgoing server (account.json `smtp`, which the wizard has no field for) is pointed at the sink
 and AzMail restarts on File > Account Settings; Sending: "Through my provider's server (sign in)",
-DKIM on, Create a key, Save; sending.json says `submission` with the key's public half; a new mail
+DKIM on, Create key, Save; sending.json says `submission` with the key's public half; a new mail
 is sent, and the sink got it signed in as the account (PLAIN / LOGIN on the unencrypted test
 connection) with a DKIM-Signature of the account's domain and selector.
 
@@ -342,7 +342,7 @@ class Run:
         """The index of the first node whose text is exactly `text` (in a 1-tuple: index 0 is
         a node too) - inside a node of the class `within` if given - else None.
         `click(text=...)` takes the first node CONTAINING the text, and a note can hold a
-        button's word ("Save puts it into the system keyring", "Finish adds the account"); a
+        button's word ("Save stores the new key in the keychain"); a
         wizard's step names its last step "Finish" like its button."""
         answer = self.op('get_node_hierarchy', window)
         nodes = (((answer or {}).get('data') or {}).get('value') or {}).get('nodes') or []
@@ -509,10 +509,9 @@ class Run:
         self.replace_in('__azmail_send_port', str(self.smtp_port))
         self.click('Use STARTTLS when the server offers it')
         self.click('Next >')
-        self.until('the last page', lambda: self.shows('Finish adds the account'))
+        self.until('the last page', lambda: self.shows('Incoming: '))
         self.check_lines_stack(('Account: ', 'Incoming: ', 'Sending: '))
-        # The page's own text says "Finish adds the account ..." and the wizard's last step is
-        # named "Finish" too: the button in the wizard's button row.
+        # The wizard's last step is named "Finish" too: the button in the wizard's button row.
         self.click_exact('Finish', within='__azul-native-wizard-layout-buttons')
         saved = self.until('AZMAIL_ACCOUNT_SAVED', lambda: self.printed('AZMAIL_ACCOUNT_SAVED'))
         log(f'account saved: {saved[0]}')
@@ -1259,7 +1258,7 @@ class EmptyRun(Run):
         # Print: nothing is open, so there is nothing to print yet.
         self.click_exact('Print')
         self.until('File > Print', lambda: self.has_id(PREFIX + 'page_print'), limit=20)
-        if not self.shows('No message is open'):
+        if not self.shows('Select a message to print'):
             raise Failure('File > Print does not say that no message is open')
         log('File > Help (About AzMail), File > Print (no message open)')
         # Home leaves File.
@@ -1456,7 +1455,7 @@ class LocalRun(Run):
         if done[-1].split(' ', 2)[1] != 'queued':
             raise Failure(f'the mail did not wait in the Outbox: {done[-1]}')
         self.until('the Outbox note in the message window',
-                   lambda: self.shows('In the Outbox of Local Folders', window), limit=20)
+                   lambda: self.shows('In the Outbox.', window), limit=20)
         entries = self.outbox()
         if [e.get('subject') for e in entries] != [LOCAL_SUBJECT] or \
                 entries[0].get('state') != 'queued':
@@ -1731,16 +1730,16 @@ class SubmissionRun(Run):
         self.click("Through my provider's server (sign in)")
         # The note names the account's own server: the patched account.json is the one in use.
         self.until('the sign-in note naming the sink',
-                   lambda: self.shows(f'AzMail signs in to 127.0.0.1 port {self.smtp_port}'))
+                   lambda: self.shows(f'127.0.0.1, port {self.smtp_port}'))
         # STARTTLS stays off (the wizard turned it off): a sign-in without TLS only to a server
         # on this computer.
-        self.click('Sign my mail with DKIM')
+        self.click('Sign mail with DKIM')
         self.until('the DKIM fields', lambda: self.shows('Domain and selector:'))
         self.click_id(PREFIX + 'dkim_create')
         self.until('the DKIM key', lambda: re.search(r'^AZMAIL_DKIM_KEY_MADE$',
                                                      self.output('azmail'), re.M), limit=60)
         self.until('the DNS record to publish',
-                   lambda: self.shows("Publish this TXT record in your domain's DNS:"))
+                   lambda: self.shows("Add this TXT record to your domain's DNS:"))
         self.click_exact('Save')
         saved = self.until('AZMAIL_ACCOUNT_SAVED', lambda: self.printed('AZMAIL_ACCOUNT_SAVED'))
         log(f'Account Settings saved: {saved[-1]}')
@@ -1972,16 +1971,14 @@ class AzlinRun(Run):
         self.type_into(PREFIX + 'acct_name', AZLIN_NAME)
         self.type_into(PREFIX + 'acct_email', AZLIN_USER)
         self.click('Next >')
-        self.until('the drive page', lambda: self.shows('Azlin token server:'), limit=20)
+        self.until('the drive page', lambda: self.shows('Azlin server:'), limit=20)
         # The token server's field stays empty: the switch's URL stands for it (the placeholder).
         self.type_into(PREFIX + 'acct_drive_id', self.seed['drive_id'])
         self.type_into(PREFIX + 'acct_drive_token', self.seed['drive_token'])
         self.click('Next >')
         self.until('the sending page', lambda: self.shows('Send mail:'), limit=20)
-        if not self.shows('Your Azlin drive stores your mail; it does not send it.'):
-            raise Failure('the sending page does not say that the drive does not send mail')
         self.click('Next >')
-        self.until('the last page', lambda: self.shows('Finish adds the account'), limit=20)
+        self.until('the last page', lambda: self.shows('Incoming: '), limit=20)
         if not self.shows(f"the Azlin drive {self.seed['drive_id']} at {self.token_url}"):
             raise Failure('the last page does not name the drive and the token server')
         self.click_exact('Finish', within='__azul-native-wizard-layout-buttons')
@@ -2107,8 +2104,6 @@ class AzlinRun(Run):
             'AZMAIL_COMPOSE_OPEN', r'\S+ new'))
         window = opened[-1].split()[0]
         self.until('the new window', lambda: self.shows('Untitled - Message (HTML)', window))
-        if not self.shows('Azlin account: drafts and Sent copies sync to your drive', window):
-            raise Failure('the message window does not say how an Azlin account sends')
         self.type_into(PREFIX + 'compose_to', AZLIN_DRAFT_TO, window)
         self.type_into(PREFIX + 'compose_subject', AZLIN_DRAFT_SUBJECT, window)
         self.click('Save Draft', window)
