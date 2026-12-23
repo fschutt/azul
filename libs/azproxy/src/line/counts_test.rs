@@ -131,3 +131,23 @@ fn a_part_has_what_its_sockets_have_and_goes_with_the_last() {
     shares.leave(&two, 50);
     assert!(shares.parts().is_empty());
 }
+
+#[test]
+fn what_cost_nothing_is_given_back_and_a_refusal_says_which_limit_is_full() {
+    let counts = Counts::default();
+    let (narrow, wide) = (Rate::new(2, 60), Rate::new(3, 60));
+    let ask = |now_ms: u64| counts.spend_or_full(&[("wide", 1, Who::Site, wide), ("narrow", 1, address(1), narrow)], now_ms);
+    let back = |now_ms: u64| counts.give_back(&[("wide", Who::Site, wide), ("narrow", address(1), narrow)], now_ms);
+    assert_eq!((ask(0), ask(0), ask(0)), (Ok(()), Ok(()), Err(Full { at: 1, wait_s: 60 })));
+    back(0);
+    assert_eq!((ask(0), ask(0)), (Ok(()), Err(Full { at: 1, wait_s: 60 })));
+    // The window has ended meanwhile, and what was before counts for the part that is still reached.
+    back(60_000);
+    assert_eq!(ask(60_000), Ok(()));
+    assert!(ask(60_000).is_err());
+    // There is never less than nothing.
+    for _ in 0..5 {
+        back(300_000);
+    }
+    assert_eq!((ask(300_000), ask(300_000)), (Ok(()), Ok(())));
+}

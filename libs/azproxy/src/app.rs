@@ -59,7 +59,7 @@ use crate::{
         seat::Place,
         secrets::Missing,
     },
-    rates::{self, At, May},
+    rates::{self, At, Call, May},
     relay::{
         backend::BackendKind,
         service::AppWay,
@@ -768,8 +768,8 @@ pub(crate) fn is_away(shared: &Shared) -> bool {
 }
 
 /// The answer to a visitor while the database of the site does not answer ([`crate::outage`]). Whoever is signed in gets the page of everybody: his own
-/// cannot be made.
-fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, now: u64) -> http::Response {
+/// cannot be made. `may` counts a page that the app has to make of the answers that are kept.
+fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, may: &dyn Fn() -> May, now: u64) -> http::Response {
     let kept = &claim.shared.kept;
     let language = claim.request.header("Accept-Language");
     let head_only = claim.request.method == "HEAD";
@@ -777,6 +777,12 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
         let ask = Ask { cookie: "", ..ask };
         let id = kept::serve::page_of(kept, site, &ask, secure, now)?;
         let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
+        if kept.copy_of(&id, &ask).is_none() {
+            match may() {
+                May::Pass(_) => {}
+                May::Wait(_) => return None,
+            }
+        }
         match kept::serve::first(kept, &own, &id, &ask, wait_of(site), kept.times(now)) {
             Found::Copy { copy, .. } if !copy.parts.no_plain => Some(copy),
             _ => None,
@@ -1135,7 +1141,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         true
     };
     let too_often = |wait: u64| rates::refusal(wait, claim.request.header("Accept-Language"), claim.request.method == "HEAD", now);
-    let ask_limits = |at: At| rates::ask(&claim.shared, &site, at, &claim.request.method, &claim.probe.path, address, now);
+    let ask_limits = |at: At| rates::ask(&claim.shared, &site, at, &Call { method: &claim.request.method, path: &claim.probe.path, address });
     match ask_limits(At::Door) {
         May::Pass(_) => {}
         May::Wait(wait) => return refuse(too_often(wait), wire),
@@ -1143,7 +1149,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
         let cell = RefCell::new(&mut *wire);
         let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
-        return refuse(in_outage(claim, &site, head, private, secure, &sent, now), wire);
+        return refuse(in_outage(claim, &site, head, private, secure, &sent, &|| ask_limits(At::App), now), wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
@@ -1196,9 +1202,10 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             Found::Bytes(_) | Found::Ask => {}
         }
     }
-    if let May::Wait(wait) = may {
-        return refuse(too_often(wait), wire);
-    }
+    let counted = match may {
+        May::Pass(counted) => counted,
+        May::Wait(wait) => return refuse(too_often(wait), wire),
+    };
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(crate::webclient::head_lines(&site).into_iter().map(|(name, value)| (name.to_string(), value)));
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
@@ -1239,6 +1246,10 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
     count(relayed.version.unwrap_or(site.version), relayed.status, way, fault);
     numbers::of_app(claim, address, relayed.status, writer.kind(), relayed.bytes, writer.made_in(), if relayed.refused { numbers::Made::Before } else { numbers::Made::Server });
+    // The runner gives a picture that somebody uploaded without asking the app. Where there is no such file the app says so, and that counts.
+    if site.is_in_a_folder(&claim.request.method, &claim.probe.path) && matches!(relayed.status, 200 | 206 | 304) && !relayed.refused {
+        claim.shared.rates().give_back(&counted);
+    }
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();
     }

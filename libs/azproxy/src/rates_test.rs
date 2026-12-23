@@ -1,6 +1,6 @@
 use azlin_sdt::{
     sitemeta::{self, Mode, Options},
-    sitemeta_run::LimitRule,
+    sitemeta_run::{self, LimitRule},
     Limits as SdtLimits,
 };
 
@@ -8,11 +8,9 @@ use super::*;
 use crate::fixtures::{authored, PROGRAM};
 
 const LOGIN: &str = "/wp-login.php";
-/// The first second of a minute.
-const START: u64 = 1_800_000_000;
 
-fn a_minute(count: u64) -> Option<Rate> {
-    Some(Rate { count, per_seconds: 60 })
+fn a_minute(count: u64) -> Option<sitemeta_run::Rate> {
+    Some(sitemeta_run::Rate { count, per_seconds: 60 })
 }
 
 /// The login of the template: five tries in a minute for an address.
@@ -31,87 +29,85 @@ fn ip(text: &str) -> Option<IpAddr> {
     Some(text.parse().unwrap())
 }
 
-/// The seconds that a try at the login has to wait, 0 when it goes on; a line for the log goes to `log`.
-fn wait_logged(asked: &Asked, rules: &Rules, (method, path): (&str, &str), address: Option<IpAddr>, now: u64, log: &mut Vec<String>) -> u64 {
-    match asked.may(rules, At::Door, method, path, address, now, &mut |line| log.push(line)) {
+/// The seconds that a request at the second `at_s` has to wait, 0 when it goes on; a line for the log goes to `log`.
+fn wait_logged(asked: &Asked, rules: &Rules, (method, path): (&str, &str), address: Option<IpAddr>, at_s: u64, log: &mut Vec<String>) -> u64 {
+    match asked.may(rules, At::Door, &Call { method, path, address }, at_s * 1_000, &mut |line| log.push(line)) {
         May::Pass(_) => 0,
         May::Wait(wait) => wait,
     }
 }
 
-fn wait(asked: &Asked, rules: &Rules, what: (&str, &str), address: Option<IpAddr>, now: u64) -> u64 {
-    wait_logged(asked, rules, what, address, now, &mut Vec::new())
+fn wait(asked: &Asked, rules: &Rules, what: (&str, &str), address: Option<IpAddr>, at_s: u64) -> u64 {
+    wait_logged(asked, rules, what, address, at_s, &mut Vec::new())
 }
 
 #[test]
-fn the_sixth_try_in_a_minute_waits_until_the_minute_is_over() {
+fn the_sixth_try_in_a_minute_waits_and_a_refused_one_makes_the_time_no_longer() {
     let (asked, rules, me) = (Asked::default(), rules(vec![login()]), ip("203.0.113.7"));
     for second in 0..5 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START + second), 0, "try {second}");
+        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, second), 0, "try {second}");
     }
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START + 5), 55);
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START + 59), 1);
-    assert_eq!(wait(&asked, &rules, ("GET", LOGIN), me, START + 59), 0, "to look at the page is no try");
-    assert_eq!(wait(&asked, &rules, ("POST", "/"), me, START + 59), 0, "and another address of the site has no limit");
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip("203.0.113.8"), START + 59), 0, "another visitor has a count of his own");
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START + 60), 0, "a refused try does not make the time longer");
+    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 5), 55);
+    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 59), 1);
+    assert_eq!(wait(&asked, &rules, ("GET", LOGIN), me, 59), 0, "to look at the page is no try");
+    assert_eq!(wait(&asked, &rules, ("POST", "/"), me, 59), 0, "and another address of the site has no limit");
+    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip("203.0.113.8"), 59), 0, "another visitor has a count of his own");
+    // The window slides: at the border nobody gets five more.
+    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 60), 12);
+    assert_eq!((wait(&asked, &rules, ("POST", LOGIN), me, 72), wait(&asked, &rules, ("POST", LOGIN), me, 73) > 0), (0, true));
+    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 200), 0);
 }
 
 /// The app opens the same page for each of them.
 #[test]
-fn another_spelling_of_the_login_is_the_login() {
-    let rules = rules(vec![login()]);
-    for path in ["//wp-login.php", "/./wp-login.php", "/x/../wp-login.php", "/wp-login.php/", "/wp-login.php/x", "/wp-login.php/x.css"] {
+fn another_spelling_of_a_limited_path_is_that_path() {
+    let front = LimitRule { pattern: "/login".to_string(), ..login() };
+    let rules = rules(vec![login(), front]);
+    let spelled = ["//wp-login.php", "/./wp-login.php", "/x/../wp-login.php", "/wp-login.php/", "/wp-login.php/x", "/wp-login.php/x.css"].map(|path| (LOGIN, path));
+    for (first, path) in spelled.into_iter().chain(["/login/", "/index.php/login", "/index.php//login/", "/INDEX.PHP/login"].map(|path| ("/login", path))) {
         let (asked, me) = (Asked::default(), ip("203.0.113.7"));
         for _ in 0..5 {
-            assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START), 0);
+            assert_eq!(wait(&asked, &rules, ("POST", first), me, 0), 0);
         }
-        assert_eq!(wait(&asked, &rules, ("POST", path), me, START), 60, "{path}");
+        assert_eq!(wait(&asked, &rules, ("POST", path), me, 0), 60, "{path}");
     }
+    assert!(rules.limits(At::Door, "POST", "/index.php/news/login").is_empty() && rules.limits(At::Door, "POST", "/loginx").is_empty());
 }
 
 #[test]
 fn an_ipv6_visitor_is_his_network_and_the_unknown_ones_are_one() {
     let (asked, rules) = (Asked::default(), rules(vec![login()]));
+    let try_from = |address: Option<IpAddr>| wait(&asked, &rules, ("POST", LOGIN), address, 0);
     for last in 1..=5 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip(&format!("2001:db8:1:2::{last}")), START), 0);
+        assert_eq!(try_from(ip(&format!("2001:db8:1:2::{last}"))), 0);
     }
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip("2001:db8:1:2:ffff::9"), START), 60, "the same /64");
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip("2001:db8:1:3::1"), START), 0, "the next /64");
+    assert_eq!(try_from(ip("2001:db8:1:2:ffff::9")), 60, "the same /64");
+    // A line at home has many /64. All of its /48 get what four addresses get.
+    let passed = (0..100).filter(|number| try_from(ip(&format!("2001:db8:1:{:x}::1", 16 + number))) == 0).count();
+    assert_eq!(passed, 15);
+    assert_eq!(try_from(ip("2001:db8:2::1")), 0, "the next /48");
     for _ in 0..5 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip("192.0.2.4"), START), 0);
+        assert_eq!(try_from(ip("192.0.2.4")), 0);
     }
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip("::ffff:192.0.2.4"), START), 60, "an IPv4 address in the form of IPv6");
+    assert_eq!(try_from(ip("::ffff:192.0.2.4")), 60, "an IPv4 address in the form of IPv6");
     for _ in 0..5 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), None, START), 0);
+        assert_eq!(try_from(None), 0);
     }
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), None, START), 60);
+    assert_eq!(try_from(None), 60);
 }
 
-/// More addresses than there are places: who was counted stays counted, and a new one is counted too.
+/// More addresses than there are places: who was counted stays counted, and the new ones have a limit too.
 #[test]
 fn nobody_pushes_a_count_out() {
     let (asked, rules, me) = (Asked::default(), rules(vec![login()]), ip("203.0.113.7"));
     for _ in 0..5 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START), 0);
+        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 0), 0);
     }
-    let other = |number: usize| Some(IpAddr::from(u32::try_from(number).unwrap().to_be_bytes()));
-    for number in 0..MOST_ADDRESSES + 100 {
-        let _ = wait(&asked, &rules, ("POST", LOGIN), other(number), START + 1);
-    }
-    let sizes = |asked: &Asked| {
-        let counts = asked.counts.lock().unwrap();
-        (counts.addresses.len(), counts.shared.len())
-    };
-    assert_eq!(sizes(&asked), (MOST_ADDRESSES, SHARED_PLACES));
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START + 2), 58, "his count is still there");
-    let late = other(MOST_ADDRESSES + 5_000);
-    let refused = (0..6).filter(|_| wait(&asked, &rules, ("POST", LOGIN), late, START + 2) > 0).count();
-    assert!(refused >= 1, "an address without a place of its own has a limit as well");
-    assert_eq!(sizes(&asked), (MOST_ADDRESSES, SHARED_PLACES), "and there are never more");
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), other(1), START + 61), 0);
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), late, START + 62), 0);
-    assert!(sizes(&asked).0 < 10, "the places whose time is over are free again: {:?}", sizes(&asked));
+    let other = |number: u32| Some(IpAddr::from((0x0a00_0000 + number).to_be_bytes()));
+    let passed = (0..40_000).filter(|number| wait(&asked, &rules, ("POST", LOGIN), other(*number), 1) == 0).count();
+    assert!((30_000..33_000).contains(&passed), "{passed}: the ones who found no place share one count");
+    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 2), 58, "his count is still there");
+    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), other(39_999), 200), 0, "a time that is over makes room");
 }
 
 #[test]
@@ -119,81 +115,62 @@ fn a_limit_for_the_site_counts_all_visitors_together() {
     let rule = LimitRule { per_site: a_minute(3), ..login() };
     let (asked, rules) = (Asked::default(), rules(vec![rule]));
     for last in 1..=3 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip(&format!("192.0.2.{last}")), START), 0);
+        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), ip(&format!("192.0.2.{last}")), 0), 0);
     }
     let mut log = Vec::new();
-    assert_eq!(wait_logged(&asked, &rules, ("POST", LOGIN), ip("192.0.2.9"), START + 10, &mut log), 50);
-    assert_eq!(log, ["limits: all visitors together asked for POST /wp-login.php more than 3 times a minute: 429 until that time is over"]);
+    assert_eq!(wait_logged(&asked, &rules, ("POST", LOGIN), ip("192.0.2.9"), 10, &mut log), 50);
+    assert_eq!(log, ["limits: the site is over POST /wp-login.php, 3 in 60 s for all visitors: 429"]);
 }
 
-/// Two rules about one path: both count, the longer wait is the answer, and a request that one of them refuses is counted by neither.
+/// Two rules about one path: both count, and a request that one of them refuses is counted by neither. A rule that is there twice counts once.
 #[test]
 fn every_rule_about_a_path_counts() {
-    let all = LimitRule { pattern: "/*".to_string(), method: None, per_address: Some(Rate { count: 7, per_seconds: 3_600 }), per_site: None, app_only: false };
-    let (asked, rules, me) = (Asked::default(), rules(vec![login(), all]), ip("203.0.113.7"));
+    let all = LimitRule { pattern: "/*".to_string(), method: None, per_address: Some(sitemeta_run::Rate { count: 7, per_seconds: 3_600 }), per_site: None, app_only: false };
+    let (asked, rules, me) = (Asked::default(), rules(vec![login(), all, login()]), ip("203.0.113.7"));
     for _ in 0..5 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START), 0);
+        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 0), 0);
     }
     for _ in 0..9 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START), 60);
+        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, 0), 60);
     }
-    assert_eq!((wait(&asked, &rules, ("GET", "/a"), me, START), wait(&asked, &rules, ("GET", "/b"), me, START)), (0, 0), "five of seven were counted");
-    assert_eq!(wait(&asked, &rules, ("GET", "/c"), me, START), 3_600);
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START), 3_600);
+    assert_eq!((wait(&asked, &rules, ("GET", "/a"), me, 0), wait(&asked, &rules, ("HEAD", "/b"), me, 0)), (0, 0), "five of seven were counted");
+    assert_eq!(wait(&asked, &rules, ("GET", "/c"), me, 0), 3_600);
 }
 
 #[test]
 fn a_request_that_cost_nothing_is_taken_out_again() {
     let rule = LimitRule { pattern: "/*".to_string(), method: None, per_address: a_minute(2), per_site: a_minute(100), app_only: true };
-    let (asked, rules, me) = (Asked::default(), rules(vec![rule]), ip("203.0.113.7"));
-    let may = |at: At, now: u64| asked.may(&rules, at, "GET", "/a", me, now, &mut |_| {});
+    let (asked, rules) = (Asked::default(), rules(vec![rule]));
+    let may = |at: At| asked.may(&rules, at, &Call { method: "GET", path: "/a", address: ip("203.0.113.7") }, asked.now_ms(), &mut |_| {});
     for _ in 0..10 {
-        let May::Pass(counted) = may(At::App, START) else { panic!("it is under the limit") };
+        let May::Pass(counted) = may(At::App) else { panic!("it is under the limit") };
         asked.give_back(&counted);
     }
-    assert_eq!(may(At::Door, START), May::Pass(Counted::default()), "a limit of the app is not asked at the door");
-    let May::Pass(before) = may(At::App, START) else { panic!("it is under the limit") };
-    assert!(matches!(may(At::App, START), May::Pass(_)));
-    assert_eq!(may(At::App, START), May::Wait(60));
-    assert!(matches!((may(At::App, START + 60), may(At::App, START + 60)), (May::Pass(_), May::Pass(_))));
-    asked.give_back(&before);
-    assert_eq!(may(At::App, START + 61), May::Wait(59), "one of the minute before takes nothing from this one");
+    assert_eq!(may(At::Door), May::Pass(Counted::default()), "a limit of the app is not asked at the door");
+    assert!(matches!((may(At::App), may(At::App)), (May::Pass(_), May::Pass(_))));
+    assert!(matches!(may(At::App), May::Wait(_)));
 }
 
 #[test]
 fn the_log_names_an_address_once_a_minute_and_not_every_address() {
     let (asked, rules, me) = (Asked::default(), rules(vec![login()]), ip("203.0.113.7"));
     let mut log = Vec::new();
-    for second in 0..120 {
-        let _ = wait_logged(&asked, &rules, ("POST", LOGIN), me, START + second / 2, &mut log);
-        let _ = wait_logged(&asked, &rules, ("POST", LOGIN), me, START + second / 2, &mut log);
+    for second in 0..60 {
+        let _ = wait_logged(&asked, &rules, ("POST", LOGIN), me, second, &mut log);
     }
-    assert_eq!(log, ["limits: 203.0.113.7 asked for POST /wp-login.php more than 5 times a minute: 429 until that time is over"]);
-    for _ in 0..6 {
-        let _ = wait_logged(&asked, &rules, ("POST", LOGIN), me, START + 70, &mut log);
-    }
-    assert_eq!(log.len(), 2, "and again a minute later");
+    assert_eq!(log, ["limits: 203.0.113.7 is over POST /wp-login.php, 5 in 60 s for one address: 429"]);
     for number in 0..1_000_u32 {
         for _ in 0..6 {
-            let _ = wait_logged(&asked, &rules, ("POST", LOGIN), Some(IpAddr::from((0x0a00_0000 + number).to_be_bytes())), START + 121, &mut log);
+            let _ = wait_logged(&asked, &rules, ("POST", LOGIN), Some(IpAddr::from((0x0a00_0000 + number).to_be_bytes())), 300, &mut log);
         }
     }
-    assert_eq!(log.len(), 2 + MOST_LINES as usize);
-}
-
-/// The clock of a server may be set back; nobody is shut out for as long as that was.
-#[test]
-fn a_count_from_the_future_is_over() {
-    let (asked, rules, me) = (Asked::default(), rules(vec![login()]), ip("203.0.113.7"));
-    for _ in 0..5 {
-        assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START + 86_400), 0);
-    }
-    assert_eq!(wait(&asked, &rules, ("POST", LOGIN), me, START), 0);
+    assert_eq!(log.len() as u64, 1 + MOST_LINES + 1);
+    assert!(log.last().is_some_and(|line| line.contains("not named one by one")), "{log:?}");
 }
 
 #[test]
 fn the_page_of_a_refusal_speaks_the_language_of_the_visitor() {
-    let answer = |language: Option<&str>, head_only: bool| refusal(42, language, head_only, START);
+    let answer = |language: Option<&str>, head_only: bool| refusal(42, language, head_only, 1_800_000_000);
     let text = |response: &http::Response| match &response.body {
         http::Body::Bytes(bytes) => String::from_utf8_lossy(bytes).to_string(),
         http::Body::None | http::Body::Memory { .. } | http::Body::File { .. } => String::new(),

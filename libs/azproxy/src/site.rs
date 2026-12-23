@@ -639,7 +639,7 @@ impl Site {
         self.rules.as_ref().map_or(&[], |rules| rules.always())
     }
 
-    /// The rules of the version, for its limits; `None` for a version that has none.
+    /// The rules of the version, for its limits; `None` for one that came without an `azproxy.json`.
     #[must_use]
     pub fn rules(&self) -> Option<&Arc<Rules>> {
         self.rules.as_ref()
@@ -662,6 +662,13 @@ impl Site {
             return request_path.strip_prefix('/') == Some(file.path.as_str());
         }
         !azrun::forward::runs_as_code(&file.path) && meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix))
+    }
+
+    /// Whether a request is for a file of a folder that the app writes to (uploads): the runner looks for it there before it asks the app.
+    #[must_use]
+    pub fn is_in_a_folder(&self, method: &str, request_path: &str) -> bool {
+        let route = |meta: &Arc<SiteMeta>| meta.routes.statics.iter().filter(|route| request_path.starts_with(&route.prefix)).max_by_key(|route| route.prefix.len()).map(|route| route.from != Source::Tree);
+        matches!(method, "GET" | "HEAD") && !azrun::forward::runs_as_code(request_path) && self.meta.as_ref().and_then(route).unwrap_or(false)
     }
 
     /// What a browser may keep of this version; `None` for a site that has nothing for it.

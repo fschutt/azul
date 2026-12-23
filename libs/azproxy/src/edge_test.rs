@@ -172,15 +172,15 @@ fn a_path_with_a_limit_at_the_door_is_counted_and_one_for_the_app_is_not() {
     let rule = |pattern: &str, method: Option<&str>, app_only: bool| LimitRule {
         pattern: pattern.to_string(),
         method: method.map(str::to_string),
-        per_address: Some(Rate { count: 5, per_seconds: 60 }),
+        per_address: Some(azlin_sdt::sitemeta_run::Rate { count: 5, per_seconds: 60 }),
         per_site: None,
         app_only,
     };
     meta.limits = vec![rule("/wp-login.php", Some("POST"), false), rule("/*", None, true)];
     let app = Rules::of(&meta);
     assert!(app.has_door_limits() && !app.is_counted("GET", "/wp-login.php") && !app.is_counted("GET", "/a") && app.is_counted("POST", "/wp-login.php"));
-    assert_eq!(app.limits(At::App, "GET", "/a").iter().map(|limit| limit.name()).collect::<Vec<_>>(), ["/* (the app)"]);
-    assert_eq!(app.limits(At::Door, "POST", "/wp-login.php/x").iter().map(|limit| limit.name()).collect::<Vec<_>>(), ["POST /wp-login.php"]);
+    assert_eq!(app.limits(At::App, "GET", "/a").iter().filter_map(|limit| Some(limit.per_address.as_ref()?.name.clone())).collect::<Vec<_>>(), ["/* (the app), 5 in 60 s for one address"]);
+    assert_eq!(app.limits(At::Door, "POST", "/wp-login.php/x").iter().filter_map(|limit| Some(limit.per_address.as_ref()?.name.clone())).collect::<Vec<_>>(), ["POST /wp-login.php, 5 in 60 s for one address"]);
     meta.limits.push(rule("/downloads/*", Some("GET"), false));
     let downloads = Rules::of(&meta);
     for path in ["/downloads/a.zip", "/%64ownloads/a.zip", "//downloads/a.zip", "/x/../downloads/a.zip", "/downloads", "/bad%zz"] {

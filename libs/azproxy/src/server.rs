@@ -40,7 +40,7 @@ use crate::{
     limits::Limits,
     peers::hub::Hub,
     proxy_protocol::{self, Trusted},
-    rates::{self, At, May},
+    rates::{self, At, Call, May},
     rollout::{self, Chosen, Picture, Visit},
     site::Site,
     sites::{Route, Sites},
@@ -968,7 +968,15 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
         crate::visitor::front::Guard::Private => true,
         crate::visitor::front::Guard::Refused(response) => return (*response, None),
     };
+    let too_often = |site: Option<&Site>| match site.map(|site| rates::ask(shared, site, At::Door, &Call { method: request.method.word(), path: &request.path, address: visit.address })) {
+        Some(May::Wait(wait)) => Some(rates::refusal(wait, visit.extras.accept_language.as_deref(), request.method == http::Method::Head, now)),
+        Some(May::Pass(_)) | None => None,
+    };
     if let Some((mut response, site)) = crate::webclient::answer(shared, request, visit, now) {
+        // A file of the version that the browser names is one of the site.
+        if let Some(refusal) = site.as_deref().filter(|_| !crate::webclient::is_own(&request.path)).and_then(|site| too_often(Some(site))) {
+            return (refusal, site);
+        }
         if private {
             http::make_personal(&mut response);
         }
@@ -984,9 +992,8 @@ fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now:
     match rollout::choose(shared, request, visit, now) {
         Chosen::Answer(response) => (response, None),
         Chosen::Serve { site, cookies, between, unreleased } => {
-            match site.as_deref().map(|site| rates::ask(shared, site, At::Door, request.method.word(), &request.path, visit.address, now)) {
-                Some(May::Wait(wait)) => return (rates::refusal(wait, visit.extras.accept_language.as_deref(), request.method == http::Method::Head, now), site),
-                Some(May::Pass(_)) | None => {}
+            if let Some(refusal) = too_often(site.as_deref()) {
+                return (refusal, site);
             }
             let mut response = if site.is_none() && unreleased && request.method != http::Method::Options { http::no_release(request, now) } else { http::respond(site.as_deref(), request, now) };
             let mut site = site;

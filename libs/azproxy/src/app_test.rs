@@ -1339,7 +1339,10 @@ fn the_sixth_login_in_a_minute_is_a_429_and_the_app_never_hears_of_it() {
         let asked = fake.seen().len();
         for path in ["/wp-login.php", "/wp-login.php?x=1", "//wp-login.php", "/%77p-login.php", "/wp-login.php/x", "/a/../wp-login.php"] {
             let answer = ask(&plain("POST", path));
-            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("\r\nRetry-After: 60\r\n") && answer.contains("no-store") && answer.contains("in 60 Sekunden"), "{path}: {answer}");
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("no-store") && answer.contains("Zu viele Anfragen"), "{path}: {answer}");
+            // The minute began with the server, a moment ago.
+            let wait: u64 = answer.split("\r\nRetry-After: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+            assert!((20..=60).contains(&wait), "{wait}");
         }
         assert_eq!(fake.seen().len(), asked, "{:?}", fake.seen());
         assert!(ask(&plain("GET", "/wp-login.php")).starts_with("HTTP/1.1 200"), "the page with the form is no try");
@@ -1359,7 +1362,7 @@ fn a_limit_of_the_app_leaves_the_kept_pages_alone() {
         assert!(ask(&plain("GET", "/page/b")).ends_with("page 2"));
         for (method, path) in [("GET", "/page/c"), ("POST", "/page/a"), ("GET", "/other")] {
             let answer = ask(&plain(method, path));
-            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("\r\nRetry-After: 60\r\n"), "{method} {path}: {answer}");
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("\r\nRetry-After: "), "{method} {path}: {answer}");
         }
         assert!(ask(&plain("GET", "/page/a")).ends_with("page 1") && ask(&plain("GET", "/static/a.css")).ends_with("body{}"));
         assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
@@ -1381,5 +1384,40 @@ fn a_limit_at_the_door_counts_files_and_kept_pages() {
             assert!(ask(&plain("HEAD", path)).starts_with("HTTP/1.1 429"), "{path}");
         }
         assert!(ask(&plain("GET", "/other")).starts_with("HTTP/1.1 200"));
+    });
+}
+
+/// Without its database the app makes a page of the answers that are kept: that is a request to the app like any other.
+#[test]
+fn a_limit_of_the_app_holds_while_its_database_is_away() {
+    let dir = TempDir::new("app-limit-outage");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"1/min\"\n", wasix_text());
+    let shared = Shared::new(Some(version_of(&dir, 1, &text)));
+    assert!(shared.kept.set_down(true).is_some());
+    with_server(&dir, shared, |ask, fake| {
+        assert!(ask(&plain("GET", "/page/html/1")).contains("<p>page 1</p>"));
+        assert!(ask(&plain("GET", "/page/html/2")).starts_with("HTTP/1.1 503"));
+        assert!(ask(&plain("GET", "/page/html/1")).contains("<p>page 1</p>"), "what is there costs the app nothing");
+        assert_eq!(fake.seen().len(), 1, "{:?}", fake.seen());
+    });
+}
+
+/// The runner gives a picture that somebody uploaded without asking the app: a gallery has more of them than an app has requests in a minute.
+#[test]
+fn a_file_of_a_folder_is_no_request_to_the_app() {
+    let dir = TempDir::new("app-limit-folder");
+    let folder = "[[routes.static]]\nprefix = \"/uploads/\"\nfrom = \"mount:uploads\"\n\n[run]\n";
+    let text = format!(
+        "{}\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 64\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"2/min\"\n",
+        wasix_text().replacen("[run]\n", folder, 1)
+    );
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, _| {
+        for number in 0..6 {
+            assert!(ask(&plain("GET", &format!("/uploads/{number}.png"))).starts_with("HTTP/1.1 200"), "{number}");
+        }
+        for (method, path) in [("POST", "/uploads/1.png"), ("GET", "/uploads/a.php")] {
+            assert!(ask(&plain(method, path)).starts_with("HTTP/1.1 200"), "{method} {path}");
+        }
+        assert!(ask(&plain("GET", "/other")).starts_with("HTTP/1.1 429"));
     });
 }
