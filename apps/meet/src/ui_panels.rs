@@ -112,6 +112,13 @@ fn person_row(view: &CallView, person: &PersonView, data: &RefAny) -> Dom {
     } else if person.speaking {
         row.add_child(sign("graphic_eq", "azmeet-badge-speaking", &format!("color: {};", STAGE_GROUND.accent)));
     }
+    if !person.me {
+        let name = t_args("azmeet-report", &[("name", Arg::from(ui::person_name(&person.name)))]);
+        let who = call_ui::Reported { name: person.name.clone(), code: person.code.clone().unwrap_or_default() };
+        let about = RefAny::new(About { app: data.clone(), what: who });
+        let id = AzString::from(format!("{}{}", ids::REPORT_PREFIX, ui::id_of(&person.name)).as_str());
+        row.add_child(icon_button(&STAGE_GROUND, QUIET, id, "flag", &name, &about, call_ui::on_report));
+    }
     if let Some(key) = person.key.filter(|_| !person.me) {
         let pinned = view.call.pinned == Some(key);
         let name = t_args(if pinned { "azmeet-unpin" } else { "azmeet-pin" }, &[("name", Arg::from(ui::person_name(&person.name)))]);
