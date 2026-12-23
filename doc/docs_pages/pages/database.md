@@ -60,7 +60,7 @@ azproxy relay check --site shop.example.org --network main
 
 - `azl.sql(handle, values)`: resolves with `columns`, `rows` and `objects()`. A large whole number comes as text.
 - An error has a `code`, such as `AZ_DENIED_HANDLE` for a statement that is not approved.
-- Databases: Add database, Bind site, Check, Statements, Audit, Change password, Remove database.
+- Databases: Add database, Bind site, Check, Statements, Audit, Change password, Unbind, Remove database. Unbind takes the database away from one site on all its servers; the database stays at its provider.
 - `azproxy relay settings --site HOST` shows the caps of a site, for example the statements in ten seconds and the rows of an answer. See [Limits](/pages/proxy/docs/limits).
 
 ## Limits

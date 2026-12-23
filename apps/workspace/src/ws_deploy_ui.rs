@@ -186,7 +186,7 @@ fn foot(app: &RefAny, page: &str, buttons: Vec<Dom>) -> Dom {
 
 /// The command lines of a sheet, under its choices.
 fn command_lines(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &DeploySheet) -> Vec<Dom> {
-    commands(st, model, f, sheet).iter().enumerate().map(|(i, line)| ws_cli::command(app, &format!("workspace-deploy-command-{i}"), line)).collect()
+    commands(st, model, f, sheet).iter().enumerate().filter_map(|(i, line)| ws_cli::command(app, &format!("workspace-deploy-command-{i}"), line)).collect()
 }
 
 /// The names of the networks that serve a page, as one text.

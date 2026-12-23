@@ -12,7 +12,7 @@ fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Request {
 }
 
 fn visit() -> Visit<'static> {
-    Visit { site: "blog.test", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 1024 * 1024, wait: Duration::from_secs(30), add_headers: &[], error_page: None, ahead: None }
+    Visit { site: "blog.test", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 1024 * 1024, wait: Duration::from_secs(30), add_headers: &[], error_page: None, ahead: None, patient: false }
 }
 
 /// Relays a request and returns the status, the head, the body and the report.

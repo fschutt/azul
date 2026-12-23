@@ -1198,7 +1198,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "names-cloudflare-conflict" | "names-cloudflare-done" => {
             cloudflare_page(ws);
-            ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+            let owner = crate::ws_cloudflare::KeyFor { domain: CASE_CONNECT.to_string(), company: crate::ws_cloudflare::Company::Cloudflare };
+            ws.drafts.cf_token = crate::ws_cloudflare::PastedKey::typed(&owner, SAMPLE_CF_TOKEN);
             press(ws, Act::CfCheck(CASE_CONNECT.to_string()));
             press(ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: name == "names-cloudflare-done" });
         }
@@ -1427,6 +1428,8 @@ pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
         "install-card" | "install-open" => {
             m.apps.clear();
             m.ws.updates_ready = 0;
+            // a computer that can fetch: a build without the update key offers no install
+            m.updates = azul_appkit::azlin_config::AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true, "manifest_url": "https://example.org/updates.json"}}"#).0.updates;
             if name == "install-open" {
                 crate::wizard::open(m);
             }

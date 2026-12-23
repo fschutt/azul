@@ -15,11 +15,9 @@ use azul_core::{
     dom::{DomId, DomNodeId, NodeId, OptionDomNodeId},
     events::{EventType, ProcessEventResult, SyntheticEvent},
     geom::LogicalPosition,
-    styled_dom::NodeHierarchyItem,
+    styled_dom::{DragState, NodeHierarchyItem},
     window::{OptionVirtualKeyCode, VirtualKeyCode, WindowPosition},
 };
-use azul_css::dynamic_selector::PseudoStateType;
-use azul_layout::window::LayoutWindow;
 
 use super::Runner;
 
@@ -156,7 +154,7 @@ impl Runner {
                 DragActivation::Node { dom_id, node_id } => {
                     let manager = &mut self.layout_window.gesture_drag_manager;
                     manager.activate_node_drag(dom_id, node_id, azul_core::drag::DragData::new(), None);
-                    result = result.max(self.raise_dragging_state());
+                    result = result.max(self.layout_window.raise_dragging_state());
                 }
                 DragActivation::Window => {
                     self.layout_window
@@ -200,41 +198,17 @@ impl Runner {
                 _ => false,
             });
         if cancelled || events.iter().any(|e| e.event_type == EventType::DragEnd) {
-            result = result.max(self.end_drag());
+            result = result.max(self.layout_window.end_drag());
         }
         result
     }
 
-    /// `:dragging` on the dragged node (the dll's `SystemChange::InitDragVisualState`).
-    fn raise_dragging_state(&mut self) -> ProcessEventResult {
-        let Some((dom_id, node_id)) = self
-            .layout_window
-            .gesture_drag_manager
-            .get_drag_context()
-            .and_then(|ctx| ctx.as_node_drag())
-            .map(|d| (d.dom_id, d.node_id))
-        else {
-            return ProcessEventResult::ShouldReRenderCurrentWindow;
-        };
-        set_state(&mut self.layout_window, dom_id, node_id, DragState::Dragging, true);
-        if recascade_for_a_drag_state(&mut self.layout_window, dom_id, PseudoStateType::Dragging) {
-            self.layout_window.regenerate_display_list_for_dom(dom_id);
-        }
-        ProcessEventResult::ShouldReRenderCurrentWindow
-    }
-
     /// `:drag-over` on a drop target (the dll's `SystemChange::SetDragOverState`).
     fn set_drag_over(&mut self, target: DomNodeId, active: bool) -> ProcessEventResult {
-        let Some(node_id) = target.node.into_crate_internal() else {
-            return ProcessEventResult::DoNothing;
-        };
-        if !set_state(&mut self.layout_window, target.dom, node_id, DragState::DragOver, active) {
-            return ProcessEventResult::DoNothing;
+        match target.node.into_crate_internal() {
+            Some(node) => self.layout_window.change_drag_state(target.dom, node, DragState::DragOver, active),
+            None => ProcessEventResult::DoNothing,
         }
-        if recascade_for_a_drag_state(&mut self.layout_window, target.dom, PseudoStateType::DragOver) {
-            self.layout_window.regenerate_display_list_for_dom(target.dom);
-        }
-        ProcessEventResult::ShouldReRenderCurrentWindow
     }
 
     /// The drop target of a node drag moves to `target` (the dll's `SystemChange::UpdateDropTarget`).
@@ -249,85 +223,4 @@ impl Runner {
             node_drag.current_drop_target = OptionDomNodeId::Some(target);
         }
     }
-
-    /// Ends the drag: `:dragging` and `:drag-over` go, what followed the pointer is painted where layout put it, and the gesture
-    /// manager lets the drag go (the dll's `SystemChange::DeactivateDrag`).
-    fn end_drag(&mut self) -> ProcessEventResult {
-        let (dragged, over) = match self
-            .layout_window
-            .gesture_drag_manager
-            .get_drag_context()
-            .and_then(|ctx| ctx.as_node_drag())
-        {
-            Some(d) => (
-                Some((d.dom_id, d.node_id)),
-                match d.current_drop_target {
-                    OptionDomNodeId::Some(t) => t.node.into_crate_internal().map(|n| (t.dom, n)),
-                    OptionDomNodeId::None => None,
-                },
-            ),
-            None => (None, None),
-        };
-        if let Some((dom_id, node_id)) = dragged {
-            set_state(&mut self.layout_window, dom_id, node_id, DragState::Dragging, false);
-        }
-        if let Some((dom_id, node_id)) = over {
-            set_state(&mut self.layout_window, dom_id, node_id, DragState::DragOver, false);
-        }
-        if let Some((dom_id, _)) = dragged {
-            if recascade_for_a_drag_state(&mut self.layout_window, dom_id, PseudoStateType::Dragging) {
-                self.layout_window.regenerate_display_list_for_dom(dom_id);
-            }
-        }
-        if let Some((dom_id, _)) = over {
-            if recascade_for_a_drag_state(&mut self.layout_window, dom_id, PseudoStateType::DragOver) {
-                self.layout_window.regenerate_display_list_for_dom(dom_id);
-            }
-        }
-        self.layout_window.end_drag_visual();
-        let manager = &mut self.layout_window.gesture_drag_manager;
-        if manager.is_dragging() {
-            manager.end_drag();
-        }
-        ProcessEventResult::ShouldReRenderCurrentWindow
-    }
-}
-
-/// The two pseudo-states a drag writes.
-#[derive(Clone, Copy)]
-enum DragState {
-    Dragging,
-    DragOver,
-}
-
-/// Writes a drag state of a node; whether the node was there.
-fn set_state(lw: &mut LayoutWindow, dom_id: DomId, node_id: NodeId, which: DragState, on: bool) -> bool {
-    let Some(layout_result) = lw.layout_results.get_mut(&dom_id) else {
-        return false;
-    };
-    let mut styled_nodes = layout_result.styled_dom.styled_nodes.as_container_mut();
-    let Some(styled_node) = styled_nodes.get_mut(node_id) else {
-        return false;
-    };
-    match which {
-        DragState::Dragging => styled_node.styled_node_state.dragging = on,
-        DragState::DragOver => styled_node.styled_node_state.drag_over = on,
-    }
-    true
-}
-
-/// Cascades the sheet again when a drag state changes and a rule has it left of its subject (`left_state_mask`); whether it ran
-/// (the dll's `recascade_for_a_drag_state`).
-fn recascade_for_a_drag_state(lw: &mut LayoutWindow, dom_id: DomId, state: PseudoStateType) -> bool {
-    let Some(layout_result) = lw.layout_results.get_mut(&dom_id) else {
-        return false;
-    };
-    let cache = layout_result.styled_dom.get_css_property_cache();
-    // One bit per state, as `azul_core::style::state_bit` numbers them.
-    if cache.left_state_mask & (1_u32 << (state as u32)) == 0 {
-        return false;
-    }
-    let css = cache.retained_author_css.clone();
-    layout_result.styled_dom.restyle(css);
-    true
 }

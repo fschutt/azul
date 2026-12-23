@@ -13,7 +13,7 @@ use azworkspace_core::{
     admin_model::Workspace,
     databases::{read_secret_name, valid_site_host, Database, DbAccess},
     databases_backend::{
-        AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbHealth, StatementRow, DEFAULT_AUDIT_LIMIT,
+        AuditEntry, AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow,
     },
     pages::PagesCtx,
     stalwart_plan::Secret,
@@ -31,6 +31,8 @@ pub(crate) enum DatabaseSheet {
     Remove { id: String },
     /// Binds a database to a page site (host, alias, access).
     Bind { id: String },
+    /// The question before a page loses its database.
+    Unbind { id: String, host: String, alias: String },
     /// Sets or rotates a database secret on a bound site (value sent via stdin, wiped immediately).
     RotateSecret { id: String },
     /// Lists SQL relay statements for a site, with Approve and Disable actions.
@@ -54,6 +56,12 @@ pub(crate) enum DatabasesAct {
     Enter,
     /// Submits the Bind sheet.
     Bind,
+    /// "Unbind" of the question.
+    Unbind { id: String, host: String, alias: String },
+    /// Shows the entries of the log with this result, or all.
+    AuditResult(LogOf),
+    /// Shows the entries of the log since then.
+    AuditSince(LogSince),
     /// Selects read-only or read-write access in the Bind sheet.
     Access(DbAccess),
     /// Picks a host chip in the Bind or Rotate Secret sheet.
@@ -91,6 +99,8 @@ pub(crate) enum DatabaseField {
     BindHost,
     /// Relay alias (e.g. `main`) for binding.
     BindAlias,
+    /// What an entry of the log has to hold to be shown: a statement, an action, a reason.
+    AuditFilter,
 }
 
 /// What the forms of the databases screen hold. Never serialized.
@@ -102,6 +112,7 @@ pub(crate) struct DatabasesDrafts {
     pub(crate) secret_value: Secret,
     pub(crate) bind_host: String,
     pub(crate) bind_alias: String,
+    pub(crate) audit_filter: String,
 }
 
 impl Default for DatabasesDrafts {
@@ -113,6 +124,7 @@ impl Default for DatabasesDrafts {
             secret_value: Secret::new(""),
             bind_host: String::new(),
             bind_alias: String::new(),
+            audit_filter: String::new(),
         }
     }
 }
@@ -127,6 +139,7 @@ impl DatabasesDrafts {
             DatabaseField::SecretValue => self.secret_value.expose(),
             DatabaseField::BindHost => &self.bind_host,
             DatabaseField::BindAlias => &self.bind_alias,
+            DatabaseField::AuditFilter => &self.audit_filter,
         }
     }
 
@@ -138,6 +151,7 @@ impl DatabasesDrafts {
             DatabaseField::SecretValue => self.secret_value = Secret::new(text),
             DatabaseField::BindHost => self.bind_host = text.to_string(),
             DatabaseField::BindAlias => self.bind_alias = text.to_string(),
+            DatabaseField::AuditFilter => self.audit_filter = text.to_string(),
         }
     }
 
@@ -148,6 +162,7 @@ impl DatabasesDrafts {
         self.secret_value = Secret::new("");
         self.bind_host.clear();
         self.bind_alias.clear();
+        self.audit_filter.clear();
     }
 }
 
@@ -160,10 +175,76 @@ pub(crate) struct DatabasesUi {
     pub(crate) statements: BTreeMap<String, Vec<StatementRow>>,
     pub(crate) audit: BTreeMap<String, AuditSummary>,
     pub(crate) audit_verify: BTreeMap<String, AuditVerify>,
+    /// The entries of the log that are shown.
+    pub(crate) audit_result: LogOf,
+    pub(crate) audit_since: LogSince,
     pub(crate) exported: Option<(AuditFormat, String)>,
 }
 
+/// How many entries of the log a look reads: the filter looks at these.
+pub(crate) const AUDIT_READ: usize = 1000;
+
+/// The results the log is filtered by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogOf {
+    #[default]
+    All,
+    /// What ran.
+    Ran,
+    /// What was refused or failed, and what this app has no word for.
+    Stopped,
+}
+
+impl LogOf {
+    fn holds(self, entry: &AuditEntry) -> bool {
+        let ran = matches!(entry.outcome.as_str(), "allow" | "ok");
+        match self {
+            LogOf::All => true,
+            LogOf::Ran => ran,
+            LogOf::Stopped => !ran,
+        }
+    }
+}
+
+/// The time the log is filtered by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogSince {
+    #[default]
+    Ever,
+    Hour,
+    Day,
+    Week,
+}
+
+impl LogSince {
+    fn holds(self, entry: &AuditEntry, now: u64) -> bool {
+        let ago = now.saturating_sub(entry.at);
+        match self {
+            LogSince::Ever => true,
+            LogSince::Hour => ago <= 3_600,
+            LogSince::Day => ago <= 86_400,
+            LogSince::Week => ago <= 7 * 86_400,
+        }
+    }
+}
+
 impl DatabasesUi {
+    /// The entries of the log of `host` that pass the filter, the newest first.
+    pub(crate) fn audit_shown(&self, host: &str, now: u64) -> Vec<&AuditEntry> {
+        let text = self.drafts.audit_filter.trim().to_lowercase();
+        let holds = |field: &str| field.to_lowercase().contains(&text);
+        let mut shown: Vec<&AuditEntry> = self
+            .audit
+            .get(host)
+            .map_or(&[][..], |summary| &summary.entries)
+            .iter()
+            .filter(|entry| self.audit_result.holds(entry) && self.audit_since.holds(entry, now))
+            .filter(|entry| text.is_empty() || holds(&entry.action) || holds(&entry.outcome) || [&entry.statement_id, &entry.reason, &entry.alias].into_iter().flatten().any(|field| holds(field)))
+            .collect();
+        shown.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
+        shown
+    }
+
     /// Overwrites and drops any staged secret value immediately.
     pub(crate) fn clear_secret(&mut self) {
         self.drafts.secret_value = Secret::new("");
@@ -192,6 +273,7 @@ pub(crate) struct Job {
 enum Call {
     /// `secret` is sent first, when one was typed: the binding names it.
     Bind { id: String, plan: BindPlan, secret: Option<Secret> },
+    Unbind { id: String, host: String, alias: String },
     /// The password of database `id` on every site that uses it, and each binding once more with `binds`: a site that missed a new name of the
     /// password before gets it with the next try.
     SetSecret { id: String, hosts: Vec<String>, name: String, value: Secret, binds: Vec<BindPlan> },
@@ -208,6 +290,7 @@ enum Call {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum What {
     Bind,
+    Unbind,
     SetSecret,
     Check,
     Statements,
@@ -226,8 +309,12 @@ pub(crate) struct Answer {
     pub(crate) alias: Option<String>,
     pub(crate) result: Result<(), Words>,
     pub(crate) missed: Vec<String>,
+    /// The networks and servers that said nothing: a page may be there too, without the change.
+    pub(crate) silent: Vec<String>,
     /// The database and the binding that at least one server took.
     pub(crate) bound: Option<(String, BindPlan)>,
+    /// The database that no server of the page uses any more.
+    pub(crate) unbound: Option<String>,
     /// The database and the name of its password that at least one site has now.
     pub(crate) named: Option<(String, String)>,
     pub(crate) health: Option<DbHealth>,
@@ -245,7 +332,9 @@ impl Answer {
             alias,
             result: Ok(()),
             missed: Vec::new(),
+            silent: Vec::new(),
             bound: None,
+            unbound: None,
             named: None,
             health: None,
             statements: None,
@@ -256,6 +345,23 @@ impl Answer {
     }
 }
 
+/// Whether every server took a change; the ones that did not are named. Answers who said nothing.
+fn all_took(delivery: DbDelivery) -> Result<Vec<String>, DatabasesError> {
+    if delivery.missed.is_empty() {
+        return Ok(delivery.silent);
+    }
+    Err(DatabasesError::Refused(Words::new("azworkspace-databases-missed").arg("servers", delivery.missed.join(", "))))
+}
+
+/// The words for a change that went through: the text `silent` when somebody (`who`) said nothing and may have the page too.
+fn done_words(who: &[String], all: &str, silent: &str) -> Words {
+    if who.is_empty() {
+        Words::new(all)
+    } else {
+        Words::new(silent).arg("silent", who.join(", "))
+    }
+}
+
 /// Runs `job`. Blocking: invoke on a worker thread.
 pub(crate) fn run(job: Job) -> Answer {
     let backend = job.backend.as_ref();
@@ -263,31 +369,49 @@ pub(crate) fn run(job: Job) -> Answer {
         Call::Bind { id, plan, secret } => {
             let mut answer = Answer::new(What::Bind, plan.host.clone(), Some(plan.alias.clone()));
             let sent = match (&secret, &plan.secret_name) {
-                (Some(value), Some(name)) => backend.set_secret(&plan.host, name, value),
-                _ => Ok(()),
+                (Some(value), Some(name)) => backend.set_secret(&plan.host, name, value).and_then(all_took),
+                (Some(_), None) | (None, _) => Ok(Vec::new()),
             };
             drop(secret);
-            match sent.and_then(|()| backend.bind(&plan)) {
+            match sent.and_then(|_| backend.bind(&plan)) {
                 Ok(delivery) => {
-                    answer.missed = delivery.missed;
+                    (answer.missed, answer.silent) = (delivery.missed, delivery.silent);
                     answer.bound = Some((id, plan));
                 }
                 Err(err) => answer.result = Err(err.words()),
             }
             answer
         }
+        Call::Unbind { id, host, alias } => {
+            let mut answer = Answer::new(What::Unbind, host.clone(), Some(alias));
+            match backend.unbind(&host) {
+                // a server that missed it still has the password: the page stays on the list for another try
+                Ok(delivery) if delivery.missed.is_empty() => answer.unbound = Some(id),
+                Ok(delivery) => answer.missed = delivery.missed,
+                Err(err) => answer.result = Err(err.words()),
+            }
+            answer
+        }
         Call::SetSecret { id, hosts, name, value, binds } => {
             // each site is asked: one that does not answer keeps the new password from no other
-            let (mut done, mut missed, mut first) = (Vec::new(), Vec::new(), None);
+            let (mut done, mut missed, mut silent, mut first) = (Vec::new(), Vec::new(), Vec::<String>::new(), None);
             for host in hosts {
                 // the secret first: the binding names it
-                let sent = backend.set_secret(&host, &name, &value);
-                let bound = sent.and_then(|()| binds.iter().find(|plan| plan.host == host).map_or(Ok(()), |plan| match backend.bind(plan) {
-                    Ok(delivery) if !delivery.missed.is_empty() => Err(DatabasesError::Refused(Words::new("azworkspace-databases-missed").arg("servers", delivery.missed.join(", ")))),
-                    other => other.map(|_| ()),
-                }));
+                let sent = backend.set_secret(&host, &name, &value).and_then(all_took);
+                let bound = sent.and_then(|silent| match binds.iter().find(|plan| plan.host == host) {
+                    Some(plan) => backend.bind(plan).and_then(all_took),
+                    None => Ok(silent),
+                });
                 match bound {
-                    Ok(()) => done.push(host),
+                    Ok(names) => {
+                        done.push(host);
+                        // two sites can wait for the same network: it is named once
+                        for name in names {
+                            if !silent.contains(&name) {
+                                silent.push(name);
+                            }
+                        }
+                    }
                     Err(err) => {
                         first.get_or_insert_with(|| err.words());
                         missed.push(host);
@@ -298,7 +422,7 @@ pub(crate) fn run(job: Job) -> Answer {
             let mut answer = Answer::new(What::SetSecret, done.join(", "), None);
             match first.filter(|_| done.is_empty()) {
                 Some(words) => answer.result = Err(words),
-                None => (answer.named, answer.missed) = (Some((id, name)), missed),
+                None => (answer.named, answer.missed, answer.silent) = (Some((id, name)), missed, silent),
             }
             answer
         }
@@ -374,6 +498,7 @@ pub(crate) fn name(sheet: &DatabaseSheet) -> &'static str {
         DatabaseSheet::Add => "database-add",
         DatabaseSheet::Remove { .. } => "database-remove",
         DatabaseSheet::Bind { .. } => "database-bind",
+        DatabaseSheet::Unbind { .. } => "database-unbind",
         DatabaseSheet::RotateSecret { .. } => "database-rotate",
         DatabaseSheet::Statements { .. } => "database-statements",
         DatabaseSheet::Audit { .. } => "database-audit",
@@ -393,7 +518,7 @@ fn dispatch(f: &Facts<'_>, busy: &'static str, call: Call, cmds: &mut Vec<Cmd>) 
 fn open_sheet(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, sheet: DatabaseSheet, cmds: &mut Vec<Cmd>) {
     let mutates = matches!(
         sheet,
-        DatabaseSheet::Add | DatabaseSheet::Remove { .. } | DatabaseSheet::Bind { .. } | DatabaseSheet::RotateSecret { .. }
+        DatabaseSheet::Add | DatabaseSheet::Remove { .. } | DatabaseSheet::Bind { .. } | DatabaseSheet::Unbind { .. } | DatabaseSheet::RotateSecret { .. }
     );
     if mutates {
         if let Err(words) = model.may_change_databases(&ctx(f)) {
@@ -402,6 +527,7 @@ fn open_sheet(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, sheet: Dat
         }
     }
     st.drafts.clear();
+    (st.audit_result, st.audit_since) = (LogOf::All, LogSince::Ever);
     st.access = DbAccess::ReadOnly;
     if let DatabaseSheet::RotateSecret { id } = &sheet {
         if let Some(db) = model.database(id) {
@@ -421,7 +547,7 @@ fn open_sheet(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, sheet: Dat
         }
         DatabaseSheet::Audit { host, .. } => {
             st.exported = None;
-            dispatch(f, "azworkspace-busy-databases", Call::AuditRead { host: host.clone(), limit: DEFAULT_AUDIT_LIMIT }, cmds);
+            dispatch(f, "azworkspace-busy-databases", Call::AuditRead { host: host.clone(), limit: AUDIT_READ }, cmds);
         }
         _ => {}
     }
@@ -562,9 +688,34 @@ fn enter(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Opti
     }
 }
 
+/// Whether the press changes which page has which database, or its password, on the servers.
+fn tells_servers(act: &DatabasesAct) -> bool {
+    match act {
+        DatabasesAct::Enter | DatabasesAct::Add | DatabasesAct::Bind | DatabasesAct::RotateSecret | DatabasesAct::Unbind { .. } => true,
+        DatabasesAct::Sheet(_)
+        | DatabasesAct::Back
+        | DatabasesAct::Remove(_)
+        | DatabasesAct::AuditResult(_)
+        | DatabasesAct::AuditSince(_)
+        | DatabasesAct::Access(_)
+        | DatabasesAct::PickHost(_)
+        | DatabasesAct::Check { .. }
+        | DatabasesAct::LoadStatements { .. }
+        | DatabasesAct::ApproveStatement { .. }
+        | DatabasesAct::DisableStatement { .. }
+        | DatabasesAct::LoadAudit { .. }
+        | DatabasesAct::VerifyAudit { .. }
+        | DatabasesAct::ExportAudit { .. } => false,
+    }
+}
+
 /// What the buttons of the databases do. `sheet` is the sheet of the databases that lies open, if one does.
 pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&DatabaseSheet>, msg: DatabasesAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
+    // one change at a time: a new password that is still going from page to page would bind a page again that was unbound meanwhile
+    if f.running > 0 && tells_servers(&msg) {
+        return vec![Cmd::Notice(Some(Words::new("azworkspace-busy")))];
+    }
     match msg {
         DatabasesAct::Sheet(sheet) => open_sheet(st, model, f, sheet, &mut cmds),
         DatabasesAct::Back => {
@@ -590,6 +741,20 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
                 bind(st, model, f, id, &mut cmds);
             }
         }
+        DatabasesAct::Unbind { id, host, alias } => {
+            if let Err(words) = model.may_change_databases(&ctx(f)) {
+                cmds.push(Cmd::Notice(Some(words)));
+                return cmds;
+            }
+            cmds.push(Cmd::Notice(None));
+            cmds.push(Cmd::Close);
+            // the question lay open while the page was unbound already: there is nothing to tell the servers
+            if model.database(&id).is_some_and(|db| db.bindings.iter().any(|bound| bound.host == host && bound.alias == alias)) {
+                dispatch(f, "azworkspace-busy-databases", Call::Unbind { id, host, alias }, &mut cmds);
+            }
+        }
+        DatabasesAct::AuditResult(result) => st.audit_result = result,
+        DatabasesAct::AuditSince(since) => st.audit_since = since,
         DatabasesAct::Access(access) => st.access = access,
         DatabasesAct::PickHost(host) => st.drafts.bind_host = host,
         DatabasesAct::RotateSecret => {
@@ -618,7 +783,7 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
             }
         }
         DatabasesAct::LoadAudit { host } => {
-            dispatch(f, "azworkspace-busy-databases", Call::AuditRead { host, limit: DEFAULT_AUDIT_LIMIT }, &mut cmds);
+            dispatch(f, "azworkspace-busy-databases", Call::AuditRead { host, limit: AUDIT_READ }, &mut cmds);
         }
         DatabasesAct::VerifyAudit { host } => {
             dispatch(f, "azworkspace-busy-databases", Call::AuditVerify { host }, &mut cmds);
@@ -650,6 +815,14 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
             Err(_) => return vec![Cmd::Notice(Some(Words::new("azworkspace-databases-gone-meanwhile").arg("host", &answer.host)))],
         }
     }
+    if let Some(id) = &answer.unbound {
+        let alias = answer.alias.clone().unwrap_or_default();
+        st.health.remove(&(answer.host.clone(), alias.clone()));
+        // gone from the list meanwhile: that is what was asked for
+        if model.unbind_site(&ctx(f), id, &answer.host, &alias).is_ok() {
+            cmds.push(Cmd::Save);
+        }
+    }
     if let Some((id, name)) = &answer.named {
         match model.set_database_secret_name(&ctx(f), id, Some(name)) {
             Ok(_) => cmds.push(Cmd::Save),
@@ -663,7 +836,7 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
     match answer.what {
         What::Bind => {
             if answer.missed.is_empty() {
-                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-done-bind").arg("host", &answer.host))));
+                cmds.push(Cmd::Notice(Some(done_words(&answer.silent, "azworkspace-databases-done-bind", "azworkspace-databases-bind-silent").arg("host", &answer.host))));
             } else {
                 cmds.push(Cmd::Notice(Some(
                     Words::new("azworkspace-databases-bind-partial")
@@ -672,8 +845,12 @@ pub(crate) fn apply(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, 
                 )));
             }
         }
+        What::Unbind => {
+            let done = if answer.missed.is_empty() { Words::new("azworkspace-databases-done-unbind") } else { Words::new("azworkspace-databases-unbind-partial").arg("missed", answer.missed.join(", ")) };
+            cmds.push(Cmd::Notice(Some(done.arg("host", &answer.host))));
+        }
         What::SetSecret => {
-            let done = if answer.missed.is_empty() { Words::new("azworkspace-databases-done-secret") } else { Words::new("azworkspace-databases-secret-partial").arg("missed", answer.missed.join(", ")) };
+            let done = if answer.missed.is_empty() { done_words(&answer.silent, "azworkspace-databases-done-secret", "azworkspace-databases-secret-silent") } else { Words::new("azworkspace-databases-secret-partial").arg("missed", answer.missed.join(", ")) };
             cmds.push(Cmd::Notice(Some(done.arg("host", &answer.host))));
         }
         What::Check => {

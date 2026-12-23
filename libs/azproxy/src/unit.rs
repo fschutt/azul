@@ -263,6 +263,8 @@ pub fn unit_text(root: &str, instance: &Instance) -> Result<String, Failure> {
     let suffix = instance.suffix();
     let which = instance.name().map_or_else(String::new, |name| format!(" (instance {name})"));
     let open_files = crate::limits::UNIT_OPEN_FILES;
+    // The program says that its listeners answer ([`azrun::watchdog`]); one that hangs is started again.
+    let watchdog = azrun::watchdog::SECONDS;
     if instance.mode() == Mode::User {
         // A unit of the user names the home as %h. The manager of a user cannot make namespaces, so the unit keeps to what
         // the kernel enforces without them: no new privileges and a filter of the system calls.
@@ -276,6 +278,8 @@ Type=simple
 ExecStart=%h/{USER_BIN} serve --config %h/{USER_CONFIG_DIR}/azproxy{suffix}.conf --root {root}
 Restart=on-failure
 RestartSec=5
+WatchdogSec={watchdog}
+NotifyAccess=main
 UMask=0077
 RuntimeDirectory=azproxy{suffix}
 RuntimeDirectoryMode=0700
@@ -310,6 +314,8 @@ Group={user}
 ExecStart={BINARY_PATH} serve --config {config} --root {root}
 Restart=on-failure
 RestartSec=5
+WatchdogSec={watchdog}
+NotifyAccess=main
 UMask=0077
 RuntimeDirectory=azproxy{suffix}
 RuntimeDirectoryMode=0700

@@ -178,7 +178,7 @@ fn act_now(ws: &mut Ws, act: Act) {
     let mut queue = jobs(effects);
     loop {
         if std::mem::take(&mut save) {
-            queue.extend(crate::ws_access::saved(ws, true, false).jobs);
+            queue.extend(crate::ws_access::saved(ws, Ok(()), false).jobs);
         }
         let Some(job) = queue.pop() else { break };
         let mut heard = Vec::new();

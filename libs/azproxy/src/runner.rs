@@ -25,7 +25,6 @@ use crate::{
     follow::LinkSyncer,
     limits::Limits,
     place::Source,
-    rollout,
     server::{Clock, Shared},
     site::Site,
     status::{State, Status},
@@ -117,6 +116,10 @@ impl Runner<'_> {
         if live.as_ref().is_some_and(|site| site.dir().file_name() == dir.file_name()) {
             return;
         }
+        // The owner holds it back and the one before it is not there: the site waits, it does not show this one.
+        if crate::serve::is_held_back(self.store, &dir) {
+            return;
+        }
         // A version that is held back until its pages are made is loaded already.
         let held = self.shared.kept.next().map(|(next, _)| next).filter(|next| next.dir().file_name() == dir.file_name());
         if let Some(site) = held.or_else(|| self.load_site(&dir).ok().map(Arc::new)) {
@@ -201,11 +204,10 @@ impl Runner<'_> {
     }
 
     /// Applies the plan of the site: the picture of a rollout and the previews, and, at 0 or 100 percent, the live version
-    /// ([`crate::rollout::take_with_memory`]). Gives a sentence while something waits.
+    /// ([`crate::serve::take_plan`]). Gives a sentence while something waits.
     #[must_use]
     pub fn take_plan(&self) -> Option<String> {
-        let note = rollout::take_with_memory(self.store, self.limits, self.shared, self.memory);
-        self.shared.desk.set_switch(crate::webclient::switch::load(self.store));
+        let note = crate::serve::take_plan(self.store, self.limits, self.shared, self.memory);
         self.note_memory();
         note
     }
@@ -244,20 +246,9 @@ impl Runner<'_> {
         let mut refresh = crate::refresh::Refresh::default();
         let mut functions = crate::functions::service::Service::default();
         let mut mark = crate::app::runner_mark(self.store.proxy_root());
-        // A proxy that was started loads the live versions of its sites here, one site in each thread, after the listeners are up: a site
-        // answers 503 with Retry-After until its version is loaded, and the others answer as before.
-        if self.shared.get().is_none() {
-            let host = self.store.site_name().unwrap_or_default();
-            let loaded = match self.memory {
-                Some(pool) => crate::serve::load_current_with_pool(self.store, self.limits, &host, self.shared.is_pinned(), pool, log),
-                None => crate::serve::load_current(self.store, self.limits, log),
-            };
-            if let Some(site) = loaded {
-                log(&format!("live at the start: version {} ({} files)", site.version, site.files().len()));
-                self.shared.set(site);
-                self.note_memory();
-            }
-        }
+        // A site that is new, or that was not loaded when the ports opened ([`crate::serve::load_first`]).
+        crate::serve::load_first(self.store, self.limits, self.shared, self.memory, log);
+        self.note_memory();
         // The version this server answers with, for `azproxy accept` to wait on ([`crate::serving`]).
         let mut serving = crate::serving::Holder::take(self.store);
         let mut tell = |shared: &Shared| {

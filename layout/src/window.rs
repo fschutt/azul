@@ -12553,15 +12553,95 @@ impl LayoutWindow {
         }
     }
 
+    /// `node` takes or drops a state of the drag (`:dragging`, `:drag-over`), and what that changes is shown: its own look,
+    /// the nodes a rule with the state left of its subject is about, and what its children inherit. (The state was written
+    /// into the node and nothing below it cascaded: the words in a dragged row kept their colour.)
+    pub fn change_drag_state(
+        &mut self,
+        dom_id: DomId,
+        node: NodeId,
+        state: azul_core::styled_dom::DragState,
+        on: bool,
+    ) -> azul_core::events::ProcessEventResult {
+        use azul_core::events::ProcessEventResult;
+
+        // The states before the change: a declared `animation` fades from them.
+        let before = self.node_states(dom_id, [node]);
+        let Some(layout_result) = self.layout_results.get_mut(&dom_id) else {
+            return ProcessEventResult::DoNothing;
+        };
+        if before.is_empty() {
+            return ProcessEventResult::DoNothing;
+        }
+        let restyled = layout_result.styled_dom.restyle_on_drag_state(node, state, on);
+        let _faded = self.seed_state_change_transitions(dom_id, &before, &restyled.changed_nodes);
+        if restyled.changed_nodes.is_empty() {
+            return ProcessEventResult::ShouldReRenderCurrentWindow;
+        }
+        self.stage_css_dirty(dom_id, &restyled);
+        if restyled.needs_layout {
+            return ProcessEventResult::ShouldIncrementalRelayout;
+        }
+        if restyled.gpu_only_changes && self.publish_gpu_only_restyle(dom_id, &restyled.changed_nodes) {
+            self.serve_paint_dirt(dom_id);
+        } else if !self.patch_restyled_decorations(dom_id, &restyled.changed_nodes) {
+            self.regenerate_display_list_for_dom(dom_id);
+        }
+        ProcessEventResult::ShouldReRenderCurrentWindow
+    }
+
+    /// `:dragging` on the node that is dragged, as the drag of a node begins.
+    pub fn raise_dragging_state(&mut self) -> azul_core::events::ProcessEventResult {
+        let dragged = self
+            .gesture_drag_manager
+            .get_drag_context()
+            .and_then(|drag| drag.as_node_drag())
+            .map(|drag| (drag.dom_id, drag.node_id));
+        let shown = match dragged {
+            Some((dom_id, node)) => {
+                self.change_drag_state(dom_id, node, azul_core::styled_dom::DragState::Dragging, true)
+            }
+            None => azul_core::events::ProcessEventResult::DoNothing,
+        };
+        shown.max(azul_core::events::ProcessEventResult::ShouldReRenderCurrentWindow)
+    }
+
+    /// Ends the drag: the nodes it was about drop its states, what followed the pointer is painted where layout put it
+    /// again, and the gesture manager lets the drag go.
+    pub fn end_drag(&mut self) -> azul_core::events::ProcessEventResult {
+        use azul_core::{dom::OptionDomNodeId, events::ProcessEventResult, styled_dom::DragState};
+
+        let mut held: Vec<(DomId, NodeId, DragState)> = Vec::new();
+        if let Some(drag) = self.gesture_drag_manager.get_drag_context().and_then(|drag| drag.as_node_drag()) {
+            held.push((drag.dom_id, drag.node_id, DragState::Dragging));
+            if let OptionDomNodeId::Some(target) = drag.current_drop_target {
+                if let Some(node) = target.node.into_crate_internal() {
+                    held.push((target.dom, node, DragState::DragOver));
+                }
+            }
+        }
+        // Before the states go: a list they build opens no frame for the dragged node any more.
+        let mut result = self.end_drag_visual().max(ProcessEventResult::ShouldReRenderCurrentWindow);
+        for (dom_id, node, state) in held {
+            result = result.max(self.change_drag_state(dom_id, node, state, false));
+        }
+        if self.gesture_drag_manager.is_dragging() {
+            self.gesture_drag_manager.end_drag();
+        }
+        result
+    }
+
     /// Ends what [`Self::update_drag_visual`] moved, when a node drag ends
     /// (before its context goes): the node it keyed is painted where layout
-    /// put it again, and the drag image is forgotten. Returns whether
-    /// anything moved back (then the display list needs a rebuild: it still
-    /// opens the node's reference frame).
-    pub fn end_drag_visual(&mut self) -> bool {
+    /// put it again, and the drag image is forgotten. When anything moved
+    /// back, its list needs a rebuild: it still opens the node's reference
+    /// frame.
+    fn end_drag_visual(&mut self) -> azul_core::events::ProcessEventResult {
+        use azul_core::events::ProcessEventResult;
+
         self.gesture_drag_manager.drag_image = None;
         let Some((dom, node)) = self.gesture_drag_manager.drag_visual_node.take() else {
-            return false;
+            return ProcessEventResult::DoNothing;
         };
         if let Some(cache) = self.gpu_state_manager.caches.get_mut(&dom) {
             cache.anim_transform_keys.remove(&node);
@@ -12572,8 +12652,9 @@ impl LayoutWindow {
         // the list of a DOM that is not the window's.
         if dom != DomId::ROOT_ID {
             self.regenerate_display_list_for_dom(dom);
+            return ProcessEventResult::ShouldReRenderCurrentWindow;
         }
-        true
+        ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
     }
 
     /// The CONTENT half of [`Self::prepare_frame_cpu`]: journal frame clock +

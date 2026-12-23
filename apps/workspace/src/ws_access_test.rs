@@ -175,7 +175,7 @@ fn when_the_disk_is_full_nothing_is_taken_away() {
     w.press(Act::Access(AccessAct::Successor(anna)));
     w.press(Act::Access(AccessAct::Remove(ben)));
     assert!(w.world.opens(&shell(), "ben key"));
-    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-model-save-failed"));
+    assert!(matches!(&w.ws.access_ui.last_save, LastSave::Failed { why, .. } if why.key == "azworkspace-model-save-failed"));
     // the timer writes first, and starts nothing while that fails
     for _ in 0..3 {
         w.press(Act::Access(AccessAct::Tick));
@@ -241,4 +241,48 @@ fn a_mailbox_that_is_still_open_is_not_handed_over() {
 fn a_sample_run_does_nothing_by_itself() {
     let w = Window::new("access-timer");
     assert!(!due(&w.ws, NOW + 10 * 86_400));
+}
+
+/// The second try waited for an open keyring, which a save does not need: a change of the morning was not on the disk in the evening.
+#[test]
+fn a_failed_save_is_tried_again_without_the_keyring_and_beside_other_work() {
+    let mut w = Window::new("access-again");
+    w.ws.services.sample_dns = None;
+    w.ws.services.gate = azul_storage::keyring::KeyringGate::closed();
+    w.ws.running = 1;
+    let next = saved(&mut w.ws, Err(Words::new("azworkspace-model-save-failed")), false);
+    assert!(!next.save && !save_due(&w.ws, NOW) && save_due(&w.ws, NOW + WRITE_AGAIN_SECS));
+    assert_eq!(w.ws.notice, None, "what the window says of something else stays");
+    // it opens no keyring by itself: what was decided about access waits for the person
+    w.ws.running = 0;
+    let effects = ws_actions::reduce(&mut w.ws, Act::Access(AccessAct::Tick));
+    assert_eq!(effects, [Effect::Save]);
+    assert!(saved(&mut w.ws, Ok(()), false).jobs.is_empty());
+    assert_eq!((w.ws.notice.clone(), w.ws.access_ui.last_save.clone()), (None, LastSave::Kept));
+}
+
+#[test]
+fn a_clock_far_ahead_takes_nothing_away_until_somebody_says_the_date_is_right() {
+    let mut w = Window::new("access-day");
+    let emil = w.who("emil");
+    let release = w.ws.workspace.groups.groups.iter().find(|g| g.name == "Release 2.0").expect("the project").id.clone();
+    let end = w.ws.workspace.groups.membership(&release, &emil).and_then(|m| m.expires_on).expect("a last day");
+    w.ws.workspace.access.bindings.push(azworkspace_core::access::model::Binding { place: shell(), group: release });
+    let key = Ref::new(RefKind::SshKey, "SHA256:emil", "");
+    w.world.door(&shell(), key.clone(), None, "emil key");
+    w.ws.workspace.access.assign(&shell(), key, &emil, "Laptop", "", NOW).expect("assigned");
+    w.ws.workspace.access.day = end - 1;
+    w.ws.groups_ui.today = Some(end + 400);
+    w.press(Act::Access(AccessAct::Tick));
+    assert!(w.world.opens(&shell(), "emil key"), "the clock may be wrong");
+    assert_eq!(w.ws.workspace.access.day, end - 1);
+    assert!(asked_day(&w.ws).is_some_and(|jump| jump.people > 0));
+    assert!(lines(&w.ws).iter().any(|line| line.id == "access:day"));
+    // the clock is set right: the question is gone, and nothing was taken away
+    w.ws.groups_ui.today = Some(end - 1);
+    assert_eq!(asked_day(&w.ws), None);
+    w.ws.groups_ui.today = Some(end + 400);
+    w.press(Act::Access(AccessAct::DayIsRight));
+    assert!(!w.world.opens(&shell(), "emil key"));
+    assert_eq!((w.ws.workspace.access.day, asked_day(&w.ws)), (end + 400, None));
 }

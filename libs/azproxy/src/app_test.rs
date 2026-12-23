@@ -604,6 +604,9 @@ fn without_its_database_a_site_shows_its_kept_pages_and_refuses_the_rest() {
         assert!(page.starts_with("HTTP/1.1 503") && page.contains("Retry-After: 30") && page.contains("no-store"), "{method} {path}: {page}");
         assert_eq!(page.contains("was not saved"), method == "POST", "{page}");
     }
+    // What was typed into a form of the site stands on the page, to be sent again.
+    let form = talk(addr, &format!("POST /page/html/1 HTTP/1.1\r\nHost: {HOST}\r\nOrigin: http://{HOST}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 17\r\nConnection: close\r\n\r\ncomment=two+words"));
+    assert!(form.starts_with("HTTP/1.1 503") && form.contains("two words</textarea>") && form.contains("action=\"/page/html/1\""), "{form}");
     assert_eq!(fake.seen().len(), before, "{:?}", fake.seen());
     assert!(ask("GET", "/static/a.css", "").ends_with("body{}"), "a file needs no database");
     assert!(shared.kept.set_down(false).is_some());

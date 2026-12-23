@@ -51,7 +51,7 @@ const fn people() -> Need {
 pub(crate) fn needs(act: &Act) -> Need {
     match act {
         // whose workspace it is, it asks itself: once, of a file that names nobody ([`Ws::is_unowned`])
-        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Own(_) => Need::Nothing,
+        Act::Login(_) | Act::CopyText(_) | Act::Dismiss | Act::CloseSheet | Act::Reveal(_) | Act::Own(_) => Need::Nothing,
         Act::Ask(inner) | Act::Sure(inner) => needs(inner),
         // looks, and moving about
         Act::Open(_) | Act::OpenView(..) | Act::Start(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
@@ -123,7 +123,7 @@ pub(crate) fn needs(act: &Act) -> Need {
 fn access(act: &AccessAct) -> Need {
     match act {
         AccessAct::Look | AccessAct::Successor(_) | AccessAct::Choose { .. } | AccessAct::GoOn | AccessAct::ShowLog | AccessAct::Tick | AccessAct::PickOwner(_) | AccessAct::PickDevice(_) => Need::Person,
-        AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } => people(),
+        AccessAct::TakeStranger { .. } | AccessAct::Allow(_) | AccessAct::TakeForeign { .. } | AccessAct::Remove(_) | AccessAct::Again(_) | AccessAct::Confirm { .. } | AccessAct::DayIsRight => people(),
         AccessAct::AskOwner { .. } | AccessAct::SaveOwner | AccessAct::Lost { .. } | AccessAct::NewPassword(_) | AccessAct::AskRelease(_) | AccessAct::Release(_) => people(),
     }
 }

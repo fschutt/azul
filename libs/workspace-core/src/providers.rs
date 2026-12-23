@@ -212,6 +212,19 @@ pub struct ProviderRecord {
     pub priority: Option<u16>,
 }
 
+/// The id of value number `index` of a set of lines, for a company that names only the set: `name/KIND#index`. Two values of one set
+/// have two ids, so that taking one out leaves the other.
+#[must_use]
+pub(crate) fn id_in_set(name: &str, kind: &str, index: usize) -> String {
+    format!("{name}/{kind}#{index}")
+}
+
+/// The name of the set in an id of [`id_in_set`].
+#[must_use]
+pub(crate) fn set_of_id(record: &ProviderRecord) -> &str {
+    record.id.rsplit_once('/').map_or(record.name.as_str(), |(name, _)| name)
+}
+
 impl ProviderRecord {
     /// The record in the form the planner of [`crate::cloudflare`] reads. It carries no comment, so
     /// it is never "ours".

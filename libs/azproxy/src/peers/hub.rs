@@ -18,7 +18,7 @@ use azlin_sdt::{
     sitemeta_run::{MountSource, PreviewMode},
     BridgeKey,
 };
-use azrun::bridge::Link;
+use azrun::{bridge::Link, stands::Stands};
 use azul_crypto::{rng::OsRng, Rng};
 use serde_json::{json, Value};
 
@@ -152,6 +152,22 @@ impl AppState {
     #[must_use]
     pub fn is_ready(&self, version: u64) -> bool {
         self.versions.iter().any(|(number, word)| *number == version && word == "ready")
+    }
+
+    /// How the app stands for a request of `version`, or of whatever is live.
+    pub fn stands(&self, version: Option<u64>) -> Stands {
+        let read = |word: &str| match word {
+            "ready" => Stands::Started,
+            "starting" => Stands::Starting,
+            "draining" | "stopped" => Stands::Stopped,
+            "failed" => Stands::Failed,
+            _ => Stands::NotKnown,
+        };
+        match version.or(self.live) {
+            Some(number) => self.versions.iter().find(|(have, _)| *have == number).map_or(Stands::NotKnown, |(_, word)| read(word)),
+            // None is live yet. One that is ready goes live in a moment, and the runner knows when.
+            None => [Stands::Starting, Stands::Started, Stands::Failed, Stands::Stopped].into_iter().find(|stands| self.versions.iter().any(|(_, word)| read(word) == *stands)).map_or(Stands::NotKnown, |stands| if stands == Stands::Started { Stands::Starting } else { stands }),
+        }
     }
 
     fn word_of(&self, version: u64) -> App {

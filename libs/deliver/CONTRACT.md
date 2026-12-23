@@ -192,24 +192,31 @@ The program on the server never opens a drop. A device of the drive does (AzMail
 
 ## 9. Where the program comes from
 
-`build-server-binaries.sh <out-dir> [<base-url>]` builds `azdrive` as a static musl binary, once for `x86_64-unknown-linux-musl` and once for `aarch64-unknown-linux-musl`. The files have no debug information and no symbols. It writes `server-binaries.json` next to them. There are two files, one per CPU; `azlin-deliver` is no file of its own any more.
+`build-server-binaries.sh <commit> <out-dir>` builds `azdrive` as a static musl program, once for `x86_64-unknown-linux-musl` and once for `aarch64-unknown-linux-musl`, and writes `built.txt`: the commit, the version, the compilers, and the SHA-256 and size of each file. The files have no debug information and no symbols. There are two files, one per CPU; `azlin-deliver` is no file of its own any more. Two hosts that build the same commit make the same bytes: the compiler of the C code, the headers of musl and the linker are pinned, and no path of the host is in the files.
 
-`binaries` in that file is a list in the shape of `ServerBinary` in `azlin-workspace-core`: `name` (always `azdrive`), `version`, `target`, `url`, `sha256`, `size`, and for the local path mode `local_path`. The checksum is the one of the file, so the list belongs to exactly these files. The script publishes nothing.
+`server_binaries.py` writes `server-binaries.json` from that folder. `binaries` in it is a list in the shape of `ServerBinary` in `azlin-workspace-core`: `name` (always `azdrive`), `version`, `target`, `url`, `sha256`, `size`, and for the local path mode `local_path`. AzWorkspace takes a list with a program of another name for a bad one. Neither script publishes anything.
 
 ### 9.1 The published files
 
-- The workflow `.github/workflows/server-tools.yml` builds and tests the program on a runner and uploads the files to the PRERELEASE `server-tools-<version>` of `fschutt/azul`. The version is the one of the `azlin-drive-cli` crate. The release is its own: it is not an Azul release, it is not the latest release, and it changes no Azul version. A new version of the program is a new tag. The release `server-tools-0.1.0` (two programs) stays on GitHub for the record; nothing reads it.
-- The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/azdrive-<target>`. The checked-in `server-binaries.json` is the list of the run that uploaded the files. The run downloads every file again from its address and compares the hash before it ends.
-- A file that is on the release is never replaced by a file of another hash, unless the run is told to (`replace`). The apps that pinned the old hash would refuse the new file.
-- A second build need not give the same bytes. So the files of one run and the list of the same run belong together.
-- The run also writes the two unit files with `azdrive deliver print-unit` and `azdrive sync print-unit` on the runner, checks them with `systemd-analyze verify`, and puts `systemd-analyze security` of both into its summary.
-- The run also puts the timer of `azdrive monitor` on the runner (`libs/deliver/check-monitor.sh`, with the steps of the app's button "Install the history timer"). The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself. A file without the `monitor` verb does not pass.
+A new version is published in these steps:
+
+1. Raise the version of the crate `azlin-drive-cli`. A file on a release is never replaced: the apps that pinned its hash would refuse the new one.
+2. Run `build-server-binaries.sh` for one commit of master on two hosts, and `check-server-binaries.sh` and `check-monitor.sh` on one of them.
+3. `server_binaries.py publish <out-dir> <built.txt of the other host>` compares the two and writes the list. It writes none when the two differ.
+4. Upload the two files and the list to the PRERELEASE `server-tools-<version>` of `fschutt/azul` with `scripts/ci/release_upload.py`. The release is its own: it is not an Azul release, it is not the latest release, and it changes no Azul version.
+5. Commit the list as `libs/deliver/server-binaries.json`. AzWorkspace and the page `/apps/drive/server` have it built in, so both are built after that commit.
+
+There is no signature: the app pins the SHA-256 of each file and refuses a file that differs. The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/azdrive-<target>`.
+
+The workflow `.github/workflows/server-tools.yml` tries the program on a machine with systemd: the two unit files as `systemd-analyze verify` and `systemd-analyze security` read them, and the timer of `azdrive monitor` with the steps of the app's button "Install the history timer". The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself.
+
+A server that has a newer `azdrive` than the list of an AzWorkspace keeps it: the step ends with `AZ-ERROR=program-newer:<version>`, and AzWorkspace says that it has to be updated first. An older one is replaced, and the side that runs is started again with the new program. An `azdrive` before 0.5.0 does not say how far an upload key reaches (`KEY_REACH`); AzWorkspace does not leave a key on such a server and asks for the steps to be run again.
 
 ### 9.2 The local path mode (no publication)
 
 For a test on a local VM, the file need not be published. An entry with `local_path` and no `url` is installed like this:
 
-1. `local_path` is a file on the machine of the app. A relative path is read from the folder of the list. A dry run of the workflow (the default) and `build-server-binaries.sh <out-dir>` without an address both write such a list, with the file name as `local_path`.
+1. `local_path` is a file on the machine of the app. A relative path is read from the folder of the list. `server_binaries.py local <out-dir>` writes such a list, with the file name as `local_path`.
 2. The app reads the file and compares its size and its sha256 with the entry. A file that differs is refused (`azworkspace-deliver-binary-bad`, field `local_path`), and nothing is sent.
 3. The app copies the file with `scp` to a new folder on the server (`/tmp/azlin-stage.<random>`, mode 0700, owned by the login user).
 4. The `Deliver` script gets `file:<that path on the server>` where it gets the https address otherwise. Its `fetch_program` copies that file instead of calling curl, and then compares the sha256 again with the pinned one before it installs. A file that differs ends the script with `AZ-ERROR=checksum:<name>` (exit 21), as for a download.

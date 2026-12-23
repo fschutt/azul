@@ -19,7 +19,7 @@ fn app() -> RefAny {
 
 fn window() -> Ws {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()), keeper: None };
+    ws.services.secrets = SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()), system: None, keeper: None };
     press(&mut ws, Act::Secrets(SecretsAct::Reload));
     ws
 }

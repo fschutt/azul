@@ -89,9 +89,17 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::Copy(text) => next.copy.push(text),
             Effect::Say(line) => println!("{line}"),
             // only a button opens a dialog
-            Effect::PickFolder | Effect::PickSdt | Effect::Browse(_) => {}
+            Effect::PickFolder | Effect::PickSdt | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::AskPerson(_) => {}
         }
     }
+    next
+}
+
+/// [`next_of`] for a screen whose next steps start with `work`: that counted them as running, and the window counts what follows an answer
+/// when it takes it.
+pub(crate) fn next_counted(ws: &mut Ws, out: Vec<Effect>) -> Next {
+    let next = next_of(out);
+    ws.running = ws.running.saturating_sub(next.jobs.len());
     next
 }
 
