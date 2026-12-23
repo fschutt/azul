@@ -109,7 +109,7 @@ impl From<KeyringError> for Reason {
         match error {
             KeyringError::Unavailable => Reason::NoKeyring,
             KeyringError::Deferred => Reason::NotOpened,
-            KeyringError::Denied => Reason::Refused,
+            KeyringError::Denied | KeyringError::NotAsked | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut => Reason::Refused,
             KeyringError::Failed(why) => Reason::Failed(why),
         }
     }

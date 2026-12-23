@@ -250,8 +250,23 @@ pub(crate) mod remote_issue {
             // command signed and the proxy took for one it had applied did not change anything: the change did not happen.
             0 if lines.iter().any(|line| line.contains("(record-replayed)")) => Err(Failure::new(exit::REFUSED, "record-replayed", format!("the proxy {name} had applied a record with this number or a higher one already, so the change did not happen (the lines above name the record): run the command again"))),
             0 => Ok(Delivered { lines, restarted }),
-            2 => Err(Failure::new(exit::REFUSED, "refused", "the proxy refused: the lines above say what and why. A record of the bundle that passed its checks was applied")),
+            2 => Err(refusal_of(&lines)),
             other => Err(Failure::new(exit::FAILED, "apply", format!("the proxy could not apply the records (status {other}): {}", lines.last().map_or("", String::as_str)))),
+        }
+    }
+
+    /// Why a server took a bundle with status 2: the code and the sentence of each record that it refused, from the lines
+    /// `refused: SENTENCE (CODE)`. A record of the bundle that passed its checks was applied.
+    fn refusal_of(lines: &[String]) -> Failure {
+        let refused = |line: &String| {
+            let (sentence, code) = line.strip_prefix("refused: ")?.strip_suffix(')')?.rsplit_once(" (")?;
+            code.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-').then(|| (code.to_string(), sentence.to_string()))
+        };
+        let refusals: Vec<(String, String)> = lines.iter().filter_map(refused).collect();
+        match refusals.first() {
+            Some((code, _)) => Failure::new(exit::REFUSED, code, refusals.iter().map(|(_, sentence)| sentence.as_str()).collect::<Vec<_>>().join("; ")),
+            None if lines.is_empty() => Failure::new(exit::REFUSED, "refused", "it said no and gave no reason"),
+            None => Failure::new(exit::REFUSED, "refused", lines.join("; ")),
         }
     }
 }

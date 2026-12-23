@@ -223,7 +223,7 @@ pub fn checkout_root() -> Result<PathBuf, String> {
 
 /// The files git knows (`git ls-files`) that are on disk now.
 pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
-    let list = run_tool(Command::new("git").arg("-C").arg(top).args(["ls-files", "-z"]))?;
+    let list = run_tool(crate::own_lane::git_that_looks(top).args(["ls-files", "-z"]))?;
     let mut files = Vec::new();
     for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;
@@ -575,7 +575,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     }
     // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
     if crate::own_lane::is_command(job) {
-        (state.status, state.exit, state.signal) = crate::own_lane::supervise(store, job);
+        let ended = crate::own_lane::supervise(store, job);
+        (state.status, state.exit, state.signal, state.full) = (ended.status, ended.exit, ended.signal, ended.full);
         return end_job(job, before, state, stream);
     }
     // threads that copy the output into the log with the secrets blanked

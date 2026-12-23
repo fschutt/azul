@@ -57,7 +57,7 @@ fn some_left(cause: Cause) -> Left {
 #[test]
 fn every_end_of_a_step_has_one_meaning_for_every_reader() {
     type Row = (StepEnd, &'static str, bool, bool, bool, bool, Option<Outcome>, Standing, u8);
-    let rows: [Row; 19] = [
+    let rows: [Row; 20] = [
         (StepEnd::Passed, "passed", true, false, false, false, Some(Outcome::Success), Standing::Passed, 0),
         (StepEnd::Failed, "failed", true, true, true, true, Some(Outcome::Failure), Standing::Failed, 1),
         (StepEnd::LetPass, "failed, let pass", true, false, false, true, Some(Outcome::Failure), Standing::Failed, 0),
@@ -67,6 +67,7 @@ fn every_end_of_a_step_has_one_meaning_for_every_reader() {
         (StepEnd::OutOfMemoryTogether, "out of memory together", true, true, false, true, Some(Outcome::Failure), Standing::Failed, 1),
         (StepEnd::OutOfMemoryOfMachine, "machine out of memory", true, true, false, true, Some(Outcome::Failure), Standing::Failed, 1),
         (StepEnd::DiskFull, "disk full", true, true, false, true, Some(Outcome::Failure), Standing::Failed, 1),
+        (StepEnd::OverLimit, "over its limit", true, true, false, true, Some(Outcome::Failure), Standing::Failed, 1),
         (StepEnd::JobTimedOut, "job timed out", true, true, false, true, Some(Outcome::Cancelled), Standing::TimedOut, 1),
         (StepEnd::Cancelled, "cancelled", true, true, false, true, Some(Outcome::Cancelled), Standing::Cancelled, 130),
         (StepEnd::Assumed, "assumed", false, false, false, false, Some(Outcome::Success), Standing::Passed, 0),

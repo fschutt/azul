@@ -120,6 +120,7 @@ impl StepLine {
                 | StepEnd::OutOfMemoryTogether
                 | StepEnd::OutOfMemoryOfMachine
                 | StepEnd::DiskFull
+                | StepEnd::OverLimit
                 | StepEnd::JobTimedOut
                 | StepEnd::Cancelled
                 | StepEnd::Held

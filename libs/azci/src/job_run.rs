@@ -37,7 +37,9 @@ use crate::{
     repo_steps,
     said,
     lanes::{LaneModel, Reason},
-    native_linux, own_lane, runner, secrets,
+    native_linux,
+    own_end::{BoxEnd, Limit, NoAnswer},
+    own_lane, runner, secrets,
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
     step_place, step_plan,
@@ -568,14 +570,18 @@ pub struct Ran {
 }
 
 /// What ends a command besides the command itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
     /// Its limit of this many seconds.
     Limit(u64),
+    /// A limit of the box that it ran in.
+    Over(Limit),
     /// Somebody cancelled the job.
     Cancelled,
     /// The guest gave no sign of life any more.
     Silent,
+    /// Its box did not say how it ended.
+    NoAnswer(NoAnswer),
     Signal(i32),
     /// Something of this machine was used up.
     Full(Full),
@@ -584,12 +590,14 @@ pub enum Stop {
 }
 
 impl Stop {
-    pub fn text(self) -> String {
+    pub fn text(&self) -> String {
         match self {
             Stop::Limit(seconds) => format!("the step limit of {seconds} s ended it"),
+            Stop::Over(limit) => limit.to_string(),
             Stop::Cancelled => "it was cancelled".to_string(),
             Stop::Silent => format!("the heartbeat of the job stopped for {} s", LOST_AFTER_MS / 1000),
-            Stop::Signal(signal) => format!("signal {} ended it", signal_text(signal)),
+            Stop::NoAnswer(why) => why.to_string(),
+            Stop::Signal(signal) => format!("signal {} ended it", signal_text(*signal)),
             Stop::Full(full) => full.text(),
             Stop::Unknown => "the step ended and its exit code is unknown".to_string(),
         }
@@ -599,7 +607,7 @@ impl Stop {
 impl Ran {
     /// How the command ended, for the reason of a failed step: its exit code, and what stopped it when something else ended it.
     pub fn end_text(&self) -> String {
-        match (self.stopped, self.exit) {
+        match (&self.stopped, self.exit) {
             (Some(stopped), Some(code)) => format!("{} (exit {code})", stopped.text()),
             (Some(stopped), None) => stopped.text(),
             (None, Some(code)) => format!("exit {code}"),
@@ -610,12 +618,16 @@ impl Ran {
     /// The end of a step whose command did not come out well. `says_nothing`: a program of it was not there, or something else makes its result
     /// worth nothing.
     pub fn end_of_failure(&self, says_nothing: bool) -> StepEnd {
-        match self.stopped {
+        match &self.stopped {
             Some(Stop::Cancelled) => StepEnd::Cancelled,
             Some(Stop::Full(full)) => full.end(),
-            Some(Stop::Silent | Stop::Unknown) => StepEnd::NoResult,
-            Some(Stop::Limit(_) | Stop::Signal(_)) | None if says_nothing => StepEnd::NoResult,
-            Some(Stop::Limit(_)) => StepEnd::TimedOut,
+            Some(Stop::Over(Limit::Memory { .. })) => StepEnd::OutOfMemory,
+            Some(Stop::Over(Limit::MachineFull { .. })) => StepEnd::DiskFull,
+            Some(Stop::Over(Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. })) => StepEnd::OverLimit,
+            Some(Stop::Over(Limit::JobTime { .. })) => StepEnd::JobTimedOut,
+            Some(Stop::Silent | Stop::NoAnswer(_) | Stop::Unknown | Stop::Over(Limit::NotCounted(_))) => StepEnd::NoResult,
+            Some(Stop::Limit(_) | Stop::Over(Limit::StepTime { .. }) | Stop::Signal(_)) | None if says_nothing => StepEnd::NoResult,
+            Some(Stop::Limit(_) | Stop::Over(Limit::StepTime { .. })) => StepEnd::TimedOut,
             Some(Stop::Signal(_)) | None => StepEnd::Failed,
         }
     }
@@ -911,26 +923,21 @@ impl NativeExec {
     }
 
     /// Runs a step in the own lane: what it prints goes into the log of the job as it comes, and from there into the file `log` for the report.
-    fn run_own(own: &own_lane::Own, process: &mut Command, log: &Path, limit_s: u64) -> Result<Ended, String> {
+    fn run_own(own: &own_lane::Own, mut step: crate::own_box::Step, log: &Path, limit_s: u64) -> Result<BoxEnd, String> {
         let whole = own.record.job.log_path();
         let open = || crate::private::append(&whole).map_err(|e| format!("{}: {e}", whole.display()));
         let (out, errors) = (open()?, open()?);
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
-        process.stdout(out).stderr(errors);
-        own.sealed.wake()?;
-        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s).min(own.sealed.left()), Some(own.sealed.watch())).map_err(|e| format!("podman: {e}"))?;
-        // only podman ended with the limit, a cancel or a signal: the programs of the step are still there
-        if !matches!(ended, Ended::Code(_)) {
-            own.sealed.end_all();
-        }
-        own.sealed.rest()?;
+        step.command.stdout(out).stderr(errors);
+        crate::private::like_the_user(&mut step.command);
+        let end = own_lane::run_noted(&own.record.job, &own.sealed, step, Duration::from_secs(limit_s));
         let copied = (|| {
             let mut all = fs::File::open(&whole)?;
             std::io::Seek::seek(&mut all, std::io::SeekFrom::Start(from))?;
             std::io::copy(&mut all, &mut fs::File::create(log)?)
         })();
         copied.map_err(|e| crate::fsio::io_error(log, &e))?;
-        Ok(ended)
+        Ok(end)
     }
 
     /// The log of a step that fails becomes a job of `store`, so that `azci logs CODE` shows the whole of it.
@@ -1041,8 +1048,6 @@ impl Exec for NativeExec {
             Some(own) => own.record.job.dir.join(format!("step.{}.log", self.count)),
             None => self.work.join(WORK).join(format!("log.{}", self.count)),
         };
-        let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
-        let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
         let (mut kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
@@ -1066,42 +1071,49 @@ impl Exec for NativeExec {
             kept = own_lane::merged(kept, &variables, &own.programs);
         }
         kept.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
-        let mut process = match &self.own {
-            Some(own) => own.sealed.step(command, &kept),
-            None => {
-                let mut process = Command::new("bash");
-                process.arg("-c").arg(command).env_clear().envs(kept).current_dir(&self.work);
-                process
-            }
-        };
         let began = Instant::now();
         let started_ms = crate::clock::now_ms();
-        process.stdin(Stdio::null()).stdout(file).stderr(errors);
-        crate::private::like_the_user(&mut process);
-        let ended = match &self.own {
-            Some(own) => NativeExec::run_own(own, &mut process, &log, limit_s),
-            None => crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}")),
+        let (exit, stopped) = match &self.own {
+            Some(own) => {
+                let end = NativeExec::run_own(own, own.sealed.step(command, &kept), &log, limit_s);
+                if let (Some(keeper), Some(pass)) = (&self.keeper, &pass) {
+                    self.said = keeper.end(pass);
+                }
+                let end = end?;
+                let exit = end.exit();
+                match end {
+                    BoxEnd::NotStarted(why) => return Err(why.to_string()),
+                    BoxEnd::Passed | BoxEnd::Code(_) => (exit, None),
+                    BoxEnd::Signal(signal) => (exit, Some(Stop::Signal(signal))),
+                    BoxEnd::Cancelled => (exit, Some(Stop::Cancelled)),
+                    // a code would look like one that the program gave
+                    BoxEnd::Limit(limit) => (None, Some(Stop::Over(limit))),
+                    BoxEnd::NoAnswer(why) => (exit, Some(Stop::NoAnswer(why))),
+                }
+            }
+            None => {
+                let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+                let errors = file.try_clone().map_err(|e| crate::fsio::io_error(&log, &e))?;
+                let mut process = Command::new("bash");
+                process.arg("-c").arg(command).env_clear().envs(kept).current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
+                crate::private::like_the_user(&mut process);
+                match crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))? {
+                    Ended::Code(code) => (Some(code), None),
+                    Ended::Limit => (Some(LIMIT_EXIT), Some(Stop::Limit(limit_s))),
+                    Ended::Signal(signal) => (None, Some(Stop::Signal(signal))),
+                    Ended::Unknown => (None, Some(Stop::Unknown)),
+                }
+            }
         };
-        if let (Some(keeper), Some(pass)) = (&self.keeper, &pass) {
-            self.said = keeper.end(pass);
-        }
-        let ended = ended?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
         let said = said::read(&log);
-        let (exit, stopped) = match ended {
-            Ended::Code(code) => (Some(code), None),
-            Ended::Limit if self.own.as_ref().is_some_and(|own| own.record.job.cancel_requested()) => (Some(i32::from(end::CANCELLED_EXIT)), Some(Stop::Cancelled)),
-            Ended::Limit => (Some(LIMIT_EXIT), Some(Stop::Limit(limit_s))),
-            Ended::Signal(signal) => (None, Some(Stop::Signal(signal))),
-            Ended::Unknown => (None, Some(Stop::Unknown)),
-        };
         // the whole log of a step that failed stays, as a job of the store
-        let signal = match ended {
-            Ended::Signal(signal) => Some(signal),
-            _ => None,
-        };
         self.last_exit = exit;
+        let signal = match &stopped {
+            Some(Stop::Signal(signal)) => Some(*signal),
+            Some(Stop::Limit(_) | Stop::Over(_) | Stop::Cancelled | Stop::Silent | Stop::NoAnswer(_) | Stop::Full(_) | Stop::Unknown) | None => None,
+        };
         let kept = self.logs.as_ref().filter(|_| exit != Some(0) && self.own.is_none()).map(|store| crate::log_keep::keep_step(store, command, &log, exit, signal, started_ms));
         let _ = fs::remove_file(&log);
         let log = match kept {

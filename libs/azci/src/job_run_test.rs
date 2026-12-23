@@ -115,7 +115,7 @@ impl Exec for Fake {
         let output = self.work.join("fake-output");
         fs::write(&output, tail.join("\n")).unwrap();
         let said = said::read(&output);
-        match (self.stop, exit) {
+        match (self.stop.clone(), exit) {
             (Some(stopped), code) if code != 0 => Ok(Ran { exit: None, stopped: Some(stopped), ms: 1500, tail, log: self.log, said }),
             _ => Ok(Ran { exit: Some(exit), stopped: None, ms: 1500, tail, log: self.log.filter(|_| exit != 0), said }),
         }
@@ -959,7 +959,7 @@ fn a_step_that_a_signal_or_the_limit_ended_names_it_in_its_reason() {
     let tail = vec!["working".to_string()];
     for stopped in [Stop::Signal(9), Stop::Limit(600), Stop::Silent] {
         let mut exec = Fake::new("stopped-work", Place::Native, vec![(0, Vec::new()), (1, tail.clone())]);
-        exec.stop = Some(stopped);
+        exec.stop = Some(stopped.clone());
         let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
         let blocker = report.blockers.last().unwrap();
         assert_eq!(blocker.number, 4);
@@ -1008,6 +1008,29 @@ fn a_step_that_the_machine_had_no_room_for_ends_with_that_reason_and_never_with_
         }
         assert!(!end.may_be_let_pass(), "continue-on-error does not let {end:?} pass");
     }
+}
+
+#[test]
+fn every_limit_of_a_box_is_an_end_of_its_own_and_none_reads_like_a_code_of_the_program() {
+    for (limit, end) in [
+        (Limit::StepTime { seconds: 60 }, StepEnd::TimedOut),
+        (Limit::JobTime { minutes: 60 }, StepEnd::JobTimedOut),
+        (Limit::Memory { megabytes: 512 }, StepEnd::OutOfMemory),
+        (Limit::Log { megabytes: 64 }, StepEnd::OverLimit),
+        (Limit::Disk { takes: 1600, most: 1500 }, StepEnd::OverLimit),
+        (Limit::Files { has: 9, most: 8 }, StepEnd::OverLimit),
+        (Limit::MachineFull { megabytes: 100, percent_of_files: 50 }, StepEnd::DiskFull),
+        (Limit::NotCounted("a folder".to_string()), StepEnd::NoResult),
+    ] {
+        let words = limit.to_string();
+        let ran = ran_to(None, Some(Stop::Over(limit)));
+        assert_eq!((ran.end_of_failure(false), ran.end_text()), (end, words));
+        assert!(end.is_failure());
+    }
+    // what somebody let pass by itself stays red when azci ended it
+    assert!(!StepEnd::OverLimit.may_be_let_pass());
+    let lost = ran_to(None, Some(Stop::NoAnswer(NoAnswer::NotKnown)));
+    assert_eq!(lost.end_of_failure(false), StepEnd::NoResult);
 }
 
 #[test]

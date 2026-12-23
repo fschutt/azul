@@ -187,7 +187,7 @@ pub(crate) enum Act {
     File(crate::ws_openfile::FileAct),
     /// The updates of the servers, and what is taken over.
     Fleet(crate::ws_fleet::FleetAct),
-    /// A button of the login screen: "Create Account", "Sign in".
+    /// A button of the login screen: "Create new account", "Log in".
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
@@ -1347,11 +1347,13 @@ fn signed_out_by_time(ws: &mut Ws) -> bool {
     if away && ws.suspended() {
         return true;
     }
-    if ws.login.expire_if_due(&ws.dir, now()) {
-        ws.lock();
-        return true;
+    match ws.login.pass_time(&ws.dir, now(), ws.started.elapsed()) {
+        crate::ws_login::Session::Ended => {
+            ws.lock();
+            true
+        }
+        crate::ws_login::Session::Runs | crate::ws_login::Session::None => false,
     }
-    false
 }
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
@@ -1527,7 +1529,7 @@ pub(crate) fn nobody_acts(ws: &Ws) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     let save = if let Some(mut guard) = app.downcast_mut::<Manager>() {
         let ws = &mut guard.ws;
-        if signed_out_by_time(ws) {
+        if signed_out_by_time(ws) || crate::ws_host_login::tick(ws, std::time::Instant::now()) {
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
         // what is not on the disk is tried again, whoever sits there

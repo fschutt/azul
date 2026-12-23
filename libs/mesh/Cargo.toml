@@ -1,0 +1,14 @@
+[package]
+name = "azlin-mesh"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The network between the servers of one owner, for azproxy, azci and the storage server.
+"""
+publish = false
+
+[lib]
+name = "azlin_mesh"
+path = "src/lib.rs"

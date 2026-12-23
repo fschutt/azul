@@ -4,13 +4,14 @@
 //!
 //! The networks are azproxy's own: the lists of the proxy records of this computer, in its home. A network of the workspace is
 //! made to match there (`network create | add | remove`); a member that azproxy has no record of (it was not installed from this
-//! computer) is a machine that missed the call. What a call for a network did on each machine is read from the summary lines
-//! azproxy writes ([`azproxy::networks::missed_in`]). The keys that sign (the owner key of a folder that is packed, the control
+//! computer) is a machine that missed the call. What a call for a network did on each machine is a row for each of them
+//! ([`azproxy::outcome::Heard`]), and never read from the text. The keys that sign (the owner key of a folder that is packed, the control
 //! key of the records) are azproxy's, in the keyring of its own service; no key is ever made here. Every call blocks: only a job
 //! makes it.
 
 use std::{collections::BTreeSet, path::Path};
 
+use azproxy::outcome::{Answer, Cause, Left, Sent};
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     page_file::{PageFile, PushPlan, PushStep},
@@ -25,13 +26,11 @@ use serde_json::Value;
 
 use crate::ws_connect_real::{AzproxyConnect, Ran, LATER};
 
-/// The exit status azproxy gives when no server could be asked (sysexits' "try again later").
-const TRY_LATER: i32 = 75;
-/// The exit status azproxy gives when a request is refused by policy or budget.
-const REFUSED: i32 = 2;
-
 /// The most networks that are read.
 const MAX_NETWORKS: usize = 64;
+
+/// The status of a command of azproxy when a server did not answer, or it is not known what came of it.
+const TRY_LATER: i32 = azproxy::outcome::End::NotKnown.code();
 
 /// The most sites of one network that are read.
 const MAX_SITES: usize = 1000;
@@ -82,30 +81,56 @@ impl AzproxyPages {
     }
 }
 
-/// Which of `members` took the call that `ran` was. A call that no machine took is [`PagesError::Unreachable`]; one that failed
-/// before it reached a machine is [`PagesError::Failed`], with what azproxy said.
+/// Which servers took the call that `ran` was, from the rows of its servers. One of `members` that has no row was not asked and missed it;
+/// a row of a server that is not among them counts as well. A call that no machine took is [`PagesError::Unreachable`] when none was
+/// reached; one that failed, before it reached a machine or beside what they all did, is [`PagesError::Failed`], with what azproxy said.
 pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, PagesError> {
-    let text = String::from_utf8_lossy(&ran.out);
-    let missed: Vec<String> = azproxy::networks::missed_in(&text).into_iter().filter(|name| members.contains(name)).collect();
-    let done: Vec<String> = members.iter().filter(|name| !missed.contains(name)).cloned().collect();
-    if ran.status == 0 {
-        return Ok(Delivery { done, missed });
-    }
-    if ran.status == REFUSED {
-        if text.contains("pin-budget-exceeded") || ran.why.contains("pin-budget-exceeded") {
-            return Err(PagesError::Refused(Words::new("azworkspace-pages-backend-pin-budget")));
+    let mut delivery = Delivery::default();
+    let (mut silent, mut refused, mut failed) = (0usize, None, None);
+    for (server, answer) in &ran.rows {
+        match answer {
+            Answer::Done(()) => delivery.done.push(server.clone()),
+            Answer::Partly { left, .. } if left.iter().all(|part| matches!(part, Left::Undone(_))) => {
+                failed = left.first().map(|part| part.reason().text.clone()).or(failed);
+                delivery.missed.push(server.clone());
+            }
+            Answer::Partly { .. } | Answer::NotKnown(_) | Answer::NoAnswer { sent: Sent::Maybe, .. } => delivery.unsure.push(server.clone()),
+            Answer::NoAnswer { sent: Sent::No, .. } => {
+                silent += 1;
+                delivery.missed.push(server.clone());
+            }
+            Answer::Refused(reason) | Answer::Failed(reason) | Answer::NotAsked(reason) => {
+                match reason.why {
+                    Cause::PinBudget => refused = Some("azworkspace-pages-backend-pin-budget"),
+                    Cause::MemoryFull => refused = Some("azworkspace-pages-backend-memory-full"),
+                    // a server of an older azproxy does not know the record
+                    Cause::Unsupported => refused = Some("azworkspace-requests-old-server"),
+                    // Every other cause has its sentence, and no words of its own in this window.
+                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::Busy | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
+                }
+                delivery.missed.push(server.clone());
+            }
         }
-        if text.contains("memory-full") || ran.why.contains("memory-full") {
-            return Err(PagesError::Refused(Words::new("azworkspace-pages-backend-memory-full")));
-        }
     }
-    if !missed.is_empty() {
-        return if done.is_empty() { Err(PagesError::Unreachable) } else { Ok(Delivery { done, missed }) };
+    if !ran.rows.is_empty() {
+        let reached = delivery.done.len() + delivery.unsure.len();
+        let asked = reached + delivery.missed.len();
+        delivery.missed.extend(members.iter().filter(|member| !ran.rows.iter().any(|(server, _)| server == *member)).cloned());
+        return match (reached, refused, failed) {
+            (0, Some(key), _) => Err(PagesError::Refused(Words::new(key))),
+            (0, None, Some(why)) => Err(PagesError::Failed(why)),
+            (0, None, None) if silent == asked => Err(PagesError::Unreachable),
+            // Every server did it, and the command failed at something else: it is not complete.
+            (_, _, _) if delivery.complete() && ran.status != 0 => Err(PagesError::Failed(ran.why.clone())),
+            (_, _, _) => Ok(delivery),
+        };
     }
-    if ran.status == TRY_LATER {
-        return Err(PagesError::Unreachable);
+    // No row: the command asked nobody, or it is one that has only its status. It is 0 when every server did it.
+    match ran.status {
+        0 => Ok(Delivery { done: members.to_vec(), ..Delivery::default() }),
+        LATER => Err(PagesError::Unreachable),
+        _ => Err(PagesError::Failed(ran.why.clone())),
     }
-    Err(PagesError::Failed(ran.why.clone()))
 }
 
 /// The sites of `azproxy site list --network NAME --json`: one report for each site any machine holds, with a row for every
@@ -197,12 +222,7 @@ pub(crate) fn link_of(out: &[u8], version: u64) -> Option<Zeroizing<String>> {
 fn approve_with(plan: &ApprovePlan, members: &[String], run: &mut dyn FnMut(&[String]) -> Result<Ran, PagesError>) -> Result<Delivery, PagesError> {
     let mut parts = Vec::with_capacity(plan.hosts.len() * 2);
     for args in plan.approve_args() {
-        let ran = run(&args)?;
-        // a server of an older azproxy does not know the record
-        if String::from_utf8_lossy(&ran.out).contains("record-unsupported") {
-            return Err(PagesError::Refused(Words::new("azworkspace-requests-old-server")));
-        }
-        parts.push(delivery_of(&ran, members)?);
+        parts.push(delivery_of(&run(&args)?, members)?);
     }
     let approved = Delivery::merged(&parts);
     if approved.complete() {
@@ -217,7 +237,7 @@ fn approve_with(plan: &ApprovePlan, members: &[String], run: &mut dyn FnMut(&[St
             match delivery_of(&run(&args)?, std::slice::from_ref(proxy)) {
                 Ok(delivery) => parts.push(delivery),
                 Err(error) => {
-                    parts.push(Delivery { done: Vec::new(), missed: vec![proxy.clone()] });
+                    parts.push(Delivery { missed: vec![proxy.clone()], ..Delivery::default() });
                     last = error;
                 }
             }
@@ -316,7 +336,7 @@ impl PagesBackend for AzproxyPages {
         let late = azproxy::proxylist::undelivered(&home, &sync.name);
         let (mut missed, done): (Vec<String>, Vec<String>) = known.into_iter().partition(|name| late.contains(name));
         missed.extend(unknown);
-        Ok(Delivery { done, missed })
+        Ok(Delivery { done, missed, unsure: Vec::new() })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
@@ -363,9 +383,6 @@ impl PagesBackend for AzproxyPages {
 
     fn ask_again(&self, plan: &AskAgainPlan) -> Result<Delivery, PagesError> {
         let ran = self.azproxy.run(self.keychain()?, &plan.args(), None);
-        if String::from_utf8_lossy(&ran.out).contains("record-unsupported") {
-            return Err(PagesError::Refused(Words::new("azworkspace-requests-old-server")));
-        }
         delivery_of(&ran, &self.members(&plan.network)?)
     }
 

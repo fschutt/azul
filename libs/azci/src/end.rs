@@ -272,6 +272,8 @@ pub enum StepEnd {
     OutOfMemoryOfMachine,
     /// The disk of the machine was full ([`Full::Disk`]).
     DiskFull,
+    /// Its files or its log took more than a job may take. `continue-on-error` does not let that pass: azci ended it.
+    OverLimit,
     /// The `timeout-minutes` of the job ended it, or were over before it began.
     JobTimedOut,
     Cancelled,
@@ -292,7 +294,7 @@ pub enum StepEnd {
 
 impl StepEnd {
     /// Every end without a cause.
-    const PLAIN: [StepEnd; 18] = [
+    const PLAIN: [StepEnd; 19] = [
         StepEnd::Passed,
         StepEnd::Failed,
         StepEnd::LetPass,
@@ -302,6 +304,7 @@ impl StepEnd {
         StepEnd::OutOfMemoryTogether,
         StepEnd::OutOfMemoryOfMachine,
         StepEnd::DiskFull,
+        StepEnd::OverLimit,
         StepEnd::JobTimedOut,
         StepEnd::Cancelled,
         StepEnd::Assumed,
@@ -328,6 +331,7 @@ impl StepEnd {
             StepEnd::OutOfMemoryTogether => "out of memory together",
             StepEnd::OutOfMemoryOfMachine => "machine out of memory",
             StepEnd::DiskFull => "disk full",
+            StepEnd::OverLimit => "over its limit",
             StepEnd::JobTimedOut => "job timed out",
             StepEnd::Cancelled => "cancelled",
             StepEnd::Assumed => "assumed",
@@ -366,6 +370,7 @@ impl StepEnd {
             | StepEnd::OutOfMemoryTogether
             | StepEnd::OutOfMemoryOfMachine
             | StepEnd::DiskFull
+            | StepEnd::OverLimit
             | StepEnd::JobTimedOut
             | StepEnd::Cancelled => true,
             StepEnd::Assumed | StepEnd::Provided | StepEnd::Collected | StepEnd::Skipped | StepEnd::Held | StepEnd::NotReached | StepEnd::LeftOut(_) | StepEnd::CouldNotRun => false,
@@ -382,6 +387,7 @@ impl StepEnd {
             | StepEnd::OutOfMemoryTogether
             | StepEnd::OutOfMemoryOfMachine
             | StepEnd::DiskFull
+            | StepEnd::OverLimit
             | StepEnd::JobTimedOut
             | StepEnd::Cancelled => true,
             StepEnd::Passed
@@ -408,6 +414,7 @@ impl StepEnd {
             | StepEnd::OutOfMemoryTogether
             | StepEnd::OutOfMemoryOfMachine
             | StepEnd::DiskFull
+            | StepEnd::OverLimit
             | StepEnd::JobTimedOut
             | StepEnd::Cancelled
             | StepEnd::Assumed
@@ -432,6 +439,7 @@ impl StepEnd {
             | StepEnd::OutOfMemoryTogether
             | StepEnd::OutOfMemoryOfMachine
             | StepEnd::DiskFull
+            | StepEnd::OverLimit
             | StepEnd::JobTimedOut
             | StepEnd::Cancelled
             | StepEnd::CouldNotRun => true,
@@ -458,7 +466,8 @@ impl StepEnd {
             | StepEnd::OutOfMemory
             | StepEnd::OutOfMemoryTogether
             | StepEnd::OutOfMemoryOfMachine
-            | StepEnd::DiskFull => Some(Outcome::Failure),
+            | StepEnd::DiskFull
+            | StepEnd::OverLimit => Some(Outcome::Failure),
             StepEnd::JobTimedOut | StepEnd::Cancelled => Some(Outcome::Cancelled),
             StepEnd::Skipped | StepEnd::Held => Some(Outcome::Skipped),
             StepEnd::NotReached | StepEnd::LeftOut(_) | StepEnd::CouldNotRun => None,
@@ -474,7 +483,8 @@ impl StepEnd {
             | StepEnd::OutOfMemory
             | StepEnd::OutOfMemoryTogether
             | StepEnd::OutOfMemoryOfMachine
-            | StepEnd::DiskFull => Standing::Failed,
+            | StepEnd::DiskFull
+            | StepEnd::OverLimit => Standing::Failed,
             StepEnd::TimedOut | StepEnd::JobTimedOut => Standing::TimedOut,
             StepEnd::Cancelled => Standing::Cancelled,
             StepEnd::Skipped | StepEnd::Held => Standing::Skipped,
@@ -493,7 +503,8 @@ impl StepEnd {
             | StepEnd::OutOfMemory
             | StepEnd::OutOfMemoryTogether
             | StepEnd::OutOfMemoryOfMachine
-            | StepEnd::DiskFull => Part::Failed,
+            | StepEnd::DiskFull
+            | StepEnd::OverLimit => Part::Failed,
             StepEnd::JobTimedOut => Part::TimedOut,
             StepEnd::Cancelled => Part::Cancelled,
             // the step that failed stands in the list itself, and it can be one that `continue-on-error` lets pass
