@@ -25,6 +25,8 @@ pub(crate) struct Playout {
     /// What the playout took of each origin, as a proof run reads it: the pitch, the level, the
     /// clock of each onset (`audio_probe.rs`). Fed in a headless run and a real one alike.
     pub(crate) probes: BTreeMap<u64, audio_probe::AudioProbe>,
+    /// The speaker the person picked, by name; `None`: the system's own. A change opens every sink anew on it.
+    pub(crate) speaker: Option<String>,
 }
 
 /// The playout's key for the sound check's sink, next to the peers' keys. A peer's key is a hash
@@ -46,7 +48,7 @@ pub(crate) struct SharedEcho(pub(crate) EchoCanceller);
 unsafe impl Send for SharedEcho {}
 
 /// Starts the playout thread. It ends once the returned handle (kept in `MeetState`) is gone.
-pub(crate) fn start_playout(play: bool) -> Arc<Mutex<Playout>> {
+pub(crate) fn start_playout(play: bool, speaker: Option<String>) -> Arc<Mutex<Playout>> {
     let cancel = setting("AZMEET_ECHO_CANCEL").is_none_or(|v| v != "0");
     let echo = (play && cancel)
         .then(|| EchoCanceller::create(MIC_RATE, ECHO_TAIL_MS))
@@ -59,6 +61,7 @@ pub(crate) fn start_playout(play: bool) -> Arc<Mutex<Playout>> {
         check: std::collections::VecDeque::new(),
         check_rate: MIC_RATE,
         probes: BTreeMap::new(),
+        speaker,
     }));
     let weak = Arc::downgrade(&shared);
     let spawned = std::thread::Builder::new()
@@ -77,11 +80,12 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
     let started = std::time::Instant::now();
     let mut clock = audio::PlayoutClock::new();
     let mut sinks: BTreeMap<u64, (u32, AudioSink)> = BTreeMap::new();
+    let mut opened_on: Option<String> = None;
     loop {
         let turns = clock.due(started.elapsed().as_millis() as u64);
         let wall = wall_ms();
         let mut out: Vec<(u64, u32, Vec<i16>)> = Vec::new();
-        let (play, live) = {
+        let (play, live, speaker) = {
             let Some(strong) = shared.upgrade() else {
                 return;
             };
@@ -138,8 +142,12 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
             if !playout.check.is_empty() || out.iter().any(|(key, _, _)| *key == SOUND_CHECK_SINK) {
                 live.insert(SOUND_CHECK_SINK);
             }
-            (play, live)
+            (play, live, playout.speaker.clone())
         };
+        if speaker != opened_on {
+            sinks.clear();
+            opened_on = speaker;
+        }
         // Close the sinks of peers that are gone, outside the lock.
         sinks.retain(|handle, _| live.contains(handle));
         if play {
@@ -148,10 +156,8 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                     .get(&handle)
                     .is_none_or(|(open_rate, _)| *open_rate != rate);
                 if reopen {
-                    let sink = AudioSink::open(AudioConfig {
-                        sample_rate: rate,
-                        channels: 1,
-                    });
+                    let config = AudioConfig { sample_rate: rate, channels: 1 };
+                    let sink = AudioSink::open_on_device(config, AzString::from(opened_on.as_deref().unwrap_or_default()));
                     eprintln!(
                         "[azmeet] playing connection {handle} at {rate} Hz: {}",
                         if sink.is_open() {
