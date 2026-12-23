@@ -12,10 +12,8 @@ use std::{
 use azcloud_kit::{lock::HeldLock, LockDir};
 use serde::{Deserialize, Serialize};
 
-/// The folder of the bridge's locks in its state folder, and the lock `serve` holds.
-pub use azcloud_kit::bridge::{LOCKS_DIR, LOCK_NAME};
-/// Who serves, in the state folder.
-pub const RUNNING_FILE: &str = "running.json";
+/// The folder of the bridge's locks in its state folder, the lock `serve` holds, and who serves.
+pub use azcloud_kit::bridge::{LOCKS_DIR, LOCK_NAME, RUNNING_FILE};
 
 /// The bridge that serves: its process and ports, since when (seconds since 1970).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,9 +46,22 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Writes who serves on which ports, for a second `serve` and `status`.
-    pub fn announce(&self, running: &Running) {
-        let _ = azcloud_kit::state::write_json(&self.state.join(RUNNING_FILE), running, false);
+    /// Writes who serves on which ports, for a second `serve`, `status` and the windows.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be written: the windows would show a bridge that never gets ready.
+    pub fn announce(&self, running: &Running) -> Result<(), String> {
+        azcloud_kit::state::write_json(&self.state.join(RUNNING_FILE), running, false).map_err(|e| e.to_string())
+    }
+
+    /// Takes the word of the bridge before away: a process number of then may be another program now.
+    fn nobody_serves_yet(&self) -> Result<(), String> {
+        let file = self.state.join(RUNNING_FILE);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+            Ok(()) | Err(_) => Ok(()),
+        }
     }
 
     /// Whether `folder` is the state folder this lock protects, or one below it: no other `serve` runs on it while
@@ -75,9 +86,11 @@ pub fn claim(state: &Path) -> Result<Instance, String> {
 ///
 /// # Errors
 ///
-/// As [`claim`].
+/// As [`claim`], or what the bridge before wrote cannot be taken away.
 pub fn claim_to_serve(state: &Path) -> Result<Instance, String> {
-    claim_within(state, Duration::from_secs(3))
+    let instance = claim_within(state, Duration::from_secs(3))?;
+    instance.nobody_serves_yet()?;
+    Ok(instance)
 }
 
 fn claim_within(state: &Path, wait: Duration) -> Result<Instance, String> {
@@ -100,12 +113,22 @@ fn read_running(state: &Path) -> Option<Running> {
     azcloud_kit::state::read_json(&state.join(RUNNING_FILE)).ok().flatten()
 }
 
-/// The bridge that serves the state folder `state` now, if one does (and said who it is).
+/// Who has the state folder.
 #[must_use]
-pub fn running(state: &Path) -> Option<Running> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Now {
+    /// No bridge runs.
+    Free,
+    Serves(Running),
+    /// A bridge has the folder and does not serve yet: it starts, or a login started it and something is in its way.
+    Starting,
+}
+
+/// Who has the state folder `state` now.
+pub fn now(state: &Path) -> Now {
     match claim(state) {
-        Ok(_free) => None,
-        Err(_) => read_running(state),
+        Ok(_free) => Now::Free,
+        Err(_) => read_running(state).map_or(Now::Starting, Now::Serves),
     }
 }
 
@@ -115,22 +138,102 @@ const STOP_FILE: &str = "stop";
 const WAIT: Duration = Duration::from_secs(15);
 const LOOK: Duration = Duration::from_millis(200);
 
-/// Whether the bridge of `state` was asked to end; the question is taken with it.
+/// What stands in the stop file when the mail that waits is to be sent first.
+const SEND_FIRST: &[u8] = b"send first";
+/// The bridge's answer to that question when mail stays: it goes on.
+const LEFT_FILE: &str = "stop-left.json";
+
+/// What the bridge was asked.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Nothing,
+    Stop,
+    /// Send what waits; end when nothing is left.
+    SendThenStop,
+}
+
+/// What the bridge of `state` was asked; the question is taken with it.
 ///
 /// # Errors
 ///
 /// The question is there and cannot be taken: every bridge that starts would end at it.
-pub fn take_stop(state: &Path) -> Result<bool, String> {
+pub fn take_stop(state: &Path) -> Result<Asked, String> {
     let file = state.join(STOP_FILE);
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let asked = match std::fs::read(&file) {
+        Ok(text) if text == SEND_FIRST => Asked::SendThenStop,
+        Err(e) if gone(&e) => return Ok(Asked::Nothing),
+        Ok(_) | Err(_) => Asked::Stop,
+    };
     match std::fs::remove_file(&file) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(()) => Ok(asked),
+        Err(e) if gone(&e) => Ok(asked),
         Err(e) => Err(format!("{} cannot be removed: {e}", file.display())),
     }
 }
 
-pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
-    let end = std::time::Instant::now() + WAIT;
+/// The mail that waits to be sent, and the last reason one of them got.
+#[must_use]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub mails: usize,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// The bridge's answer to [`Asked::SendThenStop`] when it goes on because `left` is not sent.
+///
+/// # Errors
+///
+/// It cannot be written: whoever asked waits until the time is up.
+pub fn say_left(state: &Path, left: &Waiting) -> Result<(), String> {
+    azcloud_kit::state::write_json(&state.join(LEFT_FILE), left, false).map_err(|e| e.to_string())
+}
+
+/// How [`send_then_stop`] ended.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sent {
+    /// Everything went out, and the bridge ended.
+    AllAndStopped,
+    /// This is left, and the bridge goes on.
+    Left(Waiting),
+    /// It is still at it.
+    StillSending,
+}
+
+/// Asks the bridge that serves `state` to send the mail that waits and to end then. Waits two minutes.
+///
+/// # Errors
+///
+/// It cannot be asked.
+pub fn send_then_stop(state: &Path) -> Result<Sent, String> {
+    let answer = state.join(LEFT_FILE);
+    match std::fs::remove_file(&answer) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", answer.display())),
+        // drop: there is no answer of an earlier question
+        Ok(()) | Err(_) => {}
+    }
+    std::fs::write(state.join(STOP_FILE), SEND_FIRST).map_err(|e| format!("the bridge could not be asked to end: {e}"))?;
+    let mut left = None;
+    let ended = until_within(Duration::from_secs(120), || {
+        left = azcloud_kit::state::read_json::<Waiting>(&answer).ok().flatten();
+        left.is_some() || claim(state).is_ok()
+    });
+    Ok(match (ended, left) {
+        (_, Some(left)) => Sent::Left(left),
+        (true, None) => Sent::AllAndStopped,
+        (false, None) => Sent::StillSending,
+    })
+}
+
+pub(crate) fn until(done: impl FnMut() -> bool) -> bool {
+    until_within(WAIT, done)
+}
+
+fn until_within(wait: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + wait;
     while !done() {
         if std::time::Instant::now() > end {
             return false;
@@ -153,7 +256,8 @@ pub fn stop(state: &Path) -> Result<(), String> {
     if until(|| claim(state).is_ok()) {
         return Ok(());
     }
-    take_stop(state)?;
+    // drop: the question is taken back, nobody has read it
+    let _: Asked = take_stop(state)?;
     // one of before: it knows no such question
     Err(match read_running(state) {
         Some(one) => format!("an older azul-bridge serves: end the process {} first", one.pid),
@@ -167,7 +271,8 @@ pub fn stop(state: &Path) -> Result<(), String> {
 ///
 /// It cannot be started, or it ended or was silent: the last line it wrote.
 pub fn start(program: &crate::autostart::Program, state: &Path) -> Result<(), String> {
-    take_stop(state)?;
+    // drop: the question was for a bridge that has ended
+    let _: Asked = take_stop(state)?;
     let path = state.join("bridge.log");
     let log = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut command = std::process::Command::new(&program.file);
@@ -192,7 +297,7 @@ pub fn start(program: &crate::autostart::Program, state: &Path) -> Result<(), St
         return Ok(());
     }
     // the login item was faster
-    if running(state).is_some() {
+    if matches!(now(state), Now::Serves(_)) {
         return Ok(());
     }
     if !ended {
@@ -218,20 +323,47 @@ mod tests {
     fn a_second_serve_is_refused_and_names_the_one_running() {
         let dir = TempDir::new("bridge-single");
         let first = claim(&dir.0).expect("the first serve");
-        first.announce(&Running {
-            pid: 4242,
-            imap: 1143,
-            smtp: 1025,
-            dav: 1180,
-            pim: 1181,
-            started: 1_790_843_400,
-        });
+        assert_eq!(now(&dir.0), Now::Starting, "it has not said yet that it serves");
+        let one = Running { pid: 4242, imap: 1143, smtp: 1025, dav: 1180, pim: 1181, started: 1_790_843_400 };
+        first.announce(&one).unwrap();
         let second = claim(&dir.0).expect_err("the second is refused");
         assert!(second.contains("4242") && second.contains("1143"), "{second}");
-        assert_eq!(running(&dir.0).map(|r| r.pid), Some(4242));
+        assert_eq!(now(&dir.0), Now::Serves(one));
         drop(first);
-        assert_eq!(running(&dir.0), None, "nobody serves");
-        assert!(claim(&dir.0).is_ok(), "free once the first ends");
+        assert_eq!(now(&dir.0), Now::Free, "nobody serves");
+        let next = claim_to_serve(&dir.0).expect("free once the first ends");
+        assert_eq!(now(&dir.0), Now::Starting, "the word of the first is gone");
+        drop(next);
+    }
+
+    /// "Send first": the bridge ends when nothing is left, and says what is left when it goes on.
+    #[test]
+    fn a_bridge_that_is_to_send_first_ends_or_says_what_is_left() {
+        let dir = TempDir::new("bridge-send-first");
+        let bridge = |left: Option<Waiting>| {
+            let state = dir.0.clone();
+            let held = claim(&state).expect("it serves");
+            std::thread::spawn(move || {
+                while take_stop(&state) != Ok(Asked::SendThenStop) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                match left {
+                    Some(left) => {
+                        say_left(&state, &left).unwrap();
+                        Some(held)
+                    }
+                    None => None,
+                }
+            })
+        };
+        let left = Waiting { mails: 2, why: String::from("no answer") };
+        let serving = bridge(Some(left.clone()));
+        assert_eq!(send_then_stop(&dir.0), Ok(Sent::Left(left)));
+        assert!(claim(&dir.0).is_err(), "it goes on");
+        drop(serving.join().unwrap());
+        let serving = bridge(None);
+        assert_eq!(send_then_stop(&dir.0), Ok(Sent::AllAndStopped), "the answer of before is no answer now");
+        assert!(serving.join().unwrap().is_none());
     }
 
     /// A bridge that is asked to end takes the question with it, so that the next one is not ended by it.
@@ -239,18 +371,18 @@ mod tests {
     fn a_bridge_ends_when_it_is_asked_to() {
         let dir = TempDir::new("bridge-stop");
         stop(&dir.0).expect("nobody serves");
-        assert_eq!(take_stop(&dir.0), Ok(false), "nobody was asked");
+        assert_eq!(take_stop(&dir.0), Ok(Asked::Nothing), "nobody was asked");
         let state = dir.0.clone();
         let held = claim(&state).expect("it serves");
         let serving = std::thread::spawn(move || {
-            while take_stop(&state) != Ok(true) {
+            while take_stop(&state) != Ok(Asked::Stop) {
                 std::thread::sleep(Duration::from_millis(20));
             }
             drop(held);
         });
         stop(&dir.0).expect("it ended");
         serving.join().unwrap();
-        assert_eq!(take_stop(&dir.0), Ok(false));
+        assert_eq!(take_stop(&dir.0), Ok(Asked::Nothing));
         std::fs::create_dir(dir.0.join(STOP_FILE)).unwrap();
         assert!(take_stop(&dir.0).is_err(), "a question that stays is said");
     }

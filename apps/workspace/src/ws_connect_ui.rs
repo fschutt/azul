@@ -1,5 +1,5 @@
-//! The sheets of "Connect" (`ws_connect`): the host name and its provider, the way the records are written, the servers,
-//! and the five rows of the progress. Short labels, one line a row, a fix line only under a red row.
+//! The sheets of "Connect" (`ws_connect`): one that shows what was found and asks for what is missing, and the five rows of the
+//! progress. A row says what happens now or what came of it; a fix line stands only under a red row.
 //!
 //! One content for both forms: a phone draws it as a bottom sheet, a desktop as a dialog. The views take
 //! `(state, model, facts, ...)` and read nothing else.
@@ -11,8 +11,9 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     admin_model::Workspace,
+    cf_access::{RIGHT_DNS_EDIT, RIGHT_ZONE_READ, TOKENS_PAGE},
     checks::Level,
-    connect::{CertKind, ConnectFix, Step, Way},
+    connect::{CertKind, ConnectFix, Goes, Registration, Step, Way},
     domain_connect::{page_variables, TemplateState},
 };
 
@@ -20,7 +21,10 @@ use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::{Act, PathKind},
-    ws_connect::{dc_offered, index, manual, serve_of, served, targets, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Row, Target},
+    ws_connect::{
+        dc_offered, group_of, index, lacks, manual, serve_of, served, target_of_page, targets, updated_with, Access, Choosing, ConnectAct, ConnectField, ConnectSheet, ConnectUi, Doing, Kept, NotReady, Row, Servers,
+        SiteThere, Target,
+    },
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton},
     ws_look::{self, button, code, controls, dot, grey_dot, idle_button, muted, plain, primary},
@@ -44,7 +48,7 @@ pub(crate) fn certificate_part(st: &ConnectUi, model: &Workspace, f: &Facts<'_>,
         let light = match kind {
             CertKind::Kept { .. } => dot(Level::Ok),
             CertKind::ByHand { .. } => dot(Level::Warn),
-            _ => dot(Level::Fail),
+            CertKind::SelfSigned | CertKind::Untrusted { .. } | CertKind::StandIn | CertKind::None | CertKind::NotSeen => dot(Level::Fail),
         };
         let words = format!("{}: {}", model.proxy_label(server), ws_look::say(&kind.words()));
         rows.push(pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", vec![light, plain(&words)]).with_id(format!("workspace-page-cert-{i}").as_str()));
@@ -58,19 +62,41 @@ pub(crate) fn certificate_part(st: &ConnectUi, model: &Workspace, f: &Facts<'_>,
     rows
 }
 
-/// "Update the servers first": which ones, and the way there.
-fn not_ready(st: &ConnectUi, app: &RefAny) -> Option<Dom> {
-    if st.not_ready.is_empty() {
-        return None;
+/// A box around lines that ask for something.
+fn boxed(id: &str, rows: Vec<Dom>) -> Dom {
+    pieces::column("gap: 6px; padding: 8px 10px; border: 1px solid rgba(200, 140, 20, 0.6); border-radius: 6px; min-width: 0px;", rows).with_id(id)
+}
+
+fn bold(text: &str) -> Dom {
+    pieces::block("font-weight: bold; font-size: 14px;", pieces::text(text))
+}
+
+/// The servers that come first: the ones that are too old, with the button that updates them, and the ones that did not answer. The servers
+/// that are updated with them are named before the press.
+fn not_ready(st: &ConnectUi, model: &Workspace, app: &RefAny, late: &[(String, NotReady)]) -> Dom {
+    let mut rows = vec![bold(&t("azworkspace-pageconnect-look-first"))];
+    let mut old = false;
+    for (name, why) in late {
+        rows.push(plain(&match why {
+            NotReady::TooOld(version) => {
+                old = true;
+                t_args("azworkspace-pageconnect-server-old", &[("server", Arg::from(name.as_str())), ("version", Arg::from(version.as_str()))])
+            }
+            NotReady::Silent(words) => format!("{name}: {}", ws_look::say(words)),
+        }));
     }
-    let too_old = st.not_ready.iter().any(|(_, version)| version.is_ok());
-    let mut rows = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(t(if too_old { "azworkspace-pageconnect-update-first" } else { "azworkspace-pageconnect-look-first" })))];
-    rows.extend(st.not_ready.iter().map(|(name, version)| {
-        let what = version.as_ref().map_or_else(ws_look::say, |version| format!("azproxy {version}"));
-        plain(&format!("{name}: {what}"))
+    let with_them: Vec<String> = st.target.as_ref().map(|target| updated_with(model, target, &group_of(model, target))).unwrap_or_default();
+    let with_them: Vec<String> = with_them.iter().map(|proxy| model.proxy_label(proxy)).filter(|name| !late.iter().any(|(first, _)| first == name)).collect();
+    if old && !with_them.is_empty() {
+        rows.push(plain(&t_args("azworkspace-pageconnect-updated-too", &[("servers", Arg::from(with_them.join(", ")))])).with_id("workspace-connect-updated-too"));
+    }
+    let again = button(app, "azworkspace-pageconnect-again", "workspace-connect-ask-servers", act(ConnectAct::AskServers));
+    rows.push(controls(if old {
+        vec![primary(app, "azworkspace-pageconnect-update-servers", "workspace-connect-update-servers", act(ConnectAct::UpdateServers)), again]
+    } else {
+        vec![again, button(app, "azworkspace-pageconnect-open-updates", "workspace-connect-open-updates", act(ConnectAct::OpenUpdates))]
     }));
-    rows.push(controls(vec![primary(app, "azworkspace-pageconnect-open-updates", "workspace-connect-open-updates", act(ConnectAct::OpenUpdates))]));
-    Some(pieces::column("gap: 6px; padding: 8px 10px; border: 1px solid rgba(200, 140, 20, 0.6); border-radius: 6px; min-width: 0px;", rows).with_id("workspace-connect-not-ready"))
+    boxed("workspace-connect-not-ready", rows)
 }
 
 /// The button of the page card: dim, with the reason, for a person who may not change the pages.
@@ -81,42 +107,49 @@ pub(crate) fn card_button(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: 
 /// The title (a key) and the content of a sheet.
 pub(crate) fn sheet(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &ConnectSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        ConnectSheet::Domain { page } => ("azworkspace-pageconnect-title-domain", domain(st, f, app, page)),
-        ConnectSheet::Credentials { page } => ("azworkspace-pageconnect-title-credentials", credentials(st, model, f, app, page)),
-        ConnectSheet::Target { page } => ("azworkspace-pageconnect-title-target", target(st, model, f, app, page)),
-        ConnectSheet::Progress { page } => ("azworkspace-pageconnect-title-progress", progress(st, f, app, page)),
+        ConnectSheet::Setup { page } => ("azworkspace-pageconnect-title", setup(st, model, f, app, page)),
+        ConnectSheet::Progress { page: _ } => ("azworkspace-pageconnect-title", progress(st, model, f, app)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
 
-fn foot(back: Dom, go: Dom) -> Dom {
-    controls(vec![back, go])
+// ---- what was found, and what is missing ----
+
+fn found_line(id: &str, level: Level, text: &str, end: Vec<Dom>) -> Dom {
+    let mut parts = vec![dot(level), pieces::block("font-size: 13px; flex-grow: 1; min-width: 0px;", pieces::text(text))];
+    parts.extend(end);
+    pieces::flex_row("gap: 8px; align-items: center; min-width: 0px;", parts).with_id(id)
 }
 
-// ---- the host name ----
-
-fn domain(st: &ConnectUi, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
+fn setup(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
     rows.push(ws_look::field(app, key(ConnectField::Host), &st.drafts.host, "azworkspace-pageconnect-host", "azworkspace-pageconnect-host-placeholder", "workspace-connect-host", "gap: 3px;"));
-    rows.push(controls(vec![button(app, "azworkspace-pageconnect-find", "workspace-connect-find", act(ConnectAct::Find))]));
-    if let Some(found) = &st.found {
-        let line = match &found.provider {
-            Some(provider) => pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Ok), plain(&t_args("azworkspace-pageconnect-provider", &[("provider", Arg::from(provider.as_str()))]))]),
-            None => pieces::flex_row("gap: 8px; align-items: center;", vec![grey_dot(), plain(&t("azworkspace-pageconnect-provider-unknown"))]),
-        };
-        rows.push(line.with_id("workspace-connect-provider"));
-    }
     let cancel = button(app, "azworkspace-cancel", "workspace-sheet-cancel", Act::CloseSheet);
-    let next = act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() }));
-    let next = if st.found.is_some() { primary(app, "azworkspace-pageconnect-next", "workspace-connect-next", next) } else { idle_button(app, "azworkspace-pageconnect-next", "workspace-connect-next", next, "azworkspace-pageconnect-find-first") };
-    rows.push(foot(cancel, next));
+    if !st.host_known() {
+        let next = act(ConnectAct::Find);
+        let next = if st.doing == Doing::Finding {
+            idle_button(app, "azworkspace-pageconnect-next", "workspace-connect-next", next, "azworkspace-busy")
+        } else {
+            primary(app, "azworkspace-pageconnect-next", "workspace-connect-next", next)
+        };
+        rows.push(controls(vec![cancel, next]));
+        return rows;
+    }
+    rows.extend(way_part(st, model, app));
+    rows.extend(servers_part(st, model, app, page));
+    let start = act(ConnectAct::Start);
+    rows.push(controls(vec![
+        cancel,
+        match lacks(st, model) {
+            None if st.idle() => primary(app, "azworkspace-pageconnect-start", "workspace-connect-start", start),
+            None => idle_button(app, "azworkspace-pageconnect-start", "workspace-connect-start", start, "azworkspace-busy"),
+            Some(what) => idle_button(app, "azworkspace-pageconnect-start", "workspace-connect-start", start, what.words()),
+        },
+    ]));
     rows
 }
 
 // ---- the way the records are written ----
-
-/// Where a person makes a token at Cloudflare.
-const TOKENS_AT_CLOUDFLARE: &str = "https://dash.cloudflare.com/profile/api-tokens";
 
 fn way_slug(way: Way) -> &'static str {
     match way {
@@ -159,21 +192,34 @@ fn dc_target_warning(st: &ConnectUi, model: &Workspace) -> Option<String> {
     }
 }
 
-fn credentials(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
-    let found_way = st.found.as_ref().map_or(Way::Manual, |found| found.way);
-    let picked = st.way().unwrap_or(found_way);
-    let mut ways = vec![found_way];
-    if dc_offered(st) && found_way != Way::DomainConnect {
+/// Who looks after the DNS, and what opens it: the line of what the keychain has, or the field for what it has not.
+fn way_part(st: &ConnectUi, model: &Workspace, app: &RefAny) -> Vec<Dom> {
+    let Some(found) = &st.found else { return Vec::new() };
+    let picked = st.way().unwrap_or(found.way);
+    let mut ways = vec![found.way];
+    if dc_offered(st) && found.way != Way::DomainConnect {
         ways.push(Way::DomainConnect);
     }
-    if found_way != Way::Manual {
+    if found.way != Way::Manual {
         ways.push(Way::Manual);
     }
-    let chips: Vec<Dom> = ways.iter().map(|way| chip(app, &way_label(*way), &format!("workspace-connect-way-{}", way_slug(*way)), act(ConnectAct::Way(*way)), *way == picked)).collect();
-    rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
-    match picked {
-        Way::Cloudflare => {
+    let change = if ways.len() > 1 { vec![button(app, "azworkspace-pageconnect-change", "workspace-connect-change-way", act(ConnectAct::Choose(Choosing::Way)))] } else { Vec::new() };
+    let mut rows = vec![match &found.provider {
+        Some(provider) => found_line("workspace-connect-provider", Level::Ok, &t_args("azworkspace-pageconnect-provider", &[("provider", Arg::from(provider.as_str()))]), change),
+        None => found_line("workspace-connect-provider", Level::Warn, &t("azworkspace-pageconnect-provider-unknown"), change),
+    }];
+    if st.choosing == Choosing::Way {
+        let chips: Vec<Dom> = ways.iter().map(|way| chip(app, &way_label(*way), &format!("workspace-connect-way-{}", way_slug(*way)), act(ConnectAct::Way(*way)), *way == picked)).collect();
+        rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+    }
+    let silent = match &st.access {
+        Access::Silent(words) => Some(muted(&ws_look::say(words)).with_id("workspace-connect-keychain")),
+        Access::NotLooked | Access::Missing | Access::Token(_) | Access::Key => None,
+    };
+    match (picked, &st.access) {
+        (Way::Cloudflare, Access::Token(_)) => rows.push(found_line("workspace-connect-token-saved", Level::Ok, &t("azworkspace-pageconnect-token-saved"), Vec::new())),
+        (Way::Cloudflare, Access::NotLooked | Access::Missing | Access::Silent(_) | Access::Key) => {
+            rows.extend(silent);
             rows.push(ws_look::secret_field(
                 app,
                 key(ConnectField::Token),
@@ -183,10 +229,13 @@ fn credentials(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, p
                 "workspace-connect-token",
                 "gap: 3px;",
             ));
-            rows.push(muted(&t("azworkspace-pageconnect-token-rights")).with_id("workspace-connect-token-rights"));
-            rows.push(controls(vec![button(app, "azworkspace-pageconnect-token-make", "workspace-connect-token-make", Act::OpenUrl(TOKENS_AT_CLOUDFLARE.to_string()))]));
+            let rights = t_args("azworkspace-pageconnect-token-needs", &[("read", Arg::from(RIGHT_ZONE_READ)), ("edit", Arg::from(RIGHT_DNS_EDIT))]);
+            rows.push(muted(&rights).with_id("workspace-connect-token-rights"));
+            rows.push(controls(vec![button(app, "azworkspace-zone-tokens-page", "workspace-connect-token-make", Act::OpenUrl(TOKENS_PAGE.to_string()))]));
         }
-        Way::Provider(_) if !st.key_saved => {
+        (Way::Provider(id), Access::Key) => rows.push(found_line("workspace-connect-provider-key", Level::Ok, &t_args("azworkspace-pageconnect-key-saved", &[("provider", Arg::from(id.name()))]), Vec::new())),
+        (Way::Provider(_), Access::NotLooked | Access::Missing | Access::Silent(_) | Access::Token(_)) => {
+            rows.extend(silent);
             rows.push(ws_look::secret_field(
                 app,
                 key(ConnectField::ProviderKey),
@@ -198,18 +247,14 @@ fn credentials(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, p
             ));
             rows.push(controls(vec![button(app, "azworkspace-pageconnect-save-key", "workspace-connect-save-key", act(ConnectAct::SaveKey))]));
         }
-        Way::Provider(id) => rows.push(plain(&t_args("azworkspace-pageconnect-provider-key", &[("provider", Arg::from(id.name()))])).with_id("workspace-connect-provider-key")),
-        Way::DomainConnect => {
+        (Way::DomainConnect, _) => {
             rows.push(plain(&t("azworkspace-pageconnect-dc-note")).with_id("workspace-connect-dc-note"));
             if let Some(warning) = dc_target_warning(st, model) {
                 rows.push(muted(&warning).with_id("workspace-connect-dc-warning"));
             }
         }
-        Way::Manual => {}
+        (Way::Manual, _) => {}
     }
-    let back = button(app, "azworkspace-pageconnect-back", "workspace-connect-back", act(ConnectAct::Go(ConnectSheet::Domain { page: page.to_string() })));
-    let next = primary(app, "azworkspace-pageconnect-next", "workspace-connect-next", act(ConnectAct::Go(ConnectSheet::Target { page: page.to_string() })));
-    rows.push(foot(back, next));
     rows
 }
 
@@ -225,32 +270,48 @@ fn target_label(model: &Workspace, target: &Target) -> String {
     }
 }
 
-fn target(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().chain(not_ready(st, app)).collect();
+/// The servers that serve the page, what they said, and the source of the site when they do not have it.
+fn servers_part(st: &ConnectUi, model: &Workspace, app: &RefAny, page: &str) -> Vec<Dom> {
     let list = targets(model);
     if list.is_empty() {
-        rows.push(muted(&t("azworkspace-pageconnect-no-target")).with_id("workspace-connect-no-target"));
+        return vec![muted(&t("azworkspace-pageconnect-no-target")).with_id("workspace-connect-no-target")];
     }
-    let chips: Vec<Dom> = list
-        .iter()
-        .enumerate()
-        .map(|(i, one)| chip(app, &target_label(model, one), &format!("workspace-connect-target-{i}"), act(ConnectAct::Target(one.clone())), st.target.as_ref() == Some(one)))
-        .collect();
-    rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
-    if st.way() == Some(Way::DomainConnect) {
-        if let Some(warning) = dc_target_warning(st, model) {
-            rows.push(muted(&warning).with_id("workspace-connect-dc-warning"));
-        }
-    }
-    rows.push(ws_look::path_field(app, key(ConnectField::Source), &st.drafts.source, "azworkspace-pageconnect-source", "azworkspace-pageconnect-source-placeholder", "workspace-connect-source", PathKind::File));
-    let back = button(app, "azworkspace-pageconnect-back", "workspace-connect-back", act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() })));
-    let ready = st.target.is_some() && !st.drafts.source.trim().is_empty();
-    let start = if ready {
-        primary(app, "azworkspace-pageconnect-start", "workspace-connect-start", act(ConnectAct::Start))
+    let mut rows = Vec::new();
+    // several, and the page names none: the person picks
+    let pick = st.choosing == Choosing::Servers || (list.len() > 1 && target_of_page(model, page).is_none());
+    if let Some(target) = st.target.as_ref().filter(|_| !pick) {
+        let change = if list.len() > 1 { vec![button(app, "azworkspace-pageconnect-change", "workspace-connect-change-servers", act(ConnectAct::Choose(Choosing::Servers)))] } else { Vec::new() };
+        let level = match &st.servers {
+            Servers::Ready(SiteThere::There | SiteThere::NotThere) => Level::Ok,
+            Servers::NotAsked | Servers::NotReady(_) | Servers::Ready(SiteThere::Silent(_)) => Level::Warn,
+        };
+        rows.push(found_line("workspace-connect-servers", level, &target_label(model, target), change));
     } else {
-        idle_button(app, "azworkspace-pageconnect-start", "workspace-connect-start", act(ConnectAct::Start), "azworkspace-pageconnect-source-missing")
-    };
-    rows.push(foot(back, start));
+        let chips: Vec<Dom> = list
+            .iter()
+            .enumerate()
+            .map(|(i, one)| chip(app, &target_label(model, one), &format!("workspace-connect-target-{i}"), act(ConnectAct::Target(one.clone())), st.target.as_ref() == Some(one)))
+            .collect();
+        rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+    }
+    match (&st.doing, &st.servers) {
+        (Doing::Updating { steps, .. }, _) => {
+            let mut lines = vec![bold(&t("azworkspace-pageconnect-updating"))];
+            lines.extend(steps.iter().map(|(proxy, step)| plain(&format!("{}: {}", model.proxy_label(proxy), ws_look::say(&step.words())))));
+            rows.push(boxed("workspace-connect-updating", lines));
+        }
+        (Doing::Asking(_), _) => rows.push(muted(&t("azworkspace-busy-pageconnect-servers")).with_id("workspace-connect-asking")),
+        (Doing::Nothing | Doing::Finding | Doing::Working, Servers::NotAsked) => {}
+        (Doing::Nothing | Doing::Finding | Doing::Working, Servers::NotReady(late)) => rows.push(not_ready(st, model, app, late)),
+        (Doing::Nothing | Doing::Finding | Doing::Working, Servers::Ready(SiteThere::Silent(words))) => rows.push(boxed(
+            "workspace-connect-site-unknown",
+            vec![plain(&ws_look::say(words)), controls(vec![button(app, "azworkspace-pageconnect-again", "workspace-connect-ask-servers", act(ConnectAct::AskServers))])],
+        )),
+        (Doing::Nothing | Doing::Finding | Doing::Working, Servers::Ready(SiteThere::NotThere)) => {
+            rows.push(ws_look::path_field(app, key(ConnectField::Source), &st.drafts.source, "azworkspace-pageconnect-source", "azworkspace-pageconnect-source-placeholder", "workspace-connect-source", PathKind::File));
+        }
+        (Doing::Nothing | Doing::Finding | Doing::Working, Servers::Ready(SiteThere::There)) => {}
+    }
     rows
 }
 
@@ -266,27 +327,80 @@ fn step_slug(step: Step) -> &'static str {
     }
 }
 
+/// What a row that runs does now.
+fn running(st: &ConnectUi, step: Step) -> String {
+    let host = st.plan.as_ref().map_or("", |plan| plan.host.as_str());
+    match step {
+        Step::Token => match st.way() {
+            Some(Way::Provider(id)) => t_args("azworkspace-pageconnect-run-key", &[("provider", Arg::from(id.name()))]),
+            Some(Way::Cloudflare | Way::DomainConnect | Way::Manual) | None => t("azworkspace-pageconnect-run-token"),
+        },
+        Step::Records if st.way() == Some(Way::DomainConnect) && st.dc_url.is_some() => t("azworkspace-pageconnect-row-dc-waiting"),
+        Step::Records => t("azworkspace-pageconnect-run-records"),
+        Step::Resolves if st.missing.is_empty() => t_args("azworkspace-pageconnect-run-resolves", &[("host", Arg::from(host))]),
+        Step::Resolves => t_args("azworkspace-pageconnect-run-resolves-again", &[("missing", Arg::from(st.missing.join(", ")))]),
+        Step::Registered => t(match &st.servers {
+            Servers::Ready(SiteThere::NotThere) => "azworkspace-pageconnect-run-send",
+            Servers::Ready(SiteThere::There | SiteThere::Silent(_)) | Servers::NotAsked | Servers::NotReady(_) => "azworkspace-pageconnect-run-site",
+        }),
+        Step::Certificate => t("azworkspace-pageconnect-run-certificate"),
+    }
+}
+
+/// What came of a row that is done.
+fn done(st: &ConnectUi, step: Step) -> String {
+    match step {
+        Step::Token => {
+            let zone = Arg::from(st.zone.as_ref().map_or("", |zone| zone.name.as_str()));
+            match (&st.kept, st.way()) {
+                (_, Some(Way::Provider(id))) => t_args("azworkspace-pageconnect-did-key", &[("provider", Arg::from(id.name()))]),
+                (Kept::AsBefore, _) => t_args("azworkspace-pageconnect-did-token", &[("zone", zone)]),
+                (Kept::Saved, _) => t_args("azworkspace-pageconnect-did-token-saved", &[("zone", zone)]),
+                (Kept::Refused(words), _) => t_args("azworkspace-pageconnect-did-token-unsaved", &[("zone", zone), ("why", Arg::from(ws_look::say(words)))]),
+            }
+        }
+        Step::Records => {
+            let Some(records) = &st.records else { return t("azworkspace-pageconnect-row-done") };
+            let parts = [
+                ("azworkspace-pageconnect-did-added", &records.created),
+                ("azworkspace-pageconnect-did-removed", &records.deleted),
+                ("azworkspace-pageconnect-did-kept", &records.kept),
+            ];
+            parts.iter().filter(|(_, list)| !list.is_empty()).map(|(words, list)| t_args(words, &[("records", Arg::from(list.join(", ")))])).collect::<Vec<_>>().join(" ")
+        }
+        Step::Resolves => st.plan.as_ref().map_or_else(String::new, |plan| {
+            let addresses: Vec<String> = plan.addresses.iter().map(ToString::to_string).collect();
+            t_args("azworkspace-pageconnect-did-resolves", &[("host", Arg::from(plan.host.as_str())), ("addresses", Arg::from(addresses.join(", ")))])
+        }),
+        Step::Registered => t(match st.registration {
+            Some(Registration::AlreadyServed) => "azworkspace-pageconnect-row-served",
+            Some(Registration::New) => "azworkspace-pageconnect-did-sent",
+            None => "azworkspace-pageconnect-row-done",
+        }),
+        // who issued it and that the servers renew it, as every server showed it
+        Step::Certificate => {
+            let now = st.page.as_ref().and_then(|page| st.kinds.get(page)).and_then(|kinds| kinds.first()).map_or_else(|| t("azworkspace-pageconnect-row-done"), |(_, kind)| ws_look::say(&kind.words()));
+            match st.yes.replace.first() {
+                Some((_, before)) => t_args("azworkspace-pageconnect-did-replace", &[("now", Arg::from(now)), ("before", Arg::from(ws_look::say(&before.words())))]),
+                None => now,
+            }
+        }
+    }
+}
+
 /// The words after the name of a row.
 fn detail(st: &ConnectUi, step: Step, row: &Row) -> String {
     match row {
         Row::Waiting => t("azworkspace-pageconnect-row-waiting"),
-        Row::Running if step == Step::Records && st.way() == Some(Way::DomainConnect) && st.dc_url.is_some() => t("azworkspace-pageconnect-row-dc-waiting"),
-        Row::Running if step == Step::Resolves && !st.missing.is_empty() => t("azworkspace-pageconnect-row-dns"),
-        Row::Running => t("azworkspace-pageconnect-row-running"),
-        // who issued it and that the servers renew it, as every server showed it
-        Row::Done if step == Step::Certificate => match st.page.as_ref().and_then(|page| st.kinds.get(page)).and_then(|kinds| kinds.first()) {
-            Some((_, kind)) => ws_look::say(&kind.words()),
-            None => t("azworkspace-pageconnect-row-done"),
-        },
-        Row::Done if step == Step::Registered && st.served => t("azworkspace-pageconnect-row-served"),
-        Row::Done => t("azworkspace-pageconnect-row-done"),
+        Row::Running => running(st, step),
+        Row::Done => done(st, step),
         Row::Skipped => t("azworkspace-pageconnect-row-skipped"),
         Row::Failed(stop) => ws_look::say(&stop.words),
     }
 }
 
 /// One row: its mark, its name, one line; a red row adds its fix line and its buttons.
-fn step_row(st: &ConnectUi, app: &RefAny, page: &str, step: Step) -> Dom {
+fn step_row(st: &ConnectUi, model: &Workspace, app: &RefAny, step: Step) -> Dom {
     let row = &st.rows[index(step)];
     let slug = step_slug(step);
     let mark = match row {
@@ -316,22 +430,47 @@ fn step_row(st: &ConnectUi, app: &RefAny, page: &str, step: Step) -> Dom {
         ]));
     }
     if let Row::Failed(stop) = row {
-        // "Try again" and the field for the key say it themselves
-        if !matches!(stop.fix, ConnectFix::TryAgain | ConnectFix::ImportKey) {
-            parts.push(plain(&ws_look::say(&stop.fix.words())).with_id(format!("workspace-connect-fix-{slug}").as_str()));
+        match stop.fix {
+            // the words of the stop and the buttons say it
+            ConnectFix::TryAgain | ConnectFix::ImportKey | ConnectFix::TokenPermission | ConnectFix::NameSource => {}
+            ConnectFix::NewToken
+            | ConnectFix::AddZone
+            | ConnectFix::SwitchNameServers
+            | ConnectFix::ReplaceRecords
+            | ConnectFix::WaitForDns
+            | ConnectFix::UseDnsProof
+            | ConnectFix::SendToken
+            | ConnectFix::ReplaceCertificate => parts.push(plain(&ws_look::say(&stop.fix.words())).with_id(format!("workspace-connect-fix-{slug}").as_str())),
+        }
+        let writes = !matches!(st.way(), Some(Way::Manual | Way::DomainConnect));
+        match &stop.goes {
+            // every certificate that goes, when there is more than the one in the words of the stop
+            Goes::Certificates(all) if all.len() > 1 => parts.extend(all.iter().map(|(server, kind)| plain(&format!("{}: {}", model.proxy_label(server), ws_look::say(&kind.words()))))),
+            Goes::Records(_) if writes => parts.push(plain(&t("azworkspace-pageconnect-replace-deletes")).with_id("workspace-connect-replace-deletes")),
+            Goes::Certificates(_) | Goes::Records(_) | Goes::Nothing => {}
         }
         let mut buttons = Vec::new();
-        if stop.fix == ConnectFix::ReplaceRecords && !matches!(st.way(), Some(Way::Manual | Way::DomainConnect)) {
+        if stop.fix == ConnectFix::ReplaceRecords && writes {
             buttons.push(primary(app, "azworkspace-pageconnect-replace", "workspace-connect-replace", act(ConnectAct::Replace)));
         }
         if stop.fix == ConnectFix::ReplaceCertificate {
-            buttons.push(primary(app, "azworkspace-pageconnect-replace", "workspace-connect-replace-certificate", act(ConnectAct::ReplaceCertificate)));
+            buttons.push(primary(app, "azworkspace-pageconnect-replace-certificate", "workspace-connect-replace-certificate", act(ConnectAct::ReplaceCertificate)));
         }
         if stop.fix == ConnectFix::SendToken {
             buttons.push(primary(app, "azworkspace-pageconnect-send-token", "workspace-connect-send-token", act(ConnectAct::SendToken)));
         }
-        if matches!(stop.fix, ConnectFix::NewToken | ConnectFix::TokenPermission | ConnectFix::AddZone) && st.way() == Some(Way::Cloudflare) {
-            buttons.push(button(app, "azworkspace-pageconnect-new-token", "workspace-connect-new-token", act(ConnectAct::Go(ConnectSheet::Credentials { page: page.to_string() }))));
+        if matches!(stop.fix, ConnectFix::NewToken | ConnectFix::TokenPermission | ConnectFix::AddZone) {
+            match st.way() {
+                Some(Way::Cloudflare) => {
+                    buttons.push(button(app, "azworkspace-zone-tokens-page", "workspace-connect-tokens-page", Act::OpenUrl(TOKENS_PAGE.to_string())));
+                    buttons.push(button(app, "azworkspace-pageconnect-new-token", "workspace-connect-new-token", act(ConnectAct::NewToken)));
+                }
+                Some(Way::Provider(_)) => buttons.push(button(app, "azworkspace-pageconnect-new-key", "workspace-connect-new-key", act(ConnectAct::NewToken))),
+                Some(Way::DomainConnect | Way::Manual) | None => {}
+            }
+        }
+        if stop.fix == ConnectFix::NameSource {
+            buttons.push(primary(app, "azworkspace-pageconnect-name-source", "workspace-connect-name-source", act(ConnectAct::NameSource)));
         }
         if stop.fix == ConnectFix::ImportKey {
             parts.push(ws_look::secret_field(
@@ -353,12 +492,12 @@ fn step_row(st: &ConnectUi, app: &RefAny, page: &str, step: Step) -> Dom {
         .with_id(format!("workspace-connect-row-{slug}").as_str())
 }
 
-fn progress(st: &ConnectUi, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
+fn progress(st: &ConnectUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
     if let Some(plan) = &st.plan {
         rows.push(code(&plan.host).with_id("workspace-connect-host-shown"));
     }
-    rows.extend(Step::ALL.iter().map(|step| step_row(st, app, page, *step)));
+    rows.extend(Step::ALL.iter().map(|step| step_row(st, model, app, *step)));
     if st.way() == Some(Way::Manual) && st.rows[index(Step::Resolves)] != Row::Done {
         if let Some((list, _)) = manual(st) {
             rows.push(pieces::block("font-weight: bold; font-size: 13px;", pieces::text(t("azworkspace-pageconnect-records"))));

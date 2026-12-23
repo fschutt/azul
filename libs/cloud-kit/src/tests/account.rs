@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// A sign-up answer in the token server's shape: drive `d_k3f9`, the drive token `token`.
-fn answer(token: &str) -> Value {
+pub(super) fn answer(token: &str) -> Value {
     json!({
         "drive": {
             "id": "d_k3f9",
@@ -38,7 +38,7 @@ fn answer(token: &str) -> Value {
     })
 }
 
-fn factory(fake: &Arc<Fake>) -> TransportFactory {
+pub(super) fn factory(fake: &Arc<Fake>) -> TransportFactory {
     let fake = fake.clone();
     Arc::new(move || Box::new(Shared(fake.clone())) as Box<dyn Transport>)
 }
@@ -268,6 +268,7 @@ fn the_current_drive_is_the_one_named_else_the_last_added_else_the_only_one() {
         restore: None,
         encrypted: false,
         key_id: None,
+        leaving: None,
     };
     let mut file = AccountFile::default();
     assert!(file.get(None).is_none());
@@ -303,6 +304,7 @@ fn x_ar5b_1_a_record_written_anew_keeps_the_encryption_the_device_wrote_down() {
         restore: None,
         encrypted: false,
         key_id: None,
+        leaving: None,
     };
     let mut file = AccountFile::default();
     file.put(DriveRecord {

@@ -8,7 +8,7 @@ use super::*;
 use crate::{
     ws::Services,
     ws_cloudflare::{Company, KeyFor, PastedKey},
-    ws_connect::Row,
+    ws_connect::{ConnectSheet, Row, Servers},
     ws_guide::Step as Guide,
 };
 
@@ -41,7 +41,7 @@ fn every_scene_is_in_the_list_and_has_its_sheet() {
     scene(&mut ws, "new-site-made");
     assert!(ws.newsite_ui.made.as_ref().is_some_and(|made| made.password.is_some()) && ws.workspace.pages.list.iter().any(|page| page.app.is_some()));
     scene(&mut ws, "connect-first");
-    assert_eq!(ws.connect_ui.not_ready.len(), 2);
+    assert!(matches!(&ws.connect_ui.servers, Servers::NotReady(late) if late.len() == 2), "{:?}", ws.connect_ui.servers);
     scene(&mut ws, "connect-by-hand");
     assert!(matches!(&ws.connect_ui.rows[4], Row::Failed(stop) if stop.fix == ConnectFix::ReplaceCertificate));
     scene(&mut ws, "connect-done");
@@ -85,22 +85,15 @@ fn from_an_empty_window_over_the_update_to_a_connected_page() {
     press(&mut ws, Act::File(FileAct::Push));
     press(&mut ws, Act::CloseSheet);
     let page = ws.workspace.page_of_file(FILE).expect("the page of the file").id.clone();
-    // the way of the person, twice: the second time the servers are up to date
-    let walk = |ws: &mut Ws| {
-        press(ws, Act::PageConnect(ConnectAct::Open { page: page.clone() }));
-        press(ws, Act::PageConnect(ConnectAct::Find));
-        press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Credentials { page: page.clone() })));
-        press(ws, Act::PageConnect(ConnectAct::Go(ConnectSheet::Target { page: page.clone() })));
-        type_in(ws, Field::PageConnect(ConnectField::Source), FILE);
-        press(ws, Act::PageConnect(ConnectAct::Start));
+    // two presses: "Connect" on the page, and "Update servers" where it says that they are too old. The rest is known.
+    press(&mut ws, Act::PageConnect(ConnectAct::Open { page: page.clone() }));
+    assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Setup { page: page.clone() }), "nothing is started on old servers");
+    let late: Vec<&str> = match &ws.connect_ui.servers {
+        Servers::NotReady(late) => late.iter().map(|(name, _)| name.as_str()).collect(),
+        other => panic!("{other:?}"),
     };
-    walk(&mut ws);
-    assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Target { page: page.clone() }), "nothing is started on old servers");
-    assert_eq!(ws.connect_ui.not_ready.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["vps1", "vps2"]);
-    press(&mut ws, Act::PageConnect(ConnectAct::OpenUpdates));
-    assert_eq!(ws.view(), crate::ws_nav::View::Fleet);
-    press(&mut ws, Act::Fleet(FleetAct::Update(None)));
-    walk(&mut ws);
+    assert_eq!(late, ["vps1", "vps2"]);
+    press(&mut ws, Act::PageConnect(ConnectAct::UpdateServers));
     assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Progress { page: page.clone() }));
     let last = |ws: &Ws| ws.connect_ui.rows[4].clone();
     assert!(matches!(last(&ws), Row::Failed(stop) if stop.fix == ConnectFix::ReplaceCertificate), "{:?}", ws.connect_ui.rows);

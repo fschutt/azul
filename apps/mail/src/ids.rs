@@ -100,6 +100,10 @@ pub const DENIED_BAR: AzString = AzString::from_const_str("__azmail_denied_bar")
 pub const SENDER_MARK: AzString = AzString::from_const_str("__azmail_sender_mark");
 /// The bar above a mail that is a fraud (`ui_fraud.rs`).
 pub const FRAUD_BAR: AzString = AzString::from_const_str("__azmail_fraud_bar");
+/// What is no warning and still to be known about the open mail (`ui_fraud.rs`).
+pub const NOTE_BAR: AzString = AzString::from_const_str("__azmail_note_bar");
+/// What was not compared about the open mail (`ui_fraud.rs`).
+pub const UNCHECKED_BAR: AzString = AzString::from_const_str("__azmail_unchecked_bar");
 /// What holds for the open message (encrypted, signed by), above its sender line.
 pub const CRYPT_BAR: AzString = AzString::from_const_str("__azmail_crypt_bar");
 /// For which addresses the keys of a file are taken (File > Info > Encryption).

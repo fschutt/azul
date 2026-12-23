@@ -46,7 +46,7 @@
 //! path, through azlin-mail-core. Running it: [`cli`].
 //!
 //! Modules: [`imap`], [`smtp`], [`dav`] (+ [`http`]), [`pim`] are the servers; [`store`], [`uids`],
-//! [`mime`], [`sent`] serve mail; [`net`], [`auth`], [`limits`] keep the doors; [`config`],
+//! [`mime`], [`sent`] serve mail; [`net`], [`peer`], [`auth`], [`limits`] keep the doors; [`config`],
 //! [`dates`], [`memory`] (a drive in memory for tests and `serve --memory`); [`autostart`] (the
 //! login item) and [`tray`] (the menu of `azul-bridge-tray`, the `tray` feature's binary: `serve`
 //! with a menu-bar / tray item).
@@ -66,6 +66,7 @@ pub mod limits;
 pub mod memory;
 pub mod mime;
 pub mod net;
+pub mod peer;
 pub mod pim;
 pub mod secrets;
 pub mod sender;

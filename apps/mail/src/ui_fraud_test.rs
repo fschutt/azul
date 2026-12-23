@@ -162,17 +162,96 @@ fn a_file_of_the_look_that_cannot_be_used_is_said_in_the_window() {
     let mut s = opened(&dir, &[FALSE_PAYPAL]);
     let own = crate::store::MailStore::new(crate::account::account_dir(&s.root, "me@musterbau.example"));
     let uid = s.entries[0].uid;
-    for file in [fraud_run::MARKS, crate::phish::iban::FILE] {
+    for file in fraud_run::FILES {
         for (text, said) in [("{ not json", "cannot read"), ("{\"version\":2}", "newer AzMail")] {
             own.put(file, text.as_bytes()).unwrap();
             forget(&mut s);
             let _ = s.open_message(uid);
-            assert!(s.notice.contains(said) && s.notice.contains(file), "{file}: {}", s.notice);
+            let open = s.open.as_ref().unwrap();
+            let [why @ NotChecked::File(_)] = open.unchecked.as_slice() else { panic!("{file}: {:?}", open.unchecked) };
+            let sentence = not_checked(why);
+            assert!(sentence.contains(said) && sentence.contains(file), "{file}: {sentence}");
+            assert_eq!(ends_with_a_new_list(why), said == "cannot read", "the file of a newer AzMail is of use to that one");
             assert!(warning(&s).is_some(), "what the mail itself shows still counts");
             assert_eq!(own.get(file).unwrap(), text.as_bytes());
         }
         own.delete(file).unwrap();
     }
+}
+
+const BILL: &str = "Message-ID: <1@firm.example>\r\nFrom: Dora <dora@firm.example>\r\nTo: me@musterbau.example\r\nSubject: x\r\n\r\nPlease pay to DE89 3704 0044 0532 0130 00\r\n";
+
+/// A mail without a warning looks honest. One whose bank account nobody compared says so, with the reason.
+#[test]
+fn a_bank_account_that_was_not_compared_is_said_at_the_mail() {
+    let dir = crate::testutil::TempDir::new("fraud-unchecked");
+    let mut s = opened(&dir, &[BILL]);
+    let account = "me@musterbau.example";
+    let said = |s: &MailApp| s.open.as_ref().unwrap().unchecked.clone();
+    assert_eq!(said(&s), [NotChecked::NotYet]);
+    for why in [NotRun::KeyringClosed("closed".into()), NotRun::KeyLost, NotRun::Failed("the disk is full".into())] {
+        s.bank_pass.insert(account.into(), Pass::NotRun(why.clone()));
+        look_again(&mut s);
+        assert_eq!(said(&s), [NotChecked::NotRun(why)]);
+        assert!(unchecked_bar(s.open.as_ref().unwrap(), &RefAny::new(0_u8)).is_some());
+    }
+    let store = s.store().unwrap();
+    let ring = azul_storage::keyring::MemoryKeyring::new();
+    s.bank_pass.insert(account.into(), fraud_run::after_sync(&s.root, account, &store, None, &ring, 1_790_757_720));
+    forget(&mut s);
+    look_again(&mut s);
+    assert_eq!(said(&s), []);
+    assert!(unchecked_bar(s.open.as_ref().unwrap(), &RefAny::new(0_u8)).is_none());
+    // a mail that names no account has nothing to compare
+    let dir = crate::testutil::TempDir::new("fraud-unchecked-none");
+    assert_eq!(said(&opened(&dir, &[FALSE_PAYPAL])), []);
+}
+
+#[test]
+fn a_mail_that_cannot_be_read_and_an_account_in_the_encrypted_part_are_said() {
+    let dir = crate::testutil::TempDir::new("fraud-unread");
+    let mut s = opened(&dir, &["Message-ID: <1@a.example>\r\nFrom: a@a.example\r\nSubject: x\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: x-uuencode\r\n\r\nx\r\n"]);
+    assert_eq!(s.open.as_ref().unwrap().unchecked, [NotChecked::TextNotRead]);
+    // the pass saw the mail without its encrypted part
+    let around = Surroundings::new();
+    let outside = b"Message-ID: <2@firm.example>\r\nFrom: dora@firm.example\r\nSubject: ...\r\n\r\nx\r\n";
+    let look = phish::look_shown(outside, Shown { documents: &[BILL.as_bytes()], ..Default::default() }, &around);
+    let uid = s.entries[0].uid;
+    let store = s.store().unwrap();
+    let _ = eyes(&mut s);
+    if let Some(eyes) = &mut s.eyes {
+        eyes.marks = Marks::of_a_read_folder(&store, "inbox");
+    }
+    let mut said = |folder: &str, inside: Inside, look: Option<&Look>| unchecked(&mut s, folder, uid, outside, inside, look);
+    assert_eq!(said("inbox", Inside::AnOpenedPart, Some(&look)), [NotChecked::Encrypted]);
+    assert_eq!(said("inbox", Inside::Nothing, Some(&look)), [NotChecked::OneOfThem]);
+    assert_eq!(said("inbox", Inside::AnOpenedPart, None), [], "the person's own mail");
+    // the other reasons: a folder nobody reads, nobody to compare it with, a text that is too long
+    assert_eq!(said("spam", Inside::Nothing, Some(&look)), [NotChecked::OtherFolder]);
+    let nobody = Look { sender: String::new(), ..look.clone() };
+    assert_eq!(said("inbox", Inside::Nothing, Some(&nobody)), [NotChecked::NoSender]);
+    let long = Look { extent: html::Extent::Part, named: Default::default(), ..look };
+    assert_eq!(said("inbox", Inside::Nothing, Some(&long)), [NotChecked::TextNotRead]);
+}
+
+#[test]
+fn an_account_beside_the_known_one_is_said_and_can_be_answered() {
+    let dir = crate::testutil::TempDir::new("fraud-note");
+    let mut s = opened(&dir, &[BILL]);
+    let has_bar = |s: &MailApp| note_bar(s.open.as_ref().unwrap(), &RefAny::new(0_u8)).is_some();
+    assert!(!has_bar(&s));
+    let store = s.store().unwrap();
+    let _ = eyes(&mut s);
+    if let Some(eyes) = &mut s.eyes {
+        eyes.marks = Marks::of_a_read_folder(&store, "inbox");
+        eyes.marks.beside = [fraud_run::identity(BILL.as_bytes())].into();
+    }
+    look_again(&mut s);
+    assert!(has_bar(&s) && warning(&s).is_none());
+    assert_eq!(s.open.as_ref().unwrap().unchecked, [], "it was compared");
+    let (_, said) = answer(&mut s, true).expect("an answer");
+    assert_eq!(said, Answer::Right(fraud_run::identity(BILL.as_bytes())));
+    assert!(!has_bar(&s), "gone at once");
 }
 
 #[test]

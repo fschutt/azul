@@ -46,6 +46,16 @@ pub enum Unusable {
     },
 }
 
+impl Unusable {
+    /// The file it is about.
+    #[must_use]
+    pub fn file(&self) -> &'static str {
+        match self {
+            Unusable::CannotBeRead { file, .. } | Unusable::Newer { file, .. } => file,
+        }
+    }
+}
+
 /// Why a file cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {

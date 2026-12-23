@@ -306,7 +306,7 @@ fn busy(stream: &mut std::net::TcpStream) {
 pub fn serve(imap: Arc<Imap>, listener: TcpListener) {
     let max = imap.limits.max_connections;
     let handler: net::Handler = Arc::new(move |stream| imap.handle(stream));
-    net::serve(listener, max, handler, busy);
+    net::serve(listener, max, net::Doors::Own, handler, busy);
 }
 
 #[cfg(test)]

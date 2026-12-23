@@ -200,11 +200,15 @@ impl SwapRecords {
     pub fn of_drive(state: &std::path::Path, label: Option<&str>) -> SwapRecords {
         match label {
             None => SwapRecords::in_memory(),
-            Some(label) => {
-                let hash = azul_storage::sigv4::sha256_hex(label.as_bytes());
-                SwapRecords::in_folder(state.join(SWAPS_DIR).join(&hash[..32]))
-            }
+            Some(label) => SwapRecords::in_folder(SwapRecords::folder_of(state, label)),
         }
+    }
+
+    /// The folder of the records of the drive `label`.
+    #[must_use]
+    pub fn folder_of(state: &std::path::Path, label: &str) -> PathBuf {
+        let hash = azul_storage::sigv4::sha256_hex(label.as_bytes());
+        state.join(SWAPS_DIR).join(&hash[..32])
     }
 
     /// The folder the records are files in; `None` for records kept in memory only. What `serve` keeps them
@@ -2213,11 +2217,11 @@ fn busy(stream: &mut std::net::TcpStream) {
     );
 }
 
-/// Serves WebDAV on `listener` until it fails.
-pub fn serve(dav: Arc<Dav>, listener: std::net::TcpListener) {
+/// Serves WebDAV on `listener` until it fails, to the programs `doors` lets in.
+pub fn serve(dav: Arc<Dav>, listener: std::net::TcpListener, doors: net::Doors) {
     let max = dav.limits.max_connections;
     let handler: net::Handler = Arc::new(move |stream| dav.handle(stream));
-    net::serve(listener, max, handler, busy);
+    net::serve(listener, max, doors, handler, busy);
 }
 
 #[cfg(test)]

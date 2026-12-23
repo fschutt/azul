@@ -1078,7 +1078,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         // a button that is drawn before the field changed may still be pressed
-        Act::CfWrite { domain, .. } if !ws_cloudflare::may_write(ws, &domain) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
+        Act::CfWrite { domain, .. } if !ws.domain_view_of(&domain).is_some_and(ws_cloudflare::may_write) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
             match ws_cloudflare::token(ws, &domain) {
@@ -1093,7 +1093,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::CfForget(domain) => {
             ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
-            ws.domain_view(&domain).cf = Cf::Idle;
+            let view = ws.domain_view(&domain);
+            view.cf = Cf::Idle;
+            view.cf_key = ws_cloudflare::KeyCheck::Open;
         }
         Act::QuickAddress => {
             let typed = ws.drafts.domain.trim().to_ascii_lowercase();
@@ -1376,6 +1378,18 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Some(act) => run(app, info, act),
         None => Update::DoNothing,
     }
+}
+
+/// The person left a field: what follows from its text starts.
+pub(crate) fn left(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
+    if *field != Field::Databases(crate::ws_databases::DatabaseField::BindHost) {
+        return Update::DoNothing;
+    }
+    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_databases::asks_the_page(&m.ws)) {
+        return run(app, info, Act::Databases(crate::ws_databases::DatabasesAct::HostTyped));
+    }
+    // the access and the button of the form are for the page that was named before
+    Update::RefreshDom
 }
 
 /// Carries out `act` of the person (a click, a key): the state changes, the effects happen. The work

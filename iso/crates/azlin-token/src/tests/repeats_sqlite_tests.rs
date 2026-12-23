@@ -51,6 +51,10 @@ mod retention_rows_tests;
 #[path = "router_refusals_tests.rs"]
 mod router_refusals_tests;
 
+/// The Azlin Bridge of a device: a member that goes with it.
+#[path = "bridge_member_tests.rs"]
+mod bridge_member_tests;
+
 /// Another idempotency key.
 const OTHER: &str = "DwwODQsKCQgHBgUEAwIBAA";
 

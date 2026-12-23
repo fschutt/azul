@@ -138,7 +138,7 @@ pub mod vault;
 #[cfg(test)]
 mod tests;
 
-pub use account::{Account, JoinCode};
+pub use account::{Account, JoinCode, Left};
 /// The contract with the Azlin services, for the apps that name its types.
 pub use azlin_contract;
 pub use bucket::Bucket;

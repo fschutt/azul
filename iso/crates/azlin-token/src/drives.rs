@@ -2,7 +2,10 @@
 //! the credential refresh with the endpoint and node list (§7.11, canary order D53), members, long-lived
 //! keys, lockdown and restore. Nothing here knows who paid.
 
-use azlin_contract::IdempotentScope;
+use azlin_contract::{
+    members::{bridge_name, MemberName, BRIDGE_KIND, BRIDGE_MARK_LEN, BRIDGE_PREFIX},
+    IdempotentScope,
+};
 use azlin_proto::control::{
     rows, semver_key, Bucket, ControlSnapshot, Holds, Node, NodeStatus, ReadOnlyWhy,
 };
@@ -493,8 +496,10 @@ pub async fn authenticate_read<H: HttpPost>(
 enum Use {
     /// Spends it for the next one.
     Refresh,
-    /// Grants something with it (members, keys, lockdowns, restores).
+    /// Grants something with it (members, keys, lockdowns, restores): a device does, a bridge does not.
     Grant,
+    /// Takes a member out: a device another one, a bridge itself.
+    TakeOut,
     /// Reads or adds: the token rotated from last counts too.
     Read,
 }
@@ -592,6 +597,7 @@ async fn authenticate_as<H: HttpPost>(
         None
     };
     if let Some(presented) = presented {
+        bridge_may(svc, drive, &f.member, usage).await?;
         // the current token's first use closes the lost-answer grace of the one before it (a
         // refresh rotates it away anyway)
         if presented == Presented::Current && !f.current_used && usage != Use::Refresh {
@@ -673,9 +679,54 @@ async fn authenticate_as<H: HttpPost>(
     if let Some((_, generation)) =
         tagged_generation(&masters, token).filter(|(fam, g)| *fam == f.family && *g > f.generation)
     {
+        bridge_may(svc, drive, &f.member, usage).await?;
         return reanchor(svc, drive, &seen, &h, generation, now).await;
     }
     Err(Response::error(401, "unauthorized", "unknown token"))
+}
+
+/// Whether `member` may do `usage`, when it is a bridge: it reads and writes the files of its drive and can leave it.
+/// Whoever else opens the drive is decided on the device it belongs to.
+async fn bridge_may<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    member: &str,
+    usage: Use,
+) -> Result<(), Response> {
+    let MemberName::BridgeOf(device) = MemberName::of(member) else {
+        return Ok(());
+    };
+    device_is_here(svc, drive, device).await?;
+    match usage {
+        Use::Grant => Err(bridge_changes_none()),
+        Use::Refresh | Use::TakeOut | Use::Read => Ok(()),
+    }
+}
+
+fn bridge_changes_none() -> Response {
+    let why = "a bridge changes nothing about who opens the drive: do it on the computer it belongs to";
+    Response::error(403, "bridge_changes_none", why)
+}
+
+/// Whether `device`, whose bridge asks, is a device of `drive`: a bridge opens nothing without it, however its device went (a
+/// removal takes both out at once, a leaked token of the device revokes only the device's).
+async fn device_is_here<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    device: &str,
+) -> Result<(), Response> {
+    let sql = "select 1 from drive_members m join drive_tokens t on t.drive = m.drive and t.member = m.member where m.drive = ? and m.member = ? and m.removed_at is null and t.revoked_at is null limit 1";
+    let here = svc
+        .dbs
+        .accounts
+        .query(sql, args![drive, device])
+        .await
+        .map_err(db_err)?;
+    if here.is_empty() {
+        let why = "the device of this bridge was removed from the drive";
+        return Err(Response::error(401, "credentials_revoked", why));
+    }
+    Ok(())
 }
 
 /// Moves the family `seen` of `drive` on to the presented token (hash `h`, `generation`) and
@@ -1835,6 +1886,35 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     Ok(Response::json(200, out))
 }
 
+/// Who `POST /v1/drives/{id}/members` is to add.
+enum NewMember {
+    /// Another device, with the name it is given or one of the server's.
+    Device(Option<String>),
+    /// The bridge of the asking device.
+    Bridge,
+}
+
+impl NewMember {
+    fn of(body: &J) -> Result<NewMember, Response> {
+        let word = |field: &str| {
+            let word = body.get(field).and_then(|m| m.as_str()).map(str::trim);
+            word.filter(|m| !m.is_empty()).map(String::from)
+        };
+        let bad = |why: &str| Err(Response::error(400, "bad_request", why));
+        match (word("kind").as_deref(), word("member")) {
+            (None, given) => {
+                if let Some(name) = &given {
+                    member_name_ok(name)?;
+                }
+                Ok(NewMember::Device(given))
+            }
+            (Some(BRIDGE_KIND), None) => Ok(NewMember::Bridge),
+            (Some(BRIDGE_KIND), Some(_)) => bad("a bridge gets its name from its device"),
+            (Some(_), _) => bad("the kind of a new member: bridge, or none for a device"),
+        }
+    }
+}
+
 pub async fn add_member<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -1846,22 +1926,19 @@ pub async fn add_member<H: HttpPost>(
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
     crate::archive::not_locked(&drive)?;
-    let given = req
-        .json()
-        .get("member")
-        .and_then(|m| m.as_str())
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(String::from);
-    if let Some(n) = &given {
-        member_name_ok(n)?;
-    }
+    let new = NewMember::of(&req.json())?;
     // the same request again (its answer was lost): the same member, its family rotated
     let once = Once::of(req, IdempotentScope::AddMember, &format!("family:{family}"))?;
     if let Some(kept) = once.kept(svc, now).await? {
         return answer_again(svc, id, &once, kept, now).await;
     }
-    let name = given.unwrap_or_else(|| azlin_proto::random_id("m_"));
+    let name = match new {
+        NewMember::Device(given) => given.unwrap_or_else(|| azlin_proto::random_id("m_")),
+        NewMember::Bridge => {
+            let mark = azlin_proto::b32(&azlin_proto::random_vec(BRIDGE_MARK_LEN * 5 / 8));
+            bridge_name(&mark, &member)
+        }
+    };
     // bounded (RCONTROL17 RC18): a device is removed before one past the limit is added
     let devices: usize = members(svc, id, now)
         .await?
@@ -1968,6 +2045,9 @@ impl Member {
             }
         };
         out["state"] = json!(state);
+        if let MemberName::BridgeOf(device) = MemberName::of(&self.id) {
+            out["bridge_of"] = json!(device);
+        }
         out
     }
 }
@@ -2061,9 +2141,9 @@ pub(crate) async fn members<H: HttpPost>(
 
 /// `DELETE /v1/drives/{id}/members/{member}`: one device out, from another of the drive's
 /// devices - its families revoked, a signed revocation that cuts off the credentials made for
-/// it, `removed_at` set and logged, in one transaction. Never the asking device's own member
-/// (a lockdown is for that) nor a name of the server's own. 200 `{"removed", "removed_at"}`; the
-/// same request again answers the same.
+/// it, `removed_at` set and logged, in one transaction, and its bridges with it. Never the asking
+/// device's own member (a lockdown is for that) nor a name of the server's own; a bridge may take
+/// itself out. 200 `{"removed", "removed_at", "bridges"}`; the same request again answers the same.
 pub async fn remove_member<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -2072,8 +2152,11 @@ pub async fn remove_member<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    let (family, member) = authenticate(svc, id, req, now).await?;
+    let Caller { family, member, .. } = authenticate_as(svc, id, req, now, Use::TakeOut).await?;
     not_pending(&drive, &member)?;
+    if target != member && matches!(MemberName::of(&member), MemberName::BridgeOf(_)) {
+        return Err(bridge_changes_none());
+    }
     let once = Once::of(
         req,
         IdempotentScope::RemoveMember,
@@ -2082,16 +2165,24 @@ pub async fn remove_member<H: HttpPost>(
     if let Some(kept) = once.kept(svc, now).await? {
         return removed_again(svc, id, target, kept).await;
     }
-    member_name_ok(target)?;
-    if target == member {
+    let bridge = matches!(MemberName::of(target), MemberName::BridgeOf(_));
+    if !bridge {
+        member_name_ok(target)?;
+    }
+    if target == member && !bridge {
         let why = "this device's own member: remove it from another device, or lock the drive down";
         return Err(Response::error(409, "own_member", why));
     }
-    let live = members(svc, id, now)
-        .await?
-        .into_iter()
-        .any(|m| m.id == target && m.is_live());
-    if !live {
+    let members = members(svc, id, now).await?;
+    let live = |m: &&Member| m.is_live();
+    // Not one that asks for another device: only the bridges of the device that goes.
+    let bridges: Vec<String> = members
+        .iter()
+        .filter(live)
+        .filter(|m| MemberName::of(&m.id) == MemberName::BridgeOf(target))
+        .map(|m| m.id.clone())
+        .collect();
+    if !members.iter().filter(live).any(|m| m.id == target) {
         return Err(Response::error(
             404,
             "no_such_member",
@@ -2099,17 +2190,19 @@ pub async fn remove_member<H: HttpPost>(
         ));
     }
     let master = svc.current_master().await?;
-    let which = args![id, target];
-    let stmts = vec![
-        Stmt::new(
-            "update drive_members set removed_at = ? where drive = ? and member = ? and removed_at is null",
-            args![now, id, target],
-        ),
-        azlin_proto::private::rows::family_revoke("drive = ? and member = ?", which, now, "removed"),
-        revocation(&master, id, Some(target.to_string()), UnixSecs::<WorkerClock>::new(now)),
-        azlin_proto::private::stmts::lockdown_log(id, now, "remove_member", &member, Some(target)),
-    ];
-    let body = json!({ "removed": target, "removed_at": azlin_proto::time::rfc3339(now) });
+    let mut stmts = Vec::new();
+    for gone in std::iter::once(target).chain(bridges.iter().map(String::as_str)) {
+        stmts.extend([
+            Stmt::new(
+                "update drive_members set removed_at = ? where drive = ? and member = ? and removed_at is null",
+                args![now, id, gone],
+            ),
+            azlin_proto::private::rows::family_revoke("drive = ? and member = ?", args![id, gone], now, "removed"),
+            revocation(&master, id, Some(gone.to_string()), UnixSecs::<WorkerClock>::new(now)),
+            azlin_proto::private::stmts::lockdown_log(id, now, "remove_member", &member, Some(gone)),
+        ]);
+    }
+    let body = json!({ "removed": target, "removed_at": azlin_proto::time::rfc3339(now), "bridges": bridges });
     let kept = Kept::Answer {
         status: 200,
         body: body.clone(),
@@ -2124,8 +2217,10 @@ pub async fn remove_member<H: HttpPost>(
             return Err(Response::error(503, "try_again", "try the request again"))
         }
     }
-    removal_follow_up(svc, id, target, now).await?;
-    revoke_after_commit(svc, id, target, UnixSecs::new(now)).await;
+    for gone in std::iter::once(target).chain(bridges.iter().map(String::as_str)) {
+        removal_follow_up(svc, id, gone, now).await?;
+        revoke_after_commit(svc, id, gone, UnixSecs::new(now)).await;
+    }
     Ok(Response::json(200, body))
 }
 
@@ -2216,15 +2311,18 @@ async fn removed_again<H: HttpPost>(
             "a removal's answer names a family",
         ));
     };
-    let sql = "select removed_at from drive_members where drive = ? and member = ?";
-    let rows = svc
-        .dbs
-        .accounts
-        .query(sql, args![drive, target])
-        .await
-        .map_err(db_err)?;
-    if let Some(at) = rows.first().and_then(|r| r.opt_i64("removed_at")) {
-        removal_follow_up(svc, drive, target, at).await?;
+    let bridges: Vec<&str> = body["bridges"].as_array().map(|all| all.iter().filter_map(J::as_str).collect()).unwrap_or_default();
+    for gone in std::iter::once(target).chain(bridges) {
+        let sql = "select removed_at from drive_members where drive = ? and member = ?";
+        let rows = svc
+            .dbs
+            .accounts
+            .query(sql, args![drive, gone])
+            .await
+            .map_err(db_err)?;
+        if let Some(at) = rows.first().and_then(|r| r.opt_i64("removed_at")) {
+            removal_follow_up(svc, drive, gone, at).await?;
+        }
     }
     Ok(Response::json(status, body))
 }
@@ -2253,11 +2351,12 @@ async fn granted<H: HttpPost>(
 
 /// A member name a device may give: never one the server gives itself - `recovery-pending` (the
 /// recovery hand-over trusts that family), `ctl:...` (an operator's credential, which a banned
-/// bucket's node lets delete) or `recovery:...` (a recovery key in the drive's log); one line of
+/// bucket's node lets delete), `recovery:...` (a recovery key in the drive's log) or `bridge-...` (the
+/// bridge of a device); one line of
 /// at most 64 characters.
 fn member_name_ok(name: &str) -> Result<(), Response> {
     let reserved =
-        name == RECOVERY_PENDING || name.starts_with("ctl:") || name.starts_with("recovery:");
+        name == RECOVERY_PENDING || name.starts_with("ctl:") || name.starts_with("recovery:") || name.starts_with(BRIDGE_PREFIX);
     if reserved {
         let why = "that member name is the server's own";
         return Err(Response::error(400, "bad_request", why));

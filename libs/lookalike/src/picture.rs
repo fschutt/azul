@@ -1,7 +1,7 @@
 //! What letters look like: two names with one picture pass for each other.
 
 use crate::{
-    host::is_invisible,
+    host::{is_invisible, plain_letter},
     suffix::{body, line_of},
 };
 
@@ -71,6 +71,24 @@ pub(crate) fn with_accents(name: &str) -> String {
         push(c, &mut out);
     }
     out.replace("vv", "w")
+}
+
+/// The ASCII letter or digit that a person reads in `c`, as a capital: of another alphabet, full width, mathematical, circled.
+/// `None` when it looks like none, or like two.
+#[must_use]
+pub fn read_as_ascii(c: char) -> Option<char> {
+    let small = c.to_lowercase().next().unwrap_or(c);
+    let seen = match c {
+        _ if c.is_ascii() => Some(c),
+        // a stroke: in a name it is taken for an l, among capitals it is an I
+        'Ι' | 'ι' | 'І' | 'і' | 'Ӏ' | 'ӏ' => Some('I'),
+        _ => plain_letter(c).or_else(|| read_as(small)).or_else(|| {
+            let picture = with_accents(&c.to_string());
+            let mut letters = picture.chars();
+            letters.next().filter(|_| letters.next().is_none())
+        }),
+    };
+    seen.filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase())
 }
 
 /// A picture without the accents.

@@ -6,7 +6,10 @@
 
 use std::path::PathBuf;
 
-use azcloud_kit::bridge::{self, BridgeSettings, PasswordSource, Row};
+use azcloud_kit::{
+    account::Leaving,
+    bridge::{self, BridgeSettings, LastLook, Now, PasswordNote, PasswordSource, Row, StartEnd},
+};
 use azul::{
     callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
     file::FilePath,
@@ -31,13 +34,55 @@ const HEADING: &str = "font-size: 12px; margin-top: 12px; margin-bottom: 4px; fo
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) const WORD: &str = "bridge";
 
+/// The mail that other programs gave the bridge and that is not sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Unsent {
+    #[default]
+    None,
+    Mails {
+        count: usize,
+        /// The last reason one of them got; empty when none was tried yet.
+        why: String,
+    },
+    /// It cannot be counted: the sentence.
+    NotKnown(String),
+}
+
+/// What the bridge asks before it is turned off.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Question {
+    #[default]
+    None,
+    /// So many mails are not sent yet.
+    MailWaits(usize),
+    /// Sending was tried, and so many did not go.
+    NotSent { count: usize, why: String },
+    /// It is sending, for longer than anybody waits.
+    StillSending,
+}
+
+/// The drives that the bridge has left, and whose token server has not ended its access.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum StillIn {
+    #[default]
+    None,
+    /// Each with its name and how far it is.
+    Drives(Vec<(String, Leaving)>),
+    /// The bridge's list cannot be read: the sentence.
+    NotKnown(String),
+}
+
 /// What "Use with other programs" shows.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BridgeView {
     /// The bridge's settings; `None` when it is not set up on this computer.
     pub(crate) settings: Option<BridgeSettings>,
-    /// Whether it answered when the Options opened.
-    pub(crate) running: bool,
+    /// What it does, how its last start went, and the mail it has not sent, when the Options opened.
+    pub(crate) now: Now,
+    last: LastLook,
+    unsent: Unsent,
+    still_in: StillIn,
+    question: Question,
     /// A login starts it.
     at_login: bool,
     /// The form is open again for a bridge that is set up: another address, another drive.
@@ -51,26 +96,58 @@ pub(crate) struct BridgeView {
 }
 
 impl BridgeView {
+    /// Whether the page says why the last start did not go ([`how_it_is`]).
+    #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
+    fn says_why_not(&self) -> bool {
+        let taken = matches!(&self.last, LastLook::Was(last) if matches!(last.end, StartEnd::PortTaken { .. }));
+        taken && self.now != Now::Serves && self.at_login
+    }
+
+    /// Whether it is being set up, started or stopped.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     /// The bridge as it is now; what is typed and what is under way stay.
     pub(crate) fn reload(&mut self) {
-        let BridgeView { settings, running, at_login, .. } = BridgeView::load();
-        (self.settings, self.running, self.at_login) = (settings, running, at_login);
+        let BridgeView { settings, now, last, unsent, still_in, at_login, .. } = BridgeView::load();
+        (self.settings, self.now, self.last, self.at_login) = (settings, now, last, at_login);
+        (self.unsent, self.still_in) = (unsent, still_in);
     }
 
     /// The bridge of this user as it is now: its settings file, and whether it answers.
     pub(crate) fn load() -> BridgeView {
-        let config_dir = FilePath::get_config_dir()
-            .into_option()
-            .map(|dir| PathBuf::from(dir.inner.as_str()))
-            .filter(|dir| !dir.as_os_str().is_empty());
-        let settings = BridgeSettings::find(std::env::var(bridge::HOME_VAR).ok(), config_dir);
-        let running = settings.as_ref().is_some_and(|s| s.running());
+        let settings = BridgeSettings::find(std::env::var(bridge::HOME_VAR).ok(), config_dir());
+        let now = settings.as_ref().map(BridgeSettings::now).unwrap_or_default();
+        let last = settings.as_ref().map(|s| LastLook::at(&s.state)).unwrap_or_default();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let at_login = azul_bridge::cli::at_login();
+        let (at_login, unsent, still_in) = (
+            azul_bridge::cli::at_login(),
+            match azul_bridge::cli::waiting(&azul_bridge::cli::Options::default()) {
+                Ok(left) if left.mails == 0 => Unsent::None,
+                Ok(left) => Unsent::Mails { count: left.mails, why: left.why },
+                Err(why) => Unsent::NotKnown(why),
+            },
+            match azul_bridge::cli::leaving(&azul_bridge::cli::Options::default()) {
+                Ok(drives) if drives.is_empty() => StillIn::None,
+                Ok(drives) => StillIn::Drives(
+                    drives.into_iter().filter_map(|record| Some((record.name, record.leaving?))).collect(),
+                ),
+                Err(why) => StillIn::NotKnown(why),
+            },
+        );
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        let at_login = false;
-        BridgeView { settings, running, at_login, ..BridgeView::default() }
+        let (at_login, unsent, still_in) = (false, Unsent::None, StillIn::None);
+        BridgeView { settings, now, last, unsent, still_in, at_login, ..BridgeView::default() }
     }
+}
+
+/// The user's folder for settings, where the bridge has its own.
+fn config_dir() -> Option<PathBuf> {
+    FilePath::get_config_dir()
+        .into_option()
+        .map(|dir| PathBuf::from(dir.inner.as_str()))
+        .filter(|dir| !dir.as_os_str().is_empty())
 }
 
 /// A Copy button's data: the app, what it copies, what the notice calls it.
@@ -87,6 +164,108 @@ struct PasswordRef {
 
 fn line(text: &str) -> Dom {
     Dom::create_span_with_text(label(text)).with_css(TEXT)
+}
+
+fn words(text: impl Into<Text>) -> Dom {
+    crate::ui_dialogs::text_line(&text.into()).with_css(TEXT)
+}
+
+/// How the bridge is, in sentences.
+fn how_it_is(view: &BridgeView) -> Vec<Text> {
+    let serves = view.now == Now::Serves;
+    let mut says = vec![Text::key(if serves { "azdrive-bridge-running" } else { "azdrive-bridge-not-running" })];
+    // Turned off by the person: why it did not start before is no news.
+    if !serves && (view.at_login || view.now == Now::Starting) {
+        let failed = |why: &str| Phrase::new("azdrive-bridge-start-failed").arg("why", why).into();
+        match &view.last {
+            LastLook::Was(last) => match &last.end {
+                StartEnd::PortTaken { port, .. } => {
+                    says.push(Phrase::new("azdrive-bridge-port-taken").arg("port", port.to_string()).into());
+                }
+                StartEnd::Failed { why } => says.push(failed(why)),
+                StartEnd::Serves | StartEnd::PortsChanged => {}
+            },
+            LastLook::NotReadable(why) => says.push(failed(why)),
+            LastLook::Never => {}
+        }
+    }
+    says.extend(view.last.new_ports().iter().map(|port| {
+        let said = Phrase::new("azdrive-bridge-new-port").arg("before", port.before.to_string());
+        Text::from(said.arg("port", port.now.to_string()))
+    }));
+    if matches!(&view.last, LastLook::Was(last) if last.password == PasswordNote::Renewed) {
+        says.push(Text::key("azdrive-bridge-renewed"));
+    }
+    says.extend(mail_in_it(view));
+    says
+}
+
+/// The mail that a bridge which does not run keeps.
+fn mail_in_it(view: &BridgeView) -> Option<Text> {
+    match &view.unsent {
+        Unsent::Mails { count, .. } if view.now != Now::Serves => {
+            Some(Phrase::new("azdrive-bridge-mail-later").arg("n", *count).into())
+        }
+        Unsent::Mails { .. } | Unsent::None => None,
+        Unsent::NotKnown(why) => Some(Phrase::new("azdrive-bridge-mail-not-counted").arg("why", why.as_str()).into()),
+    }
+}
+
+/// The drives that the bridge left and still has access to, and "Try again".
+fn still_in_rows(page: &mut Dom, view: &BridgeView, app: &RefAny) {
+    match &view.still_in {
+        StillIn::None => return,
+        StillIn::Drives(drives) => {
+            for (name, leaving) in drives {
+                page.add_child(words(still_in_text(name, leaving)).with_id(ids::BRIDGE_STILL_IN));
+            }
+        }
+        StillIn::NotKnown(why) => {
+            page.add_child(words(Phrase::new("azdrive-bridge-drives-not-read").arg("why", why.as_str())));
+        }
+    }
+    if !view.busy {
+        let mut row = Dom::create_div().with_css("display: flex; flex-direction: row; margin-top: 8px; margin-bottom: 8px;");
+        row.add_child(
+            Button::create(label("azdrive-bridge-leave-again"))
+                .with_on_click(app.clone(), on_leave_again as ButtonOnClickCallbackType)
+                .dom()
+                .with_id(ids::BRIDGE_LEAVE_AGAIN),
+        );
+        page.add_child(row);
+    }
+}
+
+/// That the bridge's access to the drive `name` has not ended yet, and why.
+pub(crate) fn still_in_text(name: &str, leaving: &Leaving) -> Text {
+    let ended = Text::from(Phrase::new("azdrive-bridge-still-in").arg("name", name));
+    match leaving {
+        Leaving::NotAsked => ended,
+        Leaving::NotEnded(why) => ended.then(" ").then(Phrase::new("azdrive-bridge-still-in-why").arg("why", why.as_str())),
+    }
+}
+
+/// What the bridge asks before it is turned off, and the answers there are.
+fn question_rows(page: &mut Dom, question: &Question, app: &RefAny) {
+    let text: Text = match question {
+        Question::None => return,
+        Question::MailWaits(count) => Phrase::new("azdrive-bridge-mail-waits").arg("n", *count).into(),
+        Question::NotSent { count, why } => {
+            Phrase::new("azdrive-bridge-not-sent").arg("n", *count).arg("why", why.as_str()).into()
+        }
+        Question::StillSending => Text::key("azdrive-bridge-still-sending"),
+    };
+    page.add_child(words(text).with_id(ids::BRIDGE_QUESTION));
+    let mut row = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-top: 8px;");
+    let mut add = |words: &str, id: AzString, press: ButtonOnClickCallbackType| {
+        row.add_child(Button::create(label(words)).with_on_click(app.clone(), press).dom().with_id(id));
+    };
+    if *question != Question::StillSending {
+        add("azdrive-bridge-send-first", ids::BRIDGE_SEND_FIRST, on_send_first as ButtonOnClickCallbackType);
+    }
+    add("azdrive-bridge-off-keep", ids::BRIDGE_OFF_KEEP, on_off_keep as ButtonOnClickCallbackType);
+    add("kit-button-cancel", ids::BRIDGE_OFF_CANCEL, on_keep_on as ButtonOnClickCallbackType);
+    page.add_child(row);
 }
 
 /// An address or a name on the clipboard (nothing secret).
@@ -141,37 +320,43 @@ pub(crate) fn section(s: &DriveState, app: &RefAny) -> Dom {
         page.add_child(line("azdrive-bridge-computer"));
         return page;
     }
+    still_in_rows(&mut page, view, app);
     let settings = match &view.settings {
-        Some(settings) if !view.editing => settings,
-        _ => {
+        // One that was taken off its drive is set up anew.
+        Some(settings) if !view.editing && settings.drive.is_some() => settings,
+        Some(_) | None => {
             page.add_child(line("azdrive-bridge-not-set-up"));
             page.add_child(line("azdrive-bridge-what-more"));
+            if let Some(mail) = mail_in_it(view) {
+                page.add_child(words(mail));
+            }
             form(&mut page, s, app);
             state_rows(&mut page, view, "azdrive-bridge-setting-up");
             return page;
         }
     };
-    page.add_child(line(if view.running {
-        "azdrive-bridge-running"
-    } else {
-        "azdrive-bridge-not-running"
-    }));
+    for says in how_it_is(view) {
+        page.add_child(words(says));
+    }
     if view.busy {
         state_rows(&mut page, view, "azdrive-bridge-working");
+    } else if view.question != Question::None {
+        question_rows(&mut page, &view.question, app);
     } else {
         let mut row = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-top: 8px;");
         let mut add = |words: &str, id: AzString, press: ButtonOnClickCallbackType| {
             row.add_child(Button::create(label(words)).with_on_click(app.clone(), press).dom().with_id(id));
         };
-        if !view.running {
+        if view.now != Now::Serves {
             add("azdrive-bridge-start", ids::BRIDGE_START, on_start as ButtonOnClickCallbackType);
         }
         // Also when it does not run: then a login starts it.
-        if view.running || view.at_login {
+        if view.now != Now::Off || view.at_login {
             add("azdrive-bridge-off", ids::BRIDGE_OFF, on_off as ButtonOnClickCallbackType);
         }
         add("azdrive-bridge-change", ids::BRIDGE_CHANGE, on_change as ButtonOnClickCallbackType);
         add("azdrive-bridge-new-password", ids::BRIDGE_PASSWORD, on_new_password as ButtonOnClickCallbackType);
+        add("azdrive-bridge-remove", ids::BRIDGE_REMOVE, on_remove as ButtonOnClickCallbackType);
         page.add_child(row);
         state_rows(&mut page, view, "");
     }
@@ -249,7 +434,7 @@ fn form(page: &mut Dom, s: &DriveState, app: &RefAny) {
                 .dom()
                 .with_id(ids::BRIDGE_SET_UP),
         );
-        if s.bridge.settings.is_some() {
+        if s.bridge.settings.as_ref().is_some_and(|there| there.drive.is_some()) {
             row.add_child(
                 Button::create(label("kit-button-cancel")).with_on_click(app.clone(), on_keep as ButtonOnClickCallbackType).dom(),
             );
@@ -298,8 +483,31 @@ extern "C" fn on_off(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::Off))
 }
 
+/// Turn off, after the mail that waits is sent.
+extern "C" fn on_send_first(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::SendAndOff))
+}
+
+/// Turn off; the mail that waits stays for the next start.
+extern "C" fn on_off_keep(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::OffAndKeep))
+}
+
+/// It stays on.
+extern "C" fn on_keep_on(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |_info, _app, s| s.bridge.question = Question::None)
+}
+
 extern "C" fn on_new_password(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::NewPassword))
+}
+
+extern "C" fn on_remove(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::Remove))
+}
+
+extern "C" fn on_leave_again(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_state(&mut data, &mut info, |info, app, s| press(info, app, s, Press::LeaveAgain))
 }
 
 /// "Change": the form again, with the address there is.
@@ -321,8 +529,46 @@ extern "C" fn on_keep(mut data: RefAny, mut info: CallbackInfo) -> Update {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Press {
     Start,
+    /// Off, when no mail waits: else the page asks.
     Off,
+    SendAndOff,
+    OffAndKeep,
     NewPassword,
+    /// Off its drive: it ends, and its access with it.
+    Remove,
+    /// The access that has not ended yet is asked about again.
+    LeaveAgain,
+}
+
+/// What the work behind a button came to.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Done {
+    Done,
+    /// It is as before, and this is to be answered first.
+    Asks(Question),
+}
+
+/// What became of the bridge when its drive was to leave this computer.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Bridge {
+    /// It was no device of the drive.
+    NotThere,
+    /// It is off, and its access has ended.
+    Ended,
+    /// It is off, and the token server has not ended its access yet: why.
+    StillIn(String),
+    /// It goes on: so many mails wait in it, and nobody has said what is to become of them.
+    MailWaits(usize),
+    /// It may go on: why.
+    NotStopped(String),
+}
+
+/// A phone has no bridge.
+#[cfg(all(feature = "encryption", any(target_os = "android", target_os = "ios")))]
+pub(crate) fn before_removal(_drive_id: &str, _keyring: &azcloud_kit::SharedKeyring) -> Bridge {
+    Bridge::NotThere
 }
 
 #[cfg(any(target_os = "android", target_os = "ios", not(feature = "encryption")))]
@@ -334,7 +580,7 @@ fn set_up(_info: &mut CallbackInfo, _app: &RefAny, _s: &mut DriveState) -> Resul
 fn press(_info: &mut CallbackInfo, _app: &RefAny, _s: &mut DriveState, _press: Press) {}
 
 #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
-pub(crate) use on_computer::{finished, run, Work};
+pub(crate) use on_computer::{before_removal, finished, run, Work};
 #[cfg(all(feature = "encryption", not(any(target_os = "android", target_os = "ios"))))]
 use on_computer::{press, set_up};
 
@@ -343,18 +589,19 @@ use on_computer::{press, set_up};
 mod on_computer {
     use std::{path::PathBuf, sync::Arc};
 
-    use azcloud_kit::{JoinCode, SharedKeyring, TokenServer};
+    use azcloud_kit::{account::DriveRecord, bridge::Now, JoinCode, SharedKeyring, TokenServer};
     use azul::prelude::*;
-    use azul_appkit::l10n::{t, Text};
+    use azul_appkit::l10n::{t, t_args, Arg, Text};
+    use azul_bridge::cli::{self, Device, DeviceEnd, Leave, Off, OffWith};
     use azul_storage::AutoEncrypted;
     use azul_storage_azul::azul_transport::AzulTransport;
 
-    use super::{drives, Press, WORD};
+    use super::{drives, Bridge, Done, Press, Question, WORD};
     use crate::{jobs::Job, spawn, DriveState};
 
     pub(crate) enum Work {
         SetUp { drive_id: String, auto: Arc<AutoEncrypted>, token_url: String, keyring: SharedKeyring, name: String, address: String, mail_folder: (PathBuf, PathBuf) },
-        Button(Press),
+        Button(Press, SharedKeyring),
     }
 
     pub(super) fn set_up(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) -> Result<(), Text> {
@@ -381,43 +628,139 @@ mod on_computer {
 
     pub(super) fn press(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, press: Press) {
         if !s.bridge.busy {
-            begin(info, app, s, Work::Button(press));
+            let keyring = s.keyrings.user().clone();
+            begin(info, app, s, Work::Button(press, keyring));
         }
     }
 
     fn begin(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, work: Work) {
         s.bridge.busy = true;
         s.bridge.error = Text::default();
+        s.bridge.question = Question::None;
         spawn(info, app, s, Job::Bridge(work));
     }
 
+    /// What turning it off came to, for the page.
+    fn asked(off: Off) -> Done {
+        match off {
+            // What stays is on the page as long as it is there ([`super::Unsent`]).
+            Off::Off | Off::OffWithMail(_) => Done::Done,
+            Off::MailWaits(left) => Done::Asks(Question::MailWaits(left.mails)),
+            Off::NotSent(left) => Done::Asks(Question::NotSent { count: left.mails, why: left.why }),
+            Off::StillSending => Done::Asks(Question::StillSending),
+        }
+    }
+
+    fn options() -> cli::Options {
+        cli::Options { before: vec![WORD.to_string()], ..Default::default() }
+    }
+
+    /// This computer's own session of the drive ends the bridge's membership, when the bridge's does not.
+    fn by_this_device(keyring: &SharedKeyring, record: &DriveRecord) -> DeviceEnd {
+        let transport = AzulTransport::azlin(crate::USER_AGENT);
+        let server = match TokenServer::new(&record.token_url, &transport) {
+            Ok(server) => server,
+            Err(e) => return DeviceEnd::Failed(e.to_string()),
+        };
+        match keyring.remove_member(&server, &record.id, &record.member) {
+            Ok(()) => DeviceEnd::Ended,
+            Err(e) if e.token_code() == Some("no_such_member") => DeviceEnd::Ended,
+            Err(e) => DeviceEnd::Failed(e.to_string()),
+        }
+    }
+
+    /// Takes the bridge off `drive_id`, before the drive leaves this computer or when the person says so.
+    ///
+    /// # Errors
+    ///
+    /// The bridge may still serve the drive: why.
+    fn leave(drive_id: &str, keyring: &SharedKeyring) -> Result<Leave, String> {
+        cli::leave(&options(), drive_id, OffWith::NoMail, &|record| by_this_device(keyring, record))
+    }
+
     /// Does the work, on a worker thread.
-    pub(crate) fn run(work: Work) -> Result<(), Text> {
-        let options = azul_bridge::cli::Options { before: vec![WORD.to_string()], ..Default::default() };
+    pub(crate) fn run(work: Work) -> Result<Done, Text> {
+        let options = options();
+        let off = |with: OffWith| cli::turn_off(&options, with).map(asked);
         let done = match work {
-            Work::Button(Press::Start) => azul_bridge::cli::turn_on(&options),
-            Work::Button(Press::Off) => azul_bridge::cli::turn_off(&options),
-            Work::Button(Press::NewPassword) => azul_bridge::cli::renew_password(&options),
+            Work::Button(press, keyring) => match press {
+                Press::Start => cli::turn_on(&options).map(|()| Done::Done),
+                Press::Off => off(OffWith::NoMail),
+                Press::SendAndOff => off(OffWith::MailSent),
+                Press::OffAndKeep => off(OffWith::MailKept),
+                Press::NewPassword => cli::renew_password(&options).map(|()| Done::Done),
+                Press::Remove => remove(&keyring),
+                Press::LeaveAgain => {
+                    cli::leave_again(&options, &|record| by_this_device(&keyring, record)).map(|()| Done::Done)
+                }
+            },
             Work::SetUp { drive_id, auto, token_url, keyring, name, address, mail_folder } => {
-                let options = azul_bridge::cli::Options {
+                let options = cli::Options {
                     address: Some(address),
                     token_url: Some(token_url.clone()),
                     mail_folder: Some(mail_folder),
                     ..options
                 };
-                if azul_bridge::cli::serves_drive(&options, &drive_id) {
-                    azul_bridge::cli::set_up(&options, None)
-                } else {
-                    join(&options, &drive_id, &auto, &token_url, &keyring, &name)
-                }
+                set_up_for(&options, &drive_id, &auto, &token_url, &keyring, &name).map(|()| Done::Done)
             }
         };
         done.map_err(|why| crate::l10n::said(&why))
     }
 
+    /// The bridge off `drive_id`, before the drive leaves this computer ([`super::Bridge`]).
+    pub(crate) fn before_removal(drive_id: &str, keyring: &SharedKeyring) -> Bridge {
+        match leave(drive_id, keyring) {
+            Ok(Leave::NotThere) => Bridge::NotThere,
+            Ok(Leave::Ended) => Bridge::Ended,
+            Ok(Leave::Pending(why)) => Bridge::StillIn(why),
+            Ok(Leave::MailWaits(left)) => Bridge::MailWaits(left.mails),
+            Err(why) => Bridge::NotStopped(why),
+        }
+    }
+
+    /// "Remove": the bridge off the drive it serves.
+    fn remove(keyring: &SharedKeyring) -> Result<Done, String> {
+        let config_dir = super::config_dir();
+        let settings = super::BridgeSettings::find(std::env::var(super::bridge::HOME_VAR).ok(), config_dir);
+        let Some(drive_id) = settings.and_then(|settings| settings.drive) else { return Ok(Done::Done) };
+        match leave(&drive_id, keyring)? {
+            // What has not ended is on the page as long as it is so ([`super::StillIn`]).
+            Leave::NotThere | Leave::Ended | Leave::Pending(_) => Ok(Done::Done),
+            Leave::MailWaits(left) => Ok(Done::Asks(Question::MailWaits(left.mails))),
+        }
+    }
+
+    /// The bridge serves `drive_id`: as the device it is there, or as a new one.
+    fn set_up_for(
+        options: &cli::Options,
+        drive_id: &str,
+        auto: &AutoEncrypted,
+        token_url: &str,
+        keyring: &SharedKeyring,
+        name: &str,
+    ) -> Result<(), String> {
+        let by_device = |record: &DriveRecord| by_this_device(keyring, record);
+        // A membership of before ends first: a new session of the same drive would push out the one it is ended with.
+        cli::leave_again(options, &by_device)?;
+        let still = cli::leaving(options)?.into_iter().find(|record| record.id == drive_id);
+        if let Some(leaving) = still.and_then(|record| record.leaving) {
+            return Err(leaving.to_string());
+        }
+        match cli::device_of(options, drive_id) {
+            Device::Serves => cli::set_up(options, None, &by_device),
+            Device::No | Device::OfAnother(_) => join(options, drive_id, auto, token_url, keyring, name),
+            Device::WithoutKey => match cli::leave(options, drive_id, OffWith::MailKept, &by_device)? {
+                Leave::NotThere | Leave::Ended => join(options, drive_id, auto, token_url, keyring, name),
+                Leave::Pending(why) => Err(why),
+                Leave::MailWaits(left) => Err(left.why),
+            },
+            Device::NotKnown(why) => Err(why),
+        }
+    }
+
     /// Set up with a new device of the drive. When it does not come to one, the device is taken out of the drive again.
     fn join(
-        options: &azul_bridge::cli::Options,
+        options: &cli::Options,
         drive_id: &str,
         auto: &AutoEncrypted,
         token_url: &str,
@@ -427,25 +770,48 @@ mod on_computer {
         let transport = AzulTransport::azlin(crate::USER_AGENT);
         let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
         let code = crate::encryption::invite_job(auto, auto.keyring().as_ref(), &|| {
-            keyring.invite(&server, drive_id, name, None).map_err(|e| e.to_string())
+            keyring.invite_bridge(&server, drive_id, name).map_err(|e| e.to_string())
         })?;
         let code = JoinCode::decode(code.as_str()).map_err(|e| e.to_string())?;
-        let done = azul_bridge::cli::set_up(options, Some(&code));
-        if done.is_err() && !azul_bridge::cli::serves_drive(options, drive_id) {
-            if let Err(why) = keyring.remove_member(&server, drive_id, &code.member) {
-                eprintln!("AZDRIVE_BRIDGE_DEVICE_LEFT {drive_id}: {why}");
+        let by_device = |record: &DriveRecord| by_this_device(keyring, record);
+        let Err(why) = cli::set_up(options, Some(&code), &by_device) else { return Ok(()) };
+        // The list of the bridge has it when the code was spent; else this computer takes it out.
+        let left = match cli::device_of(options, drive_id) {
+            // It is one, and the next set-up goes on with it.
+            Device::Serves => return Err(why),
+            Device::No | Device::OfAnother(_) | Device::WithoutKey => {
+                match cli::leave(options, drive_id, OffWith::MailKept, &by_device) {
+                    Ok(Leave::Ended) => return Err(why),
+                    // The page says it ([`super::StillIn`]).
+                    Ok(Leave::Pending(_)) => return Err(why),
+                    Ok(Leave::NotThere | Leave::MailWaits(_)) => match keyring.remove_member(&server, drive_id, &code.member) {
+                        Ok(()) => return Err(why),
+                        Err(e) if e.token_code() == Some("no_such_member") => return Err(why),
+                        Err(e) => e.to_string(),
+                    },
+                    Err(also) => also,
+                }
             }
-        }
-        done
+            Device::NotKnown(also) => also,
+        };
+        println!("AZDRIVE_BRIDGE_DEVICE_LEFT {drive_id} {}", code.member);
+        Err(format!("{why}\n{}", t_args("azdrive-bridge-device-left", &[("why", Arg::from(left))])))
     }
 
     /// What it came to: the page as the bridge is now.
-    pub(crate) fn finished(s: &mut DriveState, result: Result<(), Text>) {
+    pub(crate) fn finished(s: &mut DriveState, result: Result<Done, Text>) {
         s.bridge.busy = false;
         s.bridge.reload();
-        println!("AZDRIVE_BRIDGE {}", if s.bridge.running { "runs" } else { "off" });
+        println!("AZDRIVE_BRIDGE {}", match s.bridge.now {
+            Now::Serves => "runs",
+            Now::Starting => "starts",
+            Now::Off => "off",
+        });
         match result {
-            Ok(()) => s.bridge.editing = false,
+            Ok(Done::Done) => s.bridge.editing = false,
+            Ok(Done::Asks(question)) => s.bridge.question = question,
+            // The page says it already, in the person's language.
+            Err(_) if s.bridge.says_why_not() => s.bridge.editing = false,
             Err(why) => s.bridge.error = Text::key("azdrive-bridge-failed").then(" ").then(why),
         }
     }
@@ -487,6 +853,13 @@ extern "C" fn on_copy_password(mut data: RefAny, mut info: CallbackInfo) -> Upda
 /// The bridge's password, read: into the clipboard, never onto the screen.
 pub(crate) fn copy_password(info: &mut CallbackInfo, s: &mut DriveState, password: &str) {
     password_copied(info, password);
+    // The other programs get it now: that it is new is not said any more.
+    if let Some(settings) = &s.bridge.settings {
+        if let Err(why) = bridge::password_is_known(&settings.state) {
+            eprintln!("AZDRIVE_BRIDGE_PASSWORD_NOTE {why}");
+        }
+        s.bridge.last = LastLook::at(&settings.state);
+    }
     s.success(Text::key("azdrive-bridge-password-copied"));
 }
 
@@ -499,6 +872,10 @@ fn password_copied(window: &mut dyn SecretClipboard, password: &str) {
         "AZDRIVE_BRIDGE_PASSWORD_CLIPBOARD_CLEARED",
     );
 }
+
+#[cfg(test)]
+#[path = "ui_bridge_test.rs"]
+mod ui_bridge_test;
 
 #[cfg(test)]
 mod tests {

@@ -116,6 +116,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Fleet(FleetAct::Look | FleetAct::OpenApps | FleetAct::Close) => Need::Person,
         Act::Fleet(_) => servers(NETWORKS),
         Act::PageConnect(ConnectAct::Look { .. } | ConnectAct::Poll | ConnectAct::CopyRows | ConnectAct::CopyDcLink | ConnectAct::OpenUpdates) => Need::Person,
+        Act::PageConnect(ConnectAct::UpdateServers) => servers(NETWORKS),
         Act::PageConnect(_) => servers(PAGES),
         // the token and the DNS of the company
         Act::Zone(_) => servers(ANY),

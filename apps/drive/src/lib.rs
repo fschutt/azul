@@ -4718,6 +4718,10 @@ impl DriveState {
     }
 }
 
+/// How often the bridge asks again to be let go by a drive it left.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const BRIDGE_LEAVES_AGAIN: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 pub fn start() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // The bridge for other programs: a program of its own behind one word, without a window.
@@ -4735,7 +4739,15 @@ pub fn start() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     std::thread::spawn(|| {
         let before = vec![ui_bridge::WORD.to_string()];
-        azul_bridge::cli::follow_program(&azul_bridge::cli::Options { before, ..Default::default() });
+        let options = azul_bridge::cli::Options { before, quiet: true, ..Default::default() };
+        azul_bridge::cli::follow_program(&options);
+        // What it left while there was no network ends when there is one. The page says what has not ended.
+        loop {
+            if let Err(why) = azul_bridge::cli::leave_again(&options, &|_| azul_bridge::cli::DeviceEnd::NotAsked) {
+                eprintln!("AZDRIVE_BRIDGE_LEAVES {why}");
+            }
+            std::thread::sleep(BRIDGE_LEAVES_AGAIN);
+        }
     });
     // This thread runs the window: it never waits for a network answer, or every frame would
     // wait with it (debug builds assert it).

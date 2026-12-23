@@ -74,6 +74,15 @@ impl std::fmt::Debug for AzMailSubmitter {
     }
 }
 
+/// Which queued mail is tried again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// That whose time has come.
+    Due,
+    /// All of it: the bridge is to end when it is sent.
+    All,
+}
+
 impl AzMailSubmitter {
     /// A submitter whose spool is the folder `spool` (made when needed), sending as the
     /// account `account_id` (the name of its keyring entries), with the settings of
@@ -259,11 +268,10 @@ impl AzMailSubmitter {
         moved
     }
 
-    /// Tries the queued mail whose time has come again, then files what went out.
-    /// Tries the queued mail whose time has come again, files what went out, and puts a
+    /// Tries the queued mail of `which` again, files what went out, and puts a
     /// report into the Inbox for every recipient that will never get a mail now (the mail
     /// program had its 250 long ago).
-    pub fn retry(&self) {
+    pub fn retry(&self, which: Which) {
         let settings = self.settings();
         let spool = local::MailStore::new(account::account_dir(&self.spool, &self.account_id));
         let before: HashMap<String, (OutboxEntry, Vec<u8>)> =
@@ -277,7 +285,7 @@ impl AzMailSubmitter {
                 })
                 .collect();
         self.file_reports();
-        let results = send::retry_outbox(&self.spool, &self.account_id, &settings, false);
+        let results = send::retry_outbox(&self.spool, &self.account_id, &settings, which == Which::All);
         let after: HashMap<String, OutboxEntry> = send::outbox_entries(&self.spool, &self.account_id)
             .into_iter()
             .map(|entry| (entry.id.clone(), entry))

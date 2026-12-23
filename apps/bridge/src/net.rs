@@ -1,5 +1,6 @@
 //! The sockets: every server listens on 127.0.0.1 only, drops a peer that is not this computer
-//! (a socket that somehow got exposed, a forwarded port), holds at most so many connections,
+//! (a socket that somehow got exposed, a forwarded port) or is a program of another account
+//! ([`crate::peer`]), holds at most so many connections,
 //! runs each connection on a thread of its own, and reads lines and bytes with hard limits and
 //! timeouts ([`Input`]). [`RateLimiter`] slows a connection that sends commands faster than a
 //! person's mail program ever does.
@@ -9,10 +10,12 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex, PoisonError,
     },
     time::{Duration, Instant},
 };
+
+use crate::peer::{self, Owner, Unknown};
 
 /// A connection a server talks over: a socket, or a test's stand-in.
 pub trait Conn: Read + Write + Send {
@@ -64,10 +67,85 @@ pub type Handler = Arc<dyn Fn(TcpStream) + Send + Sync>;
 /// What a server says to a connection it has no place for, before closing it.
 pub type Busy = fn(&mut TcpStream);
 
+/// Whose programs a server talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doors {
+    /// Those of the account the bridge runs as.
+    Own,
+    /// Those, and the service of Windows that opens the network drives of Explorer. It does so for every account, and
+    /// the password decides.
+    OwnAndFilesService,
+}
+
+/// Whether a connection goes on.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    Open,
+    /// It is another account's.
+    Stranger,
+    /// Nobody knows whose it is.
+    NotKnown(Unknown),
+}
+
+impl Doors {
+    /// What happens to a connection of `owner`.
+    pub fn entry(self, owner: Owner) -> Entry {
+        match (owner, self) {
+            (Owner::Same, _) | (Owner::FilesService, Doors::OwnAndFilesService) => Entry::Open,
+            (Owner::FilesService, Doors::Own) | (Owner::Other, _) => Entry::Stranger,
+            (Owner::Unknown(why), _) => Entry::NotKnown(why),
+        }
+    }
+}
+
+/// Says why connections were closed, once a minute at most for each reason: whoever connects again and again fills no
+/// disk.
+#[derive(Default)]
+struct Doorman {
+    stranger: Option<Instant>,
+    not_known: Option<Instant>,
+}
+
+impl Doorman {
+    /// The line for `entry`, when it is time for one.
+    fn line(&mut self, entry: Entry, now: Instant) -> Option<String> {
+        let (last, line) = match entry {
+            Entry::Open => return None,
+            Entry::Stranger => (
+                &mut self.stranger,
+                String::from("a connection was closed: it is a program of another account of this computer"),
+            ),
+            Entry::NotKnown(why) => {
+                (&mut self.not_known, format!("a connection was closed: it is not known whose program it is: {why}"))
+            }
+        };
+        if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(60)) {
+            return None;
+        }
+        *last = Some(now);
+        Some(line)
+    }
+}
+
 /// Accepts connections until the listener fails, each on a thread of its own. A peer that is
-/// not this computer is closed unanswered; past `max` connections `busy` answers and closes.
-pub fn serve(listener: TcpListener, max: usize, handler: Handler, busy: Busy) {
+/// not this computer, or not let in by `doors`, is closed unanswered; past `max` connections
+/// `busy` answers and closes.
+pub fn serve(listener: TcpListener, max: usize, doors: Doors, handler: Handler, busy: Busy) {
+    serve_asking(listener, max, doors, peer::owner_of, handler, busy);
+}
+
+/// [`serve`], with `owner_of` in place of the system's answer.
+fn serve_asking(
+    listener: TcpListener,
+    max: usize,
+    doors: Doors,
+    owner_of: fn(&TcpStream) -> Owner,
+    handler: Handler,
+    busy: Busy,
+) {
     let active = Arc::new(AtomicUsize::new(0));
+    let doorman = Arc::new(Mutex::new(Doorman::default()));
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else {
             // A connection that failed before it was accepted (reset): the next one.
@@ -87,10 +165,22 @@ pub fn serve(listener: TcpListener, max: usize, handler: Handler, busy: Busy) {
         }
         let place = Place(active.clone());
         let handler = handler.clone();
+        let doorman = doorman.clone();
         let spawned = std::thread::Builder::new()
             .name(String::from("azul-bridge connection"))
             .spawn(move || {
                 let _place = place;
+                // Before a byte is read or written: a password in the first line is not even taken in.
+                let entry = doors.entry(owner_of(&stream));
+                if entry != Entry::Open {
+                    let line = doorman.lock().unwrap_or_else(PoisonError::into_inner).line(entry, Instant::now());
+                    if let Some(line) = line {
+                        eprintln!("[azul-bridge] {line}");
+                    }
+                    // drop: a connection that has ended already is what this wants
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
                 let _ = stream.set_nodelay(true);
                 // A client that stops reading must not hold the thread forever.
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
@@ -429,7 +519,7 @@ mod tests {
         fn busy(stream: &mut TcpStream) {
             let _ = send(stream, b"busy\r\n");
         }
-        std::thread::spawn(move || serve(listener, 1, handler, busy));
+        std::thread::spawn(move || serve(listener, 1, Doors::Own, handler, busy));
         let read_first = |stream: &mut TcpStream| {
             let mut input = Input::new();
             input.read_line(stream, 100).unwrap()
@@ -438,5 +528,51 @@ mod tests {
         assert_eq!(read_first(&mut first), b"hello");
         let mut second = TcpStream::connect(addr).unwrap();
         assert_eq!(read_first(&mut second), b"busy");
+    }
+
+    /// What a client reads from a server whose system says `owner_of` of every connection.
+    fn answer(doors: Doors, owner_of: fn(&TcpStream) -> Owner) -> Vec<u8> {
+        let listener = bind_loopback(0).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler: Handler = Arc::new(|mut stream: TcpStream| {
+            let _ = send(&mut stream, b"hello\r\n");
+        });
+        std::thread::spawn(move || serve_asking(listener, 4, doors, owner_of, handler, |_| ()));
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut got = Vec::new();
+        // A closed socket may answer with a reset: nothing came all the same.
+        let _ = client.read_to_end(&mut got);
+        got
+    }
+
+    /// Only this person's programs are answered; the service that opens network drives on the files port only; and what is
+    /// not known is closed.
+    #[test]
+    fn a_connection_of_another_account_or_of_nobody_known_gets_no_answer() {
+        let hello = b"hello\r\n";
+        for doors in [Doors::Own, Doors::OwnAndFilesService] {
+            assert_eq!(answer(doors, |_| Owner::Same), hello, "{doors:?}");
+            assert_eq!(answer(doors, |_| Owner::Other), b"", "{doors:?}");
+            assert_eq!(answer(doors, |_| Owner::Unknown(Unknown::NotListed)), b"", "{doors:?}");
+            assert_eq!(answer(doors, |_| Owner::Unknown(Unknown::Services(1722))), b"", "{doors:?}");
+        }
+        assert_eq!(answer(Doors::OwnAndFilesService, |_| Owner::FilesService), hello);
+        assert_eq!(answer(Doors::Own, |_| Owner::FilesService), b"");
+        // and the system's own answer for a connection of this very program
+        assert_eq!(answer(Doors::Own, peer::owner_of), hello);
+    }
+
+    #[test]
+    fn a_closed_connection_is_said_once_a_minute_for_each_reason() {
+        let mut doorman = Doorman::default();
+        let start = Instant::now();
+        let later = start + Duration::from_secs(61);
+        assert_eq!(doorman.line(Entry::Open, start), None);
+        assert!(doorman.line(Entry::Stranger, start).is_some_and(|line| line.contains("another account")));
+        assert_eq!(doorman.line(Entry::Stranger, start + Duration::from_secs(59)), None);
+        let not_known = Entry::NotKnown(Unknown::NotListed);
+        assert!(doorman.line(not_known, start).is_some_and(|line| line.contains("not known")), "a line of its own");
+        assert!(doorman.line(Entry::Stranger, later).is_some());
     }
 }

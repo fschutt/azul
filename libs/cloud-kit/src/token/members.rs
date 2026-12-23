@@ -1,6 +1,8 @@
 //! The devices of a drive: a picked-up drive's own family, another device's join, the
 //! lockdown from a device, and restores.
 
+use azlin_contract::members::BRIDGE_KIND;
+
 use super::*;
 
 /// What `POST /v1/drives/{id}/claim` answers: a token family of the claiming computer's own.
@@ -76,13 +78,29 @@ impl<'a> TokenServer<'a> {
         member: Option<&str>,
         key: &IdempotencyKey,
     ) -> Result<Value, TokenError> {
-        let path = format!("/v1/drives/{}/members", check_id(drive_id)?);
         let body = match member {
             Some(member) => json!({ "member": member }),
             None => json!({}),
         };
+        self.new_member(drive_id, drive_token, &body, key)
+    }
+
+    /// A member token family for the bridge of the asking device: it goes with this device. The token server makes its name
+    /// ([`azlin_contract::members`]).
+    pub fn add_bridge(&self, drive_id: &str, drive_token: &str, key: &IdempotencyKey) -> Result<Value, TokenError> {
+        self.new_member(drive_id, drive_token, &json!({ "kind": BRIDGE_KIND }), key)
+    }
+
+    fn new_member(
+        &self,
+        drive_id: &str,
+        drive_token: &str,
+        body: &Value,
+        key: &IdempotencyKey,
+    ) -> Result<Value, TokenError> {
+        let path = format!("/v1/drives/{}/members", check_id(drive_id)?);
         let mut answer =
-            self.grant(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body), key)?;
+            self.grant(Method::Post, &path, Some(self.token_of(drive_token)?), Some(body), key)?;
         // The new family's token goes into a join code: it names its operator there too.
         if let Some(token) = answer["drive_token"].as_str().map(str::trim) {
             if !token.is_empty() {

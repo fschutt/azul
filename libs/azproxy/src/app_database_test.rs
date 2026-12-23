@@ -232,3 +232,39 @@ fn the_templates_that_start_on_a_file_are_known_and_a_program_without_a_database
     };
     assert_eq!(["wordpress", "laravel", "php", "static"].map(of), [true, true, false, false]);
 }
+
+#[test]
+fn what_a_site_does_with_its_database_is_said_by_its_file() {
+    let of = |text: &str| Need::of(&azlin_sdt::sitefile::parse(text, "0.3.0").unwrap().meta);
+    let template = |name: &str| {
+        let (_, text) = azlin_sdt::templates::render(azlin_sdt::templates::find(name).unwrap(), "shop").into_iter().find(|(path, _)| path == azlin_sdt::sitefile::FILE).unwrap();
+        text
+    };
+    let with = |text: &str, relay: &str| text.trim_end().strip_suffix('}').map(|text| format!("{},\n  \"relay\": {relay}\n}}", text.trim_end())).unwrap();
+    assert_eq!(["wordpress", "laravel", "php", "static"].map(|name| of(&template(name))), [Need::Writes, Need::Writes, Need::NotSaid, Need::Nothing]);
+    let (page, app) = (template("az-app"), template("php"));
+    assert_eq!((of(&with(&page, r#"{ "allow_write": false }"#)), of(&with(&page, "{}"))), (Need::Reads, Need::Writes));
+    // the relay speaks for the pages in the browser: it does not say that the app only reads
+    assert_eq!(of(&with(&app, r#"{ "allow_write": false }"#)), Need::NotSaid);
+    for need in [Need::Nothing, Need::Reads, Need::NotSaid, Need::Writes] {
+        assert_eq!(Need::of_word(Some(need.word())), need);
+    }
+    assert_eq!((Need::of_word(None), Need::of_word(Some("else"))), (Need::NotSaid, Need::NotSaid));
+}
+
+#[test]
+fn a_new_site_says_it_while_it_is_a_preview_and_the_version_that_writes_counts() {
+    let bench = bench();
+    assert_eq!(Need::of_site(&bench.site, NOW), Need::NotSaid, "there is no version yet");
+    bench.put(1, NO_FILE, Put::AsSet);
+    assert_eq!(Need::of_site(&bench.site, NOW), Need::NotSaid);
+    // it waits for the address of a database, and that is the moment somebody asks
+    bench.put(2, ON_A_FILE, Put::AsSet);
+    assert_eq!(Need::of_site(&bench.site, NOW), Need::Writes);
+    bench.put(3, NO_FILE, Put::AsSet);
+    // the newest one does not say it, and the one that is rolled out writes
+    bench.plan(2);
+    assert_eq!(Need::of_site(&bench.site, NOW), Need::Writes);
+    let list = crate::sitelist::collect(&bench.proxy, NOW, Some(HOST)).unwrap();
+    assert_eq!(list[0].to_json()["services"]["database"], list[0].services.database.word());
+}

@@ -491,7 +491,7 @@ fn busy(stream: &mut std::net::TcpStream) {
 pub fn serve(smtp: Arc<Smtp>, listener: TcpListener) {
     let max = smtp.limits.max_connections;
     let handler: net::Handler = Arc::new(move |stream| smtp.handle(stream));
-    net::serve(listener, max, handler, busy);
+    net::serve(listener, max, net::Doors::Own, handler, busy);
 }
 
 #[cfg(test)]

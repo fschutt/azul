@@ -218,6 +218,12 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
             column.add_child(bar);
         }
     }
+    if let Some(bar) = crate::ui_fraud::note_bar(open, app) {
+        column.add_child(bar);
+    }
+    if let Some(bar) = crate::ui_fraud::unchecked_bar(open, app) {
+        column.add_child(bar);
+    }
     if let Some(bar) = crate::ui_crypt::bar_dom(open) {
         column.add_child(bar);
     }

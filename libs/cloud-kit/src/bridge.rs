@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     account::AccountFile,
@@ -34,6 +34,10 @@ pub const PASSWORD_ENTRY: &str = "AzulBridge/password";
 /// The folder of the bridge's locks in its state folder, and the lock it holds while it serves.
 pub const LOCKS_DIR: &str = "locks";
 pub const LOCK_NAME: &str = "azul-bridge/serve";
+/// Who serves, in the state folder: there from the moment the bridge answers until the next one takes the lock.
+pub const RUNNING_FILE: &str = "running.json";
+/// How the last start went, in the state folder: [`LastStart`].
+pub const LAST_START_FILE: &str = "last-start.json";
 /// Where the bridge answers: this computer only.
 pub const HOST: &str = "127.0.0.1";
 /// The CalDAV / CardDAV port of a settings file from before the bridge had one.
@@ -91,6 +95,171 @@ pub struct BridgeSettings {
     pub sends_as_azmail: bool,
     /// The id of the drive it serves, when it is a device of one.
     pub drive: Option<String>,
+}
+
+/// The servers of the bridge, one port each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Server {
+    Imap,
+    Smtp,
+    WebDav,
+    CalDav,
+}
+
+/// How a start of the bridge ended.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "how", rename_all = "kebab-case")]
+pub enum StartEnd {
+    Serves,
+    /// Another program listens on the bridge's port.
+    PortTaken { server: Server, port: u16 },
+    /// None yet: the ports were changed ([`LastStart::ports_changed`]), and the start after that has not said how it went.
+    PortsChanged,
+    /// Something else stopped it: the sentence.
+    Failed { why: String },
+}
+
+/// What is to be done about the bridge's password.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PasswordNote {
+    /// The other programs of this computer have it.
+    Known,
+    /// Another program listened on the bridge's port, and a mail program may have sent it the password: the next start
+    /// makes a new one.
+    Exposed,
+    /// The bridge has made a new one, and the other programs do not have it yet.
+    Renewed,
+}
+
+/// A server of the bridge that got another port, because another program had its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPort {
+    pub server: Server,
+    pub before: u16,
+    pub now: u16,
+}
+
+/// How the last start of the bridge went, as it wrote it down.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastStart {
+    pub end: StartEnd,
+    pub password: PasswordNote,
+    /// The ports that the other programs of this computer do not have yet.
+    pub new_ports: Vec<NewPort>,
+}
+
+/// What is known of the last start.
+#[must_use]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LastLook {
+    /// The bridge was never started here.
+    #[default]
+    Never,
+    Was(LastStart),
+    /// The file is there and cannot be read: the sentence.
+    NotReadable(String),
+}
+
+impl LastLook {
+    /// The state folder's word.
+    pub fn at(state: &Path) -> LastLook {
+        match crate::state::read_json(&state.join(LAST_START_FILE)) {
+            Ok(None) => LastLook::Never,
+            Ok(Some(last)) => LastLook::Was(last),
+            Err(e) => LastLook::NotReadable(e.to_string()),
+        }
+    }
+
+    /// What it says of the password. What cannot be read counts as exposed: the word may have stood there.
+    pub fn password(&self) -> PasswordNote {
+        match self {
+            LastLook::Never => PasswordNote::Known,
+            LastLook::Was(last) => last.password,
+            LastLook::NotReadable(_) => PasswordNote::Exposed,
+        }
+    }
+
+    /// The ports that changed since the person copied the password.
+    #[must_use]
+    pub fn new_ports(&self) -> &[NewPort] {
+        match self {
+            LastLook::Was(last) => &last.new_ports,
+            LastLook::Never | LastLook::NotReadable(_) => &[],
+        }
+    }
+}
+
+impl LastStart {
+    /// Writes down how a start ended. The new ports stay named until the person has the password.
+    ///
+    /// # Errors
+    ///
+    /// As [`LastStart::save`].
+    pub fn write(state: &Path, end: StartEnd, password: PasswordNote) -> Result<(), String> {
+        let new_ports = match password {
+            PasswordNote::Known => Vec::new(),
+            PasswordNote::Exposed | PasswordNote::Renewed => LastLook::at(state).new_ports().to_vec(),
+        };
+        LastStart { end, password, new_ports }.save(state)
+    }
+
+    /// Writes down that `ports` changed because another program had them. A mail program may have sent the password there,
+    /// so the next start makes a new one, and the window names the new ports.
+    ///
+    /// # Errors
+    ///
+    /// As [`LastStart::save`].
+    pub fn ports_changed(state: &Path, ports: Vec<NewPort>) -> Result<(), String> {
+        let mut new_ports = LastLook::at(state).new_ports().to_vec();
+        for port in ports {
+            match new_ports.iter_mut().find(|new| new.server == port.server) {
+                // The programs of this computer have the port of the first change.
+                Some(new) => new.now = port.now,
+                None => new_ports.push(port),
+            }
+        }
+        LastStart { end: StartEnd::PortsChanged, password: PasswordNote::Exposed, new_ports }.save(state)
+    }
+
+    /// Writes it into the state folder.
+    ///
+    /// # Errors
+    ///
+    /// The folder's, as a sentence.
+    pub fn save(&self, state: &Path) -> Result<(), String> {
+        crate::state::write_json(&state.join(LAST_START_FILE), self, false).map_err(|e| e.to_string())
+    }
+}
+
+/// The person has the bridge's new password ("Copy password"): it is not said any more.
+///
+/// # Errors
+///
+/// As [`LastStart::save`].
+pub fn password_is_known(state: &Path) -> Result<(), String> {
+    match LastLook::at(state) {
+        LastLook::Was(last) if last.password == PasswordNote::Renewed => {
+            LastStart { end: last.end, password: PasswordNote::Known, new_ports: Vec::new() }.save(state)
+        }
+        LastLook::Was(_) | LastLook::Never | LastLook::NotReadable(_) => Ok(()),
+    }
+}
+
+/// What the bridge does now.
+#[must_use]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Now {
+    #[default]
+    Off,
+    Serves,
+    /// It has been started and does not answer yet. One that a login started stays so, and tries again, while something is
+    /// in its way ([`LastLook`]).
+    Starting,
 }
 
 /// Where the bridge's password is.
@@ -260,10 +429,18 @@ impl BridgeSettings {
         lines.join("\n")
     }
 
-    /// Whether the bridge of this user serves: it holds its lock. A program that listens on its port may be another one.
+    /// What the bridge of this user does: one that runs holds its lock. A program that listens on its port may be another one.
+    pub fn now(&self) -> Now {
+        if crate::LockDir::new(self.state.join(LOCKS_DIR)).lock(LOCK_NAME, Duration::ZERO).is_ok() {
+            return Now::Off;
+        }
+        if self.state.join(RUNNING_FILE).exists() { Now::Serves } else { Now::Starting }
+    }
+
+    /// Whether it serves.
     #[must_use]
     pub fn running(&self) -> bool {
-        crate::LockDir::new(self.state.join(LOCKS_DIR)).lock(LOCK_NAME, Duration::ZERO).is_err()
+        self.now() == Now::Serves
     }
 }
 
@@ -390,10 +567,32 @@ mod tests {
         let dir = TempDir::new("bridge-settings-runs");
         write_settings(&dir.0, "os");
         let settings = BridgeSettings::load(&dir.0).unwrap();
-        assert!(!settings.running());
+        assert_eq!(settings.now(), Now::Off);
         let held = crate::LockDir::new(dir.0.join(LOCKS_DIR)).lock(LOCK_NAME, Duration::ZERO).unwrap();
+        assert_eq!(settings.now(), Now::Starting, "it does not say yet that it serves");
+        assert!(!settings.running());
+        std::fs::write(dir.0.join(RUNNING_FILE), b"{}").unwrap();
         assert!(settings.running());
         drop(held);
-        assert!(!settings.running());
+        assert_eq!(settings.now(), Now::Off, "one that crashed leaves the file");
+    }
+
+    /// The word about the password outlives every start until the person has the new one; what cannot be read counts as
+    /// exposed.
+    #[test]
+    fn the_last_start_says_what_is_to_be_done_about_the_password() {
+        let dir = TempDir::new("bridge-last-start");
+        assert_eq!((LastLook::at(&dir.0), LastLook::at(&dir.0).password()), (LastLook::Never, PasswordNote::Known));
+        let taken = StartEnd::PortTaken { server: Server::Imap, port: 1143 };
+        LastStart { end: taken.clone(), password: PasswordNote::Exposed, new_ports: Vec::new() }.save(&dir.0).unwrap();
+        assert_eq!(LastLook::at(&dir.0), LastLook::Was(LastStart { end: taken, password: PasswordNote::Exposed, new_ports: Vec::new() }));
+        password_is_known(&dir.0).unwrap();
+        assert_eq!(LastLook::at(&dir.0).password(), PasswordNote::Exposed, "copying the old one changes nothing");
+        LastStart { end: StartEnd::Serves, password: PasswordNote::Renewed, new_ports: Vec::new() }.save(&dir.0).unwrap();
+        password_is_known(&dir.0).unwrap();
+        assert_eq!(LastLook::at(&dir.0).password(), PasswordNote::Known);
+        std::fs::write(dir.0.join(LAST_START_FILE), b"{\"end\":").unwrap();
+        assert!(matches!(LastLook::at(&dir.0), LastLook::NotReadable(_)));
+        assert_eq!(LastLook::at(&dir.0).password(), PasswordNote::Exposed);
     }
 }

@@ -318,7 +318,7 @@ fn a_new_bank_account_is_said_when_nothing_else_is() {
     assert_eq!(
         (
             look.warning.clone(),
-            look.accounts.len(),
+            look.named.shown.len(),
             look.sender.as_str()
         ),
         (None, 1, "a@supplier.example")
@@ -336,7 +336,7 @@ fn a_new_bank_account_is_said_when_nothing_else_is() {
 #[test]
 fn an_account_in_a_quoted_text_is_not_the_senders() {
     let bytes = b"From: a@supplier.example\r\nSubject: x\r\n\r\nSee below.\r\n> DE89 3704 0044 0532 0130 00\r\n";
-    assert_eq!(look(bytes, &person(), &[]).accounts, Vec::<String>::new());
+    assert_eq!(look(bytes, &person(), &[]).named.shown, Vec::<String>::new());
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn a_known_house_that_leads_on_is_no_known_place() {
 #[test]
 fn the_account_in_an_answered_mail_is_not_the_senders() {
     let find = |body: &str, kind: &str| {
-        look(format!("From: a@supplier.example\r\nSubject: Re: x\r\nContent-Type: {kind}\r\n\r\n{body}\r\n").as_bytes(), &person(), &[]).accounts.len()
+        look(format!("From: a@supplier.example\r\nSubject: Re: x\r\nContent-Type: {kind}\r\n\r\n{body}\r\n").as_bytes(), &person(), &[]).named.shown.len()
     };
     let iban = "DE89 3704 0044 0532 0130 00";
     assert_eq!(find(&format!("Pay to {iban}"), "text/plain"), 1);
@@ -879,4 +879,65 @@ fn an_answer_with_a_link_of_its_own_is_read_whole() {
         !look(forward.as_bytes(), &person(), &[]).is_suspicious(),
         "as Gmail forwards"
     );
+}
+
+/// Where the numbers of a mail stand, as [`iban::Memory`] is asked with them.
+#[test]
+fn a_bank_account_is_shown_hidden_or_quoted() {
+    const DE: &str = "DE89370400440532013000";
+    const GB: &str = "GB82WEST12345698765432";
+    let of = |kind: &str, body: &str| bank_of(format!("From: a@supplier.example\r\nSubject: x\r\nContent-Type: {kind}\r\n\r\n{body}\r\n").as_bytes()).named;
+    let named = of("text/html", &format!("<p>Pay to {GB}</p><div style=\"display:none\">{DE}</div>"));
+    assert_eq!((named.shown, named.hidden, named.quoted), (vec![GB.to_string()], vec![DE.to_string()], vec![]));
+    let named = of("text/html", &format!("<blockquote>Pay to {GB}</blockquote>"));
+    assert_eq!((named.shown, named.hidden, named.quoted), (vec![], vec![], vec![GB.to_string()]));
+    let named = of("text/plain", &format!("-----Original Message-----\r\nPay to {GB}"));
+    assert_eq!((named.shown, named.hidden, named.quoted), (vec![], vec![], vec![GB.to_string()]));
+    let parts = format!("--c\r\nContent-Type: text/plain\r\n\r\nPay to {DE}\r\n--c\r\nContent-Type: text/html\r\n\r\n<p>Pay to {GB}</p>\r\n--c--");
+    let named = of("multipart/alternative; boundary=c", &parts);
+    assert_eq!((named.shown, named.hidden, named.quoted), (vec![GB.to_string()], vec![DE.to_string()], vec![]), "beside the page");
+    let same = parts.replace(DE, GB);
+    let named = of("multipart/alternative; boundary=c", &same);
+    assert_eq!((named.shown, named.hidden, named.quoted), (vec![GB.to_string()], vec![], vec![]));
+}
+
+#[test]
+fn a_text_that_cannot_be_read_is_said() {
+    let of = |encoding: &str| read(format!("From: a@supplier.example\r\nSubject: x\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: {encoding}\r\n\r\nx\r\n").as_bytes()).body;
+    assert_eq!((of("7bit"), of("x-uuencode")), (Body::Read, Body::NotRead));
+}
+
+#[test]
+fn a_number_in_the_subject_counts_and_the_one_of_an_answered_mail_is_quoted() {
+    const GB: &str = "GB82WEST12345698765432";
+    let of = |subject: &str| bank_of(format!("From: a@supplier.example\r\nSubject: {subject}\r\n\r\nHello\r\n").as_bytes()).named;
+    let named = of(&format!("New IBAN {GB}"));
+    assert_eq!((named.shown, named.quoted, named.says_new), (vec![GB.to_string()], vec![], true));
+    let named = of(&format!("Re: New IBAN {GB}"));
+    assert_eq!((named.shown, named.quoted, named.says_new), (vec![], vec![GB.to_string()], false));
+}
+
+#[test]
+fn a_text_that_is_longer_than_what_is_read_is_said() {
+    let long = |kind: &str| {
+        let text = "x ".repeat(500_000);
+        look(format!("From: a@supplier.example\r\nSubject: x\r\nContent-Type: {kind}\r\n\r\n{text}<p>end</p>\r\n").as_bytes(), &person(), &[])
+    };
+    for kind in ["text/plain", "text/html"] {
+        let look = long(kind);
+        assert_eq!(look.extent, Extent::Part, "{kind}");
+        assert!(!look.signs.contains(&Sign::TooMuch), "a long mail is no fraud: {kind}");
+    }
+    assert_eq!(look(b"From: a@supplier.example\r\nSubject: x\r\n\r\nx\r\n", &person(), &[]).extent, Extent::Whole);
+}
+
+/// The window draws a page anew. A number in it counts although hardly more is shown than was read.
+#[test]
+fn a_number_that_only_the_drawn_page_shows_is_named() {
+    const GB: &str = "GB82WEST12345698765432";
+    let mail = b"From: a@supplier.example\r\nSubject: x\r\nContent-Type: text/html\r\n\r\n<p>Pay by picture, please.</p>\r\n";
+    let page = "<p>Pay by picture, please.</p><span>[image: GB82 WEST 1234 5698 7654 32]</span>";
+    let shown = Shown { pages: &[page], ..Shown::default() };
+    assert_eq!(look_shown(mail, shown, &person()).named.shown, [GB]);
+    assert_eq!(bank_of(mail).named.shown, Vec::<String>::new());
 }

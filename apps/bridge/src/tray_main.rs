@@ -199,16 +199,18 @@ fn main() {
         let (sender, receiver) = mpsc::channel();
         let serve_options = options.clone();
         std::thread::spawn(move || {
-            let outcome = cli::run(&serve_options);
-            if let Err(why) = &outcome {
-                eprintln!("azul-bridge-tray: {why}");
-            }
-            let _ = sender.send(outcome);
+            let ended = match cli::run(&serve_options) {
+                Ok(()) => String::from("it stopped"),
+                Err(why) => why.to_string(),
+            };
+            eprintln!("azul-bridge-tray: {ended}");
+            // drop: the menu waits two seconds and goes on without the answer
+            let _ = sender.send(ended);
         });
         match receiver.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Some(String::from("it stopped")),
-            Ok(Err(why)) => Some(why),
-            Err(_) => None,
+            Ok(why) => Some(why),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(String::from("it stopped")),
         }
     } else {
         println!("AZUL_BRIDGE_TRAY_IDLE");

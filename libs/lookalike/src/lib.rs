@@ -27,6 +27,7 @@ use std::collections::HashSet;
 use companies::{Company, Kind, COMPANIES, FREE_MAIL};
 use host::Host;
 pub use host::{is_invisible, readable, registered};
+pub use picture::read_as_ascii;
 use picture::Trick;
 use typing::Slip;
 use words::{Front, Lists, Part, Wanted};
