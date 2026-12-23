@@ -2,8 +2,8 @@
 //! computer keeps no copy, because they hold the keys of the site. A change reads the newest file of the servers, makes the next one, signs
 //! it with the control key and gives it to each of them. A server that misses it takes it from a peer of the network.
 //!
-//! What this computer keeps is a note that a site has settings (`access/HOST.txt`: the mode, nothing secret). Before a version of such a site
-//! goes to a server that has no settings for it, the settings go there ([`before_push`]): a site is never open for the time in between.
+//! What this computer keeps is a note that a site has settings (`access/HOST.txt`: the mode, nothing secret; [`super::known`]). Before a version of
+//! such a site goes to a server that has no settings for it, the settings go there ([`before_push`]): a site is never open for the time in between.
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azul_crypto::{sig::SigningKeys, Rng};
@@ -189,11 +189,11 @@ pub fn change_here(proxy: &Store, site: &str, change: &Change, keys: &SigningKey
 #[cfg(feature = "install")]
 pub(crate) use remote::{hand_one, id_of, run_command};
 #[cfg(feature = "install")]
-pub use remote::{before_push, change, check_on, give, read, Given, Holding, Read, Report, Trust};
+pub use remote::{before_push, change, check_on, give, leaves, read, Asks, Given, Holding, Read, Report, Trust};
 
 #[cfg(feature = "install")]
 mod remote {
-    use std::{io::Write, path::PathBuf};
+    use std::io::Write;
 
     use azdrive_cli::tools::{
         exit::{self, Failure},
@@ -217,6 +217,7 @@ mod remote {
         visitor::{
             access::{self, Access, Mode},
             command::RAW_HEADER,
+            known::{self, Known, Server},
         },
     };
 
@@ -252,16 +253,19 @@ mod remote {
         pub servers: Answers<Holding>,
         /// The servers whose program is from before the sign-in: a site would be open there.
         pub old: Vec<String>,
+        /// The fingerprints that the file names and that no server of this computer has: another computer of the owner put them there.
+        pub unknown: Vec<String>,
     }
 
     /// What a change did.
     #[derive(Debug)]
     pub struct Report {
         pub access: Access,
-        /// Which servers took it. At least one has it, or may have it. One that does not takes it from a peer of its network.
+        /// Which servers took it: a row for each that was named, and for each that the file names besides. At least one has it, or may have it.
+        /// One that does not takes it from a peer of its network.
         pub answers: Answers<()>,
-        /// The fingerprints of servers that had the settings before and get none any more. They know the keys and the passwords until the
-        /// owner signs everybody out and changes the passwords.
+        /// The fingerprints of servers that had the settings before and get none any more: they said that they do not have the site, or the owner
+        /// took them out of this computer. They know the keys and the passwords until the owner signs everybody out and changes the passwords.
         pub left: Vec<String>,
     }
 
@@ -310,7 +314,7 @@ mod remote {
     /// the next file from the same one would leave a server out of it.
     fn alone(home: &Home, site: &str) -> Result<std::fs::File, Failure> {
         perm::make_private_dir(&home.dir().join("access"))?;
-        azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&note_file(home, site))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))
+        azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&known::file(home, site))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))
     }
 
     /// The fingerprint of the server `name`.
@@ -347,60 +351,82 @@ mod remote {
         Ok((Holding { site: true, serial: held.serial, digest: hex(&blake3_256(held.body().as_bytes())[..6]) }, Some(held)))
     }
 
-    fn note_file(home: &Home, site: &str) -> PathBuf {
-        home.dir().join("access").join(format!("{site}.txt"))
-    }
-
     /// Notes on this computer that a site has settings, so that a deploy from here knows it. Only settings that say so make it a site for
     /// everybody again: servers that have none may have lost them.
     fn note(home: &Home, site: &str, held: Option<&Access>) -> Result<(), Failure> {
-        let file = note_file(home, site);
         match held.map(|held| held.settings.mode) {
             None => Ok(()),
-            Some(Mode::Anonymous) => match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&file.display().to_string(), &error)),
-                _ => Ok(()),
-            },
-            Some(mode) => {
-                perm::make_private_dir(&home.dir().join("access"))?;
-                perm::write_file(&file, format!("{}\n", mode.word()).as_bytes(), 0o600, true)
-            }
+            Some(Mode::Anonymous) => known::note(home, site, &Known::Out),
+            Some(mode) => known::note(home, site, &Known::Closed(mode)),
         }
     }
 
-    /// Reads the settings of `site` on each of `servers`.
+    /// The servers of this computer that the file names and that are not among `asked`: the site is there too, whatever network was named.
+    fn others(home: &Home, held: Option<&Access>, asked: &[String]) -> Vec<String> {
+        let Some(held) = held else { return Vec::new() };
+        // `names` is sorted.
+        home.names().into_iter().filter(|name| !asked.contains(name)).filter(|name| id_of(home, name).is_ok_and(|id| held.servers.contains(&id))).collect()
+    }
+
+    /// Reads the settings of `site` on each of `servers`, and on the servers that the file of one of them names besides.
     ///
     /// # Errors
     ///
     /// A usage failure for a name that is no host; the failure of the last server when none of them answered.
     pub fn read(ssh: &dyn SshTransport, home: &Home, servers: &[String], site: &str, trust: Trust, now: u64) -> Result<Read, Failure> {
+        let (read, last) = ask_all(ssh, home, servers, site, trust, now)?;
+        match last {
+            Some(failure) if read.servers.split().done.is_empty() => Err(failure),
+            Some(_) | None => Ok(read),
+        }
+    }
+
+    /// [`read`], with the last failure beside what was read: also when no server answered.
+    fn ask_all(ssh: &dyn SshTransport, home: &Home, servers: &[String], site: &str, trust: Trust, now: u64) -> Result<(Read, Option<Failure>), Failure> {
         if !crate::store::valid_site_name(site) {
             return Err(Failure::usage(format!("{site:?} is not a host name")));
         }
         let (mut newest, mut old, mut last): (Option<Access>, Vec<String>, Option<Failure>) = (None, Vec::new(), None);
-        let answers = Answers::ask(servers, |name| match on_server(ssh, home, name, site, trust, now) {
-            Ok((holding, held)) => {
-                if let Some(held) = held.filter(|held| newest.as_ref().is_none_or(|best| held.replaces(best))) {
-                    newest = Some(held);
-                }
-                Answer::Done(holding)
+        let (mut names, mut rows): (Vec<String>, Vec<Answer<Holding>>) = (Vec::new(), Vec::new());
+        let mut next = servers.to_vec();
+        // Each answer may bring a newer file, and that one another server.
+        while !next.is_empty() {
+            for name in next {
+                rows.push(match on_server(ssh, home, &name, site, trust, now) {
+                    Ok((holding, held)) => {
+                        if let Some(held) = held.filter(|held| newest.as_ref().is_none_or(|best| held.replaces(best))) {
+                            newest = Some(held);
+                        }
+                        Answer::Done(holding)
+                    }
+                    Err(failure) => {
+                        if failure.code == "access-old" {
+                            old.push(name.clone());
+                        }
+                        let row = outcome::failed(&failure);
+                        last = Some(failure);
+                        row
+                    }
+                });
+                names.push(name);
             }
-            Err(failure) => {
-                if failure.code == "access-old" {
-                    old.push(name.to_string());
-                }
-                let row = outcome::failed(&failure);
-                last = Some(failure);
-                row
-            }
-        });
-        if answers.all_done().is_some() {
+            next = others(home, newest.as_ref(), &names);
+        }
+        let mut rows = rows.into_iter();
+        let answers = Answers::ask(&names, |_| rows.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
+        let asked = names.iter().map(|name| id_of(home, name)).collect::<Result<Vec<_>, _>>()?;
+        let removed = known::removed(home)?;
+        let unknown: Vec<String> = newest.iter().flat_map(|held| &held.servers).filter(|id| !asked.contains(id) && !removed.contains(id)).cloned().collect();
+        // That a site is closed is known from one server; that it is open, only when no other can say something newer.
+        if newest.as_ref().is_some_and(|held| held.settings.mode != Mode::Anonymous) || (answers.all_done().is_some() && unknown.is_empty()) {
             note(home, site, newest.as_ref())?;
         }
-        match last {
-            Some(failure) if answers.split().done.is_empty() => Err(failure),
-            _ => Ok(Read { held: newest, servers: answers, old }),
-        }
+        Ok((Read { held: newest, servers: answers, old, unknown }, last))
+    }
+
+    /// The servers that did not say what they hold, each with why. A program from before the sign-in holds nothing, and is no such server.
+    fn silent(read: &Read) -> Vec<String> {
+        read.servers.rows().iter().filter(|(name, _)| !read.old.contains(name)).filter_map(|(name, holding)| Some(format!("{name} ({})", holding.trouble()?))).collect()
     }
 
     /// Gives the signed `text` to the server `name`.
@@ -419,8 +445,9 @@ mod remote {
         Answers::ask(names, |name| hand_one(ssh, home, name, text, rng, err))
     }
 
-    /// Changes the settings of `site` on `servers`: the members of a network, or the one server that has it. The ones that do not have the site
-    /// are passed by; when none has it yet, all of them get the settings before its first version.
+    /// Changes the settings of `site` on `servers`, the members of a network or the one server that has it, and on every other server that the
+    /// file names: the people and the keys of a site are the same wherever it is. The ones that do not have the site are passed by; when none
+    /// has it yet, all of them get the settings before its first version.
     ///
     /// # Errors
     ///
@@ -434,31 +461,58 @@ mod remote {
         if let Some(name) = read.old.first() {
             return Err(too_old(name));
         }
-        if read.held.is_none() && trust != Trust::Nothing {
-            if let Some((name, why)) = read.servers.rows().iter().find_map(|(name, holding)| Some((name, holding.trouble()?))) {
-                return Err(Failure::new(exit::TRY_LATER, "access-unsure", format!("{name} did not say whether it holds settings of {site}: {why}")));
-            }
+        let silent = silent(&read);
+        if read.held.is_none() && trust != Trust::Nothing && !silent.is_empty() {
+            let place = match servers {
+                [one] if networks_of(home, one).is_empty() => format!("--proxy {one}"),
+                _ => servers.first().and_then(|name| networks_of(home, name).into_iter().next()).map_or_else(|| "--network NAME".to_string(), |network| format!("--network {network}")),
+            };
+            return Err(Failure { exit: exit::TRY_LATER, ..known::unsure(site, &silent, &[], &place) });
         }
         // Whoever begins again does not wait for a server that says nothing.
         let nobody = (trust == Trust::Nothing || read.servers.all_done().is_some()) && read.servers.split().done.iter().all(|(_, holding)| !holding.site);
         let mut names = Vec::new();
         let mut ids = Vec::new();
+        // The rows of the servers that are not told: one that is silent and not in the file may have the site all the same.
+        let mut not_told: Vec<(String, Answer<()>)> = Vec::new();
         for (name, holding) in read.servers.rows() {
             let id = id_of(home, name)?;
-            let wanted = match holding {
-                Answer::Done(holding) | Answer::Partly { did: holding, .. } => holding.site || nobody,
-                // One that does not answer stays in the file when it was in it, so that it can take the new one from a peer.
-                Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => read.held.as_ref().is_some_and(|held| held.servers.contains(&id)),
+            let row: Answer<()> = match holding {
+                Answer::Done(holding) | Answer::Partly { did: holding, .. } => {
+                    if holding.site || nobody {
+                        names.push(name.clone());
+                        ids.push(id);
+                    }
+                    continue;
+                }
+                Answer::Refused(reason) => Answer::Refused(reason.clone()),
+                Answer::Failed(reason) => Answer::Failed(reason.clone()),
+                Answer::NoAnswer { sent, reason } => Answer::NoAnswer { sent: *sent, reason: reason.clone() },
+                Answer::NotKnown(reason) => Answer::NotKnown(reason.clone()),
+                Answer::NotAsked(reason) => Answer::NotAsked(reason.clone()),
             };
-            if wanted {
+            // One that does not answer stays in the file when it was in it, so that it can take the new one from a peer.
+            if read.held.as_ref().is_some_and(|held| held.servers.contains(&id)) {
                 names.push(name.clone());
                 ids.push(id);
+            } else if trust != Trust::Nothing {
+                not_told.push((name.clone(), row));
             }
         }
+        // A server that another computer of the owner put there: it stays in the file, and takes the new one from the others.
+        let unknown: Vec<String> = read.unknown.iter().take(access::MAX_SERVERS.saturating_sub(ids.len())).cloned().collect();
+        ids.extend(unknown.iter().cloned());
+        not_told.extend(unknown.iter().map(|id| {
+            let label = id.get(..12).unwrap_or(id).to_string();
+            (label, Answer::NotKnown(Reason::new(Cause::Stranger, "the settings name this server and this computer does not know it: it takes the new ones from the others")))
+        }));
         let access = next(site, &ids, read.held.as_ref(), change, now, rng)?;
         let left = read.held.as_ref().map(|held| held.servers.iter().filter(|id| !ids.contains(id)).cloned().collect()).unwrap_or_default();
         let text = access::sign(&access, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
         let answers = outcome::somebody(hand_out(ssh, home, &names, &text, rng, err), "access-not-given", "the settings")?;
+        let mut told = answers.rows().iter().map(|(_, answer)| answer.clone()).chain(not_told.iter().map(|(_, answer)| answer.clone()));
+        let labels: Vec<&str> = names.iter().map(String::as_str).chain(not_told.iter().map(|(name, _)| name.as_str())).collect();
+        let answers = Answers::ask(&labels, |_| told.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
         // Settings that open the site to everybody are noted only when it is known that a server has them: a note too many holds a deploy back,
         // and one too few puts a closed site into the open.
         if access.settings.mode != Mode::Anonymous || !answers.split().done.is_empty() {
@@ -471,8 +525,8 @@ mod remote {
     #[must_use]
     #[derive(Debug)]
     pub enum Given {
-        /// The site has no settings.
-        NoSettings,
+        /// No server that answered has settings of the site; the ones that did not answer, each with why.
+        NoSettings { silent: Vec<String> },
         /// The new server has them, with this serial.
         Has {
             serial: u64,
@@ -486,17 +540,20 @@ mod remote {
     ///
     /// # Errors
     ///
-    /// The failures of [`read`], and `access-not-given` when the new server did not say that it took them: the site must not go there then.
+    /// Settings that this computer cannot read, and `access-not-given` when the new server did not say that it took them: the site must not go there then.
     #[allow(clippy::too_many_arguments)]
     pub fn give(ssh: &dyn SshTransport, home: &Home, from: &[String], new: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Given, Failure> {
         let _alone = alone(home, site)?;
-        let held = match read(ssh, home, from, site, Trust::Own, now) {
-            Ok(read) => read.held,
-            // A server whose program does not know settings has none to give.
-            Err(failure) if failure.code == "access-old" => None,
-            Err(failure) => return Err(failure),
+        let (read, last) = ask_all(ssh, home, from, site, Trust::Own, now)?;
+        let silent = silent(&read);
+        let Some(held) = read.held else {
+            return match last {
+                // It has some that this computer cannot read.
+                Some(failure) if failure.code.starts_with("access-") && failure.code != "access-old" => Err(failure),
+                Some(_) | None => Ok(Given::NoSettings { silent }),
+            };
         };
-        let Some(held) = held else { return Ok(Given::NoSettings) };
+        let before: Vec<String> = read.servers.rows().iter().map(|(name, _)| name).filter(|name| *name != new).cloned().collect();
         let id = id_of(home, new)?;
         let mut servers = held.servers.clone();
         if !servers.contains(&id) {
@@ -507,91 +564,119 @@ mod remote {
         outcome::one(hand_one(ssh, home, new, &text, rng, err))
             .map_err(|failure| Failure::new(exit::REFUSED, "access-not-given", format!("{site} asks its visitors to sign in, and {new} did not say that it took the settings, so the site does not go there: {}", failure.message)))?;
         note(home, site, Some(&access))?;
-        Ok(Given::Has { serial: access.serial, others: hand_out(ssh, home, from, &text, rng, err) })
+        Ok(Given::Has { serial: access.serial, others: hand_out(ssh, home, &before, &text, rng, err) })
     }
 
     /// Before a version of `site` goes to the server `name`: a site that asks its visitors to sign in is on no server before its settings are.
-    /// This computer knows such a site by its note. Without one (another computer of the owner made the settings) the other servers of the
-    /// networks of `name` are asked, the first time that the site goes there: one after the other, until one says that it has the site.
+    /// This computer knows such a site by its note ([`known`]). Without one (another computer of the owner made the settings) every other server
+    /// of this computer is asked, the first time that the site goes to `name`.
     ///
     /// # Errors
     ///
-    /// `access-missing` when this computer knows of settings and no server has them any more, and `access-unsure` when it knows of none, nobody
-    /// who answered has the site and a server is silent that may have it with settings: the site would be open to everybody.
+    /// The failure of `name` when it does not answer: nothing goes there. `access-missing` when settings are known and `name` cannot get them, and
+    /// `access-unsure` when nobody who answered has the site and one that may have it with settings is silent, or was taken out of this computer
+    /// without a word: the site would be open to everybody.
     pub fn before_push(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
-        let mode = std::fs::read_to_string(note_file(home, site)).ok();
-        let mut others: Vec<String> = Vec::new();
+        let known = known::of(home, site)?;
+        let mut members: Vec<String> = Vec::new();
         for network in networks_of(home, name) {
             for member in home.network(&network)?.members {
-                if member != name && !others.contains(&member) {
-                    others.push(member);
+                if member != name && !members.contains(&member) {
+                    members.push(member);
                 }
             }
         }
-        if mode.is_none() && others.is_empty() {
-            return Ok(());
-        }
+        let outside: Vec<String> = home.names().into_iter().filter(|other| other != name && !members.contains(other)).collect();
+        let gone = known::unheard(home)?;
+        let closed = match &known {
+            Some(Known::Closed(mode)) => Some(*mode),
+            // Nobody but `name` can know more.
+            Some(Known::Out) | None if members.is_empty() && outside.is_empty() && gone.is_empty() => return Ok(()),
+            Some(Known::Out | Known::Waits(_)) | None => None,
+        };
         let mut old = false;
         match on_server(ssh, home, name, site, Trust::Own, now) {
             Ok((holding, _)) if holding.serial > 0 => return Ok(()),
-            Err(failure) if failure.code == "access-old" => old = true,
             // It is there, and nobody knows of settings: every visitor sees it already.
-            Ok((holding, _)) if holding.site && mode.is_none() => return Ok(()),
+            Ok((holding, _)) if holding.site && closed.is_none() => return Ok(()),
+            Ok(_) => {}
+            Err(failure) if failure.code == "access-old" => old = true,
             // It holds some that this computer cannot read (an earlier control key signed them, or they are damaged): the site is not open there.
             Err(failure) if failure.code.starts_with("access-") => return Ok(()),
-            _ => {}
-        }
-        if old && mode.is_some() {
-            return Err(too_old(name));
+            // It says nothing, so nothing goes there, and no other server has to say something about the site.
+            Err(failure) => return Err(failure),
         }
         // A server of a network is not changed alone.
-        let place = networks_of(home, name).into_iter().next().filter(|_| !others.is_empty()).map_or_else(|| format!("--proxy {name}"), |network| format!("--network {network}"));
-        let missing = Failure::new(
-            exit::REFUSED,
-            "access-missing",
-            format!(
-                "{site} asks its visitors to sign in{}, and {name} has no settings for it: it would be open to everybody. Set them first: azproxy access set --site {site} {place} < FILE. For a site that everybody may see, set {{\"mode\":\"anonymous\"}}",
-                mode.as_deref().map_or_else(String::new, |mode| format!(" (mode {})", mode.trim()))
-            ),
-        );
-        if mode.is_none() {
-            let mut silent = Vec::new();
-            for other in &others {
-                match on_server(ssh, home, other, site, Trust::Own, now) {
-                    Ok((holding, _)) if holding.serial > 0 && old => return Err(too_old(name)),
-                    Ok((holding, _)) if holding.serial > 0 => return settings_first(ssh, home, &others, name, site, now, rng, err, &missing),
-                    Ok((holding, _)) if holding.site => return Ok(()),
-                    // An older program has no settings to give.
-                    Ok(_) => {}
-                    Err(failure) if failure.code == "access-old" => {}
-                    // It has some that this computer cannot read: they are not passed over.
-                    Err(failure) if failure.code.starts_with("access-") => return Err(failure),
-                    Err(_) => silent.push(other.as_str()),
-                }
+        let place = networks_of(home, name).into_iter().next().filter(|_| !members.is_empty()).map_or_else(|| format!("--proxy {name}"), |network| format!("--network {network}"));
+        let missing = |mode: Mode| {
+            Failure::new(
+                exit::REFUSED,
+                "access-missing",
+                format!("{site} asks its visitors to sign in (mode {}), and {name} has no settings for it: it would be open to everybody. Set them first: azproxy access set --site {site} {place} < FILE. For a site that everybody may see, set {{\"mode\":\"anonymous\"}}", mode.word()),
+            )
+        };
+        if let Some(mode) = closed {
+            if old {
+                return Err(too_old(name));
             }
-            if silent.is_empty() {
-                return Ok(());
-            }
-            let mut gone = Vec::new();
-            for network in networks_of(home, name) {
-                let members = home.network(&network)?.members;
-                gone.extend(silent.iter().filter(|other| members.iter().any(|member| member == *other)).map(|other| format!("azproxy network remove {network} {other}")));
-            }
-            let (silent, gone) = (silent.join(", "), gone.join("; "));
-            return Err(Failure::new(exit::REFUSED, "access-unsure", format!("{silent} did not answer and may have {site} with settings that ask its visitors to sign in: on {name} it would be open to everybody. Try again when {silent} answers. A server that is gone for good leaves the network: {gone}. For a site that everybody may see: azproxy access set --site {site} {place} --replace, with {{\"mode\":\"anonymous\"}} on its standard input")));
+            return if members.is_empty() { Err(missing(mode)) } else { settings_first(ssh, home, &members, name, site, &place, now, rng, err, &missing(mode)) };
         }
-        if others.is_empty() {
-            return Err(missing);
+        let mut open = false;
+        let mut silent: Vec<(Server, String)> = Vec::new();
+        for other in members.iter().chain(&outside) {
+            match on_server(ssh, home, other, site, Trust::Own, now) {
+                Ok((_, Some(held))) => match held.settings.mode {
+                    Mode::Anonymous if !members.contains(other) => open = true,
+                    _ if old => return Err(too_old(name)),
+                    mode if members.contains(other) => return settings_first(ssh, home, &members, name, site, &place, now, rng, err, &missing(mode)),
+                    // On a server of no network of `name`: its people and its keys go to another one only by a word of the owner.
+                    mode => return Err(missing(mode)),
+                },
+                Ok((holding, None)) => open |= holding.site,
+                // An older program has no settings to give.
+                Err(failure) if failure.code == "access-old" => {}
+                // It has some that this computer cannot read: they are not passed over.
+                Err(failure) if failure.code.starts_with("access-") => return Err(failure),
+                Err(failure) => silent.push((Server { id: id_of(home, other)?, name: other.clone() }, failure.message)),
+            }
         }
-        settings_first(ssh, home, &others, name, site, now, rng, err, &missing)
+        if open || (silent.is_empty() && gone.is_empty() && !matches!(known, Some(Known::Waits(_)))) {
+            return Ok(());
+        }
+        // Who may have the site with settings that nobody else knows. A site that went out from here before is somewhere, and no server that
+        // answered has it. One that this computer does not know can be on a server of the network.
+        let waits = |id: &str| match &known {
+            Some(Known::Waits(servers)) => servers.iter().any(|server| server.id == id),
+            Some(Known::Closed(_) | Known::Out) | None => false,
+        };
+        let went_out = known == Some(Known::Out);
+        let (mute, idle): (Vec<_>, Vec<_>) = silent.into_iter().partition(|(server, _)| went_out || members.contains(&server.name) || waits(&server.id));
+        let (mut lost, before): (Vec<Server>, Vec<Server>) = gone.into_iter().partition(|server| went_out || waits(&server.id));
+        if let Some(Known::Waits(servers)) = &known {
+            // One whose record is not here any more is asked by nobody.
+            let here = home.names().iter().map(|name| id_of(home, name)).collect::<Result<Vec<_>, _>>()?;
+            lost.extend(servers.iter().filter(|server| !here.contains(&server.id) && !lost.contains(server)).cloned().collect::<Vec<_>>());
+        }
+        if mute.is_empty() && lost.is_empty() {
+            let who: Vec<&str> = idle.iter().map(|(server, _)| server).chain(&before).map(|server| server.name.as_str()).collect();
+            if !who.is_empty() {
+                // drop: a reader that went away ends no command that is under way
+                let _ = writeln!(err, "azproxy: this computer has never put {site} on a server, and {} did not say whether it is there with settings that ask its visitors to sign in. On {name} everybody sees it", who.join(", "));
+            }
+            return Ok(());
+        }
+        known::note(home, site, &Known::Waits(mute.iter().map(|(server, _)| server).chain(&lost).cloned().collect()))?;
+        let mute: Vec<String> = mute.iter().map(|(server, why)| format!("{} ({why})", server.name)).collect();
+        Err(known::unsure(site, &mute, &lost, &place))
     }
 
     /// [`give`] for a deploy: the site has settings on one of `others`, so it goes to `name` only when they are there.
     #[allow(clippy::too_many_arguments)]
-    fn settings_first(ssh: &dyn SshTransport, home: &Home, others: &[String], name: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write, missing: &Failure) -> Result<(), Failure> {
+    fn settings_first(ssh: &dyn SshTransport, home: &Home, others: &[String], name: &str, site: &str, place: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write, missing: &Failure) -> Result<(), Failure> {
         match give(ssh, home, others, name, site, now, rng, err)? {
-            // Between two questions the server that had them went silent, or lost them.
-            Given::NoSettings => Err(missing.clone()),
+            // The servers that had them lost them.
+            Given::NoSettings { silent } if silent.is_empty() => Err(missing.clone()),
+            Given::NoSettings { silent } => Err(known::unsure(site, &silent, &[], place)),
             Given::Has { others, .. } => {
                 // A deploy asks the servers of a network one by one, so one of them may be a server that has the settings and not the site yet.
                 outcome::say_troubles(&others, err);
@@ -600,6 +685,31 @@ mod remote {
         }
     }
 
+    /// The server `name` is taken out of this computer: what it knows of its sites that nobody else may know is noted first ([`known::leaves`]).
+    /// With [`Asks::Nothing`] the owner said that it is not asked, as for a machine that is gone.
+    ///
+    /// # Errors
+    ///
+    /// The failures of [`known::leaves`], and of the record.
+    pub fn leaves(ssh: &dyn SshTransport, home: &Home, name: &str, asks: Asks) -> Result<(), Failure> {
+        let gone = Server { id: id_of(home, name)?, name: name.to_string() };
+        let said = match asks {
+            Asks::Nothing => None,
+            Asks::Sites => crate::sitelist::listing_of(ssh, home, &[name.to_string()], None).proxies.into_iter().next().and_then(|one| one.sites.ok()),
+        };
+        let closed: Option<Vec<(String, Option<Mode>)>> = said.map(|rows| {
+            let settings = rows.into_iter().filter_map(|row| Some((row.host, Mode::from_word(&row.services.access?.note))));
+            settings.filter(|(_, mode)| *mode != Some(Mode::Anonymous)).collect()
+        });
+        known::leaves(home, &gone, closed.as_deref())
+    }
+
+    /// Whether a server that is taken out is asked for its sites.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Asks {
+        Sites,
+        Nothing,
+    }
 
     /// Lets each of `servers` look at what the settings of `site` name ([`super::check`]). A row is done when the server looked at all of it,
     /// whatever it found.
