@@ -150,6 +150,8 @@ pub struct AppCache {
     pub ignore_query: Vec<String>,
     pub bypass: Vec<String>,
     pub bypass_query: Vec<String>,
+    /// The cookies of which the owner says that they change no page: a visitor who has one gets the kept page, and a page that sets one is kept
+    /// without it, so nobody who gets it from memory gets the cookie.
     pub allow_cookies: Vec<String>,
     /// The paths (with their query, if any) that the proxy fetches once, as a visitor without cookies, right after a version goes live
     /// for everybody, so that the first visitor finds the page kept. At most [`MAX_WARM`].

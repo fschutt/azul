@@ -298,8 +298,8 @@ static APP_CACHE: [Key; 11] = [
     key("max_variants_per_path", "Default: 8.", Shape::Int(1, 64, 8)),
     key("ignore_query", "Query names that do not change the page.", Shape::Texts("utm_*")),
     key("bypass", "Paths that are not kept.", Shape::Texts("/wp-admin/*")),
-    key("bypass_query", "Query names whose pages are not kept.", Shape::Texts("s")),
-    key("allow_cookies", "Cookies that do not change the page. The cookie of a login is refused here.", Shape::Texts("_ga*")),
+    key("bypass_query", "Query names whose pages are not kept, whoever links to them or asks for them.", Shape::Texts("s")),
+    key("allow_cookies", "Cookies that change no page: who has one gets the kept page, and a page that sets one is kept without it. The cookie of a login is refused here.", Shape::Texts("_ga*")),
     key("warm", "Pages that the proxy fetches once when a version goes live.", Shape::Texts("/")),
 ];
 

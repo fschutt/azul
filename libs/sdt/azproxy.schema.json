@@ -797,12 +797,12 @@
           "items": { "type": "string", "examples": ["/wp-admin/*"] }
         },
         "bypass_query": {
-          "description": "Query names whose pages are not kept.",
+          "description": "Query names whose pages are not kept, whoever links to them or asks for them.",
           "type": "array",
           "items": { "type": "string", "examples": ["s"] }
         },
         "allow_cookies": {
-          "description": "Cookies that do not change the page. The cookie of a login is refused here.",
+          "description": "Cookies that change no page: who has one gets the kept page, and a page that sets one is kept without it. The cookie of a login is refused here.",
           "type": "array",
           "items": { "type": "string", "examples": ["_ga*"] }
         },
