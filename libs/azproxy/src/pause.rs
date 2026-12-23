@@ -21,7 +21,10 @@
 //!
 //! What stays open: the preview links of the owner ([`crate::rollout::turned_away`] asks here) and the uploads with a deploy key.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -150,17 +153,32 @@ fn file(root: &Path, network: &str, host: &str) -> Option<PathBuf> {
     (crate::home::valid_name(network) && valid_site_name(host)).then(|| dir(root).join(network).join(format!("{host}.txt")))
 }
 
+/// The names in a folder; none when it is not there. A folder that cannot be read is said in the log: until it can, the sites in it are
+/// served as if nobody had paused them.
+fn names(folder: &Path) -> Vec<String> {
+    let read = std::fs::read_dir(folder).and_then(|entries| entries.map(|entry| entry.map(|entry| entry.file_name())).collect::<std::io::Result<Vec<_>>>());
+    match read {
+        Ok(names) => names.into_iter().filter_map(|name| name.into_string().ok()).collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            // Not `eprintln!`: it panics when nobody reads the standard error any more, and a panic ends the service.
+            // drop: a log that nobody reads has no other place to say it
+            let _ = writeln!(std::io::stderr(), "azproxy: the paused sites in {} cannot be read: {error}", folder.display());
+            Vec::new()
+        }
+    }
+}
+
 /// The networks of which the server holds a word.
 fn networks(root: &Path) -> Vec<String> {
-    std::fs::read_dir(dir(root)).map(|entries| entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect()).unwrap_or_default()
+    names(&dir(root))
 }
 
 /// Whether any site of this server is paused.
 #[must_use]
 pub fn any(root: &Path) -> bool {
     networks(root).iter().any(|network| {
-        let hosts = std::fs::read_dir(dir(root).join(network)).map(|entries| entries.flatten().filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".txt").map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
-        hosts.iter().any(|host| since(root, host).is_some())
+        names(&dir(root).join(network)).iter().filter_map(|name| name.strip_suffix(".txt")).any(|host| since(root, host).is_some())
     })
 }
 
