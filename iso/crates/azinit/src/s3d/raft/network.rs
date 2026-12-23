@@ -445,7 +445,7 @@ mod tests {
             Duration::from_secs(10),
             86_400,
         );
-        let client = Arc::new(Client::new(Arc::new(control), None).unwrap());
+        let client = Arc::new(Client::new(Arc::new(control), None));
         let sends = SnapshotSends::new(Arc::new(Budgets::unlimited()));
         (client.clone(), Factory { client, sends })
     }

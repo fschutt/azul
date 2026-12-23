@@ -18,7 +18,8 @@ create table if not exists nodes (
   block_id integer not null references blocks(id),
   slot integer not null,                -- 0..k+m-1
   name text not null,
-  sign_pubkey text not null,            -- Ed25519 (identity, internal mTLS)
+  sign_pubkey text not null,            -- Ed25519 (its identity: the admin port, what it signs)
+  mesh_id text not null default '',     -- the digest of its signing keys on the links to the other servers (libs/mesh); '': it gets no link
   box_pubkey text not null,             -- X25519 (receives the sealed block key)
   cluster_addr text not null,           -- host:port for internal RPC
   public_url text not null,             -- direct URL for client-side failover

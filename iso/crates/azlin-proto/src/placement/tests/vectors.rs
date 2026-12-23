@@ -45,6 +45,7 @@ pub fn grid(
                 dc: d,
                 name: format!("s{sid}"),
                 sign_pubkey: String::new(),
+                state: Default::default(),
                 cluster_addr: format!("10.0.0.{sid}:9001"),
                 public_url: String::new(),
             });

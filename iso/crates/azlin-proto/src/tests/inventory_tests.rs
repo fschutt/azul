@@ -452,6 +452,7 @@ fn the_configuration_check_tells_whether_the_rule_can_be_met() {
         dc: 1,
         name: "ams1-s1".into(),
         sign_pubkey: String::new(),
+        state: Default::default(),
         cluster_addr: String::new(),
         public_url: String::new(),
     });
@@ -504,6 +505,7 @@ fn gate_map(seed: &Seed) -> ClusterMap {
         dc: 1,
         name: "s4".into(),
         sign_pubkey: crate::b64(seed.identity().verifying_key().as_bytes()),
+        state: Default::default(),
         cluster_addr: String::new(),
         public_url: String::new(),
     });

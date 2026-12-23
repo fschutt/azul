@@ -119,6 +119,7 @@ fn a_plan_warns_about_tiers_that_lose_money_at_full_fill_and_tiers_that_do_not_f
             dc: 1,
             name: "s1".into(),
             sign_pubkey: "c2lnbg==".into(),
+            state: Default::default(),
             cluster_addr: "10.0.0.1:7000".into(),
             public_url: String::new(),
         });

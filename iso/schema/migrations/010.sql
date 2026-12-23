@@ -1,0 +1,2 @@
+-- 010: the links between the servers, schema version 10: nothing for this step to run beyond the schema files' additive apply. nodes.mesh_id comes from `MIGRATIONS` and
+-- from the additive apply over control.sql. The signature of a nodes row covers it, so a row from before is signed by nobody any more: the servers are registered anew.

@@ -1,5 +1,6 @@
 use super::*;
-use crate::s3d::cluster::{bind, serve, tls, Door, Peer, Pins, RpcHandler};
+use crate::s3d::cluster::net::id_of;
+use crate::s3d::cluster::{bind, serve, Net, NotStored, Peer, RpcHandler};
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
@@ -157,7 +158,7 @@ async fn a_put_for_a_position_outside_the_code_is_refused() {
     ));
 }
 
-/// The TLS handshake proves which node calls; a request that names another node as its sender,
+/// The link proves which node calls; a request that names another node as its sender,
 /// or comes over a connection that proves nothing, is refused.
 #[tokio::test]
 async fn a_shard_request_that_speaks_for_another_node_is_refused() {
@@ -354,50 +355,36 @@ async fn a_garbled_shard_request_is_a_bad_request() {
     assert_eq!(r.unwrap_err().0, StatusCode::NOT_FOUND);
 }
 
-/// The whole way: a pinned node's client puts and gets a shard over the cluster's mutual TLS, and
-/// the server knows the caller by its certificate's key.
+/// The whole way: a node's client puts and gets a shard over a link, and the server knows the caller by the
+/// id that it proved.
 #[tokio::test]
-async fn a_shard_goes_to_another_server_and_back_over_the_cluster_s_mutual_tls() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+async fn a_shard_goes_to_another_server_and_back_over_a_link() {
     let dir = tempfile::tempdir().unwrap();
     let seed = azlin_proto::keys::Seed::generate;
     let (server_seed, caller_seed) = (seed(), seed());
-    let (server_id, caller_id) = (server_seed.identity(), caller_seed.identity());
     let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let pins = Arc::new(Pins::default());
-    pins.set_nodes(vec![
-        (1, addr.to_string(), server_id.verifying_key().to_bytes()),
-        (
-            2,
-            "127.0.0.1:1".into(),
-            caller_id.verifying_key().to_bytes(),
-        ),
-    ]);
-    let (cert, key) = tls::node_identity(&server_id, "n1").unwrap();
-    let server_cfg = tls::server_config(cert, key, pins.clone()).unwrap();
+    let both = vec![(1, id_of(&server_seed)), (2, id_of(&caller_seed))];
+    let server_net = Net::new(&server_seed).unwrap();
+    server_net.nodes().set(both.clone(), Default::default());
+    server_net.begin(crate::s3d::cluster::ControlPlane::Answered);
     let handler: Arc<dyn RpcHandler> = Arc::new(TestNode {
         svc: service(dir.path(), Arc::default()),
-        pins: pins.clone(),
+        net: server_net.clone(),
         refusals: Refusals::default(),
     });
-    let door = Door {
-        tls: server_cfg,
-        pins: pins.clone(),
-    };
-    tokio::spawn(serve(listener, Some(door), handler));
-    let (cert, key) = tls::node_identity(&caller_id, "n2").unwrap();
-    let client_cfg = tls::client_config(cert, key, pins.clone()).unwrap();
-    let box_secret = caller_seed.box_key();
+    tokio::spawn(serve(listener, Some(server_net), handler));
+    let caller_net = Net::new(&caller_seed).unwrap();
+    caller_net.nodes().set(both, Default::default());
     let control = crate::s3d::control::Control::new(
         2,
         None,
         None,
-        box_secret,
+        caller_seed.box_key(),
         Duration::from_secs(10),
         86_400,
     );
-    let client = Client::new(Arc::new(control), Some(client_cfg)).unwrap();
+    let client = Client::new(Arc::new(control), Some(caller_net));
     client
         .addr_override
         .write()
@@ -405,9 +392,9 @@ async fn a_shard_goes_to_another_server_and_back_over_the_cluster_s_mutual_tls()
         .insert(1, addr.to_string());
     let bytes = vec![5u8; 30_000];
     let req = put_req(0, 1, 9, 0, &bytes);
-    let reply = client.put_shard(1, req.clone(), &bytes).await.unwrap();
-    let PutReply::Stored(receipt) = reply else {
-        panic!("{reply:?}");
+    let wrote = client.put_shard(1, req.clone(), &bytes).await;
+    let Wrote::Stored(receipt) = wrote else {
+        panic!("{wrote:?}");
     };
     assert_eq!(receipt.verify(&node_key().verifying_key()), Ok(()));
     let get = GetShard {
@@ -425,13 +412,22 @@ async fn a_shard_goes_to_another_server_and_back_over_the_cluster_s_mutual_tls()
         key: req.key,
     };
     assert!(client.has_shard(1, has).await.unwrap().is_some());
+    // other bytes for the same place: refused, and said as that
+    let other = vec![6u8; 30_000];
+    let conflict = client
+        .put_shard(1, put_req(0, 1, 9, 0, &other), &other)
+        .await;
+    assert!(
+        matches!(conflict, Wrote::NotStored(NotStored::Conflict { .. })),
+        "{conflict:?}"
+    );
 }
 
-/// What the node's dispatch does for the shard paths: the caller is the node the pins name for
-/// the handshake's key.
+/// What the node's dispatch does for the shard paths: the caller is the node with the id that the link
+/// proved.
 struct TestNode {
     svc: ShardService,
-    pins: Arc<Pins>,
+    net: Net,
     refusals: Refusals,
 }
 
@@ -446,7 +442,7 @@ impl RpcHandler for TestNode {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = (StatusCode, Bytes)> + Send + '_>> {
         Box::pin(async move {
             let caller = match peer {
-                Peer::Key(k) => self.pins.node_of(&k),
+                Peer::Server(id) => self.net.nodes().node_of(&id),
                 Peer::Plain => None,
             };
             match handle(&self.svc, caller, &self.refusals, &method, &path, body).await {

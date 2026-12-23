@@ -22,7 +22,7 @@ const NOW: i64 = 1_797_000_000;
 fn every_message_of_the_sample_shows_its_state() {
     let dir = TempDir::new("sample-crypt");
     let root = dir.folder();
-    sample::install(&root).unwrap();
+    sample::install(&root, "en").unwrap();
     let desk = Desk { root: root.clone(), account_id: SAMPLE_EMAIL.into(), ring: Arc::new(MemoryKeyring::new()) };
     install(&desk, NOW).unwrap();
     let store = MailStore::new(account::mail_root(&root, &sample::sample_account()));

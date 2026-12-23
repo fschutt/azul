@@ -11,7 +11,7 @@ use azul::{
     str::String as AzString,
 };
 use azul_appkit::{
-    l10n::{t, t_args, Arg},
+    l10n::{t, t_args, t_text, Arg},
     pieces::{clickable_as, text},
 };
 use azul_chat_core::{
@@ -19,7 +19,10 @@ use azul_chat_core::{
     log::Message,
     space::{Space, SpaceKind},
 };
-use azul_room_core::entry::Attachment;
+use azul_room_core::{
+    entry::Attachment,
+    posting::{RoomLine, WayOut},
+};
 
 use crate::{
     actions::{self, Action, MsgAction},
@@ -95,6 +98,28 @@ pub(crate) fn blocked_bar(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
         inside.push(div("c-buttons", vec![undo]));
     }
     div("c-ask", inside).with_id(ids::BLOCKED_BAR)
+}
+
+/// What the conversation says over the message field, and the button that helps. None: nothing.
+pub(crate) fn room_lines(s: &ChatApp, app: &RefAny) -> Option<Dom> {
+    let lines = s.net.lines(s.current.as_deref()?);
+    if lines.is_empty() {
+        return None;
+    }
+    let line = |line: RoomLine| {
+        let class = if line.way_out.is_some() { "c-warn c-grow" } else { "c-time c-grow" };
+        let mut parts = vec![words(class, t_text(&line.text))];
+        parts.extend(line.way_out.map(|way| button(app, way.key(), "", way_id(way), Action::TakeWay(way))));
+        div("c-buttons", parts)
+    };
+    Some(div("c-foot", lines.into_iter().map(line).collect()).with_id(ids::ROOM_LINES))
+}
+
+fn way_id(way: WayOut) -> AzString {
+    match way {
+        WayOut::SendAgain => ids::SEND_AGAIN,
+        WayOut::RegisterAgain => ids::REGISTER_AGAIN,
+    }
 }
 
 // ==== The list ====
@@ -252,7 +277,7 @@ pub(crate) fn message(s: &ChatApp, app: &RefAny, m: &Message, head: bool, pane: 
     if head {
         let mut line = vec![text(name.as_str()).with_class("c-name").with_class(format!("c-ink{}", tone_of(&m.sender))), text(time.as_str()).with_class("c-time")];
         if s.is_unsent(&m.id) {
-            line.push(words("c-time", t("azchat-sending")));
+            line.push(words("c-time", t(s.unsent_word(&m.id))));
         }
         if s.current_log().is_some_and(|l| l.is_pinned(&m.id)) {
             line.push(icon("push_pin").with_css("font-size: 13px; margin-left: 6px;"));
@@ -392,7 +417,7 @@ fn body(s: &ChatApp, app: &RefAny, m: &Message, waits: bool) -> Dom {
         parts.push(text(t("azchat-edited")).with_class("c-note"));
     }
     if waits {
-        parts.push(text(t("azchat-sending")).with_class("c-note"));
+        parts.push(text(t(s.unsent_word(&m.id))).with_class("c-note"));
     }
     // spaces and tabs that say something (a table, a piece of code) stay as they are written
     let kept = m.text.contains("  ") || m.text.contains('\t') || m.text.contains("\n ");

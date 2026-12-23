@@ -71,6 +71,7 @@ pub fn facts_of(pong: &Value) -> Facts {
         engine: ci["engine"].as_str().unwrap_or("").chars().take(200).collect(),
         slots: ci["slots"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0).min(crate::ci_box::MOST_SLOTS),
         closed: ci["closed"].as_str().unwrap_or("").chars().take(200).collect(),
+        takes: crate::rights::Takes::of(&pong["rights"]),
         load: ci["load"].as_f64().filter(|load| load.is_finite() && *load >= 0.0).unwrap_or(0.0),
     }
 }
@@ -106,7 +107,8 @@ impl Fleet {
             return Ok(Fleet { members: Vec::new(), stop, thread: None });
         }
         let identity = keys::load_or_create(&home)?;
-        let targets = client::targets(&home, &identity.id_hex())?;
+        let mut targets = client::targets(&home, &identity.id_hex())?;
+        targets.retain(|target| target.role != super::devices::ROLE_AGENT);
         let members: Vec<Member> = targets.iter().map(|t| Member::new(&t.name)).collect();
         if members.is_empty() {
             return Ok(Fleet { members, stop, thread: None });
@@ -123,7 +125,7 @@ impl Fleet {
                         Ok(bound) => Arc::new(bound),
                         Err(why) => return pairs.iter().for_each(|(_, member)| member.silent(why.clone())),
                     };
-                    let asking: Vec<_> = pairs.into_iter().map(|(target, member)| tokio::spawn(ask_always(bound.clone(), target, member))).collect();
+                    let asking: Vec<_> = pairs.into_iter().map(|(target, member)| tokio::spawn(ask_always(bound.clone(), home.clone(), target, member))).collect();
                     while !ending.load(Ordering::Relaxed) {
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
@@ -150,7 +152,7 @@ impl Drop for Fleet {
 }
 
 /// Asks one member every few seconds, over one connection for as long as it holds.
-async fn ask_always(bound: Arc<endpoint::Bound>, target: Target, member: Member) {
+async fn ask_always(bound: Arc<endpoint::Bound>, home: Home, target: Target, member: Member) {
     loop {
         let conn = match target.endpoint_id() {
             Ok(id) => endpoint::connect(&bound.endpoint, id, &target.hints).await,
@@ -160,7 +162,12 @@ async fn ask_always(bound: Arc<endpoint::Bound>, target: Target, member: Member)
             Err(why) => member.silent(why),
             Ok(conn) => loop {
                 match client::ping(&conn).await {
-                    Ok(pong) => member.set(facts_of(&pong)),
+                    Ok(pong) => {
+                        // which secrets it may see stands in the settings that this machine holds: the newest ones, before a job goes there
+                        // drop: only a line to print; settings that did not come leave the ones that are here
+                        let _ = client::sync_list(&conn, &home, &pong).await;
+                        member.set(facts_of(&pong));
+                    }
                     Err(why) => {
                         member.silent(why);
                         conn.close(0u32.into(), b"again");

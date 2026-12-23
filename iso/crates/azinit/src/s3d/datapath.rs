@@ -23,6 +23,7 @@ use azlin_proto::units::ByteSize;
 use bytes::{Bytes, BytesMut};
 use futures::stream::{FuturesUnordered, StreamExt};
 
+use super::cluster::{NotStored, Wrote};
 use super::ec::{self, Layout};
 use super::memory::cache::Reader;
 use super::store::StoreError;
@@ -37,6 +38,48 @@ pub fn new_chunk_id() -> [u8; 16] {
     id
 }
 
+/// What became of the pieces of one chunk, by slot. Only a piece that is stored has a place, and only the
+/// places count.
+#[derive(Debug)]
+struct Pieces {
+    places: Vec<Option<Locator>>,
+    /// The pieces of which no answer said whether they are stored. They may lie on a disk, and nobody
+    /// knows where: they are no part of the chunk.
+    not_known: usize,
+}
+
+impl Pieces {
+    fn of(n: usize) -> Pieces {
+        Pieces {
+            places: vec![None; n],
+            not_known: 0,
+        }
+    }
+
+    /// Takes the end of the piece for `slot` of chunk `id`.
+    fn take(&mut self, id: &[u8; 16], slot: usize, wrote: Wrote<Locator>) {
+        let failed = match wrote {
+            Wrote::Stored(place) => {
+                // slot < n: the pieces were placed on (piece + rot) % n
+                if let Some(at) = self.places.get_mut(slot) {
+                    *at = Some(place);
+                }
+                return;
+            }
+            Wrote::NotStored(why) => why.to_string(),
+            Wrote::NotKnown(how) => {
+                self.not_known = self.not_known.saturating_add(1);
+                how.to_string()
+            }
+        };
+        log::warn!(target: "azlin::piece_write", "piece for slot {slot} of chunk {}: {failed}", azlin_proto::hex(id));
+    }
+
+    fn stored(&self) -> usize {
+        self.places.iter().flatten().count()
+    }
+}
+
 /// Writes one piece to the node in `slot` (local or remote).
 async fn put_piece(
     node: &Node,
@@ -44,21 +87,14 @@ async fn put_piece(
     chunk_id: [u8; 16],
     data: Bytes,
     cold: bool,
-) -> Result<Locator, NodeError> {
+) -> Wrote<Locator> {
     if slot as u32 == node.my_slot() {
-        return node
-            .store
-            .put_piece(chunk_id, data, cold)
-            .await
-            .map_err(NodeError::Store);
+        return node.store.put_piece(chunk_id, data, cold).await.into();
     }
-    let target = node
-        .node_for_slot(slot as u32)
-        .ok_or_else(|| NodeError::Internal(format!("no node in slot {slot}")))?;
-    node.cluster
-        .put_piece(target, chunk_id, data, cold)
-        .await
-        .map_err(|e| NodeError::Internal(e.to_string()))
+    match node.node_for_slot(slot as u32) {
+        Some(target) => node.cluster.put_piece(target, chunk_id, data, cold).await,
+        None => Wrote::NotStored(NotStored::NotSent(format!("no node in slot {slot}"))),
+    }
 }
 
 /// Encodes and stores one chunk; returns its reference with the locators that made it in time. A chunk
@@ -87,32 +123,22 @@ pub async fn write_chunk(
             )
         });
     }
-    let mut locators: Vec<Option<Locator>> = vec![None; n];
-    let mut ok = 0usize;
-    while let Some((slot, res)) = futs.next().await {
-        match res {
-            Ok(loc) => {
-                // slot < n: the pieces were placed on (piece + rot) % n
-                if let Some(l) = locators.get_mut(slot) {
-                    *l = Some(loc);
-                    ok += 1;
-                }
-            }
-            Err(e) => {
-                log::warn!(target: "azlin::piece_write", "piece for slot {slot} of chunk {} failed: {e}", azlin_proto::hex(&id))
-            }
-        }
+    let mut pieces = Pieces::of(n);
+    while let Some((slot, wrote)) = futs.next().await {
+        pieces.take(&id, slot, wrote);
     }
-    if ok < layout.required() {
+    let stored = pieces.stored();
+    if stored < layout.required() {
         // Whatever landed is garbage now: tell the owners.
-        for (slot, l) in locators.iter().enumerate() {
+        for (slot, l) in pieces.places.iter().enumerate() {
             if let Some(l) = l {
                 node.garbage(slot as u32, l).await;
             }
         }
         return Err(NodeError::Unavailable(format!(
-            "only {ok} of {n} pieces written, need {}",
-            layout.required()
+            "only {stored} of {n} pieces written, need {} (not known of {})",
+            layout.required(),
+            pieces.not_known
         )));
     }
     Ok(ChunkRef {
@@ -120,7 +146,7 @@ pub async fn write_chunk(
         len: data.len() as u32,
         piece_len,
         rot,
-        pieces: locators,
+        pieces: pieces.places,
         blake3: [0; 32],
         epoch: 0,
     })
@@ -783,6 +809,33 @@ mod tests {
             (2, NodeError::PieceMissing),
         ];
         assert_eq!(slots_to_repair(&own), vec![1, 2]);
+    }
+
+    /// Of three pieces one is stored, one was sent without an answer and one never left: one place counts,
+    /// and a chunk that needs two is not written.
+    #[test]
+    fn a_piece_that_nobody_can_say_anything_of_never_counts() {
+        use super::super::cluster::NotKnown;
+        let place = Locator {
+            disk: "azlin-data1".into(),
+            volume: 1,
+            offset: 4096,
+            len: 10,
+            blake3: [1; 32],
+        };
+        let mut pieces = Pieces::of(3);
+        let no_answer = NotKnown::NoAnswer("rpc".into());
+        pieces.take(&[0; 16], 1, Wrote::NotKnown(no_answer));
+        pieces.take(
+            &[0; 16],
+            2,
+            Wrote::NotStored(NotStored::NotSent("refused".into())),
+        );
+        assert_eq!((pieces.stored(), pieces.not_known), (0, 1));
+        pieces.take(&[0; 16], 0, Wrote::Stored(place.clone()));
+        assert_eq!((pieces.stored(), pieces.not_known), (1, 1));
+        assert_eq!(pieces.places, vec![Some(place), None, None]);
+        assert!(pieces.stored() < Layout::new(2, 1).required());
     }
 
     fn chunk(len: u32) -> ChunkRef {

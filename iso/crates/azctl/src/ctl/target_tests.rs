@@ -111,6 +111,7 @@ fn sitting(name: &str, slot: u32, ip: &str) -> Node {
         slot,
         name: name.into(),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: format!("{ip}:7000"),
         public_url: format!("https://{name}.example"),

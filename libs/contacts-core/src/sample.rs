@@ -205,6 +205,48 @@ fn special() -> Vec<Contact> {
     vec![robin, anna, anna2, jonas, jonas2, mara, mara2, ben, lukasz, wang, layla, mononym, company, kai, lena, person("Annika", "Roth")]
 }
 
+/// The words of the sample in German: pairs of the English and the German text. The names of the people stay.
+static GERMAN: &[(&str, &str)] = &[
+    ("Family", "Familie"),
+    ("Work", "Arbeit"),
+    ("Book club", "Lesekreis"),
+    ("Football", "Fu\u{df}ball"),
+    ("Neighbors", "Nachbarn"),
+    ("School", "Schule"),
+    ("Choir", "Chor"),
+    ("Suppliers", "Lieferanten"),
+    ("Product lead", "Produktleitung"),
+    ("Engineer", "Technik"),
+    ("Accountant", "Buchhaltung"),
+    ("Designer", "Gestaltung"),
+    ("Teacher", "Lehrkraft"),
+    ("Nurse", "Pflege"),
+    ("Sales", "Vertrieb"),
+    ("Architect", "Architektur"),
+    ("Finance", "Finanzen"),
+    ("Reception", "Empfang"),
+    ("Berg (imported)", "Berg (importiert)"),
+    ("Germany", "Deutschland"),
+    ("Shoe size", "Schuhgr\u{f6}\u{df}e"),
+    ("Prefers Signal.", "Am liebsten \u{fc}ber Signal."),
+    ("Goes by one name only.", "Hat nur einen Namen."),
+    ("Met at a sample event.", "Auf einer Messe kennengelernt."),
+];
+
+/// [`sample_book`] in `language` (a tag).
+#[must_use]
+pub fn sample_book_in(language: &str) -> Vec<Contact> {
+    let mut book = sample_book();
+    let say = |text: &mut String| azul_appkit::sample::say(language, text, GERMAN);
+    for c in &mut book {
+        [&mut c.family, &mut c.department, &mut c.title, &mut c.notes].into_iter().for_each(say);
+        c.groups.iter_mut().for_each(say);
+        c.addresses.iter_mut().for_each(|a| say(&mut a.country));
+        c.custom.iter_mut().for_each(|l| say(&mut l.label));
+    }
+    book
+}
+
 /// The sample address book: the special cards and generated people up to
 /// [`SAMPLE_SIZE`], every one with a fixed UID.
 #[must_use]

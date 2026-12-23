@@ -877,6 +877,35 @@ pub struct Peer {
     pub name: String,
     pub cluster_addr: String,
     pub public_url: String,
+    /// Whether it answers this node's requests.
+    #[serde(default)]
+    pub link: PeerLink,
+}
+
+/// Whether a node answers the requests of the node that gives its status.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerLink {
+    /// The node that gives the status: it asks itself nothing.
+    ThisNode,
+    /// The list of servers has no id for it that is its own, so there are no links to it and none from it.
+    NotListed,
+    /// Nothing was asked of it yet.
+    NotAsked,
+    /// It was asked, and has not answered since this node started.
+    NeverAnswered,
+    /// The last request was answered.
+    Answers,
+    /// It answered before, and the last request had no answer.
+    Doubtful,
+    /// It answered before, and several requests in a row had no answer.
+    Silent,
+    /// It was silent and answers again, not often enough yet to count on it.
+    Returning,
+    /// The node has not read its list of servers yet. A word that this build does not know is read as this.
+    #[default]
+    #[serde(other)]
+    NotKnown,
 }
 
 /// One data disk of the block store.

@@ -225,6 +225,7 @@ azworkspace-dns-answer-malformed = Die Antwort des Namensservers ließ sich nich
 
 ## Probleme des Verwaltungskerns: die Verbindung zu Ihrem Namensanbieter
 azworkspace-dc-no-zone = { $name } ist nur eine Domain-Endung. Die vollständige Domain angeben, zum Beispiel example.org.
+azworkspace-dc-no-servers = Für { $name } wurden keine Namensserver gefunden. Bitte die Schreibweise prüfen oder die Domain zuerst kaufen.
 azworkspace-dc-endpoint-invalid = Der Anbieter nannte eine Adresse, die sich nicht verwenden lässt.
 azworkspace-dc-url-not-https = Die Seite des Anbieters ist keine https-Adresse. Die Seite wurde nicht geöffnet.
 azworkspace-dc-settings-unreadable = Die Antwort des Anbieters ließ sich nicht lesen.
@@ -4336,6 +4337,8 @@ azworkspace-databases-access-ro = Nur Lesen
 azworkspace-databases-access-rw = Lesen und Schreiben
 azworkspace-databases-alias-invalid = Geben Sie einen Alias aus Buchstaben, Ziffern, _ oder - ein (höchstens 40 Zeichen, nicht mit - beginnend).
 azworkspace-databases-audit = Prüfprotokoll
+azworkspace-databases-unsure = Ob { $servers } die Änderung übernommen hat, ist nicht bekannt. Versuchen Sie es erneut.
+azworkspace-databases-password-may-stay = Die Website verwendet die Datenbank auf { $servers } nicht mehr. Die Einstellungen dort waren beschädigt, daher kann das Passwort noch unter diesen Geheimnissen sein: { $secrets }. Löschen Sie die, die Sie nicht brauchen.
 azworkspace-databases-unbind = Trennen
 azworkspace-databases-unbind-ask = { $host } nutzt { $name } dann nicht mehr. Die Server vergessen Adresse und Passwort, und die App nutzt wieder ihre eigene SQLite-Datei. Die Datenbank bleibt bei ihrem Anbieter.
 azworkspace-databases-done-unbind = { $host } nutzt die Datenbank nicht mehr.
@@ -4433,6 +4436,7 @@ azworkspace-databases-stmt-disabled = Deaktiviert
 azworkspace-databases-stmt-disabled-done = Abfrage deaktiviert
 azworkspace-databases-stmt-meta = { $alias } · { $kind } · { $hits } Aufrufe
 azworkspace-databases-stmt-pending = Ausstehend
+azworkspace-databases-stmt-refused = Abgelehnt
 
 # Eine Site: Monitor, Versionen, Zustand
 azworkspace-view-site-visitors = Besucher

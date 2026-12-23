@@ -81,8 +81,8 @@ Phase `crypto` (three devices in one encrypted chat room; CRYPTO.md):
        sees `AZMEET_MEMBER <room> knocking Cleo Martin <code>` (her code as Cleo printed it)
        and clicks "Admit" (`#__azmeet_admit_<device>`): Cleo prints `AZMEET_ADMITTED`, Ada
        makes key 2 for the three (`members=3`), Cleo's view names Ada and Ben (their names
-       sealed with the link's key open for her now) and says the two earlier messages were
-       sealed before she joined - she never prints them;
+       sealed with the link's key open for her now) and says nothing of the two earlier
+       messages - she never prints them;
     5. Ada writes again: Ben and Cleo read it. Ben marks Ada verified (`#__azmeet_verify_...`:
        `AZMEET_VERIFIED`, the badge, and `meet/rooms.json` keeps it);
     6. Ben clicks "Leave room" (`AZMEET_LEFT_ROOM`): Ada and Cleo see him leave, Ada's next
@@ -1240,8 +1240,9 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     until("Cleo's view naming Ada and Ben (their sealed names open for her now)",
           lambda: ada_name in cleo.texts() and ben_name in cleo.texts() and MEMBER_STATUS in cleo.texts(),
           deadline, procs)
-    until("Cleo's view saying the two earlier messages were sealed before she joined",
-          lambda: any(t.startswith("2 sealed before you joined") for t in cleo.texts()), deadline, procs)
+    # That there were messages before is nothing to tell her: no line counts them.
+    if any("on the" in t and "way" in t or "could not be read" in t for t in cleo.texts()):
+        raise Failure("Cleo's view speaks of messages from before she joined")
     for text in SEALED[:2]:
         if text in cleo.texts() or any(text in line for line in cleo.printed("AZMEET_CHAT")):
             raise Failure("Cleo read %r, sealed before she joined" % text)

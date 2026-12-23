@@ -124,10 +124,14 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     }
     #[cfg(feature = "install")]
     if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
-        let home = crate::cli::home_of(env)?;
         let words: Vec<&str> = ["http2", word].into_iter().chain(host).chain(["--json"]).collect();
-        return crate::relay::remote::run_words(&crate::cli::CliSsh::of(env), &home, &servers, &words, parsed.has("json"), out);
+        return crate::relay::remote::run_on(env, &servers, &words, parsed.has("json"), out);
     }
+    let done = here(parsed, env, word, host, out);
+    crate::relay::command::said(parsed, out, done)
+}
+
+fn here(parsed: &Parsed, env: &Env, word: &str, host: Option<&str>, out: &mut dyn Write) -> Result<i32, Failure> {
     let server = Store::new(&root_of(parsed, "http2")?);
     let site = host.map(|host| server.site(host)).transpose()?;
     if let Some(host) = host.filter(|_| site.as_ref().is_some_and(|site| !site.root().is_dir())) {

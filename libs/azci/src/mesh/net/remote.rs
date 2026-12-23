@@ -14,11 +14,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use iroh::endpoint::Connection;
+
 use crate::{
     ci_remote::{self, Parts},
     ci_run::Fault,
     clock::{now_ms, now_s},
     job::{Job, State, Status, Store},
+    refusal::{self, Refusal},
     remote::{self, Record},
 };
 
@@ -29,7 +32,7 @@ use super::{
     endpoint::{self, Bound, Lan},
     keys::{self, Identity},
     limits::*,
-    seal,
+    rights, seal,
     util::Home,
 };
 
@@ -192,6 +195,7 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, boun
         let secrets = if setup.secrets.is_empty() {
             None
         } else {
+            may_have(setup, bound, &conn, target).await.map_err(|why| (false, format!("{}: {why}", target.name)))?;
             let verify = client::my_list(&setup.home).and_then(|signed| signed.list.find(&target.id).ok_or_else(|| format!("{} is no member any more", target.name))?.verify_keys()).map_err(never)?;
             let key = seal::ask_key(&conn, &setup.identity.id_hex(), &target.id, &verify).await.map_err(|why| (false, format!("{}: {why}", target.name)))?;
             Some(Secrets { key, pack: &setup.secrets })
@@ -223,6 +227,22 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, boun
             true
         }
     }
+}
+
+/// Whether the box may have every secret of `pack`, by the newest settings that this machine, the box and the machine with the owner key
+/// have. A box that follows newer ones than it hands over gets none.
+async fn may_have(setup: &Setup, bound: &Bound, conn: &Connection, target: &Target) -> Result<(), String> {
+    let home = &setup.home;
+    client::ask_keeper(&bound.endpoint, home, &setup.identity.id_hex(), &target.id).await;
+    let pong = client::ping(conn).await?;
+    // drop: only a line to print; a box with newer settings than the ones that came is refused below
+    let _ = client::sync_list(conn, home, &pong).await;
+    let applied = rights::applied(home, &target.id)?.ok_or(Refusal::Unreadable(refusal::Fault::NoNetwork))?;
+    if let Some(version) = pong["rights"]["epoch"].as_u64().filter(|version| *version > applied.version) {
+        return Err(Refusal::Withheld { version }.into());
+    }
+    let values = crate::secrets::unpack(&setup.secrets)?;
+    Ok(applied.may_see_all(values.keys().map(String::as_str))?)
 }
 
 /// Asks the box for the log of the job, and for its end, until it has them, or until the box has not answered for

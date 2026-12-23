@@ -211,7 +211,7 @@ pub fn replace_plan(
                 spec.name, old.block_id
             ),
             format!(
-                "the map draft: {}'s disks out (retired), {} waiting for its report",
+                "the map draft: {}'s disks out and itself removed, {} waiting for its report",
                 old.name, spec.name
             ),
             format!(
@@ -527,12 +527,12 @@ pub async fn add(
     progress.did("sealed the provider details and the costs");
     let (mut d, published) = map::draft(ctl, env, &spec.cluster).await?;
     if let Some((old, p)) = &replacing {
-        // the lost server is retired: its disks go out, and with them the trust in its key
+        // the lost server is removed: its disks go out, and the others let it in no more
         let id = ServerId::try_from(p.old_id).unwrap_or(ServerId::MAX);
         if d.map.server(id).is_some() {
             map::remove_server(published.as_ref(), &mut d.map, id, true)?;
             d.pending.retain(|s| s.id != id);
-            progress.did(format!("retired {} in the map draft", old.name));
+            progress.did(format!("removed {} in the map draft", old.name));
         }
     }
     let dc = map::ensure_dc(&mut d.map, &spec.dc, &spec.metro);
@@ -1145,7 +1145,8 @@ pub async fn edit(
 }
 
 /// `server adopt`: a node that is registered already (a running fleet, the dev stack) joins the
-/// map draft as waiting, with its dialing details from its `nodes` row.
+/// map draft as waiting, with its dialing details from its `nodes` row, which must be a signed one:
+/// `map apply` puts the map key's signature on them.
 pub async fn adopt(
     ctl: &Ctl,
     env: &str,
@@ -1154,12 +1155,7 @@ pub async fn adopt(
     dc: &str,
     metro: &str,
 ) -> anyhow::Result<serde_json::Value> {
-    let node = ctl
-        .nodes(None)
-        .await?
-        .into_iter()
-        .find(|n| n.id == i64::from(server))
-        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {server}")))?;
+    let node = ctl.signed_node(i64::from(server)).await?;
     let (mut d, _) = map::draft(ctl, env, cluster).await?;
     let dc_id = map::ensure_dc(&mut d.map, dc, metro);
     map::put_server(&mut d.map, map::server_from_node(&node, dc_id))?;

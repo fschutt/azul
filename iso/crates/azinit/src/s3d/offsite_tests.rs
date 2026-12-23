@@ -3170,6 +3170,7 @@ fn twelve_disks() -> TwelveDisks {
         dc: 1,
         name: "s1".into(),
         sign_pubkey: azlin_proto::b64(key.verifying_key().as_bytes()),
+        state: Default::default(),
         cluster_addr: "127.0.0.1:1".into(),
         public_url: String::new(),
     });

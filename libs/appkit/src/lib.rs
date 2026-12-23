@@ -163,6 +163,7 @@ pub mod oauth_clients;
 pub mod options;
 pub mod qr;
 pub mod rail_budget_rules;
+pub mod sample;
 pub mod settings;
 pub mod shared_endpoint;
 pub mod shortcuts;

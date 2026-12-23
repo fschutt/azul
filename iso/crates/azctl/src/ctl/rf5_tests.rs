@@ -1943,6 +1943,7 @@ async fn publish_map(ctl: &Ctl, cluster: &str, ids: &[u32]) {
                 dc,
                 name: format!("s{id}"),
                 sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
+                state: Default::default(),
                 cluster_addr: format!("10.0.0.{id}:9001"),
                 public_url: String::new(),
             },

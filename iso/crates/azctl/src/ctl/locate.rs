@@ -229,7 +229,7 @@ async fn fleet(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec<Node
         .nodes(None)
         .await?
         .into_iter()
-        .filter(|n| m.servers.iter().any(|s| i64::from(s.id) == n.id))
+        .filter(|n| m.members().any(|s| i64::from(s.id) == n.id))
         .collect();
     Ok((m, nodes))
 }

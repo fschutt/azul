@@ -3,7 +3,7 @@
 
 use std::{fmt::Write as _, io::Write, path::Path};
 
-use azdrive_cli::tools::exit::{self, Failure};
+use azdrive_cli::tools::exit::Failure;
 use azlin_metrics::tally::{
     cell::Span,
     count::{self, crowds, names, times},
@@ -14,6 +14,7 @@ use azlin_metrics::tally::{
 use crate::{
     args::Parsed,
     cli::{say, Env},
+    outcome::{self, Answers, End},
     store::{valid_site_name, Store},
 };
 
@@ -56,11 +57,11 @@ pub static COLUMNS: [(&str, What); 24] = [
 ///
 /// # Errors
 ///
-/// A usage failure (64) for a site that is not there, an IO failure (74) for a folder that cannot be read.
+/// A refusal for a site that is not there, an IO failure (74) for a folder that cannot be read.
 pub fn view(root: &Path, host: &str, days: u32, now: u64) -> Result<View, Failure> {
     let site = Store::new(root).site(host)?;
     if !site.root().is_dir() {
-        return Err(Failure::usage(format!("{host} is not a site of this server")));
+        return Err(Failure::new(azdrive_cli::tools::exit::REFUSED, "no-site", format!("{host} is not a site of this server")));
     }
     let ask = Ask::last(days, azlin_metrics::tally::cell::hour_of(now));
     let dir = site.numbers_dir();
@@ -115,9 +116,14 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         None => DAYS,
         Some(text) => text.parse::<u32>().ok().filter(|days| (1..=MOST_DAYS).contains(days)).ok_or_else(|| Failure::usage(format!("numbers: --days is from 1 to {MOST_DAYS}")))?,
     };
-    let view = match parsed.value("root") {
-        Some(root) => view(Path::new(root), host, days, env.now)?,
-        None => remote(parsed, env, host, days)?,
+    let (view, end) = match parsed.value("root") {
+        Some(root) => (view(Path::new(root), host, days, env.now)?, End::Done),
+        None => {
+            let (view, answers) = remote(parsed, env, host, days)?;
+            env.heard.note(&answers);
+            outcome::say_troubles(&answers, &mut std::io::stderr());
+            (view, answers.end())
+        }
     };
     let text = match (parsed.has("json"), parsed.value("csv")) {
         (true, None) => format!("{}\n", json_of(&view)),
@@ -128,49 +134,52 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         _ => return Err(Failure::usage("numbers: give --json, or --csv rows, --csv pages or --csv sites")),
     };
     say(out, &text)?;
-    Ok(exit::OK)
+    Ok(end.code())
 }
 
 #[cfg(feature = "install")]
-fn remote(parsed: &Parsed, env: &Env, host: &str, days: u32) -> Result<View, Failure> {
+fn remote(parsed: &Parsed, env: &Env, host: &str, days: u32) -> Result<(View, Answers<()>), Failure> {
     let servers = crate::relay::remote::servers_of(parsed)?.ok_or_else(|| Failure::usage("numbers: say where: --proxy NAME or --network NAME, or on the server itself --root DIR"))?;
     fetch(&crate::cli::CliSsh::of(env), &crate::cli::home_of(env)?, &servers, host, days)
 }
 
 #[cfg(not(feature = "install"))]
-fn remote(_parsed: &Parsed, _env: &Env, _host: &str, _days: u32) -> Result<View, Failure> {
+fn remote(_parsed: &Parsed, _env: &Env, _host: &str, _days: u32) -> Result<(View, Answers<()>), Failure> {
     Err(Failure::usage("numbers: on the server itself give --root DIR"))
 }
 
-/// The numbers of a site on all of these servers. The ones that did not answer are named in it.
+/// The numbers of a site on all of these servers, and what each of them said. The ones whose numbers are not in it are named in it.
 ///
 /// # Errors
 ///
-/// The failure of the last server, when none answered.
+/// A refusal for an unknown server or network; what each server said, when none gave its numbers.
 #[cfg(feature = "install")]
-pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::Home, servers: &crate::relay::remote::Servers, host: &str, days: u32) -> Result<View, Failure> {
+pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::Home, servers: &crate::relay::remote::Servers, host: &str, days: u32) -> Result<(View, Answers<()>), Failure> {
     let days = days.to_string();
-    let mut last = Failure::usage("numbers: the network has no server");
-    let (mut views, mut missed) = (Vec::new(), Vec::new());
-    for name in crate::relay::remote::names_of(home, servers)? {
-        let answer = crate::relay::remote::ask(ssh, home, &name, &["numbers", "--site", host, "--days", &days, "--json"], None, None);
-        match answer.and_then(|value| View::of_json(&value).ok_or_else(|| Failure::new(exit::FAILED, "numbers", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")))) {
-            Ok(mut view) => {
-                // A server that is in no signed list does not know its name.
-                if let [line] = &mut view.each[..] {
-                    line.name.clone_from(&name);
-                }
-                views.push(view);
+    let of = |name: &str| {
+        crate::relay::remote::shown(ssh, home, name, &["numbers", "--site", host, "--days", &days, "--json"]).then(|value| {
+            let view = View::of_json(&value).ok_or_else(|| Failure::new(azdrive_cli::tools::exit::FAILED, "numbers", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")));
+            outcome::of(view)
+        })
+    };
+    let mut views = Vec::new();
+    let answers = Answers::ask(&crate::relay::remote::names_of(home, servers)?, |name| {
+        of(name).then(|mut view| {
+            // A server that is in no signed list does not know its name.
+            if let [line] = &mut view.each[..] {
+                line.name = name.to_string();
             }
-            Err(failure) => {
-                missed.push(name);
-                last = failure;
-            }
-        }
-    }
-    let mut view = View::joined(&views).ok_or(last)?;
-    view.missed.extend(missed);
-    Ok(view)
+            views.push(view);
+            outcome::Answer::Done(())
+        })
+    });
+    let answers = outcome::somebody(answers, "numbers", "the question")?;
+    let mut view = View::joined(&views).ok_or_else(|| {
+        let why: Vec<String> = answers.rows().iter().filter_map(|(name, answer)| Some(format!("{name}: {}", answer.trouble()?))).collect();
+        Failure::new(azdrive_cli::tools::exit::TRY_LATER, "numbers", format!("no server gave its numbers. {}", why.join("; ")))
+    })?;
+    view.missed.extend(answers.split().others.into_iter().map(str::to_string));
+    Ok((view, answers))
 }
 
 #[cfg(test)]

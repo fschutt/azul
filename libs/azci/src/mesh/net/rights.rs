@@ -1,0 +1,473 @@
+//! What each machine of the network may do as a runner: one signed record for the whole network, beside the list of members.
+//!
+//! The holder of the owner key signs it (AzWorkspace does it when a person saves). A machine keeps a record only when it is signed by the
+//! owner of its list, is for this network and has a higher number than every one it has seen. Anything else changes nothing, and
+//! `azci status` says what was refused, when and from whom. Without a line to the others the last good record goes on.
+//!
+//! ```text
+//! rights.json        {"v":1,"body":"<hex of the JSON below>","sig":"<hex of the signature set>"}   (domain azci-runner-settings-v1)
+//! body               {"v":1,"network":"<id>","epoch":N,"issued":T,"runners":[{"id":"<id of the member>","builds":true,"tests":true,
+//!                     "heavy":null,"compute":false,"compute_idle":true,"secrets":null,"senders":null}]}
+//! rights.state.json  {"v":1,"epoch":N,"since":T,"from":"pc","refused":{"at":T,"from":"pc","why":{"fault":".."}}}
+//! ```
+//!
+//! It is one record and not one for each machine: the sender of a job has to know what a machine takes and which secrets it may see.
+//! `null` stands for the default (`crate::rights::Rule`). `senders` holds the ids of members, whose keys sign what they send: a name is
+//! only shown. A machine that the record does not name has the defaults.
+//!
+//! `epoch` of the state is a floor, and so is `settings` of the signed list of members, for a machine that has just joined. A record below
+//! the floor is not taken. When the record or the state cannot be read any more the machine takes no job until a good record comes.
+
+use std::{collections::BTreeSet, path::Path, time::Duration};
+
+use serde_json::{json, Map, Value};
+
+use crate::{
+    clock::now_s,
+    fsio::{lock_file_for, read_capped, write_private},
+    refusal::{Fault, Refusal},
+    rights::{compute_hardware, Applied, HeavyRuns, Rule, Size},
+};
+
+use super::{
+    devices::{self, List},
+    keys::{self, Owner, DOMAIN_RIGHTS, MAX_SIG_BYTES},
+    limits::MAX_DEVICES,
+    util::{hex, unhex, unhex32, Home},
+};
+
+/// The most bytes of the record.
+const MAX_RECORD_BYTES: usize = 256 << 10;
+/// The most names of secrets for one machine.
+pub const MAX_NAMES: usize = 256;
+/// The keys of a runner in the record. Another one could be a limit that this azci does not know, so it is refused.
+static RUNNER_KEYS: [&str; 8] = ["id", "builds", "tests", "heavy", "compute", "compute_idle", "secrets", "senders"];
+static BODY_KEYS: [&str; 5] = ["v", "network", "epoch", "issued", "runners"];
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// What the owner decided for one machine of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runner {
+    /// The id of the member.
+    pub id: String,
+    pub rule: Rule,
+}
+
+/// The settings of the machines of one network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    /// The id of the network.
+    pub network: String,
+    pub epoch: u64,
+    pub issued: u64,
+    pub runners: Vec<Runner>,
+}
+
+/// A record with the envelope that the owner signed.
+#[derive(Clone, Debug)]
+pub struct Signed {
+    pub record: Record,
+    pub envelope: Value,
+}
+
+fn names_json(names: Option<&BTreeSet<String>>) -> Value {
+    names.map_or(Value::Null, |names| json!(names))
+}
+
+fn only_keys(map: &Map<String, Value>, known: &[&str]) -> Result<(), Fault> {
+    map.keys().find(|key| !known.contains(&key.as_str())).map_or(Ok(()), |key| Err(Fault::Later(format!("{key:?}"))))
+}
+
+fn damaged(what: impl Into<String>) -> Fault {
+    Fault::Damaged(what.into())
+}
+
+impl Runner {
+    fn json(&self) -> Value {
+        let rule = &self.rule;
+        json!({
+            "id": self.id, "builds": rule.builds, "tests": rule.tests, "heavy": rule.heavy, "compute": rule.compute, "compute_idle": rule.compute_idle,
+            "secrets": names_json(rule.secrets.as_ref()), "senders": names_json(rule.senders.as_ref()),
+        })
+    }
+
+    fn from_json(value: &Value) -> Result<Runner, Fault> {
+        let map = value.as_object().ok_or_else(|| damaged("a machine is no object"))?;
+        only_keys(map, &RUNNER_KEYS)?;
+        let get = |key: &str| map.get(key).ok_or_else(|| damaged(format!("a machine has no {key}")));
+        let flag = |key: &str| get(key)?.as_bool().ok_or_else(|| damaged(format!("{key} is not true or false")));
+        let list = |key: &str, most: usize, good: &dyn Fn(&str) -> bool| -> Result<Option<BTreeSet<String>>, Fault> {
+            let held = get(key)?;
+            if held.is_null() {
+                return Ok(None);
+            }
+            let held = held.as_array().filter(|held| held.len() <= most).ok_or_else(|| damaged(format!("{key} is no list of at most {most}")))?;
+            let one = |name: &Value| name.as_str().filter(|name| good(name)).map(str::to_string).ok_or_else(|| damaged(format!("{key} holds something that is no name")));
+            held.iter().map(one).collect::<Result<_, _>>().map(Some)
+        };
+        let id = get("id")?.as_str().filter(|id| unhex32(id).is_ok()).ok_or_else(|| damaged("a machine has no id"))?.to_string();
+        let heavy = match get("heavy")? {
+            Value::Null => None,
+            Value::Bool(on) => Some(*on),
+            _ => return Err(damaged("heavy is not true, false or null")),
+        };
+        let rule = Rule {
+            builds: flag("builds")?,
+            tests: flag("tests")?,
+            heavy,
+            compute: flag("compute")?,
+            compute_idle: flag("compute_idle")?,
+            secrets: list("secrets", MAX_NAMES, &|name| azlin_secrets::check_name(name).is_ok())?,
+            senders: list("senders", MAX_DEVICES, &|id| unhex32(id).is_ok())?,
+        };
+        Ok(Runner { id, rule })
+    }
+}
+
+impl Record {
+    fn empty(list: &List) -> Record {
+        Record { network: list.id(), epoch: 0, issued: 0, runners: Vec::new() }
+    }
+
+    /// The rule of the member `id`: its own, or the defaults.
+    pub fn rule_of(&self, id: &str) -> Rule {
+        self.runners.iter().find(|runner| runner.id == id).map(|runner| runner.rule.clone()).unwrap_or_default()
+    }
+
+    /// What the owner wants for a machine that is not in the network: when he chose the secrets of one machine, it gets none.
+    fn rule_of_stranger(&self) -> Rule {
+        let chosen = self.runners.iter().any(|runner| runner.rule.secrets.is_some());
+        Rule { secrets: chosen.then(BTreeSet::new), ..Rule::default() }
+    }
+
+    /// Decides for the member `id`. The defaults need no entry.
+    pub fn set(&mut self, id: &str, rule: Rule) {
+        self.runners.retain(|runner| runner.id != id);
+        if rule != Rule::default() {
+            self.runners.push(Runner { id: id.to_string(), rule });
+        }
+    }
+
+    fn body(&self) -> Vec<u8> {
+        let runners: Vec<Value> = self.runners.iter().map(Runner::json).collect();
+        serde_json::to_vec(&json!({"v": 1, "network": self.network, "epoch": self.epoch, "issued": self.issued, "runners": runners})).unwrap_or_default()
+    }
+
+    /// The record, signed by the owner of the network.
+    pub fn sign(&self, owner: &Owner) -> Result<Value, String> {
+        if devices::network_id(&hex(&owner.verify.to_bytes())) != self.network {
+            return Err("this is not the owner key of the network that the settings are for".to_string());
+        }
+        let body = self.body();
+        if body.len() > MAX_RECORD_BYTES {
+            return Err(format!("the settings of the machines are over {} KB", MAX_RECORD_BYTES >> 10));
+        }
+        let signature = owner.sign(DOMAIN_RIGHTS, &body)?;
+        Ok(json!({"v": 1, "body": hex(&body), "sig": hex(&signature)}))
+    }
+
+    /// Reads a record for the network of `list`: the signature first, then the rest.
+    pub fn open(envelope: &Value, list: &List) -> Result<Record, Fault> {
+        let version = |value: &Value| match value["v"].as_u64() {
+            Some(1) => Ok(()),
+            Some(other) => Err(Fault::Later(format!("the form {other}"))),
+            None => Err(damaged("they have no form")),
+        };
+        version(envelope)?;
+        let part = |key: &str, most: usize| envelope[key].as_str().ok_or_else(|| damaged(format!("they have no {key}"))).and_then(|text| unhex(text, most).map_err(damaged));
+        let (body, signature) = (part("body", MAX_RECORD_BYTES)?, part("sig", MAX_SIG_BYTES)?);
+        let owner = keys::verify_keys_of(list.owner_suite, &list.owner_keys).map_err(Fault::Signature)?;
+        keys::verify(&owner, DOMAIN_RIGHTS, &body, &signature).map_err(Fault::Signature)?;
+        let value: Value = serde_json::from_slice(&body).map_err(|e| damaged(e.to_string()))?;
+        version(&value)?;
+        only_keys(value.as_object().ok_or_else(|| damaged("they are no object"))?, &BODY_KEYS)?;
+        let network = value["network"].as_str().ok_or_else(|| damaged("they name no network"))?.to_string();
+        if network != list.id() {
+            return Err(Fault::OtherNetwork);
+        }
+        let runners = value["runners"].as_array().filter(|runners| runners.len() <= MAX_DEVICES).ok_or_else(|| damaged(format!("they have no list of at most {MAX_DEVICES} machines")))?;
+        let runners = runners.iter().map(Runner::from_json).collect::<Result<Vec<_>, _>>()?;
+        if runners.iter().map(|runner| &runner.id).collect::<BTreeSet<_>>().len() != runners.len() {
+            return Err(damaged("they have one machine twice"));
+        }
+        let number = |key: &str| value[key].as_u64().ok_or_else(|| damaged(format!("they have no {key}")));
+        Ok(Record { network, epoch: number("epoch")?, issued: number("issued")?, runners })
+    }
+}
+
+/// What this machine noted about the settings it was offered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    /// The highest number it has taken.
+    pub epoch: u64,
+    /// When it took that one, and from which machine.
+    pub since: u64,
+    pub from: String,
+    pub refused: Option<Refused>,
+}
+
+/// Settings that were not taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub at: u64,
+    pub from: String,
+    pub why: Fault,
+}
+
+impl State {
+    /// The notes of the machine; a machine that was never offered settings has none.
+    pub fn load(home: &Home) -> Result<State, Fault> {
+        let path = home.rights_state_file();
+        if !there(&path)? {
+            return Ok(State::default());
+        }
+        let bytes = read_capped(&path, 16 << 10).map_err(Fault::System)?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|e| damaged(format!("{}: {e}", path.display())))?;
+        let number = |value: &Value, key: &str| value[key].as_u64().ok_or_else(|| damaged(format!("{} has no {key}", path.display())));
+        let text = |value: &Value, key: &str| value[key].as_str().unwrap_or("").to_string();
+        let refused = match &value["refused"] {
+            Value::Null => None,
+            refused => Some(Refused { at: number(refused, "at")?, from: text(refused, "from"), why: Fault::from_json(&refused["why"]) }),
+        };
+        Ok(State { epoch: number(&value, "epoch")?, since: number(&value, "since")?, from: text(&value, "from"), refused })
+    }
+
+    fn save(&self, home: &Home) -> Result<(), Fault> {
+        let refused = self.refused.as_ref().map(|refused| json!({"at": refused.at, "from": refused.from, "why": refused.why.to_json()}));
+        let value = json!({"v": 1, "epoch": self.epoch, "since": self.since, "from": self.from, "refused": refused});
+        write_private(&home.rights_state_file(), value.to_string()).map_err(Fault::System)
+    }
+}
+
+/// Whether a file is there; a folder that cannot be looked in is an error, not a file that is missing.
+fn there(path: &Path) -> Result<bool, Fault> {
+    path.try_exists().map_err(|e| Fault::System(format!("{}: {e}", path.display())))
+}
+
+fn read(home: &Home, list: &List) -> Result<Option<Signed>, Fault> {
+    let path = home.rights_file();
+    if !there(&path)? {
+        return Ok(None);
+    }
+    let bytes = read_capped(&path, MAX_RECORD_BYTES * 3).map_err(Fault::System)?;
+    let envelope: Value = serde_json::from_slice(&bytes).map_err(|e| damaged(format!("{}: {e}", path.display())))?;
+    let record = Record::open(&envelope, list)?;
+    Ok(Some(Signed { record, envelope }))
+}
+
+fn list_of(home: &Home) -> Result<List, Fault> {
+    devices::load(home).map_err(Fault::System)?.map(|signed| signed.list).ok_or(Fault::NoNetwork)
+}
+
+/// The highest number of settings that this machine has seen, for the list that its owner signs next.
+pub fn seen(home: &Home) -> u64 {
+    let noted = State::load(home).map_or(0, |state| state.epoch);
+    let held = list_of(home).and_then(|list| read(home, &list)).ok().flatten().map_or(0, |held| held.record.epoch);
+    noted.max(held)
+}
+
+/// The settings that this machine holds, checked again. `None`: the owner made none, or the machine is in no network. An error: there are
+/// some, and this machine does not have them any more, or not yet.
+pub fn load(home: &Home) -> Result<Option<Signed>, Fault> {
+    let list = match list_of(home) {
+        Err(Fault::NoNetwork) => return Ok(None),
+        list => list?,
+    };
+    let found = read(home, &list)?;
+    let seen = State::load(home)?.epoch.max(list.settings);
+    match found {
+        None if seen > 0 => Err(Fault::Gone { seen }),
+        Some(found) if found.record.epoch < seen => Err(Fault::Older { version: found.record.epoch, seen }),
+        found => Ok(found),
+    }
+}
+
+/// The settings as they are handed to another machine; `null` when this one has none that are good.
+pub fn envelope(home: &Home) -> Value {
+    load(home).ok().flatten().map_or(Value::Null, |signed| signed.envelope)
+}
+
+/// `me`: the member that is asked about; `None` for a machine outside the network.
+fn applied_by(home: &Home, me: Option<&str>, rule: impl FnOnce(&Record) -> Rule) -> Result<Option<Applied>, Refusal> {
+    let list = match list_of(home) {
+        Err(Fault::NoNetwork) => return Ok(None),
+        list => list?,
+    };
+    let member = me.map(|id| list.find(id).ok_or(Refusal::Outside)).transpose()?;
+    let (rule, version) = load(home)?.map_or_else(|| (Rule::default(), 0), |signed| (rule(&signed.record), signed.record.epoch));
+    let agent = member.is_some_and(|device| device.role == devices::ROLE_AGENT);
+    Ok(Some(Applied { rule, version, me: me.unwrap_or_default().to_string(), agent, keeper: list.founder().map(|device| device.id.clone()).unwrap_or_default() }))
+}
+
+/// The rule for the member `me` as it holds on this machine now; `None` in no network.
+pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, Refusal> {
+    applied_by(home, Some(me), |record| record.rule_of(me))
+}
+
+/// The folder of the network of this machine. Most machines are in none: they are not asked for a key.
+fn home_in_network() -> Result<Option<Home>, Refusal> {
+    let dir = Home::dir_in(&|name| std::env::var(name).ok()).map_err(Fault::System)?;
+    if !there(&dir.join("members.json"))? {
+        return Ok(None);
+    }
+    Home::open_quietly().map(Some).map_err(|why| Fault::System(why).into())
+}
+
+/// [`applied`] for this machine and this process.
+pub fn here() -> Result<Option<Applied>, Refusal> {
+    let Some(home) = home_in_network()? else { return Ok(None) };
+    // a key that is gone makes the machine a stranger, not one with the defaults
+    let me = keys::own_id(&home).map_err(Fault::System)?.ok_or(Refusal::Outside)?;
+    applied(&home, &me)
+}
+
+/// The rule of the machine called `name` as this one knows it: what a sender asks before it sends. `None` in no network.
+pub fn of_named(name: &str) -> Result<Option<Applied>, Refusal> {
+    home_in_network()?.map_or(Ok(None), |home| of_named_in(&home, name))
+}
+
+fn of_named_in(home: &Home, name: &str) -> Result<Option<Applied>, Refusal> {
+    let id = list_of(home)?.devices.into_iter().find(|device| device.name == name || device.id == name).map(|device| device.id);
+    match id {
+        Some(id) => applied(home, &id),
+        None => applied_by(home, None, Record::rule_of_stranger),
+    }
+}
+
+fn alone(home: &Home) -> Result<std::fs::File, Fault> {
+    home.ensure().map_err(Fault::System)?;
+    let lock = lock_file_for(&home.dir.join("rights.lock"), LOCK_WAIT).map_err(Fault::System)?;
+    lock.ok_or_else(|| Fault::System("another azci writes them now".to_string()))
+}
+
+fn keep(home: &Home, envelope: &Value, epoch: u64, from: &str) -> Result<(), Fault> {
+    // the record goes first: a job that is judged between the two finds a good one, above the floor
+    write_private(&home.rights_file(), envelope.to_string()).map_err(Fault::System)?;
+    let since = State::load(home).ok().filter(|state| state.epoch == epoch).map_or_else(now_s, |state| state.since);
+    State { epoch, since, from: from.to_string(), refused: None }.save(home)
+}
+
+/// What came of settings that were offered, with their number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Offered {
+    Taken(u64),
+    /// The machine had these.
+    Held(u64),
+}
+
+/// Offers settings to this machine; `from` is the name of the machine that brought them. What is refused is noted and changes nothing.
+pub fn offer(home: &Home, envelope: &Value, from: &str) -> Result<Offered, Fault> {
+    let _alone = alone(home)?;
+    let list = list_of(home)?;
+    let held = read(home, &list).ok().flatten();
+    let state = State::load(home);
+    let checked = Record::open(envelope, &list).and_then(|record| {
+        let noted = state.as_ref().map_or(0, |state| state.epoch);
+        let seen = noted.max(list.settings).max(held.as_ref().map_or(0, |held| held.record.epoch));
+        if record.epoch < seen {
+            return Err(Fault::Older { version: record.epoch, seen });
+        }
+        match &held {
+            Some(held) if held.record.epoch == record.epoch && held.record != record => Err(Fault::Twice { version: record.epoch }),
+            // notes that cannot be read are written again
+            Some(held) if held.record == record && state.is_ok() => Ok(Offered::Held(record.epoch)),
+            Some(_) | None => Ok(Offered::Taken(record.epoch)),
+        }
+    });
+    match checked {
+        Ok(Offered::Taken(epoch)) => keep(home, envelope, epoch, from).map(|()| Offered::Taken(epoch)),
+        Ok(Offered::Held(epoch)) => Ok(Offered::Held(epoch)),
+        Err(why) => {
+            // notes that cannot be read stay as they are: they stop the jobs until good settings come
+            if let Ok(mut state) = state {
+                state.refused = Some(Refused { at: now_s(), from: from.to_string(), why: why.clone() });
+                state.save(home)?;
+            }
+            Err(why)
+        }
+    }
+}
+
+/// Changes the settings on the machine that holds the owner key: `change` gets the record as it is, and what it leaves is signed with the
+/// next number and kept. Machines that left the list go out of it. Settings that cannot be read are not taken for none: [`start_anew`].
+pub fn commit(home: &Home, owner: &Owner, change: impl FnOnce(&mut Record)) -> Result<Signed, String> {
+    let _alone = alone(home)?;
+    let list = list_of(home)?;
+    let mut record = load(home)?.map_or_else(|| Record::empty(&list), |held| held.record);
+    change(&mut record);
+    sign_next(home, owner, &list, record)
+}
+
+/// Signs the defaults for every machine, also when the settings here cannot be read any more.
+pub fn start_anew(home: &Home, owner: &Owner) -> Result<Signed, String> {
+    let _alone = alone(home)?;
+    let list = list_of(home)?;
+    sign_next(home, owner, &list, Record::empty(&list))
+}
+
+/// Signs `record` with the next number and keeps it, and signs the list with that number: whoever has the list knows then that older
+/// settings do not count any more.
+fn sign_next(home: &Home, owner: &Owner, list: &List, mut record: Record) -> Result<Signed, String> {
+    let is_member = |id: &String| list.find(id).is_some();
+    record.runners.retain(|runner| is_member(&runner.id));
+    for runner in &mut record.runners {
+        if let Some(senders) = &mut runner.rule.senders {
+            senders.retain(is_member);
+        }
+    }
+    (record.epoch, record.issued) = (seen(home).max(list.settings) + 1, now_s());
+    let envelope = record.sign(owner)?;
+    // what a member would refuse is not kept here either
+    Record::open(&envelope, list)?;
+    let me = keys::own_id(home)?.and_then(|id| list.find(&id).map(|device| device.name.clone())).unwrap_or_default();
+    keep(home, &envelope, record.epoch, &me)?;
+    devices::note_settings(home, owner, record.epoch)?;
+    Ok(Signed { record, envelope })
+}
+
+/// The part of a pong about the settings: which ones this machine follows, since when, and what it takes. Only the machine itself says so.
+/// `epoch` is there also when the settings cannot be read, so that the other machine hands them over; `fault` says why then.
+pub fn pong_part(home: &Home, me: &str) -> Value {
+    let since = State::load(home).map_or(0, |state| state.since);
+    match applied(home, me) {
+        Ok(Some(applied)) => json!({
+            "epoch": applied.version, "since": since, "builds": applied.rule.builds, "tests": applied.rule.tests,
+            "heavy": HeavyRuns::of(&applied.rule, Size::here()).tag(), "compute": compute_hardware().tag(), "fault": Value::Null, "refuses": Value::Null,
+        }),
+        Ok(None) => json!({"epoch": 0, "since": 0, "fault": Fault::NoNetwork.to_json()}),
+        Err(Refusal::Unreadable(fault)) => json!({"epoch": 0, "since": 0, "fault": fault.to_json()}),
+        Err(refusal) => json!({"epoch": 0, "since": 0, "fault": Fault::Unknown.to_json(), "refuses": refusal.to_json()}),
+    }
+}
+
+/// The lines of `azci status`: which settings this machine follows, and the last ones it refused.
+pub fn status_lines(home: &Home) -> Vec<String> {
+    let mut lines = Vec::new();
+    let state = State::load(home);
+    match (&load(home), &state) {
+        (Ok(Some(signed)), Ok(state)) => lines.push(format!("follows version {} since {}", signed.record.epoch, crate::clock::iso_time(state.since * 1000))),
+        (Ok(None), Ok(_)) => lines.push("the defaults (the owner of the network made none)".to_string()),
+        (Err(why), _) | (Ok(_), Err(why)) => lines.push(format!("no job runs here: {why}")),
+    }
+    if let Some(refused) = state.ok().and_then(|state| state.refused) {
+        let from = if refused.from.is_empty() { String::new() } else { format!(" from {}", refused.from) };
+        lines.push(format!("refused settings{from} at {}: {}", crate::clock::iso_time(refused.at.saturating_mul(1000)), refused.why));
+    }
+    lines
+}
+
+/// [`status_lines`] in JSON.
+pub fn status_json(home: &Home) -> Value {
+    let (state, epoch, fault) = match (load(home), State::load(home)) {
+        (Ok(found), Ok(state)) => (state, found.map_or(0, |signed| signed.record.epoch), Value::Null),
+        (Err(why), Ok(state)) => (state, 0, json!({"tag": why.to_json(), "text": why.to_string()})),
+        (Ok(_) | Err(_), Err(why)) => (State::default(), 0, json!({"tag": why.to_json(), "text": why.to_string()})),
+    };
+    let refused = state.refused.as_ref().map(|refused| json!({"at": refused.at, "from": refused.from, "tag": refused.why.to_json(), "text": refused.why.to_string()}));
+    json!({"version": epoch, "since": state.since, "from": state.from, "error": fault, "refused": refused})
+}
+
+#[cfg(test)]
+#[path = "rights_test.rs"]
+mod tests;
