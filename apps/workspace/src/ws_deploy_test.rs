@@ -134,6 +134,34 @@ fn a_filled_form_asks_for_one_job_and_the_sheet_goes_back_on_a_phone_only() {
 }
 
 #[test]
+fn what_is_made_smaller_is_read_from_the_folder_and_only_a_change_goes_into_the_deploy() {
+    let (mut model, stage, _machines) = world();
+    let sheet = DeploySheet::Deploy { page: page(&model, "Documentation") };
+    let mut st = DeployUi::default();
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Advanced);
+    assert_eq!(said(&cmds), Some("azworkspace-pages-deploy-path-empty"));
+    st.drafts.path = " /work/docs/out ".to_string();
+    let looked = st.looked_at;
+    let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Advanced);
+    let (busy, job) = job_of(cmds).expect("a job");
+    assert_eq!(busy, "azworkspace-busy-pages-folder");
+    assert!(apply(&mut st, &mut model, &stage.facts(), run(job)).is_empty());
+    assert_eq!(st.looked_at, looked, "it was no look at the machines");
+    assert_eq!(st.advanced.of("/work/docs/out"), Some(&Smaller::ALL[..]));
+    let has_flag = |st: &DeployUi| commands(st, &model, &stage.facts(), &sheet).iter().any(|line| line.contains("--optimize"));
+    assert!(!has_flag(&st), "what the file says already is not said again");
+    let (mut other, facts) = (model.clone(), stage.facts());
+    update(&mut st, &mut other, &facts, Some(&sheet), DeployAct::Smaller(Smaller::Pictures, false));
+    let lines = commands(&st, &model, &facts, &sheet);
+    assert!(!lines.is_empty() && lines.iter().all(|line| line.ends_with(" --optimize texts,copies")), "{lines:?}");
+    st.drafts.path = "/work/other".to_string();
+    assert!(st.advanced.of("/work/other").is_none() && !has_flag(&st), "another folder has a file of its own");
+    st.drafts.path = "/work/docs/out".to_string();
+    update(&mut st, &mut other, &facts, Some(&sheet), DeployAct::Smaller(Smaller::Pictures, true));
+    assert!(!has_flag(&st), "a choice that is taken back is no change");
+}
+
+#[test]
 fn the_job_runs_on_the_machines_and_its_answer_puts_the_version_into_the_model() {
     let (mut model, stage, machines) = world();
     let docs = page(&model, "Documentation");

@@ -18,11 +18,11 @@ use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
-    pages_net::{DeployPlan, DeploySource, SitePlan},
+    pages_net::{DeployPlan, DeploySource, SitePlan, Smaller},
     secret_stores::Zeroizing,
 };
 
-use super::{approve_with, delivery_of, link_of, sites_of_listing, AzproxyPages};
+use super::{approve_with, delivery_of, link_of, sites_of_listing, smaller_of, AzproxyPages};
 use crate::ws_connect_real::{AzproxyConnect, Ran};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
@@ -102,7 +102,7 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
     let (dir, _home, keyring, pages) = bench("pages-real-no-key", &["web1"]);
     pages.sync_network(&sync("main", &["web1"])).expect("made");
     let before = keyring.names();
-    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, staged: false };
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
     let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
     match pages.deploy(&plan, &folder) {
         Err(PagesError::Refused(words)) => assert_eq!(words.key, NO_OWNER_KEY),
@@ -227,4 +227,21 @@ fn the_file_goes_only_to_servers_that_took_the_approval() {
     assert!(made[2..].iter().all(|call| call.ends_with("--proxy web1")), "{made:?}");
     let (none, made) = calls(&["web1", "web2"]);
     assert_eq!((none, made.len()), (Err(PagesError::Unreachable), 2), "no server has the approval, no server gets the file");
+}
+
+#[test]
+fn the_file_of_a_folder_says_what_is_made_smaller() {
+    let dir = TempDir::new("pages-real-smaller");
+    let folder = dir.path().display().to_string();
+    match smaller_of(&folder) {
+        Err(PagesError::Refused(words)) => assert_eq!(words.key, "azworkspace-pages-advanced-no-file"),
+        other => panic!("{other:?}"),
+    }
+    let file = |more: &str| std::fs::write(dir.path().join("azproxy.json"), format!("{{ \"format\": 3, \"site\": {{ \"name\": \"A\", \"hosts\": [\"a.test\"], \"kind\": \"static\" }}{more} }}")).unwrap();
+    file("");
+    assert_eq!(smaller_of(&folder).unwrap(), Smaller::ALL);
+    file(", \"optimize\": { \"pictures\": false }");
+    assert_eq!(smaller_of(&folder).unwrap(), [Smaller::Texts, Smaller::Copies]);
+    file(", \"optimise\": 1");
+    assert!(matches!(smaller_of(&folder), Err(PagesError::Failed(_))));
 }
