@@ -23,7 +23,7 @@ fn during_a_call_it_leaves_first_and_a_second_wish_closes_at_once() {
     assert!(matches!(ask(&mut s, 1_000), OnClose::Wait(_)));
     assert!(s.remotes.is_empty() && !accepts_peers(&s), "the call is left");
     let Closing::Telling { until_ms } = s.closing else { panic!("{:?}", s.closing) };
-    assert!(!s.closing.may_go(1_000) && s.closing.may_go(until_ms) && until_ms <= 1_000 + AT_MOST_MS);
+    assert!(!s.closing.may_go(1_000, false) && s.closing.may_go(until_ms, false) && until_ms <= 1_000 + AT_MOST_MS);
     assert!(matches!(ask(&mut s, 1_100), OnClose::Go));
 }
 
@@ -34,5 +34,11 @@ fn the_answer_of_the_service_lets_it_go() {
     assert_eq!(s.closing, Closing::No, "the button Leave closes no window");
     drop(ask(&mut s, 0));
     told(&mut s);
-    assert!(s.closing.may_go(0));
+    assert!(s.closing.may_go(0, false));
+}
+
+#[test]
+fn a_recording_is_saved_before_the_window_goes_but_not_without_end() {
+    let told = Closing::Told { until_ms: 2_000 };
+    assert!(!told.may_go(1_999, true) && told.may_go(2_000, true) && told.may_go(0, false));
 }

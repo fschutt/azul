@@ -16,7 +16,7 @@ use crate::{
     ids,
     ui::{self, Actions, CallView, UiScreen},
     ui_call::{self, Geometry, Window},
-    ui_home, ui_parts as parts,
+    ui_home, ui_parts as parts, ui_record,
 };
 
 /// The environment variable that asks for the phone's layout (`phone`) or the desktop's
@@ -176,7 +176,8 @@ pub(crate) fn window_of(form: FormFactor, info: &LayoutCallbackInfo) -> Window {
 }
 
 /// The window: the page of the screen the view asks for, inside the app theme's scope (its ground, ink, font and accent).
-/// `kit_ref` is the participant's azlin-appkit kit (the settings page), `geometry` where a call's tiles stand.
+/// `kit_ref` is the participant's azlin-appkit kit (the settings page), `window` the whole window, `geometry` where a call's tiles stand in the
+/// part of it that a recording's strip leaves ([`ui_record::below`]).
 pub(crate) fn window(
     view: &CallView,
     data: &RefAny,
@@ -189,6 +190,11 @@ pub(crate) fn window(
     let mut column = Dom::create_div()
         .with_id(ids::FRAME)
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;");
+    // Nobody is recorded by surprise: whatever page shows, this stands above it.
+    if let Some(strip) = ui_record::strip(&view.recording, data, window) {
+        column.add_child(strip);
+    }
+    let window = &ui_record::below(&view.recording, window);
     if call {
         column.add_child(ui_call::call(view, data, actions, window, geometry));
     } else {

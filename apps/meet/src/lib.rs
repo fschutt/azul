@@ -232,6 +232,9 @@ mod sample_picture;
 mod share;
 mod speaker;
 mod soundcheck;
+mod record;
+mod record_run;
+mod record_tape;
 mod store;
 mod tiles;
 mod times;
@@ -243,6 +246,7 @@ mod ui_frame;
 mod ui_home;
 mod ui_panels;
 mod ui_parts;
+mod ui_record;
 mod ui_transcribe;
 mod video_wire;
 mod watch;
@@ -1021,6 +1025,15 @@ struct MeetState {
     sound_check_shown: u64,
     /// The transcript of the call: who agreed, the stream that listens, the lines (`transcribe.rs`).
     transcription: transcribe::Transcription,
+    /// The recordings of the call, this device's and the others' (`record.rs`), and the file of this one's (`record_run.rs`).
+    recordings: record::Recordings,
+    writing: Option<record_run::Writing>,
+    /// What a connection did not take of the words about recordings.
+    unsaid: record_run::Unsaid,
+    /// The question about this person's voice that the window shows.
+    question: record_run::Question,
+    /// The recordings that the page of the open room lists.
+    shelf: record_run::Shelf,
     /// The setting "Let others transcribe my voice", and what was answered in each room.
     transcribe_me: bool,
     transcribe_answers: transcribe::Answers,
@@ -1194,6 +1207,11 @@ impl MeetState {
             sound_check_ticking: false,
             sound_check_shown: 0,
             transcription: transcribe::Transcription::new(),
+            recordings: record::Recordings::default(),
+            writing: None,
+            shelf: record_run::Shelf::default(),
+            unsaid: record_run::Unsaid::default(),
+            question: record_run::Question::default(),
             transcribe_me: false,
             transcribe_answers: transcribe::Answers::default(),
             notes: write_notes::Notes::default(),
@@ -1709,6 +1727,7 @@ fn room_page(s: &MeetState) -> Option<ui::RoomPage> {
         unopened: chat.unopened().texts().iter().map(t_text).collect(),
         key_line,
         notes: write_notes::view(s, id),
+        recordings: s.shelf.of(id),
     })
 }
 
@@ -1906,6 +1925,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         room_title: current_room_title(s),
         link_strength: link_strength_now(s),
         transcribe: transcribe::view(s),
+        recording: record_run::view(s),
     }
 }
 
@@ -2148,7 +2168,7 @@ fn meet_layout(mut data: RefAny, info: &LayoutCallbackInfo) -> Dom {
         let _request = AudioDeviceList::enumerate(data.clone(), on_devices_enumerated);
     }
     let window = ui_frame::window_of(view.frame.form, info);
-    let geometry = place_tiles(&mut data, &view, &window);
+    let geometry = place_tiles(&mut data, &view, &ui_record::below(&view.recording, &window));
     ui_frame::window(&view, &data, &kit_ref, &ACTIONS, &window, &geometry)
 }
 
@@ -2323,6 +2343,9 @@ fn replay_held(s: &mut MeetState, conn: u64, bytes: &[u8]) -> bool {
     if let Some(kind) = transcript::decode_consent(bytes) {
         return transcribe::on_consent(s, sender, kind);
     }
+    if let Some(changed) = record_run::on_message(s, sender, bytes) {
+        return changed;
+    }
     match video_wire::decode_message(bytes) {
         Some(Message::Control(control)) => apply_video_control(s, conn, sender, None, control),
         Some(Message::Packet(..)) => false,
@@ -2380,6 +2403,10 @@ fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
     send_state(s, &[handle]);
     // Whether this person lets the peer transcribe their voice (a peer that hears nothing never does).
     transcribe::send_consent(s, &[handle]);
+    // Nobody is recorded by surprise: who joins while this device records hears so and is asked.
+    if let Some(key) = s.remotes.iter().find(|r| r.handle == handle).map(|r| r.key) {
+        record_run::connected(s, handle, key);
+    }
     // What this side decodes and encodes; until the peer's answer arrives it gets JPEG.
     send_caps(s, &[handle]);
     // The new peer's tiles change what this side shows: everyone hears the new report.

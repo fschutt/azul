@@ -113,7 +113,7 @@ wire format are in `routes.rs`.
 
 ## Recording and transcripts
 
-Recording is not built yet; this is how it is meant to work (`ROADMAP.md` has the steps). The live transcript, which does not need a recording, is built (see below).
+The sound of a call is recorded, of everybody who says yes; the file stays on the recorder's computer (`ROADMAP.md` section 1). The picture, a transcript of the file and the upload are not built; this is how they are meant to work. The live transcript, which does not need a recording, is built (see below).
 
 - Whoever records does all of it on their own device: they tell every peer that they record
   (each window then shows it), write the audio (each participant's stream is separate already,
