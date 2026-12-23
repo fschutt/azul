@@ -243,7 +243,7 @@ pub fn forget_fault(job: &Job) {
     let _ = fs::remove_file(job.dir.join("fault"));
 }
 
-fn fault_of(job: &Job) -> Option<Fault> {
+pub(crate) fn fault_of(job: &Job) -> Option<Fault> {
     let text = fs::read_to_string(job.dir.join("fault")).ok()?;
     let (kind, rest) = text.split_once(' ').unwrap_or((text.as_str(), ""));
     let why = || crate::textfmt::one_line(rest, 400);

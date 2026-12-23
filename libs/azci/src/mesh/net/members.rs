@@ -526,7 +526,7 @@ pub fn found(home: &Home, owner: &Owner, founder: &Identity, machine: &str, netw
     if let InFile::No(why) = &view.in_file {
         return Err(format!("the list of the members cannot be kept: {why}"));
     }
-    // The list goes first: a machine that stops between the two is in no network.
+    // The list goes first: a machine that stops between the two takes no job, and says that the file with the name is gone.
     made.write()?;
     Ok((made, view))
 }
@@ -553,8 +553,10 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     }
     let first = read_first(network, owner, text)?;
     let made = Network::at(home, network, owner.clone());
-    // The list goes first: a machine that stops between the two is in no network, and joins again.
     home.ensure()?;
+    // What is left of a network without its name is of no use, and its notes would refuse the settings of this one as older.
+    super::network::forget_rest(home)?;
+    // The list goes first: a machine that stops between the two takes no job, and joins again.
     // a person said yes to this one
     let Took { view, .. } = made.took(made.kept.offer(text))?;
     if let InFile::No(why) = &view.in_file {

@@ -79,7 +79,30 @@ impl Current {
     }
 }
 
-/// The network that this machine is in, also when its list of members cannot be read: such a machine can still leave and join.
+/// What a machine has that has no file with the name of its network.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unnamed {
+    /// Nothing: it is in no network.
+    Nothing,
+    /// Other files of a network: the one with the name was lost, and no job runs here or goes out until the machine joins or leaves.
+    Rest,
+}
+
+impl Unnamed {
+    /// Asked when [`current`] found no network.
+    pub fn of(home: &Home) -> Result<Unnamed, String> {
+        Ok(if super::rights::has_rest(home).map_err(|why| why.to_string())? { Unnamed::Rest } else { Unnamed::Nothing })
+    }
+}
+
+/// The sentence for [`Unnamed::Rest`].
+fn name_lost(home: &Home) -> String {
+    format!("the file that names the network is gone ({}), and other files of the network are here, so no job runs here: azci join NAME joins it again, azci leave takes them away", home.network_file().display())
+}
+
+/// The network that this machine is in, also when its list of members cannot be read: such a machine can still leave and join. `None`: no file names one
+/// ([`Unnamed`]).
 pub fn current(home: &Home) -> Result<Option<Current>, String> {
     let Some(network) = members::Network::open(home)? else { return Ok(None) };
     match network.now() {
@@ -117,11 +140,25 @@ pub fn summary(home: &Home) -> Result<Option<Summary>, String> {
 
 /// The line `azci status` shows under the listener line; `None` for a machine in no network.
 pub fn status_line() -> Option<String> {
-    let home = Home::open().ok()?;
-    let have = summary(&home).ok().flatten()?;
+    status_line_in(&Home::open().ok()?)
+}
+
+fn status_line_in(home: &Home) -> Option<String> {
+    let have = match current(home) {
+        Ok(Some(Current::Listed(have))) => have,
+        Ok(Some(Current::NoList { name, id, why })) => return Some(format!("network: {name} (id {id}), and no job runs here: {why}")),
+        Ok(None) => {
+            return match Unnamed::of(home) {
+                Ok(Unnamed::Nothing) => None,
+                Ok(Unnamed::Rest) => Some(format!("network: {}", name_lost(home))),
+                Err(why) => Some(format!("network: {why}")),
+            }
+        }
+        Err(why) => return Some(format!("network: {why}")),
+    };
     let mut lines = vec![format!("network: {}", have.line())];
     // a machine that never saw settings has nothing to tell about them
-    let told = if matches!(super::rights::load(&home), Ok(None)) && !home.rights_state_file().exists() { Vec::new() } else { super::rights::status_lines(&home) };
+    let told = if matches!(super::rights::load(home), Ok(None)) && !home.rights_state_file().exists() { Vec::new() } else { super::rights::status_lines(home) };
     lines.extend(told.into_iter().map(|line| format!("settings of this machine: {line}")));
     Some(lines.join("\n"))
 }
@@ -175,6 +212,11 @@ pub fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     if home.owner_key_file().is_file() {
         return Err(format!("{} holds the owner key of an earlier network; move the file away to found a new one", home.owner_key_file().display()));
+    }
+    // before a key is made: a list that is left makes the founding fail, and the next try would find the owner key of a network that never was
+    match Unnamed::of(&home)? {
+        Unnamed::Nothing => {}
+        Unnamed::Rest => return Err(name_lost(&home)),
     }
     let identity = keys::load_or_create(&home)?;
     let wanted = clean_name(&machine.unwrap_or_else(client::hostname));
@@ -239,6 +281,10 @@ pub fn show_command(rest: &[String]) -> Result<u8, String> {
     }
     let home = Home::open()?;
     let Some(have) = summary(&home)? else {
+        match Unnamed::of(&home)? {
+            Unnamed::Nothing => {}
+            Unnamed::Rest => return Err(name_lost(&home)),
+        }
         if json_out {
             json_line(&json!({"v": 1, "ok": true, "network": Value::Null}));
         } else {
@@ -627,9 +673,26 @@ fn leave_here(relay: Option<&str>, home: &Home, have: &Current) -> Result<(Vec<S
         }
     };
     let mut lines = vec![line];
-    if let Gone::EntryStays { item, why } = forget_files(home, name, id)? {
-        lines.push(format!("the entry {item} of the keyring is of no use any more, and it could not be taken away: {why}"));
-    }
+    lines.extend(forget_files(home, name, id)?.line());
+    Ok((lines, told))
+}
+
+/// Takes away what is left of a network without its name, and the keys that this machine had in it. Nobody can be told: only that file says who the owner is.
+/// An owner key stays where it is.
+fn leave_rest(home: &Home) -> Result<(Vec<String>, Told), String> {
+    let why = format!("{} is gone", home.network_file().display());
+    let mut lines = Vec::new();
+    let told = if home.owner_key_file().is_file() {
+        lines.push(format!("the owner key of the network stays in {}; move the file away before this machine makes another network", home.owner_key_file().display()));
+        Told::NobodyToTell
+    } else {
+        lines.push(format!("nobody was told that this machine left ({why}); on the machine that holds the owner key, azci network shows it, and azci network remove takes it out"));
+        Told::NotTold { why, end: End::NotDone }
+    };
+    // the keys go first, as in `forget_files`
+    let gone = keys::forget(home)?;
+    forget_rest(home)?;
+    lines.extend(gone.line());
     Ok((lines, told))
 }
 
@@ -641,28 +704,35 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("usage: azci leave [--json]; not {extra:?}"));
     }
     let home = Home::open()?;
-    let Some(have) = current(&home)? else {
-        // the files of a network that lost the one with its name
-        forget_rest(&home)?;
-        if json_out {
-            json_line(&json!({"v": 1, "ok": true, "left": Value::Null}));
-        } else {
-            crate::say("This machine is in no network.");
+    let have = current(&home)?;
+    let ((lines, told), what) = if let Some(have) = &have {
+        (leave_here(settings::load(store).relay.as_deref(), &home, have)?, format!("{} (id {})", have.name(), have.id()))
+    } else {
+        match Unnamed::of(&home)? {
+            Unnamed::Rest => (leave_rest(&home)?, "its network".to_string()),
+            Unnamed::Nothing => {
+                // the public keys of the members alone are no network
+                forget_rest(&home)?;
+                if json_out {
+                    json_line(&json!({"v": 1, "ok": true, "left": Value::Null}));
+                } else {
+                    crate::say("This machine is in no network.");
+                }
+                return Ok(0);
+            }
         }
-        return Ok(0);
     };
-    let (lines, told) = leave_here(settings::load(store).relay.as_deref(), &home, &have)?;
     let end = told.end();
     let restarted = listener::restart_if_installed(store, None);
     if json_out {
         let error = (end != End::Done).then(|| lines.join("; "));
-        json_line(&json!({"v": 1, "ok": error.is_none(), "error": error, "left": have.name(), "id": have.id(), "told": told.json(), "lines": lines, "listener": restarted}));
+        json_line(&json!({"v": 1, "ok": error.is_none(), "error": error, "left": have.as_ref().map(Current::name), "id": have.as_ref().map(Current::id), "told": told.json(), "lines": lines, "listener": restarted}));
         return Ok(code(end));
     }
     for line in &lines {
         crate::say(line);
     }
-    crate::say(&format!("This machine left {} (id {}).", have.name(), have.id()));
+    crate::say(&format!("This machine left {what}."));
     if let Some(line) = restarted {
         crate::say(&line);
     }

@@ -250,8 +250,9 @@ fn read(home: &Home, view: &View) -> Result<Option<Signed>, Fault> {
     Ok(Some(Signed { record, envelope }))
 }
 
-/// Whether files of a network are here beside the one that names it: the list of its members, and the settings.
-fn has_rest(home: &Home) -> Result<bool, Fault> {
+/// Whether files of a network are here beside the one that names it: the list of its members, and the settings. A machine that has them and not that one
+/// takes no job.
+pub(super) fn has_rest(home: &Home) -> Result<bool, Fault> {
     Ok(there(&home.members_file())? || there(&home.rights_file())? || there(&home.rights_state_file())?)
 }
 

@@ -56,7 +56,7 @@ pub const FRAME_WAIT_S: u64 = 120;
 /// `SAY_EVERY`: one that is silent for this long has stopped, and the job ends with "not known whether it began".
 pub const START_WAIT_S: u64 = 180;
 pub const SAY_EVERY: Duration = Duration::from_secs(30);
-/// The longest that a box may take for both, although it says that it works on it. The largest tree over a slow line takes less.
+/// The longest that a box may take for both, although it says that it works on it. In that time the largest tree comes over a line of 5 Mbit/s.
 pub const START_MOST: Duration = Duration::from_secs(4 * 3600);
 /// The longest text a machine may say about itself (its system, its architecture, its version).
 pub const MAX_ABOUT: usize = 32;

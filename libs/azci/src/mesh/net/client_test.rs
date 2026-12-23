@@ -24,14 +24,22 @@ fn the_other_members_are_found_by_name_or_alone() {
     let (owner, me, other) = (Owner::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
     assert!(targets(&home, &me.id()).unwrap_err().contains("in no network"));
     let (network, _) = members::found(&home, &owner, &me, "pc", "home").unwrap();
-    assert!(target_named(&home, &me.id(), None).unwrap_err().contains("only member"));
+    assert_eq!(target_named(&home, &me.id(), None).unwrap_err(), NoTarget::Alone);
     let _ = network.add(&owner, &Member::of(&other, "mac", Role::Member)).unwrap();
     let only = target_named(&home, &me.id(), None).unwrap();
     assert_eq!((only.name.as_str(), only.role, only.member, only.dial), ("mac", Role::Member, other.id(), Some(other.dial())));
     assert_eq!(target_named(&home, &me.id(), Some("mac")).unwrap().id, other.id_text());
     assert_eq!(target_named(&home, &me.id(), Some(&other.id_text())).unwrap().name, "mac");
     assert!(target_named(&home, &me.id(), Some("pc")).is_err(), "this machine is not a target of itself");
-    assert!(target_named(&home, &me.id(), Some("nobody")).is_err());
+    assert_eq!(target_named(&home, &me.id(), Some("nobody")).unwrap_err(), NoTarget::NotInList("nobody".to_string()));
+    let _ = network.add(&owner, &Member::of(&Identity::generate().unwrap(), "box", Role::Member)).unwrap();
+    assert_eq!(target_named(&home, &me.id(), None).unwrap_err(), NoTarget::Several(vec!["box".to_string(), "mac".to_string()]));
+    // a list that cannot be read is no word about the machine
+    std::fs::write(home.members_file(), "not a list").unwrap();
+    assert!(matches!(target_named(&home, &me.id(), Some("mac")), Err(NoTarget::NotRead(_))));
+    std::fs::remove_file(home.members_file()).unwrap();
+    std::fs::remove_file(home.network_file()).unwrap();
+    assert_eq!(target_named(&home, &me.id(), Some("mac")).unwrap_err(), NoTarget::NoNetwork);
 }
 
 fn three_machines(home: &Home) -> (Identity, Identity, Identity, View) {
