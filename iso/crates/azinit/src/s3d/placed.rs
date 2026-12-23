@@ -33,7 +33,7 @@ use azlin_proto::ingest::{bucket_id, AckRefusal};
 use azlin_proto::node_toml::MetaToml;
 use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
-use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState};
+use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, Server};
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
     SESSION_SECS,
@@ -185,24 +185,33 @@ pub fn map_dial(map: &ClusterMap, node: u64) -> Option<String> {
         .filter(|a| !a.is_empty())
 }
 
-/// The cluster TLS's trust in the map's servers: each at its address with its own key. The map is
-/// signed with the operator's map key, so it vouches for a server's key as the node rows do. A
-/// server whose key does not parse is left out.
-pub fn map_pins(map: &ClusterMap) -> Vec<(u64, String, [u8; 32])> {
-    // A retired server (it has disks, and every one is out: `server remove`, a replace) is not
-    // trusted any more, so a lost server that comes back cannot dial its peers. A server whose
-    // disks are not confirmed yet has none and stays trusted.
-    let retired = |id: u32| {
+/// The servers of the map that are trusted: the map is signed with the operator's map key, so it
+/// vouches for a server's keys as the node rows do. A retired server (it has disks, and every one is
+/// out: `server remove`, a replace) is not trusted any more, so a lost server that comes back cannot
+/// dial its peers. A server whose disks are not confirmed yet has none and stays trusted.
+fn trusted(map: &ClusterMap) -> impl Iterator<Item = &Server> {
+    let retired = move |id: u32| {
         let mut disks = map.disks.iter().filter(|d| d.server == id).peekable();
         disks.peek().is_some() && disks.all(|d| d.state == DiskState::Out)
     };
-    map.servers
-        .iter()
-        .filter(|s| !retired(s.id))
+    map.servers.iter().filter(move |s| !retired(s.id))
+}
+
+/// The signing keys of the map's trusted servers, by server. One whose key does not parse is left out.
+pub fn map_keys(map: &ClusterMap) -> Vec<(u64, [u8; 32])> {
+    trusted(map)
         .filter_map(|s| {
-            let k = azlin_proto::keys::ed::verifying_key_from_b64(&s.sign_pubkey).ok()?;
-            Some((u64::from(s.id), s.cluster_addr.clone(), k.to_bytes()))
+            let key = azlin_proto::keys::ed::verifying_key_from_b64(&s.sign_pubkey).ok()?;
+            Some((u64::from(s.id), key.to_bytes()))
         })
+        .collect()
+}
+
+/// The ids that the map's trusted servers prove on the links, by server. One without an id is left out:
+/// nobody could tell who it is.
+pub fn map_members(map: &ClusterMap) -> Vec<(u64, azlin_mesh::Id)> {
+    trusted(map)
+        .filter_map(|s| Some((u64::from(s.id), azlin_mesh::Id::parse(&s.mesh_id)?)))
         .collect()
 }
 

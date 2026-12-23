@@ -342,16 +342,23 @@ fn a_server_the_block_rows_do_not_know_is_dialed_at_its_map_address() {
 }
 
 #[test]
-fn the_cluster_tls_trusts_each_map_server_with_its_own_key_at_its_address() {
+fn each_map_server_is_trusted_with_its_own_keys() {
     let mut m = map(2);
     let k = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
     m.servers[0].sign_pubkey = azlin_proto::b64(k.verifying_key().as_bytes());
     m.servers[1].sign_pubkey = "not a key".into();
-    let pins = map_pins(&m);
     assert_eq!(
-        pins,
-        vec![(1, "10.0.0.1:9001".to_string(), k.verifying_key().to_bytes())],
+        map_keys(&m),
+        vec![(1, k.verifying_key().to_bytes())],
         "a server without a usable key is not trusted"
+    );
+    let id = crate::s3d::cluster::net::id_of(&azlin_proto::keys::Seed::generate());
+    m.servers[0].mesh_id = String::new();
+    m.servers[1].mesh_id = id.to_string();
+    assert_eq!(
+        map_members(&m),
+        vec![(2, id)],
+        "and one without an id has no links"
     );
 }
 
@@ -462,16 +469,17 @@ fn a_retired_map_server_is_not_trusted_any_more() {
         cluster_addr: "10.0.0.3:9001".into(),
         public_url: String::new(),
     });
+    for s in &mut m.servers {
+        let seed = azlin_proto::keys::Seed::generate();
+        s.mesh_id = crate::s3d::cluster::net::id_of(&seed).to_string();
+    }
     for d in m.disks.iter_mut().filter(|d| d.server == 2) {
         d.state = DiskState::Out;
     }
-    let ids: Vec<u64> = map_pins(&m).iter().map(|p| p.0).collect();
-    assert_eq!(ids, vec![1, 3], "server 2 is retired");
-    assert!(map_pins(&m).iter().any(|p| p.2 == b1));
-    assert!(
-        map_pins(&m).iter().any(|p| p.2 == b3),
-        "no disks yet: still trusted"
-    );
+    // server 2 is retired; server 3 has no disks yet and is still trusted
+    assert_eq!(map_keys(&m), vec![(1, b1), (3, b3)]);
+    let members: Vec<u64> = map_members(&m).iter().map(|(server, _)| *server).collect();
+    assert_eq!(members, vec![1, 3], "nor does it get a link");
 }
 
 /// The map gives a server disks after its placed storage opened (the free bays filled, a

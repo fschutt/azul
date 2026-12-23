@@ -39,6 +39,16 @@ pub struct H2Limits {
     pub streams: u32,
 }
 
+/// Which versions of HTTP a listener speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Speaks {
+    Http1,
+    /// Both: the client's first bytes say which.
+    Both(H2Limits),
+    /// HTTP/2 from the first byte: both ends are ours, and HTTP/1 is an error.
+    Http2(H2Limits),
+}
+
 /// What every connection of a listener is held to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnLimits {
@@ -47,8 +57,7 @@ pub struct ConnLimits {
     /// A peer that takes nothing for this long loses its connection, and with it the response
     /// body behind it (the chunks it holds, its key's request slot).
     pub send: Duration,
-    /// HTTP/2 is spoken too, with these limits; none: HTTP/1 only.
-    pub h2: Option<H2Limits>,
+    pub speaks: Speaks,
     /// How long the connection may live. None: as long as the peer likes.
     pub life: Option<Life>,
 }
@@ -71,7 +80,7 @@ impl ConnLimits {
         ConnLimits {
             head,
             send,
-            h2: None,
+            speaks: Speaks::Http1,
             life: None,
         }
     }
@@ -80,7 +89,16 @@ impl ConnLimits {
     #[must_use]
     pub const fn with_h2(self, h2: H2Limits) -> ConnLimits {
         ConnLimits {
-            h2: Some(h2),
+            speaks: Speaks::Both(h2),
+            ..self
+        }
+    }
+
+    /// The same, and HTTP/2 within `h2` instead of HTTP/1.
+    #[must_use]
+    pub const fn with_only_h2(self, h2: H2Limits) -> ConnLimits {
+        ConnLimits {
+            speaks: Speaks::Http2(h2),
             ..self
         }
     }
@@ -128,7 +146,7 @@ where
 /// - a request's head within `limits.head` (hyper applies its timeouts only with a timer: without
 ///   one the head could take for ever),
 /// - writes that move within `limits.send` ([`WriteDeadline`]),
-/// - HTTP/2 when `limits.h2` says so, its tasks guarded, else HTTP/1 only,
+/// - the versions of HTTP that `limits.speaks` names, the tasks of HTTP/2 guarded,
 /// - no request taken after `limits.life`, where there is one ([`run_for`]),
 /// - a request that panics answers what `on_panic` makes (a 500) and the connection goes on, and a
 ///   panic of the connection itself ends it and is logged, not the node (M05).
@@ -165,8 +183,8 @@ where
         on_panic,
     };
     let served = guard(async move {
-        match limits.h2 {
-            Some(h2) => {
+        match limits.speaks {
+            Speaks::Both(h2) => {
                 let mut b = hyper_util::server::conn::auto::Builder::new(GuardedExecutor);
                 b.http1()
                     .timer(TokioTimer::new())
@@ -179,7 +197,16 @@ where
                 let conn = b.serve_connection_with_upgrades(io, service);
                 run_for(conn, limits.life, |c| c.graceful_shutdown()).await
             }
-            None => {
+            Speaks::Http2(h2) => {
+                let mut b = hyper::server::conn::http2::Builder::new(GuardedExecutor);
+                b.timer(TokioTimer::new())
+                    .keep_alive_interval(h2.ping)
+                    .keep_alive_timeout(h2.ping_timeout)
+                    .max_concurrent_streams(h2.streams);
+                let conn = b.serve_connection(io, service);
+                run_for(conn, limits.life, |c| c.graceful_shutdown()).await
+            }
+            Speaks::Http1 => {
                 let mut b = hyper::server::conn::http1::Builder::new();
                 b.timer(TokioTimer::new()).header_read_timeout(limits.head);
                 let conn = b.serve_connection(io, service);
@@ -363,13 +390,13 @@ mod tests {
     }
 
     /// A connection that never finishes its head is closed within the head timeout, on the HTTP/1
-    /// server and on the one that speaks HTTP/2 too - the two servers `serve_conn` builds - and
+    /// server and on the two that speak HTTP/2 - the servers `serve_conn` builds - and
     /// the server's own task ends (an iroh stream that hung would hold its task and a stream of
     /// the connection for ever).
     #[tokio::test]
     async fn a_peer_that_never_finishes_its_head_is_cut_off_on_either_server() {
-        for h2 in [None, Some(h2())] {
-            let limits = ConnLimits { h2, ..quick() };
+        for speaks in [Speaks::Http1, Speaks::Both(h2()), Speaks::Http2(h2())] {
+            let limits = ConnLimits { speaks, ..quick() };
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let addr = listener.local_addr().expect("addr");
             let server = tokio::spawn(async move {
@@ -387,12 +414,12 @@ mod tests {
             let read = tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut rest)).await;
             assert!(
                 read.is_ok(),
-                "h2 {h2:?}: the half-sent head is still open after 5 s"
+                "{speaks:?}: the half-sent head is still open after 5 s"
             );
             let ended = tokio::time::timeout(Duration::from_secs(5), server).await;
             assert!(
                 matches!(ended, Ok(Ok(_))),
-                "h2 {h2:?}: the server's task ended: {ended:?}"
+                "{speaks:?}: the server's task ended: {ended:?}"
             );
         }
     }
@@ -404,8 +431,8 @@ mod tests {
     /// its permit for ever (the N-DATA note of 2026-11-07). The server's task ends and the connection closes.
     #[tokio::test]
     async fn a_peer_that_sends_not_one_byte_is_cut_off_on_either_server() {
-        for h2 in [None, Some(h2())] {
-            let limits = ConnLimits { h2, ..quick() };
+        for speaks in [Speaks::Http1, Speaks::Both(h2()), Speaks::Http2(h2())] {
+            let limits = ConnLimits { speaks, ..quick() };
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let addr = listener.local_addr().expect("addr");
             let server = tokio::spawn(async move {
@@ -421,12 +448,12 @@ mod tests {
             let ended = tokio::time::timeout(Duration::from_secs(5), server).await;
             assert!(
                 matches!(ended, Ok(Ok(_))),
-                "h2 {h2:?}: a silent peer was still served after 5 s: {ended:?}"
+                "{speaks:?}: a silent peer was still served after 5 s: {ended:?}"
             );
             let mut rest = Vec::new();
             let closed =
                 tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut rest)).await;
-            assert!(closed.is_ok(), "h2 {h2:?}: the connection stayed open");
+            assert!(closed.is_ok(), "{speaks:?}: the connection stayed open");
         }
     }
 
@@ -434,9 +461,9 @@ mod tests {
     /// to the next request (M05); a request that does not is answered as usual.
     #[tokio::test]
     async fn a_request_that_panics_is_answered_and_the_connection_goes_on() {
-        for h2 in [None, Some(h2())] {
+        for speaks in [Speaks::Http1, Speaks::Both(h2())] {
             let limits = ConnLimits {
-                h2,
+                speaks,
                 head: Duration::from_secs(5),
                 send: Duration::from_secs(5),
                 life: None,
@@ -458,13 +485,13 @@ mod tests {
             assert_eq!(
                 (status, body.as_str()),
                 (500, "the request panicked"),
-                "h2 {h2:?}"
+                "{speaks:?}"
             );
             let (status, body) = exchange(&mut c, "/ok").await;
             assert_eq!(
                 (status, body.as_str()),
                 (200, "fine"),
-                "h2 {h2:?}: the same connection"
+                "{speaks:?}: the same connection"
             );
         }
     }
@@ -504,9 +531,9 @@ mod tests {
         (addr, ended)
     }
 
-    fn living(h2: Option<H2Limits>, life: Option<Life>) -> ConnLimits {
+    fn living(speaks: Speaks, life: Option<Life>) -> ConnLimits {
         ConnLimits {
-            h2,
+            speaks,
             head: Duration::from_secs(5),
             send: Duration::from_secs(5),
             life,
@@ -517,25 +544,25 @@ mod tests {
     /// whole, then the connection is closed, although the peer would go on. One without a life goes on.
     #[tokio::test]
     async fn a_connection_ends_after_its_life_and_the_request_that_runs_is_answered() {
-        for (h2, life) in [
-            (None, short(Duration::from_secs(20))),
-            (Some(h2()), short(Duration::from_secs(20))),
-            (None, None),
+        for (speaks, life) in [
+            (Speaks::Http1, short(Duration::from_secs(20))),
+            (Speaks::Both(h2()), short(Duration::from_secs(20))),
+            (Speaks::Http1, None),
         ] {
             let each = Duration::from_millis(900);
-            let (addr, mut ended) = slow_server(living(h2, life), each).await;
+            let (addr, mut ended) = slow_server(living(speaks, life), each).await;
             let mut c = TcpStream::connect(addr).await.expect("connect");
             let (status, body) = exchange(&mut c, "/slow").await;
             assert_eq!(
                 (status, body.as_str()),
                 (200, "fine"),
-                "the request that ran past the life of its connection, h2 {h2:?}"
+                "the request that ran past the life of its connection, {speaks:?}"
             );
             let ended = tokio::time::timeout(Duration::from_secs(2), ended.recv()).await;
             assert_eq!(
                 ended.is_ok(),
                 life.is_some(),
-                "h2 {h2:?}, life {life:?}: whether the server ended the connection"
+                "{speaks:?}, life {life:?}: whether the server ended the connection"
             );
         }
     }
@@ -544,10 +571,16 @@ mod tests {
     /// answered, the connection ends without an error, and the next request finds a new one.
     #[tokio::test]
     async fn an_http2_connection_ends_after_its_life_and_its_requests_are_answered() {
-        let each = Duration::from_millis(900);
-        let limits = living(Some(h2()), short(Duration::from_secs(20)));
-        let (addr, mut ended) = slow_server(limits, each).await;
         crate::util::install_crypto_provider();
+        for speaks in [Speaks::Both(h2()), Speaks::Http2(h2())] {
+            its_requests_are_answered(speaks).await;
+        }
+    }
+
+    async fn its_requests_are_answered(speaks: Speaks) {
+        let each = Duration::from_millis(900);
+        let limits = living(speaks, short(Duration::from_secs(20)));
+        let (addr, mut ended) = slow_server(limits, each).await;
         let http = reqwest::Client::builder()
             .http2_prior_knowledge()
             .build()
@@ -569,15 +602,15 @@ mod tests {
     /// than the time after its life.
     #[tokio::test]
     async fn a_connection_that_does_not_wind_down_is_closed() {
-        for h2 in [None, Some(h2())] {
-            let limits = living(h2, short(Duration::from_millis(300)));
+        for speaks in [Speaks::Http1, Speaks::Both(h2())] {
+            let limits = living(speaks, short(Duration::from_millis(300)));
             let (addr, mut ended) = slow_server(limits, Duration::from_secs(3600)).await;
             let mut c = TcpStream::connect(addr).await.expect("connect");
             c.write_all(b"GET /never HTTP/1.1\r\nHost: node.test\r\n\r\n")
                 .await
                 .expect("a request");
             let end = tokio::time::timeout(Duration::from_secs(5), ended.recv()).await;
-            assert!(matches!(end, Ok(Some(Err(_)))), "h2 {h2:?}: {end:?}");
+            assert!(matches!(end, Ok(Some(Err(_)))), "{speaks:?}: {end:?}");
         }
     }
 
@@ -690,7 +723,7 @@ mod tests {
     /// a connection to the same protections - a head within a time, a peer that stops reading cut
     /// off, a panic that ends one request, the HTTP/2 limits - and the iroh path was a hand copy
     /// of the TCP one that nothing kept equal. Over every file azinit compiles, `serve_conn` is
-    /// the only caller of hyper's `serve_connection` (its two servers); a listener that serves a
+    /// the only caller of hyper's `serve_connection` (its three servers); a listener that serves a
     /// connection another way fails here.
     #[test]
     fn x_ar4_16_the_node_serves_a_connection_in_serve_conn_only() {
@@ -707,8 +740,8 @@ mod tests {
             allows: &[Allow::exactly(
                 "iso/crates/azinit/src/util/serve.rs",
                 ".serve_connection",
-                2,
-                "serve_conn: the HTTP/1 server and the one that speaks HTTP/2 too",
+                3,
+                "serve_conn: the HTTP/1 server, the one that speaks HTTP/2 too and the one that speaks only that",
             )],
         }
         .run();

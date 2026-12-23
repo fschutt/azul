@@ -1560,7 +1560,7 @@ mod tests {
             Duration::from_secs(10),
             86_400,
         );
-        let client = cluster::Client::new(Arc::new(control), None).unwrap();
+        let client = cluster::Client::new(Arc::new(control), None);
         let t = 100 * 86_400;
         let ok = |body: Bytes| (StatusCode::OK, body);
         let answers = [

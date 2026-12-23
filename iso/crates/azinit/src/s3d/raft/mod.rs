@@ -1447,7 +1447,7 @@ mod tests {
             86_400,
         );
         network::Factory {
-            client: Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None).unwrap()),
+            client: Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None)),
             sends: network::SnapshotSends::new(Arc::new(
                 crate::s3d::pg::budget::Budgets::unlimited(),
             )),

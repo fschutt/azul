@@ -494,6 +494,22 @@ mod serde_b64 {
 mod tests {
     use super::*;
 
+    /// The keys of the links come from the seed alone, are of suite 3, and are none of the seed's other keys.
+    #[test]
+    fn the_keys_of_the_links_come_from_the_seed_and_are_keys_of_their_own() {
+        let (one, two) = (Seed::generate(), Seed::generate());
+        let public = |seed: &Seed| seed.mesh_keys().verify_keys().to_bytes();
+        assert_eq!(public(&one), public(&one), "the same after a restart");
+        assert_ne!(public(&one), public(&two));
+        assert_eq!(one.mesh_keys().suite(), SUITE_STRONG_1024);
+        let identity = one.identity().verifying_key().to_bytes();
+        let links = public(&one);
+        assert!(
+            !links.windows(32).any(|part| part == identity),
+            "not the key that signs receipts and the admin port's certificate"
+        );
+    }
+
     #[test]
     fn a_secret_opens_with_its_key_in_both_forms_and_with_no_other() {
         for make in [BoxKey::generate, BoxKey::generate_x25519] {

@@ -63,7 +63,7 @@ use bytes::Bytes;
 use http::StatusCode;
 use openraft::BasicNode;
 
-use self::cluster::{Client as ClusterClient, Pins, RpcHandler};
+use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
 use self::raft::{ProposeError, RaftNode};
@@ -378,8 +378,9 @@ pub struct Node {
     pub sm: meta::StateMachine,
     /// The RPC client to the block's other nodes.
     pub cluster: Arc<ClusterClient>,
-    /// The keys the cluster TLS accepts, refreshed from the `nodes` rows on every poll.
-    pub pins: Arc<Pins>,
+    /// Who this node is on the links to the other servers, and who they are: the list is written again from
+    /// the `nodes` rows on every poll.
+    pub net: cluster::Net,
     /// The node is draining (an upgrade, a shutdown, `/admin/drain`). It then reports not ready, so
     /// the load balancer and its peers' upgrade gates see it, and its background work stops.
     pub draining: AtomicBool,
@@ -1458,11 +1459,22 @@ impl Node {
         cluster::caller::admit(&self.refusals, rpc, self.caller_node(peer), claimed)
     }
 
-    /// The node of the block a connection proved to be, by its certificate's key.
+    /// The node of the block a connection proved to be, by its id.
     fn caller_node(&self, peer: cluster::Peer) -> Option<u64> {
         match peer {
-            cluster::Peer::Key(key) => self.pins.node_of(&key),
+            cluster::Peer::Server(id) => self.net.nodes().node_of(&id),
             cluster::Peer::Plain => None,
+        }
+    }
+
+    /// Whether node `id` answers this one, for the status.
+    pub(crate) fn link_of(&self, id: i64) -> azlin_proto::admin_doc::PeerLink {
+        use azlin_proto::admin_doc::PeerLink;
+        match u64::try_from(id) {
+            Ok(id) if id == self.node_id => PeerLink::ThisNode,
+            Ok(id) => self.cluster.standing(id),
+            // no node has a number below zero, so none was asked
+            Err(_) => PeerLink::NotKnown,
         }
     }
 
@@ -1531,10 +1543,10 @@ impl Node {
             ("POST", "/rpc/piece/garbage") => {
                 // garbage notes steer the block store's compaction: only a node of the block
                 // sends them (K12-1)
-                if matches!(peer, cluster::Peer::Key(_)) && self.caller_node(peer).is_none() {
+                if matches!(peer, cluster::Peer::Server(_)) && self.caller_node(peer).is_none() {
                     return Err((
                         StatusCode::FORBIDDEN,
-                        "a garbage note from a key no node of the block has".into(),
+                        "a garbage note from an id that no single node of the block has".into(),
                     ));
                 }
                 let loc: Locator = rpc::decode(&body).map_err(bad)?;
@@ -1560,7 +1572,7 @@ impl Node {
                         cluster::caller::authorize(
                             &self.refusals,
                             caller,
-                            matches!(peer, cluster::Peer::Key(_)),
+                            matches!(peer, cluster::Peer::Server(_)),
                             request,
                             |n| members.contains(&n),
                             |slot| self.node_for_slot(slot),
@@ -2008,12 +2020,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let identity = cfg.seed.identity();
     let (cert, key) = cluster::tls::node_identity(&identity, &name)
         .map_err(|e| anyhow::anyhow!("tls identity: {e}"))?;
-    let admin_tls = cluster::tls::admin_server_config(
-        cert.clone(),
-        key.clone_key(),
-        cluster::tls::AdminClients::Anyone,
-    )
-    .map_err(|e| anyhow::anyhow!("admin tls: {e}"))?;
+    let admin_tls =
+        cluster::tls::admin_server_config(cert, key, cluster::tls::AdminClients::Anyone)
+            .map_err(|e| anyhow::anyhow!("admin tls: {e}"))?;
     let admin_tls = tokio_rustls::TlsAcceptor::from(admin_tls);
     let bind_ip = cfg.bind.clone().unwrap_or_else(|| "0.0.0.0".into());
     let admin_listener =
@@ -2160,16 +2169,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let cache = Arc::new(memory::cache::ObjectCache::new(budget.object_cache));
 
     // cluster transport
-    let pins = Arc::new(Pins::default());
-    refresh_pins(&control, &pins);
-    let server_tls = cluster::tls::server_config(cert.clone(), key.clone_key(), pins.clone())
-        .map_err(|e| anyhow::anyhow!("tls server: {e}"))?;
-    let client_tls = cluster::tls::client_config(cert, key, pins.clone())
-        .map_err(|e| anyhow::anyhow!("tls client: {e}"))?;
-    let cluster_client = Arc::new(
-        ClusterClient::new(control.clone(), Some(client_tls))
-            .map_err(|e| anyhow::anyhow!("cluster client: {e}"))?,
-    );
+    let net = cluster::Net::new(&cfg.seed)?;
+    let mut roster = cluster::roster::Roster::default();
+    roster.refresh(&control, &net);
+    let cluster_client = Arc::new(ClusterClient::new(control.clone(), Some(net.clone())));
     let cluster_listener =
         cluster::bind(format!("{bind_ip}:{}", cfg.ports.cluster).parse()?).await?;
     let s3_listener = tokio::net::TcpListener::bind(format!("{bind_ip}:{}", cfg.ports.s3)).await?;
@@ -2302,7 +2305,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         raft: raft.clone(),
         sm,
         cluster: cluster_client,
-        pins: pins.clone(),
+        net,
         draining: AtomicBool::new(false),
         preparing: AtomicBool::new(false),
         started_at: now(),
@@ -2364,11 +2367,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
-    let door = cluster::Door {
-        tls: server_tls,
-        pins: node.pins.clone(),
-    };
-    tokio::spawn(cluster::serve(cluster_listener, Some(door), handler));
+    tokio::spawn(cluster::serve(
+        cluster_listener,
+        Some(node.net.clone()),
+        handler,
+    ));
     if node.cfg.tls.enabled {
         let acceptor = tokio_rustls::TlsAcceptor::from(tls::server_config(node.tls.clone()));
         tokio::spawn(tls_loop(node.clone()));
@@ -2409,7 +2412,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
-    tokio::spawn(pins_loop(node.clone()));
+    tokio::spawn(roster_loop(node.clone(), roster));
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
@@ -3101,38 +3104,11 @@ async fn membership_loop(node: Arc<Node>) {
     }
 }
 
-fn refresh_pins(control: &Control, pins: &Pins) {
-    let st = control.get();
-    // a node's key at each address it answers at: its cluster_addr and its vSwitch address
-    let nodes: Vec<(u64, String, [u8; 32])> = st
-        .snap
-        .nodes
-        .iter()
-        .filter_map(|n| {
-            let id = u64::try_from(n.id).ok()?;
-            let key = azlin_proto::keys::ed::verifying_key_from_b64(&n.sign_pubkey).ok()?;
-            let key = key.to_bytes();
-            let addrs = azlin_proto::netops::cluster_addrs(&st.snap, n);
-            Some(addrs.into_iter().map(move |a| (id, a, key)))
-        })
-        .flatten()
-        .collect();
-    // the map's servers the block's rows do not name: each at its map address with its map key
-    let mut nodes = nodes;
-    if let Some(cur) = control.map().and_then(|m| m.current()) {
-        for (id, addr, key) in placed::map_pins(&cur.map) {
-            if !nodes.iter().any(|(n, _, _)| *n == id) {
-                nodes.push((id, addr, key));
-            }
-        }
-    }
-    pins.set_nodes(nodes);
-}
-
-async fn pins_loop(node: Arc<Node>) {
+/// Which servers this node lets in and calls, from the rows and the map of every poll.
+async fn roster_loop(node: Arc<Node>, mut roster: cluster::roster::Roster) {
     loop {
         tokio::time::sleep(node.control.poll_interval).await;
-        refresh_pins(&node.control, &node.pins);
+        roster.refresh(&node.control, &node.net);
     }
 }
 

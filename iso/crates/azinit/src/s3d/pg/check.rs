@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::heal::{code_of, solve, Code};
 use super::members::{Members, ReadFail};
 use super::plan::{survey, View};
+use crate::s3d::cluster::Wrote;
 use crate::s3d::ec::Layout;
 
 /// The most chunks one check reads on one server.
@@ -393,20 +394,23 @@ pub async fn check_chunk(
             chunk_len: c.chunk_len,
             chunk_blake3: c.chunk_blake3,
         };
-        if members
-            .put(req, Bytes::copy_from_slice(bytes))
-            .await
-            .is_ok()
-        {
-            out.fixed.push(r.pos);
-            crate::event!(
-                log::Level::Warn,
-                "shard_wrong",
-                "the check replaced shard {} of chunk {} in group {pg} on disk {d}",
-                r.pos,
-                out.chunk
-            );
-        }
+        let failed = match members.put(req, Bytes::copy_from_slice(bytes)).await {
+            Wrote::Stored(_) => {
+                out.fixed.push(r.pos);
+                crate::event!(
+                    log::Level::Warn,
+                    "shard_wrong",
+                    "the check replaced shard {} of chunk {} in group {pg} on disk {d}",
+                    r.pos,
+                    out.chunk
+                );
+                continue;
+            }
+            Wrote::NotStored(why) => why.to_string(),
+            Wrote::NotKnown(how) => how.to_string(),
+        };
+        // it is not among the replaced ones, so the check still tells of it
+        log::warn!(target: "azlin::shard_wrong", "shard {} of chunk {} in group {pg} was not replaced on disk {d}: {failed}", r.pos, out.chunk);
     }
     out
 }

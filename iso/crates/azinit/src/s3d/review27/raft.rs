@@ -27,7 +27,7 @@ async fn start(id: u64, dir: &Path) -> Arc<RaftNode> {
         Duration::from_secs(3600),
         86_400,
     );
-    let client = Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None).unwrap());
+    let client = Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None));
     let log = LogStore::open(&dir.join("raft.db")).unwrap();
     let sm = StateMachine::open(&dir.join("meta.db"), &dir.join("snapshots")).unwrap();
     RaftNode::start(

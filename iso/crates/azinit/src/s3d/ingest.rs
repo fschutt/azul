@@ -41,12 +41,13 @@ use azlin_proto::placement::{
 };
 use azlin_proto::raft::{ChunkRef, CHUNK_SIZE};
 use azlin_proto::receipt::Receipt;
-use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutReply, PutShard, ShardKey};
+use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutShard, ShardKey};
 use bytes::Bytes;
 use futures::stream::{FuturesUnordered, StreamExt};
 
 use super::cluster::shards::{get_reply, put_reply};
-use super::cluster::Client as ClusterClient;
+use super::cluster::wrote::Again;
+use super::cluster::{Client as ClusterClient, NotStored, Wrote};
 use super::ec::{self, Layout};
 use super::store::faults::Faults;
 use super::store::shard::ShardStore;
@@ -109,7 +110,7 @@ pub trait Shards: Send + Sync + 'static {
         server: ServerId,
         req: PutShard,
         payload: Bytes,
-    ) -> impl Future<Output = Result<PutReply, String>> + Send;
+    ) -> impl Future<Output = Wrote<Receipt>> + Send;
     /// Reads one shard (or a range of it) from server `server`.
     fn get(
         &self,
@@ -134,22 +135,17 @@ pub struct StoreShards {
 }
 
 impl Shards for StoreShards {
-    async fn put(
-        &self,
-        server: ServerId,
-        req: PutShard,
-        payload: Bytes,
-    ) -> Result<PutReply, String> {
+    async fn put(&self, server: ServerId, req: PutShard, payload: Bytes) -> Wrote<Receipt> {
         if server == self.me {
-            return put_reply(self.store.put(&req, payload).await);
+            return Wrote::here(put_reply(self.store.put(&req, payload).await));
         }
-        let c = self
-            .cluster
-            .as_ref()
-            .ok_or_else(|| format!("no cluster client for server {server}"))?;
-        c.put_shard(u64::from(server), req, &payload)
-            .await
-            .map_err(|e| e.to_string())
+        match &self.cluster {
+            Some(c) => c.put_shard(u64::from(server), req, &payload).await,
+            None => {
+                let why = format!("no cluster client for server {server}");
+                Wrote::NotStored(NotStored::NotSent(why))
+            }
+        }
     }
 
     async fn get(&self, server: ServerId, req: GetShard) -> Result<(GetReply, Bytes), String> {
@@ -602,30 +598,32 @@ async fn put_position<T: Shards>(
                 tokio::time::sleep(RETRY_PAUSE).await;
             }
             match t.put(server, req.clone(), payload.clone()).await {
-                Ok(PutReply::Stored(r))
-                    if r.disk == disk && r.pos == pos && r.chunk == req.key.chunk =>
-                {
+                Wrote::Stored(r) if r.disk == disk && r.pos == pos && r.chunk == req.key.chunk => {
                     return (pos, Ok(r));
                 }
-                Ok(PutReply::Stored(_)) => {
+                Wrote::Stored(_) => {
                     last = format!("disk {disk} answered with a receipt for another shard");
                     break;
                 }
-                Ok(PutReply::Busy(b)) => last = format!("disk {disk} busy: {b}"),
-                Ok(PutReply::StaleMap { epoch, .. }) => {
-                    // the disk is fine and the substitutes were placed under the same old map:
-                    // the position fails at once, and the chunk is written again under the new one
-                    newer.fetch_max(epoch, Ordering::Relaxed);
-                    why.push(format!(
-                        "disk {disk}'s server holds map epoch {epoch}, newer than this write's"
-                    ));
-                    return (pos, Err(why.join("; ")));
+                Wrote::NotStored(refusal) => {
+                    if let NotStored::StaleMap { epoch, .. } = refusal {
+                        newer.fetch_max(epoch, Ordering::Relaxed);
+                    }
+                    last = format!("disk {disk}: {refusal}");
+                    match refusal.again() {
+                        Again::SameDisk => {}
+                        Again::OtherDisk => break,
+                        // the disk is fine and the substitutes were placed under the same old map:
+                        // the position fails at once, and the chunk is written again under the new one
+                        Again::NewerMap => {
+                            why.push(last);
+                            return (pos, Err(why.join("; ")));
+                        }
+                    }
                 }
-                Err(e) => last = format!("disk {disk}: {e}"),
-                Ok(other) => {
-                    last = format!("disk {disk} answered {other:?}");
-                    break;
-                }
+                // it may lie on the disk: the same shard once more finds it there and has its receipt.
+                // Without one the position goes to another disk, and this one is never counted.
+                Wrote::NotKnown(how) => last = format!("disk {disk}: {how}"),
             }
         }
         why.push(last);

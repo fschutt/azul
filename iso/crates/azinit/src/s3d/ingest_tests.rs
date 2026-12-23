@@ -13,6 +13,7 @@ use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 
 use super::*;
+use crate::s3d::cluster::NotKnown;
 use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
@@ -728,19 +729,15 @@ struct Cluster {
 }
 
 impl Shards for Cluster {
-    async fn put(
-        &self,
-        server: ServerId,
-        req: PutShard,
-        payload: Bytes,
-    ) -> Result<PutReply, String> {
+    async fn put(&self, server: ServerId, req: PutShard, payload: Bytes) -> Wrote<Receipt> {
         if let Some(after) = self.fail.get(&req.disk) {
             tokio::time::sleep(*after).await;
             self.failed.lock().unwrap().push(req.key.pos);
-            return Err(format!("disk {} does not answer", req.disk));
+            let why = format!("disk {} does not answer", req.disk);
+            return Wrote::NotKnown(NotKnown::NoAnswer(why));
         }
-        let len = u32::try_from(payload.len()).map_err(|e| e.to_string())?;
-        Ok(PutReply::Stored(
+        let len = u32::try_from(payload.len()).unwrap();
+        Wrote::Stored(
             Receipt {
                 epoch: req.epoch,
                 bucket: req.bucket,
@@ -752,7 +749,7 @@ impl Shards for Cluster {
                 sig: [0; 64],
             }
             .signed(&server_key(server)),
-        ))
+        )
     }
 
     async fn get(&self, _: ServerId, _: GetShard) -> Result<(GetReply, Bytes), String> {

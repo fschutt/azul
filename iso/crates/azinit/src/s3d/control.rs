@@ -1025,7 +1025,7 @@ impl Control {
     /// The `bucket_frozen` rows of `verified` that a node of the cluster signed ([`nodesig::judge_frozen`]), and the buckets of those
     /// it refuses (X-DELTA-SCHEMA-MONEY2-28): any node token writes any row of the table, so a row counts only with the signature of a
     /// node whose key the node knows from a master-verified row. The signer is a node of this block ([`NodeSignKey::of`]) or, for a
-    /// leader standing in another block of the cluster, a server of the signed cluster map ([`super::placed::map_pins`]: the map is
+    /// leader standing in another block of the cluster, a server of the signed cluster map ([`super::placed::map_keys`]: the map is
     /// signed with the operator's map key, so it vouches for a server's key as the `nodes` rows do). Under legacy trust (no generation
     /// known: no row of the poll was checked) the rows are taken as they are, as every other row is.
     fn judged_frozen(&self, verified: &rowsig::Verified) -> FrozenJudged {
@@ -1040,7 +1040,7 @@ impl Control {
             .map
             .as_ref()
             .and_then(|m| m.current())
-            .map(|c| super::placed::map_pins(&c.map))
+            .map(|c| super::placed::map_keys(&c.map))
             .unwrap_or_default();
         nodesig::judge_frozen(rows, |node| {
             NodeSignKey::of(verified, node)
@@ -1048,8 +1048,8 @@ impl Control {
                 .or_else(|| {
                     map_keys
                         .iter()
-                        .find(|(id, _, _)| *id == node)
-                        .map(|(_, _, key)| azlin_proto::b64(key))
+                        .find(|(id, _)| *id == node)
+                        .map(|(_, key)| azlin_proto::b64(key))
                 })
         })
     }
