@@ -1,7 +1,7 @@
 //! HTTP/2 (RFC 9113) for the connections that the hot threads hold: many requests at once on one connection, so a visitor pays for one
 //! handshake and not for six.
 //!
-//! - [`hpack`]: the compression of headers. [`pipe`]: a request that a thread answers, seen from both sides.
+//! - [`hpack`]: the compression of headers. [`pipe`]: a request that a thread answers, seen from both sides. [`out`]: what is to be sent.
 //! - This file: one connection as a machine that takes bytes and gives bytes. It knows no socket and no clock.
 //!
 //! A request becomes the head of HTTP/1.1 that the rest of the program reads, so there is one judge of what it may do. An answer from memory
@@ -17,9 +17,11 @@ use std::{
 };
 
 pub mod hpack;
+pub mod out;
 pub mod pipe;
 
 use hpack::Reader;
+use out::Out;
 use pipe::{Parsed, Pipe};
 
 /// What a client of HTTP/2 says first.
@@ -158,7 +160,7 @@ pub struct Connection {
     taken: u32,
     room_in: i64,
     /// Frames that are to be sent.
-    out: Vec<u8>,
+    out: Out,
     /// The bytes of answers that were put into frames.
     made: u64,
     useless: u32,
@@ -170,11 +172,15 @@ pub struct Connection {
     over: bool,
 }
 
-fn frame(out: &mut Vec<u8>, kind: u8, flags: u8, stream: u32, payload: &[&[u8]]) {
-    let length: usize = payload.iter().map(|part| part.len()).sum();
+/// The nine bytes before the payload of a frame. No frame is longer than [`FRAME_BYTES`].
+fn frame_head(out: &mut Vec<u8>, length: usize, kind: u8, flags: u8, stream: u32) {
     let length = u32::try_from(length).unwrap_or(0).to_be_bytes();
     out.extend_from_slice(&[length[1], length[2], length[3], kind, flags]);
     out.extend_from_slice(&stream.to_be_bytes());
+}
+
+fn frame(out: &mut Vec<u8>, kind: u8, flags: u8, stream: u32, payload: &[&[u8]]) {
+    frame_head(out, payload.iter().map(|part| part.len()).sum(), kind, flags, stream);
     payload.iter().for_each(|part| out.extend_from_slice(part));
 }
 
@@ -322,7 +328,7 @@ impl Connection {
             room_first: 65_535,
             taken: 0,
             room_in: i64::from(CONNECTION_ROOM),
-            out: Vec::new(),
+            out: Out::default(),
             made: 0,
             useless: 0,
             answered: 0,
@@ -339,15 +345,15 @@ impl Connection {
             settings.extend_from_slice(&name.to_be_bytes());
             settings.extend_from_slice(&value.to_be_bytes());
         }
-        frame(&mut self.out, kind::SETTINGS, 0, 0, &[&settings]);
-        frame(&mut self.out, kind::WINDOW, 0, 0, &[&(CONNECTION_ROOM - 65_535).to_be_bytes()]);
+        frame(&mut self.out.own, kind::SETTINGS, 0, 0, &[&settings]);
+        frame(&mut self.out.own, kind::WINDOW, 0, 0, &[&(CONNECTION_ROOM - 65_535).to_be_bytes()]);
         self.told = true;
     }
 
     /// Ends the connection: the client hears why.
     fn end(&mut self, why: Why) {
         if !self.over {
-            frame(&mut self.out, kind::GOAWAY, 0, 0, &[&self.last.to_be_bytes(), &(why as u32).to_be_bytes()]);
+            frame(&mut self.out.own, kind::GOAWAY, 0, 0, &[&self.last.to_be_bytes(), &(why as u32).to_be_bytes()]);
         }
         self.over = true;
         for stream in self.streams.values() {
@@ -364,7 +370,7 @@ impl Connection {
             // A client can have its requests ended by breaking a rule in each: that is giving them up by another way.
             self.given_up = self.given_up.saturating_add(1);
         }
-        frame(&mut self.out, kind::RESET, 0, stream, &[&(why as u32).to_be_bytes()]);
+        frame(&mut self.out.own, kind::RESET, 0, stream, &[&(why as u32).to_be_bytes()]);
         self.drop_stream(stream);
     }
 
@@ -393,7 +399,7 @@ impl Connection {
     pub fn close(&mut self) {
         if !self.closing && !self.over {
             self.closing = true;
-            frame(&mut self.out, kind::GOAWAY, 0, 0, &[&self.last.to_be_bytes(), &0u32.to_be_bytes()]);
+            frame(&mut self.out.own, kind::GOAWAY, 0, 0, &[&self.last.to_be_bytes(), &0u32.to_be_bytes()]);
         }
     }
 
@@ -534,7 +540,7 @@ impl Connection {
                         }
                     }
                 }
-                frame(&mut self.out, kind::SETTINGS, ACK, 0, &[]);
+                frame(&mut self.out.own, kind::SETTINGS, ACK, 0, &[]);
                 Ok(())
             }
             kind::PING => {
@@ -546,7 +552,7 @@ impl Connection {
                 }
                 if flags & ACK == 0 {
                     self.useless(1)?;
-                    frame(&mut self.out, kind::PING, ACK, 0, &[payload]);
+                    frame(&mut self.out.own, kind::PING, ACK, 0, &[payload]);
                 }
                 Ok(())
             }
@@ -606,25 +612,25 @@ impl Connection {
         }
         self.last = stream;
         if self.closing {
-            frame(&mut self.out, kind::RESET, 0, stream, &[&(Why::Refused as u32).to_be_bytes()]);
+            frame(&mut self.out.own, kind::RESET, 0, stream, &[&(Why::Refused as u32).to_be_bytes()]);
             return Ok(());
         }
         self.orphans.retain(|pipe| !pipe.is_done());
         if self.streams.len() + self.orphans.len() >= MOST_STREAMS {
-            frame(&mut self.out, kind::RESET, 0, stream, &[&(Why::Refused as u32).to_be_bytes()]);
+            frame(&mut self.out.own, kind::RESET, 0, stream, &[&(Why::Refused as u32).to_be_bytes()]);
             return self.useless(1);
         }
         let Some(fields) = fields else {
             let mut block = Vec::new();
             hpack::status(&mut block, 431);
-            headers(&mut self.out, stream, &block, true);
+            headers(&mut self.out.own, stream, &block, true);
             if !ends {
-                frame(&mut self.out, kind::RESET, 0, stream, &[&0u32.to_be_bytes()]);
+                frame(&mut self.out.own, kind::RESET, 0, stream, &[&0u32.to_be_bytes()]);
             }
             return Ok(());
         };
         let Some((head, urgency, body)) = head_of(&fields, ends) else {
-            frame(&mut self.out, kind::RESET, 0, stream, &[&(Why::Protocol as u32).to_be_bytes()]);
+            frame(&mut self.out.own, kind::RESET, 0, stream, &[&(Why::Protocol as u32).to_be_bytes()]);
             return self.useless(1);
         };
         self.streams.insert(stream, Stream { room: self.room_first, reply: Reply::None, urgency, body, taken: 0, room_in: i64::from(STREAM_ROOM), said: body, early: Vec::new(), unread: 0 });
@@ -711,7 +717,7 @@ impl Connection {
     pub fn answer(&mut self, stream: u32, block: &[u8], body: Option<&Arc<[u8]>>) {
         let Some(found) = self.streams.get_mut(&stream) else { return };
         let body = body.filter(|body| !body.is_empty());
-        headers(&mut self.out, stream, block, body.is_none());
+        headers(&mut self.out.own, stream, block, body.is_none());
         match body {
             Some(body) => found.reply = Reply::Memory(Arc::clone(body), 0),
             None => self.answer_over(stream),
@@ -734,7 +740,7 @@ impl Connection {
         self.answered = self.answered.saturating_add(1);
         if self.streams.get(&stream).is_some_and(|found| found.body != Body::Over) {
             // No error: the answer is whole without the rest.
-            frame(&mut self.out, kind::RESET, 0, stream, &[&0u32.to_be_bytes()]);
+            frame(&mut self.out.own, kind::RESET, 0, stream, &[&0u32.to_be_bytes()]);
         }
         self.drop_stream(stream);
     }
@@ -749,13 +755,13 @@ impl Connection {
                 self.taken += read;
             }
             if stream.taken >= STREAM_ROOM / 4 && stream.body != Body::Over {
-                frame(&mut self.out, kind::WINDOW, 0, *number, &[&stream.taken.to_be_bytes()]);
+                frame(&mut self.out.own, kind::WINDOW, 0, *number, &[&stream.taken.to_be_bytes()]);
                 stream.room_in += i64::from(stream.taken);
                 stream.taken = 0;
             }
         }
         if self.taken >= CONNECTION_ROOM / 4 {
-            frame(&mut self.out, kind::WINDOW, 0, 0, &[&self.taken.to_be_bytes()]);
+            frame(&mut self.out.own, kind::WINDOW, 0, 0, &[&self.taken.to_be_bytes()]);
             self.room_in += i64::from(self.taken);
             self.taken = 0;
         }
@@ -818,7 +824,8 @@ impl Connection {
                     return false;
                 }
                 let ends = count == part.len();
-                frame(&mut self.out, kind::DATA, if ends { END_STREAM } else { 0 }, number, &[&part[..count]]);
+                frame_head(&mut self.out.own, count, kind::DATA, if ends { END_STREAM } else { 0 }, number);
+                self.out.share(body, *at, *at + count);
                 *at += count;
                 self.made += count as u64 + 1;
                 let count = i64::try_from(count).unwrap_or(0);
@@ -833,13 +840,13 @@ impl Connection {
                     pipe::Step::Nothing => return false,
                     pipe::Step::Head { block, ends } => {
                         self.made += 1;
-                        headers(&mut self.out, number, &block, ends);
+                        headers(&mut self.out.own, number, &block, ends);
                         if ends {
                             self.answer_over(number);
                         }
                     }
                     pipe::Step::Body { bytes, ends } => {
-                        frame(&mut self.out, kind::DATA, if ends { END_STREAM } else { 0 }, number, &[&bytes]);
+                        frame(&mut self.out.own, kind::DATA, if ends { END_STREAM } else { 0 }, number, &[&bytes]);
                         self.made += bytes.len() as u64 + 1;
                         let count = i64::try_from(bytes.len()).unwrap_or(0);
                         (stream.room, self.room) = (stream.room - count, self.room - count);
@@ -854,8 +861,8 @@ impl Connection {
         }
     }
 
-    /// The frames that are to be sent. Whoever sends them takes them out.
-    pub fn out(&mut self) -> &mut Vec<u8> {
+    /// The frames that are to be sent. Whoever sends them says how many bytes went out.
+    pub fn out(&mut self) -> &mut Out {
         &mut self.out
     }
 

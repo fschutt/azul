@@ -15,7 +15,7 @@ use azlin_lookalike::{
     companies::{self, Company},
     is_like, link, readable, registered, How, Known, Source,
 };
-use mail_parser::{MessageParser, MimeHeaders};
+use mail_parser::{ContentType, Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
 use crate::{
     head::{shown_text, Head, Sender},
@@ -175,6 +175,8 @@ pub enum Sign {
     UnclearSender,
     /// More links than an honest mail has: not all were looked at.
     TooMuch,
+    /// Some of its text cannot be read here; another mail program may show it.
+    Unreadable,
     /// The name of somebody known with an unknown address.
     NewAddress,
     /// Answers go to a free mailbox although the sender has a domain.
@@ -292,6 +294,7 @@ struct Mail {
     list: bool,
     /// Programs read its sender differently.
     unclear: bool,
+    body: Body,
     /// It answers or forwards another mail.
     answers: bool,
 }
@@ -393,6 +396,10 @@ pub fn look_shown(bytes: &[u8], shown: Shown<'_>, around: &Surroundings) -> Look
         mail.page.pictures += inner.page.pictures;
         mail.links.extend(inner.links);
         mail.files.extend(inner.files);
+        match inner.body {
+            Body::Read => {}
+            Body::NotRead => mail.body = Body::NotRead,
+        }
     }
     let pages: Vec<html::Page> = shown.pages.iter().map(|page| html::read(page)).collect();
     // more is shown than was read: the text counts too
@@ -427,6 +434,11 @@ fn look_at(mail: &Mail, around: &Surroundings, codes: &[String]) -> Look {
     }
     if mail.unclear {
         look.sign(Sign::UnclearSender, SUSPICIOUS);
+    }
+    match mail.body {
+        Body::Read => {}
+        // nothing was found in it because nothing was read
+        Body::NotRead => look.sign(Sign::Unreadable, SUSPICIOUS),
     }
     reply(mail, around, &mut look);
     links(mail, around, wants, codes, &mut look);
@@ -1215,6 +1227,61 @@ fn own_text(text: &str) -> String {
         .join("\n")
 }
 
+/// What came of reading a mail's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    /// All of it was read. A mail without any text is read too.
+    Read,
+    /// Some text, or the whole mail, cannot be read.
+    NotRead,
+}
+
+impl Body {
+    /// Of a mail in which no part was found at all.
+    fn of_nothing(bytes: &[u8]) -> Body {
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            Body::Read
+        } else {
+            Body::NotRead
+        }
+    }
+
+    fn of(message: &Message<'_>) -> Body {
+        let is_missed = |part: &MessagePart<'_>| {
+            if part.contents().iter().all(u8::is_ascii_whitespace) {
+                return false;
+            }
+            let kind = part
+                .content_type()
+                .map(|kind| kind.ctype().to_ascii_lowercase());
+            match kind.as_deref() {
+                // a part that says nothing of itself is text. The library gives up at a transfer encoding that is none and at a
+                // part without an end, and calls it an attachment then
+                None | Some("text") => {
+                    let is_file = part
+                        .content_disposition()
+                        .is_some_and(ContentType::is_attachment);
+                    // of the encodings that are no standard some programs know this one; the library reads its letters as text
+                    let is_uuencoded = part.content_transfer_encoding().is_some_and(|name| {
+                        ["x-uuencode", "uuencode", "x-uue", "uue"]
+                            .iter()
+                            .any(|uu| name.trim().eq_ignore_ascii_case(uu))
+                    });
+                    (part.is_encoding_problem || is_uuencoded) && !is_file
+                }
+                // it names its parts and has none, or does not say what divides them: some programs show what stands there
+                Some("multipart") => !matches!(part.body, PartType::Multipart(_)),
+                Some(_) => false,
+            }
+        };
+        if message.parts.iter().any(is_missed) {
+            Body::NotRead
+        } else {
+            Body::Read
+        }
+    }
+}
+
 /// Reads what is needed of a mail's bytes.
 fn read(bytes: &[u8]) -> Mail {
     let head = Head::read(bytes);
@@ -1284,10 +1351,17 @@ fn read(bytes: &[u8]) -> Mail {
         bulk,
         list,
         unclear,
+        body: Body::Read,
         answers,
     };
     let Some(message) = MessageParser::default().parse(&whole[..]) else {
+        mail.body = Body::of_nothing(bytes);
         return mail;
+    };
+    mail.body = if head.holds_text() {
+        Body::NotRead
+    } else {
+        Body::of(&message)
     };
     let has_page = message.html_bodies().any(|part| part.is_text_html());
     // a message without a text part gets its page as text from the library: read once below
@@ -1296,6 +1370,7 @@ fn read(bytes: &[u8]) -> Mail {
     } else {
         message
             .body_text(0)
+            // drop: a mail without a text part has no text; one whose text cannot be read is `Body::NotRead`
             .unwrap_or_default()
             .chars()
             .take(MOST_TEXT)

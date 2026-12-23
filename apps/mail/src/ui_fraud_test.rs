@@ -156,6 +156,26 @@ fn an_opened_fraud_has_a_warning_until_the_person_says_it_is_none() {
 }
 
 #[test]
+fn a_file_of_the_look_that_cannot_be_used_is_said_in_the_window() {
+    let _words = crate::l10n::in_english();
+    let dir = crate::testutil::TempDir::new("fraud-unusable");
+    let mut s = opened(&dir, &[FALSE_PAYPAL]);
+    let own = crate::store::MailStore::new(crate::account::account_dir(&s.root, "me@musterbau.example"));
+    let uid = s.entries[0].uid;
+    for file in [fraud_run::MARKS, crate::phish::iban::FILE] {
+        for (text, said) in [("{ not json", "cannot read"), ("{\"version\":2}", "newer AzMail")] {
+            own.put(file, text.as_bytes()).unwrap();
+            forget(&mut s);
+            let _ = s.open_message(uid);
+            assert!(s.notice.contains(said) && s.notice.contains(file), "{file}: {}", s.notice);
+            assert!(warning(&s).is_some(), "what the mail itself shows still counts");
+            assert_eq!(own.get(file).unwrap(), text.as_bytes());
+        }
+        own.delete(file).unwrap();
+    }
+}
+
+#[test]
 fn what_the_person_wrote_is_not_looked_at() {
     let dir = crate::testutil::TempDir::new("fraud-own");
     let mut s = opened(&dir, &[FALSE_PAYPAL]);

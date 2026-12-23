@@ -211,9 +211,26 @@ pub(crate) extern "C" fn on_retry_server(mut data: RefAny, mut info: CallbackInf
     Update::RefreshDom
 }
 
+/// The app's life on a phone: the model that writes notes does not stay in memory while the app is not on the screen, nor when the
+/// system wants the memory.
+extern "C" fn on_lifecycle(mut data: RefAny, info: CallbackInfo) -> Update {
+    use azul::dom::LifecycleEvent;
+    let Some(s) = data.downcast_ref::<MeetState>() else {
+        return Update::DoNothing;
+    };
+    match info.get_lifecycle_event().into_option() {
+        Some(LifecycleEvent::Paused) => s.kept_writer.away(true),
+        Some(LifecycleEvent::Resumed) => s.kept_writer.away(false),
+        Some(LifecycleEvent::LowMemory) => s.kept_writer.let_go(),
+        _ => {}
+    }
+    Update::DoNothing
+}
+
 /// The window is up: the pumps start (the iroh link, the room's polls, the chat rooms), this
 /// device's identity is loaded, and what the command line asked for starts once it is.
 pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    info.set_lifecycle_handler(data.clone(), on_lifecycle);
     // azlin-appkit's `--shot <png>`: the window as a PNG after its settle time, then the process
     // ends (`AzMeet --screen waiting --test-pattern --shot waiting.png`).
     if let Some(kit_ref) = data.downcast_ref::<MeetState>().map(|s| s.kit.clone()) {

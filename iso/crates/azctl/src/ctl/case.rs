@@ -10,7 +10,7 @@ use azinit::util::human_bytes;
 use azlin_proto::args;
 use azlin_proto::fill::{Fill, Hours, COMPLETE};
 use azlin_proto::rowsig;
-use azlin_proto::units::{UnixSecs, WorkerClock};
+use azlin_proto::units::{ByteSize, NodeClock, UnixSecs, WorkerClock};
 use azlin_token::ending::{self, Order, Refused, Settled};
 use serde::Serialize;
 
@@ -20,7 +20,6 @@ use super::payments::{dashboard_url, money, EventBrief};
 
 /// What `--account` takes when nobody can say where the months of an order are.
 pub const NOBODY: &str = "none";
-const DAY: i64 = 86_400;
 /// The days of bytes the text shows.
 const SHOWN: usize = 31;
 
@@ -28,7 +27,7 @@ const SHOWN: usize = 31;
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DayBytes {
     pub day: String,
-    pub bytes: u64,
+    pub bytes: ByteSize,
 }
 
 /// The account: one drive.
@@ -78,12 +77,17 @@ pub struct CaseDoc {
     pub commands: Vec<String>,
 }
 
+/// The day `t` is in, counted from 1970.
+fn day_of(t: i64) -> i64 {
+    t.div_euclid(86_400)
+}
+
 fn ymd(t: i64) -> String {
     azlin_proto::time::ymd(t)
 }
 
-fn hour(t: i64) -> String {
-    azlin_proto::time::rfc3339(t)
+fn hour(t: UnixSecs<NodeClock>) -> String {
+    azlin_proto::time::rfc3339(t.get())
 }
 
 /// The drive whose account key is `key`. The key has to be of a device that bought the drive or picked it up, and that was
@@ -128,12 +132,19 @@ pub async fn find(ctl: &Ctl, key: &str) -> anyhow::Result<String> {
 /// What the leaders saw in the bucket of `drive`. A row that does not open is left out, which makes its hours unknown, and
 /// one that names an hour after the database took it is of a node whose clock runs ahead: it says nothing.
 pub(crate) async fn fill_of(ctl: &Ctl, drive: &str) -> anyhow::Result<Fill> {
-    let sql = "select b.name, b.block_id, k.name as block from drives d join buckets b on b.name = d.bucket join blocks k on k.id = b.block_id where d.id = ?";
-    let rows = ctl.client.query(sql, args![drive]).await?;
-    let Some(r) = rows.first() else {
+    // the drive in the accounts, then its bucket in the control database: no statement reads two databases
+    let books = books(ctl);
+    let sql = "select bucket from drives where id = ?";
+    let rows = books.accounts.query(sql, args![drive]).await?;
+    let Some(bucket) = rows.first().map(|r| r.str("bucket")) else {
         return Ok(Fill::default());
     };
-    let (bucket, block) = (r.str("name"), r.i64("block_id"));
+    let sql =
+        "select b.block_id from buckets b join blocks k on k.id = b.block_id where b.name = ?";
+    let rows = books.ctl.query(sql, args![bucket.clone()]).await?;
+    let Some(block) = rows.first().map(|r| r.i64("block_id")) else {
+        return Ok(Fill::default());
+    };
     let looks = ctl
         .client
         .query(
@@ -157,14 +168,15 @@ pub(crate) async fn fill_of(ctl: &Ctl, drive: &str) -> anyhow::Result<Fill> {
             .and_then(|key| key.unseal_b64(&r.str("sealed")).ok())
             .and_then(|text| String::from_utf8(text).ok()?.parse::<u64>().ok());
         match read {
-            Some(n) => bytes.push((r.i64("at"), n)),
-            None => shut.push(r.i64("at").div_euclid(DAY)),
+            Some(n) => bytes.push((UnixSecs::new(r.i64("at")), n)),
+            None => shut.push(day_of(r.i64("at"))),
         }
     }
     let looks = looks
         .iter()
         .map(|r| r.i64("at"))
-        .filter(|at| !shut.contains(&at.div_euclid(DAY)));
+        .filter(|at| !shut.contains(&day_of(*at)))
+        .map(UnixSecs::new);
     let fill = Fill::new(looks.collect::<Vec<_>>(), bytes);
     // the leader's hourly rows of the whole block: a look that found nothing new leaves none of its own
     let beat = ctl
@@ -175,7 +187,7 @@ pub(crate) async fn fill_of(ctl: &Ctl, drive: &str) -> anyhow::Result<Fill> {
         )
         .await?;
     Ok(match beat.first().and_then(|r| r.opt_i64("at")) {
-        Some(at) => fill.looked(at),
+        Some(at) => fill.looked(UnixSecs::new(at)),
         None => fill,
     })
 }
@@ -195,7 +207,7 @@ pub(crate) async fn clock(ctl: &Ctl) -> anyhow::Result<UnixSecs<WorkerClock>> {
     Ok(UnixSecs::new(ctl.db_now().await?.get()))
 }
 
-async fn account(ctl: &Ctl, drive: &str, now: i64) -> anyhow::Result<Account> {
+async fn account(ctl: &Ctl, drive: &str, now: UnixSecs<WorkerClock>) -> anyhow::Result<Account> {
     let sql = "select tier, status, created_at, period_until from drives where id = ?";
     let rows = ctl.client.query(sql, args![drive]).await?;
     let r = rows
@@ -203,7 +215,7 @@ async fn account(ctl: &Ctl, drive: &str, now: i64) -> anyhow::Result<Account> {
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no drive {drive}")))?;
     let fill = fill_of(ctl, drive).await?;
     let made = r.i64("created_at");
-    let Hours { held, unknown } = fill.hours(made, now);
+    let Hours { held, unknown } = fill.hours(UnixSecs::new(made), UnixSecs::new(now.get()));
     Ok(Account {
         drive: drive.to_string(),
         tier: r.str("tier"),
@@ -218,7 +230,7 @@ async fn account(ctl: &Ctl, drive: &str, now: i64) -> anyhow::Result<Account> {
             .days()
             .into_iter()
             .map(|(day, bytes)| DayBytes {
-                day: ymd(day),
+                day: ymd(day.get()),
                 bytes,
             })
             .collect(),
@@ -382,14 +394,14 @@ pub(crate) fn steps(order: &str, drive: Option<&str>, s: &Settled) -> Vec<String
         "end order {order}: it gives no month any more, and a monthly plan is ended at its provider"
     )];
     out.push(match (drive, s.drive_until) {
-        (Some(d), Some(until)) if until <= azinit::util::now() => format!(
+        (Some(d), Some(until)) if until.get() <= azinit::util::now() => format!(
             "take {} paid hour(s) and what is left of a free month off drive {d}: it has no time left and is read-only from now on; nothing on it is erased",
             s.back_hours
         ),
         (Some(d), Some(until)) => format!(
             "take {} paid hour(s) and what is left of a free month off drive {d}: it is paid until {} then",
             s.back_hours,
-            ymd(until)
+            ymd(until.get())
         ),
         (Some(d), None) => format!("drive {d} stays as it is: it has no time that this order can give back"),
         (None, _) => "no drive is named: the months it gave count as used".to_string(),
@@ -400,7 +412,7 @@ pub(crate) fn steps(order: &str, drive: Option<&str>, s: &Settled) -> Vec<String
 /// `payments case`.
 pub async fn doc(ctl: &Ctl, key: &str, order: Option<&str>) -> anyhow::Result<CaseDoc> {
     let drive = find(ctl, key).await?;
-    let account = account(ctl, &drive, clock(ctl).await?.get()).await?;
+    let account = account(ctl, &drive, clock(ctl).await?).await?;
     let Some(id) = order.map(str::trim) else {
         return Ok(CaseDoc {
             account,
@@ -466,7 +478,7 @@ pub fn open_text(doc: &OpenDoc) -> String {
                     money(o.back_cents, &o.currency)
                 )
             };
-            format!("{}  {}  {state}\n", ymd(o.day * DAY), o.order)
+            format!("{}  {}  {state}\n", ymd(o.day * 86_400), o.order)
         })
         .collect()
 }
@@ -492,7 +504,7 @@ pub fn text(doc: &CaseDoc) -> String {
         ));
     }
     for d in a.days.iter().skip(a.days.len().saturating_sub(SHOWN)) {
-        out.push_str(&format!("  {}  {}\n", d.day, human_bytes(d.bytes)));
+        out.push_str(&format!("  {}  {}\n", d.day, human_bytes(d.bytes.get())));
     }
     let (Some(o), Some(s)) = (&doc.order, &doc.settled) else {
         return out;

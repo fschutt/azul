@@ -4,9 +4,12 @@
 //! The `...` of the File tab's location opens Info; the sidebar's "New or open" row and the
 //! location's "Documents" crumb open Open.
 
+use std::path::{Path, PathBuf};
+
 use azul::{
     callbacks::{ButtonOnClickCallbackType, RefAny},
     dom::Dom,
+    file::FilePath,
     str::String as AzString,
 };
 use azul_appkit::{
@@ -89,12 +92,21 @@ fn save_page(app: &RefAny, st: &AppState) -> Dom {
     page(vec![saved_line(doc), actions(vec![button(app, ids::SAVE, "azwriter-page-save", true, Command::Save)])])
 }
 
+/// A folder as a page names it: what lies in the home folder starts with `~`.
+fn folder_words(folder: &Path, home: Option<&Path>) -> String {
+    match home.filter(|home| home.components().count() > 1).and_then(|home| folder.strip_prefix(home).ok()) {
+        Some(inside) => Path::new("~").join(inside).display().to_string(),
+        None => folder.display().to_string(),
+    }
+}
+
 /// Export: a row for each format, into the exports folder the line under them names, and a Word file wherever the person wants it.
 fn export_page(app: &RefAny, st: &AppState) -> Dom {
     if st.doc().is_none() {
         return no_document(app);
     }
     let folder = azul_appkit::data::local_path(&st.data_root, &azul_appkit::data::app_key(storage::APP_FOLDER, "exports"));
+    let home = FilePath::get_home_dir().into_option().map(|dir| PathBuf::from(dir.inner.as_str()));
     page(vec![
         file_pages::rows(vec![
             command_row(app, ids::EXPORT_PDF, "picture_as_pdf", "azwriter-format-pdf", Command::ExportPdf),
@@ -102,7 +114,7 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
             command_row(app, ids::EXPORT_MD, "notes", "azwriter-format-markdown", Command::ExportMarkdown),
         ]),
         Dom::create_div().with_css("height: 12px; flex-shrink: 0;"),
-        line(&t_args("azwriter-exports-go-to", &[("folder", Arg::from(folder.display().to_string()))])),
+        line(&t_args("azwriter-exports-go-to", &[("folder", Arg::from(folder_words(&folder, home.as_deref())))])),
         actions(vec![button(app, ids::SAVE_COPY_DOCX, "azwriter-save-copy-word", false, Command::SaveCopyWord)]),
     ])
 }

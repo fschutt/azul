@@ -60,7 +60,7 @@ pub mod pki;
 mod now;
 mod wire;
 
-pub use now::{Came, Shake, Step};
+pub use now::{Came, Left, Shake, Step};
 pub use wire::Wire;
 
 use der::Facts;

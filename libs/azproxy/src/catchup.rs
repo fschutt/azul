@@ -169,6 +169,10 @@ pub enum What {
     Releases,
     /// The signed release of one site.
     Release { host: String },
+    /// The sites with a word of the owner about a pause, and when each was issued.
+    Pauses,
+    /// That word for one site, signed ([`crate::pause`]).
+    Pause { host: String },
     /// The deploy keys of a site and the tickets of their versions ([`crate::deploykey::share`]).
     Deploys { host: String },
     /// The package of one version of a deploy key, by its root.
@@ -183,6 +187,8 @@ impl What {
             What::Access { host } => format!("access|{host}"),
             What::Releases => "releases".to_string(),
             What::Release { host } => format!("release|{host}"),
+            What::Pauses => "pauses".to_string(),
+            What::Pause { host } => format!("pause|{host}"),
             What::Deploys { host } => format!("deploys|{host}"),
             What::Build { host, root } => format!("build|{host}|{root}"),
         }
@@ -208,6 +214,8 @@ pub fn question(path: &str) -> Option<Question> {
         ["access", host] if crate::store::valid_site_name(host) => What::Access { host: (*host).to_string() },
         ["releases"] => What::Releases,
         ["release", host] if crate::store::valid_site_name(host) => What::Release { host: (*host).to_string() },
+        ["pauses"] => What::Pauses,
+        ["pause", host] if crate::store::valid_site_name(host) => What::Pause { host: (*host).to_string() },
         ["deploys", host] if crate::store::valid_site_name(host) => What::Deploys { host: (*host).to_string() },
         ["build", host, root] if crate::store::valid_site_name(host) && unhex::<32>(root).is_some() => What::Build { host: (*host).to_string(), root: (*root).to_string() },
         _ => return None,
@@ -240,6 +248,11 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
         What::Releases => released::list_text(proxy, &asked.network).into_bytes(),
         // Only a release of the network that the question is about: a member of one network learns nothing of another one.
         What::Release { host } => match released::held(proxy.root(), host).filter(|release| release.network == asked.network).and_then(|_| released::held_text(proxy.root(), host)) {
+            Some(text) => text.into_bytes(),
+            None => return Some(http::plain(404, "not found", now)),
+        },
+        What::Pauses => crate::pause::list_text(proxy, &asked.network).into_bytes(),
+        What::Pause { host } => match crate::pause::held_text(proxy.root(), &asked.network, host) {
             Some(text) => text.into_bytes(),
             None => return Some(http::plain(404, "not found", now)),
         },
@@ -310,6 +323,8 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> Stri
         What::Access { host } => format!("access/{host}"),
         What::Releases => "releases".to_string(),
         What::Release { host } => format!("release/{host}"),
+        What::Pauses => "pauses".to_string(),
+        What::Pause { host } => format!("pause/{host}"),
         What::Deploys { host } => format!("deploys/{host}"),
         What::Build { host, root } => format!("build/{host}/{root}"),
     };
@@ -433,6 +448,7 @@ impl CatchUp<'_> {
                         }
                     }
                 }
+                lines.extend(self.pauses(&live, peer, address, &key.slot_secret, now));
                 lines.extend(self.releases(&live, peer, address, &key.slot_secret, &shut, since, now, &mut released));
                 let (told, shut) = (told.into_iter().map(str::to_string).collect(), shut.into_iter().map(str::to_string).collect());
                 heard.push(Heard { network, peer, address, told, shut });
@@ -500,6 +516,33 @@ impl CatchUp<'_> {
         }
         lines.extend(released::settle_all(self.store));
         lines.extend(released.iter().filter_map(|host| released::waits(self.store, host)));
+        lines
+    }
+
+    /// Asks a peer for the pauses it knows of, and takes those that were said after the ones held here.
+    fn pauses(&self, live: &Question, peer: &Member, address: IpAddr, secret: &[u8; azlin_sdt::suite::KEY_BYTES], now: u64) -> Vec<String> {
+        let of = |what: What| Question { network: live.network.clone(), key: live.key.clone(), what };
+        let Some(text) = self.ask(address, peer.port, &of(What::Pauses), secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS) else { return Vec::new() };
+        let (text, here, since) = (String::from_utf8_lossy(&text).to_string(), self.store.site_names(), Instant::now());
+        let mut lines = Vec::new();
+        let mut asked: Vec<&str> = Vec::new();
+        for (host, issued) in text.lines().take(released::MOST_RELEASES).filter_map(|line| line.split_once(' ')) {
+            let Ok(issued) = issued.parse::<u64>() else { continue };
+            let old = issued < released::marks(self.store.root(), host).take;
+            if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held(self.store.root(), &live.network, host).is_some_and(|held| held.issued >= issued) {
+                continue;
+            }
+            if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                break;
+            }
+            asked.push(host);
+            let Some(bytes) = self.ask(address, peer.port, &of(What::Pause { host: host.to_string() }), secret, crate::pause::MAX_BYTES as u64, proxylist::PEER_SECONDS) else { continue };
+            match String::from_utf8(bytes.to_vec()).map_err(|_| "it is not text".to_string()).and_then(|text| crate::pause::accept(self.store, &text, now).map_err(|failure| failure.message)) {
+                Ok(Some(pause)) => lines.push(format!("{}, heard from {}", crate::pause::line(&pause), peer.name)),
+                Ok(None) => {}
+                Err(why) => lines.push(format!("{host}: the pause that {} names is refused: {why}", peer.name)),
+            }
+        }
         lines
     }
 

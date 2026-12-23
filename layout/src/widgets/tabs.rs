@@ -1629,6 +1629,9 @@ pub(crate) struct IconPills {
     pub(crate) icons: Vec<String>,
     /// The width AND height of every pill, px.
     pub(crate) side: f32,
+    /// The room between two pills of the row, px: [`TOUCH_GAP`], less where the pills fit their lanes only so
+    /// ([`crate::widgets::tab_strip::TIGHT_GAP`]).
+    pub(crate) gap: f32,
     /// Each pill's left edge in the strip's coordinates, one per pill, when they stand lane by lane
     /// (the strip does not scroll); `None` for the plain row (which scrolls where it is longer
     /// than the window).
@@ -1641,6 +1644,15 @@ impl IconPills {
     #[must_use]
     pub(crate) fn scroll(pills: Option<&Self>) -> bool {
         pills.is_some_and(|p| p.positions.is_none())
+    }
+
+    /// How wide the leather fades at the start of the row over `pills`: [`LANE_FADE_PX`], and no wider than the room
+    /// before the first pill where the pills stand close together, or it dimmed the first one.
+    #[must_use]
+    pub(crate) fn fade_px(pills: Option<&Self>) -> f32 {
+        #[allow(clippy::cast_precision_loss)] // a few px
+        let usual = TOUCH_GAP as f32;
+        pills.filter(|p| p.gap < usual).map_or(LANE_FADE_PX, |p| p.gap)
     }
 }
 
@@ -1689,6 +1701,7 @@ pub(crate) fn resolve_icon_pills(
         return Some(IconPills {
             icons,
             side,
+            gap,
             positions: None,
         });
     }
@@ -1696,6 +1709,7 @@ pub(crate) fn resolve_icon_pills(
     Some(IconPills {
         icons,
         side: layout.pill_width,
+        gap: layout.gap,
         positions: layout.fits.then_some(layout.positions),
     })
 }
@@ -2634,19 +2648,12 @@ fn side_fade(from: ColorU, to: ColorU) -> StyleBackgroundContent {
 }
 
 /// The fades at the two ends of every lane of a touch row (the whole row without a band): the
-/// leather's colour, opaque at the lane's edge and clear [`LANE_FADE_PX`] in, over the pills and
+/// leather's colour, opaque at the lane's edge and clear `fade_px` in, over the pills and
 /// above the golden line. A pill that slides out of the lane (under a camera cover, off the
 /// window's edge) fades out instead of being cut, and with no more pills to scroll to nothing shows:
 /// the first and the last pill stand [`TOUCH_LEAD`] in. No "more" pill, no scrollbar.
-pub(crate) fn lane_fades(
-    band: Option<&crate::widgets::tab_strip::StatusBarBand>,
-    row: f32,
-    first_left_room: f32,
-) -> Vec<Dom> {
-    lane_fades_sized(LANE_FADE_PX, band, row, first_left_room, 0.0, true)
-}
-
-/// [`lane_fades`] with fades `fade_px` wide: the room the first pill keeps from the end of the row, and `last_right_room` px
+///
+/// `fade_px` ([`IconPills::fade_px`]): the room the first pill keeps from the end of the row, and `last_right_room` px
 /// kept free at the right end of a row without a band (a desktop's chevron stands there). They stop
 /// above the golden line at the lane's foot where `rule` says it runs there, and reach the foot where it does not.
 pub(crate) fn lane_fades_sized(
@@ -2786,6 +2793,7 @@ impl TabHeader {
         // icon: `TabLabels`).
         let chevron_px = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
         let icon_pills = resolve_icon_pills(self.labels, &names, &icon_names, band.as_ref(), chevron_px);
+        let gap_px = icon_pills.as_ref().map_or(gap_px, |pills| pills.gap);
         // Lane by lane (the pills fit: nothing scrolls) or in the plain row.
         let in_lanes = icon_pills.as_ref().and_then(|pills| pills.positions.clone());
         let lead = in_lanes
@@ -2939,7 +2947,8 @@ impl TabHeader {
         children.push(strip);
         // The pills fade out at the ends of the lanes (over the pills, under the covers).
         let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
-        children.extend(lane_fades(band.as_ref(), row, chevron_room));
+        let fade_px = IconPills::fade_px(icon_pills.as_ref());
+        children.extend(lane_fades_sized(fade_px, band.as_ref(), row, chevron_room, 0.0, true));
         // The window's one chevron at the first lane's left end, over the pills and their fade.
         if let Some(chevron) = chevron {
             let left = band
@@ -3116,12 +3125,14 @@ pub(crate) fn attach_flip_band(
 
 /// The header of a ribbon's strip in the status bar's band: `strip` (the scrolling row) in a box as tall as
 /// the band with the window's background, and a cover over each gap the cutouts leave. Its leather is flat
-/// and has no golden line: the ribbon's band under it is the same leather, and the one line closes the band.
+/// and has no golden line: the ribbon's band under it is the same leather, and the one line closes the band. `fade_px`
+/// is [`IconPills::fade_px`].
 pub(crate) fn touch_header(
     strip: Dom,
     band: &crate::widgets::tab_strip::StatusBarBand,
     theme: crate::widgets::themes::UiTheme,
     chevron: Option<Dom>,
+    fade_px: f32,
     scrolls: bool,
 ) -> Dom {
     let row = band.height.max(crate::widgets::tab_strip::TOUCH_ROW);
@@ -3133,8 +3144,8 @@ pub(crate) fn touch_header(
     children.push(strip);
     let chevron_room = if chevron.is_some() { crate::widgets::tab_content_toggle::toggle_px() } else { 0.0 };
     // a row that scrolls fades out wide at its end: the pill cut there is the hint that it goes on
-    let end_px = LANE_FADE_PX + end_fade_extra(scrolls);
-    children.extend(lane_fades_ends(LANE_FADE_PX, end_px, Some(band), row, chevron_room, 0.0, false));
+    let end_px = fade_px + end_fade_extra(scrolls);
+    children.extend(lane_fades_ends(fade_px, end_px, Some(band), row, chevron_room, 0.0, false));
     // The window's one chevron at the first lane's left end, over the pills and their fade.
     if let Some(chevron) = chevron {
         let left = band.lane_spans().first().map_or(0.0, |lane| lane.0);

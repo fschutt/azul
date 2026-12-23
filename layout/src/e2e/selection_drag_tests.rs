@@ -9,7 +9,7 @@ use azul_core::{
 };
 
 use super::{run_e2e_test_keeping_runner, CallbackChange, E2eTest, Runner};
-use crate::drag_autoscroll::autoscroll_anchor;
+use crate::drag_autoscroll::{autoscroll_anchor, extend_selection_on_tick};
 
 fn mouse(runner: &mut Runner, x: f32, y: f32, left_down: bool) {
     let mut state = runner.window_state.clone();
@@ -53,6 +53,31 @@ fn the_runner_latches_the_text_press_point_and_clears_it_on_release() {
     assert_eq!(runner.layout_window.text_selection_drag_anchor, None);
     assert!(!runner.layout_window.prev_left_down);
     assert!(!runner.layout_window.timers.contains_key(&DRAG_AUTOSCROLL_TIMER_ID));
+}
+
+/// The timer of the autoscroll runs for every drag. While AzWriter's column border was dragged, its ticks drew the
+/// caret of the document out to the pointer, and the text from the title to the table was selected.
+#[test]
+fn a_drag_that_selects_no_text_leaves_the_caret_where_it_is() {
+    let mut dom = Dom::create_body().with_child(
+        Dom::create_p_with_text("Selectable text in a paragraph").with_css(
+            "position: absolute; left: 0px; top: 0px; width: 300px; height: 40px; \
+             font-family: 'Azul Mock Mono'; font-size: 16px; user-select: text;",
+        ),
+    );
+    let (css, _) = azul_css::parser2::new_from_str("html, body { margin: 0; padding: 0; }");
+    let mut runner = Runner::new(400.0, 300.0, 96, false);
+    runner.layout(StyledDom::create(&mut dom, css), true);
+    // a click places the caret
+    mouse(&mut runner, 10.0, 10.0, false);
+    mouse(&mut runner, 10.0, 10.0, true);
+    mouse(&mut runner, 10.0, 10.0, false);
+
+    let pointer = CursorPosition::InWindow(LogicalPosition::new(150.0, 10.0));
+    let tick = |runner: &mut Runner| extend_selection_on_tick(&mut runner.layout_window, &pointer, true);
+    assert!(!tick(&mut runner), "the press of this drag selects no text: a slider, the border of a column");
+    runner.layout_window.text_selection_drag_anchor = Some(LogicalPosition::new(10.0, 10.0));
+    assert!(tick(&mut runner), "the drag of a selection goes on");
 }
 
 #[test]

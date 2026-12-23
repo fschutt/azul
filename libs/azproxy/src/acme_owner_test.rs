@@ -742,6 +742,8 @@ mod ssh_flow {
         assert!(odd.contains("shop.other.test is in its certificate only on web1, web2; b.test is in its certificate only on web3; c.test") && odd.contains("--name \"shop.other.test\" --name \"b.test\" --name \"c.test\""), "{odd}");
         let typed = said(&Ask { names: vec!["a.test".to_string()], staging: true, directory: None, ..ask() }, std::slice::from_ref(&one), 2).unwrap();
         assert!(typed.contains("--network main --staging --accept-terms --name \"a.test\" --name \"shop.other.test\""), "{typed}");
+        let all = said(&Ask { email: Some("ann@example.test"), new_account: true, renew: true, ..ask() }, std::slice::from_ref(&one), 2).unwrap();
+        assert!(all.contains(" --email \"ann@example.test\" --new-account --renew --accept-terms --name"), "what was typed is in the command: {all}");
         // The word of one server about the proof is said as its word, before a token goes to it.
         let (_dir, home, ssh) = setup(vec![looked(""), looked("azproxy-acme 1\ndirectory https://ca.test/directory\ncontact -\nterms -\nchallenge dns-01\n"), output(47, "", "AZ-ERROR=no-dns-token\n"), output(0, &facts("x", "on", "80", "ours"), "")]);
         let mut err = Vec::new();

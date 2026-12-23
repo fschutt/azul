@@ -13,6 +13,7 @@
 
 pub mod ahead;
 pub mod judge;
+pub mod rows;
 pub mod written;
 
 use std::{
@@ -24,12 +25,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::sqlgate::resultcache::Tables;
+use crate::sqlgate::{
+    resultcache::Tables,
+    tokens::{placed, Token},
+};
 
-/// How old an answer may be at most while the database answers.
-pub const LONGEST: Duration = Duration::from_secs(300);
-/// An answer of this age is asked again in the background, before it is too old to be given.
-const EARLY: Duration = Duration::from_secs(240);
+/// How old an answer may be at most while the database answers and nobody looks for writes that went past every proxy.
+const LONGEST: Duration = Duration::from_secs(300);
+/// The same where every answer is asked again in turn, so that a change of somebody else is seen after this time at most.
+const LONGEST_IN_TURN: Duration = Duration::from_secs(600);
+/// The same where only the apps of the network write: each write is known, and this is for what nobody thought of.
+const LONGEST_OURS: Duration = Duration::from_secs(86_400);
+/// How long after an answer that changed by itself the word of another server may come, that it was an app that wrote.
+const WORD_TIME: Duration = Duration::from_secs(5);
 /// The most bytes of one answer, and of all of a site.
 pub const MOST_ANSWER: usize = 1024 * 1024;
 const MOST_SITE: u64 = 64 * 1024 * 1024;
@@ -42,6 +50,8 @@ const SEEN: usize = 16 * 1024;
 /// written every second, and nearly every answer is the same after it: without an end the background would ask more than the pages do.
 /// The second one is soon too, for a write is told before and after it, and the first asking may fall in between.
 static PAUSES: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(10), Duration::from_secs(60)];
+/// How soon an answer that got none is asked for in its turn again.
+const TURN_PAUSE: Duration = Duration::from_secs(60);
 /// A wait for an answer that is asked again right now.
 const MOST_WAIT: Duration = Duration::from_secs(2);
 /// The most tables that are told to the other servers by their names.
@@ -89,10 +99,49 @@ impl Said {
     }
 }
 
+/// What is kept for a question.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The answer, and nothing that it shows has changed.
+    Kept(Said),
+    /// Nothing.
+    Missing,
+    /// An answer that a write has made old since.
+    Written,
+    /// An answer that nobody vouches for any more, because of its age.
+    TooOld,
+}
+
+/// What came of asking a kept answer again.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Again {
+    Said(Said),
+    /// The database answered with something that is not kept: an error of the statement, or more than is kept.
+    NotToKeep,
+    /// The database did not answer, or was not asked because it did not answer the question before.
+    NoAnswer,
+}
+
+/// What an answer that was asked again did to the kept one.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Same,
+    Another,
+    /// There is none any more: it went meanwhile, or the question is not one to keep now.
+    Gone,
+    /// The kept one stays as it was, and as old: nothing came, or something from before it.
+    Left,
+}
+
 struct Entry {
     question: Arc<Question>,
     said: Said,
     tables: Vec<Arc<str>>,
+    /// The only rows it is about, when its conditions say them.
+    rows: Option<rows::Rows>,
     /// The moment before it was asked, on the clock of [`written::Written`].
     tick: u64,
     at: Instant,
@@ -104,6 +153,41 @@ struct Entry {
     /// It is asked again now, since this tick.
     asking: Option<u64>,
     last_round: Option<Instant>,
+    /// It was another one though nobody wrote its tables: by a write of somebody else, or because it is one that changes by itself. From then on it
+    /// goes by its age.
+    is_odd: bool,
+}
+
+/// How writes that go past every proxy are noticed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watched {
+    /// Nobody has looked yet: everything goes by its age.
+    NotYet,
+    /// Every answer is asked again in turn while the site has visitors.
+    InTurn,
+    /// That too, and the database says when a table was written ([`crate::relay::watch`]): most writes are seen within half a minute.
+    Told,
+    /// There are none: the owner says that only the apps of the network write.
+    Ours,
+}
+
+impl Watched {
+    /// How old an answer may be.
+    fn longest(self) -> Duration {
+        match self {
+            Watched::NotYet => LONGEST,
+            Watched::InTurn | Watched::Told => LONGEST_IN_TURN,
+            Watched::Ours => LONGEST_OURS,
+        }
+    }
+
+    /// Whether every answer is asked again in turn.
+    fn is_in_turn(self) -> bool {
+        match self {
+            Watched::InTurn | Watched::Told => true,
+            Watched::NotYet | Watched::Ours => false,
+        }
+    }
 }
 
 impl Entry {
@@ -117,13 +201,23 @@ impl Entry {
     }
 }
 
-/// What stands behind the names of the tables.
+/// What the database has, and what stands behind the names of its tables.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Behind {
+    /// The name of the database.
+    pub database: String,
+    /// Every table and view, in small letters.
+    pub tables: HashSet<String>,
     /// Views: what they read is not known here.
     pub views: HashSet<String>,
     /// A write to one of these writes others too.
     pub more: HashSet<String>,
+    /// Tables with a column that the database computes: which rows a write leaves is not in its text.
+    pub computed: HashSet<String>,
+    /// The columns of the keys whose value a table has once only, and whether a row that names none gets one that others may have too.
+    pub unique: HashMap<String, HashMap<String, bool>>,
+    /// What the columns of a table take. One that is not here may make another value of any.
+    pub rooms: HashMap<String, HashMap<String, rows::Room>>,
 }
 
 #[derive(Default)]
@@ -137,6 +231,8 @@ struct Inner {
     halved: Option<Instant>,
     /// Which tables were written since the other servers heard of it; `None` for all of them.
     untold: Option<BTreeSet<String>>,
+    /// Answers that changed by themselves: the tick of the one before, and when it was seen.
+    doubts: Vec<(Key, u64, Instant)>,
 }
 
 /// What the answers of a site did.
@@ -175,6 +271,13 @@ pub struct Answers {
     most: usize,
     /// The database does not answer.
     down: AtomicBool,
+    /// A [`Watched`].
+    watched: RwLock<Watched>,
+    /// When something was written last that a page may show, as far as anybody here knows, in milliseconds since `started`; and the same without the ends of
+    /// transactions.
+    last_write_ms: AtomicU64,
+    last_statement_ms: AtomicU64,
+    visited: AtomicBool,
     /// How many questions of pages got no answer.
     missed: AtomicU64,
     given: AtomicU64,
@@ -189,6 +292,25 @@ pub struct Answers {
 pub fn ends_silently(sql: &str) -> bool {
     let start: String = sql.trim_start().chars().take(200).collect::<String>().to_ascii_uppercase();
     start.starts_with("SET") && start.contains("AUTOCOMMIT")
+}
+
+/// Every word of a text that may be the name of a table, in small letters, and whether it stands behind a dot. A text in double quotes is a name for a
+/// session that says so.
+fn names_in(text: &str) -> Vec<(String, bool)> {
+    let tokens = placed(text, judge::USUAL);
+    let mut out = Vec::new();
+    for (at, (token, range)) in tokens.iter().enumerate() {
+        let name = match token {
+            Token::Word { text, .. } => text.to_lowercase(),
+            Token::Value => match text.get(range.clone()).and_then(|part| part.strip_prefix('"')?.strip_suffix('"')) {
+                Some(name) if name.len() <= 256 => name.to_lowercase(),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        out.push((name, at > 0 && tokens[at - 1].0 == Token::Dot));
+    }
+    out
 }
 
 /// The bytes of memory that the server has; 1 GB where it does not say.
@@ -209,7 +331,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), missed: AtomicU64::new(0),
+            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), watched: RwLock::new(Watched::NotYet), last_write_ms: AtomicU64::new(0), last_statement_ms: AtomicU64::new(0), visited: AtomicBool::new(true), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -222,44 +344,127 @@ impl Answers {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX).saturating_add(1)
     }
 
-    fn is_good(&self, entry: &Entry, now: Instant) -> bool {
-        self.written.last(&entry.tables) <= entry.tick && now.duration_since(entry.at) < LONGEST
+    /// Whether something was written after `tick` that the answer may show.
+    fn is_written(&self, entry: &Entry, tick: u64) -> bool {
+        self.written.is_newer(&entry.tables, tick, entry.rows.as_ref())
     }
 
-    /// The answer for `key`, when it is good. One that is asked again at this moment is waited for.
+    fn longest(&self, entry: &Entry) -> Duration {
+        if entry.is_odd { LONGEST } else { self.watched().longest() }
+    }
+
+    fn watched(&self) -> Watched {
+        *self.watched.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[must_use]
-    pub fn get(&self, key: &Key) -> Option<Said> {
+    pub fn is_only_ours(&self) -> bool {
+        self.watched() == Watched::Ours
+    }
+
+    pub fn set_watched(&self, watched: Watched) {
+        *self.watched.write().unwrap_or_else(PoisonError::into_inner) = watched;
+    }
+
+    /// How long ago something was written that a page may show, by an app or a visitor of any server of the network; what was written before this start of the proxy counts as
+    /// written at its start.
+    #[must_use]
+    pub fn quiet_for(&self) -> Duration {
+        self.started.elapsed().saturating_sub(Duration::from_millis(self.last_write_ms.load(Ordering::SeqCst)))
+    }
+
+    fn note_write(&self) {
+        self.last_write_ms.fetch_max(self.ms(), Ordering::SeqCst);
+    }
+
+    /// Whether somebody looked at a page of the site in the last minutes: only then the database is asked for the sake of time. Who comes after a quiet
+    /// time finds the page as it was, and has all of it asked again.
+    pub fn set_visited(&self, visited: bool) {
+        self.visited.store(visited, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn is_visited(&self) -> bool {
+        self.visited.load(Ordering::Relaxed)
+    }
+
+    /// The new answer to a question of [`Answers::take_old`]. One that changed though nobody wrote its tables is remembered for
+    /// [`Answers::is_foreign`].
+    pub fn came_again(&self, key: &Key, tick: u64, again: Again) {
+        let before = self.lock().entries.get(key).filter(|entry| !entry.is_odd && !entry.tables.is_empty()).map(|entry| entry.tick);
+        match (self.came(key, tick, again), before) {
+            (Turn::Another, Some(before)) => {
+                let mut inner = self.lock();
+                if inner.doubts.len() < MOST_UNTOLD {
+                    inner.doubts.push((*key, before, Instant::now()));
+                }
+            }
+            (Turn::Another, None) | (Turn::Same | Turn::Gone | Turn::Left, _) => {}
+        }
+    }
+
+    /// Whether an answer changed by itself and no server has said since that an app wrote: somebody writes past every proxy.
+    #[must_use]
+    pub fn is_foreign(&self) -> bool {
+        self.is_foreign_after(WORD_TIME)
+    }
+
+    fn is_foreign_after(&self, wait: Duration) -> bool {
+        let mut inner = self.lock();
+        let ripe: Vec<(Key, u64, Instant)> = inner.doubts.extract_if(.., |(_, _, at)| at.elapsed() >= wait).collect();
+        let mut found = false;
+        for (key, before, _) in ripe {
+            if let Some(entry) = inner.entries.get_mut(&key) {
+                if !self.written.is_newer(&entry.tables, before, entry.rows.as_ref()) {
+                    (entry.is_odd, found) = (true, true);
+                }
+            }
+        }
+        found
+    }
+
+    /// What is kept for `key`. An answer that is asked again at this moment is waited for.
+    pub fn get(&self, key: &Key) -> Found {
         self.asked.fetch_add(1, Ordering::Relaxed);
         let mut inner = self.lock();
         let mut until: Option<Instant> = None;
         loop {
             let now = Instant::now();
-            let entry = inner.entries.get_mut(key)?;
+            let Some(entry) = inner.entries.get_mut(key) else { return Found::Missing };
             if until.is_none() {
                 (entry.asked, entry.rounds) = (entry.asked.saturating_add(1), 0);
             }
-            if self.is_good(entry, now) {
+            let bad = if self.is_written(entry, entry.tick) {
+                Found::Written
+            } else if now.duration_since(entry.at) >= self.longest(entry) {
+                Found::TooOld
+            } else {
                 let said = entry.said.clone();
                 drop(inner);
                 self.given.fetch_add(1, Ordering::Relaxed);
-                return Some(said);
-            }
+                return Found::Kept(said);
+            };
             // The one that is on its way was asked after the last write: it is the answer that this one would get too.
-            entry.asking.filter(|tick| self.written.last(&entry.tables) <= *tick)?;
+            if entry.asking.is_none_or(|tick| self.is_written(entry, tick)) {
+                return bad;
+            }
             let end = *until.get_or_insert(now + (entry.took * 2 + Duration::from_millis(100)).min(MOST_WAIT));
-            let left = end.checked_duration_since(now).filter(|left| !left.is_zero())?;
+            let Some(left) = end.checked_duration_since(now).filter(|left| !left.is_zero()) else { return bad };
             inner = self.turned.wait_timeout(inner, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
-    /// The answer for `key`, whatever its age: for the time in which the database does not answer. None that a write made old, here or on
+    /// What is kept for `key`, whatever its age: for the time in which the database does not answer. None that a write made old, here or on
     /// another server: it may show what was deleted. What visitors look at is asked again right after a write, so it is there.
-    #[must_use]
-    pub fn get_any(&self, key: &Key) -> Option<Said> {
+    pub fn get_any(&self, key: &Key) -> Found {
         self.asked.fetch_add(1, Ordering::Relaxed);
-        let said = self.lock().entries.get(key).filter(|entry| self.written.last(&entry.tables) <= entry.tick).map(|entry| entry.said.clone())?;
+        let inner = self.lock();
+        let Some(entry) = inner.entries.get(key) else { return Found::Missing };
+        if self.is_written(entry, entry.tick) {
+            return Found::Written;
+        }
         self.given.fetch_add(1, Ordering::Relaxed);
-        Some(said)
+        Found::Kept(entry.said.clone())
     }
 
     /// Whether the database does not answer.
@@ -286,6 +491,50 @@ impl Answers {
         self.missed.load(Ordering::SeqCst)
     }
 
+    /// The tables that a question reads, of which `read` were found in their places. A question reads no table whose name does not stand in it, so every
+    /// name in it that is one of a table counts, wherever it stands and in whatever quotes: that is one too many now and then, and none too few. What a
+    /// view or a function reads is not in the text; those are not kept ([`Answers::may_keep`], [`judge`]). `None` when a name is no table of this
+    /// database: it was made a moment ago, or belongs to another one.
+    pub(crate) fn tables_read(&self, text: &str, read: &[String]) -> Option<Vec<String>> {
+        let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(behind) = behind.as_ref() else { return Some(read.to_vec()) };
+        if !read.iter().all(|name| behind.tables.contains(name)) {
+            self.look.store(true, Ordering::SeqCst);
+            return None;
+        }
+        let words = names_in(text);
+        // `other.posts`: a table of the same name in another database.
+        let is_elsewhere = words.windows(2).any(|pair| {
+            let [(before, _), (name, is_part)] = pair else { return false };
+            *is_part && read.contains(name) && *before != behind.database.to_lowercase() && !behind.tables.contains(before)
+        });
+        (!is_elsewhere).then(|| {
+            let mut all: BTreeSet<String> = words.into_iter().map(|(name, _)| name).filter(|name| behind.tables.contains(name)).collect();
+            all.extend(read.iter().cloned());
+            all.into_iter().collect()
+        })
+    }
+
+    /// The tables that a statement writes, of which `written` were found in their places: every other one whose name stands in it counts too.
+    pub(crate) fn tables_written(&self, text: &str, written: Tables) -> Tables {
+        let Tables::Known(written) = written else { return written };
+        let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+        let mut all: BTreeSet<String> = written.into_iter().collect();
+        if let Some(behind) = behind.as_ref() {
+            all.extend(names_in(text).into_iter().map(|(name, _)| name).filter(|name| behind.tables.contains(name)));
+        }
+        Tables::Known(all.into_iter().collect())
+    }
+
+    /// The one table and the rows of it that a write touches, when it says so and nothing stands behind the table.
+    fn rows_written(&self, text: &str, tables: &Tables) -> Option<(String, rows::Rows)> {
+        let Tables::Known(names) = tables else { return None };
+        let [name] = names.as_slice() else { return None };
+        let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);
+        let behind = behind.as_ref().filter(|behind| behind.tables.contains(name) && !behind.views.contains(name) && !behind.more.contains(name) && !behind.computed.contains(name))?;
+        Some((name.clone(), rows::written(text, behind.unique.get(name))?.that_fit(behind.rooms.get(name)?)?))
+    }
+
     /// Whether an answer over these tables may be kept.
     #[must_use]
     pub fn may_keep(&self, tables: &[String]) -> bool {
@@ -300,14 +549,15 @@ impl Answers {
         }
         let mut inner = self.lock();
         let now = Instant::now();
-        let before = inner.entries.get(&key).map(|entry| (entry.tick, entry.asked, entry.asking, entry.last_round));
+        let before = inner.entries.get(&key).map(|entry| (entry.tick, entry.asked, entry.asking, entry.last_round, entry.is_odd));
         match before {
             Some((have, ..)) if have > tick => return,
             None if !self.is_second_time(&mut inner, &key) => return,
             _ => {}
         }
-        let (_, asked, asking, last_round) = before.unwrap_or((0, 2, None, None));
-        let entry = Entry { question: Arc::new(question), said, tables: tables.iter().map(|name| Arc::from(name.as_str())).collect(), tick, at: now, took, asked, rounds: 0, asking, last_round };
+        let (_, asked, asking, last_round, is_odd) = before.unwrap_or((0, 2, None, None, false));
+        let rows = if tables.len() == 1 { rows::read(&question.text) } else { None };
+        let entry = Entry { question: Arc::new(question), said, rows, tables: tables.iter().map(|name| Arc::from(name.as_str())).collect(), tick, at: now, took, asked, rounds: 0, asking, last_round, is_odd };
         inner.bytes += entry.size();
         if let Some(old) = inner.entries.insert(key, entry) {
             inner.bytes = inner.bytes.saturating_sub(old.size());
@@ -371,10 +621,22 @@ impl Answers {
 
     /// The app or a visitor of this server runs this statement, or ran it. It is told before and after.
     pub fn ran(&self, sql: &str) {
-        use crate::kept::marks::{effect, Effect};
+        use crate::kept::marks::{effect, shows, Effect};
         match effect(sql) {
             Effect::Writes(tables) => {
-                self.wrote(&tables);
+                if shows(sql) {
+                    self.note_write();
+                    self.last_statement_ms.fetch_max(self.ms(), Ordering::SeqCst);
+                }
+                let tables = self.tables_written(sql, tables);
+                match self.rows_written(sql, &tables) {
+                    Some((table, rows)) if !self.is_down() => {
+                        self.written.write_rows(&table, &rows, self.ms());
+                        self.turned.notify_all();
+                        self.note_untold(Some(&[table]));
+                    }
+                    _ => self.counts_as_written(&tables),
+                }
                 // Not a write of rows: the tables, views or triggers themselves.
                 if tables == Tables::Unknown {
                     self.look.store(true, Ordering::SeqCst);
@@ -383,6 +645,11 @@ impl Answers {
             // `SET autocommit = 1` ends a transaction as `COMMIT` does.
             effect if effect == Effect::Commits || (effect == Effect::Nothing && ends_silently(sql)) => {
                 let names = self.written.commits(self.ms());
+                // Every page may end with one: it shows something only when a write came before it.
+                let last = self.last_statement_ms.load(Ordering::SeqCst);
+                if last > 0 && self.ms().saturating_sub(last) <= written::TRANSACTION_MS {
+                    self.note_write();
+                }
                 self.note_untold(names.map(|names| names.iter().map(|name| name.to_string()).collect::<Vec<_>>()).as_deref());
                 self.turned.notify_all();
             }
@@ -394,12 +661,18 @@ impl Answers {
     /// the visitors ([`Answers::get_any`]); the other servers hear of it all the same, for it may be back already. Then everything here is
     /// asked again ([`Answers::set_down`]).
     pub fn wrote(&self, tables: &Tables) {
+        self.note_write();
+        self.counts_as_written(tables);
+    }
+
+    fn counts_as_written(&self, tables: &Tables) {
         let names = if self.is_down() { self.counted(tables) } else { self.mark(tables, self.ms()) };
         self.note_untold(names.as_deref());
     }
 
     /// Another server says that these tables were written, and everybody sees it already.
     pub fn heard(&self, tables: &Tables) {
+        self.note_write();
         self.mark(tables, 0);
         // It may be a change of the tables themselves.
         if *tables == Tables::Unknown {
@@ -480,11 +753,18 @@ impl Answers {
         let mut inner = self.lock();
         let now = Instant::now();
         let tick = self.written.now();
+        let is_visited = self.is_visited();
+        let in_turn = self.watched().is_in_turn();
         let mut old: Vec<(f64, Key)> = inner
             .entries
             .iter()
             .filter(|(_, entry)| {
-                let is_old = !self.is_good(entry, now) || (now.duration_since(entry.at) > EARLY && entry.rounds == 0);
+                let is_late = is_visited && now.duration_since(entry.at) > self.longest(entry) * 4 / 5;
+                let is_rested = entry.last_round.is_none_or(|at| now.duration_since(at) >= TURN_PAUSE);
+                if in_turn && is_late && is_rested && !entry.is_odd && entry.asking.is_none() && !self.is_written(entry, entry.tick) {
+                    return true;
+                }
+                let is_old = self.is_written(entry, entry.tick) || (is_late && entry.rounds == 0);
                 is_old && entry.asking.is_none() && PAUSES.get(entry.rounds as usize).is_some_and(|pause| entry.last_round.is_none_or(|at| now.duration_since(at) >= *pause))
             })
             .map(|(key, entry)| (entry.worth(), *key))
@@ -500,30 +780,43 @@ impl Answers {
             .collect()
     }
 
-    /// The answer that was asked again, `None` when there was none. `tick` is the moment before it was asked. Returns whether it is another one.
-    pub fn came(&self, key: &Key, tick: u64, said: Option<Said>) -> bool {
+    /// Takes what came of asking `key` again. `tick` is the moment before it was asked.
+    pub fn came(&self, key: &Key, tick: u64, again: Again) -> Turn {
         let mut inner = self.lock();
-        let mut is_new = false;
-        let mut grown = (0, 0);
-        if let Some(entry) = inner.entries.get_mut(key) {
-            entry.asking = None;
-            if let Some(said) = said.filter(|said| tick >= entry.tick && said.bytes() <= MOST_ANSWER) {
-                self.again.fetch_add(1, Ordering::Relaxed);
-                is_new = said != entry.said;
-                let before = entry.size();
-                if is_new {
-                    entry.said = said;
-                } else {
-                    self.same.fetch_add(1, Ordering::Relaxed);
-                }
-                (entry.tick, entry.at) = (tick, Instant::now());
-                grown = (entry.size(), before);
-            }
-        }
-        inner.bytes = (inner.bytes + grown.0).saturating_sub(grown.1);
+        let turn = self.take(&mut inner, key, tick, again);
         drop(inner);
         self.turned.notify_all();
-        is_new
+        turn
+    }
+
+    fn take(&self, inner: &mut Inner, key: &Key, tick: u64, again: Again) -> Turn {
+        let Some(entry) = inner.entries.get_mut(key) else { return Turn::Gone };
+        entry.asking = None;
+        let said = match again {
+            Again::NoAnswer => return Turn::Left,
+            // What the visitor asked meanwhile is newer.
+            Again::Said(_) | Again::NotToKeep if tick < entry.tick => return Turn::Left,
+            Again::Said(said) if said.bytes() <= MOST_ANSWER => said,
+            Again::Said(_) | Again::NotToKeep => {
+                let size = entry.size();
+                inner.entries.remove(key);
+                inner.bytes = inner.bytes.saturating_sub(size);
+                return Turn::Gone;
+            }
+        };
+        self.again.fetch_add(1, Ordering::Relaxed);
+        // The count is asked for every time, and the page may never have wanted it.
+        let is_new = said.rows != entry.said.rows || said.count.as_ref().zip(entry.said.count.as_ref()).is_some_and(|(now, before)| now != before);
+        let before = entry.size();
+        entry.said = said;
+        (entry.tick, entry.at) = (tick, Instant::now());
+        inner.bytes = (inner.bytes + entry.size()).saturating_sub(before);
+        if is_new {
+            Turn::Another
+        } else {
+            self.same.fetch_add(1, Ordering::Relaxed);
+            Turn::Same
+        }
     }
 
     #[must_use]

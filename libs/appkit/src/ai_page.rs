@@ -50,6 +50,9 @@ use crate::{
     ui::{set_value, Kit},
 };
 
+/// Lets go of the model an app keeps in memory ([`AiPanel::on_delete`]).
+pub type LetGo = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 /// What the download says of itself to the server.
 const USER_AGENT: &str = "AzlinModels/1";
 /// The folder of the shared models in the data root: `<data root>/models/`.
@@ -152,6 +155,8 @@ pub struct AiPanel {
     pub(crate) remote: RemoteForm,
     /// The app's keyrings, behind its gate: the page's key buttons use the person's one.
     pub(crate) keyrings: AppKeyrings,
+    /// Called before the files of a model are deleted: the app lets the model go that it keeps in memory.
+    let_go: Option<LetGo>,
 }
 
 impl AiPanel {
@@ -188,7 +193,17 @@ impl AiPanel {
             sample,
             remote: RemoteForm::new(initial_provider.as_deref()),
             keyrings,
+            let_go: None,
         })
+    }
+
+    /// `let_go` runs before the files of a model are deleted: the app that keeps a model in memory ([`azul_localai::keep`]) lets it go,
+    /// since Windows deletes no file that is open.
+    pub fn on_delete(panel: &RefAny, let_go: LetGo) {
+        let mut handle = panel.clone();
+        if let Some(mut p) = handle.downcast_mut::<AiPanel>() {
+            p.let_go = Some(let_go);
+        };
     }
 
     fn settings(&self) -> Settings {
@@ -508,6 +523,9 @@ extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Do::Page(page::Button::Delete) => {
             // Removing the files of one model is a few unlinks; no hashing, no waiting.
             if let Some(mut p) = handle.downcast_mut::<AiPanel>() {
+                if let Some(let_go) = p.let_go.as_ref() {
+                    let_go();
+                }
                 if let Err(e) = ModelStore::at(&p.store_root).delete(spec) {
                     p.notice = Some(Text::from(Phrase::new(e.key())));
                 }

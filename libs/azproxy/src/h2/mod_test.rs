@@ -31,6 +31,19 @@ fn get(path: &str) -> Vec<u8> {
     block(&[(":method", "GET"), (":scheme", "https"), (":path", path), (":authority", "blog.example")])
 }
 
+/// Takes everything that waits to be sent, as a client does that reads.
+fn taken(out: &mut Out) -> Vec<u8> {
+    let mut all = Vec::new();
+    while !out.is_empty() {
+        let mut parts = [std::io::IoSlice::new(&[]); out::MOST_PARTS];
+        let count = out.parts(&mut parts);
+        let now: Vec<u8> = parts[..count].iter().flat_map(|part| part.iter().copied()).collect();
+        out.sent(now.len());
+        all.extend(now);
+    }
+    all
+}
+
 impl Client {
     fn new() -> Client {
         let mut client = Client { talk: Connection::new(8_192), reader: Reader::default() };
@@ -49,7 +62,7 @@ impl Client {
             if self.talk.out().is_empty() {
                 break;
             }
-            bytes.append(self.talk.out());
+            bytes.extend(taken(self.talk.out()));
         }
         let (mut left, mut found) = (&bytes[..], Vec::new());
         while !left.is_empty() {
@@ -479,7 +492,7 @@ fn answers_of_the_same_urgency_take_turns_and_the_urgent_one_goes_first() {
     client.ask(7, &get("/picture"), true);
     client.talk.answer(7, &answer, Some(&page));
     client.talk.fill();
-    client.talk.out().clear();
+    taken(client.talk.out());
     let mut fields = get("/page");
     fields.extend(block(&[("priority", "u=0")]));
     client.ask(9, &fields, true);

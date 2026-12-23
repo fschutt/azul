@@ -48,6 +48,7 @@ struct SiteState {
     bytes: u64,
     changed: u64,
     pinned: bool,
+    paused: bool,
     memory_index_bytes: u64,
     memory_body_bytes: u64,
     app_cache_bytes: u64,
@@ -139,6 +140,7 @@ impl FakePages {
                         previews: page.previews.iter().filter_map(|p| version_number(&p.version).map(|v| (v, p.until))).collect(),
                         changed: world.now,
                         pinned: page.pin_in_memory,
+                        paused: page.is_paused(),
                         memory_index_bytes: 4_096,
                         memory_body_bytes: if page.pin_in_memory { 40_000 } else { 0 },
                         app_cache_bytes: 0,
@@ -231,6 +233,7 @@ fn proxy_site(proxy: &str, health: Health, site: Option<&SiteState>, now: u64) -
         bytes: site.bytes,
         changed: site.changed,
         pinned: site.pinned,
+        paused: site.paused,
         memory_index_bytes: site.memory_index_bytes,
         memory_body_bytes: site.memory_body_bytes,
         app_cache_bytes: site.app_cache_bytes,
@@ -475,6 +478,16 @@ impl PagesBackend for FakePages {
         let host = site.host.clone();
         world.fan_out(&site.network, |machine, _| {
             machine.sites.remove(&host);
+            Ok(())
+        })
+    }
+
+    fn pause_site(&self, site: &SitePlan, paused: bool) -> Result<Delivery, PagesError> {
+        let mut world = self.world();
+        world.start(format!("{} {} on {}", if paused { "pause" } else { "go on" }, site.host, site.network))?;
+        let host = site.host.clone();
+        world.fan_out(&site.network, |machine, _| {
+            machine.sites.get_mut(&host).ok_or_else(|| no_site(&host))?.paused = paused;
             Ok(())
         })
     }

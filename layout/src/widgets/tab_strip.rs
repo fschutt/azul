@@ -395,6 +395,12 @@ pub const ICON_PILL_MIN: f32 = 40.0;
 /// target; the target is a whole row tall): the pill is padded to it, the picture is not.
 pub const ICON_TARGET_MIN: f32 = 44.0;
 
+/// The room between two icon pills of a strip that fits no other way, and the room they keep from the
+/// ends of a lane then, in logical px: six tabs beside a chevron on a Pixel 8 stand whole, where with
+/// the wider room the row scrolled and two of the icons were cut in half. A pill of [`ICON_PILL_MIN`]
+/// with this room beside it is still a target of [`ICON_TARGET_MIN`].
+pub const TIGHT_GAP: f32 = 4.0;
+
 /// The most pills a strip is laid out for: a strip of more tabs than this is not a strip any
 /// finger can use, and the layout (positions, lane shares) is made for this many ([`IconPillLayout::capped`]).
 pub const MAX_STRIP_PILLS: usize = 256;
@@ -468,7 +474,8 @@ fn lane_shares(caps: &[usize], count: usize) -> Option<Vec<usize>> {
 /// `ceil(count / lanes)` in the first lane, the rest in the next (a lane that cannot take its
 /// share gives the rest to its nearest neighbour) - and each lane's pills stand in a group centred
 /// in the lane, so two lanes either side of a camera hole mirror each other. Where they cannot
-/// stand at [`ICON_PILL_MIN`] the layout says `fits: false` and is the plain row of minimum-width
+/// stand at [`ICON_PILL_MIN`] they are tried once more [`TIGHT_GAP`] apart and from the lane's ends;
+/// where that does not do either the layout says `fits: false` and is the plain row of minimum-width
 /// pills that scrolls.
 ///
 /// Counts above [`MAX_STRIP_PILLS`] are laid out as [`MAX_STRIP_PILLS`] (`capped`), and numbers
@@ -488,7 +495,7 @@ pub fn icon_pill_layout(lanes: &[(f32, f32)], count: usize, gap: f32) -> IconPil
         .copied()
         .filter(|&(left, right)| left.is_finite() && right.is_finite() && right > left)
         .collect();
-    let inset = |left: f32, right: f32| -> f32 { LANE_INSET.min(((right - left) / 2.0).max(0.0)) };
+    let inset = |left: f32, right: f32, wanted: f32| -> f32 { wanted.min(((right - left) / 2.0).max(0.0)) };
     let row = |first: f32| -> IconPillLayout {
         IconPillLayout {
             pill_width: ICON_PILL_MIN,
@@ -512,16 +519,14 @@ pub fn icon_pill_layout(lanes: &[(f32, f32)], count: usize, gap: f32) -> IconPil
     let Some(first) = lanes.first() else {
         return row(LANE_INSET);
     };
-    // The room of each lane for pills: the lane less the inset at both ends.
-    let rooms: Vec<f32> = lanes
-        .iter()
-        .map(|&(left, right)| (right - left) - 2.0 * inset(left, right))
-        .collect();
-    // The largest whole number of px first, down to the smallest.
+    // The largest whole number of px first, down to the smallest; then the same with the tight room.
     let steps = (ICON_PILL_MAX - ICON_PILL_MIN) as u32;
-    for step in 0..=steps {
+    let rounds = [(gap, LANE_INSET), (gap.min(TIGHT_GAP), TIGHT_GAP)];
+    for ((gap, ends), step) in rounds.into_iter().flat_map(|round| (0..=steps).map(move |step| (round, step))) {
         let width = ICON_PILL_MAX - step as f32;
-        let caps: Vec<usize> = rooms.iter().map(|&room| pills_in(room, width, gap)).collect();
+        // The room of each lane for pills: the lane less the inset at both ends.
+        let rooms = lanes.iter().map(|&(left, right)| (right - left) - 2.0 * inset(left, right, ends));
+        let caps: Vec<usize> = rooms.map(|room| pills_in(room, width, gap)).collect();
         if let Some(shares) = lane_shares(&caps, count) {
             let mut positions = Vec::with_capacity(count);
             for (&(left, right), &share) in lanes.iter().zip(&shares) {
@@ -541,7 +546,7 @@ pub fn icon_pill_layout(lanes: &[(f32, f32)], count: usize, gap: f32) -> IconPil
             };
         }
     }
-    row(first.0 + inset(first.0, first.1))
+    row(first.0 + inset(first.0, first.1, LANE_INSET))
 }
 
 /// The width of an icon pill in a view whose width is only ASKED about (a strip in no band: the

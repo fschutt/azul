@@ -46,7 +46,7 @@ fn a_page_starts_with_no_address_no_vm_no_link_and_no_version() {
     let page = ws.page(&id).expect("the page");
     assert_eq!((page.name.as_str(), page.file.as_str(), page.mode), ("Company site", "Site.sdt", PageMode::Proxy));
     assert!(page.address.is_empty() && page.vms.is_empty() && page.link.is_none());
-    assert!(page.versions.is_empty() && page.live.is_none() && page.follow_newest && !page.paused);
+    assert!(page.versions.is_empty() && page.live.is_none() && page.follow_newest);
     assert_eq!(page.added_on, TODAY);
     assert_eq!(ws.pages.rev, 1);
 }
@@ -391,19 +391,6 @@ fn a_share_link_is_replaced_by_the_next_and_taken_out() {
     assert!(ws.page(&id).is_some_and(|p| p.link.is_none()));
     ws.clear_page_link(&c, &id).expect("out again");
     assert_eq!(ws.pages.rev, rev + 1, "only the first one changed anything");
-}
-
-// ---- a pause of before ----
-
-#[test]
-fn a_page_that_was_paused_once_is_served_like_the_others() {
-    let (ws, _, id) = with_page(PageMode::Link);
-    let mut page = serde_json::to_value(ws.page(&id).expect("the page")).expect("json");
-    assert_eq!(page["paused"], false, "an older program reads the list");
-    page["paused"] = serde_json::json!(true);
-    assert!(!serde_json::from_value::<super::Page>(page.clone()).expect("a page").paused);
-    page.as_object_mut().expect("an object").remove("paused");
-    assert!(!serde_json::from_value::<super::Page>(page).expect("a page").paused);
 }
 
 // ---- versions ----

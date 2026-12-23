@@ -98,6 +98,7 @@ pub mod networks;
 pub mod numbers;
 pub mod orderer;
 pub mod outage;
+pub mod pause;
 pub mod package;
 pub mod packager;
 pub mod pagefile;
@@ -115,6 +116,7 @@ pub mod pull;
 pub mod push;
 pub mod random;
 pub mod records;
+pub mod refresh;
 pub mod relay;
 pub mod released;
 #[cfg(feature = "install")]
