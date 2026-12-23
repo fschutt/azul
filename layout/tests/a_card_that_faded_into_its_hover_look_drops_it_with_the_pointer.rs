@@ -62,6 +62,7 @@ fn look(lw: &LayoutWindow, card: NodeId) -> (ColorU, u32) {
     (top, (getters::get_opacity(styled, card, &state) * 10.0).round() as u32)
 }
 
+/// The pointer leaves after the fade, and in the middle of it: the new state declares no animation, so the card snaps.
 #[test]
 fn a_card_is_at_rest_again_when_the_pointer_has_left_it() {
     let (first, second) = (NodeId::new(1), NodeId::new(2));
@@ -70,6 +71,15 @@ fn a_card_is_at_rest_again_when_the_pointer_has_left_it() {
         assert_eq!(look(&lw, first), (AT_REST, 5), "harness: at rest");
         pointer(&mut lw, None, Some(first));
         assert!(!lw.css_transitions.is_empty(), "harness: the card fades");
+        for _ in 0..3 {
+            let _ = lw.tick_animations(0.02);
+        }
+        pointer(&mut lw, Some(first), next);
+        assert_eq!(look(&lw, first), (AT_REST, 5), "in the middle of the fade the pointer went to {next:?}");
+        assert!(lw.css_transitions.iter().all(|fade| fade.node != first), "its fade is over");
+
+        let mut lw = window();
+        pointer(&mut lw, None, Some(first));
         for _ in 0..12 {
             let _ = lw.tick_animations(0.02);
         }
