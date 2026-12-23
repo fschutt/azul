@@ -292,7 +292,8 @@ pub struct AbsInterior {
     pub padding: [i16; 4],
     /// See `margin`.
     pub border: [i16; 4],
-    /// `LayoutOutput::overflow_size.height` of that run: the content height
+    /// `LayoutOutput::overflow_size.height` of that run, and the horizontal
+    /// scrollbar's room under it (`horizontal_bar_at_the_foot`): the height
     /// an auto-height box takes its used height from (CSS 2.2 10.6.4).
     pub overflow_height: f32,
     /// Where the positioning pass put the box with that run, and from what
@@ -4874,6 +4875,36 @@ fn compute_scrollbar_info<T: ParsedFontTrait>(
     compute_scrollbar_info_core(ctx, dom_id, styled_node_state, content_size, container_size)
 }
 
+/// The room the horizontal scrollbar of `dom_id` takes at the foot of a box that is as tall as its content, in px.
+///
+/// The bar stands between the box's border and its padding (CSS 2.2 11.1.1), so a box of automatic height is that much
+/// taller than its content. It was not: the last lines lay under the bar, and a box with `overflow-x: auto` - which makes
+/// `overflow-y` compute to `auto` too - got a second bar for the px the first one covered. 0: nothing to scroll to at
+/// the side, or a bar that lies over the content and takes no room.
+pub(crate) fn horizontal_bar_at_the_foot<T: ParsedFontTrait>(
+    ctx: &LayoutContext<'_, T>,
+    dom_id: NodeId,
+    styled_node_state: &azul_core::styled_dom::StyledNodeState,
+    content_width: f32,
+    container_width: f32,
+) -> f32 {
+    if !matches!(
+        get_overflow_x(ctx.styled_dom, dom_id, styled_node_state),
+        MultiValue::Exact(LayoutOverflow::Scroll | LayoutOverflow::Auto)
+    ) {
+        return 0.0;
+    }
+    // The height is what is being asked for: nothing is too tall for it yet.
+    compute_scrollbar_info_core(
+        ctx,
+        dom_id,
+        styled_node_state,
+        LogicalSize::new(content_width, 0.0),
+        LogicalSize::new(container_width, f32::INFINITY),
+    )
+    .scrollbar_height
+}
+
 /// Checks if scrollbars changed compared to previous layout and if reflow is needed.
 ///
 /// Detects both addition AND removal of scrollbars. Oscillation (add → remove → add)
@@ -5994,6 +6025,16 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
             )
         });
 
+    let (is_container, is_root) = tree
+        .get(LayoutNodeId::new(node_index))
+        .map_or((false, false), |n| {
+            let container = matches!(
+                n.formatting_context,
+                FormattingContext::Flex | FormattingContext::Grid
+            );
+            (container, n.parent.is_none())
+        });
+
     if should_use_content_height(&css_height) || percentage_height_is_auto {
         let skip_expansion = scrolls_vertically
             && height_given_from_outside
@@ -6001,9 +6042,22 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
             && containing_block_size.height > 0.0;
 
         if !skip_expansion {
+            // A flex or grid container has taken the bar into its own size (`taffy_bridge`).
+            let bar = match dom_id {
+                Some(id) if !is_container && writing_mode == LayoutWritingMode::HorizontalTb => {
+                    horizontal_bar_at_the_foot(
+                        ctx,
+                        id,
+                        &styled_node_state,
+                        content_size.width,
+                        box_props.inner_size(final_used_size, writing_mode).width,
+                    )
+                }
+                _ => 0.0,
+            };
             final_used_size = apply_content_based_height(
                 final_used_size,
-                content_size,
+                LogicalSize::new(content_size.width, content_size.height + bar),
                 tree,
                 node_index,
                 writing_mode,
@@ -6056,6 +6110,19 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
             }
         }
     }
+
+    // The bars, and how far the box scrolls, are read off the extent of its content in the CONTENT box, as `layout_bfc`
+    // reports it. `layout_flex_grid` reports it in the padding box: a container in block flow with `padding: 10px;
+    // overflow: auto` got a bar for its own 20 px of padding, with nothing to scroll to. The root's extent is the
+    // viewport's (`viewport_scroll_extent`), its padding included.
+    let content_size = if is_container && !is_root {
+        LogicalSize::new(
+            (content_size.width - box_props.padding.left - box_props.padding.right).max(0.0),
+            (content_size.height - box_props.padding.top - box_props.padding.bottom).max(0.0),
+        )
+    } else {
+        content_size
+    };
 
     // Phase 3: Scrollbar handling
     // Anonymous boxes don't have scrollbars

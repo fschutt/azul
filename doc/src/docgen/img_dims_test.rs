@@ -361,3 +361,34 @@ fn every_html_page_below_the_root_is_sized_at_any_depth_and_no_other_file_is_tou
         assert_eq!(site.read(name), html, "{name}");
     }
 }
+
+#[test]
+fn a_picture_with_a_german_file_is_german_on_a_german_page_and_named_on_the_others() {
+    let site = Site::new();
+    fs::create_dir_all(site.root().join("de")).unwrap();
+    fs::write(site.root().join("images/a.de.png"), png_bytes(300, 200)).unwrap();
+    fs::write(site.root().join("images/b.png"), png_bytes(30, 20)).unwrap();
+    let html = "<img src=\"/images/a.png\" alt=\"x\"><img src=\"/images/b.png\" alt=\"y\">";
+    site.page("index.html", html);
+    site.page("de/index.html", html);
+    let report = annotate_tree(site.root()).unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(report.in_languages, 2);
+    let (english, german) = (site.read("index.html"), site.read("de/index.html"));
+    assert!(english.contains("<img src=\"/images/a.png\" alt=\"x\" data-src-de=\"/images/a.de.png\""), "{english}");
+    assert!(german.contains("<img src=\"/images/a.de.png\" alt=\"x\" width=\"300\""), "{german}");
+    for page in [&english, &german] {
+        assert!(page.contains("<img src=\"/images/b.png\" alt=\"y\" width=\"30\""), "no German file: the English picture stays: {page}");
+    }
+    annotate_tree(site.root()).unwrap();
+    assert_eq!((site.read("index.html"), site.read("de/index.html")), (english, german), "a second pass changes nothing");
+}
+
+#[test]
+fn a_german_picture_of_another_size_is_a_problem() {
+    let site = Site::new();
+    fs::write(site.root().join("images/a.de.png"), png_bytes(300, 201)).unwrap();
+    site.page("index.html", "<img src=\"/images/a.png\" alt=\"x\">");
+    let report = annotate_tree(site.root()).unwrap();
+    assert!(report.problems.iter().any(|p| p.contains("a.de.png is 300x201")), "{:?}", report.problems);
+}

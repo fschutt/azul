@@ -11,7 +11,7 @@ fn pane(width: u32) -> (Vec<bool>, f32) {
     let lw = body(&format!(
         "<div style=\"display: flex; flex-direction: column; width: 480px\">\
          <div style=\"display: flex; flex-direction: column; min-width: 0px\">\
-         <div id=\"mail\" style=\"overflow-x: auto; overflow-y: hidden; -azul-scrollbar-visibility: always\">\
+         <div id=\"mail\" style=\"overflow-x: auto; -azul-scrollbar-visibility: always\">\
          <div style=\"display: inline-block; min-width: 100%; box-sizing: border-box\"><div style=\"padding: 12px\">\
          <table width=\"{width}\"><tr><td>Plant bulbs before the first frost</td></tr></table>\
          </div></div></div></div></div>"

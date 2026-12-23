@@ -46,6 +46,7 @@ pub mod folders;
 pub mod head;
 pub mod jmap;
 pub mod jmap_submit;
+pub mod kept;
 pub mod mail_drive;
 pub mod mail_restore;
 pub mod managesieve;

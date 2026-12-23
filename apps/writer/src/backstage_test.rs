@@ -1,7 +1,5 @@
 //! The File pages inside the frame.
 
-use std::path::PathBuf;
-
 use super::*;
 use crate::app::Screen;
 
@@ -40,4 +38,15 @@ fn a_desktop_lists_the_seven_pages_in_order_with_the_settings_before_close() {
         let found = all[at..].iter().position(|t| t == name).unwrap_or_else(|| panic!("{name} missing or out of order: {all:?}"));
         at += found + 1;
     }
+}
+
+#[test]
+fn a_folder_in_the_home_folder_is_named_from_the_tilde() {
+    let home = Path::new("/home/alex");
+    let tilde = Path::new("~").join("Documents").join("Azlin").display().to_string();
+    assert_eq!(folder_words(Path::new("/home/alex/Documents/Azlin"), Some(home)), tilde);
+    assert_eq!(folder_words(Path::new("/srv/Azlin"), Some(home)), "/srv/Azlin");
+    assert_eq!(folder_words(Path::new("/home/alexa/Azlin"), Some(home)), "/home/alexa/Azlin", "another person's folder");
+    assert_eq!(folder_words(Path::new("/srv/Azlin"), Some(Path::new("/"))), "/srv/Azlin", "the root is nobody's home");
+    assert_eq!(folder_words(Path::new("/srv/Azlin"), None), "/srv/Azlin");
 }

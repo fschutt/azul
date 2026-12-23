@@ -91,3 +91,42 @@ fn a_box_of_no_width_shows_all_its_lines() {
         .sum();
     assert!(glyphs >= "Oneserverruns".len(), "{glyphs} glyphs are drawn");
 }
+
+/// A label that ends in an ellipsis where it has no room, in a row as wide as its content.
+const LABEL: &str = "flex-grow: 1; flex-shrink: 1; flex-basis: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis";
+
+fn labelled(around: &str) -> LayoutWindow {
+    body(&format!(
+        "<div style=\"display: flex; {around}\"><div id=\"row\" style=\"display: flex; flex-direction: row; gap: 8px\">\
+         <div style=\"width: 10px; height: 10px; flex-shrink: 0\"></div><div id=\"words\" style=\"{LABEL}\">{WORDS}</div>\
+         </div></div>"
+    ))
+}
+
+/// What a box does with content that does not fit says nothing about how wide the content is: a clipped label counts its
+/// words. It counted nothing, and the row showed the dot and an ellipsis.
+#[test]
+fn a_clipped_label_stands_whole_where_there_is_room() {
+    let free = free(WORDS).size;
+    for around in [
+        "flex-direction: column; align-items: flex-start; width: 600px",
+        "flex-direction: row; align-items: flex-start; width: 600px",
+        "flex-direction: row; justify-content: center; width: 600px",
+    ] {
+        let lw = labelled(around);
+        let (words, all) = (rect(&lw, "words").size, rect(&lw, "row").size);
+        assert!(near(words.width, free.width), "{around:?}: the label is {words:?}, its words {free:?}");
+        assert!(near(all.width, free.width + 18.0), "{around:?}: the row is {all:?}");
+    }
+}
+
+/// With less room the row takes what is left and the label gives way, on one line.
+#[test]
+fn a_clipped_label_gives_way_where_there_is_less_room() {
+    let free = free(WORDS).size;
+    let left = (free.width * 0.7).round();
+    let lw = labelled(&format!("flex-direction: column; align-items: flex-start; width: {left}px"));
+    let (words, all) = (rect(&lw, "words").size, rect(&lw, "row").size);
+    assert!(near(all.width, left), "the row is {all:?} of {left}");
+    assert!(near(words.width, left - 18.0) && near(words.height, free.height), "the label is {words:?}");
+}

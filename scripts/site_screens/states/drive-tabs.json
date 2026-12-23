@@ -59,6 +59,9 @@
     "exit": 0,
     "output": "Seed order for the garden\n\n- Peas, 2 packets\n- Spinach, 1 packet\n- Basil, 1 packet"
    }
+  },
+  "view": {
+   "preview_pane": false
   }
  }
 }

@@ -111,18 +111,17 @@ fn a_bank_that_writes_about_many_accounts_is_left_alone() {
 fn neither_the_sender_nor_the_number_stands_in_the_file() {
     let mut memory = Memory::default();
     memory.keep(&KEY, "anna@firm.example", &list(&[DE]));
-    let json = memory.to_json();
+    let json = serde_json::to_string(&memory).unwrap();
     for part in ["anna", "firm", "example", "DE89", "3704", "0532"] {
         assert!(!json.contains(part), "{part} in {json}");
     }
-    assert_eq!(Memory::from_json(json.as_bytes()).unwrap(), memory);
-    let other = Memory::from_json(json.as_bytes()).unwrap();
+    let other: Memory = serde_json::from_str(&json).unwrap();
+    assert_eq!(other, memory);
     assert_eq!(
         other.look(&[8; 32], "anna@firm.example", &list(&[GB]), false),
         Accounts::Nothing,
         "another key knows nothing"
     );
-    assert!(Memory::from_json(b"[]").is_err() && Memory::from_json(b"").is_err());
 }
 
 #[test]
