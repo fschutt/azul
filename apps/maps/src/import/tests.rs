@@ -141,6 +141,26 @@ fn many_folders_cost_no_more_than_the_file() {
     assert!(kml::parse_kml(&named(10_000), "x").is_err());
 }
 
+/// Every element that declares a namespace keeps all that hold inside it: many names, on many elements,
+/// are refused before the XML is read. A program that writes the same one on every element is not.
+#[test]
+fn many_namespaces_are_refused_before_the_xml_is_read() {
+    let made_for_it = |names: String| format!("<kml{names}>{}</kml>", "<a xmlns:b=\"u\"/>".repeat(5_000));
+    let refused = |text: &str| kml::parse_kml(text, "x").is_err_and(|why| why.contains("namespaces"));
+
+    let names = |count| (0..count).map(|i| format!(" xmlns:a{i}=\"u\"")).collect::<String>();
+    assert!(refused(&made_for_it(names(5_000))));
+    let gpx = made_for_it(names(5_000)).replace("kml", "gpx");
+    assert!(gpx::parse_gpx(&gpx, "x").is_err_and(|why| why.contains("namespaces")));
+    // Names that look like few: "xmlns" inside each, and a space of Ogham, which is a letter in XML.
+    let bits = |i: usize| (0..13).map(|bit| if i >> bit & 1 == 0 { "xmlnsa" } else { "xmlnsb" }).collect::<String>();
+    assert!(refused(&made_for_it((0..5_000).map(|i| format!(" xmlns:a{}=\"u\"", bits(i))).collect())));
+    assert!(refused(&made_for_it((0..5_000).map(|i| format!("\nxmlns:a\u{1680}{i} = 'u'")).collect())));
+
+    let honest = format!("<kml{}>{}</kml>", names(20), "<a xmlns=\"\"/>".repeat(100_000));
+    assert!(kml::parse_kml(&honest, "x").is_ok());
+}
+
 /// A KMZ of a few kilobytes that unpacks to gigabytes is refused at the limit, not after them.
 #[test]
 fn the_kml_of_a_kmz_has_a_limit() {

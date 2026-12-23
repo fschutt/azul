@@ -5,9 +5,9 @@
 
 use std::io::Read;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
-use super::{gpx::child_text, Imported};
+use super::{gpx::child_text, parse_xml, Imported};
 use crate::saved::{slug, ListKind, PlaceList, SavedPlace, SavedRoute};
 
 /// The most bytes the KML of a KMZ unpacks to: 64 MiB, some hundred thousand places. The file is somebody
@@ -96,7 +96,7 @@ fn read_placemark(node: Node<'_, '_>, list: usize, imported: &mut Imported) {
 ///
 /// The file is no XML, no KML, or has more than [`MAX_LISTS`] folders.
 pub fn parse_kml(text: &str, name: &str) -> Result<Imported, String> {
-    let doc = Document::parse(text).map_err(|e| format!("not XML: {e}"))?;
+    let doc = parse_xml(text)?;
     let root = doc.root_element();
     if !root.has_tag_name("kml") {
         return Err("not a KML file".to_string());
