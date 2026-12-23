@@ -135,7 +135,7 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
 #[test]
 fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_asked_for() {
     let (dir, _home, keyring, pages) = bench("pages-real-look", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"]), &joined("web1")).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let sites = dir.path().join("sites");
     let blog = sites.join("blog");
     std::fs::create_dir_all(blog.join("content")).unwrap();
