@@ -248,8 +248,12 @@ fn add_form(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     rows
 }
 
-/// What the page may do with the database: read, or read and write. It starts on what the page says that it does.
+/// What the page may do with the database: read, or read and write. It starts on what the page says that it does, so there is nothing to choose
+/// before a page is named.
 fn access_choice(st: &DatabasesUi, app: &RefAny) -> Vec<Dom> {
+    if st.host().is_empty() {
+        return Vec::new();
+    }
     let start = st.access.start(&st.host());
     let one = |access: DbAccess, id: &str| chip(app, &t(access.label_key()), id, act(DatabasesAct::Access(access)), start == Start::With(access));
     let mut rows = vec![
