@@ -16,7 +16,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Condvar, Mutex, PoisonError, Weak,
     },
     thread,
@@ -55,19 +55,28 @@ pub struct Context {
 pub struct SiteShared {
     pub logs: Arc<Logs>,
     pub gate: Arc<Gate>,
+    /// The connections of its visitors that are open.
+    connections: Arc<AtomicUsize>,
     versions: Arc<Mutex<Vec<Weak<Instance>>>>,
 }
 
 impl SiteShared {
     #[must_use]
     pub fn new(logs: Arc<Logs>, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs, gate, versions: Arc::default() }
+        SiteShared { logs, gate, connections: Arc::default(), versions: Arc::default() }
     }
 
     /// The same site with another gate.
     #[must_use]
     pub fn with_gate(&self, gate: Arc<Gate>) -> SiteShared {
-        SiteShared { logs: Arc::clone(&self.logs), gate, versions: Arc::clone(&self.versions) }
+        SiteShared { logs: Arc::clone(&self.logs), gate, connections: Arc::clone(&self.connections), versions: Arc::clone(&self.versions) }
+    }
+
+    /// One more connection of a visitor; `None` when the site has `most` already.
+    #[must_use]
+    pub fn connect(&self, most: usize) -> Option<Connected> {
+        let connected = Connected(Arc::clone(&self.connections));
+        (self.connections.fetch_add(1, Ordering::SeqCst) < most).then_some(connected)
     }
 
     fn join(&self, instance: &Arc<Instance>) {
@@ -80,6 +89,16 @@ impl SiteShared {
     pub(crate) fn held_mib(&self, one: &Instance, first_kib: u64) -> u64 {
         let versions: Vec<Arc<Instance>> = self.versions.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
         versions.iter().map(|version| version.held_mib(if std::ptr::eq(&**version, one) { Some(first_kib) } else { version.first_kib() })).sum()
+    }
+}
+
+/// A connection of a visitor of a site; it counts until this is dropped.
+#[derive(Debug)]
+pub struct Connected(Arc<AtomicUsize>);
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -355,6 +374,12 @@ impl Instance {
     #[must_use]
     pub fn gate(&self) -> &Arc<Gate> {
         &self.site.gate
+    }
+
+    /// [`SiteShared::connect`] of its site.
+    #[must_use]
+    pub fn connect(&self, most: usize) -> Option<Connected> {
+        self.site.connect(most)
     }
 
     /// The time since the last request was admitted.

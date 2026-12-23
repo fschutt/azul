@@ -26,3 +26,13 @@ fn the_restart_waits_double_up_to_a_minute_and_stay_there() {
     assert_eq!(waits, [1, 2, 4, 8, 16, 60, 60, 60]);
     assert_eq!(limits.restart_wait(0), 1);
 }
+
+/// Who waits for one site, of both kinds, and who is served by its processes: all of them have a place, and so has every other site.
+#[test]
+fn the_share_of_a_site_holds_its_queues_and_its_processes() {
+    let limits = Limits::default();
+    let queue = azlin_sdt::sitemeta_run::RunLimits::default().queue as usize;
+    assert!(queue * (crate::forward::PERSONS + 1) + limits.workers <= limits.share_of_a_site(), "{}", limits.share_of_a_site());
+    assert!(limits.share_of_a_site() * limits.instances + limits.start_waiting <= limits.connections);
+    assert_eq!(Limits { connections: 2, instances: 4, ..limits }.share_of_a_site(), 1);
+}

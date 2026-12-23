@@ -44,6 +44,8 @@ use crate::{
 const ANSWER_HEAD_FACTOR: usize = 4;
 /// The most seconds that somebody who writes or is signed in waits for a place.
 const PATIENCE: u64 = 30;
+/// How many times the queue of the readers who writes, buys or is signed in may wait in.
+pub(crate) const PERSONS: usize = 2;
 /// Interim answers (`100 Continue`) that are skipped before the real one.
 const MAX_INTERIM: usize = 4;
 
@@ -483,6 +485,10 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         }
     };
     let stands = || instance.state().stands();
+    let Some(_connected) = instance.connect(limits.share_of_a_site()) else {
+        refuse(writer, 503, "this site has as many connections as one site gets: try again in a moment", Some(5), Stands::Started);
+        return false;
+    };
     let framing = match http::framing(&request.headers) {
         Ok(framing) => framing,
         Err(why) => {
@@ -543,7 +549,7 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
     let rank = if is_from_a_person(request) {
         // What somebody wrote is not lost because many read: it waits longer, behind a longer queue. The proxy itself waits
         // for the answer a little longer than a page may take, so the wait here is at most half of that.
-        queue = queue.saturating_mul(4);
+        queue = queue.saturating_mul(PERSONS);
         patience = patience.max((run_limits.request_seconds / 2).min(PATIENCE));
         Rank::First
     } else {

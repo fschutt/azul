@@ -174,7 +174,7 @@ OOMPolicy=continue
 # each one), then the runner, and the proxy last.
 OOMScoreAdjust=200
 Environment={UNIT_ENV}={UNIT_NUMBER}
-TasksMax=1024
+TasksMax=2048
 KillMode=control-group
 TimeoutStopSec=30
 Restart=on-failure

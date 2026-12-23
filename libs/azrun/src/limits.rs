@@ -76,7 +76,7 @@ impl Default for Limits {
             port_first: 20_000,
             port_last: 29_999,
             idle_minutes: 15,
-            connections: 200,
+            connections: 520,
             head_bytes: 16 * 1024,
             read_seconds: 30,
             memory_body_bytes: 1024 * 1024,
@@ -152,6 +152,13 @@ impl Limits {
             return Err(format!("port-first {} is above port-last {}", self.port_first, self.port_last));
         }
         Ok(())
+    }
+
+    /// The connections that the visitors of one site may have at the same moment, so that a busy site takes none of the others. Those who wait for an
+    /// app that starts are counted apart.
+    #[must_use]
+    pub fn share_of_a_site(&self) -> usize {
+        (self.connections.saturating_sub(self.start_waiting) / self.instances.max(1)).max(1)
     }
 
     /// The seconds to wait before the restart that follows the `failures`-th failure in a row (1 for the first).

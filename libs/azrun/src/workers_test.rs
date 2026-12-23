@@ -279,6 +279,15 @@ fn a_version_that_drains_starts_no_more_processes() {
     assert!(instance.wait_ended(Duration::from_secs(20)));
 }
 
+#[test]
+fn the_connections_of_all_versions_of_a_site_count_together() {
+    let rig = rig(limits());
+    let one = rig.site.connect(1).unwrap();
+    assert!(rig.site.connect(1).is_none() && rig.site.with_gate(crate::gate::Gate::new(1)).connect(1).is_none());
+    drop(one);
+    assert!(rig.site.connect(1).is_some());
+}
+
 /// An app that allows two requests at the same moment has a place for the second one, and one process.
 #[test]
 fn a_request_that_has_its_place_and_no_process_gets_a_worker() {
