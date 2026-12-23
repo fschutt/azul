@@ -103,7 +103,7 @@ mod justification;
 pub use justification::*;
 mod caret_steps;
 mod cluster_carets;
-pub(crate) use cluster_carets::ClusterLetters;
+pub(crate) use cluster_carets::{is_made_up, ClusterLetters};
 #[allow(clippy::redundant_pub_crate)]
 mod char_classes;
 pub use char_classes::*;

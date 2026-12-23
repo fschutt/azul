@@ -47,15 +47,8 @@ impl UnifiedLayout {
     /// `None` for layouts with no text clusters.
     #[must_use]
     pub fn end_cursor(&self) -> Option<TextCursor> {
-        let mut best: Option<&ShapedCluster> = None;
-        for item in &self.items {
-            if let ShapedItem::Cluster(c) = &item.item {
-                if best.is_none_or(|b| c.source_cluster_id > b.source_cluster_id) {
-                    best = Some(c);
-                }
-            }
-        }
-        Some(best?.letters().end())
+        let (_, last) = self.text_clusters().max_by_key(|(_, c)| c.source_cluster_id)?;
+        Some(last.letters().end())
     }
 
     /// Calculate the bounding box of all positioned items.
@@ -218,7 +211,7 @@ impl UnifiedLayout {
     /// The index of the item `cursor` stands in or at, and its cluster.
     fn position_of(&self, cursor: &TextCursor) -> Option<(usize, &ShapedCluster)> {
         self.items.iter().enumerate().find_map(|(index, item)| {
-            let cluster = item.item.as_cluster()?;
+            let cluster = item.item.as_text_cluster()?;
             cluster.letters().holds(cursor.cluster_id).then_some((index, cluster))
         })
     }
@@ -236,10 +229,7 @@ impl UnifiedLayout {
     fn cluster_under(&self, point: LogicalPosition) -> Option<(usize, &ShapedCluster)> {
         let mut bands: std::collections::BTreeMap<usize, (f32, f32)> =
             std::collections::BTreeMap::new();
-        for item in &self.items {
-            if !matches!(item.item, ShapedItem::Cluster(_)) {
-                continue;
-            }
+        for (item, _) in self.text_clusters() {
             let top = item.position.y;
             let bottom = top + item.item.bounds().height;
             bands
@@ -254,7 +244,7 @@ impl UnifiedLayout {
 
         let mut best: Option<(f32, usize, &ShapedCluster)> = None;
         for (index, item) in self.items.iter().enumerate() {
-            let ShapedItem::Cluster(cluster) = &item.item else {
+            let Some(cluster) = item.item.as_text_cluster() else {
                 continue;
             };
             if item.line_index != line {
@@ -320,20 +310,19 @@ impl UnifiedLayout {
         } else {
             item.position.x
         };
-        let neighbour = self.items.iter().find_map(|other| match &other.item {
-            ShapedItem::Cluster(c)
-                if other.line_index == item.line_index
-                    && c.source_cluster_id != cluster.source_cluster_id
-                    && c.direction == anchor_direction =>
+        let neighbour = self.text_clusters().find_map(|(other, c)| {
+            if other.line_index != item.line_index
+                || c.source_cluster_id == cluster.source_cluster_id
+                || c.direction != anchor_direction
             {
-                let touching_x = if on_right_edge {
-                    other.position.x
-                } else {
-                    other.position.x + c.advance
-                };
-                ((touching_x - edge_x).abs() < 0.5).then_some(c)
+                return None;
             }
-            _ => None,
+            let touching_x = if on_right_edge {
+                other.position.x
+            } else {
+                other.position.x + c.advance
+            };
+            ((touching_x - edge_x).abs() < 0.5).then_some(c)
         });
         let Some(neighbour) = neighbour else {
             return Some(hit);
@@ -435,13 +424,18 @@ impl UnifiedLayout {
                 // NOT visually contiguous. Pure-LTR/RTL contiguous runs collapse to a
                 // single rect, matching browser/CoreText behavior.
                 let mut segments: Vec<(f32, f32, BidiDirection)> = Vec::new();
+                // The width of what the layout put between two letters to stretch their word: selected
+                // with them.
+                let mut stretch = 0.0_f32;
                 for item in &self.items {
                     if item.line_index != start_item.line_index {
                         continue;
                     }
-                    let Some(c) = item.item.as_cluster() else {
+                    let Some(c) = item.item.as_text_cluster() else {
+                        stretch += item.item.as_cluster().map_or(0.0, |made_up| made_up.advance);
                         continue;
                     };
+                    let reach = 0.5 + core::mem::take(&mut stretch);
                     let letters = c.letters();
                     // The part of the cluster between the two cursors: all of it, or the
                     // letters of a ligature that are selected.
@@ -466,7 +460,7 @@ impl UnifiedLayout {
                     let x1 = get_cursor_x(item, c, &to);
                     let (lo, hi) = (x0.min(x1), x0.max(x1));
                     if let Some(last) = segments.last_mut() {
-                        let contiguous = lo <= last.1 + 0.5 && hi >= last.0 - 0.5;
+                        let contiguous = lo <= last.1 + reach && hi >= last.0 - reach;
                         if last.2 == c.direction && contiguous {
                             last.0 = last.0.min(lo);
                             last.1 = last.1.max(hi);
@@ -578,26 +572,24 @@ impl UnifiedLayout {
         let cursor = &self.on_a_cluster(*cursor);
         // Find the item and glyph corresponding to the cursor's cluster ID.
         let mut last_cluster: Option<(&PositionedItem, &ShapedCluster)> = None;
-        for item in &self.items {
-            if let ShapedItem::Cluster(cluster) = &item.item {
-                let letters = cluster.letters();
-                if letters.holds(cursor.cluster_id) {
-                    // Exact match
-                    let line_height = item.item.bounds().height;
-                    let cursor_x = letters.caret_x(item.position.x, cluster.advance, cursor);
-                    return Some(LogicalRect {
-                        origin: LogicalPosition {
-                            x: cursor_x,
-                            y: item.position.y,
-                        },
-                        size: LogicalSize {
-                            width: 1.0,
-                            height: line_height,
-                        },
-                    });
-                }
-                last_cluster = Some((item, cluster));
+        for (item, cluster) in self.text_clusters() {
+            let letters = cluster.letters();
+            if letters.holds(cursor.cluster_id) {
+                // Exact match
+                let line_height = item.item.bounds().height;
+                let cursor_x = letters.caret_x(item.position.x, cluster.advance, cursor);
+                return Some(LogicalRect {
+                    origin: LogicalPosition {
+                        x: cursor_x,
+                        y: item.position.y,
+                    },
+                    size: LogicalSize {
+                        width: 1.0,
+                        height: line_height,
+                    },
+                });
             }
+            last_cluster = Some((item, cluster));
         }
         // Cursor past end of text: position after the last cluster
         if let Some((item, cluster)) = last_cluster {
@@ -636,18 +628,8 @@ impl UnifiedLayout {
     /// select-all of a two-letter word was an empty range and of a longer one only its middle.
     #[must_use]
     pub fn get_first_cluster_cursor(&self) -> Option<TextCursor> {
-        let first = self
-            .items
-            .iter()
-            .filter_map(|item| match &item.item {
-                ShapedItem::Cluster(cluster) => Some(cluster.source_cluster_id),
-                _ => None,
-            })
-            .min_by_key(|id| (id.source_run, id.start_byte_in_run))?;
-        Some(TextCursor {
-            cluster_id: first,
-            affinity: CursorAffinity::Leading,
-        })
+        let (_, first) = self.text_clusters().min_by_key(|(_, c)| c.source_cluster_id)?;
+        Some(first.letters().start())
     }
 
     /// The cursor AFTER the last cluster of the text, in the order the text is read (trailing edge)
@@ -661,15 +643,7 @@ impl UnifiedLayout {
     /// Word movement walks the items, so this is where it stops; the start of the text is
     /// [`Self::get_first_cluster_cursor`].
     fn first_visual_cluster_cursor(&self) -> Option<TextCursor> {
-        for item in &self.items {
-            if let ShapedItem::Cluster(cluster) = &item.item {
-                return Some(TextCursor {
-                    cluster_id: cluster.source_cluster_id,
-                    affinity: CursorAffinity::Leading,
-                });
-            }
-        }
-        None
+        self.text_clusters().next().map(|(_, cluster)| cluster.letters().start())
     }
 
     /// The trailing edge of the last cluster in VISUAL order: where a walk over the items towards their end ends
@@ -678,7 +652,7 @@ impl UnifiedLayout {
         self.items
             .iter()
             .rev()
-            .find_map(|item| item.item.as_cluster())
+            .find_map(|item| item.item.as_text_cluster())
             .map(|cluster| cluster.letters().end())
     }
 
@@ -692,7 +666,7 @@ impl UnifiedLayout {
     #[must_use]
     pub fn grapheme_stops(&self) -> Vec<GraphemeClusterId> {
         let mut clusters: Vec<&ShapedCluster> =
-            self.items.iter().filter_map(|it| it.item.as_cluster()).collect();
+            self.text_clusters().map(|(_, cluster)| cluster).collect();
         clusters.sort_by_key(|c| c.source_cluster_id);
         clusters.dedup_by_key(|c| c.source_cluster_id);
         clusters
@@ -817,7 +791,7 @@ impl UnifiedLayout {
         let is_cluster = |id: &GraphemeClusterId| {
             self.items
                 .iter()
-                .any(|it| it.item.as_cluster().is_some_and(|c| c.letters().holds(*id)))
+                .any(|it| it.item.as_text_cluster().is_some_and(|c| c.letters().holds(*id)))
         };
         let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, false) else {
             return cursor;
@@ -848,7 +822,7 @@ impl UnifiedLayout {
         let is_cluster = |id: &GraphemeClusterId| {
             self.items
                 .iter()
-                .any(|it| it.item.as_cluster().is_some_and(|c| c.letters().holds(*id)))
+                .any(|it| it.item.as_text_cluster().is_some_and(|c| c.letters().holds(*id)))
         };
         let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, true) else {
             return cursor;
@@ -1063,26 +1037,20 @@ impl UnifiedLayout {
         }
 
         // The start of the line as it is read: its first character, whatever side it stands on.
-        let first_item_on_line = self
-            .items
-            .iter()
-            .filter(|i| i.line_index == current_item.line_index && i.item.as_cluster().is_some())
-            .min_by_key(|i| i.item.as_cluster().map(|c| c.source_cluster_id));
+        let first_on_line = self
+            .text_clusters()
+            .filter(|(item, _)| item.line_index == current_item.line_index)
+            .min_by_key(|(_, cluster)| cluster.source_cluster_id);
 
-        if let Some(item) = first_item_on_line {
-            if let ShapedItem::Cluster(c) = &item.item {
-                let result = TextCursor {
-                    cluster_id: c.source_cluster_id,
-                    affinity: CursorAffinity::Leading,
-                };
-                if let Some(d) = debug {
-                    d.push(format!(
-                        "[Cursor] move_cursor_to_line_start: result byte {}, affinity {:?}",
-                        result.cluster_id.start_byte_in_run, result.affinity
-                    ));
-                }
-                return result;
+        if let Some((_, cluster)) = first_on_line {
+            let result = cluster.letters().start();
+            if let Some(d) = debug {
+                d.push(format!(
+                    "[Cursor] move_cursor_to_line_start: result byte {}, affinity {:?}",
+                    result.cluster_id.start_byte_in_run, result.affinity
+                ));
             }
+            return result;
         }
 
         if let Some(d) = debug {
@@ -1125,23 +1093,20 @@ impl UnifiedLayout {
         }
 
         // The end of the line as it is read: its last character, whatever side it stands on.
-        let last_item_on_line = self
-            .items
-            .iter()
-            .filter(|i| i.line_index == current_item.line_index && i.item.as_cluster().is_some())
-            .max_by_key(|i| i.item.as_cluster().map(|c| c.source_cluster_id));
+        let last_on_line = self
+            .text_clusters()
+            .filter(|(item, _)| item.line_index == current_item.line_index)
+            .max_by_key(|(_, cluster)| cluster.source_cluster_id);
 
-        if let Some(item) = last_item_on_line {
-            if let ShapedItem::Cluster(c) = &item.item {
-                let result = c.letters().end();
-                if let Some(d) = debug {
-                    d.push(format!(
-                        "[Cursor] move_cursor_to_line_end: result byte {}, affinity {:?}",
-                        result.cluster_id.start_byte_in_run, result.affinity
-                    ));
-                }
-                return result;
+        if let Some((_, cluster)) = last_on_line {
+            let result = cluster.letters().end();
+            if let Some(d) = debug {
+                d.push(format!(
+                    "[Cursor] move_cursor_to_line_end: result byte {}, affinity {:?}",
+                    result.cluster_id.start_byte_in_run, result.affinity
+                ));
             }
+            return result;
         }
 
         if let Some(d) = debug {
@@ -1187,7 +1152,7 @@ impl UnifiedLayout {
 
         // Skip boundary clusters (whitespace + punctuation)
         while let Some(p) = pos {
-            if let Some(cluster) = self.items[p].item.as_cluster() {
+            if let Some(cluster) = self.items[p].item.as_text_cluster() {
                 if !cluster_is_word_boundary(cluster) {
                     break;
                 }
@@ -1195,43 +1160,24 @@ impl UnifiedLayout {
             pos = p.checked_sub(1);
         }
 
-        // Phase 2: Skip word clusters going left (the word itself)
+        // Phase 2: Skip word clusters going left (the word itself), up to the boundary
+        // before it or the start of the text
+        let mut word_start: Option<&ShapedCluster> = None;
         while let Some(p) = pos {
-            if let Some(cluster) = self.items[p].item.as_cluster() {
+            if let Some(cluster) = self.items[p].item.as_text_cluster() {
                 if cluster_is_word_boundary(cluster) {
-                    // We've reached a boundary before the word — stop at next cluster
-                    if p + 1 < self.items.len() {
-                        if let Some(c) = self.items[p + 1].item.as_cluster() {
-                            return TextCursor {
-                                cluster_id: c.source_cluster_id,
-                                affinity: CursorAffinity::Leading,
-                            };
-                        }
-                    }
                     break;
                 }
-            }
-            if p == 0 {
-                // Reached start of text — return first cluster
-                if let Some(c) = self.items[0].item.as_cluster() {
-                    return TextCursor {
-                        cluster_id: c.source_cluster_id,
-                        affinity: CursorAffinity::Leading,
-                    };
-                }
-                break;
+                word_start = Some(cluster);
             }
             pos = p.checked_sub(1);
         }
 
-        // If we exhausted the search, go to first cluster
-        if pos.is_none() {
-            if let Some(first) = self.first_visual_cluster_cursor() {
-                return first;
-            }
-        }
-
-        cursor
+        // Without a word on the left, go to the first cluster
+        word_start
+            .map(|cluster| cluster.letters().start())
+            .or_else(|| self.first_visual_cluster_cursor())
+            .unwrap_or(cursor)
     }
 
     /// Moves a cursor one word to the right (Ctrl+Right / Option+Right).
@@ -1273,7 +1219,7 @@ impl UnifiedLayout {
 
         // Phase 1: Skip word clusters (current word)
         while pos < len {
-            if let Some(cluster) = self.items[pos].item.as_cluster() {
+            if let Some(cluster) = self.items[pos].item.as_text_cluster() {
                 if cluster_is_word_boundary(cluster) {
                     break;
                 }
@@ -1283,7 +1229,7 @@ impl UnifiedLayout {
 
         // Phase 2: Skip boundary clusters (whitespace + punctuation) after word
         while pos < len {
-            if let Some(cluster) = self.items[pos].item.as_cluster() {
+            if let Some(cluster) = self.items[pos].item.as_text_cluster() {
                 if !cluster_is_word_boundary(cluster) {
                     // Found start of next word
                     return TextCursor {
