@@ -437,6 +437,9 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
     let focused = info.callback_info.get_current_window_state().window_focused;
     let (jobs, field, mut changed) = match data.downcast_mut::<MeetState>() {
         Some(mut guard) => {
+            // The model that wrote notes goes after the idle time of the settings, and at once when a call needs the memory.
+            let minutes = if write_notes::call_is_live(&guard) { 0 } else { azul_appkit::ai_page::settings_of_ref(&guard.kit).idle_minutes };
+            guard.kept_writer.let_go_if_idle(azul_localai::keep::now_ms(), minutes);
             let mut jobs = watch::jobs(&mut guard, focused);
             jobs.extend(chat_jobs(&mut guard));
             (jobs, chat_field_change(&mut guard), call_ui::tick(&mut guard))
