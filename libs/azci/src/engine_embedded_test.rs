@@ -54,7 +54,7 @@ fn the_commit_in_the_manifest_of_the_crate_is_the_one_the_engine_names() {
 
 #[test]
 fn the_cache_of_the_engine_is_named_by_version_patch_set_and_cpu_baseline() {
-    assert_eq!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), "wasmer-7.6.0-87e063e32669-x86-64-v3");
+    assert_eq!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), "wasmer-7.6.0-2dab5c91010a-x86-64-v3");
     assert_eq!(cache_name("sha384:10fc0183c3235ecfd15a6b8e", "armv8-neon"), "wasmer-7.6.0-10fc0183c323-armv8-neon");
     assert_ne!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), cache_name(ENGINE_PATCH_SET, "armv8-neon"));
 }
