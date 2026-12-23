@@ -348,9 +348,9 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
         Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
         Body::Pin { host, pinned } => (set_pin(store, host, *pinned, now)?, false),
-        Body::Client { host, switch } => {
-            crate::webclient::switch::save(&site_of(store, host)?, *switch).map_err(apply_failed)?;
-            (format!("site {host}: the browsers that keep it are told {}", switch.word()), false)
+        Body::Client { host, order } => {
+            crate::webclient::switch::take(&site_of(store, host)?, *order, record.issued).map_err(apply_failed)?;
+            (format!("site {host}: the browsers that keep it are told {}", order.word()), false)
         }
         Body::AskAgain { host, publisher } => (crate::approval::ask_again(store, host, publisher).map_err(apply_failed)?, false),
         Body::Setup { host, order } => (crate::firstrun::take(&site_of(store, host)?, host, order, crate::firstrun::Giver::Owner, record.issued, now).map_err(apply_failed)?, false),

@@ -4,7 +4,7 @@
 //!
 //! ```json
 //! { "azl": 1, "kind": "app",
-//!   "files": { "/app.js": ["<64 hex digits>", 1234], "/az/fw/engine-0a1b.wasm": ["...", 3100000] },
+//!   "files": { "/app.js": ["<64 hex digits>", 1234, "text/javascript"], "/az/fw/engine-0a1b.wasm": ["...", 3100000, "application/wasm"] },
 //!   "start": ["/az/fw/engine-0a1b.wasm", "/index.html"],
 //!   "routes": [["/user/:id", "/index.html"]], "pages": [], "never": [], "headers": [["/*", { "Referrer-Policy": "same-origin" }]] }
 //! ```
@@ -85,7 +85,7 @@ pub fn of(site: &Site) -> Option<String> {
             if !others.is_empty() {
                 forms.insert(path.clone(), json!(others));
             }
-            files.insert(path, json!([digest, file.size]));
+            files.insert(path, json!([digest, file.size, file.content_type]));
         }
     }
     let php = if web.app { None } else { Some(php_files(files.keys().map(String::as_str))?) };
