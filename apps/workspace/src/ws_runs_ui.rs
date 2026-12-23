@@ -74,7 +74,8 @@ fn job_row(app: &RefAny, job: &RunJob, index: usize, picked: bool) -> Dom {
 
 fn step_row(app: &RefAny, step: &RunStep, index: usize, picked: bool) -> Dom {
     let press = step.code.is_some().then(|| act(RunsAct::OpenStep(index)));
-    row(app, &format!("workspace-run-step-{index}"), step.state, &step.label, &word(step.state), &clock(step.seconds), picked, press)
+    let below = if step.reason.is_empty() { word(step.state) } else { format!("{} · {}", word(step.state), step.reason) };
+    row(app, &format!("workspace-run-step-{index}"), step.state, &step.label, &below, &clock(step.seconds), picked, press)
 }
 
 /// The head of the open run: what it is, how it stands, and Stop while it goes.
@@ -116,6 +117,9 @@ fn run_detail(ws: &Ws, app: &RefAny, run: &Run) -> Dom {
     // a command is a run of one job of the same name: its row would say the head once more
     let alone = run.jobs.len() == 1 && run.jobs[0].name == run.title;
     let mut children = vec![run_head(app, run)];
+    if !run.notes.is_empty() {
+        children.push(pieces::column("gap: 2px; min-width: 0px;", run.notes.iter().map(|note| plain(note)).collect()).with_id("workspace-run-notes"));
+    }
     if !alone {
         children.push(pieces::column("gap: 6px; min-width: 0px;", jobs).with_id("workspace-run-jobs"));
     }
