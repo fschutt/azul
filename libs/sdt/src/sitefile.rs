@@ -318,6 +318,14 @@ fn lift<'a>(text: &'a str, program_version: &str) -> Result<(Table, Places<'a>)>
             let _ = site.put("web".to_string(), 0, Value::Table(web));
         }
     }
+    if let Some(entry) = root.entry("optimize").filter(|entry| matches!(entry.value, Value::Bool(false))) {
+        let place = entry.line;
+        let mut off = Table::at(place);
+        for (key, value) in [("pictures", Value::Bool(false)), ("texts", Value::Bool(false)), ("variants", Value::Arr(Vec::new()))] {
+            off.put(key.to_string(), place, value).map_err(|error| lift.places.fail("sdt-toml-key", place, error.what))?;
+        }
+        root.set("optimize", Value::Table(off));
+    }
     raise(&mut root);
     Ok((root, lift.places))
 }
