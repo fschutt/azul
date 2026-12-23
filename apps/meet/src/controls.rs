@@ -147,6 +147,7 @@ pub(crate) fn send_draft(
     field: Option<DomNodeId>,
     text: &str,
 ) -> Update {
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
@@ -155,7 +156,7 @@ pub(crate) fn send_draft(
         return Update::DoNothing;
     }
     keep_chat_draft(s, "");
-    flush_files(s, info);
+    flush_files(s, info, &app);
     // Re-rendering the field with an empty draft is not enough: what the user typed outranks
     // the DOM until the app SETS the text.
     if let Some(field) = field {
