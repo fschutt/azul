@@ -52,6 +52,9 @@ fn an_app_finds_its_mail_under_the_names_that_software_knows() {
     hidden.sort();
     assert_eq!(plain, [pair("MAIL_ENCRYPTION", ""), pair("MAIL_HOST", "127.0.0.1"), pair("SMTP_HOST", "127.0.0.1"), pair("SMTP_PORT", "20000"), pair("SMTP_USER", "v3"), pair("TZ", "UTC")]);
     assert_eq!(hidden, [pair("APP_SECRET", "y"), pair("MAILER_DSN", "smtp://v3:pw3@127.0.0.1:20000"), pair("MAIL_PASSWORD", "pw3"), pair("SMTP_PASSWORD", "pw3")]);
+    let (mut plain, mut hidden) = (vec![pair("MAIL_USERNAME", "")], Vec::new());
+    names(&mut plain, &mut hidden, &open()).unwrap();
+    assert!(plain.contains(&pair("MAIL_USERNAME", "v3")) && hidden.contains(&pair("MAIL_PASSWORD", "pw3")), "a version cannot name the password, so the user asks for it: {plain:?}");
     let (mut plain, mut hidden) = (Vec::new(), Vec::new());
     names(&mut plain, &mut hidden, &open()).unwrap();
     assert_eq!((plain.len(), hidden.len()), (3, 1), "a name that the version does not have is not added: {plain:?}");

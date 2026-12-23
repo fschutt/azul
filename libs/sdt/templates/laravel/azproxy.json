@@ -23,7 +23,7 @@
       "MAIL_HOST": "127.0.0.1",
       "MAIL_PORT": "25",
       "MAIL_USERNAME": "",
-      "MAIL_PASSWORD": "",
+      "MAIL_ENCRYPTION": "",
       "MAIL_FROM_ADDRESS": "app@site.invalid",
       "LARAVEL_STORAGE_PATH": "/data/storage",
       "DB_CONNECTION": "sqlite",

@@ -198,7 +198,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
             ("vendor/autoload.php", "<?php\n"),
             ("bootstrap/app.php", "<?php\n$app = new Illuminate\\Foundation\\Application(dirname(__DIR__));\nreturn $app;\n"),
             ("public/index.php", "<?php\n"),
-            (".env.example", "APP_KEY=\nSTRIPE_KEY=\nMAIL_HOST=127.0.0.1\n"),
+            (".env.example", "APP_KEY=\nSTRIPE_KEY=\nMAIL_HOST=127.0.0.1\nMAIL_PASSWORD=null\n"),
         ],
     );
     assert_eq!(place_of(&outcome), ("Laravel".into(), "", "public"));
@@ -206,7 +206,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
     assert_eq!(run.mounts.iter().map(|mount| mount.guest.as_str()).collect::<Vec<_>>(), ["/app", "/data/storage", "/data/cache"]);
     assert!(run.env.contains(&("DB_DATABASE".to_string(), "site".to_string())));
     // The app runner gives the usual names of the mail their values, where the version has them. An app that promises nothing has one process.
-    for name in ["MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD"] {
+    for name in ["MAIL_MAILER", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_ENCRYPTION"] {
         assert!(run.env.iter().any(|(have, _)| have == name), "{name}");
     }
     assert_eq!(run.processes, azlin_sdt::sitemeta_run::Processes::One);

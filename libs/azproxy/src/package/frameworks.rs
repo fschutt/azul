@@ -347,7 +347,7 @@ pub static LARAVEL: Platform = Platform {
         ("MAIL_HOST", "127.0.0.1"),
         ("MAIL_PORT", "25"),
         ("MAIL_USERNAME", ""),
-        ("MAIL_PASSWORD", ""),
+        ("MAIL_ENCRYPTION", ""),
         ("MAIL_FROM_ADDRESS", "app@site.invalid"),
         ("APP_SERVICES_CACHE", "/data/cache/services.php"),
         ("APP_PACKAGES_CACHE", "/data/cache/packages.php"),

@@ -153,7 +153,8 @@ pub(crate) fn names(plain: &mut Vec<(String, String)>, hidden: &mut Vec<(String,
     plain.retain(|(name, _)| !is_own(name));
     hidden.retain(|(name, _)| !is_own(name));
     // Laravel, Symfony and what is made like them. A name that the version does not have is not added: it may mean something else there.
-    let is_there = |name: &str, plain: &[(String, String)], hidden: &[(String, String)]| plain.iter().chain(hidden).any(|(have, _)| have == name);
+    // The file of a version has no place for a password that is no secret of the site, so the user name asks for it too.
+    let is_there = |name: &str, plain: &[(String, String)], hidden: &[(String, String)]| plain.iter().chain(hidden).any(|(have, _)| have == name || (name == "MAIL_PASSWORD" && have == "MAIL_USERNAME"));
     let usual = [("MAIL_MAILER", "smtp".to_string()), ("MAIL_HOST", "127.0.0.1".to_string()), ("MAIL_PORT", port.to_string()), ("MAIL_USERNAME", mail.user.clone()), ("MAIL_ENCRYPTION", String::new())];
     let secret = [("MAIL_PASSWORD", mail.password.clone()), ("MAILER_DSN", format!("smtp://{}:{}@127.0.0.1:{port}", mail.user, mail.password))];
     let (usual, secret): (Vec<_>, Vec<_>) = (usual.into_iter().filter(|(name, _)| is_there(name, plain, hidden)).collect(), secret.into_iter().filter(|(name, _)| is_there(name, plain, hidden)).collect());

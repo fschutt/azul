@@ -829,7 +829,9 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
         write(&path, &text)?;
     }
     if let Some(text) = tree.read(&frameworks::place(detection, ".env", true)).or_else(|| tree.read(&frameworks::place(detection, ".env.example", true))) {
-        let written = |name: &str| platform.env.iter().chain(platform.database).any(|(known, _)| *known == name) || platform.secrets.contains(&name);
+        let has = |name: &str| platform.env.iter().chain(platform.database).any(|(known, _)| *known == name) || platform.secrets.contains(&name);
+        // The app runner gives an app with this user name the password of the mail door.
+        let written = |name: &str| has(name) || (name == "MAIL_PASSWORD" && has("MAIL_USERNAME"));
         let names: Vec<String> = frameworks::env_names(&text).into_iter().filter(|name| !written(name)).collect();
         if !names.is_empty() {
             warnings.push(format!(".env is not packaged. The names in it that run.env of azproxy.json does not have yet: {}", names.join(", ")));
