@@ -48,7 +48,11 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         let home = crate::cli::home_of(env)?;
         let ssh = crate::cli::CliSsh::of(env);
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let done = crate::relay::remote::each(&home, &servers, host, |proxy| crate::relay::remote::ask(&ssh, &home, proxy, &words, password.as_ref().map(|password| password.as_slice()), None))?;
+        let done = crate::relay::remote::each(&home, &servers, host, |proxy| match crate::relay::remote::ask(&ssh, &home, proxy, &words, password.as_ref().map(|password| password.as_slice()), None) {
+            // The server was asked for the mail, and its answer was lost: it may be sent.
+            Err(failure) if word == "test" && failure.code == crate::outcome::SSH_LOST => Ok(tested(&Outcome::Unknown { why: failure.message })),
+            other => other,
+        })?;
         if parsed.has("json") {
             let rows: Vec<Value> = done.iter().map(|one| match &one.result {
                 Ok(value) => json!({ "proxy": one.proxy, "answer": value, "error": Value::Null }),
@@ -87,9 +91,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         "test" => {
             let to = parsed.value("to").ok_or_else(|| Failure::usage("mail test: say who gets it: --to ADDRESS"))?;
             let outcome = test(&settings::stand(root, host), host, to, env.now)?;
-            let kind = outcome.kind();
-            let detail = outcome.detail();
-            done(json!({ "ok": true, "outcome": outcome.to_json(), "message": format!("{}{}{detail}", kind.word(), if detail.is_empty() { "" } else { ": " }) }), out)?;
+            done(tested(&outcome), out)?;
             // With JSON the call itself went well, and the outcome says the rest.
             if !parsed.has("json") && !matches!(outcome, Outcome::Sent { .. }) {
                 return Ok(exit::FAILED);
@@ -98,6 +100,12 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         _ => done(status(&site, &settings::stand(root, host), host, limit_of(parsed)?)?, out)?,
     }
     Ok(exit::OK)
+}
+
+/// The answer of a server for a test mail.
+fn tested(outcome: &Outcome) -> Value {
+    let detail = outcome.detail();
+    json!({ "ok": true, "outcome": outcome.to_json(), "message": format!("{}{}{detail}", outcome.kind().word(), if detail.is_empty() { "" } else { ": " }) })
 }
 
 fn limit_of(parsed: &Parsed) -> Result<usize, Failure> {

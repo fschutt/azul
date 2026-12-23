@@ -56,3 +56,28 @@ fn a_socket_that_was_left_behind_is_replaced_and_one_in_use_is_not() {
     drop(door);
     assert!(socket.exists());
 }
+
+#[test]
+fn what_a_program_says_ends_at_its_end_at_the_limit_or_with_the_time() {
+    let line: fn(&[u8]) -> bool = |said| said.last() == Some(&b'\n');
+    let (mut far, near) = UnixStream::pair().unwrap();
+    near.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let mut reader = BufReader::new(&near);
+    let soon = || Instant::now() + Duration::from_secs(20);
+
+    far.write_all(b"one\ntwo").unwrap();
+    assert_eq!(hear(&mut reader, 8, soon(), line).unwrap(), Heard::Said(b"one\n".to_vec()));
+    assert_eq!(reader.buffer(), b"two", "what follows stays");
+    far.write_all(b" and more").unwrap();
+    assert_eq!(hear(&mut reader, 8, soon(), line).unwrap(), Heard::TooLong);
+    far.write_all(b"\n").unwrap();
+    assert_eq!(hear(&mut reader, 8, soon(), line).unwrap(), Heard::Said(b"more\n".to_vec()));
+
+    // The time is over although something comes.
+    far.write_all(b"late\n").unwrap();
+    assert_eq!(hear(&mut reader, 8, Instant::now() - Duration::from_secs(1), line).unwrap(), Heard::Gone);
+    assert_eq!(hear(&mut reader, 8, soon(), line).unwrap(), Heard::Said(b"late\n".to_vec()));
+    assert!(hear(&mut reader, 8, soon(), line).is_err(), "nothing comes");
+    drop(far);
+    assert_eq!(hear(&mut reader, 8, soon(), line).unwrap(), Heard::Gone);
+}

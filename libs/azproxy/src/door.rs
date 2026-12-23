@@ -3,7 +3,8 @@
 //! an app each have one; what is spoken there is theirs.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, BufRead, BufReader},
     os::unix::{
         fs::{chown, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -14,7 +15,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The device and the number of a socket.
@@ -109,6 +110,50 @@ impl Drop for Door {
             if let Err(error) = UnixStream::connect(&self.socket).and_then(|_| fs::remove_file(&self.socket)) {
                 eprintln!("azproxy: {} is not closed: {error}", self.socket.display());
             }
+        }
+    }
+}
+
+/// What a program said through a door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Heard {
+    /// Everything up to its end, with the end.
+    Said(Vec<u8>),
+    /// It has more bytes than the door takes, and no end so far.
+    TooLong,
+    /// The program left before the end, or took too long for it.
+    Gone,
+}
+
+/// Reads until `is_end` holds for what was read, at most `most` bytes, and until `until`. The time is looked at with each piece, so that a
+/// program that sends a byte now and then does not hold a place of the door. What follows the end stays in the reader.
+///
+/// # Errors
+///
+/// The ones of the connection, also when nothing came in the time that it waits for a read.
+pub fn hear(reader: &mut BufReader<&UnixStream>, most: usize, until: Instant, is_end: fn(&[u8]) -> bool) -> io::Result<Heard> {
+    let mut said = Vec::new();
+    loop {
+        let piece = reader.fill_buf()?;
+        if piece.is_empty() || Instant::now() > until {
+            return Ok(Heard::Gone);
+        }
+        let (mut taken, mut ended) = (0, false);
+        for byte in piece {
+            said.push(*byte);
+            taken += 1;
+            ended = is_end(&said);
+            if ended || said.len() >= most {
+                break;
+            }
+        }
+        reader.consume(taken);
+        if ended {
+            return Ok(Heard::Said(said));
+        }
+        if said.len() >= most {
+            return Ok(Heard::TooLong);
         }
     }
 }

@@ -25,6 +25,7 @@ use super::{
 };
 use crate::{
     acme::unbase64,
+    door::{self, Heard},
     line::{
         counts::{Counts, Rate, Who},
         mail::{coded_words, is_address},
@@ -41,13 +42,15 @@ pub const MOST_MAIL: usize = 25 * 1024 * 1024;
 const MOST_HEAD: usize = 64 * 1024;
 const MOST_LINE: usize = 256 * 1024;
 /// The most bytes of one command.
-const MOST_COMMAND: u64 = 2_048;
+const MOST_COMMAND: usize = 2_048;
 /// The recipients of one mail.
 const MOST_RECIPIENTS: usize = 50;
 /// The wrong passwords and the commands that are none, before the connection ends.
 const MOST_WRONG: u32 = 3;
 const MOST_BAD: u32 = 20;
-/// How long the app may be silent, and how long a connection lives.
+/// The time in which an app signs in. Whoever else is on this loopback holds a place of the door for no longer.
+const SIGN_IN: Duration = Duration::from_secs(15);
+/// How long an app that is signed in may be silent, and how long its connection lives.
 const SILENT: Duration = Duration::from_secs(120);
 const LIFE: Duration = Duration::from_secs(1_800);
 /// The parts in which a text goes to the mail server.
@@ -97,18 +100,11 @@ struct Begun {
     no: Option<Outcome>,
 }
 
-/// What an app said, as far as it is a line.
-enum Heard {
-    Line(String),
-    /// It is longer than a command.
-    TooLong,
-    Gone,
-}
-
 struct Session<'a> {
     desk: &'a Desk,
     reader: BufReader<&'a UnixStream>,
     out: &'a UnixStream,
+    began: Instant,
     version: Option<u64>,
     begun: Option<Begun>,
 }
@@ -122,10 +118,10 @@ enum Go {
 
 /// Speaks with one app until it leaves.
 pub fn serve(stream: &UnixStream, desk: &Desk) {
-    if stream.set_read_timeout(Some(SILENT)).and_then(|()| stream.set_write_timeout(Some(SILENT))).is_err() {
+    if stream.set_read_timeout(Some(SIGN_IN)).and_then(|()| stream.set_write_timeout(Some(SILENT))).is_err() {
         return;
     }
-    let mut session = Session { desk, reader: BufReader::new(stream), out: stream, version: None, begun: None };
+    let mut session = Session { desk, reader: BufReader::new(stream), out: stream, began: Instant::now(), version: None, begun: None };
     // A connection that broke ends the session, wherever it was.
     let talked = session.talk();
     if session.begun.is_some() {
@@ -151,21 +147,22 @@ fn path<'a>(rest: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
     }
 }
 
+fn text_of(line: &[u8]) -> String {
+    String::from_utf8_lossy(line).trim_end().to_string()
+}
+
 impl Session<'_> {
     fn say(&mut self, text: &str) -> io::Result<()> {
         self.out.write_all(format!("{text}\r\n").as_bytes())
     }
 
     fn hear(&mut self) -> io::Result<Heard> {
-        let mut line = Vec::new();
-        let read = (&mut self.reader).take(MOST_COMMAND).read_until(b'\n', &mut line)?;
-        if read == 0 {
-            return Ok(Heard::Gone);
-        }
-        if line.last() != Some(&b'\n') {
-            return Ok(if read as u64 >= MOST_COMMAND { Heard::TooLong } else { Heard::Gone });
-        }
-        Ok(Heard::Line(String::from_utf8_lossy(&line).trim_end().to_string()))
+        door::hear(&mut self.reader, MOST_COMMAND, self.until(), |said| said.last() == Some(&b'\n'))
+    }
+
+    /// The end of this connection.
+    fn until(&self) -> Instant {
+        self.began + if self.version.is_some() { LIFE } else { SIGN_IN }
     }
 
     fn talk(&mut self) -> io::Result<()> {
@@ -175,16 +172,14 @@ impl Session<'_> {
             Stand::Unreadable { .. } => UNREADABLE,
         };
         self.say(&format!("220 {} ESMTP {word}", self.desk.site))?;
-        let (began, mut wrong, mut bad) = (Instant::now(), 0, 0);
+        let (mut wrong, mut bad) = (0, 0);
         loop {
             let line = match self.hear()? {
-                Heard::Line(line) => line,
+                Heard::Said(line) => text_of(&line),
                 Heard::TooLong => return self.say("500 5.5.2 The line is too long"),
+                Heard::Gone if Instant::now() > self.until() => return self.say("421 4.4.2 This connection is open for too long"),
                 Heard::Gone => return Ok(()),
             };
-            if began.elapsed() > LIFE {
-                return self.say("421 4.4.2 This connection is open for too long");
-            }
             let (verb, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
             let go = match verb.to_ascii_uppercase().as_str() {
                 "EHLO" => {
@@ -249,7 +244,7 @@ impl Session<'_> {
                 None => {
                     session.say(ask)?;
                     match session.hear()? {
-                        Heard::Line(line) => line,
+                        Heard::Said(line) => text_of(&line),
                         Heard::TooLong | Heard::Gone => return Ok(None),
                     }
                 }
@@ -270,6 +265,9 @@ impl Session<'_> {
             _ => None,
         };
         self.version = pair.and_then(|(user, password)| (self.desk.login)(&user, &password));
+        if self.version.is_some() {
+            self.out.set_read_timeout(Some(SILENT))?;
+        }
         Ok(self.version.is_some())
     }
 
