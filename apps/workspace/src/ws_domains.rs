@@ -248,11 +248,19 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
     if view.looked_at > 0 {
         children.push(muted(&look_line(view)));
     }
-    // who was asked is a choice on the page of "I manage my DNS myself"
-    if !view.advanced || view.ask == Ask::Public {
+    if asked_public(view) {
         children.push(ws_look::asked_dns());
     }
     card("workspace-names-header", children)
+}
+
+/// Whether what the page shows was asked of the public DNS servers: by the last look, or, before any look, by the search for the provider.
+/// A look at the domain's own servers names them itself (`look_line`).
+fn asked_public(view: &DomainView) -> bool {
+    match &view.adv {
+        Some(adv) => adv.source == CheckSource::PublicResolvers,
+        None => view.discovery.is_some(),
+    }
 }
 
 /// The name servers to name on the page: the ones the last look asked, else the ones the discovery read.
