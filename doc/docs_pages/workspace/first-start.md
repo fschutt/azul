@@ -36,7 +36,7 @@ Press Sign out under the account entry when the device is shared. The key stays 
 
 Several people can use one computer: each presses Create new account and gets a workspace of their own. The first screen then has a list of the accounts, the one that was used last first. Pick one and press Log in.
 
-Press "Remove from this computer" under Settings, or the last line of the list on the first screen, to take an account away from this computer. Azlin Workspace reads its key first, then asks once. The key and the files of the account on this computer go. The servers, the drives and the other accounts stay. Write down the recovery code first: it brings the account back.
+Press "Remove this account" under Settings, or the last line of the list on the first screen, to take an account away from this computer. Azlin Workspace reads its key first, then asks once. The key and the files of the account on this computer go. The servers, the drives and the other accounts stay. Write down the recovery code first: it brings the account back.
 
 If the key of the account is no longer on this computer, press "Use the recovery code" on the first screen. On a Mac, a reset of the keychain deletes every password that all programs saved there, and it brings no account back.
 

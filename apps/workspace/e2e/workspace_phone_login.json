@@ -115,7 +115,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Create Account"
+        "text": "Create new account"
       },
       {
         "op": "assert_response",
@@ -123,7 +123,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Sign in"
+        "text": "Log in"
       },
       {
         "op": "assert_response",
@@ -436,7 +436,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Create Account"
+        "text": "Create new account"
       },
       {
         "op": "assert_response",
@@ -444,7 +444,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Sign in"
+        "text": "Log in"
       },
       {
         "op": "assert_response",
