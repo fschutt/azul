@@ -6,6 +6,9 @@
 //! once before it takes a request, so no visitor waits for its first page. A worker that had nothing to do for some minutes ends. A worker
 //! that ends for any reason is not started again; the queue asks for the next one.
 //!
+//! The apps of a server share the memory of the service. Each keeps its first process, whatever the others do: when there is no room for one that
+//! starts, or for the second process of an app whose visitors wait, the app with the most workers gives one back ([`Crews`]).
+//!
 //! Only an app whose data is safe with several processes gets workers ([`crate::phpwire::may_have_workers`]): WordPress on the database of the
 //! relay. An app on a SQLite file keeps one process, because the engine has no file locks. Every worker belongs to one version of one site and
 //! runs in the sandbox, with the memory limit, of its first process.
@@ -13,7 +16,7 @@
 use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddr, TcpStream},
-    sync::{atomic::Ordering, Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{atomic::Ordering, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -24,6 +27,9 @@ use crate::{child, engine, http, instance::Instance, phpwire, room};
 const WAITED: Duration = Duration::from_millis(300);
 /// The time after a worker that did not come up, before the next one is tried.
 const AFTER_A_FAILURE: Duration = Duration::from_secs(60);
+/// The MiB that the first process of an app should find free, and how long it waits for them.
+const FIRST_MIB: u64 = 768;
+const ROOM_WITHIN: Duration = Duration::from_secs(15);
 /// The first process in the list of who works.
 const FIRST: u64 = 0;
 
@@ -95,7 +101,51 @@ impl Drop for Hold {
     }
 }
 
+/// The workers of all apps of a runner.
+#[derive(Debug, Default)]
+pub struct Crews {
+    all: Mutex<Vec<Weak<Workers>>>,
+}
+
+impl Crews {
+    /// One more app; one that is gone is forgotten.
+    pub fn join(&self, workers: &Arc<Workers>) {
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| one.strong_count() > 0);
+        all.push(Arc::downgrade(workers));
+    }
+
+    fn any_leaves(&self) -> bool {
+        self.all.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).any(|one| one.lock().list.iter().any(|worker| worker.leaves.is_some()))
+    }
+
+    /// The app with the most workers gives one back, when it has more than `more_than`. False when none has, or one is on its way out already.
+    pub fn give_back(&self, more_than: usize) -> bool {
+        let all: Vec<Arc<Workers>> = self.all.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
+        all.into_iter().map(|one| (one.count(), one)).filter(|(count, _)| *count > more_than).max_by_key(|(count, _)| *count).is_some_and(|(_, one)| one.let_one_go())
+    }
+}
+
 impl Workers {
+    /// The workers that stay.
+    fn count(&self) -> usize {
+        self.lock().list.iter().filter(|worker| worker.leaves.is_none()).count()
+    }
+
+    /// The worker that came last ends when it has answered. False when one is ending already.
+    fn let_one_go(&self) -> bool {
+        let mut team = self.lock();
+        if team.list.iter().any(|worker| worker.leaves.is_some()) {
+            return false;
+        }
+        let Some(last) = team.list.last_mut() else { return false };
+        last.leaves = Some(("another app needs its memory".to_string(), false));
+        team.not_before = Some(Instant::now() + AFTER_A_FAILURE);
+        drop(team);
+        self.changed.notify_all();
+        true
+    }
+
     fn lock(&self) -> MutexGuard<'_, Team> {
         self.team.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -261,6 +311,8 @@ impl Instance {
         let most = self.plan.run.limits.memory_mb;
         let needs = first_kib.map_or(most, |kib| (kib / 1024).max(256)).min(most) + limits.room_mb;
         if room::free_mib().is_some_and(|free| free < needs) {
+            // Whoever has two more than this app gives one back, so that the apps get equal parts of what there is.
+            self.ctx.crews.give_back(self.workers.count() + 1);
             if !self.no_room.swap(true, Ordering::Relaxed) {
                 self.note(&format!("requests wait, and there is no memory for one more worker (it needs {needs} MiB)"));
             }
@@ -277,6 +329,17 @@ impl Instance {
         });
         if started.is_err() {
             self.workers.gone(id, true);
+        }
+    }
+
+    /// Before the first process starts: when there is no room for it, workers of other apps end, one after the other, for some seconds at most.
+    pub(crate) fn room_for_the_first(&self) {
+        let until = Instant::now() + ROOM_WITHIN;
+        while room::free_mib().is_some_and(|free| free < self.plan.run.limits.memory_mb.min(FIRST_MIB)) && Instant::now() < until {
+            if !self.ctx.crews.give_back(0) && !self.ctx.crews.any_leaves() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(200));
         }
     }
 

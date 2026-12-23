@@ -21,6 +21,33 @@ pub fn too_old_for_functions(var: &dyn Fn(&str) -> Option<String>) -> Option<Str
     (var("INVOCATION_ID").is_some() && var(UNIT_ENV).as_deref() != Some(UNIT_NUMBER)).then(|| "the service of the app runner on this server is older than server functions: run azproxy install --runner for it once".to_string())
 }
 
+/// The share of the memory of the server that the runner and all its apps may take together, in percent, when nobody said another one.
+pub const MEMORY_PERCENT: u64 = 60;
+/// The least they get, whatever the share: one app needs it.
+const LEAST_MIB: u64 = 1024;
+/// The folder of the engine, which only root writes. The share that a person chose (`azproxy install --runner-memory`) lies there as a number:
+/// each update of the program writes the unit anew, and it keeps the choice.
+static SHARE_DIR: &str = "/usr/local/lib/azrun";
+
+/// Reads the share that a person chose: a whole number from 10 to 90.
+///
+/// # Errors
+///
+/// A sentence for anything else.
+pub fn percent(text: &str) -> Result<u64, String> {
+    text.trim().parse().ok().filter(|percent| (10..=90).contains(percent)).ok_or_else(|| format!("the share of the memory for the apps is a whole number from 10 to 90 (percent), not {:?}", text.trim().chars().take(20).collect::<String>()))
+}
+
+/// `MemoryHigh` and `MemoryMax` of the service: above the first the apps are slowed, above the second one of them ends. A server where the
+/// share is under the least gets the least. `total_mib` is the memory of the server, when it is known.
+#[must_use]
+pub fn memory_lines(percent: u64, total_mib: Option<u64>) -> String {
+    if total_mib.is_some_and(|total| total * percent / 100 < LEAST_MIB) {
+        return format!("MemoryHigh={}M\nMemoryMax={LEAST_MIB}M", LEAST_MIB * 9 / 10);
+    }
+    format!("MemoryHigh={}%\nMemoryMax={percent}%", percent * 9 / 10)
+}
+
 /// Where the program is installed.
 pub static BINARY_PATH: &str = "/usr/local/bin/azrun";
 /// The state folder of the default instance of the proxy.
@@ -87,17 +114,25 @@ impl Names {
     }
 }
 
+impl Names {
+    /// The file with the share of the memory for the apps of this runner.
+    #[must_use]
+    pub fn share_file(&self) -> String {
+        format!("{SHARE_DIR}/{}", self.suffixed("memory-percent"))
+    }
+}
+
 fn plain(path: &str) -> bool {
     path.starts_with('/') && path.len() <= 200 && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
 }
 
-/// The unit for a runner that starts the engine `engine`.
+/// The unit for a runner that starts the engine `engine` and gives its apps `percent` of the memory ([`memory_lines`]).
 ///
 /// # Errors
 ///
 /// A sentence for a path that is not absolute and plain (it goes into a line of the unit, where a space or a `%` would mean
 /// something else).
-pub fn unit_text(names: &Names, binary: &str, engine: &str) -> Result<String, String> {
+pub fn unit_text(names: &Names, binary: &str, engine: &str, percent: u64, total_mib: Option<u64>) -> Result<String, String> {
     for (what, path) in [("the program", binary), ("the engine", engine)] {
         if !plain(path) {
             return Err(format!("print-unit: {what} {path:?} must be an absolute path of letters, digits and . _ - /"));
@@ -131,9 +166,13 @@ ReadWritePaths={home}
 # The engine compiles to machine code in memory, which MemoryDenyWriteExecute forbids.
 MemoryDenyWriteExecute=no
 LimitCORE=0
-MemoryMax=2G
+# All apps together. The proxy and the system keep the rest.
+{memory}
 # One program that takes too much ends alone, and not the runner with every app.
 OOMPolicy=continue
+# When the memory of the whole server runs out, an app ends first (the runner marks
+# each one), then the runner, and the proxy last.
+OOMScoreAdjust=200
 Environment={UNIT_ENV}={UNIT_NUMBER}
 TasksMax=1024
 KillMode=control-group
@@ -148,6 +187,7 @@ NotifyAccess=main
 WantedBy=multi-user.target
 ",
         watchdog = crate::watchdog::SECONDS,
+        memory = memory_lines(percent, total_mib),
         runtime_name = runtime.trim_start_matches("/run/")
     ))
 }

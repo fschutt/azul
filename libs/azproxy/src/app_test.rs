@@ -1370,3 +1370,13 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
     assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
     assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
 }
+
+#[test]
+fn the_status_says_what_the_apps_hold_of_their_memory() {
+    let state = |memory: serde_json::Value, workers: serde_json::Value| serde_json::json!({ "memory": memory, "sites": { "a.test": { "versions": [{ "workers": workers }, {}] } } });
+    let of = serde_json::json!({ "held": 700, "most": 9581 });
+    assert_eq!(memory_line(&state(of.clone(), serde_json::json!([]))).unwrap(), "700 of 9581 MiB (another share: azproxy install --runner --runner-memory PERCENT)");
+    assert!(memory_line(&state(of.clone(), serde_json::json!([{}, {}]))).unwrap().starts_with("700 of 9581 MiB, 2 more processes at work"));
+    assert!(memory_line(&state(of, serde_json::json!([{}]))).unwrap().contains("1 more process at work"));
+    assert_eq!(memory_line(&state(serde_json::Value::Null, serde_json::json!([]))), None, "a runner of an earlier version, or one that a person started");
+}

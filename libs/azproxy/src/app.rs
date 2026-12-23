@@ -381,6 +381,20 @@ impl Walls {
     }
 }
 
+/// What the apps of this server hold of the memory they may take together. `None` without a runner, or with one that has no limit.
+#[must_use]
+pub fn memory_of_runner(root: &Path) -> Option<String> {
+    let state = Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()?;
+    memory_line(&state)
+}
+
+fn memory_line(state: &serde_json::Value) -> Option<String> {
+    let (held, most) = (state["memory"]["held"].as_u64()?, state["memory"]["most"].as_u64()?);
+    let workers: usize = state["sites"].as_object()?.values().filter_map(|site| site["versions"].as_array()).flatten().filter_map(|version| version["workers"].as_array()).map(Vec::len).sum();
+    let more = if workers == 0 { String::new() } else { format!(", {workers} more process{} at work for the requests of now", if workers == 1 { "" } else { "es" }) };
+    Some(format!("{held} of {most} MiB{more} (another share: azproxy install --runner --runner-memory PERCENT)"))
+}
+
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
 fn takes_a_database(link: &Link) -> Result<bool, String> {
     link.state(None).map(|value| value["relay_links"].as_bool() == Some(true)).map_err(|note| format!("app runner: {note}"))

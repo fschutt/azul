@@ -133,3 +133,29 @@ fn while_the_first_process_is_exchanged_a_worker_answers() {
     drop((_place, reached));
     stop(&instance);
 }
+
+/// Two apps share the memory: the one with the most processes gives back, one at a time, and the first process of each stays.
+#[test]
+fn the_app_with_the_most_workers_gives_one_back_when_another_needs_the_memory() {
+    let crews = Crews::default();
+    let (rich, poor) = (Arc::new(Workers::default()), Arc::new(Workers::default()));
+    crews.join(&rich);
+    crews.join(&poor);
+    for port in 1..=3 {
+        let id = rich.enter(port, 128).unwrap();
+        rich.with(id, |worker| worker.ready = true);
+    }
+    let id = poor.enter(9, 128).unwrap();
+    poor.with(id, |worker| worker.ready = true);
+    assert!(!crews.give_back(3), "nobody has more than three");
+    assert!(crews.give_back(2));
+    assert_eq!((rich.count(), poor.count()), (2, 1));
+    assert!(rich.lock().list[2].leaves.as_ref().is_some_and(|(_, at_once)| !at_once), "the last one ends, after its answer");
+    assert!(!crews.give_back(1) && crews.any_leaves(), "one at a time");
+    rich.gone(3, false);
+    assert!(!crews.any_leaves() && crews.give_back(1));
+    assert!(!rich.wants_more(5, 8), "it does not take back at once what it gave");
+    drop(rich);
+    crews.join(&poor);
+    assert_eq!(crews.all.lock().unwrap().len(), 2, "an app that is gone is forgotten");
+}

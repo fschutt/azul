@@ -605,6 +605,8 @@ impl Runner {
             "version": crate::VERSION,
             // What the kernel keeps the apps to ([`Kept::word`]).
             "walls": self.walls().word(),
+            // What the runner and its apps hold and may hold, in MiB; null for a runner that is no service.
+            "memory": crate::room::of_the_service().map(|(held, most)| json!({ "held": held, "most": most })),
             "ports": { "first": self.ctx.limits.port_first, "last": self.ctx.limits.port_last, "leased": self.ctx.ports.leased() },
             "sites": list,
         }))

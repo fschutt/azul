@@ -38,7 +38,7 @@ use crate::{
     plan::Plan,
     ports::PortPool,
     stands::Stands,
-    workers::{Hold, Workers},
+    workers::{Crews, Hold, Workers},
 };
 
 /// What every instance of a runner shares.
@@ -47,6 +47,8 @@ pub struct Context {
     pub engine: Engine,
     pub limits: Limits,
     pub ports: Arc<PortPool>,
+    /// The workers of every app of the runner, which share its memory.
+    pub crews: Crews,
 }
 
 /// What every version of one site shares: its log and its gate.
@@ -244,6 +246,7 @@ impl Instance {
             inflight: Mutex::new(0),
             drained: Condvar::new(),
         });
+        ctx.crews.join(&instance.workers);
         let supervised = Arc::clone(&instance);
         thread::Builder::new().name(format!("azrun-{}-v{}", instance.plan.site, instance.plan.version)).spawn(move || supervised.supervise()).map_err(|error| format!("cannot start a thread: {error}"))?;
         Ok(instance)
@@ -591,6 +594,7 @@ impl Instance {
                 }
             };
             self.clear_stale_locks();
+            self.room_for_the_first();
             self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
             let started = Instant::now();
             let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes) {

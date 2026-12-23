@@ -32,6 +32,7 @@ static INSTALL_FLAGS: [Flag; 24] = [
     Flag { name: "runner", value: None, help: "put the app runner (azrun) on the server too: the service that starts the apps of the sites of the kind wasix, under Wasmer. A proxy with a runner takes such a site; see azproxy help install" },
     Flag { name: "mode", value: Some("system|user"), help: MODE_HELP },
     Flag { name: "runner-files", value: Some("DIR"), help: "the folder with azrun-<triple> and wasmer-<triple> for the server and a folder tools with the packages of the tools store that the sites name (default: the folder of this program)" },
+    Flag { name: "runner-memory", value: Some("PERCENT"), help: "with --runner: the share of the memory of the server that all apps together may take, from 10 to 90 (default: 60, at least 1 GB). The server keeps it when it is updated" },
     Flag { name: "network", value: Some("NAME"), help: "after the install, put the server in this network (made when there is none): the pages of the network go to it, and the picture of status --network and the order of the certificates take it in. Run again on a server that is a member and it stays one" },
     Flag { name: "location", value: Some("LAT,LON"), help: "where the server is, in decimal degrees (37.77,-122.42; the latitude is from -90 to 90, the longitude from -180 to 180). status --network shows the places and the nearest servers of each server" },
     Flag { name: "label", value: Some("TEXT"), help: "with --location: a name for the place, for people (\"San Francisco\"; at most 64 characters)" },

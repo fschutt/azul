@@ -70,6 +70,7 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
     let rules = line.walls.as_ref().map_or(Ok(None), sys::rules)?;
     sys::own_group(&mut command, rules);
     let mut child = command.spawn()?;
+    crate::room::ends_first(child.id());
     let mut readers = Vec::new();
     let watch = line.panic_tag.clone().map(Watch::new);
     if let Some(out) = child.stdout.take() {
