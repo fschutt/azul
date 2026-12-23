@@ -87,12 +87,13 @@ fn a_network_is_asked_server_by_server_and_the_one_that_is_down_is_named() {
     let homes = vec![server(&dir, "web1", &of(1), 0), server(&dir, "web2", &of(2), 0)];
     let home = home_with(&dir, &["web1", "web2", "web3"], &keys);
     let ssh = LocalServer { keys, homes, scripts: std::sync::Mutex::default() };
-    let view = fetch(&ssh, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).unwrap();
+    let (view, answers) = fetch(&ssh, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).unwrap();
+    assert_eq!((answers.split().others, answers.end().code()), (vec!["web3"], 75));
     assert_eq!(view.all.total.get(count::REQUESTS), 300);
     assert_eq!(view.each.iter().map(|line| (line.name.as_str(), line.total.get(count::REQUESTS))).collect::<Vec<_>>(), [("web1", 100), ("web2", 200)]);
     assert_eq!(view.missed, ["web3"]);
     let asked = std::fs::read_to_string(dir.path().join("web1/args")).unwrap();
     assert!(asked.starts_with("numbers\n--site\npages.example.org\n--days\n30\n--json\n--root\n"), "{asked}");
     let none = LocalServer { keys: Scripted::new(1), homes: Vec::new(), scripts: std::sync::Mutex::default() };
-    assert!(fetch(&none, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).is_err());
+    assert_eq!(fetch(&none, &home, &Servers::Network("main".to_string()), "pages.example.org", 30).unwrap_err().exit, 75);
 }

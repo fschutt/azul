@@ -97,6 +97,7 @@ fn the_check_of_a_database_that_does_not_answer_says_why_in_json() {
     let (code, out, _) = go(&dir, None, "relay check --site wp.example.org --root ROOT --json");
     let value: Value = serde_json::from_str(&out).unwrap();
     assert_eq!((code, value["ok"].as_bool()), (exit::REFUSED, Some(false)));
+    assert_eq!((value["state"].as_str(), value["code"].as_str()), (Some("partly"), Some(outcome::DATABASE_CHECK)));
     assert!(value["message"].as_str().unwrap().contains("DB_PASSWORD"), "the secret is not set: {out}");
     go(&dir, Some("pw"), "set --site wp.example.org --secret DB_PASSWORD --root ROOT");
     let (_, out, _) = go(&dir, None, "relay check --site wp.example.org --root ROOT --json");
@@ -174,8 +175,8 @@ fn unbind_finds_the_password_of_a_damaged_configuration_and_names_what_stays() {
     std::fs::create_dir_all(site.relay_dir()).unwrap();
     std::fs::write(site.relay_dir().join("config.toml"), "engine = \"what\"\nsecret_name = \"SHOP_DB\"\n[broken\n").unwrap();
     let (code, out, err) = go(&dir, None, "relay unbind --site wp.example.org --root ROOT");
-    assert_eq!(code, 0, "{err}");
-    assert!(out.contains("WP_SECRET") && !out.contains("SHOP_DB"), "{out}");
+    assert_eq!(code, 75, "nobody can say whether WP_SECRET is the password: {err}");
+    assert!(out.contains("WP_SECRET") && !out.contains("SHOP_DB") && out.contains("not known yet"), "{out}");
     assert!(!root.join("secrets").join(SITE).join("SHOP_DB").exists());
 }
 
@@ -237,4 +238,53 @@ fn a_first_bind_says_what_happens_to_the_contents_and_the_name_of_the_apps_passw
 fn the_check_names_what_is_said_in_other_words() {
     let value = json!({ "host": "wp.example.org", "ok": true, "latency_ms": 213, "message": null, "failing": [], "note": "a note", "translations": ["collations: one", "found-rows: two"] });
     assert_eq!(answer_text(&value), "ok (213 ms)\n  translated: collations: one\n  translated: found-rows: two\n  a note\n");
+}
+
+/// The computer that asks acts on the code: a site without a database is one thing, and a configuration that nobody can read another.
+#[test]
+fn a_refusal_in_json_has_a_code_and_a_damaged_configuration_is_no_missing_one() {
+    let dir = TempDir::new("relay-cmd");
+    let site = proxy(&dir);
+    let said = |line: &str| {
+        let (code, out, _) = go(&dir, None, line);
+        let value: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+        (code, value["ok"].as_bool(), value["state"].as_str().unwrap_or("").to_string(), value["code"].as_str().unwrap_or("").to_string())
+    };
+    for command in ["settings", "check"] {
+        assert_eq!(said(&format!("relay {command} --site wp.example.org --root ROOT --json")), (exit::REFUSED, Some(false), "refused".to_string(), outcome::NO_DATABASE.to_string()));
+    }
+    assert_eq!(said("relay check --site other.example.org --root ROOT --json").3, "no-site");
+    std::fs::create_dir_all(site.relay_dir()).unwrap();
+    std::fs::write(site.relay_dir().join("config.toml"), "engine = \"what\"\n").unwrap();
+    for command in ["settings", "check"] {
+        assert_eq!(said(&format!("relay {command} --site wp.example.org --root ROOT --json")).3, "relay-refused");
+    }
+}
+
+/// The list is in place, and nobody could ask the database whether its statements run: that is not "all of them run".
+#[test]
+fn statements_for_a_database_that_does_not_answer_are_not_known_to_run() {
+    let dir = TempDir::new("relay-cmd");
+    let site = proxy(&dir);
+    assert!(unrun(&site.relay_dir(), &dir.path().join("r"), SITE).is_empty(), "without a database nobody refuses them");
+    let port = { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() };
+    assert_eq!(go(&dir, None, &format!("relay bind --site wp.example.org --root ROOT --engine mysql --url mysql://u@127.0.0.1:{port}/blog --access rw --secret DB_PASSWORD --tls plaintext")).0, 0);
+    let left = unrun(&site.relay_dir(), &dir.path().join("r"), SITE);
+    assert!(matches!(&left[..], [Left::Open(reason)] if reason.why == Cause::StatementsUnasked), "{left:?}");
+    std::fs::write(site.relay_dir().join("config.toml"), "engine = \"what\"\n").unwrap();
+    assert!(matches!(&unrun(&site.relay_dir(), &dir.path().join("r"), SITE)[..], [Left::Open(_)]));
+}
+
+/// What a line says is what the status says.
+#[test]
+fn a_part_that_is_left_stands_in_the_line_in_the_json_and_in_the_status() {
+    let left = || vec![Left::Undone(Reason::new(Cause::StatementsFail, "one of them does not run"))];
+    let text = with_left(json!({ "ok": true, "message": "2 statements" }), &left());
+    assert_eq!(answer_text(&text), "2 statements; not done: one of them does not run\n");
+    assert!(matches!(outcome::of_value(text), Answer::Partly { left: read, .. } if read == left()));
+    let parsed = crate::args::parse(crate::help::find("relay").unwrap(), &["push-statements".to_string(), "--json".to_string()]).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(told(&parsed, &mut out, "2 statements", left()).unwrap(), 1);
+    assert_eq!(told(&parsed, &mut Vec::new(), "2 statements", Vec::new()).unwrap(), 0);
+    assert!(String::from_utf8(out).unwrap().contains("statements-fail"));
 }

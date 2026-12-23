@@ -73,8 +73,12 @@ pub(crate) fn home_with(dir: &TempDir, names: &[&str], keys: &Scripted) -> Home 
     home
 }
 
-fn of<'a, T>(done: &'a [OnServer<T>], name: &str) -> &'a Result<T, Failure> {
-    &done.iter().find(|one| one.proxy == name).unwrap().result
+fn of<'a>(done: &'a Answers<Value>, name: &str) -> &'a Answer<Value> {
+    &done.rows().iter().find(|(server, _)| server == name).unwrap().1
+}
+
+fn states(done: &Answers<Value>) -> Vec<(&str, &str)> {
+    done.rows().iter().map(|(server, answer)| (server.as_str(), answer.word())).collect()
 }
 
 fn value(text: &str) -> Zeroizing<Vec<u8>> {
@@ -96,7 +100,7 @@ fn a_secret_goes_to_every_server_on_the_standard_input_and_stays_nowhere_else() 
     let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0), server(&dir, "two", r#"{"ok":true}"#, 0)], scripts: Mutex::default() };
     let secret = "pa'ss \"$HOME\" `id` \\ AZ_";
     let done = set_secret(&ssh, &home, &Servers::Network("main".to_string()), SITE, "DB_PASSWORD", &value(secret)).unwrap();
-    assert_eq!(done.iter().map(|one| (one.proxy.as_str(), one.result.is_ok())).collect::<Vec<_>>(), [("one", true), ("two", true)]);
+    assert_eq!(states(&done), [("one", "done"), ("two", "done")]);
     for (_, server) in &ssh.homes {
         assert_eq!(fs::read_to_string(server.join("stdin")).unwrap(), format!("{secret}\n"), "the value arrives as it is");
         let args = fs::read_to_string(server.join("args")).unwrap();
@@ -108,7 +112,7 @@ fn a_secret_goes_to_every_server_on_the_standard_input_and_stays_nowhere_else() 
     fs::create_dir_all(&old).unwrap();
     fs::write(old.join("OTHER"), "x").unwrap();
     let key = "-----BEGIN KEY-----\nabc\n-----END KEY-----";
-    assert!(set_secret(&ssh, &home, &Servers::Proxy("one".to_string()), SITE, "DB_PASSWORD", &value(key)).unwrap()[0].result.is_ok());
+    assert!(set_secret(&ssh, &home, &Servers::Proxy("one".to_string()), SITE, "DB_PASSWORD", &value(key)).unwrap().all_done().is_some());
     assert_eq!(fs::read_to_string(ssh.homes[0].1.join("stdin")).unwrap(), format!("{key}\n"), "a value of several lines");
     assert_eq!(local_leftovers(&home), vec![(SITE.to_string(), "OTHER".to_string())]);
     assert_eq!(forget_local(&home, SITE).unwrap(), 1);
@@ -124,9 +128,9 @@ fn a_server_that_misses_a_call_is_named_and_the_others_take_it() {
     fs::write(home.dir().join("secrets").join(SITE).join("X"), "kept").unwrap();
     let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0), server(&dir, "two", "", 2)], scripts: Mutex::default() };
     let done = set_secret(&ssh, &home, &Servers::Network("main".to_string()), SITE, "DB_PASSWORD", &value("x")).unwrap();
-    assert!(of(&done, "one").is_ok());
-    assert!(of(&done, "two").as_ref().unwrap_err().message.contains("why it failed"));
-    assert_eq!(of(&done, "gone").as_ref().unwrap_err().exit, exit::TRY_LATER);
+    assert_eq!(states(&done), [("gone", "not-reached"), ("one", "done"), ("two", "refused")]);
+    assert!(of(&done, "two").trouble().unwrap().contains("why it failed"));
+    assert_eq!(done.end().code(), 75, "one did not answer");
     assert_eq!(local_leftovers(&home).len(), 1, "the old secret stays until every server has the new one");
     assert!(set_secret(&ssh, &home, &Servers::Proxy("nobody".to_string()), SITE, "DB_PASSWORD", &value("x")).is_err(), "an unknown server is an error before anything is sent");
     assert!(set_secret(&ssh, &home, &Servers::Proxy("one".to_string()), SITE, "AZL_DB_PASSWORD", &value("x")).is_err());
@@ -136,38 +140,62 @@ fn a_server_that_misses_a_call_is_named_and_the_others_take_it() {
 fn a_bind_says_everything_but_the_password_and_the_authority_goes_on_the_standard_input() {
     let dir = TempDir::new("relay-remote");
     let keys = Scripted::new(1);
-    let home = home_with(&dir, &["one"], &keys);
-    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0)], scripts: Mutex::default() };
-    let spec = BindSpec {
-        site: SITE.to_string(),
-        alias: "main".to_string(),
-        engine: BackendKind::MySql,
-        address: DbAddress::parse(BackendKind::MySql, "wp@db.example.org/blog").unwrap(),
-        tls: BindTls::CaPem("PEM TEXT".to_string()),
-        access: WritePolicy::Claim,
-        browser: BrowserAccess::Read,
-        secret_name: "DB_PASSWORD".to_string(),
-    };
-    let done = bind(&ssh, &home, &Servers::Proxy("one".to_string()), &spec).unwrap();
-    assert!(done[0].result.is_ok(), "{done:?}");
+    let _ = home_with(&dir, &["one"], &keys);
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true,"message":"done"}"#, 0)], scripts: Mutex::default() };
+    let pem = dir.path().join("ca.pem");
+    fs::write(&pem, "PEM TEXT").unwrap();
+    let line = format!("bind --site wp.example.org --network main --engine mysql --url mysql://wp@db.example.org/blog --secret DB_PASSWORD --access rw --browser read --tls ca --ca {}", pem.display());
+    assert_eq!(relay(&ssh, &dir, &line).0.unwrap(), exit::OK);
     let args = fs::read_to_string(ssh.homes[0].1.join("args")).unwrap().replace('\n', " ");
-    assert!(args.starts_with("relay bind --site wp.example.org --alias main --engine mysql --url mysql://wp@db.example.org:3306/blog --secret DB_PASSWORD --access rw --browser read --tls ca --ca - --json --root "), "{args}");
+    assert!(args.starts_with("relay bind --site wp.example.org --engine mysql --url mysql://wp@db.example.org:3306/blog --access rw --browser read --secret DB_PASSWORD --tls ca --ca - --json --root "), "{args}");
     assert_eq!(fs::read_to_string(ssh.homes[0].1.join("stdin")).unwrap(), "PEM TEXT\n");
 }
 
 #[test]
-fn a_check_that_failed_on_the_server_is_an_answer_and_an_old_server_says_what_to_do() {
+fn a_check_that_failed_on_the_server_keeps_its_numbers_and_an_old_server_says_what_to_do() {
     let dir = TempDir::new("relay-remote");
     let keys = Scripted::new(1);
-    let home = home_with(&dir, &["one", "old"], &keys);
-    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"host":"wp.example.org","ok":false,"engine":"mysql","latency_ms":12,"message":"the database refuses the user or the password (MySQL error 1045)"}"#, 2), server(&dir, "old", "", 64)], scripts: Mutex::default() };
+    let _ = home_with(&dir, &["one", "old"], &keys);
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"host":"wp.example.org","ok":false,"state":"partly","code":"database-check","engine":"mysql","latency_ms":12,"message":"the database refuses the user or the password (MySQL error 1045)"}"#, 2), server(&dir, "old", "", 64)], scripts: Mutex::default() };
     fs::write(ssh.homes[1].1.join(".local/bin/azproxy"), "#!/bin/sh\necho 'azproxy: there is no command \"relay\". Run: azproxy help' >&2\nexit 64\n").unwrap();
-    let done = check(&ssh, &home, &Servers::Network("main".to_string()), SITE).unwrap();
-    let health = of(&done, "one").as_ref().unwrap();
-    assert!(!health.ok && health.latency_ms == 12 && health.message.as_deref().unwrap().contains("1045"));
-    let old = of(&done, "old").as_ref().unwrap_err();
-    assert_eq!(old.code, "server-too-old", "{old:?}");
-    assert!(old.message.contains("azproxy update old"), "{}", old.message);
+    let (code, out, rows) = relay_heard(&ssh, &dir, "check --site wp.example.org --network main --json");
+    assert_eq!(code.unwrap(), 1);
+    let said: Value = serde_json::from_str(&out).unwrap();
+    let (old, one) = (&said["servers"][0], &said["servers"][1]);
+    assert_eq!((one["state"].as_str(), one["did"]["latency_ms"].as_u64(), one["left"][0]["why"].as_str()), (Some("partly"), Some(12), Some("database-check")), "{out}");
+    assert!(one["left"][0]["text"].as_str().unwrap().contains("1045"));
+    assert_eq!((old["state"].as_str(), old["why"].as_str()), (Some("refused"), Some("server-too-old")), "{out}");
+    assert!(old["text"].as_str().unwrap().contains("azproxy update old"));
+    assert!(matches!(&rows[0].1, Answer::Refused(reason) if reason.why == Cause::TooOld));
+}
+
+/// Statements that do not run on the database of one server are said on every way out, and the command is not done.
+#[test]
+fn what_a_server_left_undone_reaches_the_status_the_text_and_the_program_that_asked() {
+    let dir = TempDir::new("relay-remote");
+    let keys = Scripted::new(1);
+    let _ = home_with(&dir, &["one", "two"], &keys);
+    let left = r#"{"ok":true,"message":"wp.example.org has 3 approved statements","left":[{"state":"undone","why":"statements-fail","text":"1 of the approved statements do not run on the database: list (az_1): no such table"}]}"#;
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true,"message":"wp.example.org has 3 approved statements"}"#, 0), server(&dir, "two", left, 1)], scripts: Mutex::default() };
+    let (code, out, rows) = relay_heard(&ssh, &dir, "enable --id x --site wp.example.org --network main");
+    assert_eq!(code.unwrap(), 1);
+    let two = out.lines().find(|line| line.starts_with("two: ")).unwrap();
+    assert!(two.contains("not done") && two.contains("no such table") && !out.lines().next().unwrap().contains("not done"), "{out}");
+    assert!(matches!(&rows[1].1, Answer::Partly { left, .. } if left[0].reason().why == Cause::StatementsFail), "{rows:?}");
+    assert_eq!(rows[0].1, Answer::Done(()));
+}
+
+/// A program that ended badly and prints that all is well, one that prints nothing, and one that does not say how it ended.
+#[test]
+fn an_answer_that_does_not_hold_together_is_never_done() {
+    let dir = TempDir::new("relay-remote");
+    let keys = Scripted::new(1);
+    let _ = home_with(&dir, &["a", "b", "c", "d"], &keys);
+    let homes = vec![server(&dir, "a", r#"{"ok":true,"message":"done"}"#, 1), server(&dir, "b", "", 0), server(&dir, "c", r#"{"message":"done"}"#, 0), server(&dir, "d", r#"{"ok":false,"state":"of-tomorrow","message":"x"}"#, 1)];
+    let ssh = LocalServer { keys, homes, scripts: Mutex::default() };
+    let (code, _, rows) = relay_heard(&ssh, &dir, "disable --id x --site wp.example.org --network main");
+    assert_eq!(rows.iter().map(|(server, answer)| (server.as_str(), answer.word())).collect::<Vec<_>>(), [("a", "failed"), ("b", "not-known"), ("c", "not-known"), ("d", "not-known")]);
+    assert_eq!(code.unwrap(), 75);
 }
 
 #[test]
@@ -201,13 +229,19 @@ fn the_folder_of_a_proxy_is_no_leftover() {
 
 /// Runs `azproxy relay LINE` of the owner's computer against `ssh`.
 fn relay(ssh: &LocalServer, dir: &TempDir, line: &str) -> (Result<i32, Failure>, String) {
+    let (code, out, _) = relay_heard(ssh, dir, line);
+    (code, out)
+}
+
+/// The same with the rows that a program gets which runs the command in its own process.
+fn relay_heard(ssh: &LocalServer, dir: &TempDir, line: &str) -> (Result<i32, Failure>, String, Vec<(String, Answer<()>)>) {
     let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
     let parsed = crate::args::parse(crate::help::find("relay").unwrap(), &words).unwrap();
     let env = Env { home: Some(dir.path().join("owner")), keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, ssh: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, heard: Default::default(), patience: Default::default(), cloudflare_api: None };
     let home = Home::new(dir.path().join("owner"));
     let mut out = Vec::new();
     let code = command_over(&parsed, &env, (ssh, &home, &Servers::Network("main".to_string())), &words[0], SITE, &mut out);
-    (code, String::from_utf8(out).unwrap())
+    (code, String::from_utf8(out).unwrap(), env.heard.rows())
 }
 
 /// On a server the address is a word of a command line, which its users and the log of sudo can read.
@@ -232,10 +266,10 @@ fn an_answer_that_says_no_is_a_failure_in_every_form() {
     let dir = TempDir::new("relay-remote");
     let keys = Scripted::new(1);
     let _ = home_with(&dir, &["one"], &keys);
-    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"host":"wp.example.org","ok":false,"engine":"mysql","latency_ms":12,"message":"wrong password"}"#, 2)], scripts: Mutex::default() };
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"host":"wp.example.org","ok":false,"state":"partly","code":"database-check","engine":"mysql","latency_ms":12,"message":"wrong password"}"#, 2)], scripts: Mutex::default() };
     for form in ["", " --json"] {
         let (done, out) = relay(&ssh, &dir, &format!("check --site wp.example.org --network main{form}"));
-        assert_eq!(done.unwrap(), exit::REFUSED, "{form}");
+        assert_eq!(done.unwrap(), 1, "{form}");
         assert!(out.contains("wrong password"), "{out}");
     }
 }
@@ -247,24 +281,42 @@ fn a_server_with_another_key_is_sent_nothing() {
     let home = home_with(&dir, &["one"], &Scripted::new(1));
     let ssh = LocalServer { keys: Scripted::new(9), homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0)], scripts: Mutex::default() };
     let done = set_secret(&ssh, &home, &Servers::Proxy("one".to_string()), SITE, "DB_PASSWORD", &value("x")).unwrap();
-    assert!(done[0].result.is_err());
+    assert!(done.all_done().is_none());
     assert!(ssh.scripts.lock().unwrap().is_empty());
 }
 
 /// The app is not given to a server that has nothing to run, and a server without the site is no failure of a right command.
 #[test]
 fn the_server_that_is_to_run_an_app_is_asked_first_and_the_others_only_when_it_took_it() {
-    let none = r#"{"ok":false,"code":"no-site","message":"this server has no site wp.example.org"}"#;
+    let none = r#"{"ok":false,"state":"refused","code":"no-site","message":"this server has no site wp.example.org"}"#;
     let to = Servers::Network("main".to_string());
     let asked = |dir: &TempDir, name: &str| fs::read_to_string(dir.path().join(name).join("args")).is_ok();
     let dir = TempDir::new("relay-remote");
     let keys = Scripted::new(1);
     let home = home_with(&dir, &["one", "two", "gone"], &keys);
     let ssh = LocalServer { keys, homes: vec![server(&dir, "one", r#"{"ok":true}"#, 0), server(&dir, "two", none, 2)], scripts: Mutex::default() };
-    for (server, says) in [("two", "has no site"), ("gone", "nothing was changed"), ("nobody", "is no server of this network")] {
-        let refused = set_seat(&ssh, &home, &to, SITE, server).unwrap_err();
-        assert!(refused.message.contains(says) && !asked(&dir, "one"), "{server}: {}", refused.message);
+    for (server, end) in [("two", 1), ("gone", 75)] {
+        let done = set_seat(&ssh, &home, &to, SITE, server).unwrap();
+        assert!(done.end().code() == end && !asked(&dir, "one"), "{server}: {done:?}");
+        assert!(matches!(of(&done, "one"), Answer::NotAsked(reason) if reason.why == Cause::NotForIt));
     }
+    assert!(set_seat(&ssh, &home, &to, SITE, "nobody").unwrap_err().message.contains("is no server of this network"));
+    let done = set_seat(&ssh, &home, &to, SITE, "one").unwrap();
+    assert_eq!(states(&done), [("gone", "not-reached"), ("one", "done"), ("two", "done")], "two has nothing to run");
+    assert!(matches!(of(&set_seat(&ssh, &home, &Servers::Proxy("two".to_string()), SITE, "here").unwrap(), "two"), Answer::Refused(reason) if reason.why == Cause::NoSite));
+}
+
+/// The first server may have taken it: nobody says that nothing was changed, and the others wait.
+#[test]
+fn a_first_server_that_does_not_say_how_it_ended_keeps_the_others_as_they_are() {
+    let dir = TempDir::new("relay-remote");
+    let keys = Scripted::new(1);
+    let home = home_with(&dir, &["one", "two"], &keys);
+    let ssh = LocalServer { keys, homes: vec![server(&dir, "one", "", 75), server(&dir, "two", r#"{"ok":true}"#, 0)], scripts: Mutex::default() };
+    let done = set_seat(&ssh, &home, &Servers::Network("main".to_string()), SITE, "one").unwrap();
+    assert_eq!((states(&done), done.end().code()), (vec![("one", "not-known"), ("two", "left-out")], 75));
+    assert!(!dir.path().join("two/args").exists());
+}
     let done = set_seat(&ssh, &home, &to, SITE, "one").unwrap();
     assert!(of(&done, "one").is_ok() && !done.iter().any(|one| one.proxy == "two"), "two has nothing to run");
     assert_eq!(of(&done, "gone").as_ref().unwrap_err().exit, exit::TRY_LATER);

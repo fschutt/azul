@@ -556,7 +556,11 @@ pub(super) fn answer_text(value: &Value) -> String {
     };
     // What of it is not done, or not known.
     let trouble = outcome::of_value(value.clone()).trouble();
-    let more = trouble.as_ref().map_or_else(String::new, |trouble| format!("  {trouble}\n"));
+    let left = match outcome::of_value(value.clone()) {
+        Answer::Partly { left, .. } => left,
+        Answer::Done(_) | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => Vec::new(),
+    };
+    let more: String = left.iter().map(|part| format!("  {}\n", part.reason().text)).collect();
     if let Some(rows) = value["statements"].as_array() {
         return lines(rows, &["id", "handle", "name", "kind", "state", "why"], "no approved statements") + &more;
     }
