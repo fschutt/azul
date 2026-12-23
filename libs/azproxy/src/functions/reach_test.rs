@@ -1,4 +1,12 @@
-use std::{net::TcpListener, sync::Mutex};
+use std::{
+    fs,
+    net::TcpListener,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+};
 
 use super::*;
 
@@ -25,7 +33,7 @@ fn rig(port: u16) -> Rig {
         hosts.lock().unwrap().push((host.to_string(), to));
         TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), wait).map_err(|error| error.to_string())
     });
-    let door = Door::open(&dir().join("r.sock"), None, may, connect, Arc::new(move |line: &str| lines.lock().unwrap().push(line.to_string()))).unwrap();
+    let door = open(&dir().join("r.sock"), None, may, connect, Arc::new(move |line: &str| lines.lock().unwrap().push(line.to_string()))).unwrap();
     Rig { door, said, asked }
 }
 

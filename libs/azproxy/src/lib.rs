@@ -51,6 +51,7 @@ pub mod connect;
 pub mod control;
 pub mod deploykey;
 pub mod der;
+pub mod door;
 pub mod drive;
 pub mod edge;
 pub mod ending;

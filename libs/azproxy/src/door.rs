@@ -1,0 +1,155 @@
+//! A door of the proxy for the programs of a site: a unix socket in a folder of the proxy that the group of the app runner may enter. The
+//! runner passes a port of its loopback on to it. The relay of the database, the way out of the functions, the mail and the named hosts of
+//! an app each have one; what is spoken there is theirs.
+
+use std::{
+    fs, io,
+    os::unix::{
+        fs::{chown, MetadataExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
+
+/// The device and the number of a socket.
+pub type Mark = (u64, u64);
+
+/// Opens the socket in a folder that only `group` (the one of the app runner) may enter; without a group only this user can. A socket that
+/// an ended program left there is taken away.
+///
+/// # Errors
+///
+/// A sentence when the folder or the socket cannot be made, or another program answers there.
+pub fn listen(socket: &Path, group: Option<u32>) -> Result<(UnixListener, Mark), String> {
+    let say = |path: &Path, error: &io::Error| format!("{}: {error}", path.display());
+    let folder = socket.parent().ok_or("the socket has no folder")?;
+    fs::create_dir_all(folder).map_err(|error| say(folder, &error))?;
+    let share = |path: &Path, mode: u32| -> Result<(), String> {
+        if let Some(group) = group {
+            chown(path, None, Some(group)).map_err(|error| format!("{}: the group of the app runner cannot be set: {error}", path.display()))?;
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(if group.is_some() { mode } else { mode & 0o700 })).map_err(|error| say(path, &error))
+    };
+    share(folder, 0o710)?;
+    if fs::symlink_metadata(socket).is_ok() {
+        if UnixStream::connect(socket).is_ok() {
+            return Err(format!("{} is in use by another program", socket.display()));
+        }
+        fs::remove_file(socket).map_err(|error| say(socket, &error))?;
+    }
+    let listener = UnixListener::bind(socket).map_err(|error| say(socket, &error))?;
+    share(socket, 0o660)?;
+    let meta = fs::symlink_metadata(socket).map_err(|error| say(socket, &error))?;
+    Ok((listener, (meta.dev(), meta.ino())))
+}
+
+/// Whether the socket is still the one with this mark: a person, or a clean-up of the folder, may have taken it.
+#[must_use]
+pub fn is_there(socket: &Path, made: Mark) -> bool {
+    fs::symlink_metadata(socket).is_ok_and(|meta| (meta.dev(), meta.ino()) == made)
+}
+
+/// What is done with a connection. It runs in a thread of its own.
+pub type Serve = Arc<dyn Fn(UnixStream) + Send + Sync>;
+
+/// How many connections a door takes at once, and what one more is told before it is closed.
+#[derive(Clone, Copy, Debug)]
+pub struct Most {
+    pub connections: usize,
+    pub full: &'static [u8],
+}
+
+/// An open door; it closes when this is dropped. Connections that run go on to their end.
+pub struct Door {
+    socket: PathBuf,
+    stop: Arc<AtomicBool>,
+    made: Mark,
+}
+
+impl std::fmt::Debug for Door {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "Door({})", self.socket.display())
+    }
+}
+
+impl Door {
+    /// # Errors
+    ///
+    /// As [`listen`], and a sentence when no thread can be started.
+    pub fn open(socket: &Path, group: Option<u32>, name: &'static str, most: Most, serve: Serve) -> Result<Door, String> {
+        let (listener, made) = listen(socket, group)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        thread::Builder::new().name(format!("{name}-door")).spawn(move || accept(&listener, &flag, name, most, &serve)).map_err(|error| format!("no thread for {}: {error}", socket.display()))?;
+        Ok(Door { socket: socket.to_path_buf(), stop, made })
+    }
+
+    #[must_use]
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    #[must_use]
+    pub fn in_place(&self) -> bool {
+        is_there(&self.socket, self.made)
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Another one in its place is not ours to close.
+        if self.in_place() {
+            if let Err(error) = UnixStream::connect(&self.socket).and_then(|_| fs::remove_file(&self.socket)) {
+                eprintln!("azproxy: {} is not closed: {error}", self.socket.display());
+            }
+        }
+    }
+}
+
+struct Open(Arc<AtomicUsize>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn accept(listener: &UnixListener, stop: &AtomicBool, name: &'static str, most: Most, serve: &Serve) {
+    use std::io::Write;
+    let count = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(mut stream) = stream else {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let before = count.fetch_add(1, Ordering::SeqCst);
+        let open = Open(Arc::clone(&count));
+        if before >= most.connections {
+            // drop: a client that has left already needs no answer, and the connection closes either way
+            let _ = stream.write_all(most.full);
+            continue;
+        }
+        let serve = Arc::clone(serve);
+        let started = thread::Builder::new().name(name.to_string()).spawn(move || {
+            let _open = open;
+            serve(stream);
+        });
+        if let Err(error) = started {
+            eprintln!("azproxy: {name}: no thread for a connection: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "door_test.rs"]
+mod tests;

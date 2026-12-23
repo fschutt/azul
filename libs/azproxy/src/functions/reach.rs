@@ -7,23 +7,18 @@
 //! neither its key nor its answers. A redirect to another host is another connection, which has to be on the list like the first.
 
 use std::{
-    fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream},
-    os::unix::{
-        fs::{chown, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex, PoisonError,
-    },
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
 use serde_json::Value;
+
+use crate::door::{Door, Most};
 
 /// The connections of the functions of one site at once.
 const MOST: usize = 64;
@@ -97,94 +92,13 @@ pub fn connect_public(host: &str, port: u16, wait: Duration) -> Result<TcpStream
     Err(format!("{host}:{port} does not answer"))
 }
 
-/// The socket, open until this is dropped.
-pub struct Door {
-    socket: PathBuf,
-    stop: Arc<AtomicBool>,
-}
-
-impl std::fmt::Debug for Door {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(out, "Door({})", self.socket.display())
-    }
-}
-
-impl Door {
-    /// Opens the socket. `group` is the group of the app runner; without one only this user can connect. `say` takes a line for the log.
-    ///
-    /// # Errors
-    ///
-    /// A sentence when the socket cannot be made.
-    pub fn open(socket: &Path, group: Option<u32>, may: May, connect: Connect, say: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Door, String> {
-        let named = |error: io::Error| format!("{}: {error}", socket.display());
-        let folder = socket.parent().ok_or("the socket has no folder")?;
-        fs::create_dir_all(folder).map_err(named)?;
-        let share = |path: &Path, mode: u32| -> io::Result<()> {
-            if let Some(group) = group {
-                chown(path, None, Some(group))?;
-            }
-            fs::set_permissions(path, fs::Permissions::from_mode(if group.is_some() { mode } else { mode & 0o700 }))
-        };
-        share(folder, 0o710).map_err(named)?;
-        if fs::symlink_metadata(socket).is_ok() {
-            if UnixStream::connect(socket).is_ok() {
-                return Err(format!("{} is in use by another program", socket.display()));
-            }
-            fs::remove_file(socket).map_err(named)?;
-        }
-        let listener = UnixListener::bind(socket).map_err(named)?;
-        share(socket, 0o660).map_err(named)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
-        thread::Builder::new().name("azl-reach-door".to_string()).spawn(move || accept(&listener, &flag, &may, &connect, &say)).map_err(|error| format!("no thread for the functions: {error}"))?;
-        Ok(Door { socket: socket.to_path_buf(), stop })
-    }
-
-    #[must_use]
-    pub fn socket(&self) -> &Path {
-        &self.socket
-    }
-}
-
-impl Drop for Door {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        // Wakes the thread, which then closes the socket.
-        let _ = UnixStream::connect(&self.socket);
-        let _ = fs::remove_file(&self.socket);
-    }
-}
-
-struct Open(Arc<AtomicUsize>);
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-fn accept(listener: &UnixListener, stop: &AtomicBool, may: &May, connect: &Connect, say: &Arc<dyn Fn(&str) + Send + Sync>) {
-    let count = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok(mut stream) = stream else {
-            thread::sleep(Duration::from_millis(50));
-            continue;
-        };
-        let before = count.fetch_add(1, Ordering::SeqCst);
-        let open = Open(Arc::clone(&count));
-        if before >= MOST {
-            let _ = stream.write_all(b"no: too many connections\n");
-            continue;
-        }
-        let (may, connect, say) = (Arc::clone(may), Arc::clone(connect), Arc::clone(say));
-        let _ = thread::Builder::new().name("azl-reach".to_string()).spawn(move || {
-            let _open = open;
-            serve(stream, &may, &connect, &say);
-        });
-    }
+/// Opens the way out at `socket`. `group` is the group of the app runner; without one only this user can connect. `say` takes a line for the log.
+///
+/// # Errors
+///
+/// A sentence when the socket cannot be made.
+pub fn open(socket: &Path, group: Option<u32>, may: May, connect: Connect, say: Arc<dyn Fn(&str) + Send + Sync>) -> Result<Door, String> {
+    Door::open(socket, group, "azl-reach", Most { connections: MOST, full: b"no: too many connections\n" }, Arc::new(move |stream| serve(stream, &may, &connect, &say)))
 }
 
 /// One connection: the question, the answer, then the bytes both ways until one side ends.
@@ -204,21 +118,28 @@ fn serve(mut sandbox: UnixStream, may: &May, connect: &Connect, say: &Arc<dyn Fn
             return;
         }
     };
-    if sandbox.write_all(b"ok\n").is_err() || sandbox.set_read_timeout(None).is_err() {
+    if sandbox.write_all(b"ok\n").is_ok() {
+        pass(&sandbox, &host);
+    }
+}
+
+/// Passes the bytes of a program on this machine (`inside`) and a host both ways, until one side ends.
+pub fn pass(inside: &UnixStream, host: &TcpStream) {
+    if inside.set_read_timeout(None).is_err() {
         return;
     }
     let _ = (host.set_nonblocking(false), host.set_nodelay(true), host.set_read_timeout(Some(LOOK_EVERY)), host.set_write_timeout(Some(WRITE_WAIT)));
     let quiet_since = Mutex::new(None::<Instant>);
     thread::scope(|scope| {
         let _ = thread::Builder::new().spawn_scoped(scope, || {
-            copy(&sandbox, &host, &|| false);
-            // The function has said all it wants to say, or its sandbox is gone. The host may still answer, for a while.
+            copy(inside, host, &|| false);
+            // The program has said all it wants to say, or it is gone. The host may still answer, for a while.
             let _ = host.shutdown(Shutdown::Write);
             *quiet_since.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         });
-        copy(&host, &sandbox, &|| quiet_since.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|since| since.elapsed() > LAST_WORDS));
-        // The host has ended, or the sandbox is gone: both sides close, so that the other copy ends too.
-        let _ = sandbox.shutdown(Shutdown::Both);
+        copy(host, inside, &|| quiet_since.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|since| since.elapsed() > LAST_WORDS));
+        // The host has ended, or the program is gone: both sides close, so that the other copy ends too.
+        let _ = inside.shutdown(Shutdown::Both);
         let _ = host.shutdown(Shutdown::Both);
     });
 }
