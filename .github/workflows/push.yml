@@ -32,7 +32,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: What the scripts need
         run: sudo apt-get install -y -q libxml2-utils python3-jsonschema python3-pil python3-yaml ruby
+      # its sha256 is pinned in libs/azci-tools/install/check-tools.json, and the gate looks at it
+      - name: The program that checks a signature, for the gate tools-list
+        run: curl -fsS --retry 3 -o "$RUNNER_TEMP/azlin-verify" "https://tools.azlin.io/install/azlin-verify-$(uname -m)-linux"
       - name: Every gate, each one with its result
+        env:
+          AZLIN_VERIFY: ${{ runner.temp }}/azlin-verify
         run: python3 scripts/ci/own_ci.py gates
 
   workers:

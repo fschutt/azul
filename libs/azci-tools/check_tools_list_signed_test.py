@@ -194,6 +194,14 @@ class CheckToolsListSignedTest(unittest.TestCase):
         key = "ab" * 2624
         self.assertEqual(release_check.checked_key(key + "\n", want=release_check.key_id(key)), key)
 
+    def test_a_check_program_that_lies_here_has_to_be_the_pinned_one(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            other = pathlib.Path(folder) / "other"
+            other.write_text("#!/bin/sh\nexit 0\n")
+            with mock.patch.dict("os.environ", {"AZLIN_VERIFY": str(other)}), mock.patch.object(release_check, "fetch", side_effect=AssertionError("nothing is downloaded")):
+                with mock.patch("platform.system", return_value="Linux"), mock.patch("platform.machine", return_value="x86_64"), self.assertRaises(release_check.Refused):
+                    release_check.check_tool(folder)
+
 
 if __name__ == "__main__":
     unittest.main()

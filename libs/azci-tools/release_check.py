@@ -7,11 +7,12 @@
 
 The key is 5,248 hex digits. Its id has to be the one in install/release-key-id, so an old key or a test key stops here. Without --key the key is
 read from the live install script; the id decides, not where the key came from. The signature is checked by azlin-verify, whose sha256 is pinned in
-install/check-tools.json.
+install/check-tools.json: the file that AZLIN_VERIFY names, else it is downloaded.
 Exit codes: 0 good, 1 wrong key or bad signature, 2 usage, download or a machine without a check tool.
 """
 import hashlib
 import json
+import os
 import pathlib
 import platform
 import re
@@ -73,7 +74,8 @@ def check_tool(folder):
     pin = json.loads((HERE / "install" / "check-tools.json").read_text())["tools"].get(f"{cpu}-{os_name}")
     if not pin:
         raise ValueError(f"there is no azlin-verify for {platform.system()} {platform.machine()}")
-    data = fetch(f"{TOOLS}/azlin-verify-{cpu}-{os_name}")
+    given = os.environ.get("AZLIN_VERIFY")
+    data = pathlib.Path(given).read_bytes() if given else fetch(f"{TOOLS}/azlin-verify-{cpu}-{os_name}")
     if hashlib.sha256(data).hexdigest() != pin["sha256"]:
         raise Refused(f"azlin-verify-{cpu}-{os_name} is not the pinned file")
     tool = pathlib.Path(folder) / "azlin-verify"
