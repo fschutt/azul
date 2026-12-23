@@ -163,6 +163,12 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
     if save_all(&mut info.callback_info, &app, state, false) {
         return TimerCallbackReturn::continue_unchanged();
     }
+    let has_all_saved = state.saving.is_empty() && !state.library.notes.iter().any(|n| n.dirty);
+    if has_all_saved && state.status == Status::Editing {
+        // A letter was typed and taken away: the file says the same already.
+        state.status = Status::Saved;
+        state.behind_since = Some(Instant::now());
+    }
     if retry && matches!(state.status, Status::Error(_)) && !state.library.notes.iter().any(|n| n.dirty) {
         // Every page is in its file (only a version was not written): nothing is left to say.
         state.status = Status::Saved;
@@ -753,8 +759,12 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                         }
                     }
                     // (The history lists the version this save may have kept.)
-                    let says_nothing_new = !other_kept && (dirty || !crate::ui_sidebar::is_outdated(state));
-                    if state.history.is_none() && says_nothing_new {
+                    let says_something_new = if dirty {
+                        crate::ui_sidebar::has_other_rows(state)
+                    } else {
+                        crate::ui_sidebar::is_outdated(state)
+                    };
+                    if state.history.is_none() && !other_kept && !says_something_new {
                         state.behind_since = Some(Instant::now());
                         return Update::DoNothing;
                     }

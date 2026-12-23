@@ -828,7 +828,15 @@ fn an_assistive_technology_counts_a_number_up_and_down_in_its_place() {
     let act = |lw: &mut LayoutWindow, action: A| {
         let _ = lw.process_accessibility_action(DomId::ROOT_ID, NodeId::new(TEXT_B), action, Instant::now());
     };
-    for (number, more, less) in [("7", "8", "6"), ("2.30", "3.30", "1.30"), ("-1", "0", "-2"), ("none", "1", "-1")] {
+    let numbers = [
+        ("7", "8", "6"),
+        ("2.30", "3.30", "1.30"),
+        ("1,5", "2,5", "0,5"),
+        ("-1", "0", "-2"),
+        // No number: it stays as it is.
+        ("12 px", "12 px", "12 px"),
+    ];
+    for (number, more, less) in numbers {
         for (action, expected) in [(A::Increment, more), (A::Decrement, less)] {
             act(&mut lw, A::SetValue(number.into()));
             act(&mut lw, action);

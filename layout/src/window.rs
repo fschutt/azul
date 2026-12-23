@@ -29551,12 +29551,15 @@ impl LayoutWindow {
                 let node = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
                 let step = if matches!(action, AccessibilityAction::Increment) { 1.0 } else { -1.0 };
                 if self.find_contenteditable_host(node).is_some() {
-                    let next = number_after(&self.text_of(dom_id, node_id), step);
-                    for node in self.write_for_assistive_technology(node, &next, true) {
-                        affected_nodes.insert(node, (Vec::new(), true)); // true = needs re-layout
+                    if let Some(next) = number_after(&self.text_of(dom_id, node_id), step) {
+                        for node in self.write_for_assistive_technology(node, &next, true) {
+                            affected_nodes.insert(node, (Vec::new(), true)); // true = needs re-layout
+                        }
                     }
-                } else if let Some(value) = self.number_a_control_says(dom_id, node_id) {
-                    self.record_text_from_outside(node, &number_after(&value, step), TextInputSource::Accessibility);
+                } else if let Some(next) =
+                    self.number_a_control_says(dom_id, node_id).and_then(|value| number_after(&value, step))
+                {
+                    self.record_text_from_outside(node, &next, TextInputSource::Accessibility);
                     let told = vec![EventFilter::Focus(FocusEventFilter::TextInput)];
                     affected_nodes.insert(node, (told, false));
                 }
@@ -42000,13 +42003,20 @@ fn patch_compact_opacity(styled_dom: &mut StyledDom, node: NodeId, opacity: f32)
     cold.opacity = (o * 254.0).round() as u8;
 }
 
-/// The number `text` says and `step` more, written with as many decimals; `step` alone where it says none.
+/// The number `text` says and `step` more, written as it is: with as many decimals, behind a comma where it has one.
+/// An empty text counts from 0; `None` for one that is no number ("12 px"): it is left alone.
 #[cfg(feature = "a11y")]
-fn number_after(text: &str, step: f64) -> String {
+fn number_after(text: &str, step: f64) -> Option<String> {
     let text = text.trim();
-    let decimals = text.split_once('.').map_or(0, |(_, behind)| behind.len());
-    let now = text.parse::<f64>().ok().filter(|number| number.is_finite());
-    now.map_or_else(|| format!("{step}"), |now| format!("{:.*}", decimals.min(15), now + step))
+    if text.is_empty() {
+        return Some(format!("{step}"));
+    }
+    let has_comma = text.matches(',').count() == 1 && !text.contains('.');
+    let written = if has_comma { text.replace(',', ".") } else { text.to_string() };
+    let now = written.parse::<f64>().ok().filter(|number| number.is_finite())?;
+    let decimals = written.split_once('.').map_or(0, |(_, behind)| behind.len());
+    let next = format!("{:.*}", decimals.min(15), now + step);
+    Some(if has_comma { next.replace('.', ",") } else { next })
 }
 
 fn patch_compact_border_color(
