@@ -3064,5 +3064,7 @@ azdrive-operators-ask-remove = Remove { $name }?
 azdrive-operators-ask-remove-drives = Remove { $name }? These drives stop until its card is added again: { $drives }
 azdrive-operators-no-link = A link starts with { $start }
 azdrive-operators-not-added = This drive is from a storage operator that is not on this computer ({ $fingerprint }). Add its card.
+azdrive-operators-goes-to = Goes to storage operator { $operator }.
+azdrive-operators-mismatch = The drive list names another storage operator than the key of this drive. Nothing was sent.
 azdrive-operators-card-missing = The card of { $name } ({ $fingerprint }) is missing or was changed. Add it again.
 azdrive-operators-failed = That did not work: { $why }

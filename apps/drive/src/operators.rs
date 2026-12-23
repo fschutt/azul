@@ -69,6 +69,8 @@ pub(crate) struct OperatorsPage {
     pub leaving: Option<(Row, Vec<String>)>,
     pub error: Text,
     pub busy: bool,
+    /// The number of the work that runs, or ran last: its answer is this page's.
+    pub serial: u64,
 }
 
 /// What the person does on the page.
@@ -107,15 +109,15 @@ pub(crate) enum OperatorDone {
     Listed(Vec<Row>),
     /// A card to show, and what adding it would do.
     Offered(Box<Operator>, Adding),
-    /// The operator `id` is on this computer: its drives here open again.
-    Added { id: String, rows: Vec<Row> },
-    /// The operator `id` is gone: its drives here stop.
-    Removed { id: String, rows: Vec<Row> },
+    /// The operator `id` is on this computer: its drives here open again. The list after it, or why it could not be read.
+    Added { id: String, rows: Result<Vec<Row>, Text> },
+    /// The operator `id` is gone: its drives here stop. The list after it, or why it could not be read.
+    Removed { id: String, rows: Result<Vec<Row>, Text> },
     Failed(Text),
 }
 
-fn failed(why: &CloudError) -> OperatorDone {
-    OperatorDone::Failed(Text::from(Phrase::new("azdrive-operators-failed").arg("why", why.to_string())))
+fn failed(why: &CloudError) -> Text {
+    Text::from(Phrase::new("azdrive-operators-failed").arg("why", why.to_string()))
 }
 
 impl OperatorsPage {
@@ -168,8 +170,11 @@ impl OperatorsPage {
         match done {
             OperatorDone::Listed(rows) => self.rows = rows,
             OperatorDone::Added { rows, .. } | OperatorDone::Removed { rows, .. } => {
-                self.rows = rows;
                 self.typed.clear();
+                match rows {
+                    Ok(rows) => self.rows = rows,
+                    Err(why) => self.error = why,
+                }
             }
             OperatorDone::Offered(operator, adding) => self.offered = Some((*operator, adding)),
             OperatorDone::Failed(why) => self.error = why,
@@ -192,7 +197,7 @@ impl OperatorWork {
     /// Does the work against `store`, and tells the window's list `known`. Blocking: the keyring may ask, the network may
     /// wait.
     pub(crate) fn run(self, store: &OperatorStore, known: &KnownOperators, transport_of: TransportOf<'_>) -> OperatorDone {
-        self.try_run(store, known, transport_of).unwrap_or_else(|why| failed(&why))
+        self.try_run(store, known, transport_of).unwrap_or_else(|why| OperatorDone::Failed(failed(&why)))
     }
 
     fn try_run(
@@ -228,12 +233,12 @@ impl OperatorWork {
             OperatorWork::Add(operator) => {
                 store.add(&operator)?;
                 known.learn(operator.trust());
-                Ok(OperatorDone::Added { id: operator.id().to_string(), rows: rows()? })
+                Ok(OperatorDone::Added { id: operator.id().to_string(), rows: rows().map_err(|why| failed(&why)) })
             }
             OperatorWork::Remove(id) => {
                 store.remove(&id)?;
                 known.forget(&id);
-                Ok(OperatorDone::Removed { rows: rows()?, id })
+                Ok(OperatorDone::Removed { rows: rows().map_err(|why| failed(&why)), id })
             }
         }
     }

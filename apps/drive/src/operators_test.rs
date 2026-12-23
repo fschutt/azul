@@ -67,7 +67,7 @@ fn an_operator_goes_after_a_question_that_names_its_drives() {
     let card = test_cluster(TEST).unwrap();
     let id = card.id().to_string();
     let added = OperatorWork::Add(Box::new(card)).run(&store, &known, &no_network);
-    assert!(matches!(&added, OperatorDone::Added { id: of, rows } if *of == id && rows.len() == 1), "{added:?}");
+    assert!(matches!(&added, OperatorDone::Added { id: of, rows: Ok(rows) } if *of == id && rows.len() == 1), "{added:?}");
     assert!(known.get(&id).is_some());
 
     let mut page = OperatorsPage::default();

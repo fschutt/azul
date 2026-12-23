@@ -387,6 +387,30 @@ impl AddDialog {
         self.pill_provider = None;
         self.payer = Payer::default();
         self.consent = false;
+        // A voucher is one seller's, and so is the name a new drive gets.
+        self.voucher_code.clear();
+        if self.renew.is_none() {
+            self.buy_name = match &self.operator {
+                Some(operator) => operator.name.clone(),
+                None => DEFAULT_CLOUD_NAME.to_string(),
+            };
+        }
+    }
+
+    /// Whether `order` was made at the seller of this dialog.
+    #[must_use]
+    pub(crate) fn sold(&self, order: &PendingCheckout) -> bool {
+        order.operator() == self.operator.as_ref().map(|operator| operator.id.as_str())
+    }
+
+    /// A new order asks first about the one of `open` whose payment may be under way - at the same seller. An operator that
+    /// does not answer any more stops no order at another one.
+    pub(crate) fn take_open_order(&mut self, open: &[PendingCheckout]) {
+        self.kept = open.iter().find(|order| self.sold(order)).cloned();
+        self.pay = match &self.kept {
+            Some(order) => PayState::InFlight { checkout_id: order.checkout_id.clone() },
+            None => PayState::Choosing,
+        };
     }
 
     /// The page "Storage operators".

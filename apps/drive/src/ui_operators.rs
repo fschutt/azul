@@ -6,6 +6,7 @@
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
     dialog::{FileDialog, FileOpenResult},
+    dom::{AccessibilityInfo, AccessibilityRole},
     option::OptionFileTypeList,
     prelude::*,
     str::String as AzString,

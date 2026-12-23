@@ -1099,6 +1099,13 @@ fn drive_name(s: &DriveState, drive_id: &str) -> String {
     s.drive_name(&browse::Place::folder(drive_id, ""))
 }
 
+/// Where the code of a drive of another operator than Azlin goes; nothing for Azlin's own.
+fn goes_to(s: &DriveState, drive_id: &str) -> Option<Dom> {
+    let index = s.slot_index(drive_id)?;
+    let operator = s.slots[index].entry.operator()?;
+    Some(line(&t_text(&crate::way::goes_to(operator, s.keyrings.operators()))))
+}
+
 /// A dialog's column of `children`.
 fn dialog_column(children: Vec<Dom>) -> Dom {
     Dom::create_div()
@@ -1310,11 +1317,12 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
         Dialog::RecoveryLockdown {
             drive_id, error, ..
         } => {
-            let mut body = column(vec![
-                line("azdrive-enc-from-computer-lost-drive"),
-                label("azdrive-drill-code"),
-                code_field(app, on_recovery_lockdown),
-            ]);
+            let mut body = column(vec![line("azdrive-enc-from-computer-lost-drive")]);
+            if let Some(goes_to) = goes_to(s, drive_id) {
+                body.add_child(goes_to);
+            }
+            body.add_child(label("azdrive-drill-code"));
+            body.add_child(code_field(app, on_recovery_lockdown));
             if !error.is_empty() {
                 body.add_child(line(error).with_css("color: system:danger;"));
             }
@@ -1384,12 +1392,12 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
         Dialog::CancelLockdown {
             drive_id, error, ..
         } => {
-            let mut body = column(vec![
-                line("azdrive-enc-lockdown-started-recovery-code"),
-                label("azdrive-drill-code"),
-                code_field(app, on_cancel_lockdown_signed)
-                    .with_id(crate::ids::LOCKDOWN_CANCEL_CODE),
-            ]);
+            let mut body = column(vec![line("azdrive-enc-lockdown-started-recovery-code")]);
+            if let Some(goes_to) = goes_to(s, drive_id) {
+                body.add_child(goes_to);
+            }
+            body.add_child(label("azdrive-drill-code"));
+            body.add_child(code_field(app, on_cancel_lockdown_signed).with_id(crate::ids::LOCKDOWN_CANCEL_CODE));
             if !error.is_empty() {
                 body.add_child(line(error).with_css("color: system:danger;"));
             }
@@ -4279,7 +4287,9 @@ fn cancel_lockdown(
     token_url: &str,
     keyring: &azcloud_kit::SharedKeyring,
 ) -> Result<(), String> {
-    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    // The dialog named the operator the signature goes to.
+    let way = crate::way::Way::of_drive(drive_id, token_url, keyring, crate::way::WithoutToken::Told)
+        .map_err(|e| e.to_string())?;
     let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);
@@ -4314,7 +4324,9 @@ pub(crate) fn recovery_lockdown(
     token_url: &str,
     keyring: &azcloud_kit::SharedKeyring,
 ) -> Result<Option<u64>, String> {
-    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    // The dialog named the operator the signature goes to.
+    let way = crate::way::Way::of_drive(drive_id, token_url, keyring, crate::way::WithoutToken::Told)
+        .map_err(|e| e.to_string())?;
     let server = way.server().map_err(|e| e.to_string())?;
     let key = recovery_key_of(code, drive_id);
     let findable = crate::recovery_keys::findable_key_of(code);

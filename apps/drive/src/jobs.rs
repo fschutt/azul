@@ -52,7 +52,7 @@ use crate::{
     l10n::{cloud_error_text, drive_error_text, token_error_text},
     listing::{self, Stat},
     preview::{self, PreviewKind},
-    way::{KnownOperators, Way},
+    way::{KnownOperators, Way, WithoutToken},
     TreeKey, USER_AGENT,
 };
 
@@ -2893,7 +2893,12 @@ fn start_checkout(
     quote: Option<&Quote>,
 ) -> Result<Started, StartFailed> {
     let refused = |e: TokenError| StartFailed::from(token_error_text(&e));
-    let way = Way::to(token_url, keyring).map_err(refused)?;
+    // The order of a drive's next months names the issue key of its price lock; the page named the seller.
+    let way = match renew {
+        Some(r) => Way::of_drive(&r.order.drive_id, token_url, keyring, WithoutToken::Told),
+        None => Way::to(token_url, keyring),
+    }
+    .map_err(refused)?;
     // The checkout's key is kept with the keyring's open calls: an order whose answer was lost
     // is asked again under it and gets its first answer.
     let server = way
@@ -3946,6 +3951,7 @@ pub(crate) fn drive_tokens(
 /// ([`look_at_drive`]: under the drive's keyring lock, with its newest drive token).
 fn redeem_periods(
     keyring: &SharedKeyring,
+    operators: &KnownOperators,
     store: &PeriodTokenStore,
     drives: &[(String, String, Option<Arc<azcloud_kit::AzlinAccount>>)],
 ) -> Outcome {
@@ -3954,10 +3960,19 @@ fn redeem_periods(
     let mut renewals = Vec::new();
     let mut news = None;
     for (drive_id, token_url, azlin) in drives {
-        let way = match Way::to(token_url, keyring) {
+        let way = match operators.way_of_drive(drive_id, token_url, keyring, WithoutToken::Refused) {
             Ok(way) => way,
             Err(why) => {
                 println!("AZDRIVE_LOOK_WAITS {drive_id} {why}");
+                results.push((
+                    drive_id.clone(),
+                    azcloud_kit::Look {
+                        status: None,
+                        redeemed: azcloud_kit::Redeemed::Kept(why.to_string()),
+                        new_members: Vec::new(),
+                        grant_changed: None,
+                    },
+                ));
                 continue;
             }
         };
@@ -4090,7 +4105,7 @@ fn cancel_plan(
     checkout_id: &str,
     keyring: &SharedKeyring,
 ) -> Result<(), String> {
-    let way = Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let way = Way::of_drive(drive_id, token_url, keyring, WithoutToken::Refused).map_err(|e| e.to_string())?;
     let server = way.server().map_err(|e| e.to_string())?;
     let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id, keyring)?;
     server
@@ -4123,7 +4138,7 @@ fn plan_action(
     checkout_id: &str,
     keyring: &SharedKeyring,
 ) -> Result<azcloud_kit::azlin_contract::ActionAnswer, String> {
-    let way = Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let way = Way::of_drive(drive_id, token_url, keyring, WithoutToken::Refused).map_err(|e| e.to_string())?;
     let server = way.server().map_err(|e| e.to_string())?;
     let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id, keyring)?;
     server
@@ -4647,7 +4662,7 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
             keyring,
             store,
             drives,
-        } => redeem_periods(&keyring, &store, &drives),
+        } => redeem_periods(&keyring, keyrings.operators(), &store, &drives),
         Job::ArchiveProve {
             token_url,
             keyring,

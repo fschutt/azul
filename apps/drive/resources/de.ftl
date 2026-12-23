@@ -3062,5 +3062,7 @@ azdrive-operators-ask-remove = { $name } entfernen?
 azdrive-operators-ask-remove-drives = { $name } entfernen? Diese Laufwerke stehen still, bis Sie die Karte erneut hinzufügen: { $drives }
 azdrive-operators-no-link = Ein Link beginnt mit { $start }
 azdrive-operators-not-added = Dieses Laufwerk gehört zu einem Speicheranbieter, den dieser Computer nicht kennt ({ $fingerprint }). Fügen Sie seine Karte hinzu.
+azdrive-operators-goes-to = Geht an den Speicheranbieter { $operator }.
+azdrive-operators-mismatch = Die Laufwerksliste nennt einen anderen Speicheranbieter als der Schlüssel dieses Laufwerks. Es wurde nichts gesendet.
 azdrive-operators-card-missing = Die Karte von { $name } ({ $fingerprint }) fehlt oder wurde verändert. Fügen Sie sie erneut hinzu.
 azdrive-operators-failed = Das hat nicht geklappt: { $why }

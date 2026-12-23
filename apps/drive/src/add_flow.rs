@@ -182,12 +182,7 @@ pub(crate) fn open(s: &mut DriveState) {
     };
     d.country_pick = first.as_deref().and_then(countries::listed);
     // A checkout whose payment may be under way: a new order asks about it first.
-    if let Some(checkout) = s.in_flight.first() {
-        d.pay = PayState::InFlight {
-            checkout_id: checkout.checkout_id.clone(),
-        };
-        d.kept = Some(checkout.clone());
-    }
+    d.take_open_order(&s.in_flight);
     print_page(&d);
     s.popup.open(Popup::AddDrive(d));
     // The unfinished checkouts are on the keyring's list: the person entered the flow that needs
@@ -220,8 +215,7 @@ pub(crate) fn open_renewing(
     renewing.set_operator(operator);
     renewing.country = d.country;
     renewing.country_pick = d.country_pick;
-    renewing.pay = d.pay;
-    renewing.kept = d.kept;
+    renewing.take_open_order(&s.in_flight);
     renewing.choose_buy();
     print_page(&renewing);
     let on_buy = renewing.page == AddPage::Buy;
@@ -254,14 +248,16 @@ fn operator_of_drive(s: &DriveState, drive_id: &str) -> Result<Option<Row>, Text
 /// Buy storage sells for `operator` from now on (`None`: Azlin). The answers of the one before are an older dialog's
 /// then: no price and no payment page of one operator shows as another's.
 fn sell_for(s: &mut DriveState, operator: Option<Row>) {
-    if dialog_ref(s).map_or(true, |d| d.operator == operator) {
+    if dialog_ref(s).map_or(true, |d| d.busy() || d.operator == operator) {
         return;
     }
     s.popups_opened += 1;
     let serial = s.popups_opened;
+    let open = s.in_flight.clone();
     if let Some(d) = dialog(s) {
         d.serial = serial;
         d.set_operator(operator);
+        d.take_open_order(&open);
     }
 }
 
@@ -271,11 +267,14 @@ fn sell_for(s: &mut DriveState, operator: Option<Row>) {
 pub(crate) fn operators(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, event: OperatorEvent) {
     let drives: Vec<(String, String)> =
         s.slots.iter().filter_map(|slot| Some((slot.entry.operator()?.to_string(), slot.name()))).collect();
+    // A number of its own: the seller may change while the work runs, and its answer is the page's all the same.
+    s.popups_opened += 1;
+    let serial = s.popups_opened;
     let Some(d) = dialog(s) else {
         return;
     };
-    let serial = d.serial;
     if let Some(work) = d.operators.on(event, &drives) {
+        d.operators.serial = serial;
         spawn(info, app, s, Job::Operators { serial, work });
     }
 }
@@ -301,17 +300,23 @@ pub(crate) fn operators_done(
                 if let Some(index) = s.slot_index(drive_id) {
                     crate::unlock::wipe(&mut s.slots[index]);
                 }
+                s.unlocks.card_is_back(drive_id);
             }
             crate::unlock::read_quietly(info, app, s, &drives);
         }
         OperatorDone::Removed { id, .. } => {
             for drive_id in drives_of(s, id) {
+                // One that waited before, because the person locked it, goes on waiting when the card is back.
+                let waited = s.unlocks.waits_for_user(&drive_id);
                 crate::unlock::lock(s, &drive_id);
+                if !waited {
+                    s.unlocks.card_is_gone(&drive_id);
+                }
             }
         }
         OperatorDone::Listed(_) | OperatorDone::Offered(..) | OperatorDone::Failed(_) => {}
     }
-    if let Some(d) = dialog_of(s, serial) {
+    if let Some(d) = dialog(s).filter(|d| d.operators.serial == serial) {
         d.operators.done(done);
     }
 }
@@ -509,7 +514,7 @@ pub(crate) fn event(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, e
         }
         AddEvent::BuyAt(id) => {
             let row = d.operators.rows.iter().find(|row| row.id == id).cloned();
-            let Some(row) = row.filter(|row| !d.operators.busy && !row.address.is_empty()) else {
+            let Some(row) = row.filter(|row| !d.busy() && !d.operators.busy && !row.address.is_empty()) else {
                 return;
             };
             sell_for(s, Some(row.clone()));
@@ -1715,7 +1720,7 @@ pub(crate) fn in_flight(s: &mut DriveState, checkout: PendingCheckout) {
         s.in_flight.push(checkout.clone());
     }
     if let Some(d) = dialog(s) {
-        if matches!(d.pay, PayState::Choosing) {
+        if matches!(d.pay, PayState::Choosing) && d.sold(&checkout) {
             d.pay = PayState::InFlight {
                 checkout_id: checkout.checkout_id.clone(),
             };

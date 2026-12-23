@@ -14,9 +14,12 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use azcloud_kit::{operators::OperatorProblem, SharedKeyring, TokenError, TokenServer};
+use azcloud_kit::{operators::OperatorProblem, AzlinSession, SharedKeyring, TokenError, TokenServer, Zeroizing};
 use azul_appkit::l10n::{t_text, Phrase, Text};
-use azul_storage::{config::OPERATOR_PREFIX, operator::OperatorTrust};
+use azul_storage::{
+    config::{keyring_key, OPERATOR_PREFIX},
+    operator::OperatorTrust,
+};
 use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::USER_AGENT;
@@ -29,6 +32,67 @@ pub(crate) fn place_of(id: &str) -> String {
 /// The storage operator the place names; `None`: Azlin.
 pub(crate) fn operator_of(place: &str) -> Option<&str> {
     place.trim().strip_prefix(OPERATOR_PREFIX)
+}
+
+/// Whose a drive is, as its drive token in the keyring of this computer says.
+#[derive(Debug, PartialEq, Eq)]
+enum Whose {
+    Azlins,
+    Operators(String),
+    /// This computer keeps no token of the drive.
+    Unknown,
+}
+
+fn whose(drive_id: &str, keyring: &SharedKeyring) -> Result<Whose, TokenError> {
+    let text = keyring.get(&keyring_key(drive_id)).map_err(|why| TokenError::Config(why.to_string()))?;
+    let Some(text) = text.map(Zeroizing::new) else {
+        return Ok(Whose::Unknown);
+    };
+    let session = AzlinSession::from_keyring_secret_without_credentials(&text)?;
+    if session.drive_id != drive_id || session.drive_token.is_empty() {
+        return Ok(Whose::Unknown);
+    }
+    Ok(match session.operator()? {
+        Some(operator) => Whose::Operators(operator.to_string()),
+        None => Whose::Azlins,
+    })
+}
+
+/// What a request does when this computer keeps no token of the drive, so that only the list of drives says whose it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WithoutToken {
+    /// It is not sent: nobody pressed for it, or nobody was told where it goes.
+    Refused,
+    /// It goes: the person read the seller's name and pressed.
+    Told,
+}
+
+/// Holds `place`, which is what drives.json says, against the drive's own token. That file is one any program of the person
+/// can write. A drive token names its operator and is refused by itself; the issue key of a payment and the signature of
+/// a recovery code do not, and go nowhere before this.
+///
+/// # Errors
+///
+/// The two do not agree; or this computer keeps no token of the drive, or cannot read it, and `without` says no.
+fn agrees(drive_id: &str, place: &str, keyring: &SharedKeyring, without: WithoutToken) -> Result<(), TokenError> {
+    let whose = match (whose(drive_id, keyring), without) {
+        (Ok(whose), _) => whose,
+        (Err(_), WithoutToken::Told) => Whose::Unknown,
+        (Err(why), WithoutToken::Refused) => return Err(why),
+    };
+    let same = match (&whose, without) {
+        (Whose::Azlins, _) => operator_of(place).is_none(),
+        (Whose::Operators(id), _) => operator_of(place) == Some(id.as_str()),
+        (Whose::Unknown, WithoutToken::Told) => true,
+        (Whose::Unknown, WithoutToken::Refused) => {
+            return Err(TokenError::SignIn(format!("this device keeps no session of the drive {drive_id}")));
+        }
+    };
+    if same {
+        Ok(())
+    } else {
+        Err(TokenError::Config(t_text(&Text::key("azdrive-operators-mismatch"))))
+    }
 }
 
 /// The way to one token server: its address, and the transport that carries requests to its hosts and to no other.
@@ -50,6 +114,22 @@ impl Way {
         };
         let operator = keyring.operators().get(id).map_err(|why| TokenError::Config(t_text(&problem_text(&why))))?;
         Ok(Way::of(operator.trust()))
+    }
+
+    /// The way for what belongs to the drive `drive_id` and does not say by itself whose it is: the issue key of its payment,
+    /// the signature of its recovery code. Blocking.
+    ///
+    /// # Errors
+    ///
+    /// As [`Way::to`]; and `place` is not the one of the drive's own token ([`WithoutToken`]).
+    pub(crate) fn of_drive(
+        drive_id: &str,
+        place: &str,
+        keyring: &SharedKeyring,
+        without: WithoutToken,
+    ) -> Result<Way, TokenError> {
+        agrees(drive_id, place, keyring, without)?;
+        Way::to(place, keyring)
     }
 
     fn of(operator: &OperatorTrust) -> Way {
@@ -131,6 +211,33 @@ impl KnownOperators {
                 .map_err(|why| TokenError::Config(t_text(&problem_text(&why)))),
         }
     }
+
+    /// [`Way::of_drive`], and the operator is kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`Way::of_drive`].
+    pub(crate) fn way_of_drive(
+        &self,
+        drive_id: &str,
+        place: &str,
+        keyring: &SharedKeyring,
+        without: WithoutToken,
+    ) -> Result<Way, TokenError> {
+        agrees(drive_id, place, keyring, without)?;
+        self.way(place, keyring)
+    }
+}
+
+/// Where a recovery code's signature goes, for the dialog that asks for the code: the operator `id` with its name, when a
+/// worker read its card, and its fingerprint always.
+pub(crate) fn goes_to(id: &str, known: &KnownOperators) -> Text {
+    let mark = azcloud_kit::operators::fingerprint(id);
+    let named = match known.get(id) {
+        Some(operator) => format!("{} ({mark})", operator.name()),
+        None => mark,
+    };
+    Text::from(Phrase::new("azdrive-operators-goes-to").arg("operator", named))
 }
 
 /// Why the operator of a drive cannot be asked, as the window says it.

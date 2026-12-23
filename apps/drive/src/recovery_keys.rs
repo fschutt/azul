@@ -1858,7 +1858,7 @@ mod tests {
             // never reached: the copy is looked for first
             token_url: String::from("https://token.invalid"),
             keyring,
-        });
+        }, &crate::keyrings::test_keyrings());
         let KeysDone::Removed { result, .. } = done else {
             panic!("a removal answers Removed");
         };
@@ -2183,7 +2183,7 @@ mod tests {
 
         let (_, next) = device::rotation_key_entries(drive);
         let _planted = device::stash(held.as_ref(), &next, &DriveKey::generate().unwrap()).unwrap();
-        let KeysDone::Removed { result, .. } = run(removal(&file)) else {
+        let KeysDone::Removed { result, .. } = run(removal(&file), &crate::keyrings::test_keyrings()) else {
             panic!("a removal answers Removed");
         };
         let sentence = Refusal::WrapMayChange.sentence(drive);
@@ -2200,7 +2200,7 @@ mod tests {
         // The control: with the key change over (the planted key gone) the same job takes the wrap out and
         // goes on to the token server - which it cannot reach here: the answer is the server's.
         held.delete(&next).unwrap();
-        let KeysDone::Removed { result, .. } = run(removal(&file)) else {
+        let KeysDone::Removed { result, .. } = run(removal(&file), &crate::keyrings::test_keyrings()) else {
             panic!("a removal answers Removed");
         };
         assert!(

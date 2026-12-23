@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use azcloud_kit::operators::test_cluster;
+use azcloud_kit::{
+    operators::{bind, test_cluster},
+    DriveToken, Grant,
+};
 use azul_storage::{
     config::{DriveAuth, DriveEntry, DriveLocation},
     keyring::{KeyringNamespace, MemoryKeyring},
@@ -72,4 +75,45 @@ fn an_operator_that_was_taken_off_is_known_no_longer() {
     assert!(matches!(why, OperatorProblem::NotAdded { .. }));
     assert_ne!(problem_text(&why), Text::default());
     assert!(known.get(card.id()).is_none());
+}
+
+/// This computer's session of the drive `d_1`, of `operator` (`None`: Azlin).
+fn session(operator: Option<&str>) -> String {
+    AzlinSession {
+        drive_id: String::from("d_1"),
+        drive_token: DriveToken::new(&bind(operator, "dt_1")),
+        access_key_id: String::from("AK"),
+        secret_access_key: String::from("SK"),
+        session_token: None,
+        expires_at: None,
+        grant: Grant::default(),
+    }
+    .to_keyring_secret()
+}
+
+/// An issue key and a recovery code's signature name no operator. Whatever drives.json was made to say, they go only where
+/// the drive's own token belongs.
+#[test]
+fn the_drive_list_does_not_choose_who_gets_a_drives_issue_key() {
+    let dir = TempDir::new("azdrive-way-list");
+    let keyring = keyring(&dir);
+    let card = test_cluster(THEIRS).unwrap();
+    keyring.operators().add(&card).unwrap();
+    let theirs = place_of(card.id());
+    let to = |place: &str, without| Way::of_drive("d_1", place, &keyring, without).map(|way| way.url);
+    let both = [WithoutToken::Refused, WithoutToken::Told];
+
+    assert!(to(AZLINS, WithoutToken::Refused).is_err(), "no token of the drive here: only a told person sends");
+    assert_eq!(to(&theirs, WithoutToken::Told).unwrap(), THEIRS);
+    keyring.set(&keyring_key("d_1"), &session(None)).unwrap();
+    for without in both {
+        assert_eq!(to(AZLINS, without).unwrap(), AZLINS);
+        assert!(to(&theirs, without).is_err(), "Azlin's drive, the list names another");
+    }
+    keyring.set(&keyring_key("d_1"), &session(Some(card.id()))).unwrap();
+    for without in both {
+        assert_eq!(to(&theirs, without).unwrap(), THEIRS);
+        assert!(to(AZLINS, without).is_err(), "another's drive, the list names Azlin");
+        assert!(to(&place_of(&"cd".repeat(32)), without).is_err());
+    }
 }

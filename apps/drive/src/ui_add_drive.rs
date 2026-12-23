@@ -444,27 +444,31 @@ fn claim_code(d: &AddDialog, app: &RefAny) -> Dom {
     column(children)
 }
 
+/// Who sells, and where to ask about the order; nothing for Azlin.
+fn seller(d: &AddDialog) -> Option<Dom> {
+    let operator = d.operator.as_ref()?;
+    let name = crate::ui_operators::name_of(&operator.name, operator.test);
+    let seller = if operator.contact.is_empty() {
+        name
+    } else {
+        let contact = Arg::from(operator.contact.as_str());
+        t_args("azdrive-operators-seller", &[("name", Arg::from(name)), ("contact", contact)])
+    };
+    Some(
+        Dom::create_span_with_text(AzString::from(seller))
+            .with_css("font-size: 15px; font-weight: bold;")
+            .with_id(ids::ADD_SELLER),
+    )
+}
+
 /// Buy storage: the tiers and their prices, monthly or yearly, the name, Create test drive
 /// (a development token server), Buy.
 fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
     let mut children = vec![back_with_help(app, "azdrive-add-every-file-info")];
-    children.push(match &d.operator {
-        None => Dom::create_span_with_text(l10n::label("azdrive-add-azlin-storage"))
-            .with_css("font-size: 15px; font-weight: bold;"),
-        // Who sells, and where to ask about the order: another operator than Azlin.
-        Some(operator) => {
-            let name = crate::ui_operators::name_of(&operator.name, operator.test);
-            let seller = if operator.contact.is_empty() {
-                name
-            } else {
-                let contact = Arg::from(operator.contact.as_str());
-                t_args("azdrive-operators-seller", &[("name", Arg::from(name)), ("contact", contact)])
-            };
-            Dom::create_span_with_text(AzString::from(seller))
-                .with_css("font-size: 15px; font-weight: bold;")
-                .with_id(ids::ADD_SELLER)
-        }
-    });
+    children.push(seller(d).unwrap_or_else(|| {
+        Dom::create_span_with_text(l10n::label("azdrive-add-azlin-storage"))
+            .with_css("font-size: 15px; font-weight: bold;")
+    }));
     // The declared country: the tiers' currency and the methods follow it.
     if !d.country.is_empty() {
         let said = t_args(
@@ -836,8 +840,9 @@ fn country(d: &AddDialog, app: &RefAny) -> Dom {
 /// "Redeem voucher": its code, then the new drive it buys - the voucher's months (or its
 /// value) of the tier it names, else of the tier chosen; named as Buy storage's name says.
 fn voucher(d: &AddDialog, app: &RefAny) -> Dom {
-    let mut children = vec![
-        back(app),
+    let mut children = vec![back(app)];
+    children.extend(seller(d));
+    children.extend([
         note("azdrive-add-voucher-buys-new-drive"),
         label("azdrive-voucher-code"),
         text_field(
@@ -848,7 +853,7 @@ fn voucher(d: &AddDialog, app: &RefAny) -> Dom {
             TextTarget::VoucherCode,
         )
         .with_id(ids::ADD_VOUCHER_CODE),
-    ];
+    ]);
     if !d.notice.is_empty() {
         children.push(line(&d.notice).with_id(ids::ADD_STATUS));
     }
