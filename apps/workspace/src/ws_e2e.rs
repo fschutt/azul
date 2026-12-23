@@ -1198,7 +1198,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "names-cloudflare-conflict" | "names-cloudflare-done" => {
             cloudflare_page(ws);
-            ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+            let owner = crate::ws_cloudflare::KeyFor { domain: CASE_CONNECT.to_string(), company: crate::ws_cloudflare::Company::Cloudflare };
+            ws.drafts.cf_token = crate::ws_cloudflare::PastedKey::typed(&owner, SAMPLE_CF_TOKEN);
             press(ws, Act::CfCheck(CASE_CONNECT.to_string()));
             press(ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: name == "names-cloudflare-done" });
         }

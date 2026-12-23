@@ -1017,9 +1017,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
         Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
         Act::CfCheck(domain) => {
-            let company = ws_cloudflare::company_of(ws, &domain);
-            match ws_cloudflare::token(ws, company) {
-                Ok(token) => {
+            match ws_cloudflare::token(ws, &domain) {
+                Ok((company, token)) => {
                     let services = ws.services.clone();
                     work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, company, token, services }, &mut out);
                     ws_cloudflare::name_company(ws, company);
@@ -1029,10 +1028,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
-            let company = ws_cloudflare::company_of(ws, &domain);
-            match ws_cloudflare::token(ws, company) {
+            match ws_cloudflare::token(ws, &domain) {
                 Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
-                Ok(token) => {
+                Ok((company, token)) => {
                     let services = ws.services.clone();
                     work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, company, token, records, replace, services }, &mut out);
                     ws_cloudflare::name_company(ws, company);
@@ -1041,7 +1039,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::CfForget(domain) => {
-            ws.drafts.cf_token.clear();
+            ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
             ws.domain_view(&domain).cf = Cf::Idle;
         }
         Act::QuickAddress => {
@@ -1199,7 +1197,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
             Ok(()) => {
                 ws.domains.retain(|view| view.name != name);
-                ws.drafts.cf_token.clear();
+                ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
                 ws_cloudflare::open(ws, None);
                 out.push(Effect::Save);
             }

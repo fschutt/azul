@@ -31,7 +31,6 @@ use azworkspace_core::{
     key_store::{KeyStore, MemoryKeyStore},
     limits::Limits,
     page_link::SharePart,
-    providers::ProviderId,
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
     vm::cloud_init,
@@ -67,9 +66,9 @@ pub(crate) enum WsJob {
     Wait { name: String, services: Services },
     /// Check a key at the company that keeps the names (`company`: another one than Cloudflare): it works, and the
     /// domain is in its account. The key is in this job and nowhere else; the job prints no more than its name.
-    CfCheck { domain: String, company: Option<ProviderId>, token: Secret, services: Services },
+    CfCheck { domain: String, company: crate::ws_cloudflare::Company, token: Secret, services: Services },
     /// Write the lines at that company (`replace`: also the lines of the user's that are in the way).
-    CfWrite { domain: String, company: Option<ProviderId>, token: Secret, records: Vec<Expected>, replace: bool, services: Services },
+    CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: Secret, records: Vec<Expected>, replace: bool, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
     /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
     /// reverse name of the mail server to look at too.
@@ -867,6 +866,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             Next::nothing()
         }
         WsResult::Discovered { domain, result, can_sign } => {
+            let company = crate::ws_cloudflare::company_of(ws, &domain);
             let view = ws.domain_view(&domain);
             view.can_sign = can_sign;
             match result {
@@ -884,6 +884,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                             Route::Automatic => ConnectPath::Connect,
                             Route::Checklist { .. } => ConnectPath::Checklist,
                         };
+                    }
+                    if company != crate::ws_cloudflare::company_of(ws, &domain) {
+                        crate::ws_cloudflare::check_again(ws, &domain);
                     }
                     Next::save()
                 }

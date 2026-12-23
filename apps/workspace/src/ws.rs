@@ -299,8 +299,8 @@ pub(crate) enum Field {
     Domain,
     /// A name the user would like ("I have no domain yet").
     Idea,
-    /// The key pasted for Cloudflare. In memory only.
-    CfToken,
+    /// The key pasted for one domain at the company that keeps its names. In memory only.
+    CfToken(crate::ws_cloudflare::KeyFor),
     NameServer,
     FirstAddress,
     PersonName,
@@ -368,7 +368,7 @@ pub(crate) struct Drafts {
     /// A name the user would like to buy, typed on the page "I have no domain yet".
     pub(crate) idea: String,
     /// The key pasted for Cloudflare: in memory only, never in `workspace.json`, a log or a command line.
-    pub(crate) cf_token: String,
+    pub(crate) cf_token: crate::ws_cloudflare::PastedKey,
     /// One name server typed for "Check now" (empty: the zone's own).
     pub(crate) name_server: String,
     pub(crate) first_address: String,
@@ -415,7 +415,7 @@ impl Drafts {
             Field::KeyText => &self.key_text,
             Field::Domain => &self.domain,
             Field::Idea => &self.idea,
-            Field::CfToken => &self.cf_token,
+            Field::CfToken(_) => self.cf_token.text(),
             Field::NameServer => &self.name_server,
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
@@ -460,7 +460,10 @@ impl Drafts {
             Field::KeyText => &mut self.key_text,
             Field::Domain => &mut self.domain,
             Field::Idea => &mut self.idea,
-            Field::CfToken => &mut self.cf_token,
+            Field::CfToken(owner) => {
+                self.cf_token = crate::ws_cloudflare::PastedKey::typed(owner, text);
+                return;
+            }
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
@@ -946,7 +949,7 @@ impl Ws {
         self.vm.session = None;
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
-        crate::ws_secrets::closed(self);
+        crate::ws_secrets::signed_out(self);
         self.let_go();
         let gate = self.services.gate.clone();
         gate.close();
@@ -955,7 +958,9 @@ impl Ws {
             // the signed list of the approved mail servers was read at the start or looked up since: it is no secret, and it stays
             let approved = self.services.approved.clone();
             let chosen = self.services.chosen.clone();
+            let question = self.services.secrets.system.clone();
             self.services = Services { approved, ..Services::real_behind(gate, Some(&self.dir), chosen).with_secret_stores(&self.dir) };
+            self.services.secrets.keep_question(question);
         }
     }
 
