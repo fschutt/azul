@@ -418,6 +418,82 @@ fn a_client_that_says_goodbye_with_its_last_request_gets_the_answer_and_the_end(
     bed.finish();
 }
 
+/// The same without the TLS layer: the last request and the end of the client come together.
+#[test]
+fn a_client_that_closes_its_side_behind_its_last_request_gets_the_answer_and_the_end() {
+    let bed = bed(Limits { read_seconds: 600, ..Limits::default() });
+    let mut stream = bed.connect();
+    stream.write_all(&[request("/a"), request("/a")].concat()).unwrap();
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut all = Vec::new();
+    stream.read_to_end(&mut all).expect("the end, and not the silence of a server that waits");
+    assert_eq!(String::from_utf8_lossy(&all).matches("HTTP/1.1 200").count(), 2);
+    bed.finish();
+}
+
+/// A client of HTTP/2 that has shaken hands and said nothing yet.
+fn speaker(bed: &Bed, made: &pki::Pki) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    let mut config = (*pki::client_config(made, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13])).clone();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let name = rustls::pki_types::ServerName::try_from(HOST.to_string()).unwrap();
+    let mut stream = rustls::StreamOwned::new(rustls::ClientConnection::new(Arc::new(config), name).unwrap(), bed.connect());
+    while stream.conn.is_handshaking() || stream.conn.wants_write() {
+        stream.conn.complete_io(&mut stream.sock).unwrap();
+    }
+    stream
+}
+
+/// Everything that the TLS layer of a client has to send, as one packet.
+fn packet(stream: &mut rustls::StreamOwned<rustls::ClientConnection, TcpStream>) -> Vec<u8> {
+    let mut packet = Vec::new();
+    while stream.conn.wants_write() {
+        stream.conn.write_tls(&mut packet).unwrap();
+    }
+    packet
+}
+
+#[test]
+fn a_client_of_http_2_that_says_goodbye_with_its_last_request_gets_the_answer_and_the_end() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits { read_seconds: 600, ..Limits::default() }, Some(&made));
+    let mut stream = speaker(&bed, &made);
+    stream.conn.writer().write_all(&[crate::h2::PREFACE.to_vec(), frame(4, 0, 0, &[]), frame(1, 4 | 1, 1, &asking("GET", "/a", &[]))].concat()).unwrap();
+    stream.conn.send_close_notify();
+    let bytes = packet(&mut stream);
+    stream.sock.write_all(&bytes).unwrap();
+    let mut rest = Vec::new();
+    while stream.conn.read_tls(&mut stream.sock).expect("the end, and not the silence of a server that waits") > 0 {
+        stream.conn.process_new_packets().unwrap();
+        let _ = stream.conn.reader().read_to_end(&mut rest);
+    }
+    assert!(rest.windows(5).any(|part| part == b"small"));
+    bed.finish();
+}
+
+/// More text than one read takes lies in the TLS layer, and nothing more comes that would wake the thread: the rest of it is read all the same.
+#[test]
+fn the_requests_behind_a_full_read_are_answered_without_a_further_word_of_the_client() {
+    let made = pki::make(&[HOST], pki::LONG, 1);
+    let bed = start(Limits::default(), Some(&made));
+    let mut stream = speaker(&bed, &made);
+    let pad = "x".repeat(300);
+    let mut said = [crate::h2::PREFACE.to_vec(), frame(4, 0, 0, &[])].concat();
+    let mut streams = Vec::new();
+    while said.len() < super::READ_BYTES + 1_500 {
+        let stream = u32::try_from(streams.len() * 2 + 1).unwrap();
+        said.extend(frame(1, 4 | 1, stream, &asking("GET", "/a", &[("x-pad", &pad)])));
+        streams.push(stream);
+    }
+    // The TLS layer takes 4 KiB at a time: the second record has to come with the end of the first.
+    assert!(streams.len() < crate::h2::MOST_STREAMS && said.len() < super::READ_BYTES + 4_000, "{} requests, {} bytes", streams.len(), said.len());
+    stream.conn.writer().write_all(&said).unwrap();
+    let bytes = packet(&mut stream);
+    stream.sock.write_all(&bytes).unwrap();
+    let all = answers(&mut stream, &mut crate::h2::hpack::Reader::default(), &streams);
+    assert!(all.len() == streams.len() && all.values().all(|(_, body)| body == b"small"));
+    bed.finish();
+}
+
 /// Whoever has more to do is in two lists, and has one turn in a round all the same.
 #[test]
 fn a_client_that_asks_without_end_leaves_the_others_their_turn_and_gets_every_answer() {
