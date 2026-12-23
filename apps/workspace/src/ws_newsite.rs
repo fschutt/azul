@@ -112,7 +112,7 @@ pub(crate) struct NewUi {
     /// The folder of the site; `None`: the program gets the app.
     pub(crate) folder: Option<String>,
     /// The address that stood in the folder when the form opened.
-    folder_address: Option<String>,
+    pub(crate) folder_address: Option<String>,
     pub(crate) title: String,
     pub(crate) address: String,
     pub(crate) admin: String,
