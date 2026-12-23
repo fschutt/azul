@@ -259,7 +259,11 @@ fn a_page_that_does_not_say_it_waits_for_a_choice_and_a_choice_is_for_its_page()
     reduce(&mut m.ws, DatabasesAct::Enter, &mut out);
     run_jobs(&mut m.ws, &mut out);
     assert_eq!((key_of(&m.ws), m.ws.workspace.databases.list[0].bindings.len()), (Some("azworkspace-databases-access-choose"), 0));
-    // chosen for this page; another page is asked again
+    // chosen for this page; another page is asked again, and so is every page when none was named
+    reduce(&mut m.ws, DatabasesAct::Sheet(bind.clone()), &mut out);
+    reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadOnly), &mut out);
+    assert_eq!(m.ws.databases_ui.access.start("a.example.org"), Start::Waits);
+    m.ws.keep_draft(&Field::Databases(DatabaseField::BindHost), "a.example.org");
     reduce(&mut m.ws, DatabasesAct::Access(DbAccess::ReadWrite), &mut out);
     assert_eq!(m.ws.databases_ui.access.start("a.example.org"), Start::With(DbAccess::ReadWrite));
     assert_eq!(m.ws.databases_ui.access.start("b.example.org"), Start::Waits);
