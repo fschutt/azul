@@ -70,6 +70,7 @@ pub(crate) enum Act {
     /// "Yes, it is mine": a workspace of an earlier version belongs to the account that is signed in, as the owner with this address.
     Own(Option<String>),
     Recovery(crate::ws_recovery::RecoveryAct),
+    Team(crate::ws_team::TeamAct),
     CopyRow(String, usize),
     CopyAll(String),
     CopyZone(String),
@@ -748,7 +749,7 @@ fn show_view(ws: &mut Ws, index: usize) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain));
+    let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain) | Act::Team(crate::ws_team::TeamAct::Look));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
@@ -823,6 +824,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Dismiss => {}
         Act::Own(address) => ws.own(address.as_deref(), &mut out),
         Act::Recovery(act) => crate::ws_recovery::reduce(ws, act, &mut out),
+        Act::Team(act) => crate::ws_team::reduce(ws, act, &mut out),
         Act::ReadKeys => {
             let _opened = ws.services.gate.open("read the saved keys");
         }
@@ -1296,6 +1298,12 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::RecoveryCode if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::Save)),
         Field::RecoveryCode => Some(Act::Login(crate::ws_login::LoginAct::Recover)),
         Field::AccountName => Some(Act::Login(crate::ws_login::LoginAct::SaveName)),
+        Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::Join)),
+        Field::TeamFolder => match app.downcast_ref::<Manager>().map(|m| m.ws.sheet.clone()) {
+            Some(Sheet::Team(crate::ws_team::TeamSheet::Share)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
+            Some(Sheet::Team(crate::ws_team::TeamSheet::Join)) => Some(Act::Team(crate::ws_team::TeamAct::Join)),
+            _ => None,
+        },
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
@@ -1400,6 +1408,11 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     };
     let ws = &mut guard.ws;
     if signed_out_by_time(ws) {
+        let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
+        drop(guard);
+        if let Some(job) = save {
+            ws_jobs::spawn(info, &handle, job, limits);
+        }
         return Update::RefreshDom;
     }
     // a dialog of the system can still lie over the login screen: what it answers is nobody's action
@@ -1412,7 +1425,9 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         show_row(info, &guard.ws);
     }
     let limits = guard.ws.limits.clone();
-    let save = if effects.contains(&Effect::Save) { guard.ws.take_save() } else { None };
+    let changes = effects.contains(&Effect::Save);
+    guard.ws.team.changed |= changes;
+    let save = if changes { guard.ws.take_save() } else { None };
     drop(guard);
     for effect in effects {
         match effect {
@@ -1529,22 +1544,38 @@ pub(crate) fn nobody_acts(ws: &Ws) -> bool {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    let save = if let Some(mut guard) = app.downcast_mut::<Manager>() {
-        let ws = &mut guard.ws;
-        if signed_out_by_time(ws) || crate::ws_host_login::tick(ws, std::time::Instant::now()) {
-            return TimerCallbackReturn::continue_and_refresh_dom();
-        }
-        // what is not on the disk is tried again, whoever sits there
-        let save = if crate::ws_access::save_due(ws, now()) { ws.take_save() } else { None };
-        if save.is_none() && nobody_acts(ws) {
-            return TimerCallbackReturn::continue_unchanged();
-        }
-        save.map(|job| (job, ws.limits.clone()))
-    } else {
+    let Some(mut guard) = app.downcast_mut::<Manager>() else {
         return TimerCallbackReturn::terminate_unchanged();
     };
-    if let Some((job, limits)) = save {
-        ws_jobs::spawn(&mut info.callback_info, app, job, limits);
+    let ws = &mut guard.ws;
+    if signed_out_by_time(ws) {
+        let (save, limits) = (crate::ws_team::save_untold(ws), ws.limits.clone());
+        drop(guard);
+        if let Some(job) = save {
+            ws_jobs::spawn(&mut info.callback_info, app, job, limits);
+        }
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if crate::ws_host_login::tick(ws, std::time::Instant::now()) {
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    // what is not on the disk is tried again, whoever sits there
+    if crate::ws_access::save_due(ws, now()) {
+        if let Some(job) = ws.take_save() {
+            let limits = ws.limits.clone();
+            drop(guard);
+            ws_jobs::spawn(&mut info.callback_info, app, job, limits);
+            return TimerCallbackReturn::continue_and_refresh_dom();
+        }
+    }
+    // Also for somebody who waits to be let in: nothing else tells him.
+    let team = !ws.login.shown() && crate::ws_team::due(ws, now());
+    if !team && nobody_acts(ws) {
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    drop(guard);
+    if team {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Team(crate::ws_team::TeamAct::Look));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_host_site::due(&m.ws, now())) {

@@ -7,9 +7,10 @@ use std::io::Write;
 use azdrive_cli::tools::exit::{self, Failure};
 use azul_crypto::rng::{OsRng, Rng};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use super::{
-    outcome::{Kind, Outcome},
+    outcome::Outcome,
     settings::{self, MailSettings, Stand},
 };
 use crate::{
@@ -17,9 +18,10 @@ use crate::{
     changes::{self, Change},
     cli::{say, Env},
     line::mail::{self, Letter},
+    outcome::{self as rows, Cause, Left, Reason},
     relay::{
         audit,
-        command::{root_of, secret_input, site_of},
+        command::{answer_text, root_of, said, secret_input, site_of},
     },
     store::Store,
     visitor::{access::mail_address, mail::Handing, mail_tls},
@@ -58,80 +60,67 @@ impl Verb {
 /// A usage failure (64), a refusal for settings that cannot be right, the failures of the disk or of the connection.
 pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let host = site_of(parsed, "mail")?;
-    let said = match parsed.positionals.as_slice() {
+    let named = match parsed.positionals.as_slice() {
         [word] => Verb::ALL.into_iter().find(|verb| verb.word() == word),
         _ => None,
     };
-    let Some(verb) = said else { return Err(Failure::usage("mail: say set, test, status or off")) };
+    let Some(verb) = named else { return Err(Failure::usage("mail: say set, test, status or off")) };
     let words = words_of(parsed, verb, host)?;
     // A user on the command line has a password, unless the one that is kept is meant.
     let password = if verb == Verb::Set && parsed.has("user") && !parsed.has("keep-password") { Some(secret_input(parsed, env, "mail set")?) } else { None };
     #[cfg(feature = "install")]
     if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
-        let home = crate::cli::home_of(env)?;
-        let ssh = crate::cli::CliSsh::of(env);
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let done = crate::relay::remote::each(&home, &servers, host, |proxy| match crate::relay::remote::ask(&ssh, &home, proxy, &words, password.as_ref().map(|password| password.as_slice()), None) {
-            // The server was asked for the mail, and its answer was lost: it may be sent.
-            Err(failure) if verb == Verb::Test && failure.code == crate::outcome::SSH_LOST => Ok(tested(&Outcome::Unknown { why: failure.message })),
-            other => other,
-        })?;
-        if parsed.has("json") {
-            let rows: Vec<Value> = done.iter().map(|one| match &one.result {
-                Ok(value) => json!({ "proxy": one.proxy, "answer": value, "error": Value::Null }),
-                Err(failure) => json!({ "proxy": one.proxy, "answer": Value::Null, "error": failure.message }),
-            }).collect();
-            say(out, &format!("{}\n", Value::Array(rows)))?;
-            return Ok(done.iter().find_map(|one| one.result.as_ref().err().map(|failure| failure.exit)).unwrap_or(exit::OK));
-        }
-        let code = crate::relay::remote::report(&done, false, out, &mut |value: &Value| value["message"].as_str().unwrap_or("done").to_string())?;
-        let not_sent = |value: &Value| Kind::of_word(value["outcome"]["is"].as_str().unwrap_or("")) != Some(Kind::Sent);
-        let missed = verb == Verb::Test && done.iter().any(|one| one.result.as_ref().is_ok_and(not_sent));
-        return Ok(if code == exit::OK && missed { exit::FAILED } else { code });
+        return crate::relay::remote::run_with(env, &servers, &words, password.as_ref().map(|password| password.as_slice()), parsed.has("json"), out);
     }
     let _ = words;
+    let done = here(parsed, env, host, verb, password, out);
+    said(parsed, out, done)
+}
+
+/// The command on the server itself.
+fn here(parsed: &Parsed, env: &Env, host: &str, verb: Verb, password: Option<Zeroizing<Vec<u8>>>, out: &mut dyn Write) -> Result<i32, Failure> {
     let proxy = Store::new(&root_of(parsed, "mail")?);
     let site = proxy.site(host)?;
     if !site.root().is_dir() {
         return Err(Failure::new(exit::REFUSED, "no-site", format!("this proxy has no site {host}")));
     }
     let root = proxy.proxy_root();
-    let done = |answer: Value, out: &mut dyn Write| -> Result<(), Failure> {
-        let text = if parsed.has("json") { answer.to_string() } else { answer["message"].as_str().unwrap_or("done").to_string() };
-        say(out, &format!("{text}\n"))
-    };
     let note = |name: &str| changes::note_or_say(root, env.now, &Change { who: &changes::login(env), what: changes::what::MAIL, site: host, name, more: "" });
-    match verb {
+    let answer = match verb {
         Verb::Set => {
-            let password = password.map(|bytes| String::from_utf8(bytes.to_vec()).map(zeroize::Zeroizing::new)).transpose().map_err(|_| Failure::usage("mail set: the password has to be text"))?;
+            let password = password.map(|bytes| String::from_utf8(bytes.to_vec()).map(Zeroizing::new)).transpose().map_err(|_| Failure::usage("mail set: the password has to be text"))?;
             let settings = changed(parsed, password.as_ref().map(|text| text.as_str()), &settings::stand(root, host))?;
             settings::keep(root, host, &settings)?;
             note(&settings.server.host);
-            done(json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}", settings.server.host, settings.server.from) }), out)?;
+            json!({ "ok": true, "message": format!("{host} sends its mails through {} as {}", settings.server.host, settings.server.from) })
         }
         Verb::Off => {
             settings::forget(root, host)?;
             note("off");
-            done(json!({ "ok": true, "message": format!("{host} has no mail server") }), out)?;
+            json!({ "ok": true, "message": format!("{host} has no mail server") })
         }
         Verb::Test => {
             let to = parsed.value("to").ok_or_else(|| Failure::usage("mail test: say who gets it: --to ADDRESS"))?;
-            let outcome = test(&settings::stand(root, host), host, to, env.now)?;
-            done(tested(&outcome), out)?;
-            // With JSON the call itself went well, and the outcome says the rest.
-            if !parsed.has("json") && !matches!(outcome, Outcome::Sent { .. }) {
-                return Ok(exit::FAILED);
-            }
+            tested(&test(&settings::stand(root, host), host, to, env.now)?)
         }
-        Verb::Status => done(status(&site, &settings::stand(root, host), host, limit_of(parsed)?)?, out)?,
-    }
-    Ok(exit::OK)
+        Verb::Status => status(&site, &settings::stand(root, host), host, limit_of(parsed)?)?,
+    };
+    say(out, &if parsed.has("json") { format!("{answer}\n") } else { answer_text(&answer) })?;
+    Ok(rows::of_value(answer).end().code())
 }
 
-/// The answer of a server for a test mail.
+/// The answer of a server for a test mail. One that was not sent, or of which nobody knows it, stands in `"left"`, so it reaches the exit status.
 fn tested(outcome: &Outcome) -> Value {
-    let detail = outcome.detail();
-    json!({ "ok": true, "outcome": outcome.to_json(), "message": format!("{}{}{detail}", outcome.kind().word(), if detail.is_empty() { "" } else { ": " }) })
+    let (word, detail) = (outcome.kind().word(), outcome.detail());
+    let words = if detail.is_empty() { word.to_string() } else { format!("{word}: {detail}") };
+    let reason = Reason::new(Cause::of_code(word), words.clone());
+    let left = match outcome {
+        Outcome::Sent { .. } => return json!({ "ok": true, "outcome": outcome.to_json(), "message": words }),
+        Outcome::Unknown { .. } => Left::Open(reason),
+        Outcome::Refused(_) | Outcome::NotSetUp | Outcome::Unreadable { .. } | Outcome::LimitReached(_) | Outcome::Away { .. } | Outcome::GivenUp => Left::Undone(reason),
+    };
+    json!({ "ok": true, "outcome": outcome.to_json(), "message": "the test mail", "left": [rows::left_to_value(&left)] })
 }
 
 fn limit_of(parsed: &Parsed) -> Result<usize, Failure> {

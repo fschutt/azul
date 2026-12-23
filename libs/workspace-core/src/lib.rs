@@ -220,6 +220,8 @@ pub mod stalwart_plan;
 mod stalwart_postmaster;
 mod stalwart_register;
 pub mod stalwart_ssh;
+pub mod team;
+pub mod team_file;
 pub mod timing;
 pub mod test_mail;
 pub mod upgrade;

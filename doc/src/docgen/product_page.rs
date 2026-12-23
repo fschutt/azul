@@ -1052,6 +1052,7 @@ fn features_for_build(product: &str, features: &[Feature], heroes: Option<&[supe
 /// Publishes the source pictures named by feature image pairs. They are real app screenshots,
 /// kept with the product-page data rather than added to the app's screenshot-strip manifest.
 pub fn write_assets(project_root: &std::path::Path, site_root: &std::path::Path) -> anyhow::Result<()> {
+    let codes = super::site_pictures::released_languages()?;
     for page in embedded() {
         for pair in page.features.iter().filter_map(|feature| feature.image_pair.as_ref()) {
             for image in [&pair.mobile, &pair.desktop] {
@@ -1069,6 +1070,15 @@ pub fn write_assets(project_root: &std::path::Path, site_root: &std::path::Path)
                 std::fs::copy(&from, &to).map_err(|error| {
                     anyhow::anyhow!("product picture {}: {error}", from.display())
                 })?;
+                // the same picture in the other languages of the site (img_dims.rs shows it on their pages)
+                for file in codes.iter().filter_map(|code| super::site_pictures::language_file(&name.to_string_lossy(), code)) {
+                    let from = from.with_file_name(&file);
+                    if from.is_file() {
+                        std::fs::copy(&from, to.with_file_name(&file)).map_err(|error| {
+                            anyhow::anyhow!("product picture {}: {error}", from.display())
+                        })?;
+                    }
+                }
             }
         }
     }

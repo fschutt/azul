@@ -50,6 +50,7 @@ use super::{
 };
 use crate::{
     adopt::{lock_adoption, Adopter, Already},
+    app_database::Holds,
     catchup::{live_of, SIGNED_FILE},
     limits::Limits,
     plan::{Grant, Plan, MAX_GRANTS},
@@ -403,6 +404,42 @@ impl Done {
             Done::Same => "same",
         }
     }
+
+    /// `None` for a word that this program does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Done> {
+        [Done::Live, Done::Preview, Done::Waits, Done::Same].into_iter().find(|done| done.word() == word)
+    }
+}
+
+/// Whether the server of an upload answers with what became of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Now,
+    /// It makes the pages of the version and then answers with it.
+    Prepares,
+    /// It did not answer with it within the wait.
+    Soon,
+    /// No server runs for the site.
+    NoServer,
+}
+
+impl Shown {
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Shown::Now => "now",
+            Shown::Prepares => "prepares",
+            Shown::Soon => "soon",
+            Shown::NoServer => "no-server",
+        }
+    }
+
+    /// `None` for a word that this program does not know.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<Shown> {
+        [Shown::Now, Shown::Prepares, Shown::Soon, Shown::NoServer].into_iter().find(|shown| shown.word() == word)
+    }
 }
 
 fn write_ticket(site: &Store, signed: &Signed) -> Result<PathBuf, Failure> {
@@ -452,10 +489,19 @@ pub fn take_in(site: &Store, limits: &Limits, now: u64, file: &Path, signed: &Si
 /// Brings the files of the keys in line with the list: takes away the tickets that are over, writes the previews, and makes a version live that
 /// waited for the yes of the owner. One line for each version that went live or could not.
 pub fn settle(site: &Store, limits: &Limits, now: u64) -> Vec<String> {
+    settle_now(site, limits, now).unwrap_or_else(|failure| vec![format!("the deploy keys are not looked at: {}", failure.message)])
+}
+
+/// [`settle`] for a command of the owner, which says that the previews of a stopped key are closed.
+///
+/// # Errors
+///
+/// The files were not brought in line: the loop of the site tries it again.
+pub fn settle_now(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
     if !list::dir(site).is_dir() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    settle_all(site, limits, now).unwrap_or_else(|failure| vec![format!("the deploy keys are not looked at: {}", failure.message)])
+    settle_all(site, limits, now)
 }
 
 fn settle_all(site: &Store, limits: &Limits, now: u64) -> Result<Vec<String>, Failure> {
@@ -570,6 +616,10 @@ fn let_live(site: &Store, keys: &Keys, signed: &Signed, limits: &Limits, now: u6
     let live = site.current()?.and_then(|dir| Live::read(&dir).ok());
     if live.is_some_and(|live| live.version >= ticket.version) || site.floor()? >= ticket.version {
         return Ok(None);
+    }
+    match crate::app_database::holds_version(site, &dir)? {
+        Holds::Nothing => {}
+        holds @ Holds::NoAddress { .. } => return Err(failure(crate::app_database::NEEDS_ONE, holds.to_string())),
     }
     // Only once, before it goes live: this reads the package.
     if asks_of(site, signed).is_none_or(|asks| asks_digest(&asks) != yes.asks) {

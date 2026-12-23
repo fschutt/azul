@@ -265,6 +265,43 @@ class Data(unittest.TestCase):
     def test_an_unknown_key_is_refused(self):
         self.assert_refused(broken('name = "Insert"', 'name = "Insert"\n    colour = "x"'), "unknown key colour")
 
+    def test_an_app_for_phones_only_is_shown_by_its_simulator(self):
+        phone = SMALL + """
+    [[app]]
+    package = "AzCompanion"
+    bin = "companion_sim"
+    slug = "companion"
+    name = "AzCompanion"
+    platforms = ["mobile"]
+    [[app.scene]]
+    platform = "mobile"
+    name = "Remote"
+    key = "touchpad"
+    alt = "The remote."
+    own_shot = "b2-remote-buttons"
+    args = ["--device", "android-l"]
+"""
+        m = small(phone)
+        self.assertEqual(ss.check_data(m), [])
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            bins, out, shots = (pathlib.Path(d) / n for n in ("bins", "out", "shots"))
+            bins.mkdir()
+            tool = bins / "companion_sim"
+            tool.write_text('#!/bin/sh\necho "$@" "e2e=$AZ_E2E"\n', encoding="utf-8")
+            tool.chmod(0o755)
+            ss.cmd_scenarios(m, out)
+            item = next(i for i in json.loads((out / "plan.json").read_text(encoding="utf-8")) if i["slug"] == "companion")
+            said = ss.run_once(item, bins, out, shots)["text"]
+        # no window, no data folder and no scenario: the simulator has a list of scenes of its own
+        self.assertIn("--device android-l --lang en --scenes b2-remote-buttons --shots ", said)
+        self.assertTrue(said.strip().endswith("e2e="), said)
+        # without its simulator such an app has no picture
+        self.assertEqual(ss.check_data(small(phone.replace('own_shot = "b2-remote-buttons"', ""))), ["AzCompanion is not built for linux, where the pictures are taken"])
+
+    def test_a_scene_of_a_simulator_has_no_steps_and_no_content(self):
+        self.assert_refused(broken('name = "Insert"', 'name = "Insert"\n    own_shot = "b2"'), "an own_shot scene is set by the program")
+        self.assert_refused(broken('key = "document"', 'key = "document"\n    own_shot = "B 2"'), "own_shot is the name of a scene of the program")
+
     def test_an_app_that_is_not_in_the_demo_list_is_named(self):
         m = small(broken('package = "AzWriter"', 'package = "AzNothing"'))
         self.assertEqual(ss.check_data(m), ["AzNothing is not in scripts/demo_apps.toml"])

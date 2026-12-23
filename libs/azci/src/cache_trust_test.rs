@@ -1,6 +1,10 @@
 //! Signed entries, the pool list, the quorum and the refusals, with a store that stands for the internet: it is not trusted,
 //! so everything it answers is judged before a file is written here.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use serde_json::{json, Value};
 
 use super::*;
@@ -920,7 +924,7 @@ fn a_trust_with_a_signer_process_gets_its_entries_signed_there_and_holds_no_key_
     let base = folder("signer-trust");
     let socket = base.join("run").join("signer.sock");
     if socket.as_os_str().len() > 100 {
-        eprintln!("skipped: the path of a unix socket is limited to about 104 bytes and {} is longer", socket.display());
+        leave_out(Needs::ShortPath, &format!("{} is too long for a unix socket", socket.display()));
         return;
     }
     let signing = Signing::generate().unwrap();

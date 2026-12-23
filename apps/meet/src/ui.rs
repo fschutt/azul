@@ -21,9 +21,10 @@ use azul::{
     window::PlatformCapability,
 };
 use azul_appkit::{
-    l10n::{self, and_list, label, t, t_args, Arg},
+    l10n::{self, and_list, label, t, t_args, t_text, Arg},
     ui::{self as kit, AppSection},
 };
+use azul_room_core::posting::{RoomLine, Standing, WayOut};
 
 use crate::{
     ids,
@@ -113,8 +114,8 @@ pub(crate) struct ChatLine {
     pub name: String,
     pub text: String,
     pub mine: bool,
-    /// This side's own message on its way to the meeting server.
-    pub sending: bool,
+    /// Where this side's own message stands.
+    pub standing: Standing,
     /// When it was written, ms since 1970, and as the window says it: "21:14", "20 Dec, 21:14".
     pub at: u64,
     pub when: String,
@@ -127,7 +128,7 @@ const GROUP_MS: u64 = 5 * 60_000;
 #[must_use]
 pub(crate) fn begins_group(before: Option<&ChatLine>, line: &ChatLine) -> bool {
     before.is_none_or(|b| {
-        (b.mine, b.sending) != (line.mine, line.sending)
+        (b.mine, b.standing) != (line.mine, line.standing)
             || (!line.mine && b.name != line.name)
             || line.at.abs_diff(b.at) >= GROUP_MS
     })
@@ -181,9 +182,10 @@ pub(crate) struct RoomPage {
     pub knocks: Vec<MemberRow>,
     /// This device is a member: "Join call" works.
     pub can_call: bool,
-    /// Messages that failed a check, and messages sealed before this device joined.
-    pub unreadable: u32,
-    pub before_join: u32,
+    /// Who is listed as a member and not accepted by this app, and why.
+    pub not_accepted: Vec<(String, String)>,
+    /// What is told of the messages this device cannot read.
+    pub unopened: Vec<String>,
     /// "Room key 3, held by the 2 members now."
     pub key_line: String,
     /// The notes of the room: whether they are being written, how it went, and their first lines.
@@ -315,8 +317,10 @@ pub(crate) struct CallView {
     pub room_page: Option<RoomPage>,
     /// The devices knocking at the call's room (the people panel lets them in).
     pub knocks: Vec<MemberRow>,
-    /// Under the chat: "End-to-end encrypted · 2 earlier messages sealed before you joined".
+    /// Over the chat: "End-to-end encrypted".
     pub chat_note: String,
+    /// The room of the chat and what it says over the message field.
+    pub chat_lines_over: (String, Vec<RoomLine>),
     pub screen: UiScreen,
     /// One line under the title: what the meeting server said, why nothing can be reached.
     pub notice: String,
@@ -545,6 +549,8 @@ pub(crate) struct Actions {
     /// "Admit" beside a knock, "Verified" beside a member (`RowClick`: `<room> <device>`).
     pub admit: ButtonOnClickCallbackType,
     pub verify: ButtonOnClickCallbackType,
+    /// A button of the lines over the message field.
+    pub way_out: ButtonOnClickCallbackType,
     /// The sound check: "Test speakers" and "Record a test clip" (a click while it records or
     /// plays the clip back stops it).
     pub test_speakers: ButtonOnClickCallbackType,
@@ -856,9 +862,10 @@ pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions
             );
         }
         if begins_group(before, line) {
-            let who = match (line.mine, line.sending) {
-                (true, true) => t("azmeet-you-sending"),
-                (true, false) => t("azmeet-you"),
+            let who = match (line.mine, line.standing) {
+                (true, Standing::OnItsWay) => t("azmeet-you-sending"),
+                (true, Standing::NotSent(_)) => format!("{} · {}", t("azmeet-you"), t("azmeet-not-sent")),
+                (true, Standing::Sent) => t("azmeet-you"),
                 (false, _) => person_name(&line.name),
             };
             row = row.with_child(
@@ -881,10 +888,13 @@ pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions
         .with_css(ROW_FIELD)
         .with_id(ids::CHAT_FIELD);
     let send = crate::ui_parts::icon_button(g, g.accent, ids::CHAT_SEND, "send", &t("azmeet-send"), data, actions.chat_send);
-    Dom::create_div()
+    let mut talk = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(messages)
-        .with_child(
+        .with_child(messages);
+    if let Some(lines) = room_lines(g, &view.chat_lines_over, data, actions) {
+        talk = talk.with_child(lines);
+    }
+    talk.with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; align-items: center; flex-shrink: 0; padding: 8px 8px 12px 16px;")
                 .with_child(field)
@@ -1013,10 +1023,61 @@ pub(crate) fn participants(page: &RoomPage, data: &RefAny, actions: &Actions) ->
     for m in &page.members {
         members = members.with_child(member_row(m, data, actions));
     }
+    if !page.not_accepted.is_empty() {
+        members = members.with_child(not_accepted_dom(&page.not_accepted));
+    }
     if !page.knocks.is_empty() {
         members = members.with_child(knocks_dom(&PAGE_GROUND, &page.knocks, data, actions));
     }
     members
+}
+
+/// The most devices listed one by one that are not accepted: anybody with the link can add more.
+const MAX_NOT_ACCEPTED: usize = 5;
+
+/// The devices listed as members that this app does not accept, each with its reason.
+fn not_accepted_dom(devices: &[(String, String)]) -> Dom {
+    let mut list = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; gap: 4px; padding-top: 8px;")
+        .with_id(ids::NOT_ACCEPTED)
+        .with_child(text(&format!("{} · {}", t("azmeet-not-accepted"), devices.len()), SECTION_TITLE));
+    for (name, why) in devices.iter().take(MAX_NOT_ACCEPTED) {
+        list = list.with_child(text(&format!("{} · {why}", person_name(name)), SECONDARY));
+    }
+    list
+}
+
+/// What a room says over its message field, and the button that helps.
+fn room_lines(g: &Ground, (room, lines): &(String, Vec<RoomLine>), data: &RefAny, actions: &Actions) -> Option<Dom> {
+    if lines.is_empty() {
+        return None;
+    }
+    let mut over = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; padding: 4px 18px;")
+        .with_id(ids::ROOM_LINES);
+    for line in lines {
+        let mut row = Dom::create_div()
+            .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;")
+            .with_child(text(&t_text(&line.text), &format!("{} min-width: 0px; overflow-wrap: anywhere;", g.note())));
+        if let Some(way) = line.way_out {
+            row = row.with_child(
+                Button::create(label(way.key()))
+                    .with_on_click(RefAny::new(crate::room_view::WayClick { app: data.clone(), room: room.clone(), way }), actions.way_out)
+                    .dom()
+                    .with_id(way_id(way))
+                    .with_css("flex-shrink: 0;"),
+            );
+        }
+        over = over.with_child(row);
+    }
+    Some(over)
+}
+
+fn way_id(way: WayOut) -> AzString {
+    match way {
+        WayOut::SendAgain => ids::SEND_AGAIN,
+        WayOut::RegisterAgain => ids::REGISTER_AGAIN,
+    }
 }
 
 /// The devices asking to join, each with its safety code and "Admit".
@@ -1041,17 +1102,8 @@ pub(crate) fn security(page: &RoomPage) -> Dom {
         )
         .with_child(text(&t("azmeet-compare-codes"), SECONDARY))
         .with_child(text(&page.key_line, SECONDARY));
-    if page.before_join > 0 || page.unreadable > 0 {
-        facts = facts.with_child(text(
-            &t_args(
-                "azmeet-sealed-failed",
-                &[
-                    ("before", Arg::from(page.before_join.to_string())),
-                    ("failed", Arg::from(page.unreadable.to_string())),
-                ],
-            ),
-            SECONDARY,
-        ));
+    for line in &page.unopened {
+        facts = facts.with_child(text(line, SECONDARY));
     }
     facts
 }
@@ -1743,7 +1795,7 @@ mod tests {
             name: name.to_string(),
             text: String::from("x"),
             mine,
-            sending: false,
+            standing: Standing::Sent,
             at,
             when: String::new(),
         };

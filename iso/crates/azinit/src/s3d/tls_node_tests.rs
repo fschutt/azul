@@ -12,6 +12,7 @@ fn me(name: &str, block_id: i64) -> NodeRow {
         slot: 0,
         name: name.into(),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: String::new(),
         public_url: format!("https://{name}.s3.test"),
@@ -91,10 +92,7 @@ fn a_node_with_a_p256_key_serves_its_certificate_until_the_p384_one_is_there() {
     assert!(!made, "a restart makes no third key");
     assert_eq!(again, keys);
     // which key a certificate row belongs to
-    assert_eq!(
-        key_of_row(&keys, &names, &sha(&old)),
-        Some(before.as_str())
-    );
+    assert_eq!(key_of_row(&keys, &names, &sha(&old)), Some(before.as_str()));
     assert_eq!(
         key_of_row(&keys, &names, &sha(&keys.key)),
         Some(keys.key.as_str())

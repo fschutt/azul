@@ -8,7 +8,7 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -22,6 +22,7 @@ use azlin_sdt::{
     pack::FixedLedger,
     text::{hex, unhex},
 };
+use azlin_mesh::answer::Cause as _;
 use azlin_tls::trust::Blocked;
 use azul_crypto::Rng;
 use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -30,7 +31,7 @@ use serde_json::{json, Value};
 use super::{
     door::PATH,
     list::May,
-    take::NUMBER_ROOM,
+    take::{Done, Shown, NUMBER_ROOM},
     ticket::{self, Do, Link, Ticket},
     Secret,
 };
@@ -38,9 +39,10 @@ use crate::{
     args::Parsed,
     cli::{home_of, say, Env},
     limits::Limits,
+    outcome::{self, Answers, Cause, Left, Net, Reason, Sent},
     packager::{self, FolderRequest, PhpRequest},
     plan::{self, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
-    records::Refusal,
+    records::{Refusal, FINGERPRINT_DIGITS},
 };
 
 /// The most addresses of a site that are asked.
@@ -89,6 +91,11 @@ impl At {
         }
         Ok(At { address, plain })
     }
+
+    /// Its name in the rows: the address, with a port that is not the one of the web.
+    fn label(&self) -> String {
+        if self.address.port() == 443 { self.address.ip().to_string() } else { self.address.to_string() }
+    }
 }
 
 /// The addresses that the name of the site has.
@@ -110,8 +117,19 @@ fn addresses_of(site: &str) -> Result<Vec<At>, Failure> {
 trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
-fn connect(site: &str, at: &At, roots: &Arc<RootCertStore>) -> Result<Box<dyn Stream>, String> {
-    let socket = TcpStream::connect_timeout(&at.address, CONNECT).map_err(|error| format!("nothing answers there: {error}"))?;
+/// Whether this computer can send anything to the address at all: many runners of a CI have no IPv6. No packet goes out for the question.
+fn has_way(address: &SocketAddr) -> bool {
+    let any: IpAddr = if address.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
+    UdpSocket::bind((any, 0)).and_then(|socket| socket.connect(address)).is_ok()
+}
+
+fn connect(site: &str, at: &At, roots: &Arc<RootCertStore>) -> Result<Box<dyn Stream>, No> {
+    let socket = TcpStream::connect_timeout(&at.address, CONNECT)
+        .map_err(|error| if has_way(&at.address) { No { why: Why::NotReached, message: format!("nothing answers there: {error}") } } else { No { why: Why::NoWay, message: format!("this computer has no way to it: {error}") } })?;
+    shake(site, at, roots, socket).map_err(|message| No { why: Why::NotReached, message })
+}
+
+fn shake(site: &str, at: &At, roots: &Arc<RootCertStore>, socket: TcpStream) -> Result<Box<dyn Stream>, String> {
     socket.set_read_timeout(Some(SILENCE)).and_then(|()| socket.set_write_timeout(Some(SILENCE))).map_err(|error| error.to_string())?;
     let _ = socket.set_nodelay(true);
     if at.plain {
@@ -129,13 +147,14 @@ fn connect(site: &str, at: &At, roots: &Arc<RootCertStore>) -> Result<Box<dyn St
 }
 
 /// Sends a ticket, and the package after it, to one server. Gives the status and the body of its answer.
-fn post(site: &str, at: &At, roots: &Arc<RootCertStore>, ticket: &str, package: Option<&Path>) -> Result<(u16, Vec<u8>), String> {
+fn post(site: &str, at: &At, roots: &Arc<RootCertStore>, ticket: &str, package: Option<&Path>) -> Result<(u16, Vec<u8>), No> {
+    let unsent = |why: String| No { why: Why::NotReached, message: why };
     let mut file = match package {
-        Some(path) => Some(fs::File::open(path).map_err(|error| error.to_string())?),
+        Some(path) => Some(fs::File::open(path).map_err(|error| unsent(error.to_string()))?),
         None => None,
     };
     let bytes = match &file {
-        Some(file) => file.metadata().map_err(|error| error.to_string())?.len(),
+        Some(file) => file.metadata().map_err(|error| unsent(error.to_string()))?.len(),
         None => 0,
     };
     let mut stream = connect(site, at, roots)?;
@@ -152,9 +171,12 @@ fn post(site: &str, at: &At, roots: &Arc<RootCertStore>, ticket: &str, package: 
     let sent = send();
     let mut answer = Vec::new();
     let read = stream.take(MOST_ANSWER).read_to_end(&mut answer);
-    let broken = || match (&sent, &read) {
-        (Err(error), _) | (Ok(()), Err(error)) => format!("the connection broke off: {error}"),
-        _ => "the server gave no answer".to_string(),
+    let broken = || {
+        let message = match (&sent, &read) {
+            (Err(error), _) | (Ok(()), Err(error)) => format!("the connection broke off: {error}"),
+            (Ok(()), Ok(_)) => "the server gave no answer".to_string(),
+        };
+        No { why: Why::BrokeOff, message }
     };
     parse_answer(&answer).ok_or_else(broken)
 }
@@ -169,28 +191,76 @@ fn parse_answer(bytes: &[u8]) -> Option<(u16, Vec<u8>)> {
     Some((status, bytes.get(end + 4..(end + 4).checked_add(length)?)?.to_vec()))
 }
 
-/// Why a server did not go on: the code and the words.
+/// What kept a server from going on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// No connection was made: nothing of the package is there.
+    NotReached,
+    /// This computer cannot reach the address, whatever the server does: a computer without IPv6.
+    NoWay,
+    /// The connection ended before the answer: the package may be there.
+    BrokeOff,
+    Busy,
+    /// The server said no, with this code; or this program did not go on with it.
+    Refused(String),
+}
+
+/// Why a server did not go on, and the words for a person.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct No {
-    pub code: String,
+    pub why: Why,
     pub message: String,
 }
 
 impl No {
     fn new(code: &str, message: impl Into<String>) -> No {
-        No { code: code.to_string(), message: message.into() }
+        No { why: Why::Refused(code.to_string()), message: message.into() }
+    }
+
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match &self.why {
+            Why::NotReached | Why::NoWay | Why::BrokeOff => "deploy-connection",
+            Why::Busy => "deploy-busy",
+            Why::Refused(code) => code,
+        }
+    }
+
+    /// Whether the server said no. One that is off or busy said nothing, and gets the version from another one.
+    const fn is_refusal(&self) -> bool {
+        match self.why {
+            Why::Refused(_) => true,
+            Why::NotReached | Why::NoWay | Why::BrokeOff | Why::Busy => false,
+        }
+    }
+
+    /// The row of the server.
+    fn row(&self) -> Row {
+        let reason = |cause: Cause| Reason::new(cause, self.message.clone());
+        match &self.why {
+            Why::NotReached | Why::NoWay => outcome::Answer::NoAnswer { sent: Sent::No, reason: reason(Cause::Net(Net::Unreachable)) },
+            Why::BrokeOff => outcome::Answer::NoAnswer { sent: Sent::Maybe, reason: reason(Cause::Net(Net::LinkLost)) },
+            // It took nothing. It gets the version from another server when it has time.
+            Why::Busy => outcome::Answer::NoAnswer { sent: Sent::No, reason: reason(Cause::Busy) },
+            Why::Refused(code) => outcome::Answer::Refused(reason(Cause::of_code(code))),
+        }
     }
 }
 
-fn understood(answer: Result<(u16, Vec<u8>), String>) -> Result<Value, No> {
-    let (status, body) = answer.map_err(|why| No::new("deploy-connection", why))?;
+/// What one server did with the version.
+type Row = outcome::Answer<Done>;
+
+fn understood(answer: Result<(u16, Vec<u8>), No>) -> Result<Value, No> {
+    let (status, body) = answer?;
     let value: Option<Value> = serde_json::from_slice(&body).ok();
     let text = |name: &str| value.as_ref().and_then(|value| value.get(name)).and_then(Value::as_str).map(|text| azlin_sdt::asks::written(&text.chars().take(2_000).collect::<String>()));
     match (status, &value) {
         (200, Some(value)) => Ok(value.clone()),
         (404, _) => Err(No::new("deploy-unknown", "the server does not take this deploy key: it is stopped, it is for another site, the program of the server is too old for deploy keys, or there were too many tries (wait a quarter of an hour)")),
-        (503, None) => Err(No::new("deploy-busy", "the server is busy")),
-        _ => Err(No { code: text("error").unwrap_or_else(|| "deploy-answer".to_string()), message: text("message").unwrap_or_else(|| format!("the server answered with the status {status}")) }),
+        (503, None) => Err(No { why: Why::Busy, message: "the server is busy".to_string() }),
+        // The words of something before the server, which did not wait for its answer: the package may be there.
+        (502 | 504 | 520..=524, None) => Err(No { why: Why::BrokeOff, message: format!("something before the server gave up waiting for it (status {status})") }),
+        _ => Err(No { why: text("error").map_or_else(|| Why::Refused("deploy-answer".to_string()), |code| if code == "deploy-busy" { Why::Busy } else { Why::Refused(code) }), message: text("message").unwrap_or_else(|| format!("the server answered with the status {status}")) }),
     }
 }
 
@@ -198,7 +268,7 @@ fn understood(answer: Result<(u16, Vec<u8>), String>) -> Result<Value, No> {
 fn patiently(mut ask: impl FnMut() -> Result<Value, No>) -> Result<Value, No> {
     for _ in 1..BUSY_TRIES {
         match ask() {
-            Err(no) if no.code == "deploy-busy" => std::thread::sleep(BUSY_WAIT),
+            Err(No { why: Why::Busy, .. }) => std::thread::sleep(BUSY_WAIT),
             said => return said,
         }
     }
@@ -215,6 +285,8 @@ pub struct Look {
     pub servers: Vec<At>,
     /// The ones that do not, and why.
     pub not: Vec<(At, No)>,
+    /// The addresses that this computer has no way to: another address answered, and most often it is one of the same server.
+    pub no_way: Vec<At>,
 }
 
 /// What more than half of `said` say; `None` when there is no such word. One server that was taken over decides nothing by it, wherever it stands.
@@ -228,6 +300,8 @@ static ODD: &str = "deploy-odd-answer";
 /// What a server says to a look.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Answer {
+    /// The server by its fingerprint.
+    server: String,
     may: May,
     next: u64,
     site_id: [u8; 16],
@@ -237,10 +311,23 @@ impl Answer {
     fn read(value: &Value) -> Result<Answer, No> {
         let may = value.get("may").and_then(Value::as_str).and_then(May::from_word);
         let next = value.get("next").and_then(Value::as_u64);
-        let (Some(may), Some(next)) = (may, next) else { return Err(No::new("deploy-answer", "the server gave an answer that this program does not know: update azproxy")) };
+        let server = value.get("server").and_then(Value::as_str).filter(|id| id.len() == FINGERPRINT_DIGITS && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let (Some(server), Some(may), Some(next)) = (server, may, next) else { return Err(No::new("deploy-answer", "the server gave an answer that this program does not know: update azproxy")) };
         let site_id = value.get("site_id").and_then(Value::as_str).and_then(unhex::<16>).ok_or_else(|| No::new("deploy-nothing-let", "the site has no version yet: the owner puts the first one there (azproxy deploy FOLDER)"))?;
-        Ok(Answer { may, next, site_id })
+        Ok(Answer { server: server.to_string(), may, next, site_id })
     }
+}
+
+/// The first address of each server: one server often has an IPv4 and an IPv6 address, has one vote, and takes a ticket once. It says the same at
+/// both. When two answers differ they count as two servers, whatever id they carry, so that nobody takes the vote of another one by its id.
+fn by_server(said: Vec<(At, Answer)>) -> Vec<(At, Answer)> {
+    let mut servers: Vec<(At, Answer)> = Vec::new();
+    for (at, answer) in said {
+        if !servers.iter().any(|(_, other)| *other == answer) {
+            servers.push((at, answer));
+        }
+    }
+    servers
 }
 
 /// What most of the servers say, and the ones that say something else.
@@ -276,19 +363,50 @@ fn agree(said: Vec<(At, Answer)>) -> Result<Agreed, String> {
     Ok(Agreed { may, next, site_id, servers: near.into_iter().map(|(at, _)| at).collect(), odd })
 }
 
-/// The word of a server that took the version. Only the ones that this program knows: another one would be shown as it is.
-fn did_of(value: &Value) -> Result<String, No> {
-    let word = value.get("did").and_then(Value::as_str).unwrap_or("live");
-    if DID.contains(&word) { Ok(word.to_string()) } else { Err(No::new("deploy-answer", "the server gave an answer that this program does not know: update azproxy")) }
+/// The row of a server that answered to the package. Taken is not live: the server says whether its visitors get the version. A word that this
+/// program does not know is no yes.
+fn row_of(value: &Value) -> Row {
+    let word = |name: &str| value.get(name).and_then(Value::as_str);
+    let unread = || Reason::new(Cause::Net(Net::Unreadable), "the server gave an answer that this program does not know: update azproxy");
+    let Some(did) = word("did").and_then(Done::of_word) else { return outcome::Answer::NotKnown(unread()) };
+    let left = match word("answers").and_then(Shown::of_word) {
+        Some(Shown::Now) => return outcome::Answer::Done(did),
+        Some(Shown::Prepares) => Left::Open(Reason::new(Cause::Preparing, "it took the version, makes its pages and then goes live with it")),
+        Some(Shown::Soon) => Left::Open(Reason::new(Cause::NotYet, "it took the version and still gives the one before")),
+        Some(Shown::NoServer) => Left::Undone(Reason::new(Cause::NoServer, "it took the version, and azproxy does not run for the site there")),
+        None => Left::Open(unread()),
+    };
+    outcome::Answer::Partly { did, left: vec![left] }
 }
 
-/// The words of [`super::take::Done`].
-static DID: [&str; 4] = ["live", "preview", "waits", "same"];
+/// What a server did, when it took the package.
+fn did(row: &Row) -> Option<Done> {
+    match row {
+        outcome::Answer::Done(did) | outcome::Answer::Partly { did, .. } => Some(*did),
+        outcome::Answer::Refused(_) | outcome::Answer::Failed(_) | outcome::Answer::NoAnswer { .. } | outcome::Answer::NotKnown(_) | outcome::Answer::NotAsked(_) => None,
+    }
+}
+
+/// The reason of a server that did not take the package.
+fn no_of(row: &Row) -> Option<&Reason> {
+    match row {
+        outcome::Answer::Done(_) | outcome::Answer::Partly { .. } => None,
+        outcome::Answer::Refused(reason) | outcome::Answer::Failed(reason) | outcome::Answer::NoAnswer { reason, .. } | outcome::Answer::NotKnown(reason) | outcome::Answer::NotAsked(reason) => Some(reason),
+    }
+}
+
+/// The reason of a server that said no, or something that this program does not know. One that is off or busy said nothing.
+fn refusal_of(row: &Row) -> Option<&Reason> {
+    match row {
+        outcome::Answer::Refused(reason) | outcome::Answer::Failed(reason) | outcome::Answer::NotKnown(reason) => Some(reason),
+        outcome::Answer::Done(_) | outcome::Answer::Partly { .. } | outcome::Answer::NoAnswer { .. } | outcome::Answer::NotAsked(_) => None,
+    }
+}
 
 /// What became of an upload, by the words of the servers that took it: a server that had the version from another one already says "same".
-fn done_by_most(words: &[&str]) -> Option<String> {
-    let words: Vec<&str> = words.iter().map(|word| if *word == "same" { "live" } else { *word }).collect();
-    by_most(&words).map(|word| (*word).to_string())
+fn done_by_most(all: &[Done]) -> Option<Done> {
+    let all: Vec<Done> = all.iter().map(|done| if *done == Done::Same { Done::Live } else { *done }).collect();
+    by_most(&all).copied()
 }
 
 /// The servers whose number is near the one in the middle, and the others.
@@ -317,15 +435,26 @@ pub struct Job<'a> {
     pub now: u64,
 }
 
-/// What became of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sent {
-    pub did: String,
+/// What became of it, by the word of most servers.
+#[derive(Debug)]
+pub struct Outcome {
+    pub did: Done,
     pub version: u64,
     /// The link of a preview and its end.
     pub link: Option<(String, u64)>,
-    pub servers: Vec<(SocketAddr, Result<String, No>)>,
+    /// A row for each server of the site, by its address.
+    pub servers: Answers<Done>,
     pub notes: Vec<String>,
+}
+
+/// One upload to the servers that take the key.
+struct Round {
+    /// `None` when no server took it.
+    did: Option<Done>,
+    version: u64,
+    link: Option<(String, u64)>,
+    asked: Vec<(At, Row)>,
+    notes: Vec<String>,
 }
 
 fn refused(refusal: Refusal) -> Failure {
@@ -362,12 +491,13 @@ impl Job<'_> {
         if said.is_empty() {
             let words: Vec<String> = not.iter().map(|(at, no)| format!("{}: {}", at.address.ip(), no.message)).collect();
             // The word of a server that answered counts more than one that did not.
-            let code = not.iter().map(|(_, no)| no.code.as_str()).find(|code| !matches!(*code, "deploy-connection" | "deploy-busy")).unwrap_or("deploy-connection");
-            return Err(Failure::new(if code == "deploy-connection" { exit::TRY_LATER } else { exit::REFUSED }, code, format!("deploy: no server of {} goes on. {}", self.site(), words.join("; "))));
+            let (status, code) = not.iter().find(|(_, no)| no.is_refusal()).map_or((exit::TRY_LATER, "deploy-connection"), |(_, no)| (exit::REFUSED, no.code()));
+            return Err(Failure::new(status, code, format!("deploy: no server of {} goes on. {}", self.site(), words.join("; "))));
         }
-        let agreed = agree(said).map_err(|words| self.differ(&words))?;
+        let agreed = agree(by_server(said)).map_err(|words| self.differ(&words))?;
+        let (no_way, mut not): (Vec<_>, Vec<_>) = not.into_iter().partition(|(_, no)| no.why == Why::NoWay);
         not.extend(agreed.odd);
-        Ok(Look { may: agreed.may, next: agreed.next, site_id: agreed.site_id, servers: agreed.servers, not })
+        Ok(Look { may: agreed.may, next: agreed.next, site_id: agreed.site_id, servers: agreed.servers, not, no_way: no_way.into_iter().map(|(at, _)| at).collect() })
     }
 
     fn differ(&self, words: &str) -> Failure {
@@ -379,35 +509,43 @@ impl Job<'_> {
     /// # Errors
     ///
     /// When no server took it: the words of the first one; and the refusals of the packager.
-    pub fn send(&self, home: &crate::home::Home, rng: &mut dyn Rng) -> Result<Sent, Failure> {
+    pub fn send(&self, home: &crate::home::Home, rng: &mut dyn Rng) -> Result<Outcome, Failure> {
         let started = std::time::Instant::now();
         let clock = || self.now + started.elapsed().as_secs();
         let mut tries = 0;
         loop {
             tries += 1;
             let look = self.look(clock(), rng)?;
-            let sent = self.send_as(&look, home, clock(), rng)?;
-            // Of the servers that were asked to take it: more have to say yes than no. One that is off or busy says nothing, and gets the version
-            // from another one.
-            let asked = || sent.servers.iter().filter(|(address, _)| look.servers.iter().any(|at| at.address == *address));
-            let took: Vec<String> = asked().filter(|(_, said)| said.is_ok()).map(|(address, _)| address.ip().to_string()).collect();
-            let refused = asked().filter_map(|(_, said)| said.as_ref().err()).filter(|no| !matches!(no.code.as_str(), "deploy-connection" | "deploy-busy")).count();
-            if took.len() > refused {
-                return Ok(sent);
-            }
+            let round = self.send_as(&look, home, clock(), rng)?;
+            // Of the servers that were asked to take it: more have to say yes than no, or the next number is tried. One that is off or busy says
+            // nothing, and gets the version from another one.
+            let took: Vec<String> = round.asked.iter().filter(|(_, row)| did(row).is_some()).map(|(at, _)| at.label()).collect();
+            let refused = || round.asked.iter().filter_map(|(_, row)| refusal_of(row));
             // Somebody else took the number meanwhile: the next one.
-            let number = asked().filter_map(|(_, said)| said.as_ref().err()).any(|no| ["deploy-number-taken", "deploy-behind", "deploy-number"].iter().any(|code| no.code == *code || no.message.contains(code)));
-            if tries < TRIES && (took.is_empty() || number) && self.look(clock(), rng)?.next > look.next {
+            let number = refused().any(|no| ["deploy-number-taken", "deploy-behind", "deploy-number"].iter().any(|code| no.why.word() == *code || no.text.contains(code)));
+            // One that broke off may have the version: it does not get it a second time under another number.
+            let maybe = round.asked.iter().any(|(_, row)| matches!(row, outcome::Answer::NoAnswer { sent: Sent::Maybe, .. }));
+            let again = took.len() <= refused().count() && (number || (took.is_empty() && !maybe));
+            if tries < TRIES && again && self.look(clock(), rng)?.next > look.next {
                 continue;
             }
-            let words: Vec<String> = sent.servers.iter().filter_map(|(address, said)| said.as_ref().err().map(|no| format!("{}: {}", address.ip(), no.message))).collect();
-            let code = sent.servers.iter().filter_map(|(_, said)| said.as_ref().err()).map(|no| no.code.as_str()).find(|code| *code != "deploy-connection").unwrap_or("deploy-connection");
-            let who = if took.is_empty() { format!("{} did not take the version", self.site()) } else { format!("only {} took the version of {}, and as many of its servers or more refused it", took.join(", "), self.site()) };
-            return Err(Failure::new(if matches!(code, "deploy-connection" | "deploy-busy") { exit::TRY_LATER } else { exit::REFUSED }, code, format!("deploy: {who}. {}", words.join("; "))));
+            // It is on a server: the rows say on which ones, and that the others refused it.
+            if let Some(did) = round.did {
+                let labels: Vec<String> = look.not.iter().map(|(at, _)| at).chain(round.asked.iter().map(|(at, _)| at)).map(At::label).collect();
+                let mut rows = look.not.iter().map(|(_, no)| no.row()).chain(round.asked.iter().map(|(_, row)| row.clone()));
+                let servers = Answers::ask(&labels, |_| rows.next().unwrap_or_else(|| outcome::Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
+                let no_way = look.no_way.iter().map(|at| format!("{} was not asked: this computer has no way to it", at.label()));
+                return Ok(Outcome { did, version: round.version, link: round.link, servers, notes: no_way.chain(round.notes).collect() });
+            }
+            let not = look.not.iter().map(|(at, no)| format!("{}: {}", at.address.ip(), no.message));
+            let words: Vec<String> = not.chain(round.asked.iter().filter_map(|(at, row)| Some(format!("{}: {}", at.address.ip(), no_of(row)?.text)))).collect();
+            // The word of a server that said no counts more than one that said nothing.
+            let (status, code) = refused().next().map(|no| no.why.word()).or_else(|| look.not.iter().find(|(_, no)| no.is_refusal()).map(|(_, no)| no.code())).map_or((exit::TRY_LATER, "deploy-connection"), |code| (exit::REFUSED, code));
+            return Err(Failure::new(status, code, format!("deploy: {} did not take the version. {}", self.site(), words.join("; "))));
         }
     }
 
-    fn send_as(&self, look: &Look, home: &crate::home::Home, now: u64, rng: &mut dyn Rng) -> Result<Sent, Failure> {
+    fn send_as(&self, look: &Look, home: &crate::home::Home, now: u64, rng: &mut dyn Rng) -> Result<Round, Failure> {
         let what = self.what.unwrap_or_else(|| look.may.most());
         if !look.may.allows(what) {
             return Err(Failure::new(exit::REFUSED, "deploy-may-not", format!("deploy: this deploy key may {}, not {}", look.may.word(), what.word())));
@@ -424,21 +562,23 @@ impl Job<'_> {
         sent
     }
 
-    fn upload(&self, look: &Look, what: Do, path: &Path, built: &packager::Built, now: u64, rng: &mut dyn Rng) -> Result<Sent, Failure> {
+    fn upload(&self, look: &Look, what: Do, path: &Path, built: &packager::Built, now: u64, rng: &mut dyn Rng) -> Result<Round, Failure> {
         let token = crate::random::hex_token(rng, 16)?;
         let until = now + self.minutes * 60;
         let link = (what == Do::Preview).then(|| Link { token: plan::token_hash(self.site(), &token), until });
         let bytes = fs::metadata(path).map_err(|error| Failure::io(&path.display().to_string(), &error))?.len();
         let ticket = Ticket { site: self.site().to_string(), what, build: built.made.build_id, version: built.made.version, bytes, issued: now, nonce: nonce(rng)?, link: link.clone(), commit: self.commit.clone() };
         let text = ticket::sign(&ticket, self.secret, rng).map_err(refused)?;
-        let mut servers: Vec<(SocketAddr, Result<String, No>)> = look.not.iter().map(|(at, no)| (at.address, Err(no.clone()))).collect();
-        for at in &look.servers {
-            let said = patiently(|| understood(post(self.site(), at, &self.roots, &text, Some(path)))).and_then(|value| did_of(&value));
-            servers.push((at.address, said));
-        }
-        let words: Vec<&str> = servers.iter().filter_map(|(_, said)| said.as_deref().ok()).collect();
-        let did = if words.is_empty() { String::new() } else { done_by_most(&words).ok_or_else(|| self.differ(&format!("what became of version {}: {}", ticket.version, words.join(", "))))? };
-        Ok(Sent { did, version: ticket.version, link: link.map(|_| (format!("https://{}/?azp-preview={token}", self.site()), until)), servers, notes: built.notes.clone() })
+        let upload = |at: &At| match patiently(|| understood(post(self.site(), at, &self.roots, &text, Some(path)))) {
+            Ok(value) => row_of(&value),
+            Err(no) => no.row(),
+        };
+        let asked: Vec<(At, Row)> = look.servers.iter().map(|at| (at.clone(), upload(at))).collect();
+        let took: Vec<Done> = asked.iter().filter_map(|(_, row)| did(row)).collect();
+        let words = || took.iter().map(|done| done.word()).collect::<Vec<_>>().join(", ");
+        // The version is there, so this is no refusal.
+        let did = if took.is_empty() { None } else { Some(done_by_most(&took).ok_or_else(|| Failure { exit: exit::FAILED, ..self.differ(&format!("what became of version {}: {}", ticket.version, words())) })?) };
+        Ok(Round { did, version: ticket.version, link: link.map(|_| (format!("https://{}/?azp-preview={token}", self.site()), until)), asked, notes: built.notes.clone() })
     }
 }
 
@@ -507,32 +647,27 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
     for note in &sent.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
-    for (address, said) in &sent.servers {
-        if let Err(no) = said {
-            let _ = writeln!(err, "azproxy: {} did not take it: {}. It gets the version from another server of the site", address.ip(), no.message);
-        }
-    }
+    outcome::say_troubles(&sent.servers, err);
+    let status = sent.servers.end().code();
     if parsed.has("json") {
-        let servers: Vec<Value> = sent.servers.iter().map(|(address, said)| match said {
-            Ok(did) => json!({"address": address.to_string(), "did": did}),
-            Err(no) => json!({"address": address.to_string(), "error": no.code, "message": no.message}),
-        }).collect();
-        say(out, &format!("{}\n", json!({"site": secret.site, "did": sent.did, "version": sent.version, "link": sent.link.as_ref().map(|(link, _)| link), "until": sent.link.as_ref().map(|(_, until)| until), "servers": servers})))?;
-        return Ok(exit::OK);
+        let mut shown = outcome::to_value_with(&sent.servers, |did| json!(did.word()));
+        for (field, value) in [("site", json!(secret.site)), ("did", json!(sent.did.word())), ("version", json!(sent.version)), ("link", json!(sent.link.as_ref().map(|(link, _)| link))), ("until", json!(sent.link.as_ref().map(|(_, until)| until)))] {
+            shown[field] = value;
+        }
+        say(out, &format!("{shown}\n"))?;
+        return Ok(status);
     }
-    let took = sent.servers.iter().filter(|(_, said)| said.is_ok()).count();
-    let on = format!("{took} server{}", if took == 1 { "" } else { "s" });
     let version = sent.version;
-    let line = match sent.did.as_str() {
-        "preview" => format!("version {version} of {} is a preview, on {on}\n", secret.site),
-        "waits" => format!("version {version} of {} waits until a person lets it live, on {on}\n", secret.site),
-        _ => format!("version {version} of {} is live, on {on}\n", secret.site),
+    let what = match sent.did {
+        Done::Preview => format!("version {version} of {} is a preview", secret.site),
+        Done::Waits => format!("version {version} of {} waits until a person lets it live", secret.site),
+        Done::Live | Done::Same => format!("version {version} of {} is live", secret.site),
     };
-    say(out, &line)?;
+    say(out, &format!("{}\n", outcome::sentence(&sent.servers, &what, "one that was off or busy gets the version from another server of the site")))?;
     if let Some((link, until)) = &sent.link {
         say(out, &format!("{link}\nuntil {}\n", crate::http::http_date(*until)))?;
     }
-    Ok(exit::OK)
+    Ok(status)
 }
 
 #[cfg(all(test, unix))]

@@ -1181,12 +1181,11 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-selftest-tests.txt
 
       # The transport tests of the phone companion over the REAL iroh engine: a host and a phone client of azlin-review-link
-      # talking through the libazul built above (its shipped feature set carries iroh). With AZ_REQUIRE_IROH_ENGINE=1 a libazul
-      # without the engine fails them instead of skipping them.
+      # talking through the libazul built above (its shipped feature set carries iroh). A libazul
+      # without the engine fails them.
       - name: Run azlin-review-link transport tests (real iroh engine)
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
-          AZ_REQUIRE_IROH_ENGINE: "1"
         run: |
           set -o pipefail
           cargo test -p azlin-review-link --lib --features link-dynamic --no-fail-fast 2>&1 | tee azul-review-link-transport-tests.txt

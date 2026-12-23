@@ -15,7 +15,7 @@ use crate::{
     ws::Ws, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
-    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
+    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
 /// What an action needs.
@@ -88,6 +88,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Runs(_) | Act::Times(_) => Need::Person,
         // the keys of this computer, for the one who has them
         Act::Recovery(_) => Need::Person,
+        Act::Team(act) => team(act),
         Act::Ssh(act) => ssh(act),
         Act::Runners(RunnersAct::OpenRunner(_) | RunnersAct::Sheet(_) | RunnersAct::Back(_) | RunnersAct::Understood(_)) => Need::Person,
         Act::Runners(_) => servers(RUNNERS),
@@ -142,6 +143,18 @@ fn port25(act: &Port25Act) -> Need {
     match act {
         Port25Act::Probe | Port25Act::CopyTicket | Port25Act::OpenSupport | Port25Act::CloseTicket => Need::Person,
         Port25Act::Provider(_) | Port25Act::Filed | Port25Act::NotFiled | Port25Act::OpenTicket | Port25Act::SaveKey | Port25Act::ForgetKey | Port25Act::OtherKey | Port25Act::Send => servers(ANY),
+    }
+}
+
+/// What a member of a shared workspace does with it. The space itself refuses more ([`crate::ws_team_work`]).
+fn team(act: &TeamAct) -> Need {
+    match act {
+        // somebody who waits, or was taken out, looks too
+        TeamAct::Look => Need::Nothing,
+        TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::Share | TeamAct::Join | TeamAct::StartAnew => Need::Right(Action::ManageOwners, "azworkspace-team-owner-only"),
+        TeamAct::Invite(_) | TeamAct::Withdraw(_) | TeamAct::LetIn { .. } | TeamAct::TakeOut(_) => people(),
+        // the own ones; whose else he may take out the space says
+        TeamAct::AddComputer | TeamAct::RemoveComputer(_) | TeamAct::CopyCode => Need::Person,
     }
 }
 
@@ -208,6 +221,12 @@ impl Ws {
 
     /// The sentence for such an account, with its code.
     pub(crate) fn stranger_words(&self) -> Words {
+        if let Some(file) = &self.team.file {
+            if !self.is_of_the_team() {
+                return Words::new("azworkspace-team-other-account");
+            }
+            return if file.state.read == 0 { Words::new("azworkspace-team-waiting").arg("code", azworkspace_core::account::short_id(&file.member)) } else { Words::new("azworkspace-team-ended") };
+        }
         Words::new("azworkspace-who-unknown").arg("code", self.login.account_label().unwrap_or_default())
     }
 }
@@ -239,6 +258,8 @@ pub(crate) fn asks_key(ws: &Ws, act: &Act) -> bool {
         Act::Ask(inner) | Act::Sure(inner) => return asks_key(ws, inner),
         Act::People(act) => crate::ws_groups::only_looks(act),
         Act::Own(_) | Act::Recovery(crate::ws_recovery::RecoveryAct::Save | crate::ws_recovery::RecoveryAct::CopyRest) => false,
+        // the keys of the space are in the keyring
+        Act::Team(act) => matches!(act, TeamAct::OpenShare | TeamAct::OpenJoin | TeamAct::PickDrive(_) | TeamAct::CopyCode),
         act => !matches!(need(ws, act), Need::Right(..)),
     };
     !looks && ws.has_sign_in() && ws.login.step == Step::Remembered

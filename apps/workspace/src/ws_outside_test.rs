@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use azproxy::outcome::{Cause, Reason};
+
 use super::*;
 use crate::ws_site_backend::SampleSite;
 
@@ -44,7 +46,8 @@ impl SiteBackend for Two {
         unreachable!()
     }
     fn mail(&self, _: &str, _: &str, words: &[&str], _: Option<&Secret>) -> Result<Vec<Said>, Words> {
-        Ok((0..2).map(|at| Said { server: format!("pages-{}", at + 1), result: (self.0)(words, at) }).collect())
+        let answer = |at| (self.0)(words, at).map_or_else(|why| Answer::Failed(Reason::new(Cause::NoServer, why)), Answer::Done);
+        Ok((0..2).map(|at| Said { server: format!("pages-{}", at + 1), answer: answer(at) }).collect())
     }
 }
 
@@ -142,12 +145,23 @@ fn a_server_that_does_not_answer_is_shown() {
     });
     let mut st = opened(&backend);
     let held = st.held.clone().unwrap();
-    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: NoAnswer::Server("no route".to_string()) }), 1));
+    assert_eq!((held.one(), held.stands[1].clone(), held.last[0].refused), (None, ("pages-2".to_string(), Stand::Silent { why: Trouble::Server("failed: no route".to_string()) }), 1));
     st.set(OutField::To, "me@example.org");
     let call = update(&mut st, OutAct::Test, true).unwrap().unwrap();
     assert_eq!(apply(&mut st, HOST, run(&backend, &main_only(), HOST, call)), None);
     let Told::Tried(all) = &st.told[HOST] else { panic!() };
-    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked(NoAnswer::Server("no route".to_string()))));
+    assert_eq!(all[1], ("pages-2".to_string(), Tried::NotAsked(Trouble::Server("failed: no route".to_string()))));
+}
+
+/// The connection broke after the server was asked for a mail: nobody says that it failed, or somebody sends it twice.
+#[test]
+fn a_test_mail_without_an_answer_may_be_sent() {
+    let row = |answer: Answer<Value>| tried(Said { server: "pages-1".to_string(), answer }).1;
+    let reason = || Reason::new(Cause::NoServer, "it broke");
+    assert_eq!(row(Answer::NoAnswer { sent: Sent::Maybe, reason: reason() }), Tried::Became(Became::Known(Kind::Unknown), "it broke".to_string()));
+    assert!(matches!(row(Answer::NoAnswer { sent: Sent::No, reason: reason() }), Tried::NotAsked(_)));
+    let left = vec![azproxy::outcome::Left::Undone(reason())];
+    assert_eq!(row(Answer::Partly { did: json!({ "outcome": { "is": "refused-by-server", "words": "535" } }), left }), Tried::Became(Became::Known(Kind::RefusedByServer), "535".to_string()));
 }
 
 #[test]

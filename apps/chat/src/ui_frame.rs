@@ -118,7 +118,10 @@ fn main(s: &ChatApp, app: &RefAny) -> Dom {
     };
     let mut talk = vec![ui_messages::list(s, app)];
     match space.state {
-        SpaceState::Active => talk.push(ui_composer::composer(s, app, space)),
+        SpaceState::Active => {
+            talk.extend(ui_messages::room_lines(s, app));
+            talk.push(ui_composer::composer(s, app, space));
+        }
         SpaceState::Request => {
             talk.insert(0, ui_messages::request_bar(s, app, space));
             talk.push(ui_composer::notice(s));

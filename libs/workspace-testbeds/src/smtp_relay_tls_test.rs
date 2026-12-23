@@ -4,6 +4,10 @@
 //! verdict it should for each of these. The look runs here with `bash`, `timeout`, `base64` and
 //! `openssl`, as the server runs it; `SSL_CERT_FILE` names the authority the look trusts.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 
 use std::{
@@ -226,7 +230,11 @@ fn tls_from_the_first_byte_greets_inside_the_handshake() {
 // not list it. The script reads the greeting and the list itself, in the clear, before it asks for TLS.
 
 fn tools() -> bool {
-    ["bash", "timeout", "base64", "openssl"].iter().all(|t| Command::new("sh").arg("-c").arg(format!("command -v {t} >/dev/null")).status().is_ok_and(|s| s.success()))
+    let missing: Vec<&str> = ["bash", "timeout", "base64", "openssl"].into_iter().filter(|t| !Command::new("sh").arg("-c").arg(format!("command -v {t} >/dev/null")).status().is_ok_and(|s| s.success())).collect();
+    if !missing.is_empty() {
+        leave_out(Needs::ServerTools, &missing.join(" "));
+    }
+    missing.is_empty()
 }
 
 /// What the look said: the verdict and the lines of the script that it was read from.

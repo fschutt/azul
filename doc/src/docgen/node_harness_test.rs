@@ -9,16 +9,16 @@ use std::{
     process::Command,
 };
 
-/// `node`, if the machine has it. `AZ_REQUIRE_NODE=1` turns a missing node into a failure.
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+use leave_out::{leave_out, Needs};
+
+/// `node`, if the machine has it. Without it the test is red, unless the run lets it out by name (`AZ_MAY_LEAVE_OUT=node`).
 pub(crate) fn node() -> Option<()> {
     if Command::new("node").arg("--version").output().is_ok() {
         return Some(());
     }
-    assert!(
-        std::env::var_os("AZ_REQUIRE_NODE").is_none(),
-        "AZ_REQUIRE_NODE is set and node does not start"
-    );
-    eprintln!("SKIPPED: node is not on this machine; the structure tests above still ran");
+    leave_out(Needs::Node, "node is not on this machine; the structure tests above still ran");
     None
 }
 

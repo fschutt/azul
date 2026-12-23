@@ -14,7 +14,7 @@ use crate::{
     ws_actions::Act,
     ws_groups_ui::gbutton,
     ws_look::{ago_seconds, button, card, controls, danger, dot, field, heading, muted, plain, say, secret_field},
-    ws_outside::{Became, Held, Line, NoAnswer, OutAct, OutField, OutUi, Stand, Told, Tried},
+    ws_outside::{Became, Held, Line, OutAct, OutField, OutUi, Stand, Told, Tried, Trouble},
     ws_site::{Site, SiteAct, SiteUi},
 };
 
@@ -47,13 +47,11 @@ fn with_words(what: &str, words: &str) -> String {
     if words.is_empty() { what.to_string() } else { format!("{what}: {words}") }
 }
 
-/// `Failed: why`.
-fn failed(why: &NoAnswer) -> String {
-    let words = match why {
-        NoAnswer::Server(words) => words.clone(),
-        NoAnswer::Network(words) => say(words),
-    };
-    with_words(&t("azworkspace-outside-failed"), &words)
+fn trouble(why: &Trouble) -> String {
+    match why {
+        Trouble::Server(words) => words.clone(),
+        Trouble::Network(words) => say(words),
+    }
 }
 
 fn line(level: Level, text: &str) -> Dom {
@@ -66,7 +64,7 @@ fn stand(stand: &Stand) -> (Level, String) {
         Stand::Set(server) => (Level::Ok, format!("{}:{}, {}", server.host, server.port, server.from)),
         Stand::Unreadable { why } => (Level::Fail, with_words(&t("azworkspace-outside-unreadable"), why)),
         Stand::NotKnown => (Level::Warn, t("azworkspace-outside-not-known")),
-        Stand::Silent { why } => (Level::Fail, failed(why)),
+        Stand::Silent { why } => (Level::Fail, trouble(why)),
     }
 }
 
@@ -99,7 +97,7 @@ fn told(told: &Told) -> Dom {
                     let (level, key) = became(*what);
                     line(level, &format!("{server}: {}", with_words(&t(key), words)))
                 }
-                Tried::NotAsked(why) => line(Level::Fail, &format!("{server}: {}", failed(why))),
+                Tried::NotAsked(why) => line(Level::Fail, &format!("{server}: {}", trouble(why))),
             })
             .collect(),
     };

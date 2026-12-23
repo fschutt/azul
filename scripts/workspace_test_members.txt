@@ -108,6 +108,7 @@ tested: azlin-importer        # app_tests (export files of other services: readi
 tested: azlin-keyfind         # app_tests
 tested: azlin-dns             # app_tests (this computer's DNS: whom it asks, how an answer is read; Windows and Android compile only)
 tested: azlin-lookalike       # app_tests (look-alike domains: the tricks, and the honest names that stay silent)
+tested: azlin-mesh            # counted_tests (the network between servers: the door, the links, the list of members, files)
 tested: azlin-mesh-requests   # app_tests (the folder of the requests to join)
 tested: azlin-qr-read         # app_tests (codes through a camera's eyes, and pictures made to freeze or end the reader)
 tested: azlin-readcode        # app_tests (the alphabet and the generator of the codes)

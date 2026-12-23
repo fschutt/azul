@@ -241,7 +241,7 @@ fn a_copy_ends_with_its_sheet_and_a_cut_with_the_first_change() {
     for look in [Command::Styles { areas: vec![area(1, 1, 1, 1)], patches: vec![StylePatch::Bold(true)] }, Command::Fetch, Command::Save] {
         assert!(!ends(&copied, &look) && !ends(&cut, &look), "{look:?}");
     }
-    for gone in [Command::DeleteSheet { sheet: 0 }, Command::Sample] {
+    for gone in [Command::DeleteSheet { sheet: 0 }, Command::Sample { language: String::from("en") }] {
         assert!(ends(&copied, &gone) && ends(&cut, &gone), "{gone:?}");
     }
 }

@@ -16,6 +16,7 @@ use crate::{
     ws_pages::PagesAct,
     ws_site::SiteAct,
     ws_site_keys::KeysAct,
+    ws_team::TeamAct,
 };
 
 /// The title, what happens, and the red button of the question before `act`.
@@ -39,6 +40,7 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             let site = ws.site_ui.shown(&ws.workspace).map(|site| site.host).unwrap_or_default();
             ("azworkspace-ask-outside-title", Words::new("azworkspace-ask-outside").arg("site", site), "azworkspace-outside-off")
         }
+        Act::Team(TeamAct::StartAnew) => ("azworkspace-ask-team-title", Words::new("azworkspace-ask-team"), "azworkspace-ask-team-go"),
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }

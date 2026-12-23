@@ -59,6 +59,7 @@ pub mod ops;
 pub mod page_layout;
 pub mod refs;
 pub mod sample;
+mod sample_de;
 pub mod storage;
 mod ui_band;
 mod ui_chart;
@@ -1338,7 +1339,7 @@ const fn may_push_steps(command: &Command) -> bool {
             | Command::Redo
             | Command::New { .. }
             | Command::Load { .. }
-            | Command::Sample
+            | Command::Sample { .. }
     )
 }
 
@@ -4691,7 +4692,7 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
     s.screen = Screen::Workbook;
     s.panel = Panel::None;
     let command = if sample {
-        Command::Sample
+        Command::Sample { language: azul_appkit::l10n::locale() }
     } else {
         Command::New { name: title }
     };

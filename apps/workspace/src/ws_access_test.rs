@@ -233,8 +233,10 @@ fn a_mailbox_that_is_still_open_is_not_handed_over() {
     w.world.switch(&Place::Mail { server: "srv-x".into() }, false);
     w.press(Act::Access(AccessAct::Successor(anna)));
     w.press(Act::Access(AccessAct::Remove(ben.clone())));
-    w.press(Act::Access(AccessAct::NewPassword(ben)));
+    let mut out = Vec::new();
+    reduce(&mut w.ws, AccessAct::NewPassword(ben), &mut out);
     assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-mailbox-open"));
+    assert!(out.is_empty() && !w.ws.password_runs, "no new password is made: with one, Anna would read the mailbox");
 }
 
 #[test]

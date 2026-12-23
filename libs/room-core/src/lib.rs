@@ -38,6 +38,7 @@ pub mod entry;
 pub mod identity;
 pub mod invite;
 pub mod limits;
+pub mod posting;
 pub mod roomlist;
 pub mod routing;
 pub mod strong;

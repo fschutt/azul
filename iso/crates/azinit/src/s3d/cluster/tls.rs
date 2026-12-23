@@ -1,14 +1,13 @@
-//! Mutual TLS between the nodes. Each node makes a self-signed certificate from its Ed25519 key
-//! with `rcgen`, and both sides check the peer's public key against the block's `nodes` rows with
-//! a custom verifier. There is no CA. A node that dials a peer takes only the key of the node at
-//! the address it dialed.
+//! The TLS of a node's admin port, and the key exchanges of every connection between Azlin's own
+//! programs ([`hybrid_provider`]; the links between the servers are [`super::net`]'s). The node makes a
+//! self-signed certificate from its Ed25519 key with `rcgen`, and azctl checks that key against the
+//! node's signed `nodes` row. There is no CA.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
+use rustls::{DigitallySignedStruct, Error, SignatureScheme};
 
 /// The TLS between Azlin's own programs (node to node, azctl and init to a node's admin port):
 /// aws-lc-rs with only the key exchanges that hold against a quantum computer, X25519 or P-256
@@ -84,290 +83,18 @@ pub fn ed25519_pubkey_of(cert: &[u8]) -> Option<[u8; 32]> {
 // One DER TLV: `(total length including header, contents)`, the shared bounded reader.
 pub(crate) use azlin_proto::der::tlv;
 
-/// The peers allowed right now (updated on every control poll): every node of the block, the host
-/// of its `cluster_addr` and its key.
-#[derive(Debug, Default)]
-pub struct Pins {
-    /// (node id, host of an address it answers at as [`addr_host`] prints it, Ed25519 key); a
-    /// node on the vSwitch has two entries. An empty host (tests) passes only inbound. The
-    /// verifier checks keys against it, and the RPC handler finds the calling node by its key.
-    nodes: RwLock<Vec<(u64, String, [u8; 32])>>,
-}
-
-impl Pins {
-    /// Nodes without addresses (tests): they pass inbound only.
-    pub fn set(&self, keys: Vec<(u64, [u8; 32])>) {
-        let nodes = keys
-            .into_iter()
-            .map(|(id, k)| (id, String::new(), k))
-            .collect();
-        *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
-    }
-    /// Every node of the block: its id, its `cluster_addr` and its key.
-    pub fn set_nodes(&self, nodes: Vec<(u64, String, [u8; 32])>) {
-        let nodes = nodes
-            .into_iter()
-            .map(|(id, addr, k)| (id, addr_host(&addr), k))
-            .collect();
-        *self.nodes.write().unwrap_or_else(|p| p.into_inner()) = nodes;
-    }
-    /// An inbound peer: any node of the block.
-    pub fn allows(&self, key: &[u8; 32]) -> bool {
-        let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
-        nodes.iter().any(|(_, _, k)| k == key)
-    }
-    /// A peer this node dialed at `host`: the node of the block at that host, with its own key.
-    /// Not another node's key, which a compromised node holds and could answer with from an
-    /// address it took over.
-    pub fn allows_at(&self, host: &str, key: &[u8; 32]) -> bool {
-        let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
-        nodes
-            .iter()
-            .any(|(_, h, k)| k == key && !h.is_empty() && h == host)
-    }
-    /// The node whose key `key` is. None for a stranger, and for a key that two node rows share:
-    /// then nobody can tell which of them calls.
-    pub fn node_of(&self, key: &[u8; 32]) -> Option<u64> {
-        let nodes = self.nodes.read().unwrap_or_else(|p| p.into_inner());
-        let mut ids = nodes
-            .iter()
-            .filter(|(_, _, k)| k == key)
-            .map(|(id, _, _)| *id);
-        let first = ids.next()?;
-        ids.all(|id| id == first).then_some(first)
-    }
-}
-
-/// The host of a `cluster_addr` (`host:port`, `[v6]:port`): an IP as `IpAddr` prints it, a name in
-/// lower case, so the address a client dials and the one a `nodes` row names compare.
-pub fn addr_host(addr: &str) -> String {
-    let addr = addr.trim();
-    let host = match addr.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr),
-    };
-    match host.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip.to_string(),
-        Err(_) => host.to_ascii_lowercase(),
-    }
-}
-
-/// The host a client dialed, as [`addr_host`] prints it.
-fn dialed_host(name: &ServerName<'_>) -> Option<String> {
-    match name {
-        ServerName::DnsName(d) => Some(d.as_ref().to_ascii_lowercase()),
-        ServerName::IpAddress(ip) => Some(std::net::IpAddr::from(*ip).to_string()),
-        _ => None,
-    }
-}
-
-/// rustls's verifier on both sides of the cluster TLS: it checks keys against [`Pins`] instead of
-/// a certificate chain.
-#[derive(Debug)]
-pub struct PinnedVerifier {
-    /// The keys and addresses allowed now.
-    pub pins: Arc<Pins>,
-    /// Checks the handshake signatures (aws-lc-rs).
-    provider: Arc<rustls::crypto::CryptoProvider>,
-}
-
-impl PinnedVerifier {
-    pub fn new(pins: Arc<Pins>) -> Arc<Self> {
-        Arc::new(PinnedVerifier {
-            pins,
-            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        })
-    }
-
-    fn check(&self, end_entity: &CertificateDer<'_>) -> Result<(), Error> {
-        let key = ed25519_pubkey_of(end_entity)
-            .ok_or(Error::General("peer certificate has no Ed25519 key".into()))?;
-        if self.pins.allows(&key) {
-            Ok(())
-        } else {
-            Err(Error::General(
-                "peer key is not a node of this block".into(),
-            ))
-        }
-    }
-}
-
-impl PinnedVerifier {
-    /// A peer this node dialed at `name` must show the key of the node at that address.
-    fn check_at(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        name: &ServerName<'_>,
-    ) -> Result<(), Error> {
-        let key = ed25519_pubkey_of(end_entity)
-            .ok_or(Error::General("peer certificate has no Ed25519 key".into()))?;
-        let host = dialed_host(name).ok_or(Error::General("no peer address".into()))?;
-        if self.pins.allows_at(&host, &key) {
-            Ok(())
-        } else {
-            Err(Error::General(
-                "peer key is not the node at this address".into(),
-            ))
-        }
-    }
-}
-
-impl ServerCertVerifier for PinnedVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        _: &[u8],
-        _: UnixTime,
-    ) -> Result<ServerCertVerified, Error> {
-        self.check_at(end_entity, server_name)
-            .map(|_| ServerCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-}
-
-impl ClientCertVerifier for PinnedVerifier {
-    fn root_hint_subjects(&self) -> &[DistinguishedName] {
-        &[]
-    }
-    fn verify_client_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
-        _: UnixTime,
-    ) -> Result<ClientCertVerified, Error> {
-        self.check(end_entity)
-            .map(|_| ClientCertVerified::assertion())
-    }
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-}
-
-/// What the cluster port lets in: its TLS ([`server_config`]), which checks a key against the pins in the
-/// handshake, and the same pins, against which every request on the open connection is checked again.
-#[derive(Clone)]
-pub struct Door {
-    /// Made with `pins`.
-    pub tls: Arc<rustls::ServerConfig>,
-    /// The nodes of the block now.
-    pub pins: Arc<Pins>,
-}
-
-/// The cluster listener's TLS: a client certificate is required and checked against `pins`. No
-/// connection goes on from an earlier one (rustls does that by itself, with a certificate it
-/// remembers): the certificate would not be asked for, and a node that was taken out would come in
-/// with it again and again.
-pub fn server_config(
-    cert: CertificateDer<'static>,
-    key: PrivateKeyDer<'static>,
-    pins: Arc<Pins>,
-) -> Result<Arc<rustls::ServerConfig>, String> {
-    let verifier: Arc<dyn ClientCertVerifier> = PinnedVerifier::new(pins);
-    let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(hybrid_provider()))
-        .with_protocol_versions(ONLY_TLS13)
-        .map_err(|e| e.to_string())?
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(vec![cert], key)
-        .map_err(|e| e.to_string())?;
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
-    cfg.send_tls13_tickets = 0;
-    Ok(Arc::new(cfg))
-}
-
-/// The cluster client's TLS. `dangerous()` only means the chain check is replaced: the peer's key
-/// is checked against `pins` instead, on every connection ([`server_config`] says why none goes on
-/// from an earlier one).
-pub fn client_config(
-    cert: CertificateDer<'static>,
-    key: PrivateKeyDer<'static>,
-    pins: Arc<Pins>,
-) -> Result<Arc<rustls::ClientConfig>, String> {
-    let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(pins);
-    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(hybrid_provider()))
-        .with_protocol_versions(ONLY_TLS13)
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_client_auth_cert(vec![cert], key)
-        .map_err(|e| e.to_string())?;
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    cfg.resumption = rustls::client::Resumption::disabled();
-    Ok(Arc::new(cfg))
-}
-
 /// Who may open a TLS connection to the admin port (ENTERPRISE27 B01, OD6). Today anyone who
 /// reaches it through the firewall's `admin_from`: the bearer token decides. Per-operator mutual
-/// TLS is the next step: a variant with the operators' keys (signed rows, as the cluster port's
-/// peers are), checked by a [`ClientCertVerifier`] in [`admin_server_config`].
+/// TLS is the next step: a variant with the operators' keys in signed rows, checked by a verifier of
+/// client certificates in [`admin_server_config`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminClients {
     /// No client certificate asked for.
     Anyone,
 }
 
-/// The admin port's TLS: the node's own certificate (its Ed25519 identity, as on the cluster
-/// port), which azctl pins to the key of the node's signed `nodes` row ([`admin_client_config`]).
+/// The admin port's TLS: the node's own certificate (its Ed25519 identity), which azctl pins to the
+/// key of the node's signed `nodes` row ([`admin_client_config`]).
 /// HTTP/1.1 only, as the admin server speaks.
 pub fn admin_server_config(
     cert: CertificateDer<'static>,
@@ -605,60 +332,6 @@ mod tests {
             ed25519_pubkey_of(&cert),
             Some(id.verifying_key().to_bytes())
         );
-        let pins = Arc::new(Pins::default());
-        let v = PinnedVerifier::new(pins.clone());
-        assert!(v.check(&cert).is_err());
-        pins.set(vec![(1, id.verifying_key().to_bytes())]);
-        assert!(v.check(&cert).is_ok());
-    }
-
-    #[test]
-    fn a_peer_dialed_at_its_address_must_show_its_own_key_not_another_node_s() {
-        let (a, b) = (Seed::generate().identity(), Seed::generate().identity());
-        let (cert_a, _) = node_identity(&a, "n1").unwrap();
-        let (cert_b, _) = node_identity(&b, "n2").unwrap();
-        let (key_a, key_b) = (a.verifying_key().to_bytes(), b.verifying_key().to_bytes());
-        let pins = Arc::new(Pins::default());
-        let v = PinnedVerifier::new(pins.clone());
-        pins.set_nodes(vec![
-            (1, "10.0.0.1:7000".into(), key_a),
-            (2, "10.0.0.2:7000".into(), key_b),
-        ]);
-        let at = |ip: [u8; 4]| ServerName::from(std::net::IpAddr::from(ip));
-        assert!(v.check_at(&cert_a, &at([10, 0, 0, 1])).is_ok());
-        let swapped = v.check_at(&cert_b, &at([10, 0, 0, 1]));
-        assert!(swapped.is_err(), "n2's key at n1's address");
-        assert!(v.check(&cert_b).is_ok(), "inbound: any node of the block");
-        let elsewhere = ServerName::try_from("n1.example").unwrap();
-        assert!(v.check_at(&cert_a, &elsewhere).is_err(), "no node there");
-        pins.set_nodes(vec![(1, "[fd00::1]:7000".into(), key_a)]);
-        let v6 = ServerName::from("fd00:0::1".parse::<std::net::IpAddr>().unwrap());
-        let same = v.check_at(&cert_a, &v6);
-        assert!(same.is_ok(), "the same IPv6 address, written otherwise");
-        let named = "N1.Internal:7000";
-        pins.set_nodes(vec![(1, named.into(), key_a)]);
-        let dns = ServerName::try_from("n1.internal").unwrap();
-        assert!(v.check_at(&cert_a, &dns).is_ok(), "a host name, any case");
-    }
-
-    #[test]
-    fn the_pins_name_the_node_a_key_belongs_to_and_no_node_for_a_key_two_rows_share() {
-        let key = || Seed::generate().identity().verifying_key().to_bytes();
-        let (a, b, stranger) = (key(), key(), key());
-        let pins = Pins::default();
-        pins.set_nodes(vec![
-            (1, "10.0.0.1:7000".into(), a),
-            (1, "10.42.0.1:7000".into(), a),
-            (2, "10.0.0.2:7000".into(), b),
-            (3, "10.0.0.3:7000".into(), b),
-        ]);
-        assert_eq!(pins.node_of(&a), Some(1), "one node at two addresses");
-        let shared = pins.node_of(&b);
-        assert_eq!(shared, None, "two rows with one key: which of them calls?");
-        assert_eq!(pins.node_of(&stranger), None);
-        pins.set(vec![(4, stranger)]);
-        assert_eq!(pins.node_of(&stranger), Some(4));
-        assert_eq!(pins.node_of(&a), None, "the pins follow the latest poll");
     }
 
     /// One in-memory TLS handshake between `client` and `server`: Ok when both finish.
@@ -702,16 +375,14 @@ mod tests {
         Err(rustls::Error::General("no progress".into()))
     }
 
-    /// Node to node and azctl to a node: the key exchange is a hybrid one. A peer that offers only
-    /// classical exchanges, or only TLS 1.2, is refused by both ports, however right its key is,
-    /// and our own client takes no server that knows only those.
+    /// azctl to a node: the key exchange is a hybrid one. A client that offers only classical exchanges, or
+    /// only TLS 1.2, is refused by the admin port, and our own client takes no server that knows only
+    /// those, however right its key is.
     #[test]
     fn a_peer_that_knows_only_classical_key_exchanges_gets_no_connection() {
         use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
         let id = Seed::generate().identity();
         let key = id.verifying_key().to_bytes();
-        let block = Arc::new(Pins::default());
-        block.set_nodes(vec![(1, "10.0.0.1:7000".into(), key)]);
         let at = || ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
         let identity = || node_identity(&id, "n1").unwrap();
         let classical = || rustls::crypto::CryptoProvider {
@@ -719,42 +390,32 @@ mod tests {
             ..default_provider()
         };
         let (c, k) = identity();
-        let node = server_config(c, k, block.clone()).unwrap();
-        let (c, k) = identity();
         let admin = admin_server_config(c, k, AdminClients::Anyone).unwrap();
-        // ours to ours: a hybrid exchange on both ports
-        let (c, k) = identity();
-        let ours = client_config(c, k, block.clone()).unwrap();
-        for (cfg, server) in [
-            (ours, &node),
-            (Arc::new(admin_client_config(key).unwrap()), &admin),
-        ] {
-            let mut client = rustls::ClientConnection::new(cfg, at()).unwrap();
-            let mut server = rustls::ServerConnection::new(server.clone()).unwrap();
-            handshake(&mut client, &mut server).unwrap();
-            assert_eq!(
-                client.negotiated_key_exchange_group().unwrap().name(),
-                rustls::NamedGroup::X25519MLKEM768
-            );
-        }
-        // a client with the right key and only classical exchanges, in TLS 1.3 and in TLS 1.2
+        let ours = || Arc::new(admin_client_config(key).unwrap());
+        let mut client = rustls::ClientConnection::new(ours(), at()).unwrap();
+        let mut server = rustls::ServerConnection::new(admin.clone()).unwrap();
+        handshake(&mut client, &mut server).unwrap();
+        assert_eq!(
+            client.negotiated_key_exchange_group().unwrap().name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        // a client that pins the right key and has only classical exchanges, in TLS 1.3 and in TLS 1.2
         let versions: [&[&rustls::SupportedProtocolVersion]; 2] =
             [&[&rustls::version::TLS13], &[&rustls::version::TLS12]];
         for v in versions {
-            for server in [&node, &admin] {
-                let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(block.clone());
-                let (c, k) = identity();
-                let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(classical()))
-                    .with_protocol_versions(v)
-                    .unwrap()
-                    .dangerous()
-                    .with_custom_certificate_verifier(verifier)
-                    .with_client_auth_cert(vec![c], k)
-                    .unwrap();
-                let mut client = rustls::ClientConnection::new(Arc::new(cfg), at()).unwrap();
-                let mut server = rustls::ServerConnection::new(server.clone()).unwrap();
-                assert!(handshake(&mut client, &mut server).is_err());
-            }
+            let verifier: Arc<dyn ServerCertVerifier> = Arc::new(KeyPin {
+                key,
+                provider: Arc::new(default_provider()),
+            });
+            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(classical()))
+                .with_protocol_versions(v)
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(verifier)
+                .with_no_client_auth();
+            let mut client = rustls::ClientConnection::new(Arc::new(cfg), at()).unwrap();
+            let mut server = rustls::ServerConnection::new(admin.clone()).unwrap();
+            assert!(handshake(&mut client, &mut server).is_err());
         }
         // a server with the right key that knows only classical exchanges
         let (c, k) = identity();
@@ -764,124 +425,8 @@ mod tests {
             .with_no_client_auth()
             .with_single_cert(vec![c], k)
             .unwrap();
-        let cfg = Arc::new(admin_client_config(key).unwrap());
-        let mut client = rustls::ClientConnection::new(cfg, at()).unwrap();
+        let mut client = rustls::ClientConnection::new(ours(), at()).unwrap();
         let mut server = rustls::ServerConnection::new(Arc::new(old)).unwrap();
         assert!(handshake(&mut client, &mut server).is_err());
-    }
-
-    /// A node of the release before this one (its TLS preferred the classical exchange and knew
-    /// the hybrid one) still speaks with a node of this release, in both directions: an update of
-    /// a block node by node never splits it.
-    #[test]
-    fn a_node_of_the_release_before_still_gets_a_hybrid_connection() {
-        use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
-        let id = Seed::generate().identity();
-        let block = Arc::new(Pins::default());
-        block.set_nodes(vec![(
-            1,
-            "10.0.0.1:7000".into(),
-            id.verifying_key().to_bytes(),
-        )]);
-        let at = || ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
-        let identity = || node_identity(&id, "n1").unwrap();
-        let before = || {
-            Arc::new(rustls::crypto::CryptoProvider {
-                kx_groups: vec![
-                    kx_group::X25519,
-                    kx_group::SECP256R1,
-                    kx_group::SECP384R1,
-                    kx_group::X25519MLKEM768,
-                ],
-                ..default_provider()
-            })
-        };
-        let (c, k) = identity();
-        let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(block.clone());
-        let old_client = rustls::ClientConfig::builder_with_provider(before())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_client_auth_cert(vec![c], k)
-            .unwrap();
-        let (c, k) = identity();
-        let verifier: Arc<dyn ClientCertVerifier> = PinnedVerifier::new(block.clone());
-        let old_server = rustls::ServerConfig::builder_with_provider(before())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(vec![c], k)
-            .unwrap();
-        let (c, k) = identity();
-        let new_client = client_config(c, k, block.clone()).unwrap();
-        let (c, k) = identity();
-        let new_server = server_config(c, k, block).unwrap();
-        for (client, server) in [
-            (Arc::new(old_client), new_server),
-            (new_client, Arc::new(old_server)),
-        ] {
-            let mut client = rustls::ClientConnection::new(client, at()).unwrap();
-            let mut server = rustls::ServerConnection::new(server).unwrap();
-            handshake(&mut client, &mut server).unwrap();
-            assert_eq!(
-                server.negotiated_key_exchange_group().unwrap().name(),
-                rustls::NamedGroup::X25519MLKEM768
-            );
-        }
-    }
-
-    /// The pin check holds for inbound connections too, not only for the peers this node dials.
-    /// With no firewall in front of the cluster port (a 10G-uplink server without the optional
-    /// node firewall), mutual TLS is the only wall: the server takes a client only with the key
-    /// of a node of the block, proven in the handshake; a stranger's key or no certificate at all
-    /// ends the handshake.
-    #[test]
-    fn an_inbound_peer_needs_the_key_of_a_node_of_the_block_and_a_stranger_or_no_certificate_is_refused(
-    ) {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let (server_id, member, stranger) = (
-            Seed::generate().identity(),
-            Seed::generate().identity(),
-            Seed::generate().identity(),
-        );
-        let (server_cert, server_key) = node_identity(&server_id, "n1").unwrap();
-        let block = Arc::new(Pins::default());
-        block.set_nodes(vec![
-            (
-                1,
-                "10.0.0.1:7000".into(),
-                server_id.verifying_key().to_bytes(),
-            ),
-            (2, "10.0.0.2:7000".into(), member.verifying_key().to_bytes()),
-        ]);
-        let server_cfg = server_config(server_cert, server_key, block.clone()).unwrap();
-        let dial = |who: &ed25519_dalek::SigningKey, name: &str| {
-            let (cert, key) = node_identity(who, name).unwrap();
-            let cfg = client_config(cert, key, block.clone()).unwrap();
-            let to = ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
-            let mut client = rustls::ClientConnection::new(cfg, to).unwrap();
-            let mut server = rustls::ServerConnection::new(server_cfg.clone()).unwrap();
-            handshake(&mut client, &mut server)
-        };
-        assert!(dial(&member, "n2").is_ok(), "a node of the block gets in");
-        let e = dial(&stranger, "n9").unwrap_err();
-        assert!(e.to_string().contains("not a node of this block"), "{e}");
-        // a client without any certificate: client authentication is mandatory
-        let verifier: Arc<dyn ServerCertVerifier> = PinnedVerifier::new(block.clone());
-        let bare = rustls::ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(verifier)
-            .with_no_client_auth();
-        let to = ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
-        let mut client = rustls::ClientConnection::new(Arc::new(bare), to).unwrap();
-        let mut server = rustls::ServerConnection::new(server_cfg.clone()).unwrap();
-        assert!(
-            handshake(&mut client, &mut server).is_err(),
-            "no certificate, no connection"
-        );
-        // the node's own key from another address is still a node of the block inbound (the
-        // server learns the key, not the address): what dials it is a block member either way
-        assert!(PinnedVerifier::new(block).client_auth_mandatory());
     }
 }

@@ -41,7 +41,7 @@ async fn servers_of(ops: &Ops, cluster: &str) -> anyhow::Result<(ClusterMap, Vec
         .nodes(None)
         .await?
         .into_iter()
-        .filter(|n| m.servers.iter().any(|s| i64::from(s.id) == n.id))
+        .filter(|n| m.members().any(|s| i64::from(s.id) == n.id))
         .collect();
     Ok((m, nodes))
 }
@@ -173,7 +173,7 @@ pub async fn check(
     // (REVIEW28 C2-19: an empty list of flags read as "No SMART warnings", GREEN)
     let mut config = Vec::new();
     let mut unread = Vec::new();
-    for s in &m.servers {
+    for s in m.members() {
         match servers::status(&ops.ctl, &ops.env, cluster, s.id).await {
             Ok(doc) => config.push((s.name.clone(), doc.check)),
             Err(e) => {
@@ -202,7 +202,7 @@ pub async fn check(
     let input = CheckInput {
         now: now(),
         published_epoch: Some(m.epoch),
-        servers: m.servers.len(),
+        servers: m.members().count(),
         nodes: answers,
         unreachable,
         config,
