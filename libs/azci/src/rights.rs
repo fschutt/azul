@@ -37,6 +37,8 @@ pub struct Rule {
     /// `None`: the size of the machine decides, for jobs that come from another machine.
     pub heavy: Option<bool>,
     pub compute: bool,
+    /// Confidential compute only while nothing else runs here.
+    pub compute_idle: bool,
     /// The names of the secrets that a job here may have. `None`: `azci.json` and the approval on the machine decide.
     pub secrets: Option<BTreeSet<String>>,
     /// The ids of the machines and agents that may send jobs here. `None`: every member of the network.
@@ -45,7 +47,7 @@ pub struct Rule {
 
 impl Default for Rule {
     fn default() -> Rule {
-        Rule { builds: true, tests: true, heavy: None, compute: false, secrets: None, senders: None }
+        Rule { builds: true, tests: true, heavy: None, compute: false, compute_idle: true, secrets: None, senders: None }
     }
 }
 
@@ -148,6 +150,7 @@ impl Applied {
             return no("confidential compute");
         }
         if kinds.compute {
+            compute_possible().map_err(|why| format!("no confidential compute on this machine: {why}"))?;
             return Err(format!("this azci starts no confidential job yet ({})", kinds.why));
         }
         if kinds.builds && !rule.builds {

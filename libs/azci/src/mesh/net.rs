@@ -46,6 +46,7 @@ pub mod pair;
 pub mod release;
 pub mod remote;
 pub mod rights;
+pub mod rights_net;
 pub mod seal;
 pub mod serve;
 pub mod signed;

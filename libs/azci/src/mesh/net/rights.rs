@@ -7,7 +7,7 @@
 //! ```text
 //! rights.json        {"v":1,"body":"<hex of the JSON below>","sig":"<hex of the signature set>"}   (domain azci-runner-settings-v1)
 //! body               {"v":1,"network":"<id>","epoch":N,"issued":T,"runners":[{"id":"<id of the member>","builds":true,"tests":true,
-//!                     "heavy":null,"compute":false,"secrets":null,"senders":null}]}
+//!                     "heavy":null,"compute":false,"compute_idle":true,"secrets":null,"senders":null}]}
 //! rights.state.json  {"v":1,"epoch":N,"since":T,"from":"pc","refused":{"at":T,"from":"pc","why":".."}}
 //! ```
 //!
@@ -40,7 +40,7 @@ const MAX_RECORD_BYTES: usize = 256 << 10;
 /// The most names of secrets for one machine.
 pub const MAX_NAMES: usize = 256;
 /// The keys of a runner in the record. Another one could be a limit that this azci does not know, so it is refused.
-static RUNNER_KEYS: [&str; 7] = ["id", "builds", "tests", "heavy", "compute", "secrets", "senders"];
+static RUNNER_KEYS: [&str; 8] = ["id", "builds", "tests", "heavy", "compute", "compute_idle", "secrets", "senders"];
 static BODY_KEYS: [&str; 5] = ["v", "network", "epoch", "issued", "runners"];
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
@@ -84,7 +84,7 @@ impl Runner {
     fn json(&self) -> Value {
         let rule = &self.rule;
         json!({
-            "id": self.id, "builds": rule.builds, "tests": rule.tests, "heavy": rule.heavy, "compute": rule.compute,
+            "id": self.id, "builds": rule.builds, "tests": rule.tests, "heavy": rule.heavy, "compute": rule.compute, "compute_idle": rule.compute_idle,
             "secrets": names_json(rule.secrets.as_ref()), "senders": names_json(rule.senders.as_ref()),
         })
     }
@@ -120,6 +120,7 @@ impl Runner {
             tests: flag("tests")?,
             heavy,
             compute: flag("compute")?,
+            compute_idle: flag("compute_idle")?,
             secrets: list("secrets", MAX_NAMES, &|name| azlin_secrets::check_name(name).map_err(|_| "secrets in the settings of a machine holds something that is no name".to_string()))?,
             senders: list("senders", MAX_DEVICES, &|id| unhex32(id).map(|_| ()))?,
         };
