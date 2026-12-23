@@ -398,3 +398,18 @@ azmeet-key-ctrl = Ctrl
 azmeet-key-shift = Shift
 azmeet-own-grid = Show me in the grid
 azmeet-own-corner = Show me in the corner
+
+## Recording a call (record_run.rs, ui_record.rs)
+
+azmeet-record-start = Record this call
+azmeet-record-stop = Stop recording
+azmeet-record-mark = Recording: { $names }.
+azmeet-record-missing = Not in it: { $names }.
+azmeet-record-ask = { $name } records this call. Record your voice too?
+azmeet-record-yes = Record my voice
+azmeet-record-no = Not my voice
+azmeet-record-inside = { $name } records your voice.
+azmeet-record-out = Stop recording me
+azmeet-record-saved = Recording saved: { $path }
+azmeet-record-failed = The recording stopped: { $why }
+azmeet-record-no-files = This session does not save files.

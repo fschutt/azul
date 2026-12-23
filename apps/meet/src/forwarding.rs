@@ -586,6 +586,7 @@ pub(crate) fn receive_item(
         // for when it is confirmed (`settle_pending`); its media is not taken.
         let about_itself = routes::decode_sync(bytes).is_some()
             || transcript::decode_consent(bytes).is_some()
+            || record_run::is_about_recording(bytes)
             || matches!(video_wire::decode_message(bytes), Some(Message::Control(_)))
             || matches!(
                 audio::decode_control(bytes),
@@ -616,6 +617,10 @@ pub(crate) fn receive_item(
     if event.kind == IrohEventKind::Message {
         if let Some(kind) = transcript::decode_consent(bytes) {
             return transcribe::on_consent(s, sender, kind);
+        }
+        // A recording, or an answer to this device's: from the person themselves, never passed on.
+        if let Some(changed) = record_run::on_message(s, sender, bytes) {
+            return changed;
         }
     }
     match video_wire::decode_message(bytes) {
