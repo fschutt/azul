@@ -340,6 +340,8 @@ mod remote {
         pub over: Vec<(String, String)>,
         /// The servers of the list that this computer does not know, by their ids. They stay on it.
         pub unknown: Vec<String>,
+        /// The servers of the list that were taken out of this computer, by their ids. The next list does not name them.
+        pub removed: Vec<String>,
     }
 
     /// What a change did.
@@ -521,12 +523,12 @@ mod remote {
         // Not "all that this computer knows": one that was not asked would drop out without a word.
         let known: Vec<String> = asked.iter().filter_map(|(name, _)| id_of(home, name).ok()).collect();
         // Nor one that the owner took out of this computer: no list waits for it, and the next one does not name it.
-        let removed = crate::visitor::known::removed(home)?;
-        let unknown = held.iter().flat_map(|held| &held.servers).filter(|id| !known.contains(id) && !removed.contains(id)).cloned().collect();
+        let gone = crate::visitor::known::removed(home)?;
+        let (removed, unknown) = held.iter().flat_map(|held| &held.servers).filter(|id| !known.contains(id)).cloned().partition(|id| gone.contains(id));
         let names: Vec<String> = asked.iter().map(|(name, _)| name.clone()).collect();
         let mut said = asked.into_iter().map(|(_, holding)| outcome::of(holding));
         let servers = Answers::ask(&names, |_| said.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
-        Ok(Read { held, servers, over, unknown })
+        Ok(Read { held, servers, over, unknown, removed })
     }
 
     /// What a change signs.
@@ -587,6 +589,10 @@ mod remote {
         ids.extend(read.unknown.iter().take(list::MAX_SERVERS.saturating_sub(ids.len())).cloned());
         for (name, who) in &read.over {
             let _ = writeln!(err, "azproxy: the deploy key {name} is off the list now: it was stopped, says {who}");
+        }
+        for id in &read.removed {
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: the server {} was taken out of this computer and gets no list any more. If it still runs, the deploy keys of before work there: stop azproxy on it", id.get(..12).unwrap_or(id));
         }
         let signs = match change {
             Change::Stop(word) => stop_of(&read, word, site)?,

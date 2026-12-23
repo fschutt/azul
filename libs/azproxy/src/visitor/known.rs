@@ -95,7 +95,7 @@ pub fn of(home: &Home, site: &str) -> Result<Option<Known>, Failure> {
     let path = file(home, site);
     let Some(text) = read(&path)? else { return Ok(None) };
     Known::parse(&text).map(Some).ok_or_else(|| {
-        Failure::config("access-note", format!("{} says who may see {site} and cannot be read. Say it again: azproxy access set --site {site} --network NAME < FILE, after the file is deleted", path.display()))
+        Failure::config("access-note", format!("{} says who may see {site} and cannot be read. Look at what the servers hold, that writes it again: azproxy access show --site {site} --network NAME", path.display()))
     })
 }
 
@@ -164,6 +164,12 @@ pub fn leaves(home: &Home, gone: &Server, said: Option<&[(String, Option<Mode>)]
         perm::make_private_dir(&dir)?;
         return perm::write_file(&dir.join(&gone.id), format!("{}\n", gone.name).as_bytes(), 0o600, true);
     };
+    // An earlier try may have found it silent.
+    let silent = home.dir().join("unheard").join(&gone.id);
+    match fs::remove_file(&silent) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        done => done.map_err(|error| Failure::io(&silent.display().to_string(), &error))?,
+    }
     let access = home.dir().join("access");
     let entries = match fs::read_dir(&access) {
         Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),

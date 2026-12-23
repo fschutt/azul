@@ -259,6 +259,23 @@ mod on_servers {
     }
 
     #[test]
+    fn a_server_that_the_owner_took_out_is_waited_for_by_nobody_and_said_once() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+        home.retire_record("b", net.now()).unwrap();
+        let stop = |now: u64, what: &Change| {
+            let mut err = Vec::new();
+            let report = owner::change(&ssh, &home, &names(&["a"]), HOST, what, now, &mut OsRng, &mut err).unwrap();
+            assert!(report.answers.all_done().is_some() && report.keys.servers.len() == 1, "{report:?}");
+            String::from_utf8(err).unwrap()
+        };
+        let said = stop(net.now() + 1, &Change::Stop("GitHub".to_string()));
+        assert!(said.contains("was taken out of this computer") && said.contains("stop azproxy on it"), "{said}");
+        assert_eq!(stop(net.now() + 2, &add("Forgejo")), "");
+    }
+
+    #[test]
     fn a_stopped_key_is_not_signed_again_when_only_a_server_that_is_behind_answers() {
         let net = Net::new();
         let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);

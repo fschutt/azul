@@ -51,6 +51,9 @@ fn a_server_that_leaves_takes_no_knowledge_with_it() {
     assert_eq!(known, [Known::Out, Known::Waits(vec![two.clone()]), Known::Closed(Mode::Team), Known::Waits(vec![one.clone()]), Known::Closed(Mode::Idp)]);
     assert_eq!(unheard(&home).unwrap(), []);
     leaves(&home, &two, None).unwrap();
-    assert_eq!(unheard(&home).unwrap(), [two]);
+    assert_eq!(unheard(&home).unwrap(), std::slice::from_ref(&two));
     assert_eq!(of(&home, sites[1]).unwrap().unwrap(), known[1], "it was not heard: a deploy waits for it still");
+    // It is back before it is taken out, and answers.
+    leaves(&home, &two, Some(&[])).unwrap();
+    assert_eq!((unheard(&home).unwrap(), of(&home, sites[1]).unwrap().unwrap()), (Vec::new(), Known::Out));
 }

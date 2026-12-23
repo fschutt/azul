@@ -36,7 +36,7 @@ pub fn bed(name: &str) -> Bed {
     facts.set("sha", git(&work, &["rev-parse", "HEAD"]));
     let (base, head) = (git(&work, &["rev-parse", "main"]), git(&work, &["rev-parse", "change"]));
     facts.event = Some(json!({"pull_request": {"number": 7, "title": "A change", "labels": [{"name": "old"}], "base": {"sha": base, "ref": "main"}, "head": {"sha": head, "ref": "change"}}}));
-    let local = Local { store, root: work, repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|file, reference, inputs| Ok(format!("{file}|{reference}|{inputs:?}"))) };
+    let local = Local { store, clone: work.clone(), root: work, repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|file, reference, inputs| Ok(format!("{file}|{reference}|{inputs:?}"))) };
     Bed { root, local }
 }
 
@@ -44,7 +44,7 @@ pub fn bed(name: &str) -> Bed {
 pub fn again(root: &Path) -> Bed {
     let mut facts = Facts::default();
     facts.set("sha", git(&root.join("work"), &["rev-parse", "HEAD"]));
-    let local = Local { store: Store::open_at(root.join("store")).unwrap(), root: root.join("work"), repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|_, _, _| Err("no".to_string())) };
+    let local = Local { store: Store::open_at(root.join("store")).unwrap(), root: root.join("work"), clone: root.join("work"), repository: "Acme/Site".to_string(), origin: Some("github.com/acme/site".to_string()), rights: Rights::All, facts, token: "ghs_run".to_string(), pull: false, no_login: false, run: Some("run-1".to_string()), dispatch: Box::new(|_, _, _| Err("no".to_string())) };
     Bed { root: Scratch::new(root.join("again")), local }
 }
 
@@ -160,6 +160,21 @@ fn what_is_not_known_is_said_by_name_and_never_made_up() {
         assert_eq!((got.status, got.unknown.clone()), (501, Some(format!("no answer for {name}"))), "{method} {path}");
         assert!(got.json()["message"].as_str().unwrap().contains("nothing was done") && got.wrote.is_none());
     }
+}
+
+#[test]
+fn a_command_in_a_worktree_is_answered_out_of_the_folder_of_the_repository() {
+    let mut bed = bed("common");
+    let (head, main) = (git(&bed.local.root, &["rev-parse", "HEAD"]), git(&bed.local.root, &["rev-parse", "main"]));
+    let tree = bed.root.join("tree");
+    git(&bed.local.root, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap(), "main"]);
+    // what git says in the worktree does not count: a job beside the command can have changed it
+    fs::write(tree.join(".git"), "gitdir: /nowhere\n").unwrap();
+    bed.local.clone = bed.local.root.join(".git");
+    bed.local.root = tree;
+    bed.local.facts.set("sha", main.clone());
+    assert_eq!((bed.local.commit_in_the_clone("HEAD"), bed.local.commit_in_the_clone("change")), (Some(main), Some(head)));
+    assert_eq!(bed.get("/commits/change")["files"][0]["filename"], "b.txt");
 }
 
 #[test]
