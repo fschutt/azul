@@ -24,7 +24,7 @@ pub struct Item {
 
 /// Each kind, what changed, and what to do. The ones that stop the page come first.
 pub static KINDS: [(&str, &str, &str); 26] = [
-    ("magic-quotes", "the old server put a \\ before every quote of a visitor's text (magic_quotes_gpc), and PHP has no such setting; the build does the same in $_GET, $_POST, $_COOKIE and $_REQUEST", "escape where the SQL is made, then take the setting out of .htaccess"),
+    ("magic-quotes", "the old server put a \\ before every quote of a visitor's text (magic_quotes_gpc), and PHP has no such setting; the build does the same in $_GET, $_POST, $_COOKIE, $_REQUEST and $_FILES", "escape where the SQL is made, then take the setting out of .htaccess"),
     ("visitor-in-sql", "a visitor's text goes into SQL as it comes; servers before PHP 5.4 may have escaped it (magic_quotes_gpc)", "use mysql_real_escape_string(), a number with (int), or a prepared statement"),
     ("not-parsed", "PHP 8 does not read this, and azproxy did not change it", "write it in another way"),
     ("signature", "a method does not fit the one of the class above; PHP 8 stops at the class", "give it the same parameters"),

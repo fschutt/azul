@@ -87,10 +87,11 @@ fn the_router_is_the_rules_of_the_site_as_data() {
     rules.fronts.push(Front { dir: "/blog/".into(), script: "/blog/index.php".into(), param: Some("url".into()) });
     rules.read("a/b/.htaccess", "/a/b/", "Deny from all\n");
     rules.read(".htaccess", "/", "<Files \"it's.php\">\nDeny from all\n</Files>\n");
-    let router = router_php(&rules, &["/x*".into()], &["/install.php".into()], &["/index.php"], "public");
+    let router = router_php(&rules, &["/x*".into()], &["/install.php".into()], &["/index.php"], "public", false);
     for line in ["    'deny' => ['/x*'],", "    'preview' => ['/install.php'],", "    'scripts' => ['/index.php'],", "        '/about' => '/about.php',", "return require __DIR__ . '/../azrun-route.php';", "        ['/', '^it\\\\\\'s\\\\.php$', 'deny'],"] {
         assert!(router.contains(line), "{line} in\n{router}");
     }
+    assert!(router.contains("\n    'escapes' => false,\n") && router_php(&rules, &[], &[], &[], "", true).contains("\n    'escapes' => true,\n"), "{router}");
     assert!(router.find("['/blog/', '/blog/index.php', 'url'],").unwrap() < router.find("['/', '/index.php', null],").unwrap(), "the longer folder is asked first");
     assert!(router.find("['/', '^it").unwrap() < router.find("['/a/b/', null, 'deny']").unwrap(), "the folders from the top down, as Apache reads them");
 }
