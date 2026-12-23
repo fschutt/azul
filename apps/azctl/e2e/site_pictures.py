@@ -13,11 +13,13 @@ The E2E (azctl_gui_e2e.py, the fake azctl behind every job) takes one PNG per pa
      A finding stops the run (the fake is invented; this keeps it so);
   2. cuts each picture of the table out of its screenshot and writes it as lossy WebP;
   3. prints, for each picture, the file, its width, its height and its size in bytes, and writes them to
-     pictures.json next to the files. The page's data (doc/storage_pages/storage_server.toml of the public repository)
-     takes the width and the height from there. A picture is at most 120 000 bytes (the public repository's test).
+     pictures.json next to the files. The page's data (doc/storage_pages/storage_server.toml) takes the width and the
+     height from there. A picture is at most 120 000 bytes (a test of azul-doc).
 
-It needs ImageMagick (`magick`) and `cwebp`. Nothing here is code of the public repository: only the PNG and WebP
-files travel there.
+The folder doc/storage_pages/img holds the result. It needs Pillow, as scripts/site_screens.py does. The screenshots of
+the page are taken in a window of 1100 x 900 with the times of the fixtures moved to now:
+
+    AZCTL_E2E_SIZE=1100x900 AZCTL_FAKE_FRESH=1 python3 apps/azctl/e2e/azctl_gui_e2e.py --bin <AzCtl> --out <folder>
 """
 import argparse
 import glob
@@ -25,9 +27,7 @@ import ipaddress
 import json
 import os
 import re
-import subprocess
 import sys
-import tempfile
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -89,40 +89,32 @@ def scan(paths):
     return found
 
 
-def run(cmd):
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-
-
-def size_of(png):
-    out = subprocess.run(["magick", "identify", "-format", "%w %h", png], check=True, capture_output=True, text=True)
-    w, h = out.stdout.split()
-    return int(w), int(h)
-
-
 def build(shots, out, table):
+    from PIL import Image
+
     os.makedirs(out, exist_ok=True)
     report = []
-    with tempfile.TemporaryDirectory() as tmp:
-        for pic in table["picture"]:
-            src = os.path.join(shots, pic["shot"])
-            if not os.path.isfile(src):
-                sys.exit(f"site_pictures: no screenshot {pic['shot']} in {shots}")
-            x, y, w, h = pic["crop"]
-            cut = os.path.join(tmp, "cut.png")
-            run(["magick", src, "-crop", f"{w}x{h}+{x}+{y}", "+repage", cut])
-            width, height = size_of(cut)
-            dest = os.path.join(out, pic["file"])
-            quality = pic.get("quality", 80)
-            while True:
-                run(["cwebp", "-quiet", "-q", str(quality), "-m", "6", cut, "-o", dest])
-                size = os.path.getsize(dest)
-                if size <= MAX_BYTES or quality <= 40:
-                    break
-                quality -= 10
-            if size > MAX_BYTES:
-                sys.exit(f"site_pictures: {pic['file']} is {size} bytes, over {MAX_BYTES}")
-            report.append({"file": pic["file"], "shot": pic["shot"], "width": width, "height": height,
-                           "bytes": size, "quality": quality, "about": pic.get("about", "")})
+    for pic in table["picture"]:
+        src = os.path.join(shots, pic["shot"])
+        if not os.path.isfile(src):
+            sys.exit(f"site_pictures: no screenshot {pic['shot']} in {shots}")
+        x, y, w, h = pic["crop"]
+        with Image.open(src) as shot:
+            if x + w > shot.width or y + h > shot.height:
+                sys.exit(f"site_pictures: the crop of {pic['file']} is larger than {pic['shot']} ({shot.width} x {shot.height})")
+            cut = shot.convert("RGB").crop((x, y, x + w, y + h))
+        dest = os.path.join(out, pic["file"])
+        quality = pic.get("quality", 80)
+        while True:
+            cut.save(dest, "WEBP", quality=quality, method=6)
+            size = os.path.getsize(dest)
+            if size <= MAX_BYTES or quality <= 40:
+                break
+            quality -= 10
+        if size > MAX_BYTES:
+            sys.exit(f"site_pictures: {pic['file']} is {size} bytes, over {MAX_BYTES}")
+        report.append({"file": pic["file"], "shot": pic["shot"], "width": w, "height": h,
+                       "bytes": size, "quality": quality, "about": pic.get("about", "")})
     with open(os.path.join(out, "pictures.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
         f.write("\n")
