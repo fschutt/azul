@@ -4,7 +4,8 @@
 //!
 //! - **Starts:** the engine, once. No other program of the machine.
 //! - **Reads:** its version, its runtime and the libraries of the system.
-//! - **Writes:** the folders that it keeps, the one of its process, and the compiled code of the engine, which all apps share.
+//! - **Writes:** the folders that it keeps, the one of its process, and the compiled code of the engine, which all apps share
+//!   (JavaScript in V8 has a folder of its own for each site).
 //! - **Unix sockets:** none with a name. A pair of joined ones is given.
 //! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to that and to the doors of its
 //!   database and of its other ways out.

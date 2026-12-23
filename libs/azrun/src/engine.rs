@@ -6,19 +6,24 @@
 //! can be read by every user of the machine): it is a file under `/run/secrets` of the guest, and the variables that hold one are in a file of
 //! the run folder that only the user of the runner reads and the engine takes them from (`--env-file`).
 //!
+//! The tool `node` runs JavaScript in the V8 of the engine and gets `--experimental-napi` for it. That code is outside of the sandbox of
+//! WebAssembly: the walls of the kernel ([`crate::walls`]) are what keeps it in, so it starts on no kernel without them, and it shares no folder of
+//! compiled code with the apps of others. `node-quickjs` runs inside the sandbox and is slower.
+//!
 //! [`Engine::Direct`] runs the command of `[run]` as a program of the machine itself, with no sandbox. It exists for the tests of
 //! this crate and for a person who tries a plan on a machine that has no engine; `azrun serve` accepts it only with
 //! `--no-sandbox-for-tests`, and the service unit never passes it.
 
 use std::path::{Path, PathBuf};
 
-use azlin_sdt::sitemeta_run::{MountSource, Program};
+use azlin_sdt::sitemeta_run::{MountSource, Needs, Program};
 
 use crate::{
     host_panic::{new_tag, TAG_ENV},
-    mounts::MountPath,
-    plan::{expand, Plan},
+    mounts::{make_private_dir, MountPath},
+    plan::{expand, Mode, Plan},
     walls::{self, Walls},
+    words::Kept,
 };
 
 /// Which engine starts an app.
@@ -58,6 +63,34 @@ pub static KEPT_FOLDERS_ENV: &str = "AZL_KEPT_FOLDERS";
 /// The usual variables of the user, and the one of a URL with him: the file of the runner for PHP gives them the name of each request.
 pub static USER_NAMES: [&str; 2] = ["DB_USER", "DB_USERNAME"];
 pub static URL_NAME: &str = "DATABASE_URL";
+
+/// Whether the engine of this machine is built without the N-API (`napi-v8`): it is for ARM on Linux.
+const NO_NAPI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+
+/// Whether code outside of the sandbox of the engine may run on a kernel that keeps an app like this.
+fn may_leave_the_sandbox(kept: Kept) -> Result<(), String> {
+    match kept {
+        Kept::NotAsked | Kept::Files | Kept::FilesAndPorts => Ok(()),
+        Kept::EngineOnly => Err("the tool node runs only where the kernel keeps an app in its folders (Landlock, Linux 5.13 or newer): take the tool node-quickjs on this server".to_string()),
+    }
+}
+
+/// The folder of the compiled code for a process: one for all apps, as long as the sandbox of the engine keeps them from it. Else one for each
+/// site beside the folders of its versions, and one for each preview: who may only show a preview puts nothing where the live version loads it.
+fn code_folder(cache: &Path, needs: Needs, mode: Mode, run_dir: &Path) -> Result<PathBuf, NoLine> {
+    match needs {
+        Needs::Nothing => Ok(cache.to_path_buf()),
+        Needs::Napi => {
+            let around = match mode {
+                Mode::Live | Mode::Candidate => run_dir.parent().ok_or("the folder of the process has no parent")?,
+                Mode::Preview => run_dir,
+            };
+            let own = around.join("node-code");
+            make_private_dir(&own).map_err(|error| NoLine::Unwritten(format!("{}: {error}", own.display())))?;
+            Ok(own)
+        }
+    }
+}
 
 /// The package file of a runtime: `tools/HEX`.
 #[must_use]
@@ -159,6 +192,18 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
         }
         Engine::Wasmer { program, tools, compiler, cache } => {
             let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--net".to_string()];
+            let needs = plan.run.program.needs();
+            match needs {
+                Needs::Nothing => {}
+                Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
+                Needs::Napi => {
+                    // Another system than Linux has no such walls: there a person tries a site of his own.
+                    if cfg!(target_os = "linux") {
+                        may_leave_the_sandbox(Kept::of_landlock(crate::sys::landlock_version()))?;
+                    }
+                    argv.push("--experimental-napi".to_string());
+                }
+            }
             for mount in mounts {
                 argv.push("--volume".to_string());
                 argv.push(format!("{}:{}", mount.host.display(), mount.guest));
@@ -205,11 +250,12 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 }
             }
             let mut env = base_env(run_dir);
+            let cache = code_folder(cache, needs, plan.mode, run_dir)?;
             env.push(("WASMER_CACHE_DIR".to_string(), cache.display().to_string()));
             // a fresh tag for each process of the engine, in its own environment only: what the guest gets stands on the line and in the file
             let tag = new_tag()?;
             env.push((TAG_ENV.to_string(), tag.clone()));
-            let walls = walls::of(program, tools, cache, plan, mounts, run_dir, port);
+            let walls = walls::of(program, tools, &cache, plan, mounts, run_dir, port);
             Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag), walls: Some(walls) })
         }
     }

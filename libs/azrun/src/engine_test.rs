@@ -197,3 +197,54 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
     let error = line(&engine, &plan, &[], &scratch.path().join("s"), &blocked, Some(1), &["php".to_string()]).unwrap_err();
     assert!(matches!(error, NoLine::Unwritten(_)), "{error:?}");
 }
+
+#[test]
+fn code_outside_of_the_sandbox_needs_the_walls_of_the_kernel() {
+    for kept in Kept::ALL {
+        assert_eq!(may_leave_the_sandbox(kept).is_err(), kept == Kept::EngineOnly, "{kept:?}");
+    }
+}
+
+#[test]
+fn a_preview_of_node_shares_no_compiled_code_with_the_live_version() {
+    let scratch = Scratch::new("engine-code");
+    let (cache, run_dir) = (scratch.path().join("cache"), scratch.path().join("run/site/v2"));
+    let folder = |needs, mode| code_folder(&cache, needs, mode, &run_dir).unwrap();
+    assert_eq!(folder(Needs::Nothing, Mode::Preview), cache);
+    assert_eq!(folder(Needs::Napi, Mode::Live), scratch.path().join("run/site/node-code"));
+    assert_eq!(folder(Needs::Napi, Mode::Candidate), folder(Needs::Napi, Mode::Live), "it becomes the live one without a new start");
+    assert_eq!(folder(Needs::Napi, Mode::Preview), run_dir.join("node-code"));
+}
+
+#[test]
+fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
+    let scratch = Scratch::new("engine-node");
+    let mut plan = plan_in(scratch.path(), "");
+    let tools = scratch.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let hex = "7f956b2311ed904daa2c404b85469aa86cdc4c86e772f57432820ef905ded351";
+    std::fs::write(tools.join(hex), b"webc").unwrap();
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache") };
+    let mut made = |tool: &str| {
+        plan.run.program = Program::Package { tool: tool.to_string(), version: "0.2.5".to_string(), sha256: format!("sha256-{hex}") };
+        line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(20007), &["node".to_string(), "/app/server.mjs".to_string()])
+    };
+    for tool in ["node-quickjs", "php"] {
+        assert!(!made(tool).unwrap().argv.iter().any(|word| word.contains("napi")), "{tool}");
+    }
+    if NO_NAPI {
+        assert!(made("node").unwrap_err().to_string().contains("node-quickjs"));
+    } else if cfg!(target_os = "linux") && crate::sys::landlock_version() == 0 {
+        assert!(made("node").unwrap_err().to_string().contains("Landlock"));
+    } else {
+        let started = made("node").unwrap();
+        let (shared, own) = (scratch.path().join("cache"), scratch.path().join("node-code"));
+        let written = started.walls.unwrap().write;
+        assert!(written.contains(&own) && !written.contains(&shared) && own.is_dir(), "{written:?}: no compiled code of others");
+        assert!(started.env.contains(&("WASMER_CACHE_DIR".to_string(), own.display().to_string())));
+        let argv = started.argv;
+        // A flag of the engine stands before the package; behind it, it would be a word of the app.
+        let at = |word: &str| argv.iter().position(|one| one.contains(word)).unwrap();
+        assert!(at("--experimental-napi") < at(hex) && at(hex) < at("/app/server.mjs"), "{argv:?}");
+    }
+}
