@@ -26,7 +26,7 @@ use azlin_sdt::sitemeta_run::{MountSource, Processes};
 use crate::{
     engine::{Engine, DB_USER_ENV, URL_NAME, USER_NAMES},
     outside::AUTHORITIES_FILE,
-    phprouter::{self, Front, Why},
+    phprouter::{self, Front, Place},
     plan::Plan,
 };
 
@@ -72,8 +72,8 @@ pub fn may_have_workers(plan: &Plan) -> bool {
             plan.relay.is_some()
                 && runs_php(plan)
                 && match settings(&plan.run.command, plan).map(|(found, _)| found.sessions(plan)) {
-                    Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
-                    Some(Sessions::OfEachProcess) | None => false,
+                    Ok(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
+                    Ok(Sessions::OfEachProcess) | Err(_) => false,
                 }
         }
     }
@@ -98,14 +98,16 @@ pub(crate) fn has_lines(plan: &Plan) -> bool {
 /// whose own start file runs without the runner.
 #[must_use]
 pub fn prepend_for(plan: &Plan) -> Option<String> {
+    let front = phprouter::front(plan);
     let mut text = ONCE.to_string();
+    match &front {
+        // At an address that is no file PHP names the router there, and the app finds its own.
+        Front::Stands { word, .. } => text.push_str(&format!("if (($_SERVER['SCRIPT_FILENAME'] ?? '') === '{GUEST_SECRETS}/{}') {{\n    $_SERVER['SCRIPT_FILENAME'] = {};\n}}\n", phprouter::ROUTER_FILE, phprouter::php_string(word))),
+        Front::Unneeded | Front::Missing(_) if has_lines(plan) => {}
+        Front::Unneeded | Front::Missing(_) => return None,
+    }
     if has_lines(plan) {
         lines(plan, &mut text);
-    } else {
-        match phprouter::front(plan) {
-            Front::Stands { .. } => {}
-            Front::Unneeded | Front::Missing(_) => return None,
-        }
     }
     text.push_str(THEN);
     Some(text)
@@ -124,43 +126,40 @@ fn lines(plan: &Plan, text: &mut String) {
     }
 }
 
-/// What the commands of this version keep the runner from doing for them, for the log of the app: one line for each thing.
+/// What a command goes without when the start file of the runner does not run for it.
+fn without(plan: &Plan) -> Vec<&'static str> {
+    let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
+    let parts = [plan.outside.is_some().then_some("mail()"), has_hosts.then_some("the proxy of file_get_contents()"), plan.relay.is_some().then_some("the answers that are asked ahead")];
+    parts.into_iter().flatten().collect()
+}
+
+/// What the commands of this version keep the runner from doing for them, for the log of the app: one line for each command that has something.
 #[must_use]
 pub fn left_out(plan: &Plan) -> Vec<String> {
     let mut said = Vec::new();
-    if has_lines(plan) {
-        said.extend(left_out_of(&plan.run.command, plan));
-        said.extend(plan.run.setup.iter().filter_map(|setup| left_out_of(&setup.command, plan).map(|what| format!("the setup: {what}"))));
-        said.extend(plan.run.jobs.iter().filter_map(|job| left_out_of(&job.command, plan).map(|what| format!("the job {}: {what}", job.name))));
-    }
     match phprouter::front(plan) {
-        Front::Unneeded | Front::Stands { .. } => {}
-        // The first line says it already.
-        Front::Missing(Why::Settings) if has_lines(plan) => {}
-        Front::Missing(why) => said.push(why.text()),
+        Front::Missing(why) => {
+            let mut parts = if has_lines(plan) { without(plan) } else { Vec::new() };
+            parts.push("its start file (auto_prepend_file) at the addresses that its router answers");
+            said.push(format!("{}: the app runs without {}", why.text(), parts.join(", ")));
+        }
+        Front::Unneeded | Front::Stands { .. } => said.extend(left_out_of(&plan.run.command, plan)),
     }
+    said.extend(plan.run.setup.iter().filter_map(|setup| left_out_of(&setup.command, plan).map(|what| format!("the setup: {what}"))));
+    said.extend(plan.run.jobs.iter().filter_map(|job| left_out_of(&job.command, plan).map(|what| format!("the job {}: {what}", job.name))));
     said
 }
 
-/// Why nothing is laid over what a command says.
-pub(crate) static UNREAD: &str = "the settings of PHP cannot be read here (a settings file outside of the version, PHPRC, an option that is not known) or take get_cfg_var out";
-
 fn left_out_of(command: &[String], plan: &Plan) -> Option<String> {
-    command.first().filter(|word| *word == "php")?;
-    let found = settings(command, plan).map(|(found, _)| found);
-    if found.as_ref().is_some_and(|found| found.runs == Runs::CodeOfTheCommand) {
-        return plan.outside.as_ref().map(|_| "the code stands in the command itself (php -r), and PHP reads no first file for it: mail() and the proxy of file_get_contents() are not set up. Code in a file has both".to_string());
-    }
-    let Some(found) = found.filter(Settings::lets_ours_run) else {
-        return Some(format!("{UNREAD}: mail(), the proxy of file_get_contents() and the questions that are asked ahead are not set up"));
-    };
-    if plan.outside.is_none() {
-        return None;
-    }
-    match found.mail() {
-        Mail::ThroughTheDoor { .. } => None,
-        Mail::TakenOut => Some("disable_functions has mail: this version has no mail()".to_string()),
-        Mail::Unread => Some("disable_functions cannot be read here: mail() is not set up".to_string()),
+    command.first().filter(|word| *word == "php" && has_lines(plan))?;
+    match readable(command, plan) {
+        Ok((found, _)) => match found.mail() {
+            Mail::TakenOut if plan.outside.is_some() => Some("disable_functions has mail: this version has no mail()".to_string()),
+            Mail::TakenOut | Mail::ThroughTheDoor { .. } => None,
+        },
+        // Without a way out of the sandbox there is nothing that such code could miss.
+        Err(Why::Code) if plan.outside.is_none() => None,
+        Err(why) => Some(format!("{}: it runs without {}", why.text(), without(plan).join(", "))),
     }
 }
 
@@ -236,16 +235,117 @@ static NAME: &str = r"// The relay of the database knows the request by its user
 })();
 ";
 
+/// What a setting says, as PHP reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Value {
+    #[default]
+    Unsaid,
+    /// The setting is there and has nothing in it.
+    Empty,
+    Text(String),
+    /// PHP makes it of several parts, or fills in a variable: nobody knows here what it says.
+    Unread,
+}
+
+impl Value {
+    fn of(text: &str) -> Value {
+        if text.is_empty() {
+            Value::Empty
+        } else {
+            Value::Text(text.to_string())
+        }
+    }
+
+    /// What stands behind the `=` in a line of a settings file.
+    fn in_a_file(line: &str) -> Value {
+        let line = line.trim();
+        let is_the_end = |behind: &str| behind.trim_start().is_empty() || behind.trim_start().starts_with(';');
+        for quote in ['"', '\''] {
+            let Some(rest) = line.strip_prefix(quote) else { continue };
+            return match rest.split_once(quote) {
+                // PHP reads `\` and fills in variables between double quotes, and a `\` before the last quote keeps the text open.
+                Some((text, behind)) if is_the_end(behind) && !text.ends_with('\\') && (quote == '\'' || !text.contains(['\\', '$'])) => Value::of(text),
+                Some(_) | None => Value::Unread,
+            };
+        }
+        let text = line.split(';').next().unwrap_or_default().trim_end();
+        match text.to_ascii_lowercase().as_str() {
+            "none" | "off" | "no" | "false" | "null" => Value::Empty,
+            "on" | "yes" | "true" => Value::Text("1".to_string()),
+            // Quotes in the middle, variables, and the signs that PHP counts with.
+            _ if text.contains(['"', '\'', '$', '&', '|', '^', '~', '!', '(', ')', '=']) => Value::Unread,
+            _ => Value::of(text),
+        }
+    }
+
+    /// The value of `-d NAME=VALUE`. PHP puts double quotes around one that begins with none and with no letter or digit, as a path does.
+    fn in_a_command(value: &str) -> Value {
+        match value.chars().next() {
+            Some(first) if !first.is_ascii_alphanumeric() && first != '"' && first != '\'' => {
+                if value.contains(['"', '\\', '$']) {
+                    Value::Unread
+                } else {
+                    Value::of(value)
+                }
+            }
+            Some(_) | None => Value::in_a_file(value),
+        }
+    }
+}
+
+/// Why the start file of the runner does not run for a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// A word of the command that is not known here, or that has no value.
+    Word(String),
+    /// The router has a variable in it.
+    Router(String),
+    /// The settings file is none of the version, or too large.
+    File(String),
+    /// This variable names more settings files, and what stands in them wins.
+    Variable(&'static str),
+    /// The path of the start file of the app cannot be handed on.
+    StartFile,
+    /// The start file of the app has no whole path: PHP finds it from the folder of each script, and the router is in another one.
+    Relative(String),
+    /// The list of folders cannot get one more.
+    Folders,
+    /// The list of the functions that the version takes out cannot get one more.
+    Functions,
+    /// The start file asks with this function what the command says.
+    GetCfgVar,
+    /// PHP reads no start file for the code of `php -r`.
+    Code,
+}
+
+impl Why {
+    /// The reason in the log of the site.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Why::Word(word) => format!("the word {word:?} of the command is not known here"),
+            Why::Router(word) => format!("the router {word:?} of the command is known only when it starts"),
+            Why::File(path) => format!("the settings file {path:?} is none of this version, or cannot be read"),
+            Why::Variable(name) => format!("{name} names more settings files"),
+            Why::StartFile => "auto_prepend_file is not one plain text".to_string(),
+            Why::Relative(path) => format!("auto_prepend_file has no whole path ({path:?}), write it from / on"),
+            Why::Folders => "open_basedir is not one plain text".to_string(),
+            Why::Functions => "disable_functions is not one plain text".to_string(),
+            Why::GetCfgVar => "disable_functions takes get_cfg_var out".to_string(),
+            Why::Code => "the code stands in the command itself (php -r), and PHP reads no start file for it".to_string(),
+        }
+    }
+}
+
 /// What the settings file of a command (`-c FILE`) and its own words (`-d NAME=VALUE`) say that matters here.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
-    pub(crate) prepend: Option<String>,
-    basedir: Option<String>,
+    pub(crate) prepend: Value,
+    basedir: Value,
     /// The functions that the version takes out of PHP.
-    disabled: Option<String>,
-    /// What keeps the sessions, when that is no folder of files.
-    session_handler: Option<String>,
-    session_path: Option<String>,
+    disabled: Value,
+    session_handler: Value,
+    session_path: Value,
     /// The settings among the ones of [`of_the_server`] that it names.
     named: Vec<String>,
     runs: Runs,
@@ -269,23 +369,16 @@ enum Mail {
     ThroughTheDoor { without: String },
     /// The version takes it out itself, and has none.
     TakenOut,
-    /// Nobody knows here what the list of the version takes out, and it must not lose any of it.
-    Unread,
 }
 
 impl Settings {
     /// A later value takes the place of an earlier one, as in PHP.
-    fn take(&mut self, name: &str, value: &str) {
-        let value = value.trim();
-        // A quote that is left in it says that this is not the whole value, or not one text.
-        let value = value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(value);
-        let value = Some(value.to_string()).filter(|value| !value.is_empty());
+    fn take(&mut self, name: &str, value: Value) {
         match name.trim() {
-            "auto_prepend_file" => self.prepend = value.filter(|value| value != "none"),
+            "auto_prepend_file" => self.prepend = value,
             "open_basedir" => self.basedir = value,
             "disable_functions" => self.disabled = value,
-            // Sessions in files, as every `php.ini` has them, are not a place yet: the folder is.
-            "session.save_handler" => self.session_handler = value.filter(|value| !value.eq_ignore_ascii_case("files")),
+            "session.save_handler" => self.session_handler = value,
             "session.save_path" => self.session_path = value,
             name if of_the_server(name) => self.named.push(name.to_string()),
             _ => {}
@@ -293,80 +386,113 @@ impl Settings {
     }
 
     fn sessions(&self, plan: &Plan) -> Sessions {
-        // The other folders of the sandbox are the ones of one process.
-        // `5;/data/sessions` says how many folders deep the files lie.
+        match &self.session_handler {
+            // Sessions in files, as every `php.ini` has them, are not a place yet: the folder is.
+            Value::Text(handler) if !handler.eq_ignore_ascii_case("files") => return Sessions::WhereTheVersionSays,
+            Value::Unread => return Sessions::OfEachProcess,
+            Value::Text(_) | Value::Empty | Value::Unsaid => {}
+        }
+        // The other folders of the sandbox are the ones of one process. `5;/data/sessions` says how many folders deep the files lie.
         let folder = |path: &str| path.rsplit(';').next().unwrap_or_default().to_string();
         let is_shared = |path: &str| plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. }) && Path::new(&folder(path)).starts_with(&mount.guest));
-        match (&self.session_handler, &self.session_path) {
-            (Some(_), _) => Sessions::WhereTheVersionSays,
-            (None, Some(path)) if is_shared(path) => Sessions::WhereTheVersionSays,
-            (None, None) if self.basedir.as_ref().is_none_or(|dirs| covers_all(dirs, plan)) => Sessions::InTheirFolder,
-            (None, Some(_) | None) => Sessions::OfEachProcess,
+        let is_open = match &self.basedir {
+            Value::Unsaid | Value::Empty => true,
+            Value::Text(dirs) => covers_all(dirs, plan),
+            Value::Unread => false,
+        };
+        match &self.session_path {
+            Value::Text(path) if is_shared(path) => Sessions::WhereTheVersionSays,
+            Value::Unsaid if is_open => Sessions::InTheirFolder,
+            Value::Text(_) | Value::Unsaid | Value::Empty | Value::Unread => Sessions::OfEachProcess,
         }
     }
 
-    /// The list of the functions that are taken out, in small letters; `None` for one that is made of something else than names.
-    fn taken_out(&self) -> Option<Vec<String>> {
-        let list = self.disabled.as_deref().unwrap_or_default();
-        list.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_, ".contains(&byte)).then(|| list.split([',', ' ']).filter(|name| !name.is_empty()).map(str::to_ascii_lowercase).collect())
+    /// The functions that are taken out, in small letters.
+    fn taken_out(&self) -> Vec<String> {
+        match &self.disabled {
+            Value::Text(list) => list.split([',', ' ']).filter(|name| !name.is_empty()).map(str::to_ascii_lowercase).collect(),
+            Value::Unsaid | Value::Empty | Value::Unread => Vec::new(),
+        }
     }
 
     fn mail(&self) -> Mail {
-        match self.taken_out() {
-            None => Mail::Unread,
-            Some(names) if names.iter().any(|name| name == "mail") => Mail::TakenOut,
-            Some(mut names) => {
-                names.push("mail".to_string());
-                Mail::ThroughTheDoor { without: names.join(",") }
-            }
+        let mut names = self.taken_out();
+        if names.iter().any(|name| name == "mail") {
+            return Mail::TakenOut;
         }
+        names.push("mail".to_string());
+        Mail::ThroughTheDoor { without: names.join(",") }
     }
 
-    /// Whether PHP can read the file of the runner and this one the first file of the version: a path in a setting is text between quotes. A list
-    /// of folders that is made of several such texts is not taken apart here.
-    pub(crate) fn lets_ours_run(&self) -> bool {
-        self.runs != Runs::CodeOfTheCommand
-            && self.prepend.as_ref().is_none_or(|path| !path.contains(['"', '\\', '$']))
-            && self.basedir.as_ref().is_none_or(|dirs| !dirs.contains('"'))
-            && self.taken_out().is_none_or(|names| !names.iter().any(|name| name == "get_cfg_var"))
+    /// Whether PHP can read the start file of the runner, and this one the start file of the app. What the version says of these settings is handed
+    /// on between quotes, alone or in a longer list.
+    pub(crate) fn lets_ours_run(&self) -> Result<(), Why> {
+        let is_plain = |value: &Value| match value {
+            Value::Unsaid | Value::Empty => true,
+            Value::Text(text) => !text.contains(['"', '\\', '$', ';']),
+            Value::Unread => false,
+        };
+        if self.runs == Runs::CodeOfTheCommand {
+            Err(Why::Code)
+        } else if !is_plain(&self.prepend) {
+            Err(Why::StartFile)
+        } else if !is_plain(&self.basedir) {
+            Err(Why::Folders)
+        } else if !is_plain(&self.disabled) {
+            Err(Why::Functions)
+        } else if self.taken_out().iter().any(|name| name == "get_cfg_var") {
+            Err(Why::GetCfgVar)
+        } else {
+            Ok(())
+        }
     }
 }
 
-/// The settings of this command, and the place in it before which a setting may stand that wins over all of them. `None` when nobody knows here
-/// what PHP reads: a settings file that is not one of the version, or an option that is not known.
-pub(crate) fn settings(words: &[String], plan: &Plan) -> Option<(Settings, usize)> {
-    let options = options(words).ok()?;
+/// The settings of a command over which the runner can lay its own, and the place in it for them.
+fn readable(words: &[String], plan: &Plan) -> Result<(Settings, usize), Why> {
+    let (found, end) = settings(words, plan)?;
+    found.lets_ours_run().map(|()| (found, end))
+}
+
+/// The settings of this command, and the place in it before which a setting may stand that wins over all of them. The error says why nobody knows
+/// here what PHP reads.
+pub(crate) fn settings(words: &[String], plan: &Plan) -> Result<(Settings, usize), Why> {
+    let options = options(words)?;
     let mut found = Settings::default();
     // With these two PHP reads more files, and what stands in them wins over the file that a command names. Without a value they are nothing.
-    let has = |name: &str| plan.run.env.iter().any(|(have, value)| have == name && !value.is_empty());
-    match options.file {
+    let without = |names: &[&'static str]| names.iter().find(|name| plan.run.env.iter().any(|(have, value)| have == **name && !value.is_empty())).map_or(Ok(()), |name| Err(Why::Variable(*name)));
+    match &options.file {
         File::Ignored => {}
-        File::Usual if has("PHPRC") || has("PHP_INI_SCAN_DIR") => return None,
-        File::Usual => {}
-        File::At(_) if has("PHP_INI_SCAN_DIR") => return None,
-        File::At(guest) | File::OnlyAt(guest) => {
-            // The path is one of the guest: the folder of the version is mounted somewhere in it.
-            let guest = Path::new(&plan.run.workdir).join(guest);
-            let inside = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Tree)).find_map(|mount| guest.strip_prefix(&mount.guest).ok())?;
-            if inside.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
-                return None;
-            }
-            let path = plan.tree.join(inside);
-            if !fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_INI) {
-                return None;
-            }
-            found = read_settings(&String::from_utf8_lossy(&fs::read(&path).ok()?));
+        File::Usual => without(&["PHPRC", "PHP_INI_SCAN_DIR"])?,
+        File::At(path) => {
+            without(&["PHP_INI_SCAN_DIR"])?;
+            found = settings_file(path, plan).ok_or_else(|| Why::File(path.clone()))?;
         }
+        File::OnlyAt(path) => found = settings_file(path, plan).ok_or_else(|| Why::File(path.clone()))?,
+    }
+    if found.session_path == Value::Empty {
+        // The word of the runner wins over the file, and not over an empty word of the command.
+        found.session_path = Value::Unsaid;
     }
     for (name, value) in &options.settings {
-        found.take(name, value);
-        if name.trim() == "session.save_path" && found.session_path.is_none() {
-            // An empty word of the command wins over the one of the runner: the sessions stay where each process has its own.
-            found.session_path = Some(String::new());
-        }
+        found.take(name, Value::in_a_command(value));
     }
     found.runs = options.runs;
-    Some((found, options.end))
+    Ok((found, options.end))
+}
+
+/// Reads a settings file of the version. The path is one of the guest: the folder of the version is mounted somewhere in it.
+fn settings_file(path: &str, plan: &Plan) -> Option<Settings> {
+    let guest = Path::new(&plan.run.workdir).join(path);
+    let inside = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Tree)).find_map(|mount| guest.strip_prefix(&mount.guest).ok())?;
+    if inside.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let file = plan.tree.join(inside);
+    if !fs::metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_INI) {
+        return None;
+    }
+    Some(read_settings(&String::from_utf8_lossy(&fs::read(&file).ok()?)))
 }
 
 /// The settings file that a command names.
@@ -419,11 +545,11 @@ impl Options {
 
 /// Reads the words as PHP does: the first one that is no option is the script, and the ones after it are for the script. The error is the word
 /// that is not known here, or that has no value.
-pub(crate) fn options(words: &[String]) -> Result<Options, String> {
+pub(crate) fn options(words: &[String]) -> Result<Options, Why> {
     let mut found = Options { end: 1, ..Options::default() };
     while let Some(word) = words.get(found.end).filter(|word| word.len() > 1 && word.starts_with('-') && *word != "--") {
         found.end += 1;
-        let unknown = || word.clone();
+        let unknown = || Why::Word(word.clone());
         // The option that takes a value, and what stands beside it in this word.
         let (letter, beside) = if let Some(long) = word.strip_prefix("--") {
             let (name, value) = long.split_once('=').unwrap_or((long, ""));
@@ -481,19 +607,9 @@ fn read_settings(text: &str) -> Settings {
     let special = |line: &str| line.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("[path") || start.eq_ignore_ascii_case("[host"));
     for line in text.lines().take_while(|line| !special(line)) {
         let Some((name, value)) = line.split_once('=').filter(|(name, _)| !name.contains(';')) else { continue };
-        found.take(name, without_remark(value.trim()));
+        found.take(name, Value::in_a_file(value));
     }
     found
-}
-
-/// The value without the remark behind it. A `;` between quotes begins none. What is made of more than one text between quotes stays as it is, with
-/// its quotes, so nobody takes a part of it for the whole.
-fn without_remark(value: &str) -> &str {
-    let Some(rest) = value.strip_prefix('"') else { return value.split(';').next().unwrap_or_default() };
-    match rest.split_once('"') {
-        Some((text, behind)) if !text.ends_with('\\') && (behind.trim().is_empty() || behind.trim_start().starts_with(';')) => text,
-        Some(_) | None => value,
-    }
 }
 
 /// The words of a command of this version, with the settings that make PHP read the start file, and with the router of the runner where the app
@@ -504,28 +620,30 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
     if words.first().is_none_or(|word| word != "php") || !secrets_dir.join(PREPEND_FILE).is_file() {
         return words;
     }
-    let Some((found, end)) = settings(&words, plan).filter(|(found, _)| found.lets_ours_run()) else { return words };
-    let router = phprouter::place(&words, plan);
-    if router.is_none() && !has_lines(plan) {
-        // The start file of the app runs by itself here.
-        return words;
-    }
+    let Ok((found, end)) = readable(&words, plan) else { return words };
+    let router = match phprouter::place(&words, plan) {
+        Place::At(at) => Some(at),
+        Place::Unneeded if has_lines(plan) => None,
+        // PHP reads the start file of the app by itself, or nobody does: then mail() stays the one of PHP too.
+        Place::Unneeded | Place::Left => return words,
+    };
     let mut files = vec![format!("{GUEST_SECRETS}/{PREPEND_FILE}")];
     let mut own = vec![format!("auto_prepend_file={}", files[0])];
     if let Some(at) = router {
         files.push(format!("{GUEST_SECRETS}/{}", phprouter::ROUTER_FILE));
         words[at].clone_from(&files[1]);
     }
-    if let Some(first) = &found.prepend {
+    if let Value::Text(first) = &found.prepend {
         own.push(format!("{OWN_FIRST}=\"{first}\""));
     }
     match found.mail() {
-        Mail::ThroughTheDoor { without } if plan.outside.is_some() => own.extend([format!("disable_functions={without}"), format!("{OWN_MAIL}=1")]),
-        Mail::ThroughTheDoor { .. } | Mail::TakenOut | Mail::Unread => {}
+        Mail::ThroughTheDoor { without } if plan.outside.is_some() => own.extend([format!("disable_functions=\"{without}\""), format!("{OWN_MAIL}=1")]),
+        Mail::ThroughTheDoor { .. } | Mail::TakenOut => {}
     }
     // The list of the version gets these files, which hold no secret, and not the folder of the secrets.
-    if let Some(basedir) = found.basedir.filter(|dirs| !files.iter().all(|file| covers(dirs, file))) {
-        own.push(format!("open_basedir={basedir}:{}", files.join(":")));
+    match &found.basedir {
+        Value::Text(dirs) if !files.iter().all(|file| covers(dirs, file)) => own.push(format!("open_basedir=\"{dirs}:{}\"", files.join(":"))),
+        Value::Text(_) | Value::Unsaid | Value::Empty | Value::Unread => {}
     }
     // PHP takes the last word of each setting, so they stand after all others.
     words.splice(end..end, own.into_iter().flat_map(|setting| ["-d".to_string(), setting]));
@@ -559,7 +677,7 @@ pub fn cache_mb(plan: &Plan, run_dir: &Path) -> u64 {
 #[must_use]
 pub fn grow(plan: &Plan, run_dir: &Path, now: u64) -> Option<u64> {
     let next = (now * 2).min(most_cache(plan));
-    if next <= now || settings(&plan.run.command, plan).is_none_or(|(found, _)| found.named.iter().any(|name| name == CACHE_SIZE)) {
+    if next <= now || !settings(&plan.run.command, plan).is_ok_and(|(found, _)| found.named.iter().all(|name| name != CACHE_SIZE)) {
         return None;
     }
     fs::write(run_dir.join(CACHE_FILE), next.to_string()).ok()?;
@@ -578,10 +696,10 @@ pub fn tuned(mut words: Vec<String>, plan: &Plan, run_dir: &Path, serves: bool) 
     if words.first().is_none_or(|word| word != "php") {
         return words;
     }
-    let Some((found, _)) = settings(&words, plan) else { return words };
+    let Ok((found, _)) = settings(&words, plan) else { return words };
     // What the command itself says stands after these words, and PHP takes the last one.
     let mut own = Vec::new();
-    if found.basedir.as_ref().is_some_and(|dirs| covers_all(dirs, plan)) {
+    if matches!(&found.basedir, Value::Text(dirs) if covers_all(dirs, plan)) {
         own.push("open_basedir=".to_string());
     }
     let named = |name: &str| found.named.iter().any(|named| named == name);

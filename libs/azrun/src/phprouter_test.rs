@@ -3,10 +3,11 @@ mod leave_out;
 
 use std::{
     fs,
-    io::{Read as _, Write as _},
+    io::{BufRead as _, BufReader, Read as _, Write as _},
     net::{TcpListener, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -16,7 +17,12 @@ use leave_out::{leave_out, Needs};
 use super::*;
 use crate::{
     mounts,
-    phpwire::{left_out, prepend_for, tests::plan_in, with_prepend},
+    outside::{DoorLink, Hosts},
+    phpwire::{
+        left_out, prepend_for,
+        tests::{link, plan_in, with_mail},
+        with_prepend,
+    },
     testkit::Scratch,
 };
 
@@ -48,9 +54,9 @@ fn the_router_is_the_first_word_that_is_no_option() {
         ("php -r echo;", Router::Absent),
         ("php -x a.php", Router::Absent),
         ("php", Router::Absent),
-        ("php -S 127.0.0.1:1 -t", Router::Unread("-t".to_string())),
-        ("php -x --server=127.0.0.1:1 r.php", Router::Unread("-x".to_string())),
-        ("php -S 127.0.0.1:1 ${ROUTER}", Router::Unread("${ROUTER}".to_string())),
+        ("php -S 127.0.0.1:1 -t", Router::Unread(Why::Word("-t".to_string()))),
+        ("php -x --server=127.0.0.1:1 r.php", Router::Unread(Why::Word("-x".to_string()))),
+        ("php -S 127.0.0.1:1 ${ROUTER}", Router::Unread(Why::Router("${ROUTER}".to_string()))),
     ] {
         assert_eq!(read(&words(line), "/work"), router, "{line}");
     }
@@ -67,7 +73,7 @@ fn an_app_with_a_start_file_of_its_own_has_it_before_its_router() {
     assert!(router.ends_with("\nrequire '/run/secrets/azl-prepend.php';\nreturn require '/app/public/azrun-router.php';\n"), "{router}");
     // Its list of folders gets the two files and not the secrets beside them.
     let line = |command: &str| with_prepend(words(command), &plan, &secrets).join(" ");
-    let ours = "-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/azrun-start.php\" -d open_basedir=/app:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php";
+    let ours = "-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/azrun-start.php\" -d open_basedir=\"/app:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php\"";
     assert_eq!(line(SERVER), format!("php -c /app/azrun.ini -S 127.0.0.1:1 -t /app/public {ours} /run/secrets/azl-router.php"));
     // PHP reads the start file of a job by itself, so its command stays.
     for other in ["php -c /app/azrun.ini cron.php", "php cron.php", "php -d auto_prepend_file=/app/job.php cron.php", "php -c /etc/php.ini cron.php", "tool cron.php"] {
@@ -93,19 +99,24 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     let relative = "auto_prepend_file = start.php\n";
     for (ini, command, why, said) in [
         (PACKAGED, "php -c /app/azrun.ini -S 127.0.0.1:1 --what /app r.php", Why::Word("--what".to_string()), "\"--what\""),
-        (PACKAGED, "php -c /etc/php.ini -S 127.0.0.1:1 r.php", Why::Settings, "settings of PHP"),
+        (PACKAGED, "php -c /etc/php.ini -S 127.0.0.1:1 r.php", Why::File("/etc/php.ini".to_string()), "\"/etc/php.ini\""),
         (relative, SERVER, Why::Relative("start.php".to_string()), "\"start.php\""),
     ] {
         let plan = app(scratch.path(), ini, command);
         assert!(why.text().contains(said), "{}", why.text());
-        assert_eq!(left_out(&plan), [why.text()], "{command}");
+        assert_eq!(left_out(&plan), [format!("{}: the app runs without its start file (auto_prepend_file) at the addresses that its router answers", why.text())], "{command}");
         assert_eq!((front(&plan), router_for(&plan), prepend_for(&plan)), (Front::Missing(why), None, None), "{command}");
     }
-    // An app that also misses its mail or its database for this reason hears it in one line.
-    let mut plan = plan_in(scratch.path(), Processes::One, "");
-    assert_eq!(front(&plan), Front::Stands { path: "/app/router.php".to_string(), word: "/app/router.php".to_string() });
-    plan.run.command = words("php -c /etc/php.ini -S 127.0.0.1:1 r.php");
-    assert_eq!((front(&plan), left_out(&plan).len()), (Front::Missing(Why::Settings), 1));
+    // An app that also misses its mail for this reason hears it in one line, and mail() is not taken out of PHP where nothing stands in for it.
+    let mut plan = with_mail(scratch.path(), relative);
+    plan.run.command = words(SERVER);
+    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
+    assert_eq!(with_prepend(words(SERVER), &plan, &secrets), words(SERVER));
+    let said = left_out(&plan);
+    assert!(said.len() == 1 && said[0].contains("write it from / on: the app runs without mail(), its start file"), "{said:?}");
+    // A job of the same app has no router: PHP finds its start file by itself, and so does the one of the runner.
+    let job = with_prepend(words("php -c /app/azrun.ini job.php"), &plan, &secrets).join(" ");
+    assert!(job.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail\" -d azl.mail=1 job.php"), "{job}");
 }
 
 struct Server {
@@ -124,13 +135,13 @@ impl Drop for Server {
 impl Server {
     /// Starts these words, which have `PORT` where the port stands. A port that is free now can be taken by another test before PHP has it: then
     /// PHP ends at once, and the next one is tried.
-    fn start(words: &[String]) -> Server {
-        (0..10).find_map(|_| Server::on_a_port(words)).expect("php -S gets no port")
+    fn start(words: &[String], env: &[(&str, &str)]) -> Server {
+        (0..10).find_map(|_| Server::on_a_port(words, env)).expect("php -S gets no port")
     }
 
-    fn on_a_port(words: &[String]) -> Option<Server> {
+    fn on_a_port(words: &[String], env: &[(&str, &str)]) -> Option<Server> {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let child = Command::new(&words[0]).args(words[1..].iter().map(|word| word.replace("PORT", &port.to_string()))).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("php starts");
+        let child = Command::new(&words[0]).args(words[1..].iter().map(|word| word.replace("PORT", &port.to_string()))).envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("php starts");
         let mut server = Server { child, port };
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -147,9 +158,14 @@ impl Server {
 
     /// The status line and the body of the answer.
     fn get(&self, path: &str) -> (String, String) {
+        self.ask(path, "")
+    }
+
+    /// With more lines for the head, each with its end.
+    fn ask(&self, path: &str, head: &str) -> (String, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: site.test\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: site.test\r\n{head}Connection: close\r\n\r\n").as_bytes()).unwrap();
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).unwrap();
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -158,39 +174,66 @@ impl Server {
     }
 }
 
+/// The files of an app and of the runner. The folders of the guest are the ones of this machine here.
+struct Here {
+    tree: PathBuf,
+    secrets: PathBuf,
+}
+
+impl Here {
+    fn new(run: &Path, plan: &Plan) -> Here {
+        let here = Here { tree: plan.tree.clone(), secrets: mounts::write_secrets(run, plan).unwrap() };
+        for name in [PREPEND_FILE, ROUTER_FILE] {
+            let file = here.secrets.join(name);
+            let text = here.text(&fs::read_to_string(&file).unwrap());
+            fs::remove_file(&file).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        here
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.replace("/run/secrets", "SECRETS").replace("/app", &self.tree.display().to_string()).replace("SECRETS", &self.secrets.display().to_string())
+    }
+
+    fn words(&self, words: &[String]) -> Vec<String> {
+        words.iter().map(|word| self.text(word)).collect()
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        let file = self.tree.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+}
+
+fn has_php() -> bool {
+    let has = Command::new("php").arg("-v").output().is_ok();
+    if !has {
+        leave_out(Needs::Php, "php does not start");
+    }
+    has
+}
+
 /// With a real PHP, whichever is here: the start file runs once at each address that PHP answers, and the app sees all else as before.
 #[test]
 fn every_address_has_the_start_file_once_and_the_app_sees_nothing_else() {
-    if Command::new("php").arg("-v").output().is_err() {
-        leave_out(Needs::Php, "php does not start");
+    if !has_php() {
         return;
     }
     let scratch = Scratch::new("router-php");
     let mut plan = app(scratch.path(), "", "php -n -d open_basedir=/app -d auto_prepend_file=/app/start.php -S 127.0.0.1:PORT -t /app/public /app/public/router.php");
-    let tree = plan.tree.clone();
-    let put = |name: &str, text: &str| {
-        let file = tree.join(name);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, text).unwrap();
-    };
+    let here = Here::new(&scratch.path().join("run"), &plan);
     // A file with a function in it: read twice for one request, PHP would stop with "cannot redeclare".
-    put("start.php", "<?php\nfunction from_start(): string { return 'started'; }\n$times = ($times ?? 0) + 1;\n");
-    put("public/note.txt", "a file\n");
-    put("public/router.php", "<?php\n$top = 'global';\n$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);\nif ($path === '/gone/') { http_response_code(404); echo 'gone'; return true; }\nif (is_file(__DIR__ . $path)) { return false; }\nrequire 'page.php';\n");
-    put("public/page.php", "<?php\nfunction top(): string { global $top; return (string) $top; }\n$server = array_intersect_key($_SERVER, array_flip(['SCRIPT_FILENAME', 'SCRIPT_NAME', 'PHP_SELF', 'PATH_INFO', 'QUERY_STRING', 'DOCUMENT_ROOT']));\necho json_encode([$server, __DIR__, getcwd(), top(), $_GET]), '|', function_exists('from_start') ? from_start() . $times : 'no start file';\n");
-    // The folders of the guest are the ones of this machine here.
-    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
-    let here = |text: &str| text.replace("/run/secrets", "SECRETS").replace("/app", &tree.display().to_string()).replace("SECRETS", &secrets.display().to_string());
-    for name in [PREPEND_FILE, ROUTER_FILE] {
-        let text = here(&fs::read_to_string(secrets.join(name)).unwrap());
-        fs::remove_file(secrets.join(name)).unwrap();
-        fs::write(secrets.join(name), text).unwrap();
-    }
-    let ours: Vec<String> = with_prepend(plan.run.command.clone(), &plan, &secrets).iter().map(|word| here(word)).collect();
+    here.put("start.php", "<?php\nfunction from_start(): string { return 'started'; }\n$times = ($times ?? 0) + 1;\n");
+    here.put("public/note.txt", "a file\n");
+    here.put("public/router.php", "<?php\n$top = 'global';\n$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);\nif ($path === '/gone/') { http_response_code(404); echo 'gone'; return true; }\nif (is_file(__DIR__ . $path)) { return false; }\nrequire 'page.php';\n");
+    here.put("public/page.php", "<?php\nfunction top(): string { global $top; return (string) $top; }\n$server = array_intersect_key($_SERVER, array_flip(['SCRIPT_FILENAME', 'SCRIPT_NAME', 'PHP_SELF', 'PATH_INFO', 'QUERY_STRING', 'DOCUMENT_ROOT']));\necho json_encode([$server, __DIR__, getcwd(), top(), $_GET]), '|', function_exists('from_start') ? from_start() . $times : 'no start file';\n");
+    let ours = here.words(&with_prepend(plan.run.command.clone(), &plan, &here.secrets));
     assert!(ours.last().unwrap().ends_with(ROUTER_FILE), "{ours:?}");
-    let with = Server::start(&ours);
+    let with = Server::start(&ours, &[]);
     plan.run.command.drain(4..6);
-    let without = Server::start(&plan.run.command.iter().map(|word| here(word)).collect::<Vec<_>>());
+    let without = Server::start(&here.words(&plan.run.command), &[]);
     for (path, status, runs) in [("/2026/12/a-post/?x=1", "200", true), ("/page.php?x=1", "200", true), ("/note.txt", "200", false), ("/gone/", "404", false)] {
         let (before, now) = (without.get(path), with.get(path));
         assert!(before.0.contains(status), "{path}: {before:?}");
@@ -200,5 +243,56 @@ fn every_address_has_the_start_file_once_and_the_app_sees_nothing_else() {
         } else {
             assert_eq!(now, before, "{path}");
         }
+    }
+}
+
+/// Takes one mail, whatever it is, and gives back what it was told.
+fn one_mail(door: &TcpListener) -> Vec<String> {
+    let (mut stream, _) = door.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+    let mut told: Vec<String> = Vec::new();
+    stream.write_all(b"220 test\r\n").unwrap();
+    while told.last().is_none_or(|line| line != ".") {
+        let line = lines.next().unwrap().unwrap();
+        let is_text = told.iter().any(|line| line == "DATA");
+        let answer = if is_text && line != "." { "" } else if line == "DATA" { "354 go on\r\n" } else { "250 yes\r\n" };
+        stream.write_all(answer.as_bytes()).unwrap();
+        told.push(line);
+    }
+    told
+}
+
+/// With a real PHP: an address that only the router of the app answers has the mail, the proxy and the name of its request, as a file has them.
+#[test]
+fn a_readable_address_has_the_mail_the_proxy_and_the_name_of_its_request() {
+    if !has_php() {
+        return;
+    }
+    let scratch = Scratch::new("router-mail");
+    let mut plan = with_mail(scratch.path(), "");
+    plan.relay = Some(link());
+    let door = DoorLink { socket: PathBuf::from("/x/hosts.sock"), user: "v1".to_string(), password: "the-other-password".to_string(), port: Some(20_011) };
+    plan.outside.as_mut().unwrap().hosts = Some(Hosts { door, names: vec!["api.example.net".to_string()] });
+    // The router stands after the end of the options.
+    plan.run.command = words("php -n -d auto_prepend_file=/app/start.php -S 127.0.0.1:PORT -t /app/public -- /app/public/router.php");
+    let here = Here::new(&scratch.path().join("run"), &plan);
+    here.put("start.php", "<?php\n$asked = basename($_SERVER['SCRIPT_FILENAME']);\n");
+    here.put("public/router.php", "<?php\nif (is_file(__DIR__ . parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH))) { return false; }\nrequire 'page.php';\n");
+    here.put("public/page.php", "<?php\n$proxy = stream_context_get_options(stream_context_get_default())['http']['proxy'] ?? 'no proxy';\n$sent = isset($_GET['mail']) ? (mail('Ada <a@example.net>', 'Hello', \"a\\n.b\") ? 'sent' : 'not sent') : 'no mail';\necho json_encode([$asked, getenv('DB_USER'), $proxy, $sent], JSON_UNESCAPED_SLASHES);\n");
+    let mails = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = mails.local_addr().unwrap().port().to_string();
+    let env = [("DB_USER", "azl"), ("HTTPS_PROXY", "http://v1:the-other-password@127.0.0.1:20011"), ("SMTP_PORT", port.as_str()), ("SMTP_USER", "v1"), ("SMTP_PASSWORD", "password-of-the-door")];
+    let server = Server::start(&here.words(&with_prepend(plan.run.command.clone(), &plan, &here.secrets)), &env);
+    let mail_server = thread::spawn(move || [one_mail(&mails), one_mail(&mails)]);
+    let name = "0123456789abcdef0123";
+    for (path, file) in [("/contact/", "router.php"), ("/page.php", "page.php")] {
+        let answer = |user: &str, sent: &str| format!("[\"{file}\",\"{user}\",\"tcp://127.0.0.1:20011\",\"{sent}\"]");
+        assert_eq!(server.ask(&format!("{path}?mail"), &format!("X-Azproxy-Ahead: {name}\r\n")).1, answer(&format!("azl.{name}"), "sent"), "{path}");
+        // The next request in the same process has not the name of the one before.
+        assert_eq!(server.get(path).1, answer("azl", "no mail"), "{path}");
+    }
+    for told in mail_server.join().unwrap() {
+        assert!(["AUTH PLAIN AHYxAHBhc3N3b3JkLW9mLXRoZS1kb29y", "RCPT TO:<a@example.net>", "To: Ada <a@example.net>", "Subject: Hello", "a", "..b"].iter().all(|line| told.iter().any(|said| said == line)), "{told:?}");
     }
 }
