@@ -30,5 +30,5 @@ fn only_the_words_of_an_answer_count_and_everything_else_is_none() {
         assert_eq!(read(Ok((word.to_string(), body))), Asked::Said(said));
     }
     assert_eq!(read(Ok(("unknown".to_string(), b"x".to_vec()))), Asked::NoAnswer);
-    assert_eq!(read(Err(io::ErrorKind::TimedOut.into())), Asked::NoAnswer);
+    assert_eq!(read(Err(Failed::NoAnswer(azlin_mesh::fault::Fault::Late))), Asked::NoAnswer);
 }

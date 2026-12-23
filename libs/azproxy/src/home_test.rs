@@ -3,7 +3,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 fn record() -> ProxyRecord {
-    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
+    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)), version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
 }
 
 #[test]
