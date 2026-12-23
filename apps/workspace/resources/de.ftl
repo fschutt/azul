@@ -3422,25 +3422,25 @@ azworkspace-kept-delete-other-scope = Ein Geheimnis desselben Namens in einem an
 azworkspace-kept-delete-go = Geheimnis löschen
 
 # Netze, die Programme auf einem Server, das Netz der Runner.
-azworkspace-networks-kind-pages = Pages-Netz
+azworkspace-networks-kind-pages = Pages-Netzwerk
 azworkspace-networks-kind-runners = Runner
-azworkspace-networks-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Netze ändern.
-azworkspace-networks-name-empty = Einen Namen für das Netz eingeben.
+azworkspace-networks-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Netzwerke ändern.
+azworkspace-networks-name-empty = Einen Namen für das Netzwerk eingeben.
 azworkspace-networks-name-invalid = Ein Netzname hat höchstens { $max } Buchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche und beginnt nicht mit einem Punkt oder Bindestrich.
-azworkspace-networks-exists = Ein Netz namens { $name } gibt es schon.
-azworkspace-networks-limit = Es kann höchstens { $max } Netze geben.
-azworkspace-networks-unknown = Netz nicht gefunden
+azworkspace-networks-exists = Ein Netzwerk namens { $name } gibt es schon.
+azworkspace-networks-limit = Es kann höchstens { $max } Netzwerke geben.
+azworkspace-networks-unknown = Netzwerk nicht gefunden
 azworkspace-networks-in-use = { $count ->
-    [one] Das Netz liefert noch eine Seite aus. Zuerst die Seite verschieben.
-   *[other] Das Netz liefert noch { $count } Seiten aus. Zuerst diese verschieben.
+    [one] Das Netzwerk liefert noch eine Seite aus. Zuerst die Seite verschieben.
+   *[other] Das Netzwerk liefert noch { $count } Seiten aus. Zuerst diese verschieben.
 }
-azworkspace-networks-limit-members = Ein Netz nimmt höchstens { $max } Server auf.
+azworkspace-networks-limit-members = Ein Netzwerk nimmt höchstens { $max } Server auf.
 azworkspace-networks-member-needs-program = { $program } ist auf diesem Server noch nicht installiert. Zuerst installieren.
 azworkspace-pages-limit-networks = Eine Seite kann höchstens { $max } Netzwerke nutzen.
 azworkspace-pages-network-needs-proxy = Nur eine Seite auf eigenen Servern kann ein Netzwerk nutzen.
-azworkspace-pages-vm-from-network = Die Server dieser Seite ergeben sich aus ihren Netzen. Stattdessen die Netze ändern.
+azworkspace-pages-vm-from-network = Die Server dieser Seite ergeben sich aus ihren Netzwerken. Stattdessen die Netzwerke ändern.
 azworkspace-pages-rollout-needs-proxy = Nur eine Seite auf eigenen Servern hat Versionen zum Ausrollen.
-azworkspace-pages-rollout-needs-network = Die Seite zuerst in ein Netz mit einem Server legen.
+azworkspace-pages-rollout-needs-network = Die Seite zuerst in ein Netzwerk mit einem Server legen.
 azworkspace-pages-rollout-percent = Geben Sie 1 bis 100 Prozent der Besucher an.
 azworkspace-pages-rollout-no-live = Noch ist keine Version aktiv. Die erste auf 100 Prozent ausrollen.
 azworkspace-pages-rollout-same = Diese Version ist schon die aktive.
@@ -4687,7 +4687,7 @@ azworkspace-times-slower-was = vorher { $before }, jetzt { $now }, auf { $machin
 azworkspace-times-machines = Maschinen
 
 # Datenbanken: Erweitert
-azworkspace-advdb-nothing = Diese Site hat noch keine Datenbank.
+azworkspace-advdb-nothing = Diese Seite hat noch keine Datenbank.
 azworkspace-advdb-unknown = Noch keine Antwort der Server.
 azworkspace-advdb-running = Eine Änderung dieser Datenbank läuft.
 azworkspace-advdb-several-networks = Diese Seite ist in mehreren Netzwerken. Stellen Sie ihre Datenbank mit azproxy in jedem davon ein.
@@ -5239,7 +5239,7 @@ azworkspace-ci-step-count = { $count ->
 azworkspace-ci-start-push-label = Push
 azworkspace-ci-start-pull-request-label = Pull Request
 azworkspace-ci-start-schedule-label = Zeitplan
-azworkspace-ci-start-by-hand-label = Von Hand
+azworkspace-ci-start-by-hand-label = Manueller Start
 azworkspace-ci-start-called-label = Anderer Workflow
 azworkspace-ci-checking-label = Jobs werden geprüft …
 azworkspace-ci-check-failed = Die Jobs konnten nicht geprüft werden: { $why }
@@ -5273,7 +5273,7 @@ azworkspace-ci-why-not-read = { $name } wurde nicht gelesen
 azworkspace-ci-why-packages = braucht die Pakete { $names }
 azworkspace-ci-why-secret = braucht das Geheimnis { $name }
 azworkspace-ci-why-context = braucht { $name } von GitHub
-azworkspace-ci-why-network = { $name } braucht das Netz
+azworkspace-ci-why-network = { $name } braucht das Netzwerk
 azworkspace-ci-why-closed = { $name } greift auf { $hosts } zu
 azworkspace-ci-why-artifact = braucht das Artefakt { $name }
 azworkspace-ci-why-output = braucht { $name } aus einem anderen Job
