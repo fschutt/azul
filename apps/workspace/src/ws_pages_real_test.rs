@@ -16,7 +16,7 @@ use azul_storage::{
 };
 use azworkspace_core::{
     connect::NO_OWNER_KEY,
-    networks::{Learned, MemberChange, NetworkKind, NetworkSync},
+    networks::{self, Learned, MemberChange, NetworkKind, NetworkSync, NotYet},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, PageTrouble, SitePlan, Smaller},
@@ -91,6 +91,7 @@ fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     let made = pages.sync_network(&sync("main", &["web1"]), &joined("web1")).expect("made").delivery;
     // no server answers here: the network is made in the home, and each one is named that has not got the new list
     assert_eq!((made.done, made.missed, members()), (names(&[]), names(&["web1"]), names(&["web1"])));
+    assert_eq!((pages.sent("main"), pages.sent("never-made")), (Ok(networks::Sent::NotYet(NotYet::Other)), Ok(networks::Sent::Yes)));
     // the window does not show web1 and web2, which another computer put in: they stay, and the window is told
     pages.sync_network(&sync("main", &["web1", "web2"]), &joined("web2")).expect("added");
     let changed = pages.sync_network(&sync("main", &["web3"]), &joined("web3")).expect("added");

@@ -230,7 +230,13 @@ fn a_network_is_made_and_its_machines_are_read_back() {
     let synced = fake.sync_network(&edge, &MemberChange::Left("proxy-1".to_string())).expect("taken out");
     assert_eq!((names(&synced.delivery).0, synced.learned), (vec!["proxy-3"], Learned::default()));
     fake.set_health("proxy-3", Health::Down);
-    assert_eq!(fake.sync_network(&edge, &MemberChange::Made), Err(PagesError::Unreachable));
+    // nobody hears of a change now: it waits, and proxy-3 is still in
+    let shown = NetworkSync { members: Vec::new(), ..edge.clone() };
+    let synced = fake.sync_network(&shown, &MemberChange::Left("proxy-3".to_string())).expect("it waits");
+    assert_eq!((names(&synced.delivery).0, synced.learned, fake.sent("edge")), (Vec::new(), Learned { joined: vec!["proxy-3".to_string()], left: Vec::new() }, Ok(Sent::NotYet(NotYet::Other))));
+    fake.set_health("proxy-3", Health::Up);
+    let synced = fake.sync_network(&shown, &MemberChange::Left("proxy-3".to_string())).expect("taken out");
+    assert_eq!((synced.learned, fake.sent("edge")), (Learned::default(), Ok(Sent::Yes)));
 }
 
 #[test]

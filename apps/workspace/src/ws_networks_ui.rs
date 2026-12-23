@@ -12,8 +12,9 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     admin_model::Workspace,
+    checks::Level,
     installs::Program,
-    networks::{NetworkKind, NetworkRow, NetworkSync, NETWORK_NAME_MAX},
+    networks::{Network, NetworkKind, NetworkRow, NetworkSync, NETWORK_NAME_MAX},
 };
 
 use crate::{
@@ -21,6 +22,7 @@ use crate::{
     ws::Field,
     ws_actions::Act,
     ws_cli,
+    ws_fleet::FleetAct,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, PICKED},
     ws_look::{self, button, card, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, pressable, primary},
@@ -86,6 +88,14 @@ pub(crate) fn page(st: &NetworksUi, model: &Workspace, f: &Facts<'_>, kind: Opti
     frame_page(&format!("workspace-page-networks-{}", kind_slug(kind)), children)
 }
 
+/// The row of a change that no server knows of, with the button that sends it again. `None`: there is none.
+pub(crate) fn unsent(network: &Network, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Option<Dom> {
+    let words = network.sent.words()?;
+    let again = change(model, f, app, "azworkspace-try-again", &format!("{id}-again"), Act::Fleet(FleetAct::Publish(network.id.clone())));
+    let cells = vec![dot(Level::Warn), pieces::block("flex-grow: 1; font-size: 14px; min-width: 120px;", pieces::text(ws_look::say(&words))), controls(vec![again])];
+    Some(pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap; min-width: 0px;", cells).with_id(id))
+}
+
 /// The open network: its servers, the pages it serves, and what can be done with it.
 pub(crate) fn network_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Dom {
     let Some(row) = model.network_rows().into_iter().find(|r| r.id == id) else {
@@ -94,8 +104,9 @@ pub(crate) fn network_card(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &
     let mut rows = vec![
         pieces::block("font-weight: bold; font-size: 18px;", pieces::text(row.name.as_str())),
         muted(&ws_look::say(&row.kind.label())),
-        heading(&t("azworkspace-networks-servers")),
     ];
+    rows.extend(model.network(id).and_then(|network| unsent(network, model, f, app, "workspace-network-unsent")));
+    rows.push(heading(&t("azworkspace-networks-servers")));
     if row.members.is_empty() {
         rows.push(muted(&t("azworkspace-networks-no-servers")).with_id("workspace-network-no-servers"));
     }

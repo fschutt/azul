@@ -704,9 +704,13 @@ const fn repairs_server(fix: Fix) -> bool {
     matches!(fix, Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)
 }
 
-/// Whether pressing the line `id` starts a repair of a server. The others open the page of the line.
+/// Whether pressing the line `id` changes something on servers. The others open the page of the line.
 pub(crate) fn repairs(ws: &Ws, id: &str) -> bool {
-    ws.lines().iter().any(|line| line.id == id && matches!(line.place, crate::ws_lines::Place::Server(_)) && line.fix.is_some_and(repairs_server))
+    ws.lines().iter().filter(|line| line.id == id).any(|line| match (&line.place, line.fix) {
+        (crate::ws_lines::Place::Server(_), Some(fix)) => repairs_server(fix),
+        (crate::ws_lines::Place::Network(_), Some(fix)) => fix == Fix::SendAgain,
+        _ => false,
+    })
 }
 
 /// Opens what a line is about. A fix the app can run is started; one only the server's company can
@@ -748,6 +752,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         }
         crate::ws_lines::Place::Runners => ws.open_section(Section::Runners),
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
+        crate::ws_lines::Place::Network(id) => crate::ws_host_fleet::reduce(ws, crate::ws_fleet::FleetAct::Publish(id.clone()), out),
         crate::ws_lines::Place::People => ws.open_section(Section::People),
     }
 }

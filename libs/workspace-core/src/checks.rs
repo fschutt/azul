@@ -35,6 +35,8 @@ pub enum Fix {
     InstallAgain,
     /// The server does not know the key: the person signs in once with the password, and the key is put there.
     AddKey,
+    /// The last change of a network is sent to its servers again.
+    SendAgain,
 }
 
 /// One row of the list.
