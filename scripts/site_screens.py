@@ -108,7 +108,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "documents", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
 APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
 # The name of a binary of a package: `bin` of an app.
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
@@ -300,6 +300,8 @@ def load(path=SCENES):
             if scene.get("mode", look.get("mode")) not in ("light", "dark"):
                 errors.append("%s: mode is light or dark" % at)
             spec = platforms.get(platform, {})
+            if not isinstance(scene.get("documents", False), bool):
+                errors.append("%s: documents is true or false" % at)
             if "env" in scene and not (isinstance(scene["env"], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in scene["env"].items())):
                 errors.append("%s: env is a table of strings" % at)
             if scene.get("preset", "off") not in PRESETS:
@@ -747,6 +749,7 @@ def cmd_scenarios(m, out, only=None, dump=None):
             "data_switch": data_switch(app["package"]),
             "data": scene.get("data"),
             "env": scene.get("env", {}),
+            "documents": scene.get("documents", False),
         })
     (out / "plan.json").write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     print("%d scenarios in %s" % (len(plan), out))
@@ -835,11 +838,24 @@ def data_slot_name():
     return "Azlin" if index == 0 else "Azlin%d" % (index + 1)
 
 
+DOCUMENTS_LOCK = threading.Lock()
+
+
 @contextlib.contextmanager
-def data_folder():
+def data_folder(documents=False):
     """A fresh, empty data folder for one scene. It is a folder of the system's temporary place unless SITE_SCREENS_DATA_PARENT
-    names the parent of the folders that a picture may show."""
+    names the parent of the folders that a picture may show. A scene with `documents = true` then has ~/Documents/Azlin, one scene
+    at a time. A folder of that name that is there already belongs to a person: the run stops and leaves it alone."""
     parent = os.environ.get(DATA_PARENT_ENV)
+    if parent and documents:
+        with DOCUMENTS_LOCK:
+            folder = pathlib.Path.home() / "Documents" / "Azlin"
+            folder.mkdir(parents=True)
+            try:
+                yield str(folder)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+        return
     if not parent:
         with tempfile.TemporaryDirectory(prefix="Azlin-") as data:
             yield data
@@ -889,7 +905,7 @@ def run_once(item, bins, out, shots):
     env = scene_env(item, out, folder)
     started = time.monotonic()
     # An app may show its data folder in the status bar (AzTasks does), so the name is a plain one.
-    with data_folder() as data:
+    with data_folder(item.get("documents", False)) as data:
         if item.get("data"):
             # the content the scene starts from: files in the layout the app keeps its data in
             shutil.copytree(ROOT / item["data"], data, dirs_exist_ok=True)
