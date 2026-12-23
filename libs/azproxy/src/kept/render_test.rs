@@ -19,4 +19,5 @@ fn the_request_of_the_renderer_is_one_of_nobody() {
 fn a_page_is_packed_harder_when_nobody_waits() {
     assert_eq!((Haste::Visitor.quality(1_000), Haste::Nobody.quality(1_000), Haste::Deploy.quality(1_000)), (5, 9, 11));
     assert_eq!(Haste::Deploy.quality(4 << 20), 9);
+    assert_eq!((Haste::Visitor.quality_again(1_000), Haste::Nobody.quality_again(1_000), Haste::Nobody.quality_again(4 << 20)), (5, 11, 9), "a page that stays the same is packed as well as it can be");
 }
