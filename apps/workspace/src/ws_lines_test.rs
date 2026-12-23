@@ -159,3 +159,18 @@ fn the_status_of_the_mail_is_explained_by_the_worst_line_about_the_mail_and_neve
     assert!(!only_updates.is_empty());
     assert!(worst_for_mail(&only_updates).is_none());
 }
+
+/// Nobody looked at the server yet, and the Overview said "Everything is fine".
+#[test]
+fn a_server_nobody_looked_at_is_not_fine() {
+    let mut ws = sample();
+    assert_eq!(oldest_look(&ws), Some(1_800_000_000));
+    ws.domains[0].checked_at = 1_700_000_000;
+    assert_eq!(oldest_look(&ws), Some(1_700_000_000), "the oldest one");
+    ws.servers[0].checked_at = 0;
+    let found = lines(&ws, 0);
+    assert_eq!(found.iter().map(|line| (line.id.clone(), line.level)).collect::<Vec<_>>(), [(format!("server:{}:not-looked", ws.servers[0].id), Level::Warn)]);
+    // a mail server that is not set up yet says that, and only that
+    ws.servers[0].install = azworkspace_core::admin_model::Install::default();
+    assert_eq!(lines(&ws, 0).iter().filter(|line| line.id.starts_with("server:")).count(), 1);
+}

@@ -471,6 +471,14 @@ fn note_saved(ws: &mut Ws, saved: Outcome<()>) {
     }
 }
 
+/// The person closed the sheet, or went on to another domain, while the work ran: what did not go well is told all the same.
+fn note_apart(ws: &mut Ws, went: Outcome<()>) {
+    if let Err(why) = went {
+        ws.log(now(), why.clone());
+        ws.notice = Some(why);
+    }
+}
+
 fn job_of(ws: &Ws, build: impl FnOnce(Box<MoveSession>, Services, std::path::PathBuf) -> Job) -> Option<WsJob> {
     let session = ws.mover.session.clone()?;
     Some(WsJob::Move(Box::new(build(Box::new(session), ws.services.clone(), ws.dir.clone()))))
@@ -522,6 +530,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Started { domain, session, scan, review, dnssec, saved } => {
             if ws.mover.domain != domain || ws.mover.phase != Phase::Starting {
+                note_apart(ws, saved);
                 return next;
             }
             ws.mover.key_kept = true;
@@ -537,6 +546,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::KeyKept { domain, result } => {
             if ws.mover.domain != domain {
+                note_apart(ws, result);
                 return next;
             }
             match result {
@@ -549,6 +559,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Pasted { session, file, review, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Review {
+                note_apart(ws, saved);
                 return next;
             }
             keep(ws, *session);
@@ -564,6 +575,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Copied { session, result, review, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Copying {
+                note_apart(ws, result.map(|_| ()).and(saved));
                 return next;
             }
             keep(ws, *session);
@@ -587,6 +599,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Looked { session, wait, saved } => {
             if ws.mover.domain != session.domain || !matches!(ws.mover.phase, Phase::Waiting) {
+                note_apart(ws, saved);
                 return next;
             }
             let verify = session.step == CoreStep::Verify;
@@ -602,6 +615,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         Answer::Verified { session, result, saved } => {
             if ws.mover.domain != session.domain || ws.mover.phase != Phase::Verify {
+                note_apart(ws, saved);
                 return next;
             }
             let done = session.step == CoreStep::Done;
@@ -623,10 +637,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         Answer::Kept { domain, saved } => {
             if ws.mover.domain == domain {
                 note_saved(ws, saved);
+            } else {
+                note_apart(ws, saved);
             }
         }
         Answer::Failed { domain, why, phase } => {
             if ws.mover.domain != domain {
+                note_apart(ws, Err(why));
                 return next;
             }
             ws.mover.problem = Some(why);

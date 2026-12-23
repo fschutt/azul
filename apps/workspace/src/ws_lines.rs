@@ -76,9 +76,31 @@ pub(crate) fn fix_label(fix: Fix) -> Option<&'static str> {
     }
 }
 
+/// Whether nobody looked at `server` yet: nothing is known of it, so nothing is fine.
+pub(crate) fn never_looked(server: &Server) -> bool {
+    server.checked_at == 0 && server.checks.is_empty()
+}
+
+/// The oldest of the last looks at the servers and the names: what the Overview says is as old as that. `None`: nobody looked at anything.
+pub(crate) fn oldest_look(workspace: &Workspace) -> Option<u64> {
+    let servers = workspace.servers.iter().map(|server| server.checked_at);
+    let domains = workspace.domains.iter().map(|domain| domain.checked_at);
+    servers.chain(domains).filter(|at| *at > 0).min()
+}
+
 fn server_lines(server: &Server, out: &mut Vec<Line>) {
     let place = Place::Server(server.id.clone());
     let mail = server.roles.contains(&ServerRole::Mail);
+    if (!mail || server.install.finished()) && never_looked(server) {
+        out.push(Line {
+            id: format!("server:{}:not-looked", server.id),
+            level: Level::Warn,
+            source: server.name.clone(),
+            words: Words::new("azworkspace-server-not-looked"),
+            fix: None,
+            place: place.clone(),
+        });
+    }
     if mail && !server.install.finished() {
         let failed = server.install.steps.iter().find_map(|(_, status)| match status {
             StepStatus::Failed(words) => Some(words.clone()),

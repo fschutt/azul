@@ -1404,10 +1404,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     for notice in &outgoing {
         crate::ws_notify::post(&mut info, notice);
     }
-    for url in next.open_urls {
-        if let Ok(parsed) = azul::url::Url::parse(url.as_str()).into_result() {
-            let _opened = parsed.open();
-        }
+    for url in &next.open_urls {
+        crate::ws_actions::open_url(&app, url);
     }
     for text in &next.copy {
         crate::ws_look::copy_text(&mut info, text);

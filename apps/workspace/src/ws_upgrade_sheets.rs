@@ -335,13 +335,24 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, server: &str, full: &UpgradeCard) -> D
     } else if up.pending.iter().any(|id| id == server) {
         rows.push(line_row(&format!("workspace-upgrade-card-pending-{server}"), Level::Warn, "", &t("azworkspace-upgrade-card-pending"), Vec::new()));
         rows.push(controls(vec![primary(app, "azworkspace-upgrade-card-look", &format!("workspace-upgrade-open-{server}"), act(UpAct::Open(server.to_string())))]));
-    } else if full.state == UpgradeState::Available {
-        let newest = full.newest.as_ref().map(|newest| newest.tag.clone()).unwrap_or_default();
-        rows.push(plain(&t_args("azworkspace-upgrade-card-available", &[("newest", Arg::from(newest.as_str()))])));
-        rows.push(controls(vec![primary(app, "azworkspace-upgrade-card-open", &format!("workspace-upgrade-open-{server}"), act(UpAct::Open(server.to_string())))]));
     } else {
-        rows.push(muted(&t("azworkspace-upgrade-card-none")));
-        rows.push(controls(vec![button(app, "azworkspace-upgrade-card-look", &format!("workspace-upgrade-open-{server}"), act(UpAct::Open(server.to_string())))]));
+        let id = format!("workspace-upgrade-open-{server}");
+        let open = act(UpAct::Open(server.to_string()));
+        match full.state {
+            UpgradeState::Available => {
+                let newest = full.newest.as_ref().map(|newest| newest.tag.clone()).unwrap_or_default();
+                rows.push(plain(&t_args("azworkspace-upgrade-card-available", &[("newest", Arg::from(newest.as_str()))])));
+                rows.push(controls(vec![primary(app, "azworkspace-upgrade-card-open", &id, open)]));
+            }
+            UpgradeState::Current | UpgradeState::Ahead => {
+                rows.push(muted(&t("azworkspace-upgrade-card-none")));
+                rows.push(controls(vec![button(app, "azworkspace-upgrade-card-look", &id, open)]));
+            }
+            UpgradeState::Unknown => {
+                rows.push(plain(&t("azworkspace-upgrade-card-unknown")));
+                rows.push(controls(vec![button(app, "azworkspace-upgrade-card-look", &id, open)]));
+            }
+        }
     }
     ws_look::card(&format!("workspace-upgrade-card-{server}"), rows)
 }
