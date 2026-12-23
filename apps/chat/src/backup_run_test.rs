@@ -4,7 +4,7 @@ use azul_chat_core::{
     record::Record,
     space::{Space, SpaceKind},
 };
-use azul_room_core::{entry::Entry, identity::Identity};
+use azul_room_core::{crypto::Identity, entry::Entry};
 use azul_storage::testing::TempDir;
 
 use super::*;
