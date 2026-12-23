@@ -859,9 +859,9 @@ fn a_pool_list_carries_the_host_of_a_signer_and_refuses_a_host_name_that_is_no_n
     let text = pool_list_text_with_hosts(3, 5, &[(a.verify_keys(), Some("vps1".to_string())), (b.verify_keys(), None)]).unwrap();
     assert_eq!(text.lines().filter(|l| l.contains(" host vps1")).count(), 1);
     let pool = parse_pool_list_text(text.as_bytes(), 0).unwrap();
-    assert_eq!(pool.hosts.get(&a.key_id()).map(String::as_str), Some("vps1"));
-    assert_eq!(pool.hosts.get(&b.key_id()), None);
-    assert_eq!((pool.groups(), pool.agreeing_hosts([a.key_id(), b.key_id()].iter().map(String::as_str))), (2, 1));
+    assert_eq!(pool.hosts.get(a.key_id()).map(String::as_str), Some("vps1"));
+    assert_eq!(pool.hosts.get(b.key_id()), None);
+    assert_eq!((pool.groups(), pool.agreeing_hosts([a.key_id(), b.key_id()])), (2, 1));
     let plain = pool_list_text(3, 5, &[a.verify_keys()]).unwrap();
     assert!(!plain.contains(" host "));
     for bad in ["", "a b", "vps\u{e9}", &"x".repeat(MOST_HOST_BYTES + 1)] {

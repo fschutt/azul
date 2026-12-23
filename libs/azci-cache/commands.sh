@@ -112,15 +112,15 @@ case "$step" in
     mkdir -p "$POOL_DIR"
     if [ "${SIGNED:-}" != 1 ]; then
       need SERIAL
-      # all the keys are the owner's: one of them is enough, and the signed list says so. The file is called after the host of its key
+      # each key file is called after the host of its key. QUORUM=1: one signer is enough, for a list whose keys are all the owner's
       set --
       for key in "$POOL_DIR"/key-*.hex; do host="${key##*/key-}"; set -- "$@" --host "${host%.hex}" "$key"; done
-      "$AZCI" cache pool-list text --serial "$SERIAL" --quorum 1 "$@" > "$POOL_DIR/pool-list"
+      "$AZCI" cache pool-list text --serial "$SERIAL" ${QUORUM:+--quorum "$QUORUM"} "$@" > "$POOL_DIR/pool-list"
       echo "now the release key signs $POOL_DIR/pool-list (the signature goes to $POOL_DIR/pool-list.sig); run this step again with SIGNED=1"
     else
       need URL TOKEN
       "$AZCI" cache pool-list verify "$POOL_DIR/pool-list" "$POOL_DIR/pool-list.sig"
-      remote set-pool-list "$POOL_DIR/pool-list" --quorum 1 "$@"
+      remote set-pool-list "$POOL_DIR/pool-list" ${QUORUM:+--quorum "$QUORUM"} "$@"
     fi
     ;;
   fill)
