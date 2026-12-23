@@ -192,6 +192,64 @@ pub fn left_of_json(value: &Value) -> Result<Vec<Left>, String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// what of this machine was used up
+
+/// What was used up when azci or the kernel ended a command. The numbers are megabytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Full {
+    /// The memory that the step may have.
+    Memory(u64),
+    /// The memory that all steps of azci on this machine have together. The step itself was below its own limit.
+    MemoryTogether(u64),
+    /// The memory of the machine, and azci does not know who took it.
+    MemoryOfMachine,
+    /// The disk of the store.
+    Disk,
+}
+
+impl Full {
+    /// Its name with the number, for a line of a file.
+    pub fn tag(self) -> String {
+        match self {
+            Full::Memory(mb) => format!("memory {mb}"),
+            Full::MemoryTogether(mb) => format!("memory-together {mb}"),
+            Full::MemoryOfMachine => "memory-of-machine".to_string(),
+            Full::Disk => "disk".to_string(),
+        }
+    }
+
+    pub fn of_tag(tag: &str) -> Option<Full> {
+        match tag.split_once(' ') {
+            Some(("memory", mb)) => mb.parse().ok().map(Full::Memory),
+            Some(("memory-together", mb)) => mb.parse().ok().map(Full::MemoryTogether),
+            None if tag == Full::MemoryOfMachine.tag() => Some(Full::MemoryOfMachine),
+            None if tag == Full::Disk.tag() => Some(Full::Disk),
+            Some(_) | None => None,
+        }
+    }
+
+    /// The end of a step that this ended.
+    pub fn end(self) -> StepEnd {
+        match self {
+            Full::Memory(_) => StepEnd::OutOfMemory,
+            Full::MemoryTogether(_) => StepEnd::OutOfMemoryTogether,
+            Full::MemoryOfMachine => StepEnd::OutOfMemoryOfMachine,
+            Full::Disk => StepEnd::DiskFull,
+        }
+    }
+
+    /// The reason of the step.
+    pub fn text(self) -> String {
+        match self {
+            Full::Memory(mb) => format!("it used more than {} of memory and was ended", crate::job_memory::shown(mb)),
+            Full::MemoryTogether(mb) => format!("the steps of this machine together used up its memory ({} for all of them), and this one was ended", crate::job_memory::shown(mb)),
+            Full::MemoryOfMachine => "the memory of this machine was used up, and the kernel ended the step".to_string(),
+            Full::Disk => "the disk of this machine is full, and the step was ended".to_string(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // a step
 
 /// How a step ended.
@@ -205,6 +263,15 @@ pub enum StepEnd {
     NoResult,
     /// Its own limit of time ended it.
     TimedOut,
+    /// It used more memory than a step may have ([`Full::Memory`]). `continue-on-error` does not let that pass, and neither the next three: the step
+    /// did not end by itself.
+    OutOfMemory,
+    /// All steps of this machine together used up their memory ([`Full::MemoryTogether`]).
+    OutOfMemoryTogether,
+    /// The kernel ended it, and the memory of the machine was used up ([`Full::MemoryOfMachine`]).
+    OutOfMemoryOfMachine,
+    /// The disk of the machine was full ([`Full::Disk`]).
+    DiskFull,
     /// The `timeout-minutes` of the job ended it, or were over before it began.
     JobTimedOut,
     Cancelled,
@@ -225,12 +292,16 @@ pub enum StepEnd {
 
 impl StepEnd {
     /// Every end without a cause.
-    const PLAIN: [StepEnd; 14] = [
+    const PLAIN: [StepEnd; 18] = [
         StepEnd::Passed,
         StepEnd::Failed,
         StepEnd::LetPass,
         StepEnd::NoResult,
         StepEnd::TimedOut,
+        StepEnd::OutOfMemory,
+        StepEnd::OutOfMemoryTogether,
+        StepEnd::OutOfMemoryOfMachine,
+        StepEnd::DiskFull,
         StepEnd::JobTimedOut,
         StepEnd::Cancelled,
         StepEnd::Assumed,
@@ -253,6 +324,10 @@ impl StepEnd {
             StepEnd::LetPass => "failed, let pass",
             StepEnd::NoResult => "no result",
             StepEnd::TimedOut => "timed out",
+            StepEnd::OutOfMemory => "out of memory",
+            StepEnd::OutOfMemoryTogether => "out of memory together",
+            StepEnd::OutOfMemoryOfMachine => "machine out of memory",
+            StepEnd::DiskFull => "disk full",
             StepEnd::JobTimedOut => "job timed out",
             StepEnd::Cancelled => "cancelled",
             StepEnd::Assumed => "assumed",
@@ -282,7 +357,17 @@ impl StepEnd {
     /// Whether a program of the step ran.
     pub fn has_run(self) -> bool {
         match self {
-            StepEnd::Passed | StepEnd::Failed | StepEnd::LetPass | StepEnd::NoResult | StepEnd::TimedOut | StepEnd::JobTimedOut | StepEnd::Cancelled => true,
+            StepEnd::Passed
+            | StepEnd::Failed
+            | StepEnd::LetPass
+            | StepEnd::NoResult
+            | StepEnd::TimedOut
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull
+            | StepEnd::JobTimedOut
+            | StepEnd::Cancelled => true,
             StepEnd::Assumed | StepEnd::Provided | StepEnd::Collected | StepEnd::Skipped | StepEnd::Held | StepEnd::NotReached | StepEnd::LeftOut(_) | StepEnd::CouldNotRun => false,
         }
     }
@@ -290,7 +375,15 @@ impl StepEnd {
     /// Whether the steps after it see a failure, unless `continue-on-error` lets it pass.
     pub fn is_failure(self) -> bool {
         match self {
-            StepEnd::Failed | StepEnd::NoResult | StepEnd::TimedOut | StepEnd::JobTimedOut | StepEnd::Cancelled => true,
+            StepEnd::Failed
+            | StepEnd::NoResult
+            | StepEnd::TimedOut
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull
+            | StepEnd::JobTimedOut
+            | StepEnd::Cancelled => true,
             StepEnd::Passed
             | StepEnd::LetPass
             | StepEnd::Assumed
@@ -311,6 +404,10 @@ impl StepEnd {
             StepEnd::Passed
             | StepEnd::LetPass
             | StepEnd::NoResult
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull
             | StepEnd::JobTimedOut
             | StepEnd::Cancelled
             | StepEnd::Assumed
@@ -327,7 +424,17 @@ impl StepEnd {
     /// Whether it stands in the list of what keeps the job from passing here.
     pub fn is_a_blocker(self) -> bool {
         match self {
-            StepEnd::Failed | StepEnd::LetPass | StepEnd::NoResult | StepEnd::TimedOut | StepEnd::JobTimedOut | StepEnd::Cancelled | StepEnd::CouldNotRun => true,
+            StepEnd::Failed
+            | StepEnd::LetPass
+            | StepEnd::NoResult
+            | StepEnd::TimedOut
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull
+            | StepEnd::JobTimedOut
+            | StepEnd::Cancelled
+            | StepEnd::CouldNotRun => true,
             // what is held or not reached follows from another step, and what is left out has a list of its own
             StepEnd::Passed
             | StepEnd::Assumed
@@ -344,7 +451,14 @@ impl StepEnd {
     pub fn outcome(self) -> Option<Outcome> {
         match self {
             StepEnd::Passed | StepEnd::Assumed | StepEnd::Provided | StepEnd::Collected => Some(Outcome::Success),
-            StepEnd::Failed | StepEnd::LetPass | StepEnd::NoResult | StepEnd::TimedOut => Some(Outcome::Failure),
+            StepEnd::Failed
+            | StepEnd::LetPass
+            | StepEnd::NoResult
+            | StepEnd::TimedOut
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull => Some(Outcome::Failure),
             StepEnd::JobTimedOut | StepEnd::Cancelled => Some(Outcome::Cancelled),
             StepEnd::Skipped | StepEnd::Held => Some(Outcome::Skipped),
             StepEnd::NotReached | StepEnd::LeftOut(_) | StepEnd::CouldNotRun => None,
@@ -354,7 +468,13 @@ impl StepEnd {
     pub fn standing(self) -> Standing {
         match self {
             StepEnd::Passed | StepEnd::Assumed | StepEnd::Provided | StepEnd::Collected => Standing::Passed,
-            StepEnd::Failed | StepEnd::LetPass | StepEnd::NoResult => Standing::Failed,
+            StepEnd::Failed
+            | StepEnd::LetPass
+            | StepEnd::NoResult
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull => Standing::Failed,
             StepEnd::TimedOut | StepEnd::JobTimedOut => Standing::TimedOut,
             StepEnd::Cancelled => Standing::Cancelled,
             StepEnd::Skipped | StepEnd::Held => Standing::Skipped,
@@ -367,7 +487,13 @@ impl StepEnd {
     pub fn part(self, left: impl FnOnce(Cause) -> Left) -> Part {
         match self {
             StepEnd::Passed | StepEnd::LetPass | StepEnd::Assumed | StepEnd::Provided | StepEnd::Collected => Part::Passed,
-            StepEnd::Failed | StepEnd::NoResult | StepEnd::TimedOut => Part::Failed,
+            StepEnd::Failed
+            | StepEnd::NoResult
+            | StepEnd::TimedOut
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull => Part::Failed,
             StepEnd::JobTimedOut => Part::TimedOut,
             StepEnd::Cancelled => Part::Cancelled,
             // the step that failed stands in the list itself, and it can be one that `continue-on-error` lets pass
@@ -668,7 +794,7 @@ pub fn of_job(exit: Option<i32>, report: &Value) -> Judged {
     };
     let why = match &verdict {
         Verdict::Passed { .. } | Verdict::Partly(_) | Verdict::Cancelled => String::new(),
-        Verdict::Failed => first_step(report, |end| matches!(end, StepEnd::Failed | StepEnd::NoResult | StepEnd::TimedOut)).unwrap_or_else(|| "a step failed".to_string()),
+        Verdict::Failed => first_step(report, |end| end.part(|cause| Left { number: None, step: String::new(), cause, what: String::new(), agreed: Agreed::No }) == Part::Failed).unwrap_or_else(|| "a step failed".to_string()),
         Verdict::TimedOut => first_step(report, |end| end == StepEnd::JobTimedOut).unwrap_or_else(|| "the time of the job was over".to_string()),
         Verdict::NotRun => first_step(report, |end| end == StepEnd::CouldNotRun).unwrap_or_else(|| "none of its steps could run here".to_string()),
         Verdict::Lost => "nobody knows how its steps ended".to_string(),
@@ -983,4 +1109,4 @@ impl Standing {
 
 #[cfg(test)]
 #[path = "end_test.rs"]
-mod tests;
+pub(crate) mod tests;

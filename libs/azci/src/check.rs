@@ -2265,7 +2265,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
             text.push_str(&format!("\n{}\n", lines.join("\n")));
         }
         text.extend(report.wasm_line().map(|line| format!("\n{line}")));
-        if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)) {
+        if let Some(line) = crate::job::Store::default_root().ok().and_then(|root| crate::own_lane::room_line(&root)).filter(|_| !options.json) {
             crate::say(&line);
         }
         if let Some(line) = third_party_line(&report, third_party) {
@@ -2299,6 +2299,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     }
     if let Some(library) = &library {
         apt_say(options.json, &library.summary());
+    }
+    if !options.json && crate::cgroup::Source::of_linux().is_none() {
+        crate::say(crate::cgroup::WITHOUT);
     }
     if !options.json && !lacking_all.is_empty() {
         let mut rows: Vec<(&String, &(usize, String))> = lacking_all.iter().collect();

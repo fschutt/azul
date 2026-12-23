@@ -111,7 +111,22 @@ impl StepLine {
     fn event_word(&self) -> Option<&'static str> {
         match self.end {
             Some(StepEnd::Passed) => Some("done"),
-            Some(end @ (StepEnd::Failed | StepEnd::LetPass | StepEnd::NoResult | StepEnd::TimedOut | StepEnd::JobTimedOut | StepEnd::Cancelled | StepEnd::Held | StepEnd::LeftOut(_) | StepEnd::CouldNotRun)) => Some(end.word()),
+            Some(
+                end @ (StepEnd::Failed
+                | StepEnd::LetPass
+                | StepEnd::NoResult
+                | StepEnd::TimedOut
+                | StepEnd::OutOfMemory
+                | StepEnd::OutOfMemoryTogether
+                | StepEnd::OutOfMemoryOfMachine
+                | StepEnd::DiskFull
+                | StepEnd::JobTimedOut
+                | StepEnd::Cancelled
+                | StepEnd::Held
+                | StepEnd::NotReached
+                | StepEnd::LeftOut(_)
+                | StepEnd::CouldNotRun),
+            ) => Some(end.word()),
             Some(StepEnd::Assumed | StepEnd::Provided | StepEnd::Collected | StepEnd::Skipped) => None,
             None => Some("ended in a way that this azci does not know"),
         }
@@ -670,7 +685,7 @@ pub fn render(id: Code, event: &Event, json: bool) -> String {
         Event::Step { number, word, ms, label } => format!("{id} step {number} {word} {}: {}", seconds(*ms), label_of(label)),
         Event::Failed { status, exit, step, what } => {
             let code = match (status, exit) {
-                (Status::Lost, _) => "lost".to_string(),
+                (Status::Lost, _) => Status::Lost.name().to_string(),
                 (_, Some(code)) => format!("exit {code}"),
                 (_, None) => "no exit code".to_string(),
             };

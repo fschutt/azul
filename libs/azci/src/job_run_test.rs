@@ -959,19 +959,47 @@ fn a_step_that_a_signal_or_the_limit_ended_names_it_in_its_reason() {
     }
 }
 
+fn ran_to(exit: Option<i32>, stopped: Option<Stop>) -> Ran {
+    Ran { exit, stopped, ms: 1, tail: Vec::new(), log: None, said: said::Said::default() }
+}
+
 #[test]
 fn the_end_of_a_guest_step_is_told_by_the_limit_the_signal_or_the_loss_of_the_job() {
-    let told = |status, exit, signal, limited| guest_stop(status, exit, signal, limited, 600);
-    assert_eq!(told(Status::Cancelled, None, None, true).as_deref(), Some("the step limit of 600 s ended it"));
-    assert_eq!(told(Status::Cancelled, None, None, false).as_deref(), Some("a request to cancel ended it"));
-    assert_eq!(told(Status::Lost, None, None, false).as_deref(), Some("the heartbeat of the job stopped for 15 s"));
-    assert_eq!(told(Status::Failed, None, Some(9), false).as_deref(), Some("signal 9 SIGKILL ended it"));
-    assert_eq!(told(Status::Failed, None, None, false).as_deref(), Some("the step ended and its exit code is unknown"));
+    let told = |status, exit, signal, limited| guest_stop(&State { exit, signal, ..State::new(status) }, exit, limited, 600);
+    assert_eq!(told(Status::Cancelled, None, None, true), Some(Stop::Limit(600)));
+    assert_eq!(told(Status::Cancelled, None, None, false), Some(Stop::Cancelled));
+    assert_eq!(told(Status::Lost, None, None, false), Some(Stop::Silent));
+    assert_eq!(told(Status::Failed, None, Some(9), false), Some(Stop::Signal(9)));
+    assert_eq!(told(Status::Failed, None, None, false), Some(Stop::Unknown));
     assert_eq!(told(Status::Failed, Some(2), None, false), None);
     assert_eq!(told(Status::Passed, Some(0), None, false), None);
-    assert_eq!(end_text(Some(124), Some("the step limit of 5 s ended it")), "the step limit of 5 s ended it (exit 124)");
-    assert_eq!(end_text(None, Some("signal 9 SIGKILL ended it")), "signal 9 SIGKILL ended it");
-    assert_eq!(end_text(Some(3), None), "exit 3");
+    let text = |exit, stopped| ran_to(exit, stopped).end_text();
+    assert_eq!(text(Some(124), Some(Stop::Limit(5))), "the step limit of 5 s ended it (exit 124)");
+    assert_eq!(text(None, Some(Stop::Signal(9))), "signal 9 SIGKILL ended it");
+    assert_eq!(text(None, Some(Stop::Silent)), "the heartbeat of the job stopped for 15 s");
+    assert_eq!(text(Some(3), None), "exit 3");
+}
+
+#[test]
+fn a_step_that_the_machine_had_no_room_for_ends_with_that_reason_and_never_with_an_exit_code() {
+    for (full, end, words) in [
+        (Full::Memory(4096), StepEnd::OutOfMemory, "it used more than 4 GB of memory"),
+        (Full::MemoryTogether(13926), StepEnd::OutOfMemoryTogether, "the steps of this machine together used up its memory"),
+        (Full::MemoryOfMachine, StepEnd::OutOfMemoryOfMachine, "the memory of this machine was used up"),
+        (Full::Disk, StepEnd::DiskFull, "the disk of this machine is full"),
+    ] {
+        // the state goes through its file, as it does between the supervisor and the job
+        let state = State::parse(&State { full: Some(full), ..State::new(Status::Failed) }.to_text()).unwrap();
+        let stopped = guest_stop(&state, None, false, 600);
+        assert_eq!(stopped, Some(Stop::Full(full)));
+        let ran = ran_to(None, stopped);
+        assert!(ran.end_text().starts_with(words) && !ran.end_text().contains("exit"), "{}", ran.end_text());
+        assert!(state.describe().contains(words), "{}", state.describe());
+        for says_nothing in [false, true] {
+            assert_eq!(ran.end_of_failure(says_nothing), end);
+        }
+        assert!(!end.may_be_let_pass(), "continue-on-error does not let {end:?} pass");
+    }
 }
 
 #[test]

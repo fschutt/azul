@@ -5,7 +5,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -17,7 +17,8 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    artifact_guard, compiled,
+    artifact_guard, cgroup, compiled,
+    end::Full,
     engine::Runtime,
     github, guest_ca,
     clock::now_ms,
@@ -568,7 +569,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let via = crate::door_guest::take(&job.work());
     // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
     if crate::native_linux::is_step(&job.spec().command) {
-        (state.status, state.exit, state.signal) = supervise_native(store, job, &hidden, channel.as_ref());
+        let ended = supervise_native(store, job, &hidden, channel.as_ref());
+        (state.status, state.exit, state.signal, state.full) = (ended.status, ended.exit, ended.signal, ended.full);
         return end_job(job, before, state, stream);
     }
     // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
@@ -588,6 +590,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         job_memory::limit_mb(asked, std::env::var(job_memory::MACHINE_VARIABLE).ok().as_deref(), crate::plan::memory_mb())
     };
     let limit_mb = memory.as_ref().ok().copied().flatten();
+    // the folder of the step in the cgroups of this machine, which the engine enters before it starts
+    let mut group: Option<cgroup::Group> = None;
     let child = engine.and_then(|engine| {
         memory?;
         let mut spec = job.spec();
@@ -647,36 +651,51 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         if let Some(via) = &via {
             crate::door_guest::lead(&mut args, via);
         }
-        let mut command = engine.command(&args);
-        if let Some(via) = &via {
-            let (name, word) = crate::door_guest::word(via);
-            command.env(name, word);
-        }
-        let errors = if spec.trace {
-            command
-                .env("RUST_LOG", crate::speculate::TRACE_FILTER)
-                .env("NO_COLOR", "1");
-            fs::File::create(job.trace_path())
-        } else {
-            log.try_clone()
-        };
+        let errors = if spec.trace { fs::File::create(job.trace_path()) } else { log.try_clone() };
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         // the tag of this run, in the environment of the engine only: the guest gets its variables as --env words
         let tagged = host_panic::Watch::new()?;
-        tagged.give(&mut command);
         watch = Some(tagged.clone());
-        crate::system::ends_with_us(&mut command);
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
         // which looks for the host panic of this run. The trace of a step can be gigabytes: its relay stops at a cap.
         let plain = hidden.is_empty() && !of_a_workflow && !spec.trace;
-        let out = if plain { Stdio::from(log.try_clone().map_err(|e| e.to_string())?) } else { Stdio::piped() };
-        let mut child = command
-            .stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() })
-            .stdout(out)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(failed)?;
+        let start = |group: Option<&cgroup::Group>| -> std::io::Result<Child> {
+            let mut command = engine.command(&args);
+            if let Some(via) = &via {
+                let (name, word) = crate::door_guest::word(via);
+                command.env(name, word);
+            }
+            if spec.trace {
+                command.env("RUST_LOG", crate::speculate::TRACE_FILTER).env("NO_COLOR", "1");
+            }
+            tagged.give(&mut command);
+            crate::system::ends_with_us(&mut command);
+            if let Some(group) = group {
+                group.enter(&mut command)?;
+            }
+            let out = if plain { Stdio::from(log.try_clone()?) } else { Stdio::piped() };
+            command.stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(out).stderr(Stdio::piped()).spawn()
+        };
+        let mut child = match cgroup::Source::of_linux().map(|source| cgroup::make_with(&source, &job.code.text(), limit_mb.map_or(cgroup::Memory::NoLimit, cgroup::Memory::Megabytes))) {
+            None => start(None).map_err(failed)?,
+            Some(Err(why)) => {
+                eprintln!("azci: {}: {why}", cgroup::DIAGNOSTIC);
+                start(None).map_err(failed)?
+            }
+            Some(Ok(made)) => match start(Some(&made)) {
+                Ok(child) => {
+                    made.lines().iter().for_each(|line| eprintln!("{line}"));
+                    group = Some(made);
+                    child
+                }
+                Err(e) => {
+                    eprintln!("azci: {}: the engine could not start inside {}: {e}; it runs on the node's own limits", cgroup::DIAGNOSTIC, made.dir.display());
+                    made.end().notes.iter().for_each(|note| eprintln!("{note}"));
+                    start(None).map_err(failed)?
+                }
+            },
+        };
         let cap = spec.trace.then_some((crate::speculate::most_trace_bytes(), crate::speculate::TRACE_CUT));
         if let Some(out) = child.stdout.take() {
             relays.push(secrets::relay(out, log, blanks.clone(), None, None));
@@ -691,7 +710,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         }
         Ok(child)
     });
-    let mut over = None;
+    let mut full = None;
     (state.status, state.exit) = match child {
         Err(why) => {
             eprintln!("AzCI: {why}");
@@ -709,6 +728,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                     eprintln!("AzCI: {why}");
                     let _ = child.kill();
                     let _ = child.wait();
+                    full = Some(Full::Disk);
                     break (Status::Failed, None);
                 }
                 if job.cancel_requested() {
@@ -721,8 +741,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                     if job_memory::used_mb(child.id()) > limit {
                         let _ = child.kill();
                         let _ = child.wait();
-                        over = Some(limit);
-                        break (Status::Failed, Some(137));
+                        full = Some(Full::Memory(limit));
+                        break (Status::Failed, None);
                     }
                 }
                 match child.try_wait() {
@@ -749,8 +769,17 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     for relay in relays {
         let _ = relay.join();
     }
-    if let Some(limit) = over {
-        eprintln!("{}", job_memory::sentence(limit));
+    let group = group.map(cgroup::Group::end);
+    for note in group.iter().flat_map(|end| &end.notes) {
+        eprintln!("{note}");
+    }
+    let full = full.or(group.and_then(|end| end.full)).filter(|_| state.status != Status::Cancelled);
+    if let Some(full) = full {
+        if full != Full::Disk {
+            eprintln!("{}", job_memory::line(full));
+        }
+        // the engine can have ended with any code, also with 0 when the kernel ended another process of the step
+        (state.status, state.exit, state.signal, state.full) = (Status::Failed, None, None, Some(full));
     }
     let panic = watch.as_ref().and_then(host_panic::Watch::found);
     if let Some(reason) = &panic {
@@ -769,7 +798,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
 
 /// A native step: the program of the node's list runs in place of Wasmer. The ring gets `Start` with the name of the program, `End` and
 /// `Exit` as a step in Wasmer does, so the report shows the wall time and the exit of the step.
-fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option<&Channel>) -> (Status, Option<i32>, Option<i32>) {
+fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option<&Channel>) -> crate::native_linux::Done {
     let program = crate::native_linux::Step::parse(&job.spec().command).map(|step| step.program).unwrap_or_default();
     if let Some(channel) = channel {
         channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: metrics::program_name(&program, hidden) });
@@ -777,7 +806,7 @@ fn supervise_native(store: &Store, job: &Job, hidden: &[String], channel: Option
     let ended = crate::native_linux::supervise(store, job, hidden);
     if let Some(channel) = channel {
         channel.event(Kind::End, 0);
-        channel.event(Kind::Exit, ended.1.map_or(-1, i64::from));
+        channel.event(Kind::Exit, ended.exit.map_or(-1, i64::from));
     }
     ended
 }

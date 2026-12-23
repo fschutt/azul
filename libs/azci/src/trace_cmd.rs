@@ -646,7 +646,7 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     runner::warm_up(store, &*crate::engine::select_for(like.engine, &like.tools, wasmer, store)?, &like)?;
     let work = stepwise::Workspace::new(store, &checkout, &like, "trace record")?;
     let records = record_steps(store, &work, &steps, &like, overhead)?;
-    work.finish(records.iter().all(|s| s.passed));
+    work.finish(if records.iter().all(|s| s.passed) { Status::Passed } else { Status::Failed });
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let path = out.join(FILE);
     let text = serde_json::to_string(&record_json(&records)).map_err(|e| e.to_string())?;

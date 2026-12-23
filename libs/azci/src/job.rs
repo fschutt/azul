@@ -30,7 +30,7 @@ use std::{
 
 use azul_crypto::{rng::OsRng, Rng};
 
-use crate::{end::{self, Left}, guest_ca::Trust, tool_use::Used};
+use crate::{end::{self, Full, Left}, guest_ca::Trust, tool_use::Used};
 
 /// The group sizes of a code: `abc-defg-hij`.
 pub static CODE_GROUPS: [usize; 3] = [3, 4, 3];
@@ -165,20 +165,23 @@ pub struct State {
     pub exit: Option<i32>,
     /// The number of the signal that ended the command, when one did.
     pub signal: Option<i32>,
+    /// What of this machine was used up, when that ended the command.
+    pub full: Option<Full>,
     pub started_ms: u64,
     pub ended_ms: u64,
 }
 
 impl State {
     pub fn new(status: Status) -> State {
-        State { status, exit: None, signal: None, started_ms: 0, ended_ms: 0 }
+        State { status, exit: None, signal: None, full: None, started_ms: 0, ended_ms: 0 }
     }
 
     pub fn to_text(&self) -> String {
         let exit = self.exit.map_or(String::new(), |e| e.to_string());
         let signal = self.signal.map_or(String::new(), |s| s.to_string());
+        let full = self.full.map_or(String::new(), Full::tag);
         format!(
-            "status={}\nexit={exit}\nsignal={signal}\nstarted={}\nended={}\n",
+            "status={}\nexit={exit}\nsignal={signal}\nfull={full}\nstarted={}\nended={}\n",
             self.status.name(),
             self.started_ms,
             self.ended_ms
@@ -193,6 +196,7 @@ impl State {
                 "status" => status = Status::parse(value),
                 "exit" => state.exit = value.parse().ok(),
                 "signal" => state.signal = value.parse().ok(),
+                "full" => state.full = Full::of_tag(value),
                 "started" => state.started_ms = value.parse().unwrap_or(0),
                 "ended" => state.ended_ms = value.parse().unwrap_or(0),
                 _ => {}
@@ -213,9 +217,10 @@ impl State {
 
     /// `failed (exit 2), 3.1 s`
     pub fn describe(&self) -> String {
-        let exit = match (self.status, self.exit, self.signal) {
-            (Status::Failed, Some(code), _) => format!(" (exit {code})"),
-            (Status::Failed, None, Some(signal)) => format!(" (signal {})", crate::system::signal_text(signal)),
+        let exit = match (self.status, self.full, self.exit, self.signal) {
+            (Status::Failed, Some(full), ..) => format!(" ({})", full.text()),
+            (Status::Failed, None, Some(code), _) => format!(" (exit {code})"),
+            (Status::Failed, None, None, Some(signal)) => format!(" (signal {})", crate::system::signal_text(signal)),
             _ => String::new(),
         };
         format!("{}{exit}, {}", self.status.name(), seconds(self.duration_ms()))

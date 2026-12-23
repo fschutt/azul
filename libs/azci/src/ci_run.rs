@@ -987,16 +987,16 @@ pub fn dry_json(event: &str, entries: &[Entry], slots: usize, nodes: &[&str], me
     let plan: Vec<Value> = dry_plan(entries, slots, nodes, memory, use_memory)
         .into_iter()
         .map(|step| match step {
-            DryStep::Unchanged { id, since } => json!({"kind": "unchanged", "id": id, "since": since}),
+            DryStep::Unchanged { id, since } => json!({"kind": Standing::Unchanged.word(), "id": id, "since": since}),
             DryStep::Start { number, jobs } => json!({
                 "kind": "start",
                 "number": number,
                 "jobs": jobs.iter().map(|j| json!({"id": j.id, "node": j.node, "slot": j.slot, "cache": j.cache, "always_runs": j.always_runs})).collect::<Vec<_>>(),
             }),
             DryStep::Ring => json!({"kind": "ring"}),
-            DryStep::Skipped { id, why } => json!({"kind": "skipped", "id": id, "reason": why}),
-            DryStep::LeftOut { id, cause, why } => json!({"kind": "left out", "id": id, "cause": cause.word(), "reason": why}),
-            DryStep::Blocked { id, why } => json!({"kind": "blocked", "id": id, "reason": why}),
+            DryStep::Skipped { id, why } => json!({"kind": Standing::Skipped.word(), "id": id, "reason": why}),
+            DryStep::LeftOut { id, cause, why } => json!({"kind": Standing::LeftOut.word(), "id": id, "cause": cause.word(), "reason": why}),
+            DryStep::Blocked { id, why } => json!({"kind": Standing::Blocked.word(), "id": id, "reason": why}),
         })
         .collect();
     json!({"v": 1, "dry": true, "event": event, "jobs": entries.len(), "slots": slots, "nodes": nodes, "plan": plan})

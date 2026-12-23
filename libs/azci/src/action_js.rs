@@ -169,9 +169,9 @@ pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepRep
     let missing = missing.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| crate::textfmt::cut(line, 80));
     let missing = missing.or_else(|| ran.as_ref().ok().and_then(|ran| ran.said.missing.clone()));
     match ran {
-        Ok(ran) => {
+        Ok(mut ran) => {
             report.ms = ran.ms;
-            report.tail = ran.tail;
+            report.tail = std::mem::take(&mut ran.tail);
             // what an action makes of a program that is not in the guest is no result, whatever its step lets pass
             let says_nothing = missing.is_some() || report.tail.iter().any(|line| line.contains(NO_NODE));
             if let (Some(0), Some(program)) = (ran.exit, &missing) {

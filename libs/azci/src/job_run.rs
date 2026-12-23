@@ -26,13 +26,13 @@ use serde_json::{json, Value};
 use crate::{
     docker_run,
     action_fetch, action_js, action_live, check, dircache,
-    end::{self, Agreed, Basis, Cause, Left, StepEnd, Verdict},
+    end::{self, Agreed, Basis, Cause, Full, Left, StepEnd, Verdict},
     export::{self, Unknown},
     metrics_cmd, metrics_flow,
     expr::Tri,
     follow::{self, StepLine},
     clock::seconds,
-    job::{Code, Spec, Status, Store, LOST_AFTER_MS},
+    job::{Code, Spec, State, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
     repo_steps,
     said,
@@ -577,6 +577,8 @@ pub enum Stop {
     /// The guest gave no sign of life any more.
     Silent,
     Signal(i32),
+    /// Something of this machine was used up.
+    Full(Full),
     /// It ended, and its exit code is not known.
     Unknown,
 }
@@ -588,6 +590,7 @@ impl Stop {
             Stop::Cancelled => "it was cancelled".to_string(),
             Stop::Silent => format!("the heartbeat of the job stopped for {} s", LOST_AFTER_MS / 1000),
             Stop::Signal(signal) => format!("signal {} ended it", signal_text(signal)),
+            Stop::Full(full) => full.text(),
             Stop::Unknown => "the step ended and its exit code is unknown".to_string(),
         }
     }
@@ -609,6 +612,7 @@ impl Ran {
     pub fn end_of_failure(&self, says_nothing: bool) -> StepEnd {
         match self.stopped {
             Some(Stop::Cancelled) => StepEnd::Cancelled,
+            Some(Stop::Full(full)) => full.end(),
             Some(Stop::Silent | Stop::Unknown) => StepEnd::NoResult,
             Some(Stop::Limit(_) | Stop::Signal(_)) | None if says_nothing => StepEnd::NoResult,
             Some(Stop::Limit(_)) => StepEnd::TimedOut,
@@ -689,17 +693,18 @@ pub trait Exec {
 }
 
 /// What ended a guest job when something other than the step ended it: the limit of the step, a request to cancel, the loss of the job
-/// (its heartbeat is older than `LOST_AFTER_MS`), or a signal.
-pub fn guest_stop(status: Status, exit: Option<i32>, signal: Option<i32>, limited: bool, limit_s: u64) -> Option<Stop> {
-    match status {
+/// (its heartbeat is older than `LOST_AFTER_MS`), memory or disk that was used up, or a signal.
+pub fn guest_stop(state: &State, exit: Option<i32>, limited: bool, limit_s: u64) -> Option<Stop> {
+    match state.status {
         Status::Cancelled if limited => Some(Stop::Limit(limit_s)),
         Status::Cancelled => Some(Stop::Cancelled),
         Status::Lost => Some(Stop::Silent),
         // the job of a step has no steps of its own, so it is never one that ran in part
-        Status::Failed | Status::Partly => match (exit, signal) {
-            (Some(_), _) => None,
-            (None, Some(signal)) => Some(Stop::Signal(signal)),
-            (None, None) => Some(Stop::Unknown),
+        Status::Failed | Status::Partly => match (state.full, exit, state.signal) {
+            (Some(full), ..) => Some(Stop::Full(full)),
+            (None, Some(_), _) => None,
+            (None, None, Some(signal)) => Some(Stop::Signal(signal)),
+            (None, None, None) => Some(Stop::Unknown),
         },
         Status::Passed => None,
         // it is read after its end, so nobody wrote one
@@ -790,7 +795,7 @@ impl Exec for GuestExec<'_> {
         }
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
-        let stopped = guest_stop(run.state.status, exit, run.state.signal, run.limited, limit_s);
+        let stopped = guest_stop(&run.state, exit, run.limited, limit_s);
         Ok(Ran { exit, stopped, ms: run.wall_ms, said: said::read(&run.log), tail: run.tail, log: None })
     }
 
@@ -1527,7 +1532,7 @@ impl Report {
         if !self.steps.iter().any(|step| step.end.has_run()) {
             "no"
         } else if self.steps.iter().find(is_missing).is_some() {
-            "partly"
+            end::Standing::Partly.word()
         } else {
             "yes"
         }
@@ -2185,9 +2190,9 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>,
     let ran = exec.give(&names).and_then(|()| exec.run(&format!("bash {WORK}/step.{number}.sh"), limit_s));
     let (notes, refused) = if docker.is_empty() { (Vec::new(), Vec::new()) } else { (docker_run::take_lines(&work, docker_run::NOTES), docker_run::take_lines(&work, docker_run::REFUSED)) };
     match ran {
-        Ok(ran) => {
+        Ok(mut ran) => {
             report.ms = ran.ms;
-            report.tail = ran.tail;
+            report.tail = std::mem::take(&mut ran.tail);
             // a guest has fewer programs than the machine the step was written for: a step that went on without one has no result
             let missing = if exec.place() == Place::Guest { missing_program(&work, number, &ran.said) } else { None };
             if let Some(run) = &pending {
