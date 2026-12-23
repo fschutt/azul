@@ -45,7 +45,7 @@ mod system {
     fn failure(refusal: Refusal) -> KeyringError {
         match refusal {
             Refusal::Deferred => KeyringError::Deferred,
-            Refusal::Denied => KeyringError::Denied,
+            Refusal::Denied | Refusal::NotAsked | Refusal::Closed | Refusal::WrongPassword | Refusal::LockedOut => KeyringError::Denied,
             Refusal::Unavailable => KeyringError::Unavailable,
             Refusal::Failed(why) => KeyringError::Failed(why),
         }
