@@ -191,6 +191,28 @@ pub(crate) extern "C" fn on_verify(data: RefAny, mut info: CallbackInfo) -> Upda
     Update::RefreshDom
 }
 
+/// What a button of the lines over the message field carries.
+pub(crate) struct WayClick {
+    pub app: RefAny,
+    pub room: String,
+    pub way: WayOut,
+}
+
+/// "Send again" or "Register again" over the message field: the room does it with its next request.
+pub(crate) extern "C" fn on_way_out(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some((mut app, room, way)) = data.downcast_ref::<WayClick>().map(|c| (c.app.clone(), c.room.clone(), c.way)) else {
+        return Update::DoNothing;
+    };
+    let Some(mut guard) = app.downcast_mut::<MeetState>() else {
+        return Update::DoNothing;
+    };
+    let Some(chat) = guard.chats.get_mut(&room) else {
+        return Update::DoNothing;
+    };
+    chat.take(way);
+    Update::RefreshDom
+}
+
 /// The meetings service's Retry (Settings > Meetings): it is asked again now.
 pub(crate) extern "C" fn on_retry_server(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let job = {

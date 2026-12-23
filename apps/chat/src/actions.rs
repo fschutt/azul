@@ -22,6 +22,7 @@ use azul_chat_core::{
 use azul_room_core::{
     crypto::{random_id, Invite},
     entry::{place, Attachment, Entry},
+    posting::WayOut,
 };
 
 use crate::{
@@ -109,6 +110,8 @@ pub(crate) enum Action {
     AcceptRequest,
     DeleteRequest,
     BlockRequest,
+    /// The button of a line over the message field: what was not sent goes again, or this device registers again.
+    TakeWay(WayOut),
     /// A message to a person: their conversation opens, or is made.
     WriteTo(String),
     Block(String),
@@ -428,6 +431,11 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
         Action::ToggleMute => {
             if let Some(id) = s.current.clone() {
                 mute(s, &id);
+            }
+        }
+        Action::TakeWay(way) => {
+            if let Some(room) = s.current.clone() {
+                s.net.take_way(&room, way);
             }
         }
         Action::MuteRow(id) => {

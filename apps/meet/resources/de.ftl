@@ -38,7 +38,6 @@ azmeet-share-link-title = Einladung in meinen AzMeet-Raum
 azmeet-open-busy = Eine Besprechung läuft. Zuerst verlassen, um den Link eines anderen Raums zu öffnen.
 azmeet-your-safety-code = Mein Sicherheitscode
 azmeet-compare-codes = Den eigenen Code mit dem vergleichen, den jedes Mitglied sieht, und umgekehrt. Stimmen beide überein, bestätigen Sie sie.
-azmeet-sealed-failed = { $before } vor dem Beitritt versiegelt, { $failed } mit fehlgeschlagener Prüfung.
 azmeet-members-count = Mitglieder ({ $count })
 azmeet-join-call = Anruf beitreten
 azmeet-leave-room = Raum verlassen
@@ -142,14 +141,6 @@ azmeet-room-key = { $count ->
  }
 azmeet-room-key-later = Ein Raumschlüssel entsteht mit der ersten Nachricht.
 azmeet-chat-encrypted = Ende-zu-Ende-verschlüsselt
-azmeet-chat-sealed-before = { $count ->
-    [one] { $count } frühere Nachricht vor dem Beitritt versiegelt
-   *[other] { $count } frühere Nachrichten vor dem Beitritt versiegelt
- }
-azmeet-chat-unreadable = { $count ->
-    [one] { $count } konnte nicht gelesen werden
-   *[other] { $count } konnten nicht gelesen werden
- }
 azmeet-identity-loading = wird geladen...
 azmeet-server-none-set = keiner festgelegt
 azmeet-recordings-nowhere = nirgends: Dieser Lauf speichert keine Dateien

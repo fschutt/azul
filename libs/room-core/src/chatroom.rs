@@ -27,6 +27,7 @@ use crate::delivery::{Delivery, Way};
 use crate::crypto::Plain;
 use crate::entry::{Entry, Kind};
 use crate::limits::{self, ServiceLimits};
+use crate::posting::{MessageRule, NotAccepted, NotSent, NotTaken, OwnRecord, PostEnd, Refusal, RoomLine, Sight, Standing, Tries, Unopened, WayOut};
 use crate::strong;
 
 /// How long a request may go unanswered before it is given up (ms).
@@ -508,9 +509,38 @@ pub struct ChatRecord {
     pub key_id: String,
     pub body: String,
     pub sig: String,
+    /// Not signed: the word of the device that hands it over.
+    #[serde(default, skip_serializing_if = "Handed::is_new")]
+    pub handed: Handed,
+}
+
+/// Why a device hands a record over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Handed {
+    /// It was just written, or was new to that device.
+    #[default]
+    New,
+    /// The other device lacks it ([`ChatHave`]). It may be from before that one joined: then nothing is said of it.
+    History,
+}
+
+impl Handed {
+    fn is_new(&self) -> bool {
+        match self {
+            Handed::New => true,
+            Handed::History => false,
+        }
+    }
 }
 
 impl ChatRecord {
+    /// The same record, handed over as one from before: nothing is said of it where it does not open.
+    fn as_history(mut self) -> ChatRecord {
+        self.handed = Handed::History;
+        self
+    }
+
     /// The record on the wire: the kind byte, the version byte, the JSON.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -587,6 +617,9 @@ struct SyncAnswer {
     /// from before version 3.
     #[serde(default)]
     message_texts: Vec<u8>,
+    /// By which rule the service takes messages (`key_for_members`); none for one from before the rule.
+    #[serde(default)]
+    message_rule: Option<String>,
     now: u64,
     members_rev: u64,
     #[serde(default)]
@@ -622,11 +655,30 @@ struct WireError {
 struct JoinAnswer {
     #[serde(default)]
     state: String,
+    #[serde(default)]
+    members_rev: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct Posted {
-    seq: u64,
+/// Who asked for a read of the room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// The room itself, after everything it knows.
+    Alone,
+    /// The one request for all rooms ([`ChatRoom::on_watched`]). It can be older than what the room learned meanwhile.
+    Together,
+}
+
+/// What a read said about the members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+enum ListRead {
+    Taken,
+    /// They are the ones listed here.
+    Same,
+    /// It is from before what this room knows already.
+    Overtaken,
+    /// The list was asked for and is not in the answer.
+    Missing,
 }
 
 /// The name a person without one goes by on the wire: the Worker's word, the same in every
@@ -710,6 +762,8 @@ pub struct ChatRoom {
     /// record of theirs is refused (CRYPTO.md section 7).
     departed: BTreeMap<String, u64>,
     members_rev: Option<u64>,
+    /// The highest number of a list of members read here: a lower one was overtaken on its way.
+    newest_rev: u64,
     members_read_at: Option<u64>,
     keys: BTreeMap<String, HeldKey>,
     waiting_keys: Vec<WireKey>,
@@ -730,15 +784,40 @@ pub struct ChatRoom {
     /// by `(time, id)`: what it can hand a peer that lacks them - it cannot seal another
     /// device's message itself.
     held: BTreeMap<(u64, String), ChatRecord>,
-    /// Messages and keys that failed a check (a signature, a sender, a seal).
+    /// Messages that failed a check (a signature, a sender, a seal).
     unreadable: u32,
-    /// Messages written before this device could read them (no copy of their key for it).
+    /// Keys that failed one.
+    bad_keys: u32,
+    /// The epoch of each key a member made for this device too whose copy for it does not open. A message under one is lost here, and this
+    /// device makes a new key for everybody, which ends it.
+    bad_copies: BTreeMap<String, u64>,
+    /// Messages written before this device could read them (no copy of their key for it): for the tests, no window shows it.
     before_join: u32,
     /// Their names ([`record_name`]): several members may hand the same one over, and each time a connection comes up.
     sealed_before: BTreeSet<String>,
+    /// The names of the records a member handed over as new that wait for their key.
+    on_their_way: BTreeSet<String>,
     outbox: VecDeque<Outgoing>,
     /// This device's records the service did not take, by id, until a connected device has them.
-    refused: BTreeSet<String>,
+    refused: BTreeMap<String, NotSent>,
+    /// The records of the outbox the service refused because the members had changed.
+    tries: BTreeMap<String, Tries>,
+    /// Records of the outbox that may be in the service's log already: posted without an answer, or written in an earlier run. The
+    /// service is asked with the same id before anybody gets another copy: one sealed now would open for whoever joined meanwhile.
+    maybe_there: BTreeSet<String>,
+    /// The service said that the members are others than this device knows: they are read before anything is posted.
+    list_changed: bool,
+    /// The devices the service lists as members and this app does not accept, by device.
+    not_accepted: BTreeMap<String, Refusal>,
+    own_record: OwnRecord,
+    /// Who made no key for this device, with the number of the last such message ([`OwnRecord::LeftOut`]).
+    left_out_by: BTreeMap<String, u64>,
+    /// The number of the last message of each member that this device could read.
+    readable_up_to: BTreeMap<String, u64>,
+    message_rule: MessageRule,
+    /// Up to which number the log was read when this device first saw itself among the members: what stands after it was written
+    /// for this device too.
+    member_since: Option<u64>,
     /// Whether the service no longer carries this room's messages: the peers alone do (nothing
     /// goes into the outbox any more).
     peers_only: bool,
@@ -757,8 +836,8 @@ pub struct ChatRoom {
     stored_seq: u64,
     /// The next read is the room's own, whatever the one request for all rooms says.
     read_alone: bool,
-    /// The record of the message post in flight: kept in `sealed` once the service takes it. A
-    /// post that fails is sealed again for its retry, for the members as listed then.
+    /// The record of the message post in flight: kept in `sealed` once the service takes it, and when no answer comes (it may
+    /// have taken it). A refused one is sealed again for its retry, for the members as listed then.
     posting: Option<ChatRecord>,
     /// The newest time of an unnumbered message read here: a peer's record is unread until the
     /// chat is read, as a numbered one is until `read_seq`.
@@ -821,6 +900,7 @@ impl ChatRoom {
             linked: BTreeSet::new(),
             departed: BTreeMap::new(),
             members_rev: None,
+            newest_rev: 0,
             members_read_at: None,
             keys: BTreeMap::new(),
             waiting_keys: Vec::new(),
@@ -836,12 +916,24 @@ impl ChatRoom {
             taken: BTreeSet::new(),
             held: BTreeMap::new(),
             unreadable: 0,
+            bad_keys: 0,
+            bad_copies: BTreeMap::new(),
             before_join: 0,
             sealed_before: BTreeSet::new(),
+            on_their_way: BTreeSet::new(),
             outbox: VecDeque::new(),
             peers_only: false,
             peer_out: VecDeque::new(),
-            refused: BTreeSet::new(),
+            refused: BTreeMap::new(),
+            tries: BTreeMap::new(),
+            maybe_there: BTreeSet::new(),
+            list_changed: false,
+            not_accepted: BTreeMap::new(),
+            own_record: OwnRecord::Fine,
+            left_out_by: BTreeMap::new(),
+            readable_up_to: BTreeMap::new(),
+            message_rule: MessageRule::AnyKey,
+            member_since: None,
             sealed: BTreeMap::new(),
             posting: None,
             delivery: Delivery::default(),
@@ -952,7 +1044,101 @@ impl ChatRoom {
     /// large) waits until a connected device has it, and what waited when the room was closed never left.
     #[must_use]
     pub fn is_waiting(&self, id: &str) -> bool {
-        self.refused.contains(id) || self.on_its_way().iter().any(|o| o.id == id)
+        match self.standing(id) {
+            Standing::Sent => false,
+            Standing::OnItsWay | Standing::NotSent(_) => true,
+        }
+    }
+
+    /// Where this device's record `id` stands.
+    pub fn standing(&self, id: &str) -> Standing {
+        if let Some(why) = self.refused.get(id) {
+            return Standing::NotSent(*why);
+        }
+        if !self.on_its_way().iter().any(|o| o.id == id) {
+            return Standing::Sent;
+        }
+        match self.tries.get(id).filter(|t| t.is_over()) {
+            Some(over) => Standing::NotSent(over.why().stands()),
+            None => Standing::OnItsWay,
+        }
+    }
+
+    /// What the window says over the message field, each with its way out: what was not sent, this device's record that the others do
+    /// not accept, records that cannot be read.
+    #[must_use]
+    pub fn lines(&self) -> Vec<RoomLine> {
+        let mut lines = Vec::new();
+        for why in NotTaken::ALL {
+            let stuck = self.tries.values().filter(|t| t.is_over() && t.why() == why).count();
+            if stuck > 0 {
+                lines.push(RoomLine { text: why.text(stuck), way_out: Some(WayOut::SendAgain) });
+            }
+        }
+        let own = match self.own_record {
+            OwnRecord::Fine => None,
+            OwnRecord::NotAccepted(_) => Some(Text::key("azmeet-own-record-refused")),
+            OwnRecord::NotListed => Some(Text::key("azmeet-own-record-missing")),
+            // one member's word, which nobody can check: it is said whose
+            OwnRecord::LeftOut => {
+                let names: Vec<String> = self.left_out_by.keys().map(|device| self.shown_name(device)).collect();
+                Some(Phrase::new("azmeet-left-out-by").arg("names", names.join(", ")).into())
+            }
+        };
+        lines.extend(own.map(|text| RoomLine { text, way_out: Some(WayOut::RegisterAgain) }));
+        lines.extend(self.unopened().texts().into_iter().map(|text| RoomLine { text, way_out: None }));
+        lines
+    }
+
+    /// The person takes `way` out ([`ChatRoom::lines`]).
+    pub fn take(&mut self, way: WayOut) {
+        match way {
+            WayOut::SendAgain => self.tries.retain(|_, t| !t.is_over()),
+            WayOut::RegisterAgain => self.register_again(),
+        }
+    }
+
+    /// The devices the service lists as members and this app does not accept: they get no key.
+    pub fn not_accepted(&self) -> impl Iterator<Item = &Refusal> {
+        self.not_accepted.values()
+    }
+
+    /// The name of `device` with the beginning of its id: anybody can take the name of somebody else.
+    fn shown_name(&self, device: &str) -> String {
+        let id: String = device.chars().take(8).collect();
+        match self.known.get(device) {
+            Some(member) if !member.name.is_empty() => format!("{} ({id})", member.name),
+            Some(_) | None => id,
+        }
+    }
+
+    /// How this device's own record stands with the others.
+    pub fn own_record(&self) -> OwnRecord {
+        self.own_record
+    }
+
+    /// Registers this device again with a new record: the way out when the others do not accept it.
+    fn register_again(&mut self) {
+        self.own_record = OwnRecord::Fine;
+        self.left_out_by.clear();
+        self.member_since = None;
+        self.rejoin = true;
+        self.retry_at = 0;
+    }
+
+    /// The records here that this device cannot read, as far as there is something to tell.
+    #[must_use]
+    pub fn unopened(&self) -> Unopened {
+        // Only what a member handed over as new, from a sender that is known: one of the log, or of a member's history, may be from
+        // before this device joined, and then not even its being there is told. One read is no wait: the key may come right after.
+        let names: BTreeSet<String> = self
+            .waiting
+            .iter()
+            .filter(|(m, waited)| *waited > 0 && m.seq == UNNUMBERED)
+            .map(|(m, _)| record_name(&m.id, &m.sender))
+            .filter(|name| self.on_their_way.contains(name) && self.named.contains(name))
+            .collect();
+        Unopened { on_their_way: u32::try_from(names.len()).unwrap_or(u32::MAX), damaged: self.unreadable }
     }
 
     /// Whether the room's messages were read from the service since this device entered it.
@@ -1074,10 +1260,11 @@ impl ChatRoom {
     /// Messages and keys that failed a check.
     #[must_use]
     pub fn unreadable(&self) -> u32 {
-        self.unreadable
+        self.unreadable + self.bad_keys
     }
 
-    /// Messages written before this device could read them.
+    /// Messages written before this device could read them. No window shows it: that they are there is nothing to tell.
+    #[cfg(test)]
     #[must_use]
     pub fn before_join(&self) -> u32 {
         self.before_join
@@ -1176,6 +1363,8 @@ impl ChatRoom {
         ) {
             self.state = Membership::Leaving;
             self.outbox.clear();
+            self.tries.clear();
+            self.maybe_there.clear();
             self.peer_out.clear();
             self.sealed.clear();
             self.retry_at = 0;
@@ -1251,7 +1440,8 @@ impl ChatRoom {
     }
 
     /// Puts a record an earlier visit wrote and could not send back on its way, under the id it has (a member that has it
-    /// already does not list it twice). `false` outside the room, for one that waits already, and for an empty one.
+    /// already does not list it twice). The service may have it: it is asked first. `false` outside the room, for one that waits
+    /// already, and for an empty one.
     pub fn requeue(&mut self, id: &str, entry: Entry) -> bool {
         if !matches!(self.state, Membership::Member | Membership::Joining)
             || self.outbox.iter().chain(self.peer_out.iter()).any(|o| o.id == id)
@@ -1272,6 +1462,7 @@ impl ChatRoom {
             entry: entry.clone(),
         });
         if !self.peers_only {
+            self.maybe_there.insert(id.to_string());
             self.outbox.push_back(Outgoing {
                 id: id.to_string(),
                 entry,
@@ -1282,13 +1473,18 @@ impl ChatRoom {
 
     /// This device's messages for the peers, each once: the record the service got for one it
     /// took already, else sealed now, as soon as a key for the current members is held (while
-    /// the service carries messages it gets them too, from the outbox).
+    /// the service carries messages it gets them too, from the outbox). One the service may have
+    /// waits for its word.
     pub fn peer_records(&mut self, me: &Identity) -> Vec<ChatRecord> {
+        // Somebody may have been removed: nothing goes out until the list is read.
+        if self.list_changed {
+            return Vec::new();
+        }
         let has_key = self.usable_key(me.device()).is_some();
         let mut records = Vec::new();
         let mut unsealed = VecDeque::new();
         for out in std::mem::take(&mut self.peer_out) {
-            if !has_key && !self.sealed.contains_key(&out.id) {
+            if (!has_key || self.maybe_there.contains(&out.id)) && !self.sealed.contains_key(&out.id) {
                 unsealed.push_back(out);
                 continue;
             }
@@ -1332,10 +1528,11 @@ impl ChatRoom {
     /// whether it was new here (a peer passes on only what was new to it).
     pub fn take_record(&mut self, me: &Identity, record: ChatRecord) -> (Changes, bool) {
         let mut changes = Changes::default();
-        if record.room != self.room || self.knows(&record.id, &record.sender) {
+        if record.room != self.room || self.knows(&record.id, &record.sender, &record.key_id) {
             return (changes, false);
         }
-        let (id, sender) = (record.id.clone(), record.sender.clone());
+        let before = self.unopened();
+        let (id, sender, key_id, handed) = (record.id.clone(), record.sender.clone(), record.key_id.clone(), record.handed);
         let message = WireMessage {
             seq: UNNUMBERED,
             id: record.id,
@@ -1344,8 +1541,19 @@ impl ChatRoom {
             body: record.body,
             sig: record.sig,
         };
-        self.take_message(me, message, &mut changes, 0);
-        (changes, self.knows(&id, &sender))
+        let new = match self.take_message(me, message, &mut changes, 0) {
+            Sight::Readable | Sight::OnItsWay => self.knows(&id, &sender, &key_id),
+            Sight::ForOthers | Sight::Damaged => false,
+        };
+        if new && handed == Handed::New && self.holds(&id, &sender) {
+            // Just written, and for this device too.
+            self.is_let_in_by(&sender, &mut changes);
+        }
+        if new && handed == Handed::New && !self.holds(&id, &sender) {
+            self.on_their_way.insert(record_name(&id, &sender));
+        }
+        changes.shown |= before != self.unopened();
+        (changes, new)
     }
 
     /// The id a record of `sender` is listed under: its own, or one made of both when another member's record has it already. A member
@@ -1359,9 +1567,10 @@ impl ChatRoom {
         }
     }
 
-    /// Whether record `id` of `sender` is here: opened, or waiting for its key.
-    fn knows(&self, id: &str, sender: &str) -> bool {
-        self.holds(id, sender) || self.waiting.iter().any(|(m, _)| m.id == id && m.sender == sender)
+    /// Whether record `id` of `sender` is here: opened, or waiting for its key `key_id`. One that waits for another key does not
+    /// count: the same message may come again, sealed for the members of the moment the service took it.
+    fn knows(&self, id: &str, sender: &str, key_id: &str) -> bool {
+        self.holds(id, sender) || self.waiting.iter().any(|(m, _)| m.id == id && m.sender == sender && m.key_id == key_id)
     }
 
     /// Which records of the room this device holds, for a peer it meets.
@@ -1392,7 +1601,7 @@ impl ChatRoom {
             .rev()
             .filter(|((ts, id), _)| *ts >= have.since_ts && !theirs.contains(id.as_str()))
             .take(HISTORY_SEND)
-            .map(|(_, record)| record.clone())
+            .map(|(_, record)| record.clone().as_history())
             .collect()
     }
 
@@ -1473,20 +1682,47 @@ impl ChatRoom {
             let travels = self.sealed.get(&out.id).map_or(0, |record| crate::limits::travel_secs(record.body.len()) * 1000);
             let handed_out = (!self.peer_out.iter().any(|o| o.id == out.id)).then_some(travels);
             let others = self.members.keys().map(String::as_str).filter(|device| *device != me.device());
-            match self.delivery.way(&out.id, others, handed_out, now_ms) {
+            // One the service may have goes there first, whoever is connected.
+            let ask_first = self.maybe_there.contains(&out.id) && !self.sealed.contains_key(&out.id);
+            let way = if ask_first { Way::Service } else { self.delivery.way(&out.id, others, handed_out, now_ms) };
+            // "Every member has it" is said of the members this device knows.
+            let way = match way {
+                // The service says that they are others: once they are read.
+                Way::Done if self.list_changed => Way::Wait,
+                // One is not accepted here: it sees in the log that it is left out. What the service would not take is there with
+                // everybody it is for.
+                Way::Done if !self.not_accepted.is_empty() && !self.taken.contains(&out.id) && self.fits_the_log(&out.id) => Way::Service,
+                Way::Done | Way::Service | Way::Wait => way,
+            };
+            let may_go = self.tries.get(&out.id).is_none_or(|t| now_ms.is_none_or(|now| t.may_go(now)));
+            match way {
                 Way::Done => arrived.push(out.id.clone()),
-                Way::Service if self.taken.contains(&out.id) => {}
+                Way::Service if !may_go || self.taken.contains(&out.id) => {}
                 Way::Service if for_the_service.is_none() => for_the_service = Some(at - arrived.len()),
                 _ => {}
             }
         }
         for id in &arrived {
-            self.outbox.retain(|o| &o.id != id);
-            self.delivery.forget(id);
-            self.taken.remove(id);
-            self.release_sealed(id);
+            self.leave_outbox(id);
         }
         (!arrived.is_empty(), for_the_service)
+    }
+
+    /// Whether the service takes a post of the sealed message `id`, by its size.
+    fn fits_the_log(&self, id: &str) -> bool {
+        self.sealed.get(id).is_none_or(|record| {
+            record.body.len() <= limits::MESSAGE_CHARS && self.post_of(record).to_string().len() <= self.limits.message_body_bytes
+        })
+    }
+
+    /// Record `id` needs nothing more from the service.
+    fn leave_outbox(&mut self, id: &str) {
+        self.outbox.retain(|o| o.id != id);
+        self.delivery.forget(id);
+        self.taken.remove(id);
+        self.tries.remove(id);
+        self.maybe_there.remove(id);
+        self.release_sealed(id);
     }
 
     // ---- the requests ----
@@ -1516,7 +1752,7 @@ impl ChatRoom {
             // Never answered: given up.
             self.in_flight = None;
             self.pending_key = None;
-            self.posting = None;
+            self.keep_unanswered();
         }
         if now_ms < self.retry_at {
             return None;
@@ -1548,21 +1784,31 @@ impl ChatRoom {
             }
             self.admit_queue.pop_front();
         }
+        // A message the service refused because the members had changed goes again under a key for the members read after that.
+        let refused_since = |o: &Outgoing| {
+            self.tries.get(&o.id).is_some_and(|t| t.may_go(now_ms) && self.members_read_at.is_none_or(|at| at < t.again_at()))
+        };
+        if self.list_changed || self.outbox.iter().any(refused_since) {
+            return Some(Work::Call(self.sync_call(me)));
+        }
         // The rotation rule: a message about to be sealed needs a key for the members as listed
         // now. Once the peers alone carry the chat the outbox stays empty, so the messages
         // waiting for the peers are the ones that ask for it. One sealed already keeps its key.
         let unsealed = self
             .on_its_way()
             .iter()
-            .any(|o| !self.sealed.contains_key(&o.id));
+            .any(|o| !self.sealed.contains_key(&o.id) && self.tries.get(&o.id).is_none_or(|t| t.may_go(now_ms)));
         let wants_key = self.rotate || (unsealed && self.usable_key(me.device()).is_none());
         if wants_key {
             let fresh = self
                 .members_read_at
                 .is_some_and(|at| now_ms.saturating_sub(at) < FRESH_MEMBERS_MS);
-            if fresh && self.members.contains_key(me.device()) {
-                if let Some(work) = self.key_call(me, defer) {
-                    return Some(work);
+            if fresh {
+                // (not listed itself: there is nobody to make a key as, and the window says so)
+                if self.members.contains_key(me.device()) {
+                    if let Some(work) = self.key_call(me, defer) {
+                        return Some(work);
+                    }
                 }
             } else if self
                 .last_sync
@@ -1798,18 +2044,31 @@ impl ChatRoom {
             key_id: key.id().to_string(),
             body,
             sig,
+            handed: Handed::New,
         })
     }
 
-    fn message_call(&mut self, me: &Identity, at: usize) -> Option<Call> {
-        let out = self.outbox.get(at)?;
-        let record = self.record_of(me, out)?;
-        let body = json!({
+    /// What the service gets of a message.
+    fn post_of(&self, record: &ChatRecord) -> serde_json::Value {
+        let mut body = json!({
             "id": record.id,
             "key_id": record.key_id,
             "body": record.body,
             "sig": record.sig,
         });
+        // Who is listed and gets no key, and why: every member the service lists is in the key or named here.
+        if !self.not_accepted.is_empty() {
+            let refused: Vec<serde_json::Value> =
+                self.not_accepted.values().map(|r| json!({ "device": r.device, "reason": r.why.word() })).collect();
+            body["refused"] = json!(refused);
+        }
+        body
+    }
+
+    fn message_call(&mut self, me: &Identity, at: usize) -> Option<Call> {
+        let out = self.outbox.get(at)?;
+        let record = self.record_of(me, out)?;
+        let body = self.post_of(&record);
         let call = Call::signed(
             "POST",
             self.path("messages"),
@@ -1839,9 +2098,10 @@ impl ChatRoom {
     }
 
     /// The key to send with: the newest held key sealed to exactly the members as listed now; none
-    /// while this device is not listed itself.
+    /// while this device is not listed itself, and none while the service says that the members are
+    /// others than the ones listed here.
     fn usable_key(&self, me: &str) -> Option<&HeldKey> {
-        if !self.members.contains_key(me) {
+        if self.list_changed || !self.members.contains_key(me) {
             return None;
         }
         let current: BTreeSet<String> = self.members.keys().cloned().collect();
@@ -1874,13 +2134,30 @@ impl ChatRoom {
         }
         let Some(status) = status else {
             self.pending_key = None;
-            self.posting = None;
+            self.keep_unanswered();
             self.failed(now_ms, &mut changes, Text::key("azmeet-server-silent-short"));
             return changes;
         };
         match what {
             CallKind::Sync => match (status, serde_json::from_str::<SyncAnswer>(body)) {
-                (200, Ok(answer)) => self.apply_sync(me, answer, now_ms, &mut changes),
+                (200, Ok(answer)) => {
+                    let failures = self.failures;
+                    match self.apply_sync(me, answer, Asked::Alone, now_ms, &mut changes) {
+                        ListRead::Taken | ListRead::Same => {}
+                        // A newer answer overtook this one, or the service was set back to an earlier day: the next list counts,
+                        // whatever its number.
+                        ListRead::Overtaken => {
+                            self.newest_rev = 0;
+                            self.read_members_again();
+                            self.retry_at = now_ms + 1000;
+                        }
+                        // Again after a pause that grows.
+                        ListRead::Missing => {
+                            self.failures = failures;
+                            self.failed(now_ms, &mut changes, Text::key("azmeet-answer-unreadable"));
+                        }
+                    }
+                }
                 (200, Err(_)) => self.failed(now_ms, &mut changes, Text::key("azmeet-answer-unreadable")),
                 (404, _) => self.close(&mut changes, Text::key("azmeet-room-ended")),
                 _ => self.failed(now_ms, &mut changes, refused_error(status, &error)),
@@ -1905,9 +2182,8 @@ impl ChatRoom {
                     changes.shown = true;
                 } else {
                     if matches!(status, 400 | 403) {
-                        // Someone's record moved, or this device's: read the members again.
-                        self.members_rev = None;
-                        self.members_read_at = None;
+                        // Someone's record moved, or this device's.
+                        self.read_members_again();
                     }
                     if status == 403 {
                         self.state = Membership::Joining;
@@ -1916,62 +2192,15 @@ impl ChatRoom {
                 }
             }
             CallKind::PostMessage(id) => {
-                let posted = self.posting.take().filter(|r| &r.id == id);
-                match status {
-                    200 | 201 => {
-                        let seq = serde_json::from_str::<Posted>(body).ok().map(|p| p.seq);
-                        self.outbox.retain(|o| &o.id != id);
-                        self.delivery.forget(id);
-                        // Taken: a peer that has not got it yet gets this same record.
-                        if let Some(record) = posted {
-                            self.sealed.insert(id.clone(), record);
-                        }
-                        self.release_sealed(id);
-                        if let (Some(seq), Some(own)) =
-                            (seq, self.messages.iter_mut().find(|m| &m.id == id))
-                        {
-                            own.seq = Some(seq);
-                        }
-                        self.reorder();
-                        self.failures = 0;
-                        changes.shown = true;
-                    }
-                    413 => {
-                        self.refuse(id);
-                        changes.problem = Some(match error.limit {
-                            Some(_) => refused_error(status, &error),
-                            None => Text::key("azmeet-message-too-long"),
-                        });
-                        changes.shown = true;
-                    }
-                    // The service carries no messages any more: the peers do.
-                    410 => self.chat_over_peers(&mut changes),
-                    403 => {
-                        self.state = Membership::Joining;
-                        self.failed(now_ms, &mut changes, refused_error(status, &error));
-                    }
-                    // Another member's message has this id: this one is not at the service. It stays unsent until every member has it.
-                    409 if error.error == "id_taken" => {
-                        self.taken.insert(id.clone());
-                        self.failures = 0;
-                    }
-                    409 => {
-                        // The key is not there: make another, and seal the message again with it.
-                        self.rotate = true;
-                        self.sealed.remove(id);
-                        self.failed(now_ms, &mut changes, refused_error(status, &error));
-                    }
-                    _ => self.failed(now_ms, &mut changes, refused_error(status, &error)),
-                }
+                let end = PostEnd::read(Some(status), &error.error, body);
+                self.post_ended(id, end, status, &error, now_ms, &mut changes);
             }
             CallKind::Admit(device) => {
                 self.admit_queue.retain(|d| d != device);
                 if status == 200 {
                     // The newcomer gets a key at once, and with it the link.
                     self.rotate = true;
-                    self.members_rev = None;
-                    self.members_read_at = None;
-                    self.last_sync = None;
+                    self.read_members_again();
                     changes.shown = true;
                 } else if status != 409 {
                     changes.problem = Some(refused_error(status, &error));
@@ -2004,6 +2233,126 @@ impl ChatRoom {
         changes
     }
 
+    /// No answer came to the post in flight: the service may have taken it. The same record goes again.
+    fn keep_unanswered(&mut self) {
+        if let Some(record) = self.posting.take().filter(|r| self.outbox.iter().any(|o| o.id == r.id)) {
+            self.maybe_there.insert(record.id.clone());
+            self.sealed.insert(record.id.clone(), record.as_history());
+        }
+    }
+
+    /// The post of message `id` ended.
+    fn post_ended(&mut self, id: &str, end: PostEnd, status: u16, error: &WireError, now_ms: u64, changes: &mut Changes) {
+        match end {
+            PostEnd::Taken { seq } => {
+                let posted = self.posting.take().filter(|r| r.id == id);
+                self.is_in_the_log(id, seq, posted, changes);
+            }
+            PostEnd::There { seq, key_id } => {
+                // What was posted now is what the log has only when it has the same key.
+                let posted = self.posting.take().filter(|r| r.id == id && key_id.as_ref() == Some(&r.key_id));
+                self.is_in_the_log(id, seq, posted.map(ChatRecord::as_history), changes);
+            }
+            PostEnd::MembersChanged => {
+                // Nobody gets it under the key of the members of before any more.
+                if let Some(refused) = self.posting.take() {
+                    self.held.retain(|_, held| held.id != refused.id || held.sender != refused.sender);
+                }
+                self.maybe_there.remove(id);
+                self.sealed.remove(id);
+                self.read_members_again();
+                self.failures = 0;
+                let tries = self.tries.entry(id.to_string()).or_default();
+                tries.refuse(now_ms, NotTaken::MembersChanged);
+                // it stands as not sent now
+                changes.shown |= tries.is_over();
+            }
+            PostEnd::KeyMissing => {
+                // The key is not there: make another, and seal the message again with it.
+                self.posting = None;
+                self.maybe_there.remove(id);
+                self.sealed.remove(id);
+                self.rotate = true;
+                self.tries.entry(id.to_string()).or_default().refuse(now_ms, NotTaken::KeyMissing);
+                self.failed(now_ms, changes, refused_error(status, error));
+            }
+            // Another member's message has this id: this one is not at the service. It stays unsent until every member has it.
+            PostEnd::IdTaken => {
+                self.posting = None;
+                self.maybe_there.remove(id);
+                self.taken.insert(id.to_string());
+                self.failures = 0;
+            }
+            PostEnd::NotAMember => {
+                self.posting = None;
+                self.state = Membership::Joining;
+                self.failed(now_ms, changes, refused_error(status, error));
+            }
+            // The next read says so too, and closes it.
+            PostEnd::RoomClosed => {
+                self.posting = None;
+                self.read_alone = true;
+                self.failed(now_ms, changes, refused_error(status, error));
+            }
+            // The service carries no messages any more: the peers do.
+            PostEnd::MovedToPeers => {
+                self.posting = None;
+                self.chat_over_peers(changes);
+            }
+            PostEnd::TooLarge => {
+                self.posting = None;
+                self.refuse(id);
+                changes.problem = Some(match error.limit {
+                    Some(_) => refused_error(status, error),
+                    None => Text::key("azmeet-message-too-long"),
+                });
+                changes.shown = true;
+            }
+            PostEnd::NoAnswer => {
+                self.keep_unanswered();
+                self.failed(now_ms, changes, refused_error(status, error));
+            }
+            PostEnd::Refused => {
+                self.posting = None;
+                self.failed(now_ms, changes, refused_error(status, error));
+            }
+        }
+    }
+
+    /// Message `id` is in the service's log under the number `seq`, as `record`; `None`: as an earlier post of it, sealed for the
+    /// members of that time. Then nobody gets another copy from here: who may read it has it from the log.
+    fn is_in_the_log(&mut self, id: &str, seq: u64, record: Option<ChatRecord>, changes: &mut Changes) {
+        match record {
+            Some(record) => {
+                // A peer that got it under another key keeps that one; whoever asks from now on gets the one of the log.
+                if let Some(ts) = self.outbox.iter().find(|o| o.id == id).map(|o| o.entry.ts) {
+                    self.hold(ts, record.clone());
+                }
+                self.sealed.insert(id.to_string(), record);
+            }
+            None => {
+                self.peer_out.retain(|o| o.id != id);
+                self.sealed.remove(id);
+            }
+        }
+        self.leave_outbox(id);
+        if let Some(own) = self.messages.iter_mut().find(|m| m.id == id) {
+            own.seq = Some(seq);
+        }
+        self.reorder();
+        self.failures = 0;
+        changes.shown = true;
+    }
+
+    /// The members may be others than the ones listed here: until the whole list is read nothing is sealed, and nothing counts as
+    /// delivered to everybody.
+    fn read_members_again(&mut self) {
+        self.list_changed = true;
+        self.members_rev = None;
+        self.members_read_at = None;
+        self.last_sync = None;
+    }
+
     /// Whether the one request for all rooms ([`crate::watch`]) speaks for this room: the device is in it, or waits to be let in.
     #[must_use]
     pub fn is_watchable(&self) -> bool {
@@ -2029,16 +2378,22 @@ impl ChatRoom {
         match (status, sync) {
             (404, _) => self.close(&mut changes, Text::key("azmeet-room-ended")),
             (200, Some(answer)) => match serde_json::from_value::<SyncAnswer>(answer) {
-                Ok(answer) => self.apply_sync(me, answer, now_ms, &mut changes),
+                Ok(answer) => match self.apply_sync(me, answer, Asked::Together, now_ms, &mut changes) {
+                    ListRead::Taken | ListRead::Same => {}
+                    // The room asks itself, and goes by what comes then.
+                    ListRead::Overtaken | ListRead::Missing => self.read_alone = true,
+                },
                 // Read alone next, which says what is wrong with it.
                 Err(_) => self.read_alone = true,
             },
             // Nothing new: a record that waits for its key has waited for one more read.
             (200, None) if !self.waiting.is_empty() => {
+                let before = self.unopened();
                 for (_, waited) in &mut self.waiting {
                     *waited += 1;
                 }
-                self.drop_unreadable(&mut changes);
+                self.drop_unreadable(me, &mut changes);
+                changes.shown |= before != self.unopened();
             }
             _ => {}
         }
@@ -2055,8 +2410,8 @@ impl ChatRoom {
     ) {
         match (status, error.error.as_str()) {
             (200, _) => {
-                let state = serde_json::from_str::<JoinAnswer>(body)
-                    .map(|a| a.state)
+                let (state, members_rev) = serde_json::from_str::<JoinAnswer>(body)
+                    .map(|a| (a.state, a.members_rev))
                     .unwrap_or_default();
                 self.failures = 0;
                 self.rejoin = false;
@@ -2065,10 +2420,11 @@ impl ChatRoom {
                 } else {
                     Membership::Knocking
                 };
-                // Read the members again at once: this device's record is among them now.
-                self.members_rev = None;
-                self.members_read_at = None;
-                self.last_sync = None;
+                // Read the members again at once: this device's record is among them now, and what stands in the log until then may
+                // be from before it was.
+                self.member_since = None;
+                self.newest_rev = members_rev;
+                self.read_members_again();
                 changes.shown = true;
             }
             (404, _) => self.close(changes, Text::key("azmeet-room-ended")),
@@ -2112,10 +2468,9 @@ impl ChatRoom {
         self.outbox.retain(|o| o.id != id);
         let nobody_said_so = self.delivery.is_told() && !self.delivery.somebody_has(id);
         if nobody_said_so || self.peer_out.iter().any(|o| o.id == id) {
-            self.refused.insert(id.to_string());
+            self.refused.insert(id.to_string(), NotSent::TooLarge);
         }
-        self.delivery.forget(id);
-        self.release_sealed(id);
+        self.leave_outbox(id);
         self.messages.retain(|m| m.id != id);
     }
 
@@ -2123,13 +2478,15 @@ impl ChatRoom {
     fn close(&mut self, changes: &mut Changes, why: impl Into<Text>) {
         self.state = Membership::Closed;
         // what no peer got either stays "not sent"
-        self.refused.extend(self.peer_out.iter().map(|o| o.id.clone()));
-        if self.delivery.is_told() {
-            self.refused.extend(self.outbox.iter().filter(|o| !self.delivery.somebody_has(&o.id)).map(|o| o.id.clone()));
-        }
+        let waits = self.peer_out.iter().chain(self.outbox.iter().filter(|o| !self.delivery.somebody_has(&o.id)));
+        self.refused.extend(waits.map(|o| (o.id.clone(), NotSent::RoomClosed)));
         self.outbox.clear();
+        self.tries.clear();
+        self.maybe_there.clear();
         self.peer_out.clear();
         self.sealed.clear();
+        // a room registered anew under this id counts from the beginning
+        self.newest_rev = 0;
         changes.problem = Some(why.into());
         changes.shown = true;
     }
@@ -2138,17 +2495,20 @@ impl ChatRoom {
         &mut self,
         me: &Identity,
         answer: SyncAnswer,
+        asked: Asked,
         now_ms: u64,
         changes: &mut Changes,
-    ) {
+    ) -> ListRead {
+        let before = self.unopened();
         self.failures = 0;
         self.set_clock(answer.now, now_ms);
         self.last_sync = Some(now_ms);
         self.read_alone = false;
         if !self.take_room(&answer.room, changes) {
-            return;
+            return ListRead::Same;
         }
         self.message_v3 = answer.message_texts.contains(&3);
+        self.message_rule = MessageRule::read(answer.message_rule.as_deref());
         if let Some(view) = &answer.limits {
             let limits = ServiceLimits::default().with_view(view);
             if limits != self.limits {
@@ -2159,11 +2519,25 @@ impl ChatRoom {
         if answer.room.chat.as_deref() == Some(CHAT_OVER_PEERS) {
             self.chat_over_peers(changes);
         }
-        if let Some(records) = answer.members {
-            self.take_members(me, records, answer.left.unwrap_or_default(), changes);
-            self.members_rev = Some(answer.members_rev);
-        }
-        self.members_read_at = Some(now_ms);
+        // After a refusal only what the room itself asked for then says who the members are now.
+        let too_old = answer.members_rev < self.newest_rev || (self.list_changed && asked == Asked::Together);
+        let list = match answer.members {
+            // Whoever is not in it yet has not left.
+            Some(_) if too_old => ListRead::Overtaken,
+            Some(records) => {
+                self.take_members(me, records, answer.left.unwrap_or_default(), changes);
+                self.members_rev = Some(answer.members_rev);
+                self.newest_rev = answer.members_rev;
+                self.list_changed = false;
+                self.members_read_at = Some(now_ms);
+                ListRead::Taken
+            }
+            None if self.list_changed => ListRead::Missing,
+            None => {
+                self.members_read_at = Some(now_ms);
+                ListRead::Same
+            }
+        };
         self.max_epoch = self.max_epoch.max(answer.epoch);
         let waiting_keys = std::mem::take(&mut self.waiting_keys);
         for key in waiting_keys.into_iter().chain(answer.keys) {
@@ -2173,37 +2547,57 @@ impl ChatRoom {
         let up_to_date = !answer.more;
         let waiting = std::mem::take(&mut self.waiting);
         for (m, waited) in waiting {
-            self.take_message(me, m, changes, waited + u32::from(up_to_date));
+            let _ = self.take_message(me, m, changes, waited + u32::from(up_to_date)); // drop: what waits is looked at below
         }
         for m in answer.messages {
             self.cursor = self.cursor.max(m.seq);
             let name = record_name(&m.id, &m.sender);
             self.brought.new |= m.sender != me.device() && !self.named.contains(&name);
             self.brought.names.push(name);
-            self.take_message(me, m, changes, 0);
+            let _ = self.take_message(me, m, changes, 0); // drop: what waits is looked at below
         }
         self.cursor = self.cursor.max(answer.next);
         self.more = answer.more;
         if up_to_date {
-            self.drop_unreadable(changes);
+            self.drop_unreadable(me, changes);
+            if !self.members.contains_key(me.device()) {
+                self.member_since = None;
+            } else if self.member_since.is_none() {
+                self.member_since = Some(self.cursor);
+            }
             if !self.synced_once {
                 self.synced_once = true;
                 changes.history = Some(self.messages.len());
                 changes.shown = true;
             }
         }
+        changes.shown |= before != self.unopened();
+        list
     }
 
     /// What still has no key after a few reads was written before this device could read it: no copy of its key was ever sealed to
-    /// this device.
-    fn drop_unreadable(&mut self, changes: &mut Changes) {
+    /// this device. One that stands in the log after this device had joined was written by a member that left it out.
+    fn drop_unreadable(&mut self, me: &Identity, changes: &mut Changes) {
         let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting).into_iter().partition(|(_, waited)| *waited >= WAIT_READS);
         self.waiting = left;
-        let sealed = gone.iter().filter(|(m, _)| self.sealed_before.insert(record_name(&m.id, &m.sender))).count() as u32;
-        if sealed > 0 {
-            // the view says how many: it changes
-            self.before_join += sealed;
+        if let Some(since) = self.member_since.filter(|_| self.message_rule == MessageRule::KeyForMembers) {
+            for (m, _) in gone.iter().filter(|(m, _)| m.seq != UNNUMBERED && m.seq > since && m.sender != me.device()) {
+                let since_then = self.readable_up_to.get(&m.sender).is_some_and(|seq| *seq > m.seq);
+                if !since_then && self.named.contains(&record_name(&m.id, &m.sender)) {
+                    changes.shown |= self.left_out_by.insert(m.sender.clone(), m.seq).is_none();
+                }
+            }
+        }
+        if !self.left_out_by.is_empty() && self.own_record == OwnRecord::Fine {
+            self.own_record = OwnRecord::LeftOut;
             changes.shown = true;
+        }
+        for (m, _) in &gone {
+            let name = record_name(&m.id, &m.sender);
+            self.on_their_way.remove(&name);
+            if self.sealed_before.insert(name) {
+                self.before_join += 1;
+            }
         }
     }
 
@@ -2321,14 +2715,19 @@ impl ChatRoom {
         }
     }
 
-    fn member_of(&self, r: &WireMember) -> Member {
-        let name = match (r.sealed_name.as_deref(), &self.invite) {
+    /// The name in record `r`, opened with the link's key; empty when it does not open.
+    fn name_of(&self, r: &WireMember) -> String {
+        match (r.sealed_name.as_deref(), &self.invite) {
             (Some(sealed), Some(invite)) => invite
                 .open_name(&r.device, sealed)
                 .map(|n| clean_name(&n))
                 .unwrap_or_default(),
             _ => r.name.as_deref().map(clean_name).unwrap_or_default(),
-        };
+        }
+    }
+
+    fn member_of(&self, r: &WireMember) -> Member {
+        let name = self.name_of(r);
         let safety_code = if r.is_v2() {
             strong::safety_code(&r.device, &r.kem, &r.sig_pk)
         } else {
@@ -2346,8 +2745,31 @@ impl ChatRoom {
         }
     }
 
+    /// What is wrong with record `r` by itself: from before its device left, keys that are none, a signature that does not
+    /// verify, other keys than the ones the device showed first. `None`: nothing.
+    fn fault_of(&self, r: &WireMember) -> Option<NotAccepted> {
+        if self.departed.get(&r.device).is_some_and(|seen| r.ts <= *seen) {
+            return Some(NotAccepted::OldRecord);
+        }
+        let has_keys = if r.is_v2() { strong::is_kem(&r.kem) } else { crypto::is_device(&r.dh) };
+        if !crypto::is_device(&r.device) || !has_keys {
+            return Some(NotAccepted::Unreadable);
+        }
+        if !self.signed_record(r) {
+            return Some(NotAccepted::BadSignature);
+        }
+        (!self.keeps_its_keys(r)).then_some(NotAccepted::OtherKeys)
+    }
+
+    /// Whether record `r` shows the keys its device first showed: a record with other keys for a device whose keys are known, or one
+    /// without keys of version 2 for a device that had them, is refused. The seed gives the keys, so a device that signs with its own
+    /// never changes them.
+    fn keeps_its_keys(&self, r: &WireMember) -> bool {
+        self.known.get(&r.device).is_none_or(|k| k.sig_pk.is_empty() || (k.sig_pk == r.sig_pk && k.kem == r.kem))
+    }
+
     /// The members and knocks as the Worker lists them now, each record checked (CRYPTO.md
-    /// sections 5 to 7), and who left.
+    /// sections 5 to 7), and who left. Who is listed as a member and does not pass is kept with the reason.
     fn take_members(
         &mut self,
         me: &Identity,
@@ -2358,27 +2780,21 @@ impl ChatRoom {
         let Some(invite_key) = self.invite_key.clone() else {
             return;
         };
-        // A device keeps the keys it first showed: a record with other keys for a device whose keys
-        // are known, or one without keys of version 2 for a device that had them, is refused. The
-        // seed gives the keys, so a device that signs with its own never changes them.
-        let kept = |r: &WireMember| {
-            self.known
-                .get(&r.device)
-                .is_none_or(|k| k.sig_pk.is_empty() || (k.sig_pk == r.sig_pk && k.kem == r.kem))
-        };
-        let all: Vec<WireMember> = records
-            .into_iter()
-            .filter(|r| {
-                self.departed
-                    .get(&r.device)
-                    .is_none_or(|seen| r.ts > *seen)
-                    && self.signed_record(r)
-                    && kept(r)
-            })
-            .collect();
+        let mut not_accepted: BTreeMap<String, Refusal> = BTreeMap::new();
+        let refusal = |r: &WireMember, why: NotAccepted| Refusal { device: r.device.clone(), name: self.name_of(r), why };
+        let mut all: Vec<WireMember> = Vec::new();
+        for r in records {
+            match self.fault_of(&r) {
+                None => all.push(r),
+                Some(why) if r.state == "member" => {
+                    not_accepted.insert(r.device.clone(), refusal(&r, why));
+                }
+                Some(_) => {}
+            }
+        }
         let left: Vec<WireMember> = left
             .into_iter()
-            .filter(|r| self.signed_record(r) && kept(r))
+            .filter(|r| self.signed_record(r) && self.keeps_its_keys(r))
             .collect();
         for r in &all {
             if r.state == "member" && self.has_proof(&invite_key, r) {
@@ -2406,9 +2822,14 @@ impl ChatRoom {
             if r.state == "member" && (with_link || self.admitted_by(r, &self.linked, &keys)) {
                 if r.is_v2() == v2 {
                     members.insert(r.device.clone(), self.member_of(r));
-                } else if v2 {
+                    continue;
+                }
+                not_accepted.insert(r.device.clone(), Refusal { device: r.device.clone(), name: self.name_of(r), why: NotAccepted::OtherVersion });
+                if v2 {
                     other_version.push(self.member_of(r));
                 }
+            } else if r.state == "member" {
+                not_accepted.insert(r.device.clone(), Refusal { device: r.device.clone(), name: self.name_of(r), why: NotAccepted::NotLetIn });
             } else if r.state == "knocking" && r.is_v2() == v2 {
                 knocks.insert(r.device.clone(), self.member_of(r));
             }
@@ -2459,6 +2880,21 @@ impl ChatRoom {
             self.state = Membership::Member;
             changes.shown = true;
         }
+        // A device is a member or not accepted, never both; this one is never in the list it posts: what is wrong with its own record
+        // is said to its own person.
+        not_accepted.retain(|device, _| !members.contains_key(device));
+        self.left_out_by.retain(|device, _| members.contains_key(device));
+        let own = match not_accepted.remove(me.device()) {
+            Some(mine) => OwnRecord::NotAccepted(mine.why),
+            None if self.state == Membership::Member && !members.contains_key(me.device()) => OwnRecord::NotListed,
+            None if !self.left_out_by.is_empty() => OwnRecord::LeftOut,
+            None => OwnRecord::Fine,
+        };
+        if not_accepted != self.not_accepted || own != self.own_record {
+            changes.shown = true;
+        }
+        self.not_accepted = not_accepted;
+        self.own_record = own;
         if members != self.members || knocks != self.knocks {
             changes.shown = true;
             // The members changed: a key may fit now (or a new one is needed).
@@ -2493,7 +2929,7 @@ impl ChatRoom {
         };
         let signed = crypto::verify_member(&k.sender, &sender.sig_pk, &k.sig, &text);
         if !listed || !signed {
-            self.unreadable += 1;
+            self.bad_keys += 1;
             return;
         }
         match crypto::open_key(me, &self.room, &k.key_id, k.epoch, &k.sender, &k.sealed) {
@@ -2521,7 +2957,13 @@ impl ChatRoom {
                 );
                 changes.shown = true;
             }
-            Err(_) => self.unreadable += 1,
+            Err(_) => {
+                self.bad_keys += 1;
+                self.max_epoch = self.max_epoch.max(k.epoch);
+                if self.bad_copies.len() < MAX_WAITING {
+                    self.bad_copies.insert(k.key_id, k.epoch);
+                }
+            }
         }
     }
 
@@ -2543,9 +2985,52 @@ impl ChatRoom {
         changes.shown = true;
     }
 
+    /// Whether `m` is signed by its sender. Of one whose record is not read yet a bare signature is checked; a set needs the keys of the
+    /// record: the message waits for it, and is checked then.
+    fn is_signed(&self, m: &WireMessage) -> bool {
+        match self.known.get(&m.sender) {
+            Some(sender) if sender.sig_pk.is_empty() => {
+                let text = crypto::message_input(&self.room, &m.id, &m.key_id, &m.body);
+                crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &text)
+            }
+            Some(sender) => {
+                // Version 3 of the text first, then version 2: both are read, always.
+                let v3 = strong::message_input_v3(&self.room, &m.id, &m.key_id, &m.body);
+                crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &v3) || {
+                    let v2 = strong::message_input(&self.room, &m.id, &m.key_id, &m.body);
+                    crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &v2)
+                }
+            }
+            None => {
+                strong::split_sig(&m.sig).is_some()
+                    || crypto::verify(&m.sender, &m.sig, &crypto::message_input(&self.room, &m.id, &m.key_id, &m.body))
+            }
+        }
+    }
+
+    /// This device could read message number `seq` of `sender`: when an earlier one was not for it, that is over.
+    fn reads(&mut self, sender: &str, seq: u64, changes: &mut Changes) {
+        let up_to = self.readable_up_to.entry(sender.to_string()).or_insert(0);
+        *up_to = (*up_to).max(seq);
+        if self.left_out_by.get(sender).is_some_and(|left_out| *left_out < seq) {
+            self.is_let_in_by(sender, changes);
+        }
+    }
+
+    /// `sender` writes for this device too now.
+    fn is_let_in_by(&mut self, sender: &str, changes: &mut Changes) {
+        if self.left_out_by.remove(sender).is_none() {
+            return;
+        }
+        if self.left_out_by.is_empty() && self.own_record == OwnRecord::LeftOut {
+            self.own_record = OwnRecord::Fine;
+        }
+        changes.shown = true;
+    }
+
     /// A message: checked (its signature, its sender a member that held its key), opened and
-    /// listed in order; one whose key this device does not hold yet waits.
-    fn take_message(&mut self, me: &Identity, m: WireMessage, changes: &mut Changes, waited: u32) {
+    /// listed in order; one whose key this device does not hold yet waits. What this device sees of it.
+    fn take_message(&mut self, me: &Identity, m: WireMessage, changes: &mut Changes, waited: u32) -> Sight {
         let listed = self.listed_id(&m.id, &m.sender);
         if self.seen.contains_key(&listed) {
             // This device's own message, back from the Worker: its number.
@@ -2560,61 +3045,63 @@ impl ChatRoom {
                 self.reorder();
                 changes.shown = true;
             }
-            return;
+            // It is in the log: an earlier post of it arrived, whatever its answer was. It is not posted again: the service deletes
+            // what everybody has, and would take it as a new one.
+            let posted = m.seq != UNNUMBERED && m.sender == me.device() && self.outbox.iter().any(|o| o.id == m.id);
+            if posted && self.known.contains_key(&m.sender) && self.is_signed(&m) {
+                let record = self.sealed.get(&m.id).filter(|r| r.key_id == m.key_id).cloned();
+                self.is_in_the_log(&m.id, m.seq, record, changes);
+            }
+            // A member handed it over before: the copy of the log says that it was written for this device too.
+            if m.seq != UNNUMBERED && self.left_out_by.contains_key(&m.sender) && self.keys.contains_key(&m.key_id) && self.is_signed(&m) {
+                self.reads(&m.sender, m.seq, changes);
+            }
+            return Sight::Readable;
         }
-        let signed = match self.known.get(&m.sender) {
-            Some(sender) => {
-                if sender.sig_pk.is_empty() {
-                    let text = crypto::message_input(&self.room, &m.id, &m.key_id, &m.body);
-                    crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &text)
-                } else {
-                    // Version 3 of the text first, then version 2: both are read, always.
-                    let v3 = strong::message_input_v3(&self.room, &m.id, &m.key_id, &m.body);
-                    crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &v3) || {
-                        let v2 = strong::message_input(&self.room, &m.id, &m.key_id, &m.body);
-                        crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &v2)
-                    }
-                }
-            }
-            // Its sender's record is not read yet. A bare signature is checked now. A set needs
-            // the keys of the record: the message waits for it below and is checked then.
-            None => {
-                strong::split_sig(&m.sig).is_some()
-                    || crypto::verify(
-                        &m.sender,
-                        &m.sig,
-                        &crypto::message_input(&self.room, &m.id, &m.key_id, &m.body),
-                    )
-            }
-        };
-        if !signed {
+        if !self.is_signed(&m) {
             self.unreadable += 1;
-            return;
+            return Sight::Damaged;
         }
         // Only when the signature was checked with the keys of its sender: nobody gives a record of his own another one's name.
         if self.known.contains_key(&m.sender) {
             self.named.insert(record_name(&m.id, &m.sender));
+        }
+        if let Some(epoch) = self.bad_copies.get(&m.key_id).copied().filter(|_| self.known.contains_key(&m.sender)) {
+            // Lost here, whoever is to blame. The next ones go under this device's own key, unless there is a newer one already.
+            if self.sealed_before.insert(record_name(&m.id, &m.sender)) {
+                self.unreadable += 1;
+            }
+            self.rotate |= !self.keys.values().any(|key| key.epoch > epoch);
+            return Sight::Damaged;
         }
         let Some(key) = self
             .keys
             .get(&m.key_id)
             .filter(|_| self.known.contains_key(&m.sender))
         else {
-            // One that was given up waits no second time. Should its key come after all, it is opened above.
-            if self.waiting.len() < MAX_WAITING && !self.sealed_before.contains(&record_name(&m.id, &m.sender)) {
+            // A copy of a member's that was given up waits no second time. The one of the log does: it can be under another key, one
+            // for this device too, that comes with the next read.
+            let given_up = m.seq == UNNUMBERED && self.sealed_before.contains(&record_name(&m.id, &m.sender));
+            if self.waiting.len() < MAX_WAITING && !given_up {
                 self.waiting.push((m, waited));
+                return Sight::OnItsWay;
             }
-            return;
+            return Sight::ForOthers;
         };
         if !key.members.contains(&m.sender) {
             self.unreadable += 1;
-            return;
+            return Sight::Damaged;
         }
         let Ok(plain) = crypto::open_entry(&key.key, &self.room, &m.id, &m.sender, &m.body)
         else {
             self.unreadable += 1;
-            return;
+            return Sight::Damaged;
         };
+        if m.seq != UNNUMBERED {
+            self.reads(&m.sender, m.seq, changes);
+        }
+        // A copy of it that waits for another key waits for nothing now.
+        self.waiting.retain(|(w, _)| w.id != m.id || w.sender != m.sender);
         let mine = m.sender == me.device();
         self.hold(
             plain.ts,
@@ -2625,6 +3112,7 @@ impl ChatRoom {
                 key_id: m.key_id.clone(),
                 body: m.body.clone(),
                 sig: m.sig.clone(),
+                handed: Handed::New,
             },
         );
         self.seen.insert(listed.clone(), m.sender.clone());
@@ -2648,6 +3136,7 @@ impl ChatRoom {
             changes.shown = true;
         }
         changes.entries.push(opened);
+        Sight::Readable
     }
 
     /// Lists `message` by when it was written (its id between equal times): the order every
@@ -2668,6 +3157,8 @@ impl ChatRoom {
         if !self.peers_only {
             self.peers_only = true;
             self.outbox.clear();
+            self.tries.clear();
+            self.maybe_there.clear();
             let for_the_peers: BTreeSet<String> =
                 self.peer_out.iter().map(|o| o.id.clone()).collect();
             self.sealed.retain(|id, _| for_the_peers.contains(id));
@@ -3071,14 +3562,19 @@ mod tests {
             ) {
                 return answer(401, json!({ "error": "bad_message_signature" }));
             }
-            if !r.keys.iter().any(|k| k.key_id == key_id) {
-                return answer(409, json!({ "error": "unknown_key" }));
-            }
             if let Some(existing) = r.messages.iter().find(|m| m.id == id) {
                 return answer(
                     200,
-                    json!({ "ok": true, "seq": existing.seq, "duplicate": true }),
+                    json!({ "ok": true, "seq": existing.seq, "key_id": existing.key_id, "duplicate": true }),
                 );
+            }
+            let Some(key) = r.keys.iter().find(|k| k.key_id == key_id) else {
+                return answer(409, json!({ "error": "unknown_key" }));
+            };
+            let members = r.members.iter().filter(|(_, row)| row.state == "member").map(|(device, _)| device.as_str()).collect();
+            let has_key = key.members.iter().map(String::as_str).collect();
+            if !super::chatroom_v2_test::takes(&members, &has_key, body) {
+                return answer(409, json!({ "error": "members_changed" }));
             }
             r.messages.push(MsgRow {
                 seq,
@@ -3117,6 +3613,7 @@ mod tests {
                 },
                 "now": self.now,
                 "members_rev": r.members_rev,
+                "message_rule": "key_for_members",
             });
             if self.dropped_messages {
                 out["room"]["chat"] = json!("peers");
@@ -3387,7 +3884,7 @@ mod tests {
 
     /// The knock path of `a_newcomer_reads_what_is_written_after_it_joined_and_nothing_before`
     /// (what the crypto phase of azmeet_e2e.py does with Cleo): the messages of before her
-    /// admission are counted as sealed before she joined, once she is a member.
+    /// admission are counted as sealed before she joined, once she is a member, and no window hears of them.
     #[test]
     fn a_device_let_in_after_a_knock_counts_what_was_sealed_before_it_joined() {
         let mut w = FakeWorker::new();
@@ -3400,15 +3897,9 @@ mod tests {
         settle(&mut ada, &mut w);
         let mut cleo = device(3, "Cleo", &id, None);
         cleo.room.join();
-        // the read that counts them says the view changed (it shows the count)
-        let mut counted_shown = None;
         // a knock waits a while: more reads than a message waits for its key
         for _ in 0..4 {
-            let before = cleo.room.before_join();
-            let changes = settle(&mut cleo, &mut w);
-            if cleo.room.before_join() != before {
-                counted_shown = Some(changes.shown);
-            }
+            settle(&mut cleo, &mut w);
         }
         assert_eq!(cleo.room.state, Membership::Knocking);
         settle(&mut ada, &mut w);
@@ -3417,11 +3908,7 @@ mod tests {
         settle(&mut ada, &mut w);
         settle(&mut ben, &mut w);
         for _ in 0..4 {
-            let before = cleo.room.before_join();
-            let changes = settle(&mut cleo, &mut w);
-            if cleo.room.before_join() != before {
-                counted_shown = Some(changes.shown);
-            }
+            settle(&mut cleo, &mut w);
         }
         assert_eq!(cleo.room.state, Membership::Member);
         assert_eq!(
@@ -3429,12 +3916,7 @@ mod tests {
             2,
             "the two messages of before her admission were sealed before she joined"
         );
-        assert_eq!(cleo.room.unreadable(), 0);
-        assert_eq!(
-            counted_shown,
-            Some(true),
-            "the read that counted them asks for the view again"
-        );
+        assert_eq!(cleo.room.unopened(), Unopened::default(), "and nothing is said of them");
     }
 
     #[test]
@@ -3884,6 +4366,7 @@ mod tests {
             key_id: String::from("nokey"),
             body: String::from("x"),
             sig: stranger.me.sign("not the message"),
+            handed: Handed::New,
         };
         let (changes, _) = ben.room.take_record(&ben.me, forged);
         assert!(changes.arrived.is_empty());

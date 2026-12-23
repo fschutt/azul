@@ -1,6 +1,9 @@
-//! The offline copy read through a real git repository: what the app does. Skipped when git is not
-//! installed.
+//! The offline copy read through a real git repository: what the app does. It needs git.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{path::PathBuf, process::Command, sync::Arc};
 
 use super::*;
@@ -36,9 +39,14 @@ fn bare(name: &str) -> Option<PathBuf> {
     let made = Command::new("git")
         .args(["init", "--quiet", "--bare"])
         .arg(&dir)
-        .status()
-        .ok()?;
-    made.success().then_some(dir)
+        .status();
+    match made {
+        Ok(made) => made.success().then_some(dir),
+        Err(why) => {
+            leave_out(Needs::Git, &why.to_string());
+            None
+        }
+    }
 }
 
 fn open(dir: &std::path::Path) -> ShardStore<GitRepo> {

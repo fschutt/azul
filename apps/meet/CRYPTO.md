@@ -186,14 +186,15 @@ makes a new key sealed to `current`, and sends with it.
 
 - **Someone leaves** (`DELETE /rooms/<room>/members/<device>`, signed by that device): the next
   message from anyone who knows of it is under a new key the leaver has no copy of. A device learns
-  of it from the service. While every member it knows is connected it asks only about once an hour,
-  and when its person writes and the last answer is older than a minute: that one message can still
-  go out under the old key. An app that leaves closes its connections, and then one of the others
-  asks and tells the rest (section 10). Messages written after that
+  of it from the service, also by the refusal of a message under the old key (below). While every
+  member it knows is connected it asks only about once an hour, and when its person writes and the
+  last answer is older than a minute. Every message written in the minute after an answer can still
+  go to the connected members under the old key, without the service. An app that leaves closes its connections, and then one of the
+  others asks and tells the rest (section 10). Messages written after that
   are unreadable to it, even if it kept every byte the Worker ever sent.
-- **Someone joins**: the next message is under a key that includes them; what was written before
-  they joined stays unreadable to them. "A message is readable by the members at the time it was
-  sent" - the same rule as Signal's groups.
+- **Someone joins**: the next message is under a key that includes them; what stands in the log
+  before they joined stays unreadable to them. "A message is readable by the members at the time it
+  was sent" - the same rule as Signal's groups. That time is the message's place in the log.
 - Two members rotating at once make two keys of one epoch; both are sealed to the same members, and
   every sender moves to the higher `key_id`. Nothing needs to agree first.
 - A device that saw another leave keeps that departure (with the time of the leave it saw) and
@@ -201,11 +202,57 @@ makes a new key sealed to `current`, and sends with it.
   that left, to the members that saw it go. It can still hide a departure from a member that never
   saw it - there is no consistent signed roster (an MLS-style group would add one; section 11).
 
+**The service takes a message only under a key for the members of that moment.** A sender may not
+have heard yet that somebody joined or left. So the Worker compares, in the statement that puts the
+message into the log, the devices of the key's record with the members it lists. When they differ it
+answers `409 members_changed` and keeps nothing. The app reads the members again, checks their
+records as always, makes a key for the accepted ones and posts the message under the id it has.
+
+- What is in the log is never sealed again: a second post of the same id gets the number and the key
+  id of the first. When no answer came, the app posts the same record again. After a restart it no
+  longer has that record: it posts the message under a key for the members of today, and gives the
+  other members no copy before the service has answered. A copy sealed later would open for whoever
+  joined meanwhile. The Worker does get that copy, so a Worker that works together with a newcomer
+  can open a message that was written before that one joined and was not confirmed when the app
+  ended, however long ago.
+- From a refusal until the room itself has read the new list of members, nothing is sealed, nothing
+  is handed to the connected members, and no message counts as delivered to everybody.
+- The Worker cannot check the ML-DSA half of a signature, the apps do. A device that is listed and
+  not accepted gets no key. The post names it with the reason (`refused`), so that it does not stop
+  the room: every member is in the key or in `refused`, never in both. The app shows it in the list
+  of members.
+- The app takes the Worker's list only as the question whom to check. A device without a valid record
+  gets no key, whatever the Worker lists.
+- After five refusals (at once, then after 1, 2 and 4 seconds) the message stands as not sent, with
+  the reason and a button to send it again. It stays on the device's disk.
+- A member that another one does not accept finds out. While a sender does not accept somebody, its
+  messages go into the log even when all the others have confirmed them, except one that is too large
+  for the log. The one that is left out reads there a message from after it had joined, under a key
+  that names no copy for it. Its window names the sender, with the beginning of its device id, and
+  offers to register again. The line goes with the next message of that sender it can read. A device
+  whose own listed record does not verify, or that is not listed any more, says that too.
+- A copy of a key that does not open can be the doing of the member who made the key or of the
+  Worker. The device blames nobody: it counts the message as damaged and makes a new key for all
+  members, which the others use from then on.
+- A list with a lower `members_rev` than one read before changes nothing. When the room's own
+  question brings one, the Worker was set back to an earlier day, and the next answer counts.
+- Not covered: a Worker that says it took a message and does not deliver it. An own message counts as
+  sent by the Worker's answer, or when it is read back from the log with this device's signature.
+- Not covered: somebody with the link who joins and leaves without pause, from many addresses. Then
+  messages stand as not sent. A member can post one key after another whose copies do not open: the
+  messages under each are lost for the members concerned until they have made a new one. The way out
+  of both is a new room.
+- Not covered: a message that every connected member confirmed goes to no log. When somebody joined
+  at the service in the minute before, and the sender's app had not heard of it, that message stays
+  closed for them. In a room whose chat travels over the peers alone (`chat: "peers"`) there is no log
+  and no such check: a message is sealed for the members the sender's app knew.
+
 ## 8. Messages, and what stays on the device
 
 ```json
 POST /rooms/<room>/messages
-{"id": "<32 hex>", "key_id": "<hex>", "body": "<b64>", "sig": "<hex>"}
+{"id": "<32 hex>", "key_id": "<hex>", "body": "<b64>", "sig": "<hex>",
+ "refused": [{"device": "<hex>", "reason": "bad_signature"}, ...]}
 ```
 
 ```text

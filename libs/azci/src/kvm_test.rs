@@ -1,3 +1,7 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 use crate::scratch::Scratch;
 
@@ -375,7 +379,7 @@ fn the_boot_sector_writes_the_marker_to_the_first_serial_port_and_halts() {
 fn the_boot_sector_boots_under_tcg_when_qemu_is_installed() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let Some(qemu) = find_on_path(QEMU, &path) else {
-        println!("boot sector under TCG: not booted: {QEMU} is not on PATH");
+        leave_out(Needs::Qemu, &format!("{QEMU} is not on PATH"));
         return;
     };
     let (boot, _) = boot_in_folder(&work("tcg"), &qemu, &path, "tcg", Duration::from_secs(30), false);
