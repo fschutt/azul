@@ -1,6 +1,8 @@
 //! The window's part of a recording: the red mark that nobody can miss while somebody records, the question whether one's own voice may be
 //! in it, and the way out of it. The state is `record.rs`'s, made into a [`View`](crate::record_run::View).
 
+use azul_appkit::l10n::label;
+
 use super::*;
 
 use crate::{
