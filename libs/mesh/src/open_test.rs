@@ -169,7 +169,7 @@ fn a_program_that_starts_asks_all_others_and_waits_for_none_without_end() {
     let folder = Folder::new("begin");
     let (public, secret) = keys();
     let [old, new] = ["old", "new"].map(|name| Arc::new(Kept::new(&folder.path().join(name), "main", public.clone())));
-    new.found(&secret, NOW, &mut azul_crypto::rng::OsRng, |_| Ok::<(), std::convert::Infallible>(())).unwrap();
+    drop(new.found(&secret, NOW, &mut azul_crypto::rng::OsRng, |_| Ok::<(), std::convert::Infallible>(())).unwrap());
     let change = |change: &dyn Fn(&mut crate::list::List)| {
         let changed = new.change(&secret, NOW, &mut azul_crypto::rng::OsRng, |list| {
             change(list);
@@ -178,7 +178,7 @@ fn a_program_that_starts_asks_all_others_and_waits_for_none_without_end() {
         changed.unwrap().known.text()
     };
     let first = change(&|list| (1..=4).for_each(|number| list.put(server(&format!("s{number}"), id(number)))));
-    old.offer(&first).unwrap();
+    drop(old.offer(&first).unwrap());
     change(&|list| drop(list.take_out("s4")));
     let start = Instant::now();
     let begun = run({

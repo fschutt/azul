@@ -53,6 +53,8 @@ sys.path.insert(0, HERE)
 import s3_server  # noqa: E402
 
 BUCKET = "azdrive-e2e"
+# What AzDrive calls the computer it runs on (libs/appkit/src/this_computer.rs), in English.
+THIS_COMPUTER = {"darwin": "This Mac", "win32": "This PC"}.get(sys.platform, "This computer")
 ACCESS = "AKIDAZDRIVEE2E"
 SECRET = "azdrive-e2e-secret-key"
 REGION = "us-east-1"
@@ -387,7 +389,7 @@ def run(args, logs):
 
     app = App(binary, switches, args.debug_port, env, logs, deadline)
     try:
-        app.until("AzDrive's window", lambda: app.shows("This PC"))
+        app.until("AzDrive's window", lambda: app.shows(THIS_COMPUTER))
         app.until("the This PC view", lambda: app.printed("AZDRIVE_PLACE", r"this-pc"))
 
         # 3. The Add drive dialog: This PC's ribbon tab, Computer > Network > Add drive; its

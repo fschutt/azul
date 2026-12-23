@@ -177,7 +177,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Secrets it may see"
+        "text": "Secrets"
       },
       {
         "op": "assert_response",

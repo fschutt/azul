@@ -11,13 +11,17 @@ use std::{
 use azul::prelude::*;
 use azul_appkit::{l10n::t, pieces};
 use azul_crypto::rng::OsRng;
-use azul_storage::keyring::{Asking, KeyringError, KeyringStore, Protection, Remake};
+use azul_storage::{
+    keyring::{Asking, KeyringError, KeyringStore, Protection, Remake},
+    lock::HeldLock,
+};
 use azworkspace_core::{
     account::{self, ACCOUNT_KEY_NAME},
     accounts_here::AccountsHere,
     admin_model::Workspace,
     key_store::KeyStore,
     recovery::{self, CopyKey, RecoveryFile},
+    recovery_copy::{Back, CopyFile, Shared, Unpacked, ENDING},
     runner_publish::{keys_of_text, SIGNING_KEY_NAME},
     secret_stores::{SecretStores, StoreError, Zeroizing},
     stalwart_plan::Secret,
@@ -26,9 +30,9 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Field, Sheet, Ws},
-    ws_actions::{work, Act, Effect},
+    ws_actions::{work, Act, Effect, PathKind},
     ws_jobs::{Next, WsJob},
-    ws_look::{button, controls, dot, field, plain, primary, say},
+    ws_look::{button, controls, dot, field, path_field, plain, primary, say},
 };
 
 /// The service of the keyring that the Azlin apps share, as the copies name it.
@@ -243,13 +247,21 @@ fn fill(file: &mut RecoveryFile, names: &[(String, String)], keyrings: &Keyrings
 
 // ---- the work ----
 
-/// A new code, or the copies that are still missing for the one there is.
+#[derive(Clone)]
+enum Task {
+    /// The copies that are still missing for the code there is. Nobody pressed a button for it: nothing is asked.
+    Fill,
+    /// The same after a press: the system may ask for each.
+    Rest,
+    /// This is a new code.
+    Code(Zeroizing<String>),
+    /// The whole workspace as one file in this folder.
+    Copy(PathBuf),
+}
+
 #[derive(Clone)]
 pub(crate) struct Job {
-    /// `None`: only the missing copies.
-    code: Option<Zeroizing<String>>,
-    /// Nobody pressed a button for it: nothing is asked.
-    by_itself: bool,
+    task: Task,
     /// How many keys have no copy after it.
     left: Arc<std::sync::atomic::AtomicUsize>,
     keyrings: Keyrings,
@@ -262,9 +274,20 @@ pub(crate) struct Job {
     now: u64,
 }
 
+/// What was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Done {
+    /// The missing copies of the keys.
+    Copies,
+    /// A new code.
+    Code,
+    /// A copy of the workspace in one file.
+    File,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
-    is_new: bool,
+    done: Done,
     /// How many keys have no copy for the code.
     left: usize,
     /// What the person has to know of it.
@@ -274,7 +297,12 @@ pub(crate) struct Answer {
 /// Runs `job`. Blocking: it reads the keys.
 pub(crate) fn run(job: Job) -> Answer {
     let result = make(&job);
-    Answer { is_new: job.code.is_some(), left: job.left.load(std::sync::atomic::Ordering::SeqCst), result }
+    let done = match job.task {
+        Task::Fill | Task::Rest => Done::Copies,
+        Task::Code(_) => Done::Code,
+        Task::Copy(_) => Done::File,
+    };
+    Answer { done, left: job.left.load(std::sync::atomic::Ordering::SeqCst), result }
 }
 
 fn failed(name: &str) -> Words {
@@ -287,16 +315,29 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
     let stores = match job.stores.stores() {
         Ok(stores) => stores,
         Err(StoreError::NotBuilt | StoreError::NoKeyring) => Vec::new(),
-        // At a sign-in the others are copied all the same.
-        Err(_) if job.code.is_none() => Vec::new(),
-        Err(_) => return Err(Words::new("azworkspace-recovery-stores")),
+        Err(_) => match job.task {
+            // At a sign-in the others are copied all the same.
+            Task::Fill | Task::Rest => Vec::new(),
+            Task::Code(_) | Task::Copy(_) => return Err(Words::new("azworkspace-recovery-stores")),
+        },
     };
     let _turn = job.proven.turn();
     let mut names = job.names.clone();
+    // The files of the stores that are kept beside the workspace, with what a database has not taken in yet.
+    let ci = job.dir.join("ci");
+    let local = stores.iter().filter_map(|store| std::path::Path::new(&store.address).strip_prefix(&ci).ok()?.to_str().map(str::to_string));
+    let files: Vec<String> = local.flat_map(|name| [format!("{name}-wal"), name]).collect();
+    // One that lies elsewhere is not in the folder, and in no copy of it.
+    let elsewhere: Vec<String> = stores.iter().map(|store| &store.address).filter(|address| std::path::Path::new(address).is_absolute() && !std::path::Path::new(address).starts_with(&ci)).cloned().collect();
     names.extend(stores.into_iter().flat_map(|store| [format!("token:{}@{}", store.name, store.address), store.keyring_id]).map(|name| (CI.to_string(), name)));
-    let Some(code) = &job.code else {
-        let Some((mut file, proof)) = mine(&job.dir, &job.proven) else { return Ok(None) };
-        let (count, left) = fill(&mut file, &names, &job.keyrings, &proof.copies, job.by_itself)?;
+    let Task::Code(code) = &job.task else {
+        let Some((mut file, proof)) = mine(&job.dir, &job.proven) else {
+            return match &job.task {
+                Task::Copy(_) => Err(Words::new("azworkspace-recovery-needed")),
+                Task::Fill | Task::Rest | Task::Code(_) => Ok(None),
+            };
+        };
+        let (count, left) = fill(&mut file, &names, &job.keyrings, &proof.copies, matches!(job.task, Task::Fill))?;
         if count > 0 {
             recovery::save(&job.dir, &file)?;
         }
@@ -304,7 +345,18 @@ fn make(job: &Job) -> Result<Option<Words>, Words> {
         if proof.newest.is_none() && proof.is_newest_known {
             newest_is(&file, shared, &job.proven)?;
         }
-        return Ok(None);
+        let Task::Copy(folder) = &job.task else { return Ok(None) };
+        let made = CopyFile::make(&job.dir, file, &proof.copies, &files, &mut OsRng, job.now)?;
+        let path = (1u32..1_000).map(|n| folder.join(if n == 1 { format!("AzWorkspace.{ENDING}") } else { format!("AzWorkspace-{n}.{ENDING}") })).find(|path| !path.exists());
+        let path = path.ok_or_else(|| Words::new("azworkspace-model-save-failed").arg("path", folder.display()))?;
+        made.copy.write(&path)?;
+        let without = [made.without, elsewhere].concat();
+        let shared = match made.shared {
+            Shared::Yes => "yes",
+            Shared::No => "no",
+        };
+        let key = if without.is_empty() { "azworkspace-copy-saved" } else { "azworkspace-copy-saved-without" };
+        return Ok(Some(Words::new(key).arg("path", path.display()).arg("files", without.join(", ")).arg("shared", shared)));
     };
     let text = shared.get(ACCOUNT_KEY_NAME).map_err(|_| failed(ACCOUNT_KEY_NAME))?.map(Secret::from_string).ok_or_else(|| Words::new("azworkspace-login-no-key"))?;
     let keys = keys_of_text(&text)?;
@@ -382,6 +434,46 @@ pub(crate) enum NotBack {
     Said(Words),
 }
 
+/// What became of the files of a copy.
+#[must_use]
+#[derive(Debug)]
+pub(crate) enum FromCopy {
+    /// They lie in the home folder, and what the person has to know of them.
+    There(Back),
+    /// Nobody waited for it any more, and nothing was written.
+    NotWanted,
+}
+
+/// The turn of whoever brings an account back: another window may be removing one.
+fn turn(home: &std::path::Path) -> Result<HeldLock, NotBack> {
+    azworkspace_core::account_remove::turn(home, crate::ws_accounts::TURN).map_err(|error| {
+        // most often a question of an earlier press that nobody has answered yet
+        NotBack::Said(Words::new(if error.is_busy() { crate::ws_accounts::late_words() } else { "azworkspace-login-not-read" }))
+    })
+}
+
+/// Puts the files of the copy `path` into the home folder `home`, which has no workspace yet. The keys follow with [`restore`]. Blocking.
+pub(crate) fn unpack(home: &std::path::Path, path: &std::path::Path, code: &str, now: u64, keyrings: &Keyrings, stop: &crate::ws_login::Stop) -> Result<FromCopy, NotBack> {
+    let _turn = turn(home)?;
+    // Whoever makes the first account of this computer in the same moment would get the same folder.
+    let _held = keyrings.shared.hold(ACCOUNT_KEY_NAME).map_err(NotBack::Key)?;
+    let copy = CopyFile::read(path).map_err(NotBack::Said)?;
+    match copy.unpack(code, (SHARED, ACCOUNT_KEY_NAME), home, now, &|| !stop.is_set()).map_err(NotBack::Said)? {
+        Unpacked::NotWanted => Ok(FromCopy::NotWanted),
+        Unpacked::There(back) => Ok(FromCopy::There(back)),
+    }
+}
+
+/// What the person hears when he is signed in after a copy came back: `said` is what [`restore`] had to say of the keys.
+pub(crate) fn words_of_back(back: &Back, said: Option<Words>) -> Option<Words> {
+    if back.stays.is_empty() && back.aside.is_empty() {
+        return said;
+    }
+    let listed = |names: &[String]| if names.is_empty() { "none".to_string() } else { names.join(", ") };
+    let keys = said.as_ref().and_then(|said| said.get("keys")).unwrap_or("none");
+    Some(Words::new("azworkspace-copy-back").arg("stays", listed(&back.stays)).arg("aside", listed(&back.aside)).arg("keys", keys))
+}
+
 /// Brings the keys back with the code: each goes into its keyring, unless there is one already. The key of the account goes in last: until then nobody is
 /// signed in, and the code is asked for again. Another account's key that is there is put aside under its own name. Answers what the person has to know.
 /// The system is asked about the entry of the account only, and only when `asking` says that the page announced it; `quiet` are the same keyrings and
@@ -390,10 +482,7 @@ pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str,
     let file = recovery::load(dir).map_err(NotBack::Said)?.ok_or_else(|| NotBack::Said(Words::new("azworkspace-recovery-none-here")))?;
     let opened = file.open(code, (SHARED, ACCOUNT_KEY_NAME)).map_err(NotBack::Said)?;
     // another window may be removing this account: its key would go right after it came back
-    let _turn = azworkspace_core::account_remove::turn(home, crate::ws_accounts::TURN).map_err(|error| {
-        // most often a question of an earlier press that nobody has answered yet
-        NotBack::Said(Words::new(if error.is_busy() { crate::ws_accounts::late_words() } else { "azworkspace-login-not-read" }))
-    })?;
+    let _turn = turn(home)?;
     let there = match (quiet.shared.get(ACCOUNT_KEY_NAME), asking) {
         (Ok(there), Asking::User | Asking::Never) => there,
         (Err(error), Asking::Never) => return Err(NotBack::HasToAsk(error)),
@@ -440,6 +529,27 @@ pub(crate) fn restore(home: &std::path::Path, dir: &std::path::Path, code: &str,
 
 // ---- the window ----
 
+/// What the login screen asks for beside its buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Asks {
+    #[default]
+    Nothing,
+    /// The code: the recovery file is here.
+    Code,
+    /// The file of a copy, and its code.
+    Copy,
+}
+
+/// What the sheet shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    /// A new code, and the field to type it again.
+    #[default]
+    Code,
+    /// Where a copy goes.
+    Copy,
+}
+
 /// What the window knows of the code.
 #[derive(Clone, Default)]
 pub(crate) struct RecoveryUi {
@@ -449,10 +559,13 @@ pub(crate) struct RecoveryUi {
     pub(crate) is_made: Option<bool>,
     /// There is a recovery file, whoever's it is: the login screen offers the way back.
     pub(crate) is_there: bool,
-    /// The code is asked for on the login screen.
-    pub(crate) asks: bool,
+    pub(crate) asks: Asks,
     /// How many keys of this computer have no copy for the code.
     pub(crate) left: usize,
+    /// The files of a copy lie here since a press on this page, and nobody has signed in yet: what he hears then.
+    pub(crate) back: Option<Back>,
+    /// What the open sheet shows.
+    page: Page,
     pub(crate) problem: Option<Words>,
 }
 
@@ -471,6 +584,10 @@ pub(crate) enum RecoveryAct {
     Save,
     /// Copies the keys that have no copy yet. The system may ask for each.
     CopyRest,
+    /// Opens the sheet for a copy in one file.
+    OpenCopy,
+    /// Writes it.
+    SaveCopy,
 }
 
 impl Ws {
@@ -492,15 +609,12 @@ impl Ws {
         self.recovery.is_made = Some(file.ok().flatten().is_some_and(is_mine));
     }
 
-    fn recovery_job(&self, code: Option<Zeroizing<String>>) -> WsJob {
-        self.copy_job(code, false)
-    }
-
-    /// `asks`: the person pressed the button for the missing copies, and the system may ask.
-    fn copy_job(&self, code: Option<Zeroizing<String>>, asks: bool) -> WsJob {
-        let by_itself = code.is_none() && !asks;
-        let keyrings = if by_itself { self.services.quiet_keyrings() } else { self.services.keyrings() };
-        WsJob::Recovery(Box::new(Job { code, by_itself, left: Arc::default(), keyrings, names: names(&self.workspace), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
+    fn recovery_job(&self, task: Task) -> WsJob {
+        let keyrings = match task {
+            Task::Fill => self.services.quiet_keyrings(),
+            Task::Rest | Task::Code(_) | Task::Copy(_) => self.services.keyrings(),
+        };
+        WsJob::Recovery(Box::new(Job { task, left: Arc::default(), keyrings, names: names(&self.workspace), stores: self.services.secrets.stores.clone(), dir: self.dir.clone(), account: self.login.signed_in_id().map(str::to_string), proven: self.services.proven.clone(), now: azul_appkit::update::unix_now() }))
     }
 }
 
@@ -511,14 +625,30 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
             Ok(code) => {
                 ws.recovery.code = Some(code);
                 ws.recovery.problem = None;
+                ws.recovery.page = Page::Code;
                 ws.drafts.recovery_code.clear();
                 ws.sheet = Sheet::Recovery;
             }
             Err(words) => ws.notice = Some(words),
         },
+        RecoveryAct::OpenCopy => {
+            ws.recovery.problem = None;
+            ws.recovery.page = Page::Copy;
+            ws.sheet = Sheet::Recovery;
+        }
+        RecoveryAct::SaveCopy => {
+            let folder = PathBuf::from(ws.drafts.recovery_path.trim());
+            if !folder.is_dir() {
+                ws.recovery.problem = Some(Words::new("azworkspace-copy-no-folder"));
+                return;
+            }
+            ws.recovery.problem = None;
+            let job = ws.recovery_job(Task::Copy(folder));
+            work(ws, "azworkspace-busy-copy", job, out);
+        }
         RecoveryAct::Copy => out.extend(ws.recovery.code.as_ref().map(|code| Effect::Copy(code.to_string()))),
         RecoveryAct::CopyRest => {
-            let job = ws.copy_job(None, true);
+            let job = ws.recovery_job(Task::Rest);
             work(ws, "azworkspace-busy-recovery", job, out);
         }
         RecoveryAct::Save => {
@@ -528,7 +658,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
                 return;
             }
             ws.recovery.problem = None;
-            let job = ws.recovery_job(Some(code));
+            let job = ws.recovery_job(Task::Code(code));
             work(ws, "azworkspace-busy-recovery", job, out);
         }
     }
@@ -538,9 +668,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: RecoveryAct, out: &mut Vec<Effect>) {
 /// without a code.
 pub(crate) fn after_sign_in(ws: &mut Ws, account: &str, proof: Proof) -> Vec<WsJob> {
     ws.services.proven.set(Some((account.to_string(), proof)));
-    ws.recovery.asks = false;
+    ws.recovery.asks = Asks::Nothing;
     ws.look_recovery();
-    if ws.recovery.is_made == Some(true) { vec![ws.recovery_job(None)] } else { Vec::new() }
+    if ws.recovery.is_made == Some(true) { vec![ws.recovery_job(Task::Fill)] } else { Vec::new() }
 }
 
 /// Puts the answer into the window.
@@ -549,15 +679,21 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         ws.recovery.left = answer.left;
     }
     match answer.result {
-        Ok(said) if answer.is_new => {
+        Ok(said) if answer.done == Done::Code => {
             (ws.recovery.is_made, ws.recovery.is_there) = (Some(true), true);
+            // The code is not shown again. The sheet goes on to the copy.
+            (ws.recovery.code, ws.recovery.page) = (None, Page::Copy);
+            ws.drafts.recovery_code.clear();
+            ws.notice = Some(said.unwrap_or_else(|| Words::new("azworkspace-recovery-made")));
+        }
+        Ok(said) if answer.done == Done::File => {
             if ws.sheet == Sheet::Recovery {
                 ws.close_sheet();
             }
-            ws.notice = Some(said.unwrap_or_else(|| Words::new("azworkspace-recovery-made")));
+            ws.notice = said;
         }
         Ok(_) => {}
-        Err(words) if answer.is_new => ws.recovery.problem = Some(words),
+        Err(words) if answer.done != Done::Copies => ws.recovery.problem = Some(words),
         Err(words) => ws.notice = Some(words),
     }
     Next::nothing()
@@ -567,6 +703,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 pub(crate) fn closed(ws: &mut Ws) {
     ws.recovery.code = None;
     ws.recovery.problem = None;
+    ws.recovery.page = Page::Code;
+    ws.drafts.recovery_path.clear();
     ws.drafts.recovery_code.clear();
 }
 
@@ -576,7 +714,12 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let state = if is_made { "azworkspace-recovery-there" } else { ws.recovery_line().unwrap_or("azworkspace-recovery-needed") };
     let label = if ws.recovery.is_there { "azworkspace-recovery-new" } else { "azworkspace-recovery-make" };
     let level = if is_made { azworkspace_core::checks::Level::Ok } else { azworkspace_core::checks::Level::Warn };
-    let mut rows = vec![pieces::flex_row("gap: 10px; align-items: center;", vec![dot(level), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(t(state))), button(app, label, "workspace-recovery-open", Act::Recovery(RecoveryAct::Open))])];
+    let mut row = vec![dot(level), pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(t(state)))];
+    if is_made {
+        row.push(button(app, "azworkspace-copy-save", "workspace-copy-open", Act::Recovery(RecoveryAct::OpenCopy)));
+    }
+    row.push(button(app, label, "workspace-recovery-open", Act::Recovery(RecoveryAct::Open)));
+    let mut rows = vec![pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap;", row)];
     if is_made && ws.recovery.left > 0 {
         let said = azul_appkit::l10n::t_args("azworkspace-recovery-rest", &[("count", azul_appkit::l10n::Arg::from(ws.recovery.left))]);
         rows.push(pieces::flex_row(
@@ -591,6 +734,25 @@ pub(crate) fn setting(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows
 }
 
+/// Where the copy goes, and the button that writes it.
+fn copy_page(ws: &Ws, app: &RefAny) -> Dom {
+    let mut rows = vec![
+        plain(&t("azworkspace-copy-what")),
+        path_field(app, Field::RecoveryPath, &ws.drafts.recovery_path, "azworkspace-copy-folder", "azworkspace-copy-folder-placeholder", "workspace-copy-folder", PathKind::Folder),
+    ];
+    rows.extend(ws.recovery.problem.as_ref().map(problem));
+    rows.push(controls(vec![
+        button(app, "azworkspace-close", "workspace-copy-later", Act::CloseSheet),
+        primary(app, "azworkspace-copy-save", "workspace-copy-save", Act::Recovery(RecoveryAct::SaveCopy)),
+    ]));
+    pieces::column("gap: 12px;", rows)
+}
+
+/// The field for the file of a copy, on the login screen of a computer that has nothing.
+pub(crate) fn file_field(ws: &Ws, app: &RefAny) -> Dom {
+    path_field(app, Field::RecoveryPath, &ws.drafts.recovery_path, "azworkspace-copy-file", "azworkspace-copy-file-placeholder", "workspace-copy-file", PathKind::File)
+}
+
 /// The field for the code, on the sheet and on the login screen.
 pub(crate) fn code_field(ws: &Ws, app: &RefAny) -> Dom {
     field(app, Field::RecoveryCode, &ws.drafts.recovery_code, "azworkspace-recovery-code", "azworkspace-recovery-code-placeholder", "workspace-recovery-code", "gap: 3px; align-items: stretch;")
@@ -602,6 +764,9 @@ pub(crate) fn problem(words: &Words) -> Dom {
 
 /// The title (a key) and the content of the sheet.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
+    if ws.recovery.page == Page::Copy {
+        return ("azworkspace-copy-title", copy_page(ws, app));
+    }
     let code = ws.recovery.code.as_ref().map(|code| code.to_string()).unwrap_or_default();
     // Four lines that a person can copy by hand.
     let groups: Vec<&str> = code.split('-').collect();

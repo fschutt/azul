@@ -114,6 +114,20 @@
         "minutes": { "type": "integer", "minimum": 1, "maximum": 1440 }
       }
     },
+    "pass_without": {
+      "type": "array",
+      "description": "Steps that azci leaves out because they only send something away (a release, a package, a deploy). A job that ran in all but these passes. Counts after azci config approve.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["step"],
+        "properties": {
+          "step": { "type": "string", "description": "The name of the step; without a name the action that it uses, or \"step 4\"." },
+          "job": { "type": "string", "description": "The job of the workflow; any job without it." },
+          "file": { "type": "string", "pattern": "^[^/\\\\]+\\.ya?ml$", "description": "The workflow file, like release.yml; any file without it." }
+        }
+      }
+    },
     "hooks": {
       "type": "object",
       "additionalProperties": false,

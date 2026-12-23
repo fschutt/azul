@@ -346,7 +346,6 @@ fn waiting(m: &Manager, app: &RefAny) -> Vec<Dom> {
     };
     let mut out = vec![
         heading(&t_args("azworkspace-wait-title", &[("name", Arg::from(wait.name.as_str()))])),
-        muted(&t("azworkspace-wait-lead")),
     ];
     if let Some(words) = &wait.last {
         out.push(pieces::flex_row("gap: 8px;", vec![grey_dot(), plain(&ws_look::say(words))]).with_id("workspace-wait-last"));

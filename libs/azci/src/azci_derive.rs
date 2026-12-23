@@ -7,12 +7,11 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use serde_json::{json, Value};
 
-use crate::{azci_generate, ci_ref::RunRef, repo_steps, workflow};
+use crate::{azci_generate, ci_ref::RunRef, workflow};
 
 /// The file in the folder of a run: its jobs take the hosts from there.
 static FILE: &str = ".hosts.json";
@@ -108,7 +107,8 @@ impl Commit {
     }
 
     fn write(store: &Path, root: &Path, commit: &str) -> Result<Commit, String> {
-        let list = crate::own_lane::git(root, &["ls-tree", "-r", "-l", "-z", commit])?;
+        let repository = crate::git::Repository::at(root)?;
+        let list = repository.out(&["ls-tree", "-r", "-l", "-z", commit])?;
         let (mut names, mut bytes) = (String::new(), 0);
         for line in list.split(|b| *b == 0) {
             // a name that is no text is none of a script that a workflow starts
@@ -116,7 +116,13 @@ impl Commit {
             let Some((about, path)) = line.split_once('\t') else { continue };
             let about: Vec<&str> = about.split_whitespace().collect();
             let [mode, "blob", _, size] = about[..] else { continue };
-            let size = size.parse::<u64>().unwrap_or(u64::MAX);
+            let Ok(size) = size.parse::<u64>() else {
+                // git writes no number for a file that the clone lacks
+                if says_something(mode, path, 0) {
+                    return Err(format!("{path} of the branch that the change goes to is not in this clone, which was made without all of its files: `git fetch --refetch --no-filter` gets them"));
+                }
+                continue;
+            };
             if says_something(mode, path, size) {
                 bytes += size;
                 names.push_str(path);
@@ -137,16 +143,15 @@ impl Commit {
         }
         let there = Commit(place.join(crate::door_secrets::word("base-")?));
         crate::private::make_folder(&there.files()).map_err(|e| crate::fsio::io_error(&there.0, &e))?;
-        let git = |at: &Path, words: &[&str], input: &str| {
-            let mut command = Command::new("git");
-            repo_steps::without_settings(&mut command);
-            command.env("GIT_INDEX_FILE", there.0.join("index")).arg("-C").arg(at).args(words);
+        let git = |words: &[&str], input: &str| {
+            let mut command = repository.command();
+            // the folder of the new files is the work tree: the .gitattributes of the change say nothing about them
+            command.env("GIT_INDEX_FILE", there.0.join("index")).env("GIT_WORK_TREE", there.files()).args(words);
             crate::github_git::fed(&mut command, input).map_err(|e| format!("git: {e}"))?.ok_or_else(|| format!("git {} of the branch that the change goes to", words.join(" ")))
         };
-        git(root, &["read-tree", commit], "")?;
-        // the folder of the new files is the work tree: the .gitattributes of the change say nothing about them
-        git(root, &[&format!("--work-tree={}", there.files().display()), "checkout-index", "--force", "-z", "--stdin"], &names)?;
-        git(&there.files(), &["init", "-q"], "")?;
+        git(&["read-tree", commit], "")?;
+        git(&["checkout-index", "--force", "-z", "--stdin"], &names)?;
+        crate::git::init(&there.files(), crate::git::Made::ForFiles, crate::git::Format::Sha1)?;
         Ok(there)
     }
 }

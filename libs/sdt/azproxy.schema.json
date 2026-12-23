@@ -661,13 +661,13 @@
             "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
           },
           "per_address": {
-            "description": "How often one address may ask.",
+            "description": "How often one address may ask, an IPv6 address by its /64. Each server counts for itself.",
             "type": "string",
             "pattern": "^[0-9]{1,6}/(s|min|h|day)$",
             "examples": ["5/min"]
           },
           "per_site": {
-            "description": "How often all visitors together may ask.",
+            "description": "How often all visitors together may ask. Each server counts for itself.",
             "type": "string",
             "pattern": "^[0-9]{1,6}/(s|min|h|day)$",
             "examples": ["60/min"]

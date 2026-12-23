@@ -47,7 +47,7 @@ fn key(field: DeployField) -> Field {
 // ---- the chips of a row ----
 
 /// The chips a page row shows besides its mode: the live version, a version that waits, a rollout that runs, a server that does
-/// not agree. A page that no machine serves has none.
+/// not agree or where something does not work. A page that no machine serves has none.
 pub(crate) fn chips(row: &PageRow) -> Vec<Dom> {
     let mut out = Vec::new();
     if row.networks.is_empty() {
@@ -58,7 +58,7 @@ pub(crate) fn chips(row: &PageRow) -> Vec<Dom> {
     } else if let Some(staged) = row.staged.last() {
         out.push(tag(&t_args("azworkspace-pages-chip-staged", &[("version", Arg::from(staged.as_str()))]), GREY));
     }
-    if row.agree_level != Level::Ok {
+    if row.agree_level.max(row.trouble_level) != Level::Ok {
         out.push(tag(&t("azworkspace-pages-chip-problem"), YELLOW));
     }
     if row.pinned {
@@ -154,12 +154,13 @@ pub(crate) fn part(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny
         rows.push(muted(&t("azworkspace-pages-report-none")).with_id("workspace-page-reports-none"));
     }
     for (i, report) in page.reports.iter().enumerate() {
-        let level = if report.reachable { Level::Ok } else { Level::Fail };
         let name = model.proxy_label(&report.proxy);
+        let mut lines = vec![pieces::block("font-weight: bold; font-size: 13px;", pieces::text(name.as_str())), muted(&report_line(report))];
+        lines.extend(report.troubles.iter().enumerate().map(|(at, trouble)| plain(&ws_look::say(&trouble.words())).with_id(format!("workspace-page-trouble-{i}-{at}").as_str())));
         rows.push(
             pieces::flex_row(
                 "gap: 10px; align-items: center; padding: 2px 2px; min-width: 0px;",
-                vec![dot(level), pieces::column("gap: 1px; flex-grow: 1; min-width: 0px;", vec![pieces::block("font-weight: bold; font-size: 13px;", pieces::text(name.as_str())), muted(&report_line(report))])],
+                vec![dot(report.level()), pieces::column("gap: 1px; flex-grow: 1; min-width: 0px;", lines)],
             )
             .with_id(format!("workspace-page-report-{i}").as_str()),
         );

@@ -27,6 +27,12 @@ impl Transport for Outside {
             let reply = HttpReply { status: self.page, headers, body: self.html.into() };
             return if self.page == 0 { Err("no such host".into()) } else { Ok(reply) };
         }
+        if let Some(ticket) = call.url.strip_prefix("https://token.example.test/l/") {
+            let list = ticket.split_once('.').unwrap().1;
+            let said = format!(r#"{{"list": "https://s3.example.test/.azlin/shares/{list}.azs?by=server", "secs": 900}}"#);
+            let headers = vec![("access-control-allow-origin".into(), "*".into())];
+            return Ok(HttpReply { status: 200, headers, body: said.into() });
+        }
         let mut storage = self.storage.lock().unwrap();
         let (status, cors) = if storage.len() > 1 { storage.remove(0) } else { storage[0] };
         let headers = cors.map(|value| (String::from("access-control-allow-origin"), value.to_string())).into_iter().collect();
@@ -42,6 +48,8 @@ struct Fake {
     days: Cell<u32>,
     /// The token server does not answer.
     away: Cell<bool>,
+    /// The token server knows no links longer than seven days.
+    old: Cell<bool>,
     waits: Cell<u32>,
 }
 
@@ -49,16 +57,16 @@ impl Fake {
     fn new(page: u16, storage: &[(u16, Option<&'static str>)]) -> Fake {
         let policy = "default-src 'none'; connect-src 'self' https://*.example.test";
         let outside = Outside { page, policy, html: "", storage: Mutex::new(storage.to_vec()), asked: Mutex::default() };
-        Fake { outside, keys: RefCell::default(), days: Cell::new(0), away: Cell::new(false), waits: Cell::new(0) }
+        Fake { outside, keys: RefCell::default(), days: Cell::new(0), away: Cell::new(false), old: Cell::new(false), waits: Cell::new(0) }
     }
     fn good() -> Fake {
         Fake::new(200, &[(206, Some("*"))])
     }
 }
 
-struct Signs(String);
+struct By(String);
 
-impl Presigner for Signs {
+impl Presigner for By {
     fn presigned_get(&self, key: &str, secs: u64) -> Result<String, DriveError> {
         Ok(format!("https://s3.example.test/{key}?by={}&secs={secs}", self.0))
     }
@@ -78,8 +86,14 @@ impl World for Fake {
         self.keys.borrow_mut().retain(|key| key != id);
         Ok(())
     }
+    fn ticket(&self, key: &HostKey, list: &str, _ends: u64) -> Result<LinkTicket, Text> {
+        if self.old.get() {
+            return Err(Text::key("azdrive-weblink-err-long"));
+        }
+        Ok(LinkTicket::new(format!("https://token.example.test/l/{}.{list}", key.access_key_id), [7; 32]))
+    }
     fn signer(&self, key: &HostKey) -> Result<Box<dyn Presigner>, Text> {
-        Ok(Box::new(Signs(key.access_key_id.clone())))
+        Ok(Box::new(By(key.access_key_id.clone())))
     }
     fn outside(&self, _url: &str) -> &dyn Transport {
         &self.outside
@@ -178,6 +192,27 @@ fn a_stop_that_does_not_reach_the_token_server_can_be_repeated() {
     stop(&world, &drive, None).unwrap();
     assert!(world.keys.borrow().is_empty());
     assert_eq!((closing().len(), shares(&drive)), (0, 0));
+}
+
+/// Longer than the storage signs for: the token server opens the link, and Stop ends it by its key as any other.
+#[test]
+fn a_link_of_a_month_is_opened_by_the_token_server() {
+    let (world, drive) = (Fake::good(), drive());
+    let paths = [String::from("in/")];
+    let made = make(&world, &drive, PAGE, &paths, 30 * 86_400, None).unwrap();
+    assert!(made.served && world.days.get() == 31, "its key outlasts it: {}", world.days.get());
+    assert!(made.url.contains("#l=https%3A%2F%2Ftoken.example.test%2Fl%2FAZK0."), "{}", made.url.as_str());
+    let asked = world.outside.asked.lock().unwrap().join("\n");
+    assert!(asked.contains("https://token.example.test/l/") && asked.contains("by=server"), "looked at as a browser would: {asked}");
+    stop(&world, &drive, Some(&made.id)).unwrap();
+    assert_eq!((world.keys.borrow().len(), shares(&drive)), (0, 0));
+
+    let _words = crate::l10n::in_english();
+    world.old.set(true);
+    let said = make(&world, &drive, PAGE, &paths, 365 * 86_400, None).unwrap_err();
+    assert!(t_text(&said).contains("no links longer than 7 days yet"), "{}", t_text(&said));
+    assert_eq!((world.keys.borrow().len(), shares(&drive)), (0, 0));
+    assert!(!make(&world, &drive, PAGE, &paths, 7 * 86_400, None).unwrap().served, "seven days need no server");
 }
 
 /// The page may ask the hosts that its policy names: a link to another storage would open nothing.
@@ -309,6 +344,7 @@ fn a_folder_ends_in_a_slash_and_a_link_is_called_after_its_file() {
         made: 0,
         ends: 0,
         password: false,
+        served: false,
         signer: None,
         closing: false,
         since: Since::Same,

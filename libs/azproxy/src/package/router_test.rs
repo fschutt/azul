@@ -95,6 +95,8 @@ fn build(what: &str, files: &[(&str, &str)]) -> (Outcome, impl Sized) {
         history: false,
         private_dir: None,
         filter_repo: false,
+        allow: &[],
+        lenient: false,
         fix_history: false,
     };
     let outcome = prepare(&request).unwrap();
@@ -128,11 +130,13 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
             ("secret.php", SAY),
             ("xmlrpc.php", SAY),
             ("old.phtml", SAY),
-            (".htaccess", "<Files secret.php>\nDeny from all\n</Files>\n<Files \"xmlrpc.php\">\nOrder allow,deny\nDeny from all\n</Files>\n<FilesMatch \"\\.(ini|cfg|tar\\.gz)$\">\nDeny from all\n</FilesMatch>\n<Files ~ \"\\.(log|csv)$\">\nDeny from all\n</Files>\nRewriteEngine On\nRewriteRule ^cfg/ - [F]\nRewriteRule ^about/?$ about.php [L]\n"),
+            (".htaccess", "<Files secret.php>\nDeny from all\n</Files>\n<Files \"xmlrpc.php\">\nOrder allow,deny\nDeny from all\n</Files>\n<FilesMatch \"\\.(ini|cfg|tar\\.gz)$\">\nDeny from all\n</FilesMatch>\n<Files ~ \"\\.(log|csv)$\">\nDeny from all\n</Files>\n<FilesMatch \"^(a\\~b|x#y|p/q)\\.txt$\">\nDeny from all\n</FilesMatch>\nRewriteEngine On\nRewriteRule ^cfg/ - [F]\nRewriteRule ^about/?$ about.php [L]\n"),
             ("about.php", SAY),
             ("app.ini", secret),
             ("site.tar.gz", secret),
             ("img/a.png", "PNG"),
+            ("lib/a~b.txt", secret),
+            ("lib/ab.txt", "OPEN"),
             ("img/list.csv", secret),
             ("img/.htpasswd2", secret),
             ("cfg/x.txt", secret),
@@ -171,6 +175,7 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
             ("/sub/", 200, "RAN /sub/index.php"),
             ("/sub/%C3%BCber%20uns.php", 200, "RAN /sub/"),
             ("/lib/run.php", 200, "RAN /lib/run.php"),
+            ("/lib/ab.txt", 200, "OPEN"),
             ("/img/a.png", 200, "PNG"),
             ("/up/photo.jpg", 200, "JPG"),
             ("/files/note.txt", 200, "NOTE"),
@@ -181,7 +186,7 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
     );
     // Every way to write a path that is closed.
     let mut closed: Vec<(String, u16)> = Vec::new();
-    for path in ["/secret.php", "/xmlrpc.php", "/app.ini", "/site.tar.gz", "/img/list.csv", "/cfg/x.txt", "/lib/db.inc", "/private/report.txt", "/private/deep/x.php", "/a/private/deep.txt", "/up/orders.txt", "/up/a.php", "/files/shell.php", "/pics/a.php", "/azrun.ini", "/azrun-route.php", "/azrun-router.php"] {
+    for path in ["/secret.php", "/xmlrpc.php", "/app.ini", "/site.tar.gz", "/img/list.csv", "/cfg/x.txt", "/lib/db.inc", "/lib/a~b.txt", "/private/report.txt", "/private/deep/x.php", "/a/private/deep.txt", "/up/orders.txt", "/up/a.php", "/files/shell.php", "/pics/a.php", "/azrun.ini", "/azrun-route.php", "/azrun-router.php"] {
         let (dir, name) = path.rsplit_once('/').unwrap();
         for twisted in [path.to_string(), format!("/.{path}"), format!("/{path}"), format!("/x/..{path}"), format!("/%2e{path}"), format!("{dir}//{name}"), format!("{dir}/./{name}"), format!("{path}?a=1"), format!("{path}/"), format!("{path}/x"), format!("{path}/x.css"), path.replace("p", "%70")] {
             closed.push((twisted, 403));
@@ -202,6 +207,57 @@ fn a_site_of_plain_php_is_served_as_its_htaccess_files_say() {
         }
     }
     assert_eq!(server.get(&format!("/{}", "a/".repeat(5_000))).0, 400);
+}
+
+/// The rules that only forbid, asked for the whole path and for the file that answers.
+#[test]
+fn what_a_rule_closes_is_closed_under_every_address() {
+    let (outcome, _repo) = build(
+        "router-forbid",
+        &[
+            (
+                ".htaccess",
+                "<Files app.php>\nDeny from all\n</Files>\nRewriteEngine On\nRewriteCond %{REQUEST_URI} /wp-content/uploads/.*\\.php$ [NC]\nRewriteRule .* - [F]\nRewriteCond %{REQUEST_URI} ^/private/\nRewriteRule .* - [F]\nRewriteRule ^(admin|tool)\\.php$ - [F]\nRewriteRule ^verwaltung/?$ admin.php [L]\nRewriteRule ^wir/?$ about.php [L]\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule ^ app.php [L]\n",
+            ),
+            ("index.php", SAY),
+            ("app.php", SAY),
+            ("about.php", SAY),
+            ("admin.php", SAY),
+            ("wp-content/uploads/a.php", SAY),
+            ("wp-content/uploads/a.txt", "TEXT"),
+            ("private/x.txt", "SECRET"),
+            ("private/a.php", SAY),
+            ("sub/private/y.txt", "OPEN"),
+            ("files/.htaccess", "RewriteEngine On\nRewriteCond %{REQUEST_URI} files/.*\\.(php|csv)$\nRewriteRule .* - [F]\n"),
+            ("files/a.php", SAY),
+            ("files/l.csv", "SECRET"),
+            ("files/d/index.php", SAY),
+            ("files/n.txt", "NOTE"),
+        ],
+    );
+    let Some(server) = Server::start(&outcome, "") else { return };
+    check(
+        &server,
+        &[
+            ("/", 200, "RAN /index.php"),
+            ("/wir", 200, "RAN /about.php"),
+            ("/wp-content/uploads/a.txt", 200, "TEXT"),
+            ("/wp-content/uploads/a.php", 403, ""),
+            ("/wp-content//uploads/a.php", 403, ""),
+            ("/private/x.txt", 403, ""),
+            ("/private/a.php", 403, ""),
+            ("/sub/private/y.txt", 200, "OPEN"),
+            ("/files/a.php", 403, ""),
+            ("/files/l.csv", 403, ""),
+            ("/files/n.txt", 200, "NOTE"),
+            ("/files/d/index.php", 403, ""),
+            ("/files/d/", 403, ""),
+            ("/admin.php", 403, ""),
+            ("/verwaltung", 403, ""),
+            ("/app.php", 403, ""),
+            ("/no/such/page", 403, ""),
+        ],
+    );
 }
 
 #[test]
@@ -310,4 +366,40 @@ fn addresses_that_are_no_files_reach_the_site_without_a_htaccess() {
     if let Some(server) = Server::start(&outcome, "") {
         check(&server, &[("/kontakt.php", 200, "RAN /kontakt.php"), ("/blog/2026/12/hallo", 200, "RAN /blog/index.php"), ("/blog/", 200, "RAN /blog/index.php"), ("/gone", 404, "")]);
     }
+}
+
+#[test]
+fn a_page_with_another_address_is_asked_for_its_script_and_endings_are_one_list() {
+    let (outcome, _repo) = build(
+        "router-page-map",
+        &[
+            (".htaccess", "<Files admin.php>\nDeny from all\n</Files>\n<Files \"*.[Tt][Ss][Vv]\">\nDeny from all\n</Files>\n<FilesMatch \"^(a\\~b|x)\\.txt$\">\nDeny from all\n</FilesMatch>\nRewriteEngine On\nRewriteRule ^verwaltung/?$ admin.php [L]\nRewriteRule ^wir/?$ about.php [L]\n"),
+            ("index.php", SAY),
+            ("admin.php", SAY),
+            ("about.php", SAY),
+            ("a.tsv", "SECRET"),
+            ("lib/a~b.txt", "SECRET"),
+            ("lib/ab.txt", "OPEN"),
+            ("old/a.php8", SAY),
+            ("old/b.pht", SAY),
+            ("src/a.phps", "SECRET <?php"),
+        ],
+    );
+    assert!(outcome.rules.refused.is_empty() && !fs::read_to_string(outcome.build_dir.join("azproxy.json")).unwrap().contains("\"/old/\""));
+    let Some(server) = Server::start(&outcome, "") else { return };
+    check(
+        &server,
+        &[
+            ("/admin.php", 403, ""),
+            ("/verwaltung", 403, ""),
+            ("/verwaltung/", 403, ""),
+            ("/wir", 200, "RAN /about.php"),
+            ("/a.tsv", 403, ""),
+            ("/lib/a~b.txt", 403, ""),
+            ("/lib/ab.txt", 200, "OPEN"),
+            ("/old/a.php8", 200, "RAN /old/a.php8"),
+            ("/old/b.pht", 200, "RAN /old/b.pht"),
+            ("/src/a.phps", 403, ""),
+        ],
+    );
 }

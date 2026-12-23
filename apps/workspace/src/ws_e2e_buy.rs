@@ -1,4 +1,4 @@
-//! The scenes of "Get a domain" (the Domains section and the page "I have no domain yet" of
+//! The scenes of "Buy domain" (the Domains section and the page "I have no domain yet" of
 //! the first setup): the start with no key, the key that cannot buy, the price, a name that is
 //! taken, premium or not sold through the API, the same on the first setup, the second seller, the
 //! three states of the confirmation, the receipt of an answer that came at once, the purchase that
@@ -75,7 +75,7 @@ fn verdict_name(verdict: &Verdict) -> &'static str {
     }
 }
 
-/// The keys "Get a domain" adds to the state op. The ledgers of the simulators are in it, so that a
+/// The keys "Buy domain" adds to the state op. The ledgers of the simulators are in it, so that a
 /// scenario can say what was charged and how many times a call that buys was sent; a run for users
 /// has none (`null`).
 pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {

@@ -24,7 +24,7 @@ fn without_a_folder_the_card_asks_for_it_and_offers_the_button_for_it() {
     let _words = crate::l10n::in_english();
     let ws = window("");
     let dom = card_of(&ws, &app());
-    for id in ["workspace-publish", "workspace-publish-lead", "workspace-publish-no-folder", "workspace-publish-state", "workspace-publish-go", "workspace-publish-give-folder"] {
+    for id in ["workspace-publish", "workspace-publish-title", "workspace-publish-no-folder", "workspace-publish-state", "workspace-publish-go", "workspace-publish-give-folder"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-publish-folder"));

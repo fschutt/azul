@@ -90,11 +90,12 @@ pub(crate) fn source_section(m: &Manager, app: &RefAny) -> Dom {
         // a source is no use to a build that cannot prove what it fetches there: the line of the signature check says so
         String::new()
     } else if model::has_source(&m.updates) {
-        t("azworkspace-source-help")
+        String::new()
     } else {
         t("azworkspace-source-none")
     };
-    let mut rows = vec![pieces::text(t("azworkspace-settings-source")), pieces::flex_row("gap: 8px;", vec![field])];
+    let title = azul_appkit::help::with_help(pieces::text(t("azworkspace-settings-source")), &t("azworkspace-source-info"));
+    let mut rows = vec![title, pieces::flex_row("gap: 8px;", vec![field])];
     if !help.is_empty() {
         rows.push(pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help)).with_id(s("workspace-source-help")));
     }

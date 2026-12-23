@@ -13,14 +13,14 @@ fn ids() -> Vec<String> {
 #[test]
 fn a_change_follows_what_the_servers_hold() {
     let one = next(SITE, &ids(), None, &Change::Settings(users()), NOW, &mut OsRng).unwrap();
-    assert_eq!((one.serial, one.keys.len()), (1, 1));
+    assert_eq!((one.serial, one.keys.len()), (NOW, 1));
     let two = next(SITE, &ids(), Some(&one), &Change::Settings(json!({"mode": "anonymous"})), NOW, &mut OsRng).unwrap();
-    assert_eq!((two.serial, &two.keys, two.settings.mode), (2, &one.keys, Mode::Anonymous));
+    assert_eq!((two.serial, &two.keys, two.settings.mode), (NOW + 1, &one.keys, Mode::Anonymous));
     for change in [Change::Rotate, Change::SignOutAll] {
         assert_eq!(next(SITE, &ids(), None, &change, NOW, &mut OsRng).unwrap_err().code, "access-none");
     }
     let shown = shown(SITE, Some(&next(SITE, &ids(), Some(&two), &Change::Rotate, NOW, &mut OsRng).unwrap()), NOW);
-    assert_eq!((shown["serial"].as_u64(), shown["keys"].as_u64(), shown["key_from"].as_u64()), (Some(3), Some(2), Some(NOW + access::KEY_LEAD_SECONDS)));
+    assert_eq!((shown["serial"].as_u64(), shown["keys"].as_u64(), shown["key_from"].as_u64()), (Some(NOW + 2), Some(2), Some(NOW + access::KEY_LEAD_SECONDS)));
     assert_eq!(super::shown(SITE, None, NOW)["settings"]["mode"], "anonymous");
 }
 

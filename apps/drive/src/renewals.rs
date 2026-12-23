@@ -421,7 +421,7 @@ impl NoticeLog {
     }
 }
 
-/// The closed tiers someone asked to be told about ("Tell me when it is back"), kept on this
+/// The closed tiers someone asked to be told about ("Notify me"), kept on this
 /// computer only (D37: Azlin holds no address to tell).
 #[derive(Debug, Clone)]
 pub(crate) struct Waitlist {
@@ -1012,7 +1012,7 @@ pub(crate) fn tier_news_seen(info: &mut CallbackInfo, s: &mut DriveState, news: 
     s.tier_news = Some(news);
 }
 
-/// "Tell me when it is back" for the closed tier `tier`.
+/// "Notify me" for the closed tier `tier`.
 pub(crate) fn wait_for_tier(s: &mut DriveState, tier: &str) {
     match Waitlist::new(s.period_tokens.dir()).add(tier) {
         Ok(()) => {

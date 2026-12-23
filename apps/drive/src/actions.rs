@@ -221,7 +221,7 @@ pub(crate) enum Action {
     SearchFor(String),
     /// "Search the files' contents too" when nothing was found.
     SearchContentsToo,
-    /// "Clear the filters": the Refine back to any kind, date and size.
+    /// "Clear filters": the Refine back to any kind, date and size.
     ClearRefines,
     /// The search box's text searched on every drive (`/search all`).
     SearchAllDrives(String),
@@ -4243,7 +4243,7 @@ pub(crate) fn drive_of_root(folder: &Path, roots: &[(String, PathBuf)]) -> Optio
     }
 }
 
-/// "Add a folder as a drive": the OS's folder dialog picked one.
+/// "Add folder as drive": the OS's folder dialog picked one.
 extern "C" fn on_local_drive_picked(
     mut data: RefAny,
     mut info: CallbackInfo,

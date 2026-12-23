@@ -38,12 +38,14 @@ use azrun::{
 
 use crate::{
     answers::Answers,
-    config::{Config, DEFAULT_ROOT},
+    app_jobs::{self, JobState},
+    config::{Config, NetworkPages, DEFAULT_ROOT},
     http,
     kept::{
         self,
         ask::Ask,
         copy::{DateLine, Not},
+        near::{Asked, Network, Wanted},
         render::{Answer, App, By},
         run::Around,
         serve::Found,
@@ -52,11 +54,14 @@ use crate::{
     outage::{self, Sent},
     peers::{
         ahead::Whose,
+        changes::{Holds, Of},
         hub::Hub,
+        numbers::Seen,
         pass::{self, Ran},
         seat::Place,
         secrets::Missing,
     },
+    rates::{self, At, Call, May},
     relay::{
         backend::BackendKind,
         service::AppWay,
@@ -318,6 +323,8 @@ struct Known {
     outside: Ways,
     /// The folder of the version that it runs from; `None` from a runner of an earlier version.
     dir: Option<PathBuf>,
+    /// How its jobs stand; `None` from a runner of an earlier version.
+    jobs: Option<Vec<serde_json::Value>>,
 }
 
 /// The other ways out that the runner started a version with.
@@ -621,6 +628,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             relay: entry["relay"].as_str().map(str::to_string),
             outside: Ways::read(entry),
             dir: entry["dir"].as_str().map(PathBuf::from),
+            jobs: entry["jobs"].as_array().cloned(),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
@@ -666,11 +674,13 @@ struct Done {
     failed: Option<(u64, String)>,
     /// The versions that were announced in this look: their apps start.
     started: Vec<u64>,
+    /// How the jobs of the live version stand, as the runner said it. `None` while none is live, and from a runner of an earlier version.
+    jobs: Option<Vec<serde_json::Value>>,
 }
 
 impl Done {
     fn new() -> Done {
-        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new() }
+        Done { lines: Vec::new(), starting: false, live_ready: None, failed: None, started: Vec::new(), jobs: None }
     }
 }
 
@@ -732,7 +742,9 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             done.starting = true;
             if other_database {
                 // What is in memory was made from the other database.
-                shared.kept.purge();
+                shared.everything_changed(|| {
+                    shared.kept.purge();
+                });
             }
             done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "the way to its mail and its hosts is" }));
             continue;
@@ -769,11 +781,14 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                         // The jobs before a switch may have changed the database: the pages that were made before them are of the time before.
                         let jobs = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).is_some_and(|run| run.jobs.iter().any(|job| job.when == azlin_sdt::sitemeta_run::When::BeforeSwitch));
                         if jobs {
-                            shared.kept.all_old(&site.root);
+                            shared.everything_changed(|| {
+                                shared.kept.all_old(&site.root);
+                            });
                         }
                         done.lines.push(format!("app: version {version} of {host} is live in the runner"));
                     }
                     done.live_ready = Some(version);
+                    done.jobs = have.and_then(|known| known.jobs.clone());
                 }
                 continue;
             }
@@ -880,6 +895,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
             _ => Ok(()),
         },
     };
+    let written = written.and(note_jobs(store, &result, list.is_empty(), live, now));
     let starting = match result {
         Ok(done) => {
             // A state that still cannot be written was said; everything else is over.
@@ -911,6 +927,20 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
         log(&note);
     }
     starting
+}
+
+/// Writes how the jobs of the live version stand to `state/jobs.txt`. A look that brought no word of them (the runner is silent, the version
+/// starts) leaves the file as it is: a failed job stays named. A site that runs no app here has no file.
+fn note_jobs(store: &Store, result: &Result<Done, String>, nothing_here: bool, live: u64, now: u64) -> Result<(), String> {
+    let file = store.jobs_state_file();
+    let rows = match result {
+        Ok(_) if nothing_here && live == 0 => return Ok(()),
+        Ok(_) if nothing_here => Vec::new(),
+        // A damaged file is written anew, from what the runner says.
+        Ok(Done { jobs: Some(rows), .. }) => app_jobs::after_look(app_jobs::load(&file).as_deref().unwrap_or(&[]), rows.iter().filter_map(|row| JobState::of_runner(row, now)).collect()),
+        Ok(Done { jobs: None, .. }) | Err(_) => return Ok(()),
+    };
+    app_jobs::note_in(&rows, &file).map_err(|failure| failure.message)
 }
 
 /// How long the proxy waits for one answer of the app of `site`.
@@ -1005,15 +1035,21 @@ pub(crate) fn is_away(shared: &Shared) -> bool {
 }
 
 /// The answer to a visitor while the database of the site does not answer ([`crate::outage`]). Whoever is signed in gets the page of everybody: his own
-/// cannot be made.
-fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, now: u64) -> http::Response {
+/// cannot be made. `may` counts a page that the app has to make of the answers that are kept.
+fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, sent: &Sent, may: &dyn Fn() -> May, now: u64) -> http::Response {
     let kept = &claim.shared.kept;
     let language = claim.request.header("Accept-Language");
     let head_only = claim.request.method == "HEAD";
     let copy = Ask::read(head).filter(|_| !private).and_then(|ask| {
         let ask = Ask { cookie: "", ..ask };
         let id = kept::serve::page_of(kept, site, &ask, secure, now)?;
-        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
+        if kept.copy_of(&id, &ask).is_none() {
+            match may() {
+                May::Pass(_) => {}
+                May::Wait(_) => return None,
+            }
+        }
         match kept::serve::first(kept, &own, &id, &ask, wait_of(site), kept.times(now)) {
             Found::Copy { copy, .. } if !copy.parts.no_plain => Some(copy),
             _ => None,
@@ -1025,14 +1061,60 @@ fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure
 }
 
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
-struct OwnApp {
+pub(crate) struct OwnApp {
     shared: Arc<Shared>,
     socket: PathBuf,
     /// The other servers of the network, when there are any.
     hub: Option<Arc<Hub>>,
+    pages: Pages,
+}
+
+/// Where the pages of the app may come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pages {
+    /// From another server too, when it has one.
+    Anywhere,
+    /// Another server asks: it gets a page that is made here, and the question goes no further.
+    HereOnly,
+}
+
+impl OwnApp {
+    fn new(shared: &Arc<Shared>, socket: PathBuf, hub: Option<Arc<Hub>>) -> OwnApp {
+        OwnApp { shared: Arc::clone(shared), socket, hub, pages: Pages::Anywhere }
+    }
+
+    /// For the question of another server.
+    pub(crate) fn alone(hub: &Arc<Hub>, shared: &Arc<Shared>) -> OwnApp {
+        OwnApp { shared: Arc::clone(shared), socket: hub.runner().to_path_buf(), hub: Some(Arc::clone(hub)), pages: Pages::HereOnly }
+    }
+
+    /// The name that the changes of the site have.
+    fn name(&self) -> String {
+        self.shared.app_name().unwrap_or_else(|| self.shared.kept.host().to_string())
+    }
+}
+
+impl Network for OwnApp {
+    fn ask(&self, wanted: &Wanted<'_>) -> Asked {
+        match (&self.hub, self.shared.get()) {
+            (Some(hub), Some(site)) if site.root == wanted.id.root => hub.ask_for_page(&self.shared.kept.host(), &self.name(), &site, wanted),
+            _ => Asked::Nobody,
+        }
+    }
+
+    fn judge(&self, text: &str, seen: &Seen) -> Holds {
+        self.hub.as_ref().map_or(Holds::Unsure, |hub| hub.of_changes(|changes| changes.judge(seen, &self.name(), Of::Page(text))))
+    }
 }
 
 impl App for OwnApp {
+    fn network(&self) -> Option<&dyn Network> {
+        match (self.pages, self.hub.as_ref()?.network_pages()) {
+            (Pages::Anywhere, NetworkPages::Shared) => Some(self),
+            (Pages::HereOnly, _) | (Pages::Anywhere, NetworkPages::Own) => None,
+        }
+    }
+
     fn is_page(&self, site: &Arc<Site>, text: &str) -> bool {
         has_app(site) && http::parse(format!("GET {text} HTTP/1.1\r\nHost: x").as_bytes()).is_ok_and(|probe| for_the_app(site, &probe, true, || false))
     }
@@ -1084,7 +1166,7 @@ impl Here {
 
 impl Around for Here {
     fn app(&self, _host: &str, shared: &Arc<Shared>) -> Option<Arc<dyn App>> {
-        Some(Arc::new(OwnApp { shared: Arc::clone(shared), socket: socket_for(self.proxy.proxy_root()), hub: shared.hub().cloned() }))
+        Some(Arc::new(OwnApp::new(shared, socket_for(self.proxy.proxy_root()), shared.hub().cloned())))
     }
 
     fn folder(&self, host: &str) -> Option<PathBuf> {
@@ -1329,23 +1411,31 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let (site, cookies, between) = (Arc::clone(&claim.site), claim.cookies.clone(), claim.between);
     let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else { return true };
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return true };
-    let refuse = |mut response: http::Response, wire: &mut Wire| {
+    let refuse = |mut response: http::Response, way: Way, wire: &mut Wire| {
         if secure && crate::certs::vouched(site.dir()) {
             http::add_hsts(&mut response);
         }
-        claim.shared.traffic.count(site.version, response.status, started.elapsed(), Way::Cache, Fault::None, address);
+        claim.shared.traffic.count(site.version, response.status, started.elapsed(), way, Fault::None, address);
         numbers::of_app(claim, address, response.status, None, 0, started.elapsed(), numbers::Made::Before);
         // What the visitor still sends is not read: the connection ends.
         let _ = http::write_response(wire, &response, None);
         true
     };
+    let too_often = |wait: u64| rates::refuse(&claim.shared, wait, claim.request.header("Accept-Language"), claim.request.method == "HEAD", now);
+    let ask_limits = |at: At| rates::ask(&claim.shared, &site, at, &Call { method: &claim.request.method, path: &claim.probe.path, address });
+    match ask_limits(At::Door) {
+        May::Pass(_) => {}
+        May::Wait(wait) => return refuse(too_often(wait), Way::File, wire),
+    }
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
         let cell = RefCell::new(&mut *wire);
         let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
-        return refuse(in_outage(claim, &site, head, private, secure, &sent, now), wire);
+        return refuse(in_outage(claim, &site, head, private, secure, &sent, &|| ask_limits(At::App), now), Way::Cache, wire);
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
+    // Counted before the app is asked, so that many requests at once do not slip through.
+    let may = ask_limits(At::App);
     // A page for everybody: from memory, or by the one render that all who ask for it wait for. What a visitor sees because he has signed in is
     // neither: he asks the app himself, and nothing of it is kept.
     let kept = &claim.shared.kept;
@@ -1354,10 +1444,18 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let asked = page.is_some();
     let mut next = Next::Ask;
     if let Some((ask, id)) = page {
-        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        let own = OwnApp::new(&claim.shared, claim.socket.clone(), claim.hub.clone());
         let before = missed(&claim.shared);
-        match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
+        let found = match &may {
+            May::Pass(_) => kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)),
+            // What is there he gets all the same: it costs the app nothing.
+            May::Wait(_) => kept.copy_of(&id, &ask).map_or(Found::Ask, |copy| Found::Copy { copy, made: false }),
+        };
+        match found {
             Found::Copy { copy, made } => {
+                if let (May::Pass(counted), false) = (&may, made) {
+                    claim.shared.rates().give_back(counted);
+                }
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
                 let took = started.elapsed();
                 let mut out = Vec::new();
@@ -1382,11 +1480,15 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
                 return true;
             }
             // The database went away a moment ago, and nobody knows it yet: what the app would say to a stranger now is no page of the site.
-            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), wire),
+            _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), Way::Cache, wire),
             Found::OverTime => next = Next::SayOverTime,
             Found::Bytes(_) | Found::Ask => {}
         }
     }
+    let counted = match may {
+        May::Pass(counted) => counted,
+        May::Wait(wait) => return refuse(too_often(wait), Way::File, wire),
+    };
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(crate::webclient::head_lines(&site).into_iter().map(|(name, value)| (name.to_string(), value)));
     added.extend(cookies.into_iter().map(|cookie| ("Set-Cookie".to_string(), cookie)));
@@ -1431,6 +1533,12 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let way = if relayed.refused { Way::File } else { Way::App { asked } };
     count(relayed.version.unwrap_or(site.version), relayed.status, way, fault);
     numbers::of_app(claim, address, relayed.status, writer.kind(), relayed.bytes, writer.made_in(), if relayed.refused { numbers::Made::Before } else { numbers::Made::Server });
+    // The runner gives a picture that somebody uploaded without asking the app. Only the runner knows that: where there is no such file, the app
+    // answers at that address, and that counts.
+    match (relayed.content, relayed.refused) {
+        (bridge::Content::Folder, false) => claim.shared.rates().give_back(&counted),
+        (bridge::Content::Folder, true) | (bridge::Content::Made, _) => {}
+    }
     if kept::changes(&claim.request.method) && relayed.status < 400 && !relayed.refused {
         kept.changed();
     }

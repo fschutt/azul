@@ -28,6 +28,10 @@ pub enum Step {
     Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String>, put: Put },
     /// The new server has this version live already. `acme` names a server that has the certificate of the authority which this one lacks.
     Have { host: String, version: u64, acme: Option<String> },
+    /// The new server takes it from the others by itself ([`crate::netsite`]): this computer has no build of the version that is live. `acme`
+    /// says that the authority gave the network a certificate for it, which does not come with it. An app with a database address (`address`) waits for
+    /// it there.
+    Wait { host: String, version: u64, from: String, acme: bool, address: Address },
     /// Not brought, with the reason.
     Skip { host: String, why: Skipped },
 }
@@ -47,6 +51,11 @@ pub enum Skipped {
     TooMany,
     /// No server has a version of it live, so the new one lacks nothing.
     NowhereLive,
+    /// The owner took it away from the network. The server `from` was off then, or a stranger took it over, and shows it still. `other`: it has the site
+    /// for that network too.
+    TakenAway { from: String, other: Option<String> },
+    /// What this computer noted of it cannot be read, with the reason: nobody knows whether the owner took it away.
+    NoteUnread { why: String },
 }
 
 impl Skipped {
@@ -60,13 +69,17 @@ impl Skipped {
             Skipped::NoBuild { from, version } => format!("version {version} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}"),
             Skipped::TooMany => format!("one run brings {MOST_SITES} sites, and the next run of azproxy install brings the next ones; for this one alone: azproxy deploy FOLDER --site {host} --network {network}"),
             Skipped::NowhereLive => "no server of the network has a version of it live".to_string(),
+            Skipped::TakenAway { from, other: None } => format!("it was taken away from the network {network}, and {from} still shows it (azproxy site remove {host} --proxy {from} takes it away there too)"),
+            Skipped::TakenAway { from, other: Some(other) } => format!("it was taken away from the network {network}, and {from} has it for the network {other}"),
+            Skipped::NoteUnread { why } => why.clone(),
         }
     }
 
     /// Whether the new server lacks something that the others have.
     pub const fn end(&self) -> End {
         match self {
-            Skipped::NowhereLive => End::Done,
+            Skipped::NowhereLive | Skipped::TakenAway { .. } => End::Done,
+            Skipped::NoteUnread { .. } => End::NotKnown,
             Skipped::Approval { .. } | Skipped::PlaceOfDrive { .. } | Skipped::OtherBuild { .. } | Skipped::NoBuild { .. } | Skipped::TooMany => End::NotDone,
         }
     }
@@ -77,7 +90,7 @@ impl Step {
     #[must_use]
     pub fn host(&self) -> &str {
         match self {
-            Step::Follow { host, .. } | Step::Push { host, .. } | Step::Have { host, .. } | Step::Skip { host, .. } => host,
+            Step::Follow { host, .. } | Step::Push { host, .. } | Step::Have { host, .. } | Step::Wait { host, .. } | Step::Skip { host, .. } => host,
         }
     }
 
@@ -117,9 +130,10 @@ pub fn unread(listing: &Listing, new: &str) -> Vec<(String, String)> {
 }
 
 /// The plan for the server `new` of a network. `kept` gives, for a host, the build file of this computer and its root (64 hexadecimal digits).
-/// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it.
+/// `approved` gives the approval of a host that this computer signed, as [`crate::approval::word_of`] writes it. `spreads` says whether the
+/// servers of the network know the host as a site of it.
 #[must_use]
-pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>) -> Vec<Step> {
+pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf, String)>, approved: &dyn Fn(&str) -> Option<String>, spreads: &dyn Fn(&str) -> bool) -> Vec<Step> {
     let on_new = |host: &str| -> Option<SiteInfo> { listing.proxies.iter().find(|proxy| proxy.proxy == new)?.sites.as_ref().ok()?.iter().find(|site| site.host == host).cloned() };
     let mut steps: Vec<Step> = Vec::new();
     let mut silent: Vec<String> = Vec::new();
@@ -173,6 +187,7 @@ pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf
                     };
                     Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares, put }
                 }
+                (None, _) if spreads(&host) => Step::Wait { version: live.version, from, acme, address: address_in(listing, new, &host), host },
                 (None, Some(_)) => Step::Skip { why: Skipped::OtherBuild { from, version: live.version }, host },
                 (None, None) => Step::Skip { why: Skipped::NoBuild { from, version: live.version }, host },
             };

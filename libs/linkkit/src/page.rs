@@ -1,9 +1,10 @@
-//! A link that opens in a browser, and that no server opens: `<page>#m=<address>&k=<key>`.
+//! A link that opens in a browser, and that no server opens: `<page>#m=<address>&k=<key>`, or `<page>#l=<address>&k=<key>`.
 //!
 //! The page is a set of static files that any web server can hold. That server never gets the key, but it sends the
 //! code that works with the key: whoever holds it could send another code. Everything behind the `#` stays in the browser:
 //! `m` is where the sealed list of the files is downloaded (a signed address of the bucket, good for some days), `k`
-//! is the key. With a password there is `p` too: the salt and the cost of the password hash. Then the key of the
+//! is the key. A link that lasts longer has `l` in place of `m`: a server that signs a new address whenever the link is
+//! opened, and that is told as little as the bucket. With a password there is `p` too: the salt and the cost of the password hash. Then the key of the
 //! list is made of `k` and the password, and whoever has the link alone opens nothing.
 //!
 //! What a holder can do: whoever has the whole link and no password can guess, at the cost of Argon2id for each
@@ -30,8 +31,10 @@ pub const PASSWORD_MIN: usize = 8;
 /// A link to the page.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PageLink {
-    /// Where the sealed list is.
+    /// Where the sealed list is, or who says where ([`PageLink::served`]).
     pub list: String,
+    /// Whether [`PageLink::list`] is a server that is asked for the address of the list, and for those of the files.
+    pub served: bool,
     key: Zeroizing<[u8; 32]>,
     password: Option<Challenge>,
 }
@@ -71,10 +74,10 @@ impl NewKeys {
         Ok(NewKeys { url_key, password: Some(record.challenge()), list_key })
     }
 
-    /// The link to the list at `list`.
+    /// The link to the list at `list`; `served`: to a server that says where the list is.
     #[must_use]
-    pub fn link(&self, list: &str) -> PageLink {
-        PageLink { list: list.to_string(), key: self.url_key.clone(), password: self.password }
+    pub fn link(&self, list: &str, served: bool) -> PageLink {
+        PageLink { list: list.to_string(), served, key: self.url_key.clone(), password: self.password }
     }
 }
 
@@ -93,16 +96,16 @@ impl PageLink {
         let (mut list, mut key, mut password) = (None, None, None);
         for (name, value) in fragment.split('&').filter_map(|part| part.split_once('=')) {
             match name {
-                "m" => list = Some(percent_decode(value).ok_or(UrlError::BadBase)?),
+                "m" | "l" => list = Some((percent_decode(value).ok_or(UrlError::BadBase)?, name == "l")),
                 "k" => key = Some(value),
                 "p" => password = Some(challenge_of(value).ok_or(UrlError::BadKey)?),
                 _ => {}
             }
         }
-        let list = list.filter(|list| !list.is_empty()).ok_or(UrlError::NoId)?;
+        let (list, served) = list.filter(|(list, _)| !list.is_empty()).ok_or(UrlError::NoId)?;
         let key = key.filter(|key| !key.is_empty()).ok_or(UrlError::NoKey)?;
         let key = key_of(key).ok_or(UrlError::BadKey)?;
-        Ok(PageLink { list, key, password })
+        Ok(PageLink { list, served, key, password })
     }
 
     /// The whole link, to the page at the address `page`. A secret.
@@ -114,7 +117,8 @@ impl PageLink {
         if page.is_empty() || page.len() > BASE_MAX || page.contains('#') || page.chars().any(char::is_control) {
             return Err(UrlError::BadBase);
         }
-        let mut out = Zeroizing::new(format!("{page}#m={}&k={}", percent_encode(&self.list), to_hex(self.key.as_slice())));
+        let name = if self.served { 'l' } else { 'm' };
+        let mut out = Zeroizing::new(format!("{page}#{name}={}&k={}", percent_encode(&self.list), to_hex(self.key.as_slice())));
         if let Some(Challenge { salt, cost }) = &self.password {
             out.push_str(&format!("&p={}.{}.{}.{}", to_hex(salt), cost.memory_kib, cost.passes, cost.lanes));
         }

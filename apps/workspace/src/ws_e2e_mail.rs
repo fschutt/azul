@@ -11,15 +11,15 @@
 //! | `mail-sending-failed` | the server could not be reached |
 //! | `mail-sending-linode` | shut, Linode picked: what they ask, the ticket text, the buttons |
 //! | `mail-sending-hetzner` | shut, Hetzner picked: a provider without a ticket call |
-//! | `mail-sending-filed` | after "I filed it" |
-//! | `sheet-ticket-key` | "Send this ticket for me", no key saved yet |
+//! | `mail-sending-filed` | after "I sent it" |
+//! | `sheet-ticket-key` | "Send ticket", no key saved yet |
 //! | `sheet-ticket-key-ovh` | the same for OVHcloud: the three values |
 //! | `sheet-ticket-preview` | the preview of what is sent, with a saved key |
 //! | `sheet-ticket-sent` | the answer after the press |
 //! | `sheet-ticket-failed` | the provider cannot be reached: the ticket may or may not have arrived |
 //! | `mail-relay` | the port is open and no domain has a relay: "Outgoing mail" says it sends directly |
 //! | `mail-relay-on` | Mailgun is switched on for the domain: the check list, the include to copy, the buttons |
-//! | `sheet-relay` | "Send through a relay": the list of the services |
+//! | `sheet-relay` | "Set up relay": the list of the services |
 //! | `sheet-relay-mailgun` | Mailgun chosen, with the login typed |
 //! | `sheet-relay-own` | "My own relay" chosen, with the login typed |
 //! | `sheet-relay-ready` | the test says the relay is ready |

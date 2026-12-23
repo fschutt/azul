@@ -50,8 +50,9 @@ static OURS: [&str; 25] = [
     "account.json",
 ];
 
-/// How the names begin and end that hold something: the domain that moves, a zone or a dashboard that was saved.
-static OURS_LIKE: [(&str, &str); 4] = [("move-", ".json"), ("", ".zone"), ("dashboard-", ".json"), ("workspace.json.", "")];
+/// How the names begin and end that hold something: the domain that moves, a zone or a dashboard that was saved, what was here before a copy came
+/// back.
+static OURS_LIKE: [(&str, &str); 5] = [("move-", ".json"), (crate::recovery_copy::KEPT, ""), ("", ".zone"), ("dashboard-", ".json"), ("workspace.json.", "")];
 
 fn is_like(name: &str, (start, end): (&str, &str)) -> bool {
     name.starts_with(start) && name.ends_with(end)

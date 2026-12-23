@@ -773,9 +773,11 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     };
     let pushed = push_all(job, target, if kept { push::Put::Staged } else { push::Put::AsSet }, out, err)?;
     let took: Vec<String> = pushed.split().done.into_iter().map(|(server, ())| server.to_string()).collect();
+    let away = pushed.rows().iter().any(|(_, answer)| matches!(answer, Answer::NoAnswer { .. }));
     // A server that is off does not hold a new version back from the visitors of the others: it hears of the release when it is there again
-    // ([`crate::released`]). Only for a site that has been live: a first version waits until every server has it.
-    let goes_on = !took.is_empty() && target.standing == folders::Staging::Staged && !kept;
+    // ([`crate::released`]), and of a site that is new, with its version ([`crate::netsite`]). A first version that nobody is to see yet
+    // waits until every server has it.
+    let goes_on = !took.is_empty() && !kept;
     if pushed.all_done().is_none() && !goes_on {
         job.env.heard.note(&pushed);
         next_line(out, &format!("azproxy status{scope}   (then deploy again: a server that has the file takes it as it is)"))?;
@@ -865,7 +867,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             }
             seen
         }
-        folders::Staging::Staged => {
+        folders::Staging::Staged => 'staged: {
             // A server that gets the site for the first time took the version live, in the mode auto. It holds new versions back as the others
             // do from now on, and gets the share with them.
             let pushed = if target.newcomer { shows::joined(pushed, &stage(err)) } else { pushed };
@@ -879,8 +881,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
                     (None, None) => say(out, &shows::words_of(host, &seen))?,
                 }
                 next_line(out, &format!("azproxy site list{scope}"))?;
-                job.env.heard.note(&seen);
-                return Ok(seen.end().code());
+                break 'staged seen;
             }
             let (old_number, old) = if share == 100 { (None, None) } else { old_root_of(job, target).map(|(number, root)| (number, Some(root)))? };
             if old == Some(job.build) {
@@ -910,11 +911,139 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     };
     job.env.heard.note(&seen);
     remember(job, target, standing, err);
+    if !took.is_empty() {
+        let spread = tell_site(job, target, standing, &took, err);
+        // Of a site in the mode staged the rollout said so above.
+        if away && target.standing != folders::Staging::Staged {
+            let (words, deaf) = match spread {
+                Spread::ByTheServers => ("a server that was not reached takes it from the others when it is there again", too_old_to_hear(job.home, scoped.value("network"), &took)),
+                Spread::ByTheOwnerOnly => ("a server that was not reached does not have it: deploy again when it is there", Vec::new()),
+            };
+            say(out, &format!("{host}: {words}\n"))?;
+            for (name, version) in &deaf {
+                say(out, &format!("{host}: not {name}: its azproxy {version} does not ask the others. Update it, or deploy again when it is there\n"))?;
+            }
+        }
+    }
     if seen.all_done().is_some() && job.parsed.has("acme") {
         return order_certificate(job, target, out, err);
     }
     Ok(seen.end().code())
 }
+
+/// Whether the servers of a network tell each other of a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+enum Spread {
+    /// A server of the network holds the word of the owner and hands it to the others.
+    ByTheServers,
+    /// None holds it: a server that was off hears of the site by the next deploy.
+    ByTheOwnerOnly,
+}
+
+/// Tells the servers of the network that took the file that the site is one of the network, so that a server that was off, or joins later,
+/// hears of it from them ([`crate::netsite`]). Nothing is sent when they know it.
+#[cfg(feature = "install")]
+fn tell_site(job: &Job<'_>, target: &Target, standing: folders::Staging, servers: &[String], err: &mut dyn Write) -> Spread {
+    let Some(network) = target.scoped.value("network") else { return Spread::ByTheOwnerOnly };
+    let publisher = match look_at(&job.file.display().to_string(), job.limits) {
+        Ok(Subject::File(file)) => file.sig.publisher,
+        Ok(_) | Err(_) => return Spread::ByTheOwnerOnly,
+    };
+    let site = crate::netsite::NetworkSite {
+        network: network.to_string(),
+        host: target.host.clone(),
+        publisher,
+        mode: if standing == folders::Staging::Staged { crate::plan::Mode::Staged } else { crate::plan::Mode::Auto },
+        closed: crate::visitor::known::asks_for_sign_in(job.home, &target.host),
+        approval: crate::approval::remembered(job.home, &target.host),
+        gone: false,
+        issued: job.env.now,
+    };
+    say_site(job.env, job.home, &site, servers, err)
+}
+
+#[cfg(not(feature = "install"))]
+fn tell_site(_job: &Job<'_>, _target: &Target, _standing: folders::Staging, _servers: &[String], _err: &mut dyn Write) -> Spread {
+    Spread::ByTheOwnerOnly
+}
+
+/// Signs `site` and gives it to `servers`, when it says something new.
+#[cfg(feature = "install")]
+fn say_site(env: &Env, home: &Home, site: &crate::netsite::NetworkSite, servers: &[String], err: &mut dyn Write) -> Spread {
+    match crate::netsite::tell(&CliSsh::of(env), home, site, servers, env.now, &mut azul_crypto::rng::OsRng, err) {
+        Ok(None) => Spread::ByTheServers,
+        Ok(Some(told)) if told.is_empty() => Spread::ByTheOwnerOnly,
+        Ok(Some(_)) => Spread::ByTheServers,
+        Err(failure) => {
+            let _ = writeln!(err, "azproxy: a server that was off does not hear of {}: {}", site.host, failure.message);
+            Spread::ByTheOwnerOnly
+        }
+    }
+}
+
+/// What the owner changed about a site that the servers of `network` know as one of the network goes into their text too. A site without a text
+/// gets none: it is told with the next deploy.
+#[cfg(feature = "install")]
+pub(crate) fn site_changed(env: &Env, home: &Home, network: Option<&str>, host: &str, change: &dyn Fn(&mut crate::netsite::NetworkSite), err: &mut dyn Write) {
+    let mut site = match network.map(|network| crate::netsite::last(home, network, host)) {
+        Some(Ok(Some(site))) if !site.gone => site,
+        Some(Ok(_)) | None => return,
+        Some(Err(failure)) => {
+            let _ = writeln!(err, "azproxy: a server that was off does not hear of the change of {host}: {}", failure.message);
+            return;
+        }
+    };
+    let Ok(members) = home.network(&site.network).map(|network| network.members) else { return };
+    change(&mut site);
+    // drop: say_site wrote every server that did not take it, and why, on `err`; the order itself went to them already
+    let _ = say_site(env, home, &site, &members, err);
+}
+
+#[cfg(not(feature = "install"))]
+pub(crate) fn site_changed(_env: &Env, _home: &Home, _network: Option<&str>, _host: &str, _change: &dyn Fn(&mut crate::netsite::NetworkSite), _err: &mut dyn Write) {}
+
+/// The site is out of `network`: a server that was off must not keep it, and must not bring it back to one that joins later. Taken away from
+/// one server only, the text on this computer goes, so that the next deploy to a network of that server says again that the site is there. With
+/// `--out` the order waits in a file and nothing is sent: only the note is written, so that no install brings the site.
+#[cfg(feature = "install")]
+fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn Write) {
+    let Some(network) = parsed.value("network") else {
+        if parsed.value("out").is_some() {
+            return;
+        }
+        for network in parsed.value("proxy").map(|name| machines::networks_of(home, name)).unwrap_or_default() {
+            if let Err(failure) = crate::netsite::forget_last(home, &network, host) {
+                let _ = writeln!(err, "azproxy: the note of {host} for the network {network} stays: {}", failure.message);
+            }
+        }
+        return;
+    };
+    let Ok(members) = home.network(network).map(|network| network.members) else { return };
+    // the key is only for whoever reads the text: a damaged note is no reason to say nothing
+    let before = crate::netsite::last(home, network, host).unwrap_or_default();
+    let gone = crate::netsite::NetworkSite {
+        network: network.to_string(),
+        host: host.to_string(),
+        publisher: before.map_or([0; 32], |site| site.publisher),
+        mode: crate::plan::Mode::Auto,
+        closed: false,
+        approval: None,
+        gone: true,
+        issued: env.now,
+    };
+    if parsed.value("out").is_some() {
+        if let Err(failure) = crate::netsite::note(home, &gone) {
+            let _ = writeln!(err, "azproxy: a server that joins {network} may get {host} from the others: {}", failure.message);
+        }
+        return;
+    }
+    // drop: as in site_changed
+    let _ = say_site(env, home, &gone, &members, err);
+}
+
+#[cfg(not(feature = "install"))]
+fn site_gone(_env: &Env, _home: &Home, _parsed: &Parsed, _host: &str, _err: &mut dyn Write) {}
 
 /// What orders a certificate for the servers of a scope: the ssh and the authority of this computer, or a stand-in in a test.
 type CertificateOrder<'a> = &'a dyn Fn(acme_owner::Scope<'_>, &acme_owner::Ask<'_>, &mut dyn Write, &mut dyn Write) -> Result<i32, Failure>;
@@ -1770,7 +1899,12 @@ fn dns_token(parsed: &Parsed, env: &Env) -> Result<Option<azworkspace_core::stal
 #[allow(clippy::too_many_arguments)]
 fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     use crate::bring::Step;
-    let listing = sitelist::listing(ssh, home, &sitelist::Scope::Network(network.to_string()), None, env.now)?;
+    let mut listing = sitelist::listing(ssh, home, &sitelist::Scope::Network(network.to_string()), None, env.now)?;
+    let mut whole = End::Done;
+    for (host, why) in leave_out_gone(home, &mut listing, network, new) {
+        say(out, &format!("{host}: not brought to {new}: {}\n", why.words(&host, network)))?;
+        whole = whole.and(why.end());
+    }
     let limits = Limits::default();
     let build = |kept_for: &str| -> Option<crate::bring::Build> {
         let file = home.build_file(kept_for);
@@ -1785,7 +1919,6 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     let hosts = listing.hosts();
     let kept = |host: &str| crate::bring::build_for(host, &hosts, &build);
     let deploy = help::find("deploy").ok_or_else(|| Failure::usage("deploy is no command of this program"))?;
-    let mut whole = End::Done;
     // The certificates come after all the sites: one with several names is proven by the sites of all of them.
     let mut orders: Vec<(String, String)> = Vec::new();
     let approved = |host: &str| crate::approval::remembered(home, host);
@@ -1793,12 +1926,13 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
         say(out, &format!("{server} did not say which sites it has, so one that only {server} has is not brought to {new}: {why}\n"))?;
         whole = whole.and(End::NotKnown);
     }
-    for step in crate::bring::plan(&listing, new, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build))) {
+    let spreads = tell_listing(env, home, &listing, network, new, err);
+    for step in crate::bring::plan(&listing, new, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build)), &|host| spreads.iter().any(|told| told == host)) {
         // What the commands inside say goes to the error output only when the step fails.
         let mut quiet: Vec<u8> = Vec::new();
         let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
         let aims = aims_of("install", &scoped, home)?;
-        let approval = match approved(step.host()).filter(|_| !matches!(step, Step::Skip { .. })) {
+        let approval = match approved(step.host()).filter(|_| !matches!(step, Step::Skip { .. } | Step::Wait { .. })) {
             Some(build) => send_records_each(&scoped, env, &aims, home, &[Body::Approval { host: step.host().to_string(), build: Some(build) }], false, &mut quiet, err).and_then(|answers| all_or_failure(&answers)),
             None => Ok(()),
         };
@@ -1812,6 +1946,22 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             (Step::Skip { host, why }, Ok(()), Ok(())) => {
                 whole = whole.and(why.end());
                 Ok(format!("{host}: not brought to {new}: {}", why.words(host, network)))
+            }
+            (Step::Wait { host, version, from, acme, address }, Ok(()), Ok(())) => {
+                // Not there yet, and it comes without a certificate that a browser takes.
+                whole = whole.and(End::NotKnown);
+                let certificate = if *acme { format!(". Once it is there, its certificate: azproxy cert {}", bring_words(home, network, host)?.join(" ")) } else { String::new() };
+                let database = match address {
+                    crate::bring::Address::There => format!(". Its app waits there for the address of its database: {}", crate::app_database::advice(host, &format!(" --proxy {new}"))),
+                    crate::bring::Address::NotSaid | crate::bring::Address::Nowhere => String::new(),
+                };
+                // A site that only some visitors may see shows nothing there before the settings name the new server.
+                bring_settings(home, ssh, env, network, from, new, host, err)
+                    .map(|end| {
+                        whole = whole.and(end);
+                        format!("{host}: {new} takes version {version} from {from} by itself, within minutes{database}{certificate}")
+                    })
+                    .map_err(|failure| Failure { message: format!("it takes the site from {from} by itself and shows nothing of it before the settings that say who may see it are there: {}", failure.message), ..failure })
             }
             (Step::Follow { host, link, from }, Ok(()), Ok(())) => bring_settings(home, ssh, env, network, from, new, host, err)
                 .and_then(|end| {
@@ -1923,6 +2073,88 @@ fn bring_pause(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, h
     let Some(paused) = crate::pause::to_bring(crate::pause::last(home, network, host).as_ref(), says, network, host)? else { return Ok(()) };
     let answers = crate::pause::tell(ssh, home, network, host, paused, &[new.to_string()], env.now, &mut azul_crypto::rng::OsRng)?;
     all_or_failure(&answers).map_err(|failure| Failure::new(failure.exit, "pause-not-given", format!("{new} did not take the word whether {host} is paused, so the site does not go there: {}", failure.message)))
+}
+
+/// Takes the sites out of `listing` that the owner took away from `network`. A server that was off, or that a stranger took over, shows them still:
+/// they must not come to the new server, nor back to the others. Each with the reason.
+#[cfg(feature = "install")]
+fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, new: &str) -> Vec<(String, crate::bring::Skipped)> {
+    use crate::bring::Skipped;
+    let mut left: Vec<(String, Skipped)> = Vec::new();
+    for proxy in listing.proxies.iter_mut().filter(|proxy| proxy.proxy != new) {
+        let name = &proxy.proxy;
+        // a network whose note says that the site is there, or cannot be read
+        let other = |host: &str| machines::networks_of(home, name).into_iter().filter(|other| other != network).find(|other| crate::netsite::last(home, other, host).map_or(true, |last| last.is_some_and(|text| !text.gone)));
+        let Ok(sites) = proxy.sites.as_mut() else { continue };
+        sites.retain(|site| {
+            let host = &site.host;
+            let why = match crate::netsite::last(home, network, host) {
+                Ok(Some(text)) if text.gone => Skipped::TakenAway { from: name.clone(), other: other(host) },
+                Ok(Some(_) | None) => return true,
+                Err(failure) => Skipped::NoteUnread { why: failure.message },
+            };
+            left.push((host.clone(), why));
+            false
+        });
+    }
+    left
+}
+
+/// Signs the sites of `listing` that the servers of `network` do not know as sites of the network (they were put there by an earlier azproxy).
+/// A server that joins takes them from the others then. Only sites that this computer deployed to `network` ([`folders::of_network`]) and whose
+/// publisher is the key of this computer, or the one that it approved: what a server says about its sites and their publishers is not signed,
+/// and a site that the owner gave to one server stays there. The mode is the one that this computer noted. Returns the hosts that the servers know.
+#[cfg(feature = "install")]
+fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &str, new: &str, err: &mut dyn Write) -> Vec<String> {
+    let mut known: Vec<String> = Vec::new();
+    let own = home.owner_keys(false).ok().map(|keys| keys.publisher());
+    let Ok(members) = home.network(network).map(|network| network.members) else { return known };
+    let ours = match folders::of_network(home, network) {
+        Ok(ours) => ours,
+        Err(failure) => {
+            let _ = writeln!(err, "azproxy: {new} does not take the sites of {network} by itself: {}", failure.message);
+            return known;
+        }
+    };
+    for site in listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| proxy.sites.as_ref().ok()).flatten() {
+        if site.live.is_none() || site.follows.is_some() || known.contains(&site.host) {
+            continue;
+        }
+        let bound = ours.iter().find(|one| one.host == site.host);
+        let there = match crate::netsite::last(home, network, &site.host) {
+            Ok(None) => false,
+            Ok(Some(text)) if !text.gone => true,
+            // [`leave_out_gone`] left them out, and said why
+            Ok(Some(_)) | Err(_) => continue,
+        };
+        let approval = crate::approval::remembered(home, &site.host);
+        let publisher = site.publisher.as_deref().and_then(azlin_sdt::text::unhex::<32>);
+        let Some(publisher) = publisher.filter(|key| Some(*key) == own || approval.as_ref().is_some_and(|build| build.publisher == *key)) else { continue };
+        if there {
+            known.push(site.host.clone());
+            continue;
+        }
+        let Some(bound) = bound else { continue };
+        let text = crate::netsite::NetworkSite {
+            network: network.to_string(),
+            host: site.host.clone(),
+            publisher,
+            mode: match bound.staging {
+                folders::Staging::Staged => crate::plan::Mode::Staged,
+                // nothing was noted: a server that says staged is believed, for a version that waits harms nobody
+                folders::Staging::New if site.mode == "staged" => crate::plan::Mode::Staged,
+                folders::Staging::New | folders::Staging::Auto => crate::plan::Mode::Auto,
+            },
+            closed: crate::visitor::known::asks_for_sign_in(home, &site.host),
+            approval,
+            gone: false,
+            issued: env.now,
+        };
+        if say_site(env, home, &text, &members, err) == Spread::ByTheServers {
+            known.push(site.host.clone());
+        }
+    }
+    known
 }
 
 /// What orders the certificate of a host for the servers of a network, or a stand-in in a test: the host, a server that has it, and the two
@@ -2276,6 +2508,13 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     // And so does what the owner released on a network.
     if bundle.starts_with(crate::released::RELEASE_HEADER) {
         for line in crate::released::apply(&store, &bundle, env.now)? {
+            say(out, &format!("{line}\n"))?;
+        }
+        return Ok(exit::OK);
+    }
+    // And the word on which sites a network has.
+    if bundle.starts_with(crate::netsite::HEADER) {
+        for line in crate::netsite::apply(&store, &bundle, env.now)? {
             say(out, &format!("{line}\n"))?;
         }
         return Ok(exit::OK);
@@ -2712,6 +2951,7 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)?;
     env.heard.note(&answers);
     let mut whole = answers.end();
+    site_gone(env, &home, parsed, host, err);
     // The site is new again when it comes back: the folder is not remembered for it.
     if answers.all_done().is_some() && parsed.value("out").is_none() {
         if let Err(failure) = folders::forget(&home, host) {
@@ -2767,6 +3007,7 @@ fn site_mode(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err
     // What the owner chose is remembered, so that the next deploy does not undo it.
     if answers.all_done().is_some() && parsed.value("out").is_none() {
         let staging = if state == PageState::Staged { folders::Staging::Staged } else { folders::Staging::Auto };
+        site_changed(env, &home, parsed.value("network"), host, &|site| site.mode = if state == PageState::Staged { crate::plan::Mode::Staged } else { crate::plan::Mode::Auto }, err);
         if let Ok(Some(mut binding)) = folders::read(&home, host) {
             if parsed.value("network") == Some(binding.network.as_str()) {
                 binding.staging = staging;
@@ -3208,6 +3449,7 @@ fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, 
     // server took, and none can have taken, is not remembered.
     if answers.rows().iter().any(|(_, answer)| outcome::may_have(answer)) {
         crate::approval::remember(&home, host, build.as_ref())?;
+        site_changed(env, &home, parsed.value("network"), host, &|site| site.approval.clone_from(&build), err);
     }
     Ok(answers.end().code())
 }

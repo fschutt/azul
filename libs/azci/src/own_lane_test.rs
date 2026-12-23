@@ -1,6 +1,8 @@
 //! The own lane: who may use it, the place of a job from one commit to the next, a command and what ends it.
 #![cfg(unix)]
 
+use std::process::Stdio;
+
 use super::*;
 use crate::scratch::{Held as HeldJob, Scratch};
 
@@ -14,8 +16,7 @@ fn folder(name: &str) -> Scratch {
 }
 
 fn in_git(dir: &Path, args: &[&str]) -> String {
-    let who = ["-c", "user.name=a", "-c", "user.email=a@localhost", "-c", "commit.gpgsign=false"];
-    git_line(dir, &who.iter().chain(args).copied().collect::<Vec<_>>()).unwrap()
+    git::tests::plain_git(dir, args)
 }
 
 /// A repository with one commit and the origin `REPO`.
@@ -178,9 +179,9 @@ fn a_command_runs_in_a_box_or_not_at_all() {
     let boxed = own_box::possible(&base);
     let ended = supervise(&store, &job);
     match boxed {
-        Ok(()) => assert_eq!(ended, (Status::Passed, Some(0), None)),
+        Ok(()) => assert_eq!((ended.status, ended.exit, ended.full), (Status::Passed, Some(0), None)),
         Err(why) => {
-            assert_eq!(ended, (Status::Failed, Some(127), None));
+            assert_eq!((ended.status, ended.exit, ended.full), (Status::Failed, Some(127), None));
             let log = fs::read_to_string(job.log_path()).unwrap();
             assert!(why.to_string().contains("closed box") && log.contains(&why.to_string()), "{why}: {log}");
             assert!(!repo.join("ran").exists(), "it ran on the machine itself");
@@ -189,7 +190,7 @@ fn a_command_runs_in_a_box_or_not_at_all() {
     // off the list again: nothing runs
     native_linux::write(&base, &native_linux::List::default()).unwrap();
     let (store, job) = command(&base, &repo, "touch ran-too");
-    assert_eq!(supervise(&store, &job).1, Some(127));
+    assert_eq!(supervise(&store, &job).exit, Some(127));
     assert!(!repo.join("ran-too").exists());
 }
 
@@ -367,6 +368,10 @@ fn a_commit_that_is_here_from_a_pull_request_or_another_remote_only_is_refused_u
     own_commit(&run, &own).unwrap();
     fs::remove_file(repo.join(".git/worktrees/other/FETCH_HEAD")).unwrap();
     own_commit(&run, &theirs).unwrap();
+    // what cannot be read does not say that nothing was fetched
+    fs::create_dir(repo.join(".git/FETCH_HEAD")).unwrap();
+    assert!(own_commit(&repo, &theirs).unwrap_err().contains("FETCH_HEAD"));
+    fs::remove_dir(repo.join(".git/FETCH_HEAD")).unwrap();
     // merged: it is a commit of the repository now
     in_git(&repo, &["update-ref", "refs/pull/7/head", &theirs]);
     in_git(&repo, &["update-ref", "refs/remotes/origin/master", &theirs]);
@@ -456,7 +461,7 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     let base = folder("planted");
     let repo = repository(&base);
     allow(&base);
-    assert!(strangers(&repo).is_empty());
+    assert!(strangers(&repo).unwrap().is_empty());
     let planted = repo.join("sub");
     fs::create_dir_all(planted.join("below")).unwrap();
     in_git(&planted, &["init", "-q"]);
@@ -464,7 +469,7 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     for at in [planted.clone(), planted.join("below")] {
         assert_eq!(admitted(&base, &at).unwrap_err(), Refused::OfAJob { made: planted.clone(), inside: repo.clone() });
     }
-    let before = strangers(&repo);
+    let before = strangers(&repo).unwrap();
     assert_eq!(before.keys().collect::<Vec<_>>(), [&planted]);
     // the outer one runs as before, and so does a worktree of it that lies inside
     assert_eq!(admitted(&base, &repo).unwrap().repo, REPO);
@@ -495,22 +500,32 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     assert_eq!(admitted(&base, &planted).unwrap().repo, "alice/other");
     // its settings were changed since the first look; a repository without files is one too
     in_git(&repo, &["init", "-q", "--bare", "store"]);
-    let after = strangers(&repo);
+    let after = strangers(&repo).unwrap();
     assert!(before[&planted] != after[&planted] && after.contains_key(&repo.join("store")));
-    assert_eq!(after, strangers(&repo));
+    assert_eq!(after, strangers(&repo).unwrap());
     // a hook that is written in its place, and the settings of a submodule of it
     let hook = planted.join(".git/hooks/pre-commit");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
     fs::write(&hook, "one").unwrap();
-    let with_a_hook = strangers(&repo);
+    let with_a_hook = strangers(&repo).unwrap();
     // the clock of a file system goes in steps
     std::thread::sleep(Duration::from_millis(30));
     fs::File::options().write(true).open(&hook).unwrap().set_len(1).unwrap();
-    let written = strangers(&repo);
+    let written = strangers(&repo).unwrap();
     assert_ne!(with_a_hook[&planted], written[&planted]);
     fs::create_dir_all(planted.join(".git/modules/a/b")).unwrap();
     fs::write(planted.join(".git/modules/a/b/config"), "[core]\n").unwrap();
-    assert_ne!(written[&planted], strangers(&repo)[&planted]);
+    assert_ne!(written[&planted], strangers(&repo).unwrap()[&planted]);
+    // one around it that cannot be read is no reason to run, and one without a remote says nothing
+    native_linux::write(&base, &native_linux::List { repos: vec![REPO.to_string(), "alice/other".to_string()], ..Default::default() }).unwrap();
+    let settings = fs::read_to_string(repo.join(".git/config")).unwrap();
+    fs::write(repo.join(".git/config"), "[core").unwrap();
+    assert!(matches!(admitted(&base, &planted), Err(Refused::OuterNotKnown { ref made, ref outer, .. }) if *made == planted && *outer == repo));
+    assert!(strangers(&repo).is_err() && submodules(&repo).is_err() && changed_files(&repo).is_err());
+    fs::write(repo.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    assert_eq!(admitted(&base, &planted).unwrap().repo, "alice/other");
+    fs::write(repo.join(".git/config"), settings).unwrap();
+    assert_eq!(changed_files(&repo).unwrap(), 0);
     // two files are enough for git to take a folder for a repository
     assert!(after.contains_key(&repo.join("made")));
 }
@@ -538,7 +553,7 @@ fn a_repository_that_points_to_another_folder_opens_none() {
     in_git(&planted, &["init", "-q"]);
     in_git(&planted, &["remote", "add", "origin", &format!("https://github.com/{REPO}")]);
     in_git(&planted, &["config", "core.worktree", other.to_str().unwrap()]);
-    assert_eq!(git_line(&planted, &["rev-parse", "--show-toplevel"]).unwrap(), other.display().to_string(), "git goes there, or this shows nothing");
+    assert_eq!(in_git(&planted, &["rev-parse", "--show-toplevel"]), other.display().to_string(), "git goes there, or this shows nothing");
     let refused = Refused::PointsAway { made: planted.clone(), to: other.clone() };
     assert_eq!(admitted(&base, &planted).unwrap_err(), refused);
     assert_eq!(admitted(&base, &planted.join("below")).unwrap_err(), refused);
@@ -768,7 +783,7 @@ fn a_run_of_another_branch_and_a_login_in_the_address_leave_nothing() {
     let login = concat!("https://x:", "ghp_made0up@github.com/", "alice/shop.git");
     in_git(&repo, &["remote", "set-url", "origin", login]);
     in_git(&repo, &["config", "core.sshCommand", "touch /tmp/x"]);
-    assert_eq!(address_of(&repo).unwrap(), "https://github.com/alice/shop");
+    assert_eq!(address_of(&git::Repository::at(&repo).unwrap()).unwrap(), "https://github.com/alice/shop");
     let settings = plain_settings(&repo);
     assert!(settings.contains("\trepositoryformatversion = 0\n") && settings.contains("url = https://github.com/alice/shop\n") && !settings.contains("ghp_") && !settings.contains("ssh"), "{settings}");
 }
@@ -821,5 +836,5 @@ fn the_submodules_that_are_there_are_found_also_below_each_other() {
         in_git(&repo, &["update-index", "--add", "--cacheinfo", &format!("160000,{sha},{name}")]);
     }
     let found: Vec<(PathBuf, bool)> = [("third/absent", false), ("third/lib", true), ("third/lib/deep/inner", true)].map(|(name, there)| (PathBuf::from(name), there)).to_vec();
-    assert_eq!(submodules(&repo), found);
+    assert_eq!(submodules(&repo).unwrap(), found);
 }

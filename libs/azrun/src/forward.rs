@@ -225,6 +225,9 @@ pub const REFUSAL_HEADER: &str = "X-Azrun-Refusal";
 /// The header that names the version an answer comes from. While a new version starts, the one before answers for the live site.
 pub const VERSION_HEADER: &str = "X-Azrun-Version";
 
+/// The header of an answer that is a file of a folder the app writes to: the runner took it from there, and the app was not asked.
+pub const FILE_HEADER: &str = "X-Azrun-File";
+
 /// Whether a header is one of the runner's own: the app cannot send one.
 #[must_use]
 pub fn is_own_header(name: &str) -> bool {
@@ -441,7 +444,7 @@ fn answer_file(instance: &Instance, request: &Request, found: MountFile, writer:
     let id = request_id(request);
     let same = |given: &str| given.split(',').any(|tag| tag.trim() == "*" || tag.trim().trim_start_matches("W/") == found.etag.trim_start_matches("W/"));
     let not_modified = request.header("If-None-Match").is_some_and(same);
-    let mut headers = vec![("ETag", found.etag.clone()), ("X-Content-Type-Options", "nosniff".to_string()), (VERSION_HEADER, instance.plan.version.to_string())];
+    let mut headers = vec![("ETag", found.etag.clone()), ("X-Content-Type-Options", "nosniff".to_string()), (VERSION_HEADER, instance.plan.version.to_string()), (FILE_HEADER, "folder".to_string())];
     let status = if not_modified { 304 } else { 200 };
     if !not_modified {
         headers.push(("Content-Type", found.kind.to_string()));

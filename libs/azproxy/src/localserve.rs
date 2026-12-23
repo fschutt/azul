@@ -115,7 +115,7 @@ pub fn prepare(home: &Home, source: &Path, bind: &str, exposure: Exposure, port:
         Accepted::Live { version, files } | Accepted::Staged { version, files, .. } => (version, files),
         Accepted::Same { version } => (version, site_files(&site)),
     };
-    let config = Config { root: state, bind: bind.to_string(), port, poll_seconds: 3600, proxy_from: crate::proxy_protocol::Trusted::default(), https: None, exposure, runtime: None };
+    let config = Config { root: state, bind: bind.to_string(), port, poll_seconds: 3600, proxy_from: crate::proxy_protocol::Trusted::default(), https: None, exposure, network_pages: crate::config::NetworkPages::USUAL, runtime: None };
     Ok(Prepared { store: root, config, limits, version, files, packed })
 }
 

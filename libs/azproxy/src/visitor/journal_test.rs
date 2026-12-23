@@ -24,11 +24,14 @@ fn the_facts_of_two_servers_are_joined_in_any_order() {
     b.add_passkey(b"three", Passkey { invite: "inv".to_string(), ..key("bob", 3, NOW) }, NOW).unwrap();
     // The same credential id under two keys: the first one stays, on both sides.
     b.add_passkey(b"two", key("mallory", 9, NOW - 3), NOW).unwrap();
+    a.end_everybody(NOW - 30);
+    b.end_everybody(NOW - 20);
     let (mut ab, mut ba) = (a.clone(), b.clone());
     assert!(ab.merge(&b, NOW) && ba.merge(&a, NOW));
     assert_eq!(ab, ba);
     assert!(!ab.merge(&b, NOW) && !ab.merge(&a, NOW));
     assert!(ab.is_out("x", "anna", NOW - 2) && !ab.is_out("x", "anna", NOW - 1) && ab.is_out("x", "bob", NOW - 1) && ab.is_out("s1", "zoe", NOW));
+    assert!(ab.is_out("x", "zoe", NOW - 20) && !ab.is_out("x", "zoe", NOW - 19), "the owner signed everybody out");
     assert_eq!((ab.passkey(b"one"), ab.passkey(b"two").unwrap().subject.as_str(), ab.invite_used("inv")), (None, "anna", true));
     assert_eq!(Journal::parse(&ab.to_text()).unwrap(), ab);
     assert_eq!(ab.passkey(b"two").unwrap().name, "Anna's phone");
@@ -100,7 +103,7 @@ fn a_person_who_adds_and_removes_passkeys_comes_to_an_end_and_the_others_do_not(
 
 #[test]
 fn a_list_that_is_full_in_every_part_can_be_read_again() {
-    let mut journal = Journal::default();
+    let mut journal = Journal { everybody: u64::MAX, ..Journal::default() };
     let word = |number: usize| format!("{number:0>width$}", width = MOST_WORD);
     let id = |number: usize| [vec![0xee; MOST_CREDENTIAL - 8], (number as u64).to_be_bytes().to_vec()].concat();
     for number in 0..MOST_SESSIONS {

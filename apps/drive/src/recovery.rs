@@ -9,7 +9,7 @@
 //! The sheet shows the QR code too, for a photo with a phone.
 //!
 //! DRILLS (the schedule is `recovery_health`'s): once a minute the recompression's timer looks
-//! whether a drive's drill is due and opens "Do you still have your recovery kit?" - the code
+//! whether a drive's drill is due and opens "Do you still have your emergency kit?" - the code
 //! typed from the kit, checked offline against the public recovery key kept for the drive (a
 //! drive set up before asks its bucket's recovery wrap with the code). Either way the bucket's
 //! wrap is looked at too, for WHICH drive key it seals: it must be the key this computer holds, or

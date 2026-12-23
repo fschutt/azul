@@ -253,8 +253,8 @@ static CACHE: [Key; 6] = [
 static LIMIT: [Key; 5] = [
     key("match", "The paths of the rule.", Shape::Text("/wp-login.php")).needed(),
     key("method", "Only requests with this method.", Shape::Word(&["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])),
-    key("per_address", "How often one address may ask.", Shape::Rate("5/min")),
-    key("per_site", "How often all visitors together may ask.", Shape::Rate("60/min")),
+    key("per_address", "How often one address may ask, an IPv6 address by its /64. Each server counts for itself.", Shape::Rate("5/min")),
+    key("per_site", "How often all visitors together may ask. Each server counts for itself.", Shape::Rate("60/min")),
     key("scope", "site: every request counts. app: only requests that reach the app. Default: site.", Shape::Word(&["site", "app"])),
 ];
 

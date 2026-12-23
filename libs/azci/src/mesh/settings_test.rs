@@ -68,6 +68,56 @@ fn a_setting_is_written_into_its_table_and_nothing_else_changes() {
     assert!(with_value("", "mesh", "relay", "\"\"").parse::<toml::Table>().is_ok());
 }
 
+/// A store of a test, with the bytes of its `ci.toml`.
+fn store_with(name: &str, bytes: &[u8]) -> (crate::scratch::Scratch, Store) {
+    let folder = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-settings-{name}-{}", std::process::id())));
+    fs::create_dir_all(&*folder).unwrap();
+    let store = Store { root: folder.to_path_buf() };
+    fs::write(file(&store), bytes).unwrap();
+    (folder, store)
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_never_replaced_by_the_one_new_setting() {
+    // an umlaut that an old editor saved in one byte; a file that is no TOML
+    for (name, bytes) in [("latin", &b"# f\xfcr den Mac\n[disk]\nmax_mb = 2048\n"[..]), ("broken", &b"[disk\nmax_mb = 2048\n"[..])] {
+        let (_held, store) = store_with(name, bytes);
+        let why = set(&store, "mesh", "port", "4100").unwrap_err();
+        assert!(why.contains("ci.toml") && why.contains("nothing was written"), "{why}");
+        assert_eq!(fs::read(file(&store)).unwrap(), bytes);
+    }
+    let (_held, store) = store_with("good", b"[disk]\nmax_mb = 2048\n");
+    set(&store, "mesh", "port", "4100").unwrap();
+    assert_eq!((load(&store).disk_max_mb, load(&store).port), (Some(2048), Some(4100)));
+    fs::remove_file(file(&store)).unwrap();
+    set(&store, "mesh", "port", "4200").unwrap();
+    assert_eq!(load(&store).port, Some(4200));
+}
+
+#[test]
+fn settings_that_are_written_at_the_same_time_are_all_there_afterwards() {
+    let (_held, store) = store_with("many", b"");
+    std::thread::scope(|scope| {
+        for at in 0..8 {
+            let store = &store;
+            scope.spawn(move || set(store, "test", &format!("key{at}"), "1").unwrap());
+        }
+    });
+    let table: toml::Table = fs::read_to_string(file(&store)).unwrap().parse().unwrap();
+    assert_eq!(table["test"].as_table().unwrap().len(), 8, "{table}");
+}
+
+#[test]
+fn nothing_is_cleaned_up_while_the_file_of_the_settings_cannot_be_read() {
+    let (_held, store) = store_with("closed", b"[storage]\nwhen_full = \"fail\" # \xfc\n");
+    let settings = load(&store);
+    assert_eq!((settings.storage_when_full, settings.storage_keep_days, settings.keys), (Some(WhenFull::Fail), None, Some(KeysIn::File)));
+    assert_eq!((settings.jobs_runs_days, settings.logs_failed_days), (Some(3650), Some(crate::log_keep::MOST_FAILED_DAYS)));
+    // no file at all: the defaults
+    fs::remove_file(file(&store)).unwrap();
+    assert_eq!(load(&store), Settings::default());
+}
+
 #[test]
 fn the_notification_is_on_unless_the_file_says_no() {
     assert!(Settings::default().notifications_on());

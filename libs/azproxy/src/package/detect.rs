@@ -23,7 +23,7 @@ pub enum Framework {
     WordPress,
     Laravel { version: Option<String> },
     Symfony,
-    /// `old`: version 7, whose code is `.inc`, `.module` and `.tpl.php` files.
+    /// `old`: version 5 to 7, whose code is `.inc`, `.module` and `.tpl.php` files.
     Drupal { version: Option<String>, old: bool },
     Joomla { version: Option<String> },
     PhpBb { version: Option<String> },
@@ -110,7 +110,13 @@ pub fn is_php_path(path: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ending)| PHP_ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
 }
 
-static PHP_ENDINGS: [&str; 11] = ["php", "php3", "php4", "php5", "phtml", "inc", "module", "install", "theme", "profile", "engine"];
+/// Whether a file is code to read and to change: not an archive (`.phar`, signed as it is) and not one that shows its source (`.phps`).
+#[must_use]
+pub fn is_php_code(path: &str) -> bool {
+    is_php_path(path) && !path.rsplit_once('.').is_some_and(|(_, ending)| ["phar", "phps"].iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+static PHP_ENDINGS: [&str; 17] = ["php", "php3", "php4", "php5", "php6", "php7", "php8", "phtml", "pht", "phar", "phps", "inc", "module", "install", "theme", "profile", "engine"];
 
 /// Functions that PHP 8 removed, and what replaces them.
 static REMOVED: [(&str, &str); 14] = [
@@ -241,6 +247,20 @@ fn term_allows(term: &str, version: (u64, u64, u64)) -> Option<bool> {
     Some(version == version_of(term)?)
 }
 
+/// Whether the site asks for PHP 8 or later, by its framework or its `composer.json`: such code has nothing of PHP 4 to 7 in it.
+#[must_use]
+pub fn is_for_php_8(tree: &Tree, found: &Detection) -> bool {
+    let from = |version: &Option<String>, major: u64| version.as_deref().and_then(version_of).is_some_and(|version| version.0 >= major);
+    match &found.framework {
+        Framework::Drupal { version, old: false } if from(version, 10) => return true,
+        Framework::Joomla { version } if from(version, 5) => return true,
+        _ => {}
+    }
+    json_of(tree, &under(&found.app_root, "composer.json"))
+        .and_then(|composer| composer.get("require")?.get("php")?.as_str().and_then(|constraint| constraint_allows(constraint, (7, 4, 99))))
+        .is_some_and(|allows| !allows)
+}
+
 /// The PHP version of the app runner, for the platform check.
 pub const RUNNER_PHP: (u64, u64, u64) = (8, 3, 0);
 
@@ -298,7 +318,16 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         found.app_root = dir;
     } else if tree.ending(".php", &["vendor/"]).next().is_some() {
         found.framework = Framework::RawPhp;
-        found.app_root = above.or_else(|| shallowest(tree, "index.php")).unwrap_or_default();
+        // Rules in the top folder: that is what the old server served, whatever its start page is called (`DirectoryIndex start.php`).
+        let ruled = || (tree.has(".htaccess") && is_page_folder(tree, "")).then(String::new);
+        let started = || ["index.php", "index.html", "index.htm"].iter().filter_map(|page| shallowest(tree, page)).min_by_key(|dir| (dir.matches('/').count(), dir.len()));
+        found.app_root = above.or_else(ruled).or_else(started).unwrap_or_default();
+        let served = under(&found.app_root, "");
+        let mut outside = tree.files.iter().filter(|file| !file.path.starts_with(&served) && is_page(&file.path) && !file.path.contains("vendor/") && !file.path.contains("node_modules/")).map(|file| file.path.as_str());
+        if let Some(first) = outside.next() {
+            let text = format!("{} pages lie outside {served} and are not in the build: {first}", outside.count() + 1);
+            found.facts.push(Fact { code: "php-pages-outside", text });
+        }
     } else if let Some(dir) = shallowest(tree, "package.json") {
         let tool = json_of(tree, &under(&dir, "package.json")).map_or("npm", |package| {
             ["astro", "next", "@sveltejs/kit", "gatsby", "@remix-run/react", "@angular/core", "vite"]
@@ -317,6 +346,16 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         composer_facts(tree, &mut found);
     }
     found
+}
+
+/// Whether a file is one that a visitor opens as a page.
+fn is_page(path: &str) -> bool {
+    [".php", ".html", ".htm"].iter().any(|end| path.ends_with(end))
+}
+
+/// Whether a page lies in the folder itself.
+fn is_page_folder(tree: &Tree, dir: &str) -> bool {
+    tree.files.iter().any(|file| walk::parent(&file.path) == dir && is_page(&file.path))
 }
 
 /// The topmost folder above `dir` that has a start page of its own.
@@ -398,7 +437,8 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
     let mut server: Vec<(&'static str, String)> = Vec::new();
     let mut missing: Vec<(String, Vec<String>)> = Vec::new();
     let exists = |path: &str| tree.has(path) || overlay.iter().any(|laid| laid == path);
-    for file in tree.files.iter().filter(|file| file.path.starts_with(&prefix) && is_php_path(&file.path) && !file.path.starts_with(&vendor)) {
+    // An archive of PHP (`composer.phar`) has its own files in it, and none of the site: what it includes is not looked for.
+    for file in tree.files.iter().filter(|file| file.path.starts_with(&prefix) && is_php_code(&file.path) && !file.path.starts_with(&vendor)) {
         let Some(bytes) = tree.read(&file.path) else { continue };
         let relative = file.path[prefix.len()..].to_string();
         found.php_files.push(relative);
@@ -415,7 +455,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
         for (name, line) in names {
             if let Some((_, instead)) = REMOVED.iter().find(|(gone, _)| *gone == name) {
                 removed.push((format!("{name}() at {}", place(line)), (*instead).to_string()));
-            } else if name.starts_with("mysql_") {
+            } else if name.starts_with("mysql_") && super::facts::SHIMS.contains(&name.as_str()) {
                 removed.push((format!("{name}() at {}", place(line)), "mysqli or PDO".to_string()));
             }
             if DEPRECATED.contains(&name.as_str()) {
@@ -462,7 +502,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
         found.facts.push(Fact { code: "php-short-tags", text: format!("{} short open tags (<? without php), first at {}: the settings file turns short_open_tag on", found.short_tags.0, found.short_tags.1.join(", ")) });
     }
     for (what, instead) in &removed {
-        found.facts.push(Fact { code: "php-removed", text: format!("{what}: removed in PHP 8; use {instead}") });
+        found.facts.push(Fact { code: "php-removed", text: format!("{what}: removed in PHP 8; the build brings it along (instead: {instead})") });
     }
     if !deprecated.is_empty() {
         let shown: Vec<&str> = deprecated.iter().take(5).map(|(what, _)| what.as_str()).collect();

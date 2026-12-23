@@ -89,19 +89,27 @@ pub(crate) fn title(page: Page) -> &'static str {
     }
 }
 
-/// The key of the sentence under the title of a page; none when the title and the fields say it.
+/// What stands beside or under the title of a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Beside {
+    /// The title and the fields say it all.
+    Nothing,
+    /// A line under the title: what the person has to do or to wait for. The key of its words.
+    Shown(&'static str),
+    /// Behind the (?) after the title: worth knowing, needed by nobody. The key of its words.
+    Help(&'static str),
+}
+
+/// What stands beside or under the title of a page.
 #[must_use]
-pub(crate) fn lead(page: Page) -> Option<&'static str> {
-    Some(match page {
-        Page::Goal | Page::WebAddress | Page::Server | Page::HostCheck | Page::FirstAddress | Page::Done => return None,
-        Page::Welcome => "azworkspace-ob-welcome-lead",
-        Page::Storage => "azworkspace-ob-storage-lead",
-        Page::Key => "azworkspace-ob-key-lead",
-        Page::Fingerprint => "azworkspace-ob-fingerprint-lead",
-        Page::Install => "azworkspace-ob-install-lead",
-        Page::DnsLines => "azworkspace-ob-dns-lead",
-        Page::Waiting => "azworkspace-ob-waiting-lead",
-    })
+pub(crate) const fn beside(page: Page) -> Beside {
+    match page {
+        Page::Goal | Page::Storage | Page::WebAddress | Page::Server | Page::Key | Page::HostCheck | Page::DnsLines | Page::FirstAddress | Page::Done => Beside::Nothing,
+        Page::Welcome => Beside::Help("azworkspace-ob-welcome-info"),
+        Page::Fingerprint => Beside::Shown("azworkspace-ob-fingerprint-lead"),
+        Page::Install => Beside::Shown("azworkspace-ob-install-lead"),
+        Page::Waiting => Beside::Shown("azworkspace-ob-waiting-lead"),
+    }
 }
 
 /// The key of the name of a chapter of the left rail.

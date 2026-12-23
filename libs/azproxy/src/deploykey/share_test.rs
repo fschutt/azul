@@ -153,6 +153,31 @@ fn a_stop_is_over_on_a_server_that_did_not_hear_it() {
 }
 
 #[test]
+fn a_key_that_another_computer_signed_again_is_over_wherever_a_server_knows_of_the_stop() {
+    let two = Two::new();
+    let _ = two.key("GitHub", May::Live, &[&two.bed.proxy, &two.b]);
+    let first = list::held_text(&two.bed.site).unwrap().unwrap();
+    // The stop reaches b only. Then another computer of the owner, which does not know of it, signs the list that a has once more.
+    two.give(&Change::Stop("GitHub".to_string()), &[&two.bed.proxy, &two.b], &[&two.b], NOW + 1);
+    let before = list::open(&two.bed.owner.verify_keys(), &first, NOW).unwrap();
+    let again = next(HOST, &before.servers, Some(&before), &Change::Servers, NOW + 2).unwrap();
+    list::accept(&two.bed.proxy, &sign_list(&again, &two.bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let keys = |site: &Store| list::held(site, NOW).unwrap().unwrap().keys.len();
+    assert_eq!((keys(&two.bed.site), keys(&two.site_b())), (1, 0));
+    let _ = two.b_looks();
+    assert_eq!(keys(&two.site_b()), 0, "the newer list does not bring it back to b");
+    let lines = two.a_looks();
+    assert!(keys(&two.bed.site) == 0 && lines.iter().any(|line| line.contains("GitHub stopped")), "{lines:?}");
+    // Both say the same now, so nobody asks any more.
+    let _ = two.asked();
+    let _ = (two.a_looks(), two.b_looks());
+    assert!(!two.asked().iter().any(|question| question.contains("deploys")), "nothing new");
+    // An id that no list names is not remembered: nobody fills the list of what is over.
+    assert!(list::stop_too(&two.bed.site, &[[7; 32]], NOW).unwrap().is_empty());
+    assert_eq!(list::stopped_here(&two.bed.site).unwrap().len(), 1);
+}
+
+#[test]
 fn a_server_with_a_full_disk_fetches_no_version_of_a_key_and_asks_again_later() {
     let two = Two::new();
     let secret = two.key("GitHub", May::Live, &[&two.bed.proxy]);
@@ -360,7 +385,7 @@ fn what_another_server_makes_up_is_refused_and_not_fetched_again_and_again() {
     let (_, good) = two.bed.package(&secret, Do::Preview, 6, CLOSED);
     let broken = good.text.replace("\"version\":6", "\"version\":7");
     let text = list::held_text(&two.site_b()).unwrap().unwrap();
-    let hand = |text: &str, tickets: &[&str]| json!({"v": 1, "keys": text, "tickets": tickets}).to_string().into_bytes();
+    let hand = |text: &str, tickets: &[&str]| json!({"v": 1, "keys": text, "over": [], "tickets": tickets}).to_string().into_bytes();
     let wanted_at = |tickets: &[&str], now: u64| -> Vec<Signed> { take(&two.b, HOST, &hand(&text, tickets), &Limits::default(), now).unwrap().1.into_iter().filter(|signed| wants(&two.site_b(), signed, now).unwrap()).collect() };
     let wanted = wanted_at(&[&may_not.text, &broken, &good.text], NOW);
     assert_eq!(wanted.iter().map(|signed| signed.ticket.version).collect::<Vec<_>>(), [6]);

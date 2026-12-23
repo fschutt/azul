@@ -1326,6 +1326,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
             Some(Sheet::Team(crate::ws_team::TeamSheet::Join)) => Some(Act::Team(crate::ws_team::TeamAct::Join)),
             _ => None,
         },
+        Field::RecoveryPath if app.downcast_ref::<Manager>().is_some_and(|m| m.ws.sheet == Sheet::Recovery) => Some(Act::Recovery(crate::ws_recovery::RecoveryAct::SaveCopy)),
         Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
@@ -1438,7 +1439,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         return Update::RefreshDom;
     }
     // a dialog of the system can still lie over the login screen: what it answers is nobody's action
-    if ws.login.shown() && !matches!(act, Act::Login(_)) {
+    if ws.login.shown() && !matches!(act, Act::Login(_) | Act::Browse(Field::RecoveryPath, _)) {
         return Update::DoNothing;
     }
     let place = (guard.ws.section, guard.ws.tab);

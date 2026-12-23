@@ -214,15 +214,17 @@ mod on_servers {
         owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
         ssh.off.lock().unwrap().push("b".to_string());
         assert_eq!(others(&stop(net.now() + 1).unwrap()), names(&["b"]));
-        // b is silent still: that it has no such key is not known.
-        let unsure = stop(net.now() + 2).unwrap_err();
-        assert_eq!((unsure.exit, unsure.code.as_str()), (75, "deploy-unsure"));
+        // b is silent still: the list goes out once more, and b is not done. Of a key that nobody knows it is not known either.
+        assert_eq!(others(&stop(net.now() + 2).unwrap()), names(&["b"]));
+        let other = |now: u64| owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &Change::Stop("Forgejo".to_string()), now, &mut OsRng, &mut Vec::new()).unwrap_err();
+        assert_eq!((other(net.now() + 2).exit, other(net.now() + 2).code.as_str()), (75, "deploy-unsure"));
         ssh.off.lock().unwrap().clear();
         assert_eq!(keys_on(&ssh, "b", net.now()), names(&["GitHub"]));
         assert!(stop(net.now() + 3).unwrap().answers.all_done().is_some());
         assert!(keys_on(&ssh, "b", net.now()).is_empty());
-        // Everybody answered, and nobody has it.
-        assert_eq!(stop(net.now() + 4).unwrap_err().code, "deploy-no-key");
+        // Everybody has heard of it: a script that says it until it ends with 0 comes to an end.
+        assert!(stop(net.now() + 4).unwrap().answers.all_done().is_some());
+        assert_eq!(other(net.now() + 5).code, "deploy-no-key");
     }
 
     #[test]

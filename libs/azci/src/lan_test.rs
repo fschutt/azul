@@ -1,4 +1,5 @@
 use std::{
+    fs,
     net::UdpSocket,
     path::Path,
     sync::{atomic::AtomicUsize, Arc},
@@ -39,8 +40,11 @@ fn the_variable_and_the_file_turn_the_lan_off() {
     assert_eq!(ssh_port(&store), 2222);
     fs::write(store.root.join("ci.toml"), "[lan]\nssh_port = 700000\n").unwrap();
     assert_eq!(ssh_port(&store), 22);
-    fs::write(store.root.join("ci.toml"), "this is = not [toml").unwrap();
-    assert!(enabled(&store, None));
+    // a file that cannot be read may say that it is off
+    for broken in ["this is = not [toml".as_bytes(), b"[lan]\noff = true # \xfc\n"] {
+        fs::write(store.root.join("ci.toml"), broken).unwrap();
+        assert!(!enabled(&store, None) && enabled(&store, Some("on")));
+    }
 }
 
 #[test]
