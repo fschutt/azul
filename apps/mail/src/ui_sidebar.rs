@@ -145,7 +145,7 @@ pub(crate) fn unread_total(s: &MailApp) -> usize {
 /// data: nothing here is the widget's.
 fn statuses(s: &MailApp) -> Vec<Status> {
     let mut out = Vec::new();
-    let (line, kind) = ui_main::sync_line(&s.sync, s.accounts.is_empty(), || ui_main::up_to_date(s));
+    let (line, kind) = ui_main::line_of_sync(s);
     let percent = match &s.sync {
         SyncState::Running { percent, .. } => Some(*percent),
         _ => None,

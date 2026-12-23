@@ -232,9 +232,22 @@ impl Tally {
 /// This device's own index in the drive.
 enum OwnIndex {
     None,
-    /// It does not open: another key, or damage.
-    Shut,
+    /// It does not open: another key, a newer version, or damage. These are its bytes.
+    Shut(Vec<u8>),
     Here(Index),
+}
+
+/// Between the device and the number of an index that did not open when the device wrote its next one ([`Backup::push_index`]).
+const BEFORE: &str = ".before-";
+
+/// The most of them.
+const MAX_BEFORE: usize = 20;
+
+/// The device whose index `file` is, also one of before.
+fn index_writer(file: &str) -> Option<&str> {
+    let name = file.strip_suffix(".sealed")?;
+    let writer = name.split_once(BEFORE).map_or(name, |(writer, _)| writer);
+    is_writer_name(writer).then_some(writer)
 }
 
 /// The backup of one device into one drive.
@@ -292,7 +305,10 @@ impl<'a> Backup<'a> {
 
     fn own_index(&self) -> Result<OwnIndex, BackupError> {
         match self.drive.get(&self.index_key()) {
-            Ok(bytes) => Ok(self.open_index(&self.writer, &bytes).map_or(OwnIndex::Shut, OwnIndex::Here)),
+            Ok(bytes) => Ok(match self.open_index(&self.writer, &bytes) {
+                Ok(index) => OwnIndex::Here(index),
+                Err(_) => OwnIndex::Shut(bytes), // drop: the bytes are kept beside the next index
+            }),
             Err(DriveError::NotFound { .. }) => Ok(OwnIndex::None),
             Err(e) => Err(drive(e)),
         }
@@ -307,7 +323,7 @@ impl<'a> Backup<'a> {
     pub fn already(&self) -> Result<Already, BackupError> {
         Ok(match self.own_index()? {
             OwnIndex::Here(_) => Already::Ours,
-            OwnIndex::None | OwnIndex::Shut => Already::Unproven,
+            OwnIndex::None | OwnIndex::Shut(_) => Already::Unproven,
         })
     }
 
@@ -339,16 +355,27 @@ impl<'a> Backup<'a> {
         Ok(out)
     }
 
-    /// The device's index of spaces, sealed, into the drive, with what the one there lists and `index` has lost.
+    /// The device's index of spaces, sealed, into the drive, with what the one there lists and `index` has lost. One that does not open
+    /// is kept beside it: the key of before may turn up.
     pub fn push_index(&self, index: &Index) -> Result<(), BackupError> {
         let mut whole = index.clone();
         match self.own_index()? {
             OwnIndex::Here(before) => whole.take_back(&before),
-            OwnIndex::None | OwnIndex::Shut => {}
+            OwnIndex::None => {}
+            OwnIndex::Shut(bytes) => self.keep_beside(&bytes)?,
         }
         let json = serde_json::to_vec(&whole).map_err(|e| BackupError::Store(StoreError::Json(e.to_string())))?;
         let bytes = seal::seal(&self.key, &format!("{ROOT}/spaces/{}", self.writer), &json)?;
         self.drive.put(&self.index_key(), &bytes).map_err(drive)
+    }
+
+    fn keep_beside(&self, bytes: &[u8]) -> Result<(), BackupError> {
+        let (_, files) = self.names_in(&format!("{ROOT}/spaces/"))?;
+        let name = |n: usize| format!("{}{BEFORE}{n}.sealed", self.writer);
+        let free = (1..=MAX_BEFORE).map(name).find(|name| !files.contains(name));
+        // twenty lost keys: the newest takes the last place
+        let name = free.unwrap_or_else(|| name(MAX_BEFORE));
+        self.drive.put(&format!("{ROOT}/spaces/{name}"), bytes).map_err(drive)
     }
 
     /// Everything in the drive that this key opens, from every device's folder.
@@ -405,7 +432,15 @@ impl<'a> Backup<'a> {
     fn read_indexes(&self, devices: &mut BTreeMap<String, Tally>, found: &mut Found) -> Result<(), BackupError> {
         let (_, files) = self.names_in(&format!("{ROOT}/spaces/"))?;
         for file in files {
-            let Some(writer) = file.strip_suffix(".sealed").filter(|w| is_writer_name(w)) else { continue };
+            let Some(writer) = index_writer(&file) else { continue };
+            if file.contains(BEFORE) {
+                // one of before: it counts for nothing when it does not open
+                let index = self.drive.get(&format!("{ROOT}/spaces/{file}")).ok().and_then(|bytes| self.open_index(writer, &bytes).ok()); // drop: it is under a key of before
+                if let Some(theirs) = index {
+                    found.index.merge(&theirs);
+                }
+                continue;
+            }
             let device = devices.entry(writer.to_string()).or_default();
             let Ok(bytes) = self.drive.get(&format!("{ROOT}/spaces/{file}")) else {
                 device.shut(Shut::Damaged);

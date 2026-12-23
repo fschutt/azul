@@ -226,6 +226,44 @@ fn a_device_that_lost_its_list_does_not_take_the_one_in_the_drive_away() {
     assert!(!after.gone.contains(ROOM));
 }
 
+/// The list was written over by the first copy under a new key, and the paper with the old key turned up a week later.
+#[test]
+fn a_list_under_the_key_of_before_is_kept() {
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    let old = Backup::new(&drive, HISTORY, "dev-a").unwrap();
+    let mut before = Index::default();
+    before.put(Space::new(ROOM, SpaceKind::Channel, "plans"));
+    old.push_index(&before).unwrap();
+
+    let new = Backup::new(&drive, b"another key", "dev-a").unwrap();
+    let mut after = Index::default();
+    after.put(Space::new(OTHER, SpaceKind::Channel, "news"));
+    new.push_index(&after).unwrap();
+    new.push_index(&after).unwrap();
+    assert!(remote.0.join("chat/spaces/dev-a.before-1.sealed").is_file() && !remote.0.join("chat/spaces/dev-a.before-2.sealed").exists());
+    let found = new.restore().unwrap();
+    assert_eq!((found.index, found.skipped, found.others), (after, 0, 0), "it is no piece that was left out");
+    assert!(old.restore().unwrap().index.find(ROOM).is_some());
+}
+
+/// A device that lost its list brought back the conversations that the person had left.
+#[test]
+fn what_was_left_stays_left_when_the_list_is_lost() {
+    let mut before = Index::default();
+    before.put(Space::new(ROOM, SpaceKind::Channel, "plans"));
+    before.put(Space::new(OTHER, SpaceKind::Channel, "news"));
+    before.remove(ROOM);
+    let mut after = Index::default();
+    after.take_back(&before);
+    assert!(after.find(OTHER).is_some() && after.gone.contains(ROOM));
+    // who joined again since has it
+    let mut joined = Index::default();
+    joined.put(Space::new(ROOM, SpaceKind::Channel, "plans"));
+    joined.take_back(&before);
+    assert!(joined.find(ROOM).is_some() && !joined.gone.contains(ROOM));
+}
+
 /// The segments were counted from 1 in each folder: after leaving and joining again the new ones were "there already".
 #[test]
 fn a_conversation_that_was_left_and_joined_again_is_copied() {

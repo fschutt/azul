@@ -274,10 +274,10 @@ impl Store {
         decode_segment(&self.key, &segment_context(room, &self.writer, seq), &bytes)
     }
 
-    /// Forgets a conversation: its folder goes.
+    /// Forgets a conversation: its folder goes. The number of its last segment stays known: who joins again goes on after it, whatever
+    /// the clock says.
     pub fn forget(&mut self, room: &str) -> Result<(), StoreError> {
         let dir = self.room_dir(room)?;
-        self.last.remove(room);
         match fs::remove_dir_all(&dir) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
