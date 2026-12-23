@@ -7,7 +7,10 @@
 use core::ffi::{c_int, c_void};
 use std::{ptr, sync::OnceLock};
 
-use azul_layout::managers::permission::Capability;
+use azul_layout::{
+    managers::permission::Capability,
+    widgets::capture_common::{AudioRead, MicClosed},
+};
 
 use super::aaudio_read::{Action, Patience};
 
@@ -124,13 +127,8 @@ struct AAudioMic {
     channels: u16,
 }
 
-/// Handle for an unopened microphone (non-zero so the widget does not emit its 440 Hz test tone);
-/// reads return `0` immediately and stop the worker.
-const NOT_OPENED: u64 = 1;
-
 /// Requests microphone permission (prompted once on mount) and opens the AAudio input stream of the device the system chose.
-/// Returns [`NOT_OPENED`] (not `0`) on refusal or failure; check `get_permission_status(Microphone)` for the reason.
-pub fn mic_open(rate: u32, channels: u16, _device: &str) -> u64 {
+pub fn mic_open(rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
     let state = crate::desktop::extra::permission::android::ensure(
         Capability::Microphone,
         crate::desktop::extra::permission::android::DIALOG_PATIENCE,
@@ -140,34 +138,26 @@ pub fn mic_open(rate: u32, channels: u16, _device: &str) -> u64 {
             "[microphone] not opened: the microphone permission is {:?} (no test tone stands in for it; the app reads the state with get_permission_status(Microphone) and offers the settings)",
             state
         );
-        return NOT_OPENED;
+        return Err(MicClosed::NotAllowed);
     }
-    match unsafe { open_stream(rate, channels, AAUDIO_DIRECTION_INPUT) } {
-        Ok(stream) => Box::into_raw(Box::new(AAudioMic {
-            stream,
-            rate,
-            channels: channels.max(1),
-        })) as u64,
-        Err(why) => {
-            crate::plog_warn!("[microphone] not opened: {} (no test tone stands in for it)", why);
-            NOT_OPENED
-        }
-    }
+    let stream = unsafe { open_stream(rate, channels, AAUDIO_DIRECTION_INPUT) }.map_err(MicClosed::Refused)?;
+    Ok(Box::into_raw(Box::new(AAudioMic {
+        stream,
+        rate,
+        channels: channels.max(1),
+    })) as u64)
 }
 
 /// Reads the next sample chunk, waiting for the first buffer, reopening disconnected streams,
-/// and returning `0` only once `aaudio_read::Patience` gives up.
-pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
-    if handle <= NOT_OPENED {
-        return 0;
-    }
+/// and gone only once `aaudio_read::Patience` gives up.
+pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> AudioRead {
     let mic = match unsafe { (handle as *mut AAudioMic).as_mut() } {
         Some(m) => m,
-        None => return 0,
+        None => return AudioRead::Gone,
     };
     let f = match aaudio() {
         Some(f) => f,
-        None => return 0,
+        None => return AudioRead::Gone,
     };
     const FRAMES: c_int = 512;
     let ch = mic.channels.max(1) as usize;
@@ -175,7 +165,7 @@ pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
     loop {
         if mic.stream.is_null() {
             out.clear();
-            return 0;
+            return AudioRead::Gone;
         }
         out.clear();
         out.resize(FRAMES as usize * ch, 0.0);
@@ -190,7 +180,7 @@ pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
         match patience.next(rc) {
             Action::Deliver(frames) => {
                 out.truncate(frames as usize * ch);
-                return frames;
+                return AudioRead::Frames(frames);
             }
             Action::Retry => {}
             Action::Reopen => {
@@ -205,18 +195,18 @@ pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
             }
             Action::Stop => {
                 crate::plog_warn!(
-                    "[microphone] the AAudio stream delivered nothing usable (last read rc={}): the microphone tile stops",
+                    "[microphone] the AAudio stream delivered nothing usable (last read rc={}): it is opened again",
                     rc
                 );
                 out.clear();
-                return 0;
+                return AudioRead::Gone;
             }
         }
     }
 }
 
 pub fn mic_close(handle: u64) {
-    if handle > NOT_OPENED {
+    if handle != 0 {
         unsafe {
             let m = Box::from_raw(handle as *mut AAudioMic);
             if !m.stream.is_null() {

@@ -7,6 +7,8 @@
 use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 use std::sync::OnceLock;
 
+use azul_layout::widgets::capture_common::{AudioRead, MicClosed};
+
 // ALSA enum constants (stable ABI).
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_STREAM_CAPTURE: c_int = 1;
@@ -274,28 +276,15 @@ unsafe impl Send for AlsaCapture {}
 unsafe impl Sync for AlsaCapture {}
 
 impl AlsaCapture {
-    /// Open the capture device `name` (empty: the default one) for `rate` Hz x `channels` (interleaved `f32`),
-    /// logging a warning and returning `None` if unavailable (see `open_pcm`).
-    fn open(rate: u32, channels: u32, name: &str) -> Option<AlsaCapture> {
-        match open_pcm(rate, channels, SND_PCM_STREAM_CAPTURE, name) {
-            Ok(pcm) => Some(AlsaCapture { pcm, channels }),
-            Err(why) => {
-                crate::plog_warn!("[audio] microphone capture unavailable: {}", why);
-                None
-            }
-        }
-    }
-
-    /// Read one ~1024-frame chunk into `out` (interleaved f32). Returns the
-    /// frame count, recovering once from an overrun; `0` on fatal error.
-    fn read(&self, out: &mut Vec<f32>) -> u32 {
+    /// Read one ~1024-frame chunk into `out` (interleaved f32), recovering once from an overrun.
+    fn read(&self, out: &mut Vec<f32>) -> AudioRead {
         const CHUNK_FRAMES: usize = 1024;
         let f = match alsa() {
             Some(f) => f,
-            None => return 0,
+            None => return AudioRead::Gone,
         };
         if self.pcm.is_null() || self.channels == 0 {
-            return 0;
+            return AudioRead::Gone;
         }
         out.clear();
         out.resize(CHUNK_FRAMES * self.channels as usize, 0.0);
@@ -316,10 +305,10 @@ impl AlsaCapture {
             }
             if n <= 0 {
                 out.clear();
-                return 0;
+                return if n == 0 { AudioRead::NothingYet } else { AudioRead::Gone };
             }
             out.truncate(n as usize * self.channels as usize);
-            n as u32
+            AudioRead::Frames(n as u32)
         }
     }
 }
@@ -338,17 +327,16 @@ impl Drop for AlsaCapture {
 
 // Plain-fn vtable for the MicrophoneWidget capture seam (handle = boxed
 // `AlsaCapture`). Registered with `capture_common::register_mic_backend`.
-pub fn mic_open(sample_rate: u32, channels: u16, device: &str) -> u64 {
-    match AlsaCapture::open(sample_rate, channels as u32, device) {
-        Some(c) => Box::into_raw(Box::new(c)) as u64,
-        None => 0,
-    }
+pub fn mic_open(sample_rate: u32, channels: u16, device: &str) -> Result<u64, MicClosed> {
+    let channels = u32::from(channels);
+    let pcm = open_pcm(sample_rate, channels, SND_PCM_STREAM_CAPTURE, device).map_err(MicClosed::Refused)?;
+    Ok(Box::into_raw(Box::new(AlsaCapture { pcm, channels })) as u64)
 }
 
-pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
+pub fn mic_read(handle: u64, out: &mut Vec<f32>) -> AudioRead {
     match unsafe { (handle as *const AlsaCapture).as_ref() } {
         Some(c) => c.read(out),
-        None => 0,
+        None => AudioRead::Gone,
     }
 }
 
