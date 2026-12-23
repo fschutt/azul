@@ -32374,6 +32374,46 @@ impl LayoutWindow {
         self.end_preedit_shaping();
     }
 
+    /// An event pass is over, and with it what its callbacks could read of events that happen once: the raw motion of
+    /// the pointer, the text an input method committed.
+    pub fn forget_what_the_pass_told(&mut self) {
+        self.text_edit_manager.forget_told_composition_steps();
+        self.device_event_manager.forget_told_raw_motion();
+    }
+
+    /// [`Self::ime_set_preedit`] for the keyboard of seat `seat_id`, at its own caret.
+    pub fn ime_set_preedit_for_seat(&mut self, seat_id: u64, text: String, cursor_begin: i32, cursor_end: i32) {
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            self.ime_set_preedit(text, cursor_begin, cursor_end);
+            return;
+        }
+        if text.is_empty() {
+            self.ime_cancel_for_seat(seat_id);
+            return;
+        }
+        self.text_edit_manager.set_preedit_for_seat(seat_id, text, cursor_begin, cursor_end);
+        // Shaped in the element whose text the caret is in.
+        let composed_in = self
+            .text_edit_manager
+            .caret_of(seat_id)
+            .and_then(|caret| Some((caret.block.dom(), caret.block.element()?)));
+        if let Some((dom_id, node_id)) = composed_in {
+            self.apply_seat_preedit_to_text_cache(seat_id, dom_id, node_id);
+        }
+    }
+
+    /// [`Self::ime_cancel`] for the keyboard of seat `seat_id`, also when it was unplugged. Whether there was a
+    /// composition.
+    pub fn ime_cancel_for_seat(&mut self, seat_id: u64) -> bool {
+        let was_composing = self.text_edit_manager.clear_preedit_for_seat(seat_id);
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            self.end_preedit_shaping();
+        } else {
+            self.end_seat_preedit_shaping(seat_id);
+        }
+        was_composing
+    }
+
     pub fn apply_preedit_to_text_cache(&mut self, dom_id: DomId, node_id: NodeId) {
         let mut owed = ListOwed::default();
         self.land_preedit(dom_id, node_id, &mut owed);

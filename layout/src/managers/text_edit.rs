@@ -453,6 +453,8 @@ pub struct TextEditManager {
     pub compositions: BTreeMap<u64, Composition>,
     /// The steps the app has not heard of, by seat; taken away in the pass that tells them.
     pub composition_steps: BTreeMap<u64, CompositionStep>,
+    /// The steps the pass that runs now tells the app of.
+    told_composition_steps: BTreeMap<u64, CompositionStep>,
     /// The value the currently focused editable node had WHEN IT GAINED FOCUS.
     ///
     /// `Change` is not "the value was edited" - `TextInput` already reports
@@ -684,6 +686,7 @@ impl TextEditManager {
             text_marks: BTreeMap::new(),
             compositions: BTreeMap::new(),
             composition_steps: BTreeMap::new(),
+            told_composition_steps: BTreeMap::new(),
             pending_edit_notifications: Vec::new(),
             pending_text_changed: Vec::new(),
             value_at_focus: None,
@@ -1041,9 +1044,40 @@ impl TextEditManager {
         self.preedit().map(|composition| composition.text.as_str())
     }
 
+    /// Whether a composition took a step the app has not heard of.
+    #[must_use]
+    pub fn has_untold_composition_steps(&self) -> bool {
+        !self.composition_steps.is_empty()
+    }
+
     /// Takes the steps of all compositions, once the app has heard of them.
     pub fn take_composition_steps(&mut self) -> BTreeMap<u64, CompositionStep> {
         core::mem::take(&mut self.composition_steps)
+    }
+
+    /// The pass that collected the steps of all compositions tells the app of them: no later pass does again, and a
+    /// callback of this one reads what was committed ([`Self::composition_text_of_the_pass`]).
+    pub fn tell_composition_steps(&mut self) {
+        self.told_composition_steps = self.take_composition_steps();
+    }
+
+    /// The pass is over ([`Self::tell_composition_steps`]).
+    pub fn forget_told_composition_steps(&mut self) {
+        self.told_composition_steps.clear();
+    }
+
+    /// What a callback reads of the first keyboard's composition: its text, and in the pass that tells of the end the
+    /// text that was committed.
+    #[must_use]
+    pub fn composition_text_of_the_pass(&self) -> Option<&str> {
+        let committed = || {
+            let step = self.told_composition_steps.get(&azul_core::window::PRIMARY_POINTER_SEAT)?;
+            match step.phase {
+                CompositionPhase::End if !step.composition.text.is_empty() => Some(step.composition.text.as_str()),
+                CompositionPhase::Start | CompositionPhase::Update | CompositionPhase::End => None,
+            }
+        };
+        self.preedit_text().or_else(committed)
     }
 
     /// Request that the on-screen keyboard be shown or hidden.
@@ -2805,7 +2839,7 @@ impl azul_core::events::EventProvider for TextEditManager {
     /// listener on either family receives it.
     ///
     /// `get_pending_events` takes `&self`, so the phase is read here and
-    /// cleared by the owner during the same pass (see `take_composition_steps`);
+    /// cleared by the owner during the same pass (see `tell_composition_steps`);
     /// re-emitting a stale phase would fire `CompositionStart` on every frame
     /// for the life of the composition.
     fn get_pending_events(&self, timestamp: Instant) -> Vec<SyntheticEvent> {
