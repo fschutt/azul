@@ -172,6 +172,29 @@ fn a_machine_that_lost_the_name_of_its_network_says_so_and_leaves() {
     }
 }
 
+/// The machine with the owner key does not ask itself to let it in: its key fits the list, or it joins nothing with that key in its place.
+#[test]
+fn the_machine_with_the_owner_key_names_its_network_again() {
+    let home = home_in("network-named-again", "home");
+    let id = summary(&home).unwrap().unwrap().id;
+    grown(&home, &["mac"]);
+    std::fs::remove_file(home.network_file()).unwrap();
+    for (network, typed) in [("office", None), ("home", Some("a1b2c3d4e5f6")), ("home", Some(&id[..3]))] {
+        let why = named_again(&home, network, typed).map(|_| ()).unwrap_err();
+        assert!(why.contains("move that file away"), "{network} {typed:?}: {why}");
+        assert!(!home.network_file().exists(), "{network} {typed:?}");
+    }
+    let have = named_again(&home, "home", Some(&id)).unwrap();
+    assert_eq!((have.name.as_str(), have.id.as_str(), have.machines, have.owner_here), ("home", id.as_str(), 2, true));
+    assert!(matches!(current(&home), Ok(Some(Current::Listed(_)))));
+
+    // the list is gone as well, and only the key is left
+    for gone in [home.network_file(), home.members_file()] {
+        std::fs::remove_file(gone).unwrap();
+    }
+    assert!(named_again(&home, "home", None).map(|_| ()).unwrap_err().contains("not here"));
+}
+
 #[test]
 fn only_the_id_of_the_network_joins_it() {
     assert!(answered_with_the_id("a1b2c3\n", "a1b2c3"));
