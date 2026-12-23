@@ -10,7 +10,7 @@
 
 use std::{ffi::c_void, sync::Arc};
 
-use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest};
+use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest, DeviceClosed};
 use objc2::{
     define_class, msg_send,
     rc::Retained,
@@ -443,18 +443,18 @@ unsafe fn select_device(
 }}
 
 /// Opens capture device `request.index` with the smallest matching preset and fps, returning a
-/// boxed handle or `0` on failure.
-pub(super) fn open(request: &CaptureRequest) -> u64 {
+/// boxed handle.
+pub(super) fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     let (index, width, height) = (request.index, request.width, request.height);
     // TCC gate first: without authorization the session runs but vends only
     // black frames. Blocking (≤60 s prompt wait) is fine on this worker thread.
     if !super::avf_auth::ensure_camera_access() {
-        return 0;
+        return Err(DeviceClosed::NotAllowed);
     }
     unsafe {
         let media = match AVMediaTypeVideo {
             Some(m) => m,
-            None => return 0,
+            None => return Err(DeviceClosed::refused("AVFoundation knows no video")),
         };
         #[cfg(target_os = "ios")]
         let mut upright = Upright::asked();
@@ -462,18 +462,18 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
         let (width, height) = upright.sensor_size(width, height);
         let device = match select_device(media, index, request.facing) {
             Some(d) => d,
-            None => return 0,
+            None => return Err(DeviceClosed::NoDevice),
         };
         let input = match AVCaptureDeviceInput::deviceInputWithDevice_error(&device) {
             Ok(i) => i,
-            Err(_) => return 0,
+            Err(e) => return Err(DeviceClosed::refused(e.localizedDescription())),
         };
         let session = AVCaptureSession::new();
         // Select the smallest preset covering the requested size (defaulting to PresetHigh sends
         // 1080p frames to small tiles); presets are static NSStrings since 10.7.
         let preset: Option<&NSString> = preset_for(width, height);
         if !session.canAddInput(&input) {
-            return 0;
+            return Err(DeviceClosed::refused("the session does not take the camera"));
         }
         session.addInput(&input);
         if let Some(preset) = preset {
@@ -501,7 +501,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             Some(&queue),
         );
         if !session.canAddOutput(&output) {
-            return 0;
+            return Err(DeviceClosed::refused("the session gives no pictures"));
         }
         session.addOutput(&output);
         // Before the session runs: a turn while it runs costs a few pictures.
@@ -532,7 +532,7 @@ pub(super) fn open(request: &CaptureRequest) -> u64 {
             request.format,
             pixel_format
         );
-        Box::into_raw(Box::new(cam)) as u64
+        Ok(Box::into_raw(Box::new(cam)) as u64)
     }
 }
 

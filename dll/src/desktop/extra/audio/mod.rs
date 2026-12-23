@@ -607,7 +607,7 @@ pub fn ensure_mic_backend() {
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 pub(crate) struct RawMicrophone {
-    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> Result<u64, azul_layout::widgets::capture_common::MicClosed>,
+    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> Result<u64, azul_layout::widgets::capture_common::DeviceClosed>,
     pub read: fn(handle: u64, out: &mut Vec<f32>) -> azul_layout::widgets::capture_common::AudioRead,
     pub close: fn(handle: u64),
 }
