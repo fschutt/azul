@@ -9,12 +9,12 @@
 //!   `webcredentials:` associated domain.
 //! - Windows 10 / 11: webauthn.dll `WebAuthNAuthenticatorMakeCredential` /
 //!   `WebAuthNAuthenticatorGetAssertion`, PRF through hmac-secret where the API version has it.
-//! - Android 9+: Credential Manager `CreatePublicKeyCredentialRequest` /
-//!   `GetPublicKeyCredentialOption`; the relying party's Digital Asset Links file names the app.
+//! - Android 14+: the system's Credential Manager, which hands the request to the person's password
+//!   manager (`android.rs`); the relying party's Digital Asset Links file names the app.
 //! - Linux: no platform authenticator (a FIDO2 USB path through libfido2 comes later).
 //!
-//! macOS (`apple.rs`) and Windows (`windows.rs`) are wired; elsewhere a call outside an armed
-//! scenario ends `NotAvailable`. Both own a running request inside its poll (`pending.rs`).
+//! macOS (`apple.rs`), Windows (`windows.rs`) and Android are wired; elsewhere a call outside an
+//! armed scenario ends `NotAvailable`. All own a running request inside its poll (`pending.rs`).
 
 use azul_core::{refany::RefAny, task::RequestId};
 use azul_css::{OptionU8Vec, U8Vec};
@@ -27,19 +27,26 @@ use azul_layout::{
 };
 
 /// The raw answers of a platform read into results (every desktop; tested on every host).
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "android")), allow(dead_code))]
 mod answer;
+#[cfg(all(target_os = "android", feature = "jni"))]
+mod android;
 #[cfg(target_os = "macos")]
 mod apple;
 /// What a running platform request hands its poll (tested on every host).
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "android")), allow(dead_code))]
 mod pending;
 #[cfg(target_os = "windows")]
 mod windows;
+/// WebAuthn's JSON, which Android's password managers read and write (tested on every host).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod web_json;
 /// The Windows path's client data, PRF salts and versions (tested on every host).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod windows_logic;
 
+#[cfg(all(target_os = "android", feature = "jni"))]
+use self::android as platform;
 #[cfg(target_os = "macos")]
 use self::apple as platform;
 #[cfg(target_os = "windows")]
@@ -95,12 +102,12 @@ pub const fn mocked_capabilities() -> PasskeyCapabilities {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", all(target_os = "android", feature = "jni")))]
 fn platform_capabilities() -> PasskeyCapabilities {
     platform::capabilities()
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", all(target_os = "android", feature = "jni")))]
 fn platform_create(options: &PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     match platform::create(options) {
         Ok(started) => request::defer_cancellable(data, on_result, started.poll, started.on_cancel),
@@ -108,7 +115,7 @@ fn platform_create(options: &PasskeyCreateOptions, data: RefAny, on_result: Resu
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", all(target_os = "android", feature = "jni")))]
 fn platform_get(options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     match platform::get(options) {
         Ok(started) => request::defer_cancellable(data, on_result, started.poll, started.on_cancel),
@@ -116,12 +123,12 @@ fn platform_get(options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCall
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", all(target_os = "android", feature = "jni"))))]
 fn platform_capabilities() -> PasskeyCapabilities {
     PasskeyCapabilities::none()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", all(target_os = "android", feature = "jni"))))]
 fn platform_create(_options: &PasskeyCreateOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     request::complete(
         data,
@@ -130,7 +137,7 @@ fn platform_create(_options: &PasskeyCreateOptions, data: RefAny, on_result: Res
     )
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", all(target_os = "android", feature = "jni"))))]
 fn platform_get(_options: &PasskeyGetOptions, data: RefAny, on_result: ResumeCallback) -> RequestId {
     request::complete(
         data,
