@@ -1,10 +1,11 @@
 //! Closing the window during a call leaves the call, as the button does: the others are told, and the service takes this device off its list.
-//! The window waits for that, [`AT_MOST_MS`] at most. Then it waits for the files (`store::Files::close`).
+//! The window waits for that and for the end of a recording's file, [`AT_MOST_MS`] at most. Then it waits for the files
+//! (`store::Files::close`).
 
 use super::*;
 use azul_pim::write_queue::MainClose;
 
-/// How long the window waits for the service, ms.
+/// How long the window waits for the service and for the disk, ms.
 const AT_MOST_MS: u64 = 2_000;
 /// How long the connections have to say that this person is gone when no service is asked, ms.
 const GOODBYE_MS: u64 = 300;
@@ -17,10 +18,10 @@ pub(crate) enum Closing {
     /// It is not being closed.
     #[default]
     No,
-    /// The others and the service are being told, until `until_ms` of the app's clock.
+    /// The service is being told, until `until_ms` of the app's clock.
     Telling { until_ms: u64 },
-    /// The service has answered: the window goes.
-    Told,
+    /// No answer is waited for: the window goes from `from_ms` on when the recording is saved, or at `until_ms`.
+    Told { from_ms: u64, until_ms: u64 },
 }
 
 /// What the look at the clock does with a close that waits for the service.
@@ -36,12 +37,17 @@ enum Look {
 }
 
 impl Closing {
-    /// How it stands at `now_ms`.
-    const fn look(self, now_ms: u64) -> Look {
-        match self {
-            Self::No => Look::Over,
-            Self::Telling { until_ms } => if now_ms >= until_ms { Look::Close } else { Look::Wait },
-            Self::Told => Look::Close,
+    /// How it stands at `now_ms`; `saving`: a recording is still being written.
+    const fn look(self, now_ms: u64, saving: bool) -> Look {
+        let from_ms = match self {
+            Self::No => return Look::Over,
+            Self::Telling { until_ms } => until_ms,
+            Self::Told { from_ms, until_ms } => if saving { until_ms } else { from_ms },
+        };
+        if now_ms >= from_ms {
+            Look::Close
+        } else {
+            Look::Wait
         }
     }
 }
@@ -59,13 +65,16 @@ pub(crate) enum OnClose {
     Tell,
 }
 
-/// The window is asked to close, at `now_ms` of the app's clock and `wall_ms` of the day: first the call is left, then the files are
-/// written (the caller has queued them). Asked a second time the call is not waited for, the files are.
+/// The window is asked to close, at `now_ms` of the app's clock and `wall_ms` of the day: first the call is left and a recording gets
+/// its end, then the files are written (the caller has queued them). Asked a second time the call is not waited for, the files are.
 pub(crate) fn ask(s: &mut MeetState, now_ms: u64, wall_ms: u64) -> OnClose {
-    if s.closing == Closing::No && accepts_peers(s) {
-        let job = leave_meeting(s);
-        let at_most = if job.is_some() { AT_MOST_MS } else { GOODBYE_MS };
-        s.closing = Closing::Telling { until_ms: now_ms + at_most };
+    let in_a_call = accepts_peers(s);
+    // (a recording can still be written when the call was left a moment ago)
+    if s.closing == Closing::No && (in_a_call || s.writing.is_some()) {
+        let job = if in_a_call { leave_meeting(s) } else { None };
+        let until_ms = now_ms + AT_MOST_MS;
+        let goodbye = if in_a_call { GOODBYE_MS } else { 0 };
+        s.closing = if job.is_some() { Closing::Telling { until_ms } } else { Closing::Told { from_ms: now_ms + goodbye, until_ms } };
         return OnClose::Leave(job);
     }
     // The call is left. If the window stays, one that is joined now is left at the next close.
@@ -86,8 +95,8 @@ pub(crate) fn call_begins(s: &mut MeetState) {
 
 /// The service answered the request to leave, whatever it said.
 pub(crate) fn told(s: &mut MeetState) {
-    if matches!(s.closing, Closing::Telling { .. }) {
-        s.closing = Closing::Told;
+    if let Closing::Telling { until_ms } = s.closing {
+        s.closing = Closing::Told { from_ms: 0, until_ms };
     }
 }
 
@@ -126,7 +135,7 @@ pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: Callback
 }
 
 extern "C" fn close_when_told(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let look = data.downcast_ref::<MeetState>().map_or(Look::Close, |s| s.closing.look(call_video::now_ms(&s)));
+    let look = data.downcast_ref::<MeetState>().map_or(Look::Close, |s| s.closing.look(call_video::now_ms(&s), s.writing.is_some()));
     match look {
         Look::Wait => TimerCallbackReturn::continue_unchanged(),
         Look::Close => {
