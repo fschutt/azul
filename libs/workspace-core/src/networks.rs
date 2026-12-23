@@ -639,6 +639,10 @@ impl Workspace {
             let before = network.members.len();
             network.members.retain(|m| m != server);
             changed |= network.members.len() != before;
+            // Nobody is left to send a change to, and a look asks about networks with a server only.
+            if network.members.is_empty() {
+                network.sent = Sent::NotKnown;
+            }
         }
         if changed {
             self.networks.rev += 1;
