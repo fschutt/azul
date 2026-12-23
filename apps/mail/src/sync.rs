@@ -82,6 +82,16 @@ impl std::fmt::Display for SyncError {
     }
 }
 
+/// Messages that stayed on the server.
+#[must_use]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftThere {
+    /// The server did not give them out.
+    pub refused: usize,
+    /// They weigh more than AzMail takes.
+    pub too_large: usize,
+}
+
 /// A mail server, as the sync sees it. `imap_client::ImapSource` is the real one.
 pub trait MailSource {
     fn list(&mut self) -> Result<Vec<ServerMailbox>, SyncError>;
@@ -91,6 +101,12 @@ pub trait MailSource {
     fn fetch_meta(&mut self, uids: &[u32]) -> Result<Vec<MessageMeta>, SyncError>;
     /// The bodies of `uids` that still exist, with their UIDs.
     fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError>;
+
+    /// The messages that [`MailSource::fetch_bodies`] left on the server although they are there. A source that has some brings them
+    /// again in the next sync.
+    fn left_there(&self) -> LeftThere {
+        LeftThere::default()
+    }
 
     /// The UIDs of the folder's messages that arrived on or after `since` (`UID SEARCH SINCE`, a date as
     /// `5-Dec-2025`). `None`: this source cannot say, and the sync leaves the date out of its choice.
@@ -291,6 +307,10 @@ pub enum Problem {
     SentTwice(SyncError),
     /// A POP3 account's: its folders on this computer could not be made.
     NoFolders(SyncError),
+    /// So many messages did not come: the server did not give them out.
+    NotGiven(usize),
+    /// So many messages did not come: they weigh more than AzMail takes.
+    TooLarge(usize),
     /// A rule that is on files mail in a folder (its name in the rule) that the server does not have: the mail stays in the Inbox.
     RuleFolderGone(String),
 }

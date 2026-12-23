@@ -39,6 +39,8 @@ fn step(problem: &Problem) -> String {
         Problem::SentNotFiled(why) => because("azmail-sync-sent-not-filed", why),
         Problem::SentTwice(why) => because("azmail-sync-sent-twice", why),
         Problem::NoFolders(why) => because("azmail-sync-no-folders", why),
+        Problem::NotGiven(count) => t_args("azmail-sync-not-given", &[("count", Arg::from(*count))]),
+        Problem::TooLarge(count) => t_args("azmail-sync-too-large", &[("count", Arg::from(*count))]),
         Problem::RuleFolderGone(folder) => t_args("azmail-rules-folder-gone", &[("folder", Arg::from(folder.as_str()))]),
     }
 }
