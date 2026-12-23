@@ -7,7 +7,7 @@
 
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-use azcloud_kit::page_links::{make, stop, Wish};
+use azcloud_kit::page_links::{make, stop, LinkTicket, Signs, Wish};
 use azul_storage::{
     crypto::DriveKey,
     encrypted::{EncryptedDrive, MemoryIndex},
@@ -18,9 +18,9 @@ use azul_storage::{
     Drive, DriveError,
 };
 
-struct Signs(String);
+struct Bucket(String);
 
-impl Presigner for Signs {
+impl Presigner for Bucket {
     fn presigned_get(&self, key: &str, secs: u64) -> Result<String, DriveError> {
         Ok(format!("{}/{key}?X-Amz-Expires={secs}&X-Amz-Signature=f00d", self.0))
     }
@@ -110,7 +110,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(format!("{name} is stored as it is: the test would show nothing").into());
         }
     }
-    let signs = Signs(address.clone());
+    let signs = Bucket(address.clone());
+    // The page test stands in for the token server too: a ticket is the id of the list there.
+    let ticket = |list: &str| Ok(LinkTicket::new(format!("{address}/l/{list}"), [7; 32]));
     let mut links = BTreeMap::new();
     for (name, path, password) in [
         ("file", "one/letter.txt", None),
@@ -122,8 +124,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("page", "folder/page.html", None),
         ("stopped", "one/letter.txt", None),
         ("damaged", "folder/deep/big.bin", None),
+        ("served", "folder/", Some("apfel baum")),
+        ("served many", "many/", None),
     ] {
-        let made = make(&drive, &signs, "x:", &Wish { paths: &[path], ends: now_unix() + 86_400, password, signer: None })?;
+        let (by, days) = if name.starts_with("served") { (Signs::Server(&ticket), 300) } else { (Signs::Storage(&signs), 1) };
+        let made = make(&drive, by, "x:", &Wish { paths: &[path], ends: now_unix() + days * 86_400, password, signer: None })?;
         if name == "stopped" {
             stop(bucket.as_ref(), &made.id)?;
         }

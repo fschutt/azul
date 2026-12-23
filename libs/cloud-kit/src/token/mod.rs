@@ -97,7 +97,7 @@ pub use checkout::{
 };
 pub use close::RunningPlan;
 pub use keys::{
-    host_files, host_folder, provider_policy, DriveKey, HostFiles, HostKey, BACKUPS,
+    host_files, host_folder, provider_policy, DriveKey, HostFiles, HostKey, LinkTicket, BACKUPS,
     CREDENTIALS_FILE, HOST_NAME_CHARS, KEY_DAYS_MAX, LINK_FILE,
 };
 pub use members::ClaimedFamily;
