@@ -66,7 +66,7 @@ const KEPT = `(async () => {
 })()`;
 const FORGET = `caches.keys().then((names) => Promise.all(names.map(async (name) => (await caches.open(name)).delete("/_azl/asked")))).then(() => true)`;
 /** The browser asks for a new sw.js by itself a moment after a navigation. Here it does so now, and the answer is whether the newest one is at work. */
-const NEWEST = `navigator.serviceWorker.getRegistration("/").then(async (found) => { await found?.update(); return !found || (!found.installing && !found.waiting && found.active?.state === "activated"); })`;
+const NEWEST = `navigator.serviceWorker.getRegistration("/").then(async (found) => { await found?.update(); return !found || (!found.installing && !found.waiting && found.active?.state === "activated") || { error: [found.installing?.state, found.waiting?.state, found.active?.state] }; })`;
 const WORKER = `navigator.serviceWorker.getRegistration("/").then((found) => Boolean(found?.active))`;
 const TEXT = `document.querySelector("p").textContent`;
 const CSS = `getComputedStyle(document.body).getPropertyValue("--css").trim()`;
@@ -149,9 +149,10 @@ const rounds = {
       await pause(3000);
       return asked();
     };
-    // The style and the script of the very first page came before there was a worker: it asks for each of them once, and the server says "unchanged".
+    // The style and the scripts of the very first page (one is the check of the browser) came before there was a worker: it asks for each of them once, and the
+    // server says "unchanged".
     const list = await look();
-    assert.deepEqual(beyond(list).filter((where) => !["/app.css", "/app.js"].includes(where)), [], "no page, and no byte of the engine");
+    assert.deepEqual(beyond(list).filter((where) => !/^\/(app\.css|app\.js|azl-check\.[0-9a-f]+\.js)$/.test(where)), [], "no page, and no byte of the engine");
     const bytes = list.reduce((sum, entry) => sum + entry.bytes, 0);
     assert.ok(bytes < 60000, `${bytes} bytes: ${JSON.stringify(list)}`);
     const third = await look();
@@ -163,9 +164,12 @@ const rounds = {
     const { v } = await release({ about: "two" });
     asked();
     await visit(tab, "/about", v);
-    assert.equal(await browser.run(tab, TEXT), "about one", "the version that is there, at once");
+    // The version that is there, at once; or the page of the server, when the worker has just heard of the new one (its minute was over, or it had been stopped).
+    const text = await browser.run(tab, TEXT);
+    const page = { "about one": [], "about two": ["/about"] }[text];
+    assert.ok(page, text);
     const list = asked();
-    assert.deepEqual(beyond(list).sort(), [`/_azl/m/${v}.json`, "/pages/about.html"].sort(), "the page that changed, and nothing of the engine");
+    assert.deepEqual(beyond(list).sort(), [`/_azl/m/${v}.json`, "/pages/about.html", ...page].sort(), "the page that changed, and nothing of the engine");
     await browser.go(tab, `${ORIGIN}/about`);
     assert.equal(await browser.run(tab, TEXT), "about two");
     return { requests: list.length, bytes: list.reduce((sum, entry) => sum + entry.bytes, 0) };
@@ -300,7 +304,7 @@ const rounds = {
     const { v } = await said();
     await visit(tab, "/", v);
     await until("the worker", () => browser.run(tab, WORKER));
-    await browser.go(tab, `${ORIGIN}/#part`);
+    await browser.go(tab, `${ORIGIN}/about#part`);
     await browser.run(tab, "void (self.stays = true)");
     await proxy.switch("off");
     await browser.run(tab, "navigator.serviceWorker.getRegistration('/').then((found) => void found?.update())");
@@ -320,7 +324,7 @@ const rounds = {
     assert.ok(before.length >= 2);
     const bad = await browser.tab();
     await browser.go(bad, `${ORIGIN}/about#part`);
-    await browser.run(bad, `void (self.stays = true, navigator.locks.request("azl-version", () => new Promise(() => {})))`);
+    await browser.run(bad, `void (self.stays = true, history.pushState(null, "", "/about/5"), navigator.locks.request("azl-version", () => new Promise(() => {})))`);
     await proxy.clean();
     const { clean } = await said();
     assert.ok(clean > 0);
@@ -328,6 +332,7 @@ const rounds = {
     await browser.run(bad, `${early}.then((cache) => Promise.all([cache.put("/_azl/state", new Response('{"cur":"${v}","prev":null}')), cache.put("/_azl/early", new Response("x"))])).then(() => true)`);
     await browser.go(tab, `${ORIGIN}/`);
     await until("the tab with the script loads its page again", async () => (await browser.run(bad, "self.stays === undefined")) && { ok: true });
+    assert.equal(await browser.run(bad, "location.pathname"), "/about/5", "where the page itself had gone on to");
     await browser.close(bad);
     await visit(tab, "/", v);
     await until("nothing of before is left", async () => (await browser.run(tab, "caches.keys()")).every((name) => !before.includes(name)));
@@ -340,10 +345,10 @@ const rounds = {
     assert.deepEqual(beyond(asked()), [], "the site is here again");
     return {};
   },
-  /** A script sets a cookie, and the server refuses every request for the worker, the page script and the version from then on. */
+  /** A script sets a cookie, and the server refuses every request for the worker, the page script and the version from then on; or it refuses the page. */
   async held() {
     const LONG = "x".repeat(4000);
-    const forms = { "a preview that is over": ["azp-preview=x; path=/_azl/"], "too long": [`a=${LONG}; path=/_azl/`, `b=${LONG}; path=/_azl/`, `c=${LONG}; path=/_azl/`], "the worker alone": ["azp-preview=x; path=/_azl/sw.js"], "the connection ends": ["ends=1; path=/_azl/"] };
+    const forms = { "a preview that is over": ["azp-preview=x; path=/_azl/"], "too long": [`a=${LONG}; path=/_azl/`, `b=${LONG}; path=/_azl/`, `c=${LONG}; path=/_azl/`], "the worker alone": ["azp-preview=x; path=/_azl/sw.js"], "the connection ends": ["ends=1; path=/_azl/"], "the page itself": ["ends=1; path=/about", "azp-preview=x; path=/_azl/version"] };
     server.ends = (request) => /ends=1/.test(request.headers.cookie || ""); // what HTTP/2 does with cookies that are longer still
     const owns = [];
     try {
@@ -357,8 +362,10 @@ const rounds = {
         await until("its worker", () => own.run(tab, NEWEST));
         await own.go(tab, `${ORIGIN}/about`);
         for (const cookie of cookies) await own.run(tab, `void (document.cookie = ${JSON.stringify(`${cookie}; max-age=34560000`)})`);
-        const refused = await own.run(tab, `fetch("/_azl/sw.js", { cache: "no-store" }).then((answer) => answer.status, () => 0)`);
+        const status = (where) => own.run(tab, `fetch("${where}", { cache: "no-store" }).then((answer) => answer.status, () => 0)`);
+        const refused = await status(form === "the page itself" ? "/_azl/version" : "/_azl/sw.js");
         assert.ok(form === "the connection ends" ? refused === 0 : refused >= 400 && refused < 500, `${form}: ${refused}`);
+        if (form === "the page itself") assert.equal(await status("/about"), 0);
         own.held = { form, tab, cookies };
       }
       const closed = await release({ about: "closed", engine: "h" });
@@ -366,12 +373,13 @@ const rounds = {
       const wrong = [];
       for (const own of owns) {
         const { form, tab, cookies } = own.held;
+        const wanted = form === "the page itself" ? "no page" : "about closed";
         for (let n = 0; n < 3; n += 1) {
-          await own.go(tab, `${ORIGIN}/about`);
-          const text = await own.run(tab, TEXT);
-          if (text !== "about closed") wrong.push(`${form}, page ${n + 1}: ${text}`);
+          const text = await own.go(tab, `${ORIGIN}/about`).then(() => own.run(tab, TEXT), () => "no page");
+          if (text !== wanted) wrong.push(`${form}, page ${n + 1}: ${text}`);
           await pause(1500);
         }
+        if (wanted === "no page") await own.go(tab, `${ORIGIN}/`); // where a script can take its cookies back
         for (const cookie of cookies) await own.run(tab, `void (document.cookie = ${JSON.stringify(`${cookie}; max-age=0`)})`);
         await own.run(tab, FORGET);
         await own.go(tab, `${ORIGIN}/about`);

@@ -57,6 +57,7 @@ export class Browser {
     this.hashed = 0; // bytes that the scripts have hashed
     this.crypto = { subtle: { digest: (name, bytes) => ((this.hashed += bytes.byteLength), globalThis.crypto.subtle.digest(name, bytes)) } };
     this.later = 0; // milliseconds that the clock of the worker is ahead: a minute in no time
+    this.faster = 1; // how many times faster the worker waits
     this.caches = {
       open: async (name) => {
         if (!this.stores.has(name)) this.stores.set(name, new Cache(this));
@@ -88,14 +89,16 @@ export class Browser {
     return found ? found.json() : null;
   }
 
-  /** The browser asks for sw.js and starts it: past the old worker, as browsers do. The old one stays when the server refuses. */
-  async update() {
+  /** The browser asks for sw.js and starts it: past the old worker, as browsers do. The old one stays when the server refuses. `stopped`: the new one is
+   *  stopped while it waits for the old one to end. */
+  async update({ stopped = false } = {}) {
     const answer = await this.server.handle(new Request(`${ORIGIN}/_azl/sw.js`)).catch(() => null);
     if (answer?.status !== 200) return;
     const text = await answer.text();
     if (this.worker?.text === text) return;
-    const worker = this.start(text);
+    let worker = this.start(text);
     await this.fire(worker, "install", {});
+    if (stopped) worker = this.start(text);
     this.worker = worker;
     await this.fire(worker, "activate", {});
   }
@@ -121,7 +124,7 @@ export class Browser {
         matchAll: async ({ includeUncontrolled } = {}) => this.tabs.filter((tab) => tab.open && (tab.controlled || includeUncontrolled)).map((tab) => tab.client),
       },
     };
-    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: this.crypto, setTimeout, clearTimeout, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON, Date: { now: () => Date.now() + this.later } });
+    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: this.crypto, setTimeout: (work, ms, ...rest) => setTimeout(work, ms / this.faster, ...rest), clearTimeout, AbortController, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON, Date: { now: () => Date.now() + this.later } });
     vm.runInContext(text, worker.context);
     return worker;
   }
@@ -140,13 +143,14 @@ export class Browser {
     return result;
   }
 
-  network(request, init) {
+  async network(request, init) {
+    init?.signal?.throwIfAborted();
     return this.server.handle(new Request(typeof request === "string" ? new URL(request, ORIGIN).href : request, init));
   }
 
   /** A request of a tab: through the worker when the tab has one. */
-  async request(tab, path, { mode = "no-cors", headers = {}, method = "GET", target, destination = "" } = {}) {
-    const request = new Request(new URL(path, ORIGIN).href, { method, headers });
+  async request(tab, path, { mode = "no-cors", headers = {}, method = "GET", cache = "default", target, destination = "" } = {}) {
+    const request = new Request(new URL(path, ORIGIN).href, { method, headers, cache });
     Object.defineProperty(request, "mode", { value: mode });
     Object.defineProperty(request, "destination", { value: destination });
     if (this.worker && (mode === "navigate" || tab?.controlled)) {
@@ -178,12 +182,13 @@ export class Browser {
 
   tab() {
     const browser = this;
-    const id = `tab-${++this.count}`;
     const listeners = new Map();
     const session = new Map();
-    const tab = { open: false, visible: true, listeners, reloads: 0, log: [], workers: [] };
+    const tab = { id: `tab-${++this.count}`, open: false, visible: true, listeners, reloads: 0, log: [], workers: [] };
     tab.client = {
-      id,
+      get id() {
+        return tab.id;
+      },
       get focused() {
         return tab === browser.tabs.at(-1);
       },
@@ -192,7 +197,7 @@ export class Browser {
       },
       postMessage: (data, ports) => (tab.answers || listeners.get("message"))?.({ data, ports }),
       get url() {
-        return ORIGIN + tab.path;
+        return tab.began ?? ORIGIN + tab.path;
       },
       navigate: async (url) => {
         tab.reloads += 1;
@@ -224,7 +229,7 @@ export class Browser {
       const context = vm.createContext({
         navigator: { serviceWorker: container, locks: { request: async (name, options, work) => browser.lock(name, work) }, userAgent: "test", languages: ["en"] },
         MessageChannel: Channel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: browser.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
-        location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => (tab.reloads += 1) },
+        location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => ((tab.reloads += 1), (tab.id = `tab-${++browser.count}`)) },
         sessionStorage: { getItem: (name) => session.get(name) ?? null, setItem: (name, value) => session.set(name, value) },
         console: { debug: (...words) => tab.log.push(words.join(" ")) },
         Worker: class {
@@ -248,7 +253,7 @@ export class Browser {
       await tab.idle;
       await new Promise((done) => setTimeout(done, 5));
     };
-    tab.fetch = (path, init = {}) => browser.request(tab, path, { mode: "cors", headers: init.headers || {} });
+    tab.fetch = (path, init = {}) => browser.request(tab, path, { mode: "cors", headers: init.headers || {}, cache: init.cache });
     return tab;
   }
 
@@ -278,6 +283,9 @@ export class Server {
     this.session = false; //  the visitor sends the cookie of a login
     this.broken = null; // (path) => true: the answer is cut
     this.refuses = null; // (path) => status, or "ends" for the connection: what the server does with the cookies that a script has set
+    this.hangs = null; // (path) => true: no answer comes, until the browser gives up
+    this.paused = false; // by its owner
+    this.kept = []; //    what was asked for a version in a way that the browser's own cache may answer
     this.rendered = 0;
   }
 
@@ -327,6 +335,15 @@ export class Server {
     const { pathname } = new URL(request.url);
     this.log.push(pathname);
     if (this.away) throw new TypeError("offline");
+    if (request.headers.has("Azl-Version") && request.cache !== "no-cache") this.kept.push(pathname);
+    if (this.hangs?.(pathname)) {
+      await new Promise((done, fail) => {
+        const over = () => fail(new DOMException("given up", "AbortError"));
+        if (request.signal.aborted) over();
+        else request.signal.addEventListener("abort", over);
+      });
+    }
+    if (this.paused) return new Response("paused", { status: 503, headers: { "Azl-Paused": "1" } });
     if (this.broken?.(pathname)) return new Response("half", { status: 200 });
     const refused = request.credentials !== "omit" && this.refuses?.(pathname);
     if (refused === "ends") throw new TypeError("the connection was closed");
@@ -342,6 +359,12 @@ export class Server {
     if (file && (request.headers.has("Azl-Version") || !pathname.endsWith(".html"))) return new Response(file, { headers: { "Content-Type": kindOf(pathname) } });
     this.rendered += 1;
     return new Response(`server ${pathname}`, { headers: { "Content-Type": "text/html", "Azl-Version": this.current } });
+  }
+
+  /** Resolves with the path as soon as it is asked for. */
+  async arrived(path) {
+    while (!this.log.includes(path)) await new Promise((done) => setTimeout(done, 1));
+    return path;
   }
 
   /** What was asked since the last call. */

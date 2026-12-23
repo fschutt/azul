@@ -48,7 +48,7 @@
   }
 
   /** Whether the parts of a list have their shape. A script can write a list that fits the name it gives, and the name may come out of the cache as well. */
-  const isWhole = ({ files, forms = {}, start }) => Array.isArray(start) && [...Object.values(files), ...Object.values(forms).flat()].every((file) => typeof file?.[0] === "string");
+  const isWhole = ({ files, forms = {}, start }) => Array.isArray(start) && [...Object.values(files), ...Object.values(forms).flat()].every((file) => Array.isArray(file) && typeof file[0] === "string");
 
   /** The list of a version from the cache. Every script of the site can write there: it counts when its name is the first half of the hash of its bytes. */
   async function known(version) {
@@ -201,6 +201,7 @@
   }
 
   function answerWorker({ data, ports }) {
+    if (data?.azl === "again") return location.reload(); // the owner has every browser start clean
     if (data?.azl !== "page" || !ports[0]) return;
     if (!php?.ready || php.waiting.size) return ports[0].postMessage({ no: true });
     ports[0].postMessage({ yes: true });
