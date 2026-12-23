@@ -1528,6 +1528,38 @@ fn workflow_job(name: &str, node: &str, command: &str) -> (Store, Job, crate::sc
     (store, job, kept)
 }
 
+/// The follower of a job died, and a new one starts. The code in the record says that the job had begun: whatever is wrong here now, it is not a job that
+/// nobody took, which would start on another machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_that_had_begun_is_never_turned_away() {
+    let kept = founder_home("had-begun");
+    let home: Home = (*kept).clone();
+    let setup = setup_of(home.clone(), keys::load_or_create(&home).unwrap(), Duration::from_secs(5));
+    let has_code = |job: &Job, node: &str| remote::write(job, &Record { node: node.to_string(), job: Some("job-1".to_string()), ..Record::default() }).unwrap();
+
+    // its machine is not in the list any more
+    let (store, begun, _kept) = workflow_job("had-begun-a", "gone", "echo deploy");
+    has_code(&begun, "gone");
+    follow_in(&setup, &store, &begun).await.unwrap();
+    assert!(fault_file(&begun).starts_with("lost "), "{}", fault_file(&begun));
+    assert_eq!(begun.state().status, Status::Lost);
+    let (store, never, _kept) = workflow_job("had-begun-b", "gone", "echo deploy");
+    follow_in(&setup, &store, &never).await.unwrap();
+    assert!(fault_file(&never).starts_with("turned-away "), "{}", fault_file(&never));
+
+    // this machine cannot even begin to ask: a file stands where its folder of files has to be
+    let (_box, asked) = stand_in_box(&home, After::HungUp).await;
+    fs::write(home.blobs_dir(), "in the way").unwrap();
+    let (store, begun, _kept) = workflow_job("had-begun-c", "other", "echo deploy");
+    has_code(&begun, "other");
+    follow_in(&setup, &store, &begun).await.unwrap();
+    assert!(fault_file(&begun).starts_with("stopped-answering - yes other"), "{}", fault_file(&begun));
+    let (store, never, _kept) = workflow_job("had-begun-d", "other", "echo deploy");
+    follow_in(&setup, &store, &never).await.unwrap();
+    assert!(fault_file(&never).starts_with("turned-away "), "{}", fault_file(&never));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
 fn fault_file(job: &Job) -> String {
     fs::read_to_string(job.dir.join("fault")).unwrap_or_default()
 }

@@ -154,6 +154,11 @@ fn note(job: &Job, record: &mut Record, text: &str) {
 async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Result<(), String> {
     let target = match client::target_named(&setup.home, &setup.identity.id(), Some(&record.node)) {
         Ok(target) => target,
+        // its code is here, so it had begun: a machine that is not in the list any more says nothing that counts
+        Err(why) if record.job.is_some() => {
+            end_fault(job, &Fault::Lost(format!("the job ran on {}, and its result does not count: {why}", record.node)), Status::Lost, None);
+            return Ok(());
+        }
         Err(why) => {
             let line = format!("{why}\nNext: azci list shows the machines this one can send a job to");
             end_fault(job, &Fault::TurnedAway(line), Status::Failed, Some(127));
@@ -163,12 +168,19 @@ async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Re
     let bound = match endpoint::bind(&setup.identity, setup.relay.as_deref(), setup.lan).await {
         Ok(bound) => bound,
         Err(why) => {
-            end_fault(job, &Fault::TurnedAway(format!("no connection can be made from this machine: {why}")), Status::Failed, Some(127));
+            cannot_ask(job, record, format!("no connection can be made from this machine: {why}"));
             return Ok(());
         }
     };
-    let blob_store = BlobStore::open(setup.home.blobs_dir())?;
-    let caller = Caller::new(&bound.endpoint, &setup.home, &setup.identity)?;
+    let ready = BlobStore::open(setup.home.blobs_dir()).and_then(|blobs| Caller::new(&bound.endpoint, &setup.home, &setup.identity).map(|caller| (blobs, caller)));
+    let (blob_store, caller) = match ready {
+        Ok(ready) => ready,
+        Err(why) => {
+            cannot_ask(job, record, why);
+            bound.endpoint.close().await;
+            return Ok(());
+        }
+    };
     let sent = if record.job.is_none() { send(setup, store, job, record, &caller, &target, &blob_store).await } else { Start::Runs };
     match sent {
         Start::Runs => attach_until_ended(setup, job, record, &caller, &target, &blob_store).await,
@@ -176,6 +188,20 @@ async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Re
     }
     bound.endpoint.close().await;
     Ok(())
+}
+
+/// This machine cannot talk to the box at all. A job that never left goes to another machine. One with a code has begun, and it does not, whatever is wrong
+/// here.
+fn cannot_ask(job: &Job, record: &mut Record, why: String) {
+    if record.job.is_none() {
+        end_fault(job, &Fault::TurnedAway(why), Status::Failed, Some(127));
+    } else if ci_remote::is_one(job) {
+        let silent = Silent { machine: record.node.clone(), last_ms: None, began: HadBegun::Yes, why };
+        end_fault(job, &Fault::StoppedAnswering(silent), Status::Lost, None);
+    } else {
+        let text = format!("{why}; `azci status {}` asks {} again", job.code, record.node);
+        note(job, record, &text);
+    }
 }
 
 /// What came of sending a job.
@@ -224,8 +250,9 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
             Some(Secrets { key, pack: &setup.secrets })
         };
         asked.set(Some(now_ms()));
-        // should this program end before the answer is here, whoever looks at the job reads that it may have begun
+        // should this program end before the answer is here, whoever looks at the job reads that it may have begun: a run in the fault, a person in the note
         ci_remote::note_fault(job, &not_known("the program that sent it ended before the machine answered".to_string()));
+        note(job, record, &format!("sent to {}, which has not said yet that it started it: it may have begun there", target.name));
         let started = client::start_sealed(&link, &setup.identity, blob_store, Files { manifest, paths, tools }, &spec, now_s(), secrets).await;
         link.close();
         started.map(|code| (code, keeper)).map_err(|SubmitError { why, begun }| (begun, why))
@@ -237,6 +264,10 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
             let line = format!("cancelled while it was sent to {}, where it may have begun", target.name);
             end(job, Status::Cancelled, None, asked.get().map(|_| line.as_str()));
             return Start::Ended;
+        }
+        // a box says that it works on it for as long as it does, also when its disk hangs
+        () = tokio::time::sleep(START_MOST) => {
+            Err((if asked.get().is_some() { Begun::Maybe } else { Begun::No }, format!("the job did not start within {} hours", START_MOST.as_secs() / 3600)))
         }
     };
     match code {
@@ -251,6 +282,7 @@ async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, call
             Start::Runs
         }
         Err((Begun::No, why)) => {
+            note(job, record, "");
             end_fault(job, &Fault::TurnedAway(why), Status::Failed, Some(127));
             Start::Ended
         }
@@ -338,6 +370,7 @@ async fn hear_late(setup: &Setup, job: &Job, record: &mut Record, caller: &Calle
         }
         return;
     }
+    end_note(job, &format!("{} said nothing about the job for {} more minutes, and it is not asked any more", target.name, setup.late.as_secs() / 60));
 }
 
 /// How the job is on a box that answers again. One that still runs is stopped: nobody waits for it, and a person may have started it a second time.

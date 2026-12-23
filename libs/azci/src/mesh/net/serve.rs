@@ -741,13 +741,15 @@ impl Server {
         let door = Door::new(vec![self.ask_first(&endpoint).await]);
         while let Some(incoming) = endpoint.accept().await {
             // and so may one that slept
-            let sleeps = self.awake.look(now_ms());
+            let mut slept = self.awake.sleeps.subscribe();
+            self.awake.look(now_ms());
+            // what was counted until here; a sleep during the question below ends this link too
+            let sleeps = *slept.borrow_and_update();
             if sleeps != asked {
                 self.say("this machine slept: it asks the other machines for a newer list of members before it lets anybody in");
                 door.add(self.ask_first(&endpoint).await);
                 asked = sleeps;
             }
-            let slept = self.awake.sleeps.subscribe();
             let at = match incoming.remote_addr() {
                 IncomingAddr::Ip(address) => Some(address.ip()),
                 _ => None,
