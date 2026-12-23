@@ -3,6 +3,7 @@
 //! - [`azlin_mesh`]: the link between two servers, proved by the keys that the signed list names, and when one counts as down.
 //! - [`health`]: what a server says about itself.
 //! - [`choose`]: which server runs a request, a pure function.
+//! - [`roster`]: who is in the networks of this server.
 //! - [`peer`]: one other server and its load.
 //! - [`hub`]: all of them, and the apps that run here.
 //! - [`pass`]: a request on its way to a server that can run it. [`answer`] is the other side.
@@ -17,7 +18,7 @@
 //! change the files an app stores on another server but the ones of a folder that every server has (it can add, replace and take away uploads
 //! there, never one that runs as code, and what it takes away is kept for thirty days), and cannot bring a version that the publisher did not
 //! sign. That is why a server in
-//! two networks shares no apps ([`hub::Roster::shares_apps`]), and why the owner's list is the only way in.
+//! two networks shares no apps ([`roster::Roster::shares_apps`]), and why the owner's list is the only way in.
 //!
 //! A request goes over a link once: the server that takes it runs it or refuses it, and never passes it on, so there is no loop to break.
 
@@ -26,20 +27,35 @@ use serde_json::Value;
 
 use crate::store::Store;
 
+#[cfg(feature = "server")]
 pub mod ahead;
+#[cfg(feature = "server")]
 pub mod answer;
+#[cfg(feature = "server")]
 pub mod changes;
+#[cfg(feature = "server")]
 pub mod choose;
+#[cfg(feature = "server")]
 pub mod files;
+#[cfg(feature = "server")]
 pub mod health;
+#[cfg(feature = "server")]
 pub mod hub;
+#[cfg(feature = "server")]
 pub mod neighbour;
+#[cfg(feature = "server")]
 pub mod numbers;
+#[cfg(feature = "server")]
 pub mod pass;
+#[cfg(feature = "server")]
 pub mod peer;
+pub mod roster;
 pub mod seat;
+#[cfg(feature = "server")]
 pub mod secrets;
+#[cfg(feature = "server")]
 pub mod tables;
+#[cfg(feature = "server")]
 pub mod told;
 
 /// The file in the folder of the proxy that says how the servers stand, written every five seconds by `azproxy serve`.

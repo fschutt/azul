@@ -512,7 +512,7 @@ struct Lately {
 
 #[derive(Default)]
 struct Told {
-    hosts: BTreeSet<(String, hosts::Kind)>,
+    hosts: BTreeSet<(String, hosts_command::Kind)>,
     has_left_out: bool,
 }
 

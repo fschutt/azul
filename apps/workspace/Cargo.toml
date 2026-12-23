@@ -56,9 +56,10 @@ azlin-mail-core = { path = "../../libs/mail-core" }
 # public documentation. A run for users never calls them (`ws_fakes`); the crate has no libazul and no socket.
 azlin-workspace-testbeds = { path = "../../libs/workspace-testbeds" }
 # "Connect" of a page: the library of azproxy registers the site and gets its certificate, in this process (`ws_connect_real`),
-# so the Cloudflare token of the DNS proof is handed over in memory and never stands in the arguments of a program. Default
-# features (`install`, the part that reaches a server over ssh); not `keyring`, which links libazul a second way.
-azlin-azproxy = { path = "../../libs/azproxy" }
+# so the Cloudflare token of the DNS proof is handed over in memory and never stands in the arguments of a program. Only
+# `install`, the part that reaches a server over ssh: not `server`, which no desktop needs and Windows cannot build, and not `keyring`,
+# which links libazul a second way.
+azlin-azproxy = { path = "../../libs/azproxy", default-features = false, features = ["install"] }
 # Installing azci over ssh, listing the machines, updating SSH nodes, and removing machines in this process (`ws_install_real`,
 # `ws_mesh_real`). Default features off so libazul is never linked statically (`gui` pulls `link-static`).
 azlin-azci = { path = "../../libs/azci", default-features = false, features = ["mesh", "install"] }
@@ -96,6 +97,10 @@ flate2 = "1"
 tar = { version = "0.4", default-features = false }
 # The test that changes a signed groups file by hand reads and writes its base64 document.
 base64 = "0.22"
+
+# A test plays the server that takes a rollout (`ws_requests_work_test.rs`).
+[target.'cfg(unix)'.dev-dependencies]
+azlin-azproxy = { path = "../../libs/azproxy", default-features = false, features = ["server"] }
 
 [lib]
 name = "azworkspace"

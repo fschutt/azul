@@ -3,7 +3,10 @@ use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::fixtures::{container, put, small_site, Keyset, SITE};
+use crate::{
+    fixtures::{container, put, small_site, Keyset, SITE},
+    serve_command::serve_file,
+};
 
 fn words(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()

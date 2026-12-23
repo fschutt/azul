@@ -33,12 +33,15 @@ pub mod acme_site;
 pub mod address;
 pub mod adopt;
 pub mod answers;
+#[cfg(feature = "server")]
 pub mod app;
 pub mod app_database;
 pub mod app_jobs;
 pub mod autoback;
 pub mod approval;
 pub mod args;
+pub mod asked;
+#[cfg(feature = "server")]
 pub mod backstage;
 pub mod bring;
 pub mod builds;
@@ -54,15 +57,20 @@ pub mod connect;
 pub mod control;
 pub mod deploykey;
 pub mod der;
+#[cfg(feature = "server")]
 pub mod door;
+#[cfg(feature = "server")]
 pub mod drive;
 pub mod edge;
+#[cfg(feature = "server")]
 pub mod ending;
 pub mod fetch;
 pub mod firstrun;
 pub mod firstrun_order;
+#[cfg(feature = "server")]
 pub mod follow;
 pub mod help;
+#[cfg(feature = "server")]
 pub mod functions;
 pub mod home;
 pub mod lock;
@@ -83,29 +91,35 @@ pub mod certlook;
 #[cfg(feature = "install")]
 pub mod home_import;
 pub mod issue;
+#[cfg(feature = "server")]
 mod h2;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "server", target_os = "linux"))]
 mod hot;
+#[cfg(feature = "server")]
 pub mod kept;
 pub mod keychain;
 pub mod lan;
 pub mod limits;
+#[cfg(feature = "server")]
 pub mod line;
 pub mod line_command;
 pub mod link;
-#[cfg(any(test, feature = "link-sim"))]
+#[cfg(all(feature = "server", any(test, feature = "link-sim")))]
 pub mod link_sim;
 pub mod mcp;
 pub mod memory;
 pub mod folders;
+#[cfg(feature = "server")]
 pub mod localserve;
 pub mod machines;
 pub mod mesh;
 pub mod networks;
 pub mod netsite;
+#[cfg(feature = "server")]
 pub mod numbers;
 pub mod numbers_command;
 pub mod orderer;
+#[cfg(feature = "server")]
 pub mod outage;
 pub mod outcome;
 pub mod outside;
@@ -121,6 +135,7 @@ pub mod place;
 pub mod service_state;
 pub mod serving;
 pub mod shows;
+#[cfg(feature = "server")]
 pub mod pool;
 pub mod position;
 pub mod proxy_protocol;
@@ -128,6 +143,7 @@ pub mod proxylist;
 pub mod pull;
 pub mod push;
 pub mod random;
+#[cfg(feature = "server")]
 pub mod rates;
 pub mod records;
 pub mod refresh;
@@ -135,14 +151,22 @@ pub mod relay;
 pub mod released;
 #[cfg(feature = "install")]
 pub mod remote;
+#[cfg(feature = "server")]
 pub mod rollout;
+#[cfg(feature = "server")]
 pub mod runner;
 pub mod runner_says;
+#[cfg(feature = "server")]
 pub mod selfsigned;
+#[cfg(feature = "server")]
 pub mod serve;
+#[cfg(feature = "server")]
+pub mod serve_command;
+#[cfg(feature = "server")]
 pub mod server;
 pub mod site;
 pub mod sitelist;
+#[cfg(feature = "server")]
 pub mod sites;
 pub mod sqlgate;
 pub mod sshkey;
@@ -151,10 +175,12 @@ pub mod steer;
 pub mod store;
 pub mod streams;
 pub mod strict;
+#[cfg(feature = "server")]
 pub mod sync;
 pub mod tickets;
 pub mod tls;
 pub mod traffic;
+#[cfg(feature = "server")]
 pub mod typed;
 pub mod unit;
 pub mod unknown;

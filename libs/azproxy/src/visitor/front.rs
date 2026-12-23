@@ -45,9 +45,8 @@ use super::{
     Known, Pages, Person, Place, Session, Site, Trouble, Visitor, FLOW_COOKIE, FLOW_SECONDS, FRESH_SECONDS, KNOWN_COOKIE, KNOWN_SECONDS, MOST_MAILING, SESSION_COOKIE,
 };
 use crate::{
-    http::{self, Response},
+    http::{self, cookie_value, Response},
     relay::backend::BindValue,
-    rollout::cookie_value,
     server::{Mode as Listener, Shared, Wire},
     sites::{Route, Sites},
 };
