@@ -23,7 +23,7 @@ use crate::{
     ws_jobs::{Next, WsJob},
     ws_login::Step,
     ws_look::say,
-    ws_team_work::{Answer, Arrival, Call, Computer, Door, History, Job, OpenCode, Undone},
+    ws_team_work::{Answer, Arrival, Call, Computer, Door, First, History, Job, OpenCode, Undone},
 };
 
 /// How long the timer waits before it looks at the list again, and after a change of the person here.
@@ -167,7 +167,7 @@ fn start(ws: &mut Ws, call: Call, place: Place, send: Vec<Change>, out: &mut Vec
         ws.team.problem = Some(words.clone());
         return;
     }
-    let begins = matches!(call, Call::Share { .. } | Call::Join { .. });
+    let begins = call.first().begins();
     let job = Job {
         call,
         place,
@@ -295,7 +295,7 @@ fn own_numbers(ws: &mut Ws) {
 /// Puts the answer into the window and the workspace.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     // A look at a list that was given up while it ran: there is none now, or another one.
-    if !answer.begins && answer.of != ws.team.file.as_ref().map(|file| file.member.clone()) {
+    if !answer.first.begins() && answer.of != ws.team.file.as_ref().map(|file| file.member.clone()) {
         return Next::nothing();
     }
     ws.team.busy = false;
@@ -309,9 +309,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             return Next::nothing();
         }
     };
-    let before = ws.team.file.as_ref().filter(|_| !answer.begins).map(|file| file.state.clone()).unwrap_or_default();
+    let before = ws.team.file.as_ref().filter(|_| !answer.first.begins()).map(|file| file.state.clone()).unwrap_or_default();
     // The look began with an older file: what is still to be told is in this one.
-    let mut news = ws.team.file.as_mut().filter(|_| !answer.begins).map(|file| std::mem::take(&mut file.news)).unwrap_or_default();
+    let mut news = ws.team.file.as_mut().filter(|_| !answer.first.begins()).map(|file| std::mem::take(&mut file.news)).unwrap_or_default();
     ws.team.file = Some(TeamFile { news: Vec::new(), ..found.file });
     // Whoever signed out meanwhile left nothing open, and somebody else can have signed in: the list is taken, and no key, no code and no sheet comes back.
     let is_locked = is_signed_out || !ws.is_of_the_team();
@@ -324,7 +324,12 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         (ws.team.codes, ws.team.computers, ws.team.problem) = (found.codes, found.computers, found.problem);
     }
     let Some(file) = ws.team.file.clone() else { return Next::nothing() };
-    if answer.begins {
+    match answer.first {
+        // What he had set in the empty workspace is not what he says about the one of the others.
+        First::Joins => Team::default().undo(&[(team::Kind::About, String::new()), (team::Kind::GroupRules, String::new())], &mut ws.workspace),
+        First::Shares | First::No => {}
+    }
+    if answer.first.begins() {
         news.push(Words::new(if found.waits { JOINED } else { "azworkspace-team-shared" }));
     }
     if file.me().is_some() {
@@ -334,8 +339,10 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         }
         nobody_has_to_let_him_in(ws, &mut news);
         // The list of the look before did not name him: he was not let in yet, or it had got another history. Nothing of it was put into the
-        // workspace, so he took nothing of it away. The numbers of the lines do not tell this: another history can be as long.
-        if before.read > 0 && before.person_of(&file.member).is_none() {
+        // workspace, so he took nothing of it away. The numbers of the lines alone do not tell this: another history can be as long. They tell it of
+        // somebody who had been taken out, whom the list still named, and whose workspace came out of a backup meanwhile: as long as somebody is in,
+        // both numbers are the same.
+        if before.read > 0 && (before.person_of(&file.member).is_none() || ws.workspace.list_read != before.read) {
             add_new(&mut news, take_list(ws, &before));
         }
         let mut merged = before.merge(&file.state, &found.sent, &mut ws.workspace);
@@ -370,7 +377,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
         return Next::save();
     }
     tell(ws, news);
-    if answer.begins {
+    if answer.first.begins() {
         ws.close_sheet();
     }
     if let Some(code) = found.code {
