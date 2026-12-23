@@ -401,12 +401,13 @@ impl Framework {
     }
 }
 
-/// The setup step that is ready made for the framework: the site is closed until it has run, and its installer is never reached.
+/// The setup step that is ready made for the app: the site is closed until it has run, and its installer is never reached.
 #[must_use]
-pub fn setup_of(framework: &Framework) -> Option<&'static Ready> {
-    match framework {
+pub fn setup_of(detection: &Detection) -> Option<&'static Ready> {
+    match detection.framework {
         Framework::WordPress => Some(&setups::WORDPRESS),
-        Framework::Laravel { .. } => Some(&setups::LARAVEL),
+        // One without migrations makes its tables in a way of its own, or has none: the step could not run, and the site would never open.
+        Framework::Laravel { .. } if detection.php_files.iter().any(|file| file.starts_with("database/migrations/")) => Some(&setups::LARAVEL),
         _ => None,
     }
 }

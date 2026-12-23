@@ -696,8 +696,8 @@ struct Done {
     live_ready: Option<u64>,
     /// The live version that the runner gave up, and why.
     failed: Option<(u64, String)>,
-    /// The live version that waits for its setup, and what its step says.
-    unset: Option<(u64, String)>,
+    /// The live version that is closed, why, and what its setup step says.
+    unset: Option<(u64, Word, String)>,
     /// The versions that were announced in this look: their apps start.
     started: Vec<u64>,
     /// How the jobs of the live version stand, as the runner said it. `None` while none is live, and from a runner of an earlier version.
@@ -805,7 +805,11 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
                 }
                 done.starting = true;
                 if *mode == AppMode::Live {
-                    done.unset = have.map(|known| (version, known.setup.as_ref().map(|(_, _, said)| said.clone()).unwrap_or_default()));
+                    done.unset = have.map(|known| match &known.setup {
+                        Some((_, firstrun::Stage::Waits(firstrun::For::Look), said)) => (version, Word::NotSaid, said.clone()),
+                        Some((_, _, said)) => (version, Word::Unset, said.clone()),
+                        None => (version, Word::Unset, String::new()),
+                    });
                 }
                 continue;
             }
@@ -931,7 +935,7 @@ pub fn sync(store: &Store, shared: &Shared, now: u64, last: &mut String, log: &m
     let state = match &result {
         Ok(_) if list.is_empty() => None,
         Ok(Done { failed: Some((version, why)), .. }) => Some(ServiceState::new(now, Word::Failed, *version, why)),
-        Ok(Done { unset: Some((version, said)), .. }) => Some(ServiceState::new(now, Word::Unset, *version, said)),
+        Ok(Done { unset: Some((version, word, said)), .. }) => Some(ServiceState::new(now, *word, *version, said)),
         Ok(Done { live_ready: Some(version), .. }) => Some(ServiceState::new(now, Word::Ready, *version, "")),
         Ok(_) => Some(ServiceState::new(now, Word::Starting, live, "")),
         Err(why) => Some(ServiceState::new(now, Word::Failed, live, why)),

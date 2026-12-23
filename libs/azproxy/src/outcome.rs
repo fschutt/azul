@@ -27,6 +27,8 @@ pub const DATABASE_CHECK: &str = "database-check";
 pub const LOG_BROKEN: &str = "log-broken";
 /// The code of the settings of a mail server that cannot be right.
 pub const MAIL_REFUSED: &str = "mail-refused";
+/// The code of a server that took signed records and failed before it had applied all of them.
+pub const HALF_APPLIED: &str = "half-applied";
 /// The code of a server whose azproxy does not know the command.
 pub const TOO_OLD: &str = "server-too-old";
 
@@ -71,6 +73,8 @@ pub enum Cause {
     SecretsStay,
     /// The log of the relay was changed by somebody else than the relay.
     LogBroken,
+    /// The server took the records and failed before it had applied all of them: each one may be there.
+    HalfApplied,
     /// The azproxy of the server is older than the command.
     TooOld,
     /// Another command works on this server.
@@ -107,6 +111,7 @@ impl Cause {
             "statements-not-asked" => Cause::StatementsUnasked,
             "secrets-may-stay" => Cause::SecretsStay,
             LOG_BROKEN => Cause::LogBroken,
+            HALF_APPLIED => Cause::HalfApplied,
             TOO_OLD => Cause::TooOld,
             "access-unsure" => Cause::AccessUnsure,
             "access-missing" => Cause::AccessMissing,
@@ -146,6 +151,7 @@ impl answer::Cause for Cause {
             Cause::StatementsUnasked => "statements-not-asked",
             Cause::SecretsStay => "secrets-may-stay",
             Cause::LogBroken => LOG_BROKEN,
+            Cause::HalfApplied => HALF_APPLIED,
             Cause::TooOld => TOO_OLD,
             Cause::Busy => "server-busy",
             Cause::AccessUnsure => "access-unsure",

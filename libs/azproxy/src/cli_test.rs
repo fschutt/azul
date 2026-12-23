@@ -2639,3 +2639,19 @@ fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
     assert!(words[0].ends_with("fra1 has it for the network other"), "{words:?}");
     assert!(words[1].contains("azproxy site remove gone.test --proxy fra1") && words[2].contains("torn.test.txt is damaged"), "{words:?}");
 }
+
+/// The password of an order is thrown away only when no server can carry the order out.
+#[test]
+fn an_order_may_be_on_a_server_that_failed_after_it_took_the_records() {
+    let row = |status: i32, code: &str| outcome::failed::<()>(&Failure::new(status, code, "why"));
+    let half = row(exit::FAILED, outcome::HALF_APPLIED);
+    assert!(may_carry_out(&half) && !is_without_it(&half));
+    let lost = row(exit::TRY_LATER, outcome::SSH_LOST);
+    assert!(may_carry_out(&lost) && !is_without_it(&lost));
+    for none in [row(exit::TRY_LATER, outcome::SSH_UNREACHABLE), row(exit::REFUSED, "record-signature")] {
+        assert!(!may_carry_out(&none) && is_without_it(&none), "{none:?}");
+    }
+    // It began here and failed: nobody waits for it, and the file stays.
+    let here = row(exit::FAILED, "disk");
+    assert!(!may_carry_out(&here) && !is_without_it(&here));
+}

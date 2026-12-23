@@ -705,7 +705,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot);
         write(&app_dir.join(format!("{docroot_rel}{}", sdtwrite::ROUTER_NAME)), router.as_bytes())?;
         write(&app_dir.join(sdtwrite::ROUTE_LIBRARY_NAME), sdtwrite::ROUTE_LIBRARY.as_bytes())?;
-        if let Some(ready) = frameworks::setup_of(&outcome.detection.framework) {
+        if let Some(ready) = frameworks::setup_of(&outcome.detection) {
             write(&app_dir.join(azlin_sdt::setups::FILE), ready.text.as_bytes())?;
         }
         outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));

@@ -221,6 +221,32 @@ impl Prepared {
         }
     }
 
+    /// Takes the file with the password away: no server has the order, so it is the password of nothing.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn unkeep(&self) -> Result<(), Failure> {
+        match &self.made {
+            Some((_, Some(file))) => std::fs::remove_file(file).map_err(|error| Failure::io(&file.display().to_string(), &error)),
+            Some((_, None)) | None => Ok(()),
+        }
+    }
+
+    /// Tells a password that was made here when nobody can say whether a server has the order: the site may get it. One without a file is only
+    /// made for a terminal, and is told there.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn tell_unsure(&self, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+        match &self.made {
+            Some((_, Some(file))) => say(err, &format!("azproxy: nobody can say whether the site gets the password in {}: it stays there\n", file.display())),
+            Some((password, None)) => say(out, &format!("nobody can say whether the site gets this password (shown this once): {}\n", password.as_str())),
+            None => Ok(()),
+        }
+    }
+
     /// Says how the order went: as a sentence, or as one line of JSON for a program ([`End::to_json`]). A password that this program made is
     /// told only while it can be the one of the site. Returns the exit status.
     ///
@@ -234,11 +260,11 @@ impl Prepared {
             say(out, &format!("{host}: {}{}\n", sentence(self.what, end.stage), if end.said.is_empty() { String::new() } else { format!(": {}", end.said) }))?;
         }
         match (&self.made, end.password_holds()) {
-            (None, _) | (Some((_, None)), false) => {}
+            (None, _) => {}
             (Some((password, None)), true) => say(out, &format!("password of the admin (shown this once): {}\n", password.as_str()))?,
             (Some((_, Some(_))), true) if as_json => {}
             (Some((_, Some(file))), true) => say(out, &format!("password of the admin: in {}\n", file.display()))?,
-            (Some((_, Some(file))), false) => std::fs::remove_file(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?,
+            (Some(_), false) => self.unkeep()?,
         }
         Ok(end.exit())
     }
@@ -307,7 +333,7 @@ pub fn sentence(what: Do, stage: Stage) -> &'static str {
         (_, Stage::Waits(For::Delivery)) => "the signed records wait until they are carried to the servers",
         (_, Stage::Waits(For::Version)) => "it waits until the version of the site is there",
         (_, Stage::Waits(For::Runner)) => "it waits for the app runner of the server",
-        (_, Stage::Waits(For::Database)) => "it waits for the database of the site: azproxy relay bind",
+        (_, Stage::Waits(For::Database)) => "it waits for the database of the site, for a day at most: azproxy relay bind",
         (_, Stage::Waits(For::Look)) => "it waits: the step of the site cannot say how the site stands",
         (_, Stage::Waits(For::OtherServer)) => "it waits for another server, which is at it",
         (_, Stage::Refused(Why::Step)) => "the setup step of the site refused it",
@@ -330,6 +356,8 @@ pub enum AppStand {
     Answers,
     /// It waits for its setup.
     Unset,
+    /// It is closed, and its database does not say whether it is set up.
+    NotSaid,
     /// No server said either in time.
     NotKnown,
 }
@@ -340,6 +368,7 @@ impl AppStand {
         match self {
             AppStand::Answers => Stage::WasThere,
             AppStand::Unset => Stage::Waits(For::Order),
+            AppStand::NotSaid => Stage::Waits(For::Look),
             AppStand::NotKnown => Stage::NotKnown,
         }
     }
@@ -355,6 +384,7 @@ impl AppStand {
         let why = match self {
             AppStand::Answers => return None,
             AppStand::Unset => "The site is not set up yet, and nobody reaches it before it is",
+            AppStand::NotSaid => "The site is closed, since its database does not say whether it is set up. It opens by itself when the database answers",
             AppStand::NotKnown => "No server says yet whether the app answers or waits for its setup",
         };
         Some(format!("{host}: version {version} is on the servers. {why}\n"))
@@ -391,15 +421,22 @@ pub fn stand(ask: &mut dyn FnMut() -> Vec<AppRow>, version: Option<u64>, pause: 
     loop {
         let rows: Vec<AppRow> = ask().into_iter().filter(|row| version.is_none_or(|version| row.version == version)).collect();
         let is_under_way = rows.iter().any(|row| row.order.is_some_and(|stage| !stage.is_over() && stage != Stage::NotKnown));
-        let is_closed = rows.iter().any(|row| row.word == Word::Unset);
-        if is_closed && !is_under_way {
+        let is = |word: Word| rows.iter().any(|row| row.word == word);
+        let is_closed = is(Word::Unset) || is(Word::NotSaid);
+        if is(Word::Unset) && !is_under_way {
             return AppStand::Unset;
         }
-        if !is_closed && rows.iter().any(|row| row.word == Word::Ready) {
+        if !is_closed && is(Word::Ready) {
             return AppStand::Answers;
         }
         if waited >= if is_under_way { ORDER_SECONDS } else { STAND_SECONDS } {
-            return if is_closed { AppStand::Unset } else { AppStand::NotKnown };
+            return if is(Word::Unset) {
+                AppStand::Unset
+            } else if is_closed {
+                AppStand::NotSaid
+            } else {
+                AppStand::NotKnown
+            };
         }
         waited = pause();
     }
@@ -432,11 +469,8 @@ pub fn end_of_told(told: &[(Outcome, bool)], waited: u64) -> Option<End> {
     if with(&|stage| stage == Stage::Runs).is_some() {
         return None;
     }
-    if let Some(there) = with(&|stage| stage == Stage::WasThere) {
-        return Some(there);
-    }
-    // One of the others may still do it. Where one cannot say whether it did, the refusal of another is not the end of it.
-    let over = with(&|stage| matches!(stage, Stage::NoAnswer(_))).or_else(|| with(&|stage| matches!(stage, Stage::Refused(_))))?;
+    // One of the others may still say that it did it. Where one cannot say whether it did, the word of another is not the end of it.
+    let over = with(&|stage| matches!(stage, Stage::NoAnswer(_))).or_else(|| with(&|stage| stage == Stage::WasThere)).or_else(|| with(&|stage| matches!(stage, Stage::Refused(_))))?;
     (told.iter().all(|(one, _)| one.state.is_over()) || waited >= OTHERS_SECONDS).then_some(over)
 }
 
