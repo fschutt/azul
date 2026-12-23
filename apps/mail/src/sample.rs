@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn the_sample_account_is_filed_like_a_synced_one_once() {
         let dir = TempDir::new("sample");
-        let at = install(&dir.folder()).unwrap();
+        let at = install(&dir.folder(), "en").unwrap();
         assert_eq!(at, dir.0.join(SAMPLE_EMAIL));
         let (accounts, skipped) = account::load_all(&dir.folder());
         assert!(skipped.is_empty());
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(settings.tls, TlsPolicy::Off);
         // A second run leaves it alone.
         std::fs::write(at.join("marker"), b"x").unwrap();
-        install(&dir.folder()).unwrap();
+        install(&dir.folder(), "en").unwrap();
         assert!(at.join("marker").is_file());
     }
 }

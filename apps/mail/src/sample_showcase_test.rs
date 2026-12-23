@@ -69,7 +69,7 @@ fn the_list_starts_with_today_then_yesterday_and_is_newest_first() {
 #[test]
 fn the_dates_follow_today_not_a_fixed_day() {
     let later = NaiveDate::from_ymd_opt(2027, 3, 14).expect("a day");
-    let view = message::parse_view(&mails(later, &Utc).first().expect("a message").bytes).expect("a message");
+    let view = message::parse_view(&mails(later, &Utc, "en").first().expect("a message").bytes).expect("a message");
     assert!(view.date.starts_with("2027-03-14"), "{}", view.date);
 }
 
