@@ -236,6 +236,11 @@ fn a_change_that_is_not_about_the_settings_never_brings_old_ones_back() {
         assert_eq!(held(&site, NOW + 120).unwrap().unwrap().settings.title, "without Bob");
         assert!(crate::visitor::journal::load(&site).unwrap().is_out("s", "anna", NOW + 119), "who was signed in is out");
     }
+    // Long after it the file is read again: the time is not written down anew, or the servers would tell each other of it for ever.
+    let (site, late) = (b.site(SITE).unwrap(), NOW + 200 + MAX_SESSION_HOURS * 3_600);
+    std::fs::remove_file(crate::visitor::journal::file(&site)).unwrap();
+    accept(&b, &signed(&from_old[2]), From::Peer, late).unwrap_err();
+    assert_eq!(crate::visitor::journal::load(&site).unwrap(), Default::default());
 }
 
 #[test]

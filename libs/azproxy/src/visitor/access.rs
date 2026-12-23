@@ -803,7 +803,8 @@ pub fn accept(proxy: &Store, text: &str, from: From<'_>, now: u64) -> Result<Tak
     }
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     // The sign-out counts whatever comes of the settings: the owner signed it, and newer ones may have been made without it.
-    if access.signed_out > 0 {
+    // When no session of before it can be left, there is nothing to note.
+    if access.signed_out > 0 && access.signed_out.saturating_add(MAX_SESSION_HOURS * 3_600) >= now {
         super::journal::end_everybody(&site, access.signed_out, now)?;
     }
     // A file that cannot be read is replaced by any that the owner signed; one that is good is replaced by a newer one only.
