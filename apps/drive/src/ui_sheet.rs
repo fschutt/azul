@@ -122,6 +122,28 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
     rows
 }
 
+/// "Versions" of a file on a drive that keeps them.
+fn versions_row() -> ItemRow {
+    ItemRow { label: "azdrive-menu-versions", icon: "history", act: ItemAct::Do(Action::Versions), danger: false }
+}
+
+/// The rows of an item's sheet with their tags: [`item_rows`], and "Versions" before Properties. Its tag is the one after all
+/// others: whether a drive keeps versions can change while the sheet is open, and no other row may change its tag with it.
+fn rows_of(s: &DriveState, entry: &Entry, cloud: bool) -> Vec<(usize, ItemRow)> {
+    let mut rows: Vec<_> = item_rows(entry, cloud, s.can_share).into_iter().enumerate().collect();
+    if !entry.is_folder && actions::has_versions(s) {
+        let tag = rows.len();
+        rows.insert(tag - 2, (tag, versions_row()));
+    }
+    rows
+}
+
+/// The row with the tag `choice` ([`rows_of`]).
+fn chosen_row(mut rows: Vec<ItemRow>, choice: usize) -> Option<ItemRow> {
+    rows.push(versions_row());
+    rows.into_iter().nth(choice)
+}
+
 /// The sheet over the window while one is open (`None`: none, or the row it was for is gone).
 pub(crate) fn sheet(s: &DriveState, app: &RefAny) -> Option<Dom> {
     let which = s.sheet.as_ref()?;
@@ -137,7 +159,7 @@ pub(crate) fn sheet(s: &DriveState, app: &RefAny) -> Option<Dom> {
                 AzString::from(entry.name.as_str()),
                 AzString::from(entry.kind()),
             );
-            for (tag, row) in item_rows(entry, cloud, s.can_share).iter().enumerate() {
+            for (tag, row) in rows_of(s, entry, cloud) {
                 let mut item = ActionSheetItem::create(label(row.label), AzString::from(row.icon), tag)
                     .with_danger(row.danger);
                 if let ItemAct::Do(action) = &row.act {
@@ -210,7 +232,7 @@ fn run_item(
         return;
     };
     let cloud = s.current_drive_id().is_some_and(|id| !s.is_local_drive(&id));
-    let Some(row) = item_rows(&entry, cloud, s.can_share).into_iter().nth(choice) else {
+    let Some(row) = chosen_row(item_rows(&entry, cloud, s.can_share), choice) else {
         return;
     };
     if !s.selection.contains(key) {

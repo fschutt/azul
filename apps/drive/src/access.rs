@@ -55,6 +55,7 @@ pub(crate) fn op_of(action: &Action) -> Option<BucketOp> {
         | Action::Edit
         | Action::Email
         | Action::Download
+        | Action::Versions
         | Action::Print => Some(BucketOp::Read),
         Action::Share => Some(BucketOp::Link),
         _ => None,

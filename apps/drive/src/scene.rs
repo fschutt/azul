@@ -292,6 +292,18 @@ pub(crate) enum SceneDialog {
         #[serde(default)]
         mine: Option<Vec<SceneLink>>,
     },
+    /// The versions of `file`, the newest first.
+    Versions { file: String, versions: Vec<SceneVersion> },
+}
+
+/// A version of a file on an encrypted drive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SceneVersion {
+    /// When it became the drive's file, in seconds since 1970.
+    pub at: i64,
+    #[serde(default)]
+    pub device: String,
 }
 
 /// A link of an encrypted drive.
@@ -885,6 +897,18 @@ impl DriveScene {
                 let dialog = crate::links::of_scene(share.as_deref(), made.as_ref(), mine.as_deref());
                 state.popups_opened = 1;
                 state.popup.open(Popup::Links(Box::new(dialog)));
+            }
+        }
+
+        if let Some(SceneDialog::Versions { file, versions }) = &self.dialog {
+            too_many("versions", versions.len(), MAX_SCENE_ITEMS)?;
+            #[cfg(not(feature = "encryption"))]
+            return Err(format!("this build keeps no versions ({file})"));
+            #[cfg(feature = "encryption")]
+            {
+                let dialog = crate::versions::of_scene(file, versions);
+                state.popups_opened = 1;
+                state.popup.open(Popup::Versions(Box::new(dialog)));
             }
         }
 

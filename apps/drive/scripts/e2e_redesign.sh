@@ -19,7 +19,7 @@ bin=${1:-${AZDRIVE_BIN:-demo-out/apps/AzDrive-e2e-linux}}
 if [ $# -gt 0 ]; then
     files=$*
 else
-    files="redesign.json redesign_quick.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json cmdbar.json cmdbar_phone.json cmdbar_text_size.json links.json"
+    files="redesign.json redesign_quick.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json cmdbar.json cmdbar_phone.json cmdbar_text_size.json links.json versions.json"
 fi
 # The window's clock and its disk are fixed, so that a picture is the same in every run (apps/drive/src/outside.rs; read by a
 # build with the cargo feature test-hooks only): 15 June 2026, 09:41 UTC, and a volume of 512 GB of which 320 GB are free. A

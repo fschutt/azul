@@ -5082,7 +5082,7 @@ extern "C" fn on_recovery_lockdown(mut data: RefAny, mut info: CallbackInfo) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// The job run on the keyrings of a test (the process's map, an open gate).
     fn run_test(job: EncryptionJob) -> EncryptionOutcome {
         super::run(job, &crate::keyrings::test_keyrings())
@@ -7269,6 +7269,19 @@ mod tests {
         drive: &str,
         keyring: Arc<dyn KeyringStore>,
     ) -> (Arc<AutoEncrypted>, RecoveryCode) {
+        drive_over_index(drive, keyring, Arc::new(MemoryProvider))
+    }
+
+    /// The same with the index a drive has: its history is in the bucket.
+    pub(crate) fn drive_with_history(drive: &str, keyring: Arc<dyn KeyringStore>) -> Arc<AutoEncrypted> {
+        drive_over_index(drive, keyring, Arc::new(meta_provider(None))).0
+    }
+
+    fn drive_over_index(
+        drive: &str,
+        keyring: Arc<dyn KeyringStore>,
+        index: Arc<dyn azul_storage::encrypted::IndexProvider>,
+    ) -> (Arc<AutoEncrypted>, RecoveryCode) {
         use azul_storage::meta::MemoryBucket;
         let bucket = Arc::new(MemoryBucket::new());
         let kdf = RecoveryKdf::with_cost(64, 1, 1).unwrap();
@@ -7276,7 +7289,7 @@ mod tests {
             device::setup_new_drive(bucket.as_ref(), keyring.as_ref(), drive, kdf).unwrap();
         let auto = wrap_with(
             keyring,
-            Some(Arc::new(MemoryProvider)),
+            Some(index),
             DriveId::named(drive),
             bucket,
             EncryptionRecord::default(),

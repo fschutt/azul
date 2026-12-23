@@ -297,6 +297,10 @@ pub const LINKS_MINE: AzString = AzString::from_const_str("__azdrive_links_mine"
 pub const LINKS_NONE: AzString = AzString::from_const_str("__azdrive_links_none");
 pub const LINKS_STOP_ALL: AzString = AzString::from_const_str("__azdrive_links_stop_all");
 pub const LINKS_ERROR: AzString = AzString::from_const_str("__azdrive_links_error");
+/// The versions of a file.
+pub const VERSIONS: AzString = AzString::from_const_str("__azdrive_versions");
+pub const VERSIONS_NONE: AzString = AzString::from_const_str("__azdrive_versions_none");
+pub const VERSIONS_ERROR: AzString = AzString::from_const_str("__azdrive_versions_error");
 /// Options > Drives: the address of the page that opens links.
 pub const SETTING_LINK_PAGE: AzString = AzString::from_const_str("__azdrive_setting_link_page");
 /// Add drive > Buy storage's "I have a voucher", its code and Redeem.

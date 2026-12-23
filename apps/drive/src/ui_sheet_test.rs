@@ -122,3 +122,14 @@ fn an_item_in_the_trash_has_a_restore_row_after_open() {
     assert_eq!(rows[2].act, ItemAct::Do(Action::RestoreFromTrash));
     assert!(!labels(&item_rows(&file("report.pdf"), false, false)).contains(&"azdrive-menu-restore"));
 }
+
+/// The tag of "Versions" is the one after all others, so that no other row has another tag with it than without it.
+#[test]
+fn versions_has_the_tag_after_all_others() {
+    let rows = item_rows(&file("a.txt"), true, false);
+    let (count, last) = (rows.len(), rows.last().map(|row| row.act.clone()));
+    assert_eq!(chosen_row(rows, count).map(|row| row.act), Some(ItemAct::Do(Action::Versions)));
+    let rows = item_rows(&file("a.txt"), true, false);
+    assert_eq!(chosen_row(rows, count - 1).map(|row| row.act), last);
+    assert!(chosen_row(item_rows(&file("a.txt"), true, false), count + 1).is_none());
+}

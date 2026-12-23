@@ -97,6 +97,8 @@ pub(crate) enum Action {
     SelectAll,
     SelectNone,
     InvertSelection,
+    /// The older versions of the selected file (an encrypted drive keeps them).
+    Versions,
     // Share
     Share,
     Email,
@@ -311,6 +313,7 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::NewEmptyFile
             | Action::Edit
             | Action::Share
+            | Action::Versions
             | Action::Email
             | Action::Zip
             | Action::NewFromTemplate(_)
@@ -399,6 +402,7 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         | Action::DeleteMenu | Action::Delete | Action::DeletePermanently | Action::Zip
         | Action::Email => need_selection(),
         Action::Share => need_selection(),
+        Action::Versions => (!has_versions(s)).then(|| String::from("azdrive-why-versions")),
         Action::Paste => need_folder().or_else(|| {
             s.clipboard
                 .is_none()
@@ -607,6 +611,10 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         #[cfg(feature = "encryption")]
         Action::Share if s.current_drive().is_some_and(|i| crate::links::offered(&s.slots[i])) => crate::links::open_form(s),
         Action::Share => share_link(info, s),
+        #[cfg(feature = "encryption")]
+        Action::Versions => crate::versions::open(info, app, s),
+        #[cfg(not(feature = "encryption"))]
+        Action::Versions => {}
         Action::Email => email_selected(s),
         Action::Zip => zip_selected(info, app, s),
         Action::NewFromTemplate(index) => new_from_template(info, app, s, index),
@@ -4026,6 +4034,17 @@ fn column_items(app: &RefAny, s: &DriveState) -> Vec<MenuItem> {
         .collect()
 }
 
+/// Whether the selected file's drive keeps versions of it.
+pub(crate) fn has_versions(s: &DriveState) -> bool {
+    #[cfg(feature = "encryption")]
+    return crate::versions::offered(s);
+    #[cfg(not(feature = "encryption"))]
+    {
+        let _ = s;
+        false
+    }
+}
+
 /// The context menu of the selection (or of the folder itself when nothing
 /// is selected), as Explorer's right-click and the menu key show it.
 pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
@@ -4097,6 +4116,9 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         }
         if crate::page_send::source(s).is_ok() {
             items.push(item("azdrive-menu-send-page", Action::SendPage));
+        }
+        if has_versions(s) {
+            items.push(item("azdrive-menu-versions", Action::Versions));
         }
         items.extend([
             item("azdrive-menu-copy-path", Action::CopyPath),
