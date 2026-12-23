@@ -1626,11 +1626,9 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row(
             "azmeet-transcribe-me",
-            with_help(
-                check(s.transcribe_me, ids::TRANSCRIBE_ME, data, actions.transcribe_me),
-                "azmeet-transcribe-me-note",
-            ),
+            check(s.transcribe_me, ids::TRANSCRIBE_ME, data, actions.transcribe_me),
         ))
+        .with_child(text(&t("azmeet-transcribe-me-warning"), "font-size: 0.8125rem; margin-bottom: 8px;"))
         .with_child(azul_appkit::ai_page::content(&s.ai));
     [audio_video, meetings, recording, ai]
         .into_iter()
