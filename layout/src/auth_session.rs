@@ -368,6 +368,18 @@ pub fn base64url(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// The bytes of a base64url text, with or without its padding; `None` for anything else.
+#[must_use]
+pub fn base64url_bytes(text: &str) -> Option<Vec<u8>> {
+    use base64::{
+        alphabet::URL_SAFE,
+        engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
+        Engine as _,
+    };
+    let any_padding = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+    GeneralPurpose::new(&URL_SAFE, any_padding).decode(text).ok()
+}
+
 /// Whether two secrets are equal, compared in a time that does not depend on where they
 /// differ (a state is compared with what a page sent).
 fn same_secret(a: &str, b: &str) -> bool {

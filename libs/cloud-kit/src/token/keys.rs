@@ -62,6 +62,50 @@ impl fmt::Debug for HostKey {
     }
 }
 
+/// What the token server gives for a link that lasts longer than a signed address. It stands in for the storage when the
+/// link is made: the list gets no address, and each object a pass, with which whoever opens the link asks the server for
+/// one. `Debug` shows neither.
+#[derive(Clone)]
+pub struct LinkTicket {
+    /// Where the link is opened: `<token server>/l/<ticket>`.
+    pub url: String,
+    pass_key: Zeroizing<[u8; 32]>,
+}
+
+impl fmt::Debug for LinkTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LinkTicket")
+    }
+}
+
+/// In front of the pass and the name of an object, where a signed address would stand.
+#[cfg(feature = "encryption")]
+pub const PASS: &str = "pass:";
+
+impl LinkTicket {
+    /// The ticket of a test or of another server: what `create_link_ticket` answers.
+    #[must_use]
+    pub fn new(url: String, pass_key: [u8; 32]) -> LinkTicket {
+        LinkTicket { url, pass_key: Zeroizing::new(pass_key) }
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl azul_storage::sharing::Presigner for LinkTicket {
+    fn presigned_get(&self, key: &str, _secs: u64) -> Result<String, azul_storage::DriveError> {
+        if key.starts_with(azul_storage::crypto::share::SHARES_PREFIX) {
+            return Ok(self.url.clone());
+        }
+        let mac = azul_crypto::kdf::mac_sha256(self.pass_key.as_slice(), key.as_bytes())
+            .map_err(|e| azul_storage::DriveError::InvalidConfig(e.to_string()))?;
+        Ok(format!("{PASS}{}:{key}", crate::account::b64url(&mac[..16])))
+    }
+
+    fn longest(&self) -> u64 {
+        u64::from(KEY_DAYS_MAX) * 86_400
+    }
+}
+
 /// A key of a drive as its list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriveKey {
@@ -122,6 +166,33 @@ impl<'a> TokenServer<'a> {
         days: u32,
     ) -> Result<HostKey, TokenError> {
         self.create_key(drive_id, drive_token, ("ro", ""), days)
+    }
+
+    /// The ticket of a link that lasts longer than a signed address: for the link whose addresses the key `key_id`
+    /// signs (of [`TokenServer::create_link_key`]) and whose sealed list has the id `list`, until `ends`. The server keeps
+    /// nothing for it: the link ends with its key.
+    ///
+    /// # Errors
+    ///
+    /// The token server's refusal (404 `no_such_key`, 400 when the key ends before the link; 404 `not_found` from a
+    /// server that knows no such links), no answer, or one without a ticket.
+    pub fn create_link_ticket(
+        &self,
+        drive_id: &str,
+        drive_token: &str,
+        (key_id, list, ends): (&str, &str, u64),
+    ) -> Result<LinkTicket, TokenError> {
+        let path = format!("/v1/drives/{}/links", check_id(drive_id)?);
+        let body = json!({ "key": key_id, "list": list, "ends": ends });
+        let value = self.call(Method::Post, &path, Some(self.token_of(drive_token)?), Some(&body))?;
+        let text = |name: &str| value[name].as_str().unwrap_or_default();
+        let plain = |ticket: &&str| !ticket.is_empty() && ticket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        let ticket = Some(text("ticket")).filter(plain);
+        let pass_key = crate::account::b64url_decode(text("pass_key")).and_then(|key| <[u8; 32]>::try_from(key).ok());
+        let (Some(ticket), Some(pass_key)) = (ticket, pass_key) else {
+            return Err(TokenError::Protocol(String::from("the token server answered no ticket")));
+        };
+        Ok(LinkTicket { url: format!("{}/l/{ticket}", self.base), pass_key: Zeroizing::new(pass_key) })
     }
 
     /// A key with exactly the rights `perms` in the folder `prefix` (empty: the whole drive).

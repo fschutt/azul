@@ -1088,6 +1088,15 @@ impl Workspace {
     pub fn is_empty(&self) -> bool {
         self.servers.is_empty() && self.domains.is_empty() && self.people.is_empty()
     }
+
+    /// Whether there is nothing in it that anybody would miss: a copy of a workspace may take its place ([`crate::recovery_copy`]).
+    #[must_use]
+    pub fn has_nothing(&self) -> bool {
+        // the timer writes the day of its last look into every workspace
+        let has_no_access = crate::access::Book { day: 0, ..self.access.clone() }.is_empty() && self.groups == Groups::default() && self.ssh.is_empty();
+        let has_no_service = self.pages.list.is_empty() && self.networks.list.is_empty() && self.databases.is_empty() && self.drive.is_empty() && self.runners == Runners::default();
+        self.is_empty() && has_no_access && has_no_service
+    }
 }
 
 /// What reading the saved file gave.

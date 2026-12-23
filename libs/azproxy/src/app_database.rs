@@ -35,8 +35,12 @@ pub fn is_in_a_file(meta: &SiteMeta) -> bool {
     run.env.iter().any(|(_, value)| names_one(value)) || run.mounts.iter().any(is_folder)
 }
 
+fn address(site: &Store) -> Address {
+    site.site_name().map_or(Address::Missing, |host| crate::app::address_of(site, &host))
+}
+
 fn has_address(site: &Store) -> bool {
-    site.site_name().is_some_and(|host| crate::app::has_database_elsewhere(site, &host))
+    address(site) == Address::Known
 }
 
 /// What to do for a version that stays a preview.
@@ -52,6 +56,8 @@ enum Lives {
     OnAFile,
     /// It has none, or one that is not in a file.
     OnNoFile,
+    /// As [`Lives::OnNoFile`], and an earlier version lived on its file here.
+    LeftAFile,
     /// The live version does not load.
     Unreadable,
 }
@@ -61,8 +67,26 @@ fn lives(site: &Store) -> Lives {
     let Some(dir) = current else { return Lives::NoVersion };
     match Site::load(&dir) {
         Ok(live) if live.meta.as_deref().is_some_and(is_in_a_file) => Lives::OnAFile,
+        Ok(_) if site.database_file_note().exists() && address(site) == Address::Missing => Lives::LeftAFile,
         Ok(_) => Lives::OnNoFile,
         Err(_) => Lives::Unreadable,
+    }
+}
+
+/// Remembers, before another version becomes the live one, that this site lives on a file here: the way back to that file stays open. Once the site
+/// has a database address, what is in the file is old, and nothing goes back to it.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn note_file(site: &Store) -> Result<(), Failure> {
+    let note = site.database_file_note();
+    match address(site) {
+        Address::Known if note.exists() => std::fs::remove_file(&note).map_err(|error| Failure::io(&note.display().to_string(), &error)),
+        Address::Missing if site.current().ok().flatten().and_then(|dir| crate::site::meta_of(&dir)).is_some_and(|meta| is_in_a_file(&meta)) => {
+            azdrive_cli::tools::perm::write_file(&note, b"azproxy-database-file 1\n", 0o600, true)
+        }
+        Address::Known | Address::Missing | Address::Unreadable => Ok(()),
     }
 }
 
@@ -85,8 +109,8 @@ impl std::fmt::Display for Holds {
     }
 }
 
-/// Whether a version with `meta` may go live on `site`. A site that lives on a file already, here or on another server of its network, goes on; so does
-/// one whose live version does not load, because the new one is what repairs it.
+/// Whether a version with `meta` may go live on `site`. A site that lives on a file already, here or on another server of its network, goes on, and one
+/// that left its file here may go back to it; so does one whose live version does not load, because the new one is what repairs it.
 pub fn holds(site: &Store, meta: Option<&SiteMeta>) -> Holds {
     // A folder that is served without the name of a host has no place for an address.
     let (Some(meta), Some(host)) = (meta, site.site_name()) else { return Holds::Nothing };
@@ -96,7 +120,7 @@ pub fn holds(site: &Store, meta: Option<&SiteMeta>) -> Holds {
         return Holds::Nothing;
     }
     match lives(site) {
-        Lives::OnAFile | Lives::Unreadable => Holds::Nothing,
+        Lives::OnAFile | Lives::LeftAFile | Lives::Unreadable => Holds::Nothing,
         Lives::NoVersion | Lives::OnNoFile => Holds::NoAddress { host },
     }
 }
@@ -113,8 +137,7 @@ pub fn holds_version(site: &Store, version: &std::path::Path) -> Result<Holds, F
 /// Where the app of `version` keeps its database when that goes live on `site`.
 #[must_use]
 pub fn database_of(site: &Store, version: &std::path::Path) -> Database {
-    let address = site.site_name().map_or(Address::Missing, |host| crate::app::address_of(site, &host));
-    match (Site::load(version), address) {
+    match (Site::load(version), address(site)) {
         (Ok(new), Address::Missing) if new.meta.as_deref().is_some_and(is_in_a_file) => Database::OnAFile,
         (Ok(_) | Err(_), Address::Missing | Address::Known | Address::Unreadable) => Database::NotOnAFile,
     }
@@ -189,7 +212,7 @@ pub fn release_for(servers: &[(String, Rolled)]) -> (Database, Vec<String>) {
 pub fn status_line(site: &Store) -> Option<&'static str> {
     match lives(site) {
         Lives::OnAFile if !has_address(site) => Some("a file on this server, for trying out (azproxy relay bind gives the site a database)"),
-        Lives::OnAFile | Lives::OnNoFile | Lives::NoVersion | Lives::Unreadable => None,
+        Lives::OnAFile | Lives::LeftAFile | Lives::OnNoFile | Lives::NoVersion | Lives::Unreadable => None,
     }
 }
 

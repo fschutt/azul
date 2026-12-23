@@ -180,6 +180,7 @@ pub struct Mail {
 pub struct Settings {
     pub mode: Mode,
     /// Path patterns (as in `[routes] deny`) that only a signed-in visitor reaches.
+    /// The files of the page and its data are closed with it; a script of the build that holds text of the page is not: name `/assets/*` as well then.
     pub require: Vec<String>,
     pub session_hours: u64,
     /// What the sign-in page calls the site.

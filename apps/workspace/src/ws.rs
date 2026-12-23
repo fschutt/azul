@@ -331,6 +331,8 @@ pub(crate) enum Field {
     TeamFolder,
     /// The code of somebody else's workspace. In memory only.
     TeamCode,
+    /// The folder or the file of a copy of the workspace.
+    RecoveryPath,
     /// A text of the sheet of an opened `.sdt` file.
     File(crate::ws_openfile::FileField),
     /// A text of the pages (the file, the name and the address of a page, a share link being pasted).
@@ -397,6 +399,8 @@ pub(crate) struct Drafts {
     /// The folder of a shared workspace, and the code somebody sent.
     pub(crate) team_folder: String,
     pub(crate) team_code: String,
+    /// The folder a copy of the workspace goes to, or the file one comes from.
+    pub(crate) recovery_path: String,
     pub(crate) person_local: String,
     /// The domain that was picked for the new person; none: the one whose mail works, else the first.
     pub(crate) person_domain: Option<String>,
@@ -444,6 +448,7 @@ impl Drafts {
             Field::AccountName => &self.account_name,
             Field::TeamFolder => &self.team_folder,
             Field::TeamCode => &self.team_code,
+            Field::RecoveryPath => &self.recovery_path,
             Field::PersonLocal => &self.person_local,
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
@@ -494,6 +499,7 @@ impl Drafts {
             Field::AccountName => &mut self.account_name,
             Field::TeamFolder => &mut self.team_folder,
             Field::TeamCode => &mut self.team_code,
+            Field::RecoveryPath => &mut self.recovery_path,
             Field::PersonLocal => &mut self.person_local,
             Field::GroupQuery => &mut self.group_query,
             Field::GroupName => &mut self.group_name,

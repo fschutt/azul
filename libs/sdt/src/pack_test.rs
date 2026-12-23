@@ -315,6 +315,11 @@ fn the_page_of_a_single_page_app_answers_no_link_to_a_file() {
     let made = run(dir.path(), &out_dir.path().join("x.sdt")).unwrap();
     let broken: Vec<&String> = made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).collect();
     assert_eq!(broken, ["dist/index.html line 2: /assets/gone.js is not in the folder"], "{:?}", made.warnings);
+    // The same with the folder as the target: its index is a page as well.
+    let text = fs::read_to_string(dir.path().join("azproxy.json")).unwrap();
+    put(dir.path(), "azproxy.json", &text.replace("\"to\": \"/index.html\"", "\"to\": \"/\""));
+    let made = run(dir.path(), &out_dir.path().join("y.sdt")).unwrap();
+    assert_eq!(made.warnings.iter().filter(|warning| warning.contains("is not in the folder")).count(), 1, "{:?}", made.warnings);
 }
 
 #[test]

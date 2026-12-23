@@ -139,6 +139,12 @@ impl Tree {
         self.files.iter().filter(move |file| file.path.ends_with(suffix) && !outside.iter().any(|dir| file.path.starts_with(dir)))
     }
 
+    /// The file, to be read in parts.
+    #[must_use]
+    pub fn open(&self, path: &str) -> Option<fs::File> {
+        fs::File::open(self.root.join(path)).ok()
+    }
+
     /// The bytes of a file, when it is not larger than the cap of the walk and can be read.
     #[must_use]
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {

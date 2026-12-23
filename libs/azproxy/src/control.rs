@@ -451,11 +451,10 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
 /// Sets the share of the visitors that gets a new version. Only a site in the mode staged takes one.
 fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
-    let dir = site.version_dir(&rollout.new);
-    if let Some(dir) = dir.as_ref().filter(|_| rollout.percent > 0) {
-        may_go_live(&site, dir).map_err(refusal_of)?;
+    for dir in rollout.shown().iter().filter_map(|root| site.version_dir(root)) {
+        may_go_live(&site, &dir).map_err(refusal_of)?;
     }
-    let database = match dir.map(|dir| crate::app_database::database_of(&site, &dir)) {
+    let database = match site.version_dir(&rollout.new).map(|dir| crate::app_database::database_of(&site, &dir)) {
         Some(Database::OnAFile) => format!(" {}", crate::app_database::ON_A_FILE),
         Some(Database::NotOnAFile) | None => String::new(),
     };
@@ -533,11 +532,13 @@ fn set_pin(store: &Store, host: &str, pinned: bool, now: u64) -> Result<String, 
 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
 /// Nothing is deleted. A site that is not there is taken away already. Also removes the host from `control/pinned.txt`.
-fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
+pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<String, Failure> {
     let from = store.site(host)?.root().to_path_buf();
     // Before the folder goes: no release from before the removal is taken from another server from here on.
     crate::released::forget(store, host, issued)?;
+    crate::netsite::forget(store, host, issued)?;
     if !from.is_dir() {
+        crate::netsite::followed(store, host)?;
         if crate::memory::pinned_file(store).is_file() {
             let _ = crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)));
         }
@@ -558,6 +559,7 @@ fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> Result<Strin
         to = graveyard.join(format!("{host}-{now}-{number}"));
     }
     fs::rename(&from, &to).map_err(|error| Failure::io(&from.display().to_string(), &error))?;
+    crate::netsite::followed(store, host)?;
     if crate::memory::pinned_file(store).is_file() {
         crate::memory::PinnedList::update(store, |list| Ok(list.remove(host)))?;
     }

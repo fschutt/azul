@@ -4,7 +4,7 @@
 //!
 //! | function | answers | in the block |
 //! |---|---|---|
-//! | [`az_link`] | 0, or 1 when it needs a password; [`NO_LINK`], [`NO_KEY`], [`BAD_LINK`] | the link; the address of its list, with its length |
+//! | [`az_link`] | 0, or 1 when it needs a password; [`NO_LINK`], [`NO_KEY`], [`BAD_LINK`] | the link; the address of its list, with its length; 1 when that is a server that says where the list is |
 //! | [`az_open`] | 0; [`CLOSED`], [`NO_MEMORY`] | the opened list; its JSON, with its length |
 //! | [`az_read`] | 0; [`CHANGED`] | the reading |
 //! | [`az_step`] | [`NEEDS`], [`BYTES`], [`WHOLE`]; [`CHANGED`] | from and length of the bytes it needs, and the length of the whole object; or the plain bytes, with their length, until the next step |
@@ -117,9 +117,9 @@ pub unsafe extern "C" fn az_link(text: *const u8, len: usize, out: *mut Out) -> 
         Err(_) => return BAD_LINK,
     };
     let answer = i32::from(link.link.needs_password());
-    let (list, size) = (link.link.list.as_ptr(), link.link.list.len());
+    let (list, size, served) = (link.link.list.as_ptr(), link.link.list.len(), u64::from(link.link.served));
     // SAFETY: the caller's contract. The text of the list lives as long as the link.
-    unsafe { put(out, [place(Box::into_raw(link)), place(list), size as u64, 0]) };
+    unsafe { put(out, [place(Box::into_raw(link)), place(list), size as u64, served]) };
     answer
 }
 

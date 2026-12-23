@@ -257,7 +257,7 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
     if let Some(line) = crate::app_database::status_line(store) {
         say(out, &format!("database      {line}"))?;
     }
-    let services = crate::service_state::Services::load(store);
+    let services = crate::service_state::Services::load(store, now);
     for (name, state) in [("app  ", &services.app), ("relay", &services.relay)] {
         if let Some(state) = state {
             let version = if state.version > 0 { format!(", version {}", state.version) } else { String::new() };
