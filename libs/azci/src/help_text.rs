@@ -1447,7 +1447,7 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[
             "AZCI_HOME: where the jobs are kept. The files of the node (the key and members of the mesh, the tools database, the runs, the compile cache)",
             "are in AZCI_HOME/node, and in ~/.azlin/ci when AZCI_HOME is unset.",
-            "AZCI_WASMER: the wasmer program to use.",
+            "AZCI_WASMER: the wasmer program that runs the jobs. AZCI_ENGINE=embedded takes the one inside azci all the same, and binary the one of the tool store.",
             "AZCI_TOOLS=S: take every tool from the store S (a database file, a folder, or the address of a host that serves a folder).",
             "AZCI_MASTER_URL: another master for the tool store.",
             "AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.",

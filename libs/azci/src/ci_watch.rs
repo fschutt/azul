@@ -1493,7 +1493,7 @@ struct Server {
 impl Server {
     fn of(arguments: &Arguments, repo: &Path, store: &Store) -> Result<(Server, String), String> {
         let address = RealGit::new(repo.to_path_buf(), watch_folder(store)).git(&["remote", "get-url", "--", &arguments.remote])?;
-        let settings = fs::read_to_string(store.root.join("ci.toml")).unwrap_or_default();
+        let settings = crate::mesh::settings::text_in(&store.root)?.unwrap_or_default();
         let place = Place::of(&address, &settings)?;
         let token = own_secret(STATUS_TOKEN, Some(&place.path));
         let line = match &token {
