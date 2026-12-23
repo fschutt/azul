@@ -29,13 +29,15 @@ impl Wish {
         }
     }
 
-    /// Reads such a text. One that says nothing known is the window.
-    pub fn of_text(text: &str) -> Wish {
+    /// Reads such a text; `None` for one that says nothing this version knows.
+    #[must_use]
+    pub fn of_text(text: &str) -> Option<Wish> {
         match text.split_once('\n') {
-            Some(("screen", name)) => Wish::Screen(name.to_string()),
-            Some(("update", key)) => Wish::Update(key.to_string()),
-            Some(("deploy", folder)) if !folder.is_empty() => Wish::Deploy(folder.to_string()),
-            Some(_) | None => Wish::Window,
+            Some(("screen", name)) if !name.is_empty() => Some(Wish::Screen(name.to_string())),
+            Some(("update", key)) if !key.is_empty() => Some(Wish::Update(key.to_string())),
+            Some(("deploy", folder)) if !folder.is_empty() => Some(Wish::Deploy(folder.to_string())),
+            None if text.is_empty() => Some(Wish::Window),
+            Some(_) | None => None,
         }
     }
 }

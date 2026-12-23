@@ -56,6 +56,7 @@ pub(crate) fn sheet(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
 
 fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
+    rows.extend(st.folder.as_deref().map(|folder| muted(folder).with_id("workspace-newsite-folder")));
     rows.push(text(app, NewField::Title, &st.title, "azworkspace-newsite-site-title", "azworkspace-newsite-site-title-ph", "workspace-newsite-title"));
     rows.push(text(app, NewField::Address, &st.address, "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-newsite-address"));
     rows.push(text(app, NewField::Admin, &st.admin, "azworkspace-newsite-admin", "azworkspace-newsite-admin-ph", "workspace-newsite-admin"));
@@ -79,7 +80,7 @@ fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> 
             Some(at) if *step == at && !st.making => dot(Level::Fail),
             _ => grey_dot(),
         };
-        rows.push(row(light, &ws_look::say(&step.words())).with_id(format!("workspace-newsite-step-{i}").as_str()));
+        rows.push(row(light, &ws_look::say(&step.words(&st.files()))).with_id(format!("workspace-newsite-step-{i}").as_str()));
     }
     let go = act(NewAct::Make);
     let go = if st.making {

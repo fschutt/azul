@@ -287,6 +287,9 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if ws.waits_for_keys() && !m.install_open {
         column.push(keys_waiting(app));
     }
+    if let Some(line) = crate::ws_waiting::line(ws).filter(|_| !ws_sheet::is_open(ws)) {
+        column.push(pieces::block("padding: 8px 16px; flex-shrink: 0;", line));
+    }
     column.push(page);
     pieces::column("flex-grow: 1; min-height: 0px; min-width: 0px;", column).with_id(s("workspace-body"))
 }

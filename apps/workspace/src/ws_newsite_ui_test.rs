@@ -41,6 +41,10 @@ fn the_form_is_one_page_with_the_databases_that_are_free() {
     let open = shown(NewUi { network: network.clone(), data: Some(Pick::New), steps: vec![MakeStep::Files, MakeStep::Servers], at: Some(MakeStep::Servers), making: true, ..NewUi::default() });
     assert!(has_id(&open, "workspace-newsite-step-1"));
     assert!(has_id(&shown(NewUi::default()), "workspace-newsite-no-servers"));
+    let of_folder = shown(NewUi { network, folder: Some("/home/ada/laden".to_string()), steps: vec![MakeStep::Files], ..NewUi::default() });
+    assert!(has_id(&of_folder, "workspace-newsite-folder") && !has_id(&plain, "workspace-newsite-folder"));
+    let words = |dom: &Dom| format!("{dom:?}");
+    assert!(words(&of_folder).contains("Package WordPress") && !words(&open).contains("Package WordPress"), "nothing is downloaded for a folder");
 }
 
 #[test]

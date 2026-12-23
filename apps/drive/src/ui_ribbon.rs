@@ -401,9 +401,10 @@ fn home_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
 
 /// What the folder becomes: a website is deployed, any other folder is packaged.
 fn page_button(s: &DriveState, app: &RefAny) -> RibbonButton {
-    match crate::website_folder::entries(s).as_slice() {
-        [Action::DeployToAzPages] => button(s, app, "cloud_upload", "azdrive-menu-deploy-azpages", Action::DeployToAzPages),
-        _ => button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage),
+    use crate::website_folder::Offer;
+    match crate::website_folder::offer(s) {
+        Offer::Deploy => button(s, app, "cloud_upload", "azdrive-menu-deploy-azpages", Action::DeployToAzPages),
+        Offer::DeployOrPackage | Offer::Package => button(s, app, "web", "azdrive-ribbon-package-page", Action::PackageAsPage),
     }
 }
 

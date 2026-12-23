@@ -611,7 +611,7 @@ impl Start {
 }
 
 /// The values of the setup of a new site, beside `azproxy.json`.
-const SETUP_FILE: &str = "setup.json";
+pub(crate) const SETUP_FILE: &str = "setup.json";
 
 /// Writes the files of `template` into `dir`. A file that is there already is left as it is, and the answer says so.
 fn init(template: &Template, dir: &str, start: &Start, out: &mut dyn Write) -> Result<(), Failure> {

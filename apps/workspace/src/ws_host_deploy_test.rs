@@ -21,6 +21,7 @@ use crate::{
     ws_backends::Backends,
     ws_e2e::press,
     ws_lines::Place,
+    ws_newsite::{NewField, NewSheet, Pick},
     ws_pages::{PageField, PageSheet, PagesAct},
 };
 
@@ -560,18 +561,50 @@ fn the_sheets_have_names_for_the_state_op() {
 #[test]
 fn a_folder_that_was_handed_over_opens_the_question_and_a_new_page_leads_to_its_form() {
     let (mut ws, _machines) = world_all_up();
-    assert_eq!(handed(&ws), None);
-    ws.handed = Some("/home/anna/blog".to_string());
-    let act = handed(&ws).expect("the folder waits, and somebody is there");
-    ws.open_section(crate::ws_nav::Section::Settings);
-    press(&mut ws, act);
-    assert_eq!((ws.section, &ws.handed), (Section::Pages, &None), "it is taken once");
+    ws.open_section(Section::Settings);
+    press(&mut ws, deploy(DeployAct::Folder("/home/anna/blog".to_string())));
+    assert_eq!(ws.section, Section::Pages);
     assert_eq!(ws.sheet, Sheet::Deploy(DeploySheet::Into { folder: "/home/anna/blog".to_string() }));
     press(&mut ws, deploy(DeployAct::NewPage("/home/anna/blog".to_string())));
-    assert_eq!(ws.sheet, Sheet::Pages(PageSheet::AddFor { folder: "/home/anna/blog".to_string() }));
+    assert_eq!(ws.sheet, Sheet::Pages(PageSheet::AddFor { folder: "/home/anna/blog".to_string(), address: None }));
     ws.pages_ui.drafts.set(PageField::Address, "blog.example.org");
     press(&mut ws, Act::Pages(PagesAct::SavePage));
     let blog = page(&ws, "blog");
     assert_eq!(ws.sheet, Sheet::Deploy(DeploySheet::Deploy { page: blog }), "{:?}", ws.notice);
     assert_eq!(ws.deploy_ui.drafts.path, "/home/anna/blog");
+}
+
+/// A WordPress is set up on the servers: its form asks for the admin and the database, and the next version goes to the same page.
+#[test]
+fn the_folder_of_a_wordpress_becomes_a_new_site_and_its_page_knows_the_folder() {
+    let (mut ws, machines) = world_all_up();
+    let folder = "/home/anna/wordpress".to_string();
+    press(&mut ws, deploy(DeployAct::NewPage(folder.clone())));
+    assert_eq!(ws.sheet, Sheet::NewSite(NewSheet::Form), "{:?}", ws.notice);
+    let form = &ws.newsite_ui;
+    assert_eq!((form.folder.as_ref(), form.title.as_str(), form.language.as_str()), (Some(&folder), "Kestrel", "de_DE_formal"));
+    ws.newsite_ui.set(NewField::Address, "kestrel.example.org");
+    ws.newsite_ui.set(NewField::Email, "ada@example.org");
+    ws.newsite_ui.data = Some(Pick::New);
+    ws.newsite_ui.set(NewField::DbAddress, "mysql://wp@db.example.org/wp");
+    ws.newsite_ui.set(NewField::DbPassword, "Kestrel-Lagoon-7");
+    press(&mut ws, Act::NewSite(NewAct::Make));
+    assert_eq!(ws.sheet, Sheet::NewSite(NewSheet::Made), "{:?}", ws.notice);
+    assert!(machines.calls().iter().any(|call| call.starts_with("make kestrel.example.org") && call.ends_with(&folder)), "{:?}", machines.calls());
+    press(&mut ws, Act::NewSite(NewAct::Close));
+    let made = page(&ws, "Kestrel");
+    press(&mut ws, deploy(DeployAct::Folder(folder)));
+    assert_eq!(ws.sheet, Sheet::Deploy(DeploySheet::Deploy { page: made }));
+}
+
+/// The look at the folder takes a moment. Whoever opens something else meanwhile keeps it.
+#[test]
+fn the_form_of_a_folder_does_not_open_over_what_was_opened_meanwhile() {
+    let (mut ws, _machines) = world_all_up();
+    let effects = reduce_act(&mut ws, deploy(DeployAct::NewPage("/home/anna/blog".to_string())));
+    let Some(Effect::Job(look)) = effects.into_iter().find(|effect| matches!(effect, Effect::Job(_))) else { panic!("no look") };
+    let answer = crate::ws_jobs::run(*look, &ws.limits.clone());
+    press(&mut ws, Act::Open(Section::Servers));
+    let _next = crate::ws_jobs::settle(&mut ws, answer);
+    assert_eq!((ws.section, &ws.sheet), (Section::Servers, &Sheet::None));
 }

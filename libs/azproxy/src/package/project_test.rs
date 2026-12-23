@@ -167,3 +167,29 @@ fn a_site_with_the_example_address_of_its_template_gets_the_one_it_is_deployed_t
     let (code, _) = run(&dir, &to("Not A Host")).unwrap_err();
     assert_eq!((code.as_str(), meta(&dir).site.hosts), ("usage", vec!["garden.example.org".to_string()]));
 }
+
+#[test]
+fn a_folder_says_its_address_and_the_values_of_a_wordpress() {
+    let limits = SdtLimits::default();
+    let starter = |id: &str| azlin_sdt::starters::STARTERS.iter().find(|starter| starter.id() == id).unwrap().render("Garden", "en_US");
+    let of = |files: Vec<(String, String)>, more: &[(&str, &str)]| {
+        let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).chain(more.iter().copied()).collect();
+        fixture("project-says", &files)
+    };
+    let garden = SetupValues { title: "Garden".to_string(), language: "en_US".to_string() };
+    let dir = of(starter("wordpress"), &[("app/wp-login.php", "<?php")]);
+    assert_eq!(says(dir.path(), &limits).unwrap(), Says { host: None, setup: Some(garden.clone()) });
+    assert!(set_host(dir.path(), "Garden Shop", &limits).is_err());
+    set_host(dir.path(), "garden.kestrel.test", &limits).unwrap();
+    assert_eq!(says(dir.path(), &limits).unwrap(), Says { host: Some("garden.kestrel.test".to_string()), setup: Some(garden) });
+    // the address is typed anew, and the one that is there already writes nothing
+    set_host(dir.path(), "www.kestrel.test", &limits).unwrap();
+    let written = std::fs::read(dir.path().join("azproxy.json")).unwrap();
+    set_host(dir.path(), "www.kestrel.test", &limits).unwrap();
+    assert_eq!(std::fs::read(dir.path().join("azproxy.json")).unwrap(), written);
+    // values that nobody can read are typed by the person
+    std::fs::write(dir.path().join("setup.json"), "{").unwrap();
+    assert_eq!(says(dir.path(), &limits).unwrap().setup, Some(SetupValues::default()));
+    let dir = of(starter("react"), &[]);
+    assert_eq!(says(dir.path(), &limits).unwrap(), Says::default());
+}

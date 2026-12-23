@@ -12,9 +12,10 @@ use std::sync::Arc;
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     networks::NetworkKind,
-    new_site::{admin_of, DatabaseNote, DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, NewSite, NotedSite, OrderEnd, PasswordPlan, SiteData, LANGUAGES},
+    new_site::{admin_of, DatabaseNote, DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, NewSite, NotedSite, OrderEnd, PasswordPlan, SiteData, SiteFiles, LANGUAGES},
     pages::PagesCtx,
     pages_backend::{PagesBackend, PagesError},
+    pages_net::FolderSetup,
     stalwart_plan::Secret,
     words::Words,
 };
@@ -39,11 +40,21 @@ pub(crate) enum Pick {
     New,
 }
 
+/// The folder of a WordPress that a new site is made of, and what it says of the site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FromFolder {
+    pub(crate) folder: String,
+    pub(crate) address: Option<String>,
+    pub(crate) setup: FolderSetup,
+}
+
 /// What the buttons do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NewAct {
     /// Opens the form.
     Open,
+    /// The same for a folder that holds the site already.
+    OpenFor(Box<FromFolder>),
     Language(String),
     Network(Id),
     Data(Pick),
@@ -94,6 +105,8 @@ pub(crate) enum Ordered {
 /// What the screen holds.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NewUi {
+    /// The folder of the site; `None`: the program gets the app.
+    pub(crate) folder: Option<String>,
     pub(crate) title: String,
     pub(crate) address: String,
     pub(crate) admin: String,
@@ -141,8 +154,14 @@ impl NewUi {
         self.db_password = None;
     }
 
+    /// Where the files of the site come from.
+    pub(crate) fn files(&self) -> SiteFiles {
+        self.folder.clone().map_or(SiteFiles::Fetched, SiteFiles::Folder)
+    }
+
     fn form(&self) -> NewSite {
         NewSite {
+            files: self.files(),
             title: self.title.clone(),
             address: self.address.clone(),
             admin: self.admin.clone(),
@@ -221,6 +240,8 @@ pub(crate) enum Out {
     Look,
     /// This page is the one on show.
     Show(Id),
+    /// The next version of this page comes from this folder.
+    From { page: Id, folder: String },
 }
 
 /// What the screen asks of its host.
@@ -282,6 +303,18 @@ fn open(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
     cmds.push(Cmd::Open(NewSheet::Form));
 }
 
+/// Opens the form for a folder, with what the folder says of the site in it. A site that is being made keeps the form.
+fn open_for(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, from: FromFolder, cmds: &mut Vec<Cmd>) {
+    if st.making {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-busy"))));
+        return;
+    }
+    let FromFolder { folder, address, setup } = from;
+    let is_offered = LANGUAGES.iter().any(|(word, _)| *word == setup.language);
+    *st = NewUi { folder: Some(folder), address: address.unwrap_or_default(), title: setup.title, language: if is_offered { setup.language } else { String::new() }, ..NewUi::default() };
+    open(st, model, f, cmds);
+}
+
 /// "Make the site".
 fn make(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
     if st.making {
@@ -330,7 +363,16 @@ pub(crate) fn update(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, sheet: Op
     match act {
         NewAct::Open => {
             if allowed(model, f, &mut cmds) {
+                // the form of a folder is none for a site that the program gets
+                if st.folder.is_some() && !st.making {
+                    *st = NewUi::default();
+                }
                 open(st, model, f, &mut cmds);
+            }
+        }
+        NewAct::OpenFor(from) => {
+            if allowed(model, f, &mut cmds) {
+                open_for(st, model, f, *from, &mut cmds);
             }
         }
         NewAct::Language(word) => st.language = word,
@@ -394,6 +436,9 @@ pub(crate) fn apply(st: &mut NewUi, model: &mut Workspace, f: &Facts<'_>, answer
                             };
                             cmds.push(Cmd::Notice(words.or(left)));
                             cmds.push(Cmd::Save);
+                            if let SiteFiles::Folder(folder) = form.files {
+                                cmds.push(Cmd::Out(Out::From { page: id.clone(), folder }));
+                            }
                             cmds.push(Cmd::Out(Out::Show(id)));
                             cmds.push(Cmd::Out(Out::Look));
                         }

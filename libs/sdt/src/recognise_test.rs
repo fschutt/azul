@@ -121,6 +121,11 @@ fn none_says_why() {
     let dir = fixture("pkg-recognise-cap", &[("a", "x"), ("b", "x"), ("c", "x")]);
     let tree = walk(dir.path(), crate::treewalk::WalkLimits { max_files: 2, ..LOOK_WALK }).unwrap();
     assert_eq!(recognise(&tree), Recognised::None(Why::TooMany));
+    // a finished site of many files is one all the same
+    let dir = fixture("pkg-recognise-large", &[("index.html", "<h1>Hello</h1>"), ("news/1.html", "x"), ("news/2.html", "x")]);
+    let tree = walk(dir.path(), crate::treewalk::WalkLimits { max_files: 2, ..LOOK_WALK }).unwrap();
+    assert!(tree.capped);
+    assert!(matches!(recognise(&tree), Recognised::Known(site) if (site.framework, site.folder.as_str()) == (Framework::StaticHtml, "")));
 }
 
 #[test]
