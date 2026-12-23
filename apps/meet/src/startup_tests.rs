@@ -36,3 +36,16 @@ fn without_a_meetings_service_the_start_screen_says_so_at_once() {
     let lobby = snapshot(&s).lobby.expect("the start screen");
     assert_eq!(ui::server_problem(&lobby).as_deref(), Some("No meetings service is set."));
 }
+
+#[test]
+fn an_emptied_field_takes_the_service_out_for_good() {
+    let _words = crate::l10n::in_english();
+    let mut s = starting();
+    assert!(without_server(&mut s));
+    assert!(server_retry(&mut s).is_none(), "nothing is asked any more");
+    let lobby = snapshot(&s).lobby.expect("the start screen");
+    assert_eq!(ui::server_problem(&lobby).as_deref(), Some("No meetings service is set."));
+    let saved = kit_prefs(&s.kit).server;
+    assert_eq!(rooms::server_prefill(saved.as_deref(), Some("https://meet.azlin.io"), "").1, rooms::ServerSource::Unset, "{saved:?}");
+    assert!(!without_server(&mut s), "nothing left to take out");
+}

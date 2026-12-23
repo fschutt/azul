@@ -1598,9 +1598,9 @@ fn shared_meeting_server() -> Option<String> {
     let file = loaded
         .as_ref()
         .map(|(path, config)| (path.as_path(), &config.endpoints));
-    // Of the environment only the profile: the meeting server's variable is weighed above.
+    // Of the environment only the profile and whether a scene file drives the run: the meeting server's variable is weighed above.
     let env = |var: &str| {
-        if var == azlin_config::PROFILE_VAR {
+        if var == azlin_config::PROFILE_VAR || var == azlin_config::SCENE_VAR {
             std::env::var(var).ok()
         } else {
             None
