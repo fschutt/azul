@@ -1592,7 +1592,7 @@ fn start_with(exe: &Path, store: &Store, root: &Path, file: &str, reference: &st
 
 /// `azci run ci:EVENT ...` and `azci run FILE.yml ...`
 pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
-    let mut options = parse(args)?;
+    let options = parse(args)?;
     // a place that is none is said before anything runs
     let place = |text: &Option<String>| text.as_deref().map(crate::ci_outputs::place_of).transpose();
     let places = (place(&options.logs_to)?, place(&options.artifacts_to)?);

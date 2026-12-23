@@ -2833,7 +2833,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
         let engine = crate::engine::select_for(like.engine, &like.tools, runner::announced(store)?, store)?;
-        let mut join = |keeper: &mut crate::door_guest::Keeper| -> Result<(crate::services::Running, crate::services::Loopback), String> {
+        let join = |keeper: &mut crate::door_guest::Keeper| -> Result<(crate::services::Running, crate::services::Loopback), String> {
             // the programs of a step reach each other on localhost, and the services
             let loopback = crate::services::Loopback::new()?;
             let running = crate::services::start(store, &like, &job.services, job.container, &loopback, &mut |label| keeper.for_a_service(label), &|text| crate::ci_log::line(&workspace.job, text))?;

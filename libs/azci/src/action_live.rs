@@ -1126,6 +1126,11 @@ impl<'a> Live<'a> {
             | StepEnd::LetPass
             | StepEnd::NoResult
             | StepEnd::TimedOut
+            | StepEnd::OutOfMemory
+            | StepEnd::OutOfMemoryTogether
+            | StepEnd::OutOfMemoryOfMachine
+            | StepEnd::DiskFull
+            | StepEnd::OverLimit
             | StepEnd::Cancelled
             | StepEnd::Assumed
             | StepEnd::Provided

@@ -166,8 +166,8 @@ fn a_native_step_writes_start_end_and_exit_to_the_ring_of_its_job() {
     let job = store.create(&Spec { command: "@linux listed-by-nobody --flag".to_string(), ..Spec::default() }).unwrap();
     let path = job.dir.join("metrics");
     let channel = Channel::new(Ring::open(&path, 1 << 20, Vec::new()));
-    let (status, exit, _) = supervise_native(&store, &job, &[], Some(&channel));
-    assert_eq!((status, exit), (Status::Failed, Some(127)));
+    let done = supervise_native(&store, &job, &[], Some(&channel));
+    assert_eq!((done.status, done.exit, done.full), (Status::Failed, Some(127), None));
     let events: Vec<Event> = fs::read_to_string(&path)
         .unwrap()
         .lines()
