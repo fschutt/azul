@@ -10,7 +10,7 @@
                              runs COMMAND in bash, unless it passed before with the same files below each PATH, and below the packages of this
                              repository that the workspace of each Cargo.toml FILE takes
   options: --all (also what passed before), --jobs N (cargo -j), --at-once N (commands side by side), --only-with libazul|no-libazul, --minutes N (starts no command after N minutes:
-  what is left is named, and the next run begins with it), --part K/N (the commands K, K+N, K+2N ...)
+  what is left is named, and the next run begins with it), --without WORD.. (not the commands that contain one of them), --part K/N (the commands K, K+N, K+2N ...)
 
 A test command is left out when nothing it reads has changed since it passed: the folders of its packages and of all packages of this repository
 below them (from the resolver of cargo), the versions of the crates it takes, the compiler, the generator of the bindings, and the files
@@ -455,6 +455,11 @@ def gates(options):
         return table(list(pool.map(lambda gate: one(*gate), chosen)), known, "gates")
 
 
+def wanted(name, words, without):
+    """Whether a command is one of this run: it has one of `words` (none: any), and none of `without`."""
+    return (not words or any(word in name for word in words)) and not any(word in name for word in without)
+
+
 def tests(options):
     began = time.monotonic()
     metadata = json.loads(subprocess.run(["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"], cwd=ROOT, check=True, capture_output=True, text=True).stdout)
@@ -469,7 +474,7 @@ def tests(options):
     head, chosen, rows = git("rev-parse", "HEAD").strip(), [], []
     left = []
     for unit in units(left) + forgotten(crates):
-        if options.words and not any(word in unit.name for word in options.words):
+        if not wanted(unit.name, options.words, options.without):
             continue
         lost = [name for name in unit.packages if name not in crates.by_name]
         if lost:
@@ -484,7 +489,7 @@ def tests(options):
             rows.append((unit.name, "unchanged", f"passed at {before['commit'][:10]}"))
         else:
             chosen.append((bool(before), unit, mark, library))
-    rows.extend((name, "not here", why) for name, why in left if not options.words)
+    rows.extend((name, "not here", why) for name, why in left if not options.words and not options.without)
     if options.part:
         part, parts = map(int, options.part.split("/"))
         chosen = chosen[part - 1::parts]
@@ -602,6 +607,7 @@ def main():
     parser.add_argument("--only-with", choices=["libazul", "no-libazul"])
     parser.add_argument("--minutes", type=int)
     parser.add_argument("--part", type=lambda text: text if re.fullmatch(r"([1-9])/([1-9])", text) and text[0] <= text[2] else parser.error("--part is K/N"))
+    parser.add_argument("--without", nargs="+", default=[])
     parser.add_argument("--library", help="the folder of a finished libazul.so")
     parser.add_argument("--reads", nargs="+", default=[])
     parser.add_argument("--manifest", action="append", default=[])
