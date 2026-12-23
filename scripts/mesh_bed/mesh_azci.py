@@ -57,12 +57,12 @@ def listener(node, skew=None):
     only_the_bed(node)
     must(node, f"systemctl --user stop {UNIT} 2>/dev/null; true")
     clock = f"-E LD_PRELOAD=$HOME/mesh-bed/skew.so -E SKEW_SECONDS={skew} " if skew else ""
-    must(node, f"systemd-run --user --quiet --collect --unit={UNIT} -p RuntimeMaxSec=12h -p StandardOutput=append:$HOME/mesh-bed/azci.log -p StandardError=append:$HOME/mesh-bed/azci.log {clock}-E HOME=$HOME/mesh-bed/home -E AZCI_SERVICE=off -E AZCI_HOME=$HOME/mesh-bed/home/azci -E AZCI_MESH_HOME=$HOME/mesh-bed/home/azci-mesh $HOME/mesh-bed/home/.local/bin/azci __serve --port {UDP}")
+    must(node, f"systemd-run --user --quiet --collect --unit={UNIT} -p RuntimeMaxSec=5h -p StandardOutput=append:$HOME/mesh-bed/azci.log -p StandardError=append:$HOME/mesh-bed/azci.log {clock}-E HOME=$HOME/mesh-bed/home -E AZCI_SERVICE=off -E AZCI_HOME=$HOME/mesh-bed/home/azci -E AZCI_MESH_HOME=$HOME/mesh-bed/home/azci-mesh $HOME/mesh-bed/home/.local/bin/azci __serve --port {UDP}")
 
 
 def back(node):
     """The machine is there again: its sshd and its listener."""
-    must(node, f"systemctl --user is-active -q {SSHD} || {{ systemctl --user reset-failed {SSHD} 2>/dev/null; systemd-run --user --quiet --collect --unit={SSHD} -p RuntimeMaxSec=11h -p StandardOutput=append:$HOME/mesh-bed/{SSHD}.log -p StandardError=append:$HOME/mesh-bed/{SSHD}.log /usr/sbin/sshd -D -e -f $HOME/mesh-bed/sshd_28023.conf; }}")
+    must(node, f"systemctl --user is-active -q {SSHD} || {{ systemctl --user reset-failed {SSHD} 2>/dev/null; systemd-run --user --quiet --collect --unit={SSHD} -p RuntimeMaxSec=5h -p StandardOutput=append:$HOME/mesh-bed/{SSHD}.log -p StandardError=append:$HOME/mesh-bed/{SSHD}.log /usr/sbin/sshd -D -e -f $HOME/mesh-bed/sshd_28023.conf; }}")
     listener(node)
 
 

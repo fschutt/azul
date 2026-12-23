@@ -28,7 +28,7 @@ def runner(node, verb="start"):
         # the apps are children of the runner: the whole unit goes
         on(node, f"systemctl --user {'kill -s KILL' if verb == 'kill' else 'stop'} {RUNNER}")
         return
-    must(node, f"systemctl --user is-active -q {RUNNER} || {{ systemctl --user reset-failed {RUNNER} 2>/dev/null; mkdir -p ~/mesh-bed/run; systemd-run --user --quiet --collect --unit={RUNNER} -p RuntimeMaxSec=12h -p StandardOutput=append:$HOME/mesh-bed/azrun.log -p StandardError=append:$HOME/mesh-bed/azrun.log "
+    must(node, f"systemctl --user is-active -q {RUNNER} || {{ systemctl --user reset-failed {RUNNER} 2>/dev/null; mkdir -p ~/mesh-bed/run; systemd-run --user --quiet --collect --unit={RUNNER} -p RuntimeMaxSec=5h -p StandardOutput=append:$HOME/mesh-bed/azrun.log -p StandardError=append:$HOME/mesh-bed/azrun.log "
                f"$HOME/mesh-bed/azrun serve --home $HOME/mesh-bed/run --socket $HOME/{proxy.ROOT}/azrun.sock --set port-first=28500 --set port-last=28519 --no-sandbox-for-tests; }}")
 
 

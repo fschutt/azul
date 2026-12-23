@@ -24,7 +24,7 @@ PROGRAM = "~/" + BEDHOME + "/.local/bin/azproxy"
 DROPIN = f"$XDG_RUNTIME_DIR/systemd/user/{UNIT}.d"
 MAIN = "one.mesh-bed.test"
 POLL = 5
-# The server whose processes a test ends or stops. It is the one that has no live site beside it (vps3); the wire may be cut anywhere, since
+# The server whose processes a test ends or stops. It is the one that has no live site beside it (the third host of bed.sh); the wire may be cut anywhere, since
 # that only makes our own link.py hold bytes back.
 VICTIM = "n3"
 SSHD = "mesh-bed-sshd-home"
@@ -535,7 +535,8 @@ def swap(node, binary):
 
 
 def t_old(rows):
-    """The build that runs live beside two new ones."""
+    """The build that runs live beside two new ones. When it reads another form of the server list, it serves its sites by itself until it is
+    updated, and nothing of the network reaches it but what the owner sends to it."""
     fresh()
     swap("n3", OLD)
     time.sleep(3)
@@ -544,11 +545,10 @@ def t_old(rows):
     code, out = deploy(MAIN, v)
     time.sleep(2)
     rows.add("a network of two new and one old build", "all serve the site", f"{versions}; {state(MAIN)}; lists {len(set(lists().values()))} kind", serves(MAIN, v))
-    for first in ("n1", "n3"):
-        v = next_version(MAIN)
-        code, out = deploy(MAIN, v, "--proxy", first)
-        when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
-        rows.add(f"a version given to {first} ({'new' if first == 'n1' else 'old'}) reaches the others", "all three", f"{when} {odd or ''}", all(w is not None for w in when.values()))
+    v = next_version(MAIN)
+    code, out = deploy(MAIN, v, "--proxy", "n1")
+    when, odd = when_each(MAIN, f"mesh v{v}", OTHERS, 60)
+    rows.add("a version given to n1 reaches n2, and the old n3 goes on with a page", "n1 and n2 at the new one, n3 not down", f"{when} {odd or ''}; {state(MAIN)}", all(w is not None for w in when.values()) and state(MAIN)["n3"] != "down")
     # a package that asks for a newer azproxy
     d = page(MAIN, next_version(MAIN))
     v = json.load(open(os.path.join(OWNER, "versions.json")))[MAIN]
@@ -563,7 +563,7 @@ def t_old(rows):
     t0 = time.monotonic()
     seconds, code, out = install("n3", NEW)
     took = until(lambda: serves(MAIN, v), 60)
-    rows.add("the old one is updated", "it takes the file it had refused, by itself", f"install {seconds} s, exit {code}; all at v{v} after {took} s", took is not None)
+    rows.add("the old one is updated", "it takes the file it had refused, by itself, and holds the list of the others", f"install {seconds} s, exit {code}; all at v{v} after {took} s; {len(set(lists().values()))} kind of list", took is not None and len(set(lists().values())) == 1)
 
 
 def t_clock(rows):
