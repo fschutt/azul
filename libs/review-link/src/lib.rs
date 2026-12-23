@@ -39,6 +39,7 @@ pub mod pairing;
 pub mod phone;
 pub mod session;
 pub mod session_frame;
+pub mod session_gift;
 pub mod session_join;
 pub mod session_wire;
 pub mod store;

@@ -21,10 +21,10 @@ use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
-    cloudflare::{Cloudflare, Endpoints, Written, Zone},
+    cloudflare::Endpoints,
     dns_path::{self, Applied, PathInput},
     dns_records::{self, Expected, MailSpec, State},
-    dns_writer::{CloudflareWriter, DnsWriter, Wanted},
+    dns_writer::{Wanted, WriteReport},
     domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
     domain_facts::{self, Availability, DomainFacts, WaitStep},
     drift,
@@ -64,19 +64,17 @@ pub(crate) enum WsJob {
     Available { name: String, services: Services },
     /// One look of the waiting screen at a name that was bought.
     Wait { name: String, services: Services },
-    /// Check a key at Cloudflare: it works, and the domain is in its account. The key is in this
-    /// job and nowhere else; the job prints no more than its name.
-    CfCheck { domain: String, token: Secret, services: Services },
-    /// Write the lines at Cloudflare (`replace`: also the lines of the user's that are in the way).
-    CfWrite { domain: String, token: Secret, records: Vec<Expected>, replace: bool, services: Services },
+    /// Check a key at the company that keeps the names (`company`: another one than Cloudflare): it works, and the
+    /// domain is in its account. The key is in this job and nowhere else; the job prints no more than its name.
+    CfCheck { domain: String, company: crate::ws_cloudflare::Company, token: Secret, services: Services },
+    /// Write the lines at that company (`replace`: also the lines of the user's that are in the way).
+    CfWrite { domain: String, company: crate::ws_cloudflare::Company, token: Secret, records: Vec<Expected>, replace: bool, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
     /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
     /// reverse name of the mail server to look at too.
     Look { domain: String, records: Vec<Expected>, source: CheckSource, ptr: Option<PtrSpec>, services: Services },
     /// Make the link that has the provider add the lines of `domain` (signed by the signing service).
     ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, services: Services },
-    /// Write `text` to `path`.
-    SaveText { path: PathBuf, text: String },
     /// Take the key the user pasted into the key store of the device. The text is in this job and
     /// nowhere else; it is no file and never in the workspace file. `keyring`: the keyring of the
     /// services that made the job; `None` in a sample run, which keeps it in memory and touches no keyring.
@@ -200,7 +198,6 @@ impl WsJob {
             WsJob::CfWrite { .. } => "cf-write",
             WsJob::Look { .. } => "look",
             WsJob::ApplyLink { .. } => "apply-link",
-            WsJob::SaveText { .. } => "save-text",
             WsJob::ImportKey { .. } => "import-key",
             WsJob::MakeKey { .. } => "make-key",
             WsJob::ScanHostKey { .. } => "scan-host-key",
@@ -276,12 +273,11 @@ pub(crate) enum WsResult {
     /// One look at a name that was bought.
     Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
     /// What the check of the key at Cloudflare found.
-    CfChecked { domain: String, result: Result<Zone, Words> },
+    CfChecked { domain: String, company: crate::ws_cloudflare::Company, result: Result<crate::ws_cloudflare::Works, Words> },
     /// What was written at Cloudflare.
-    CfWritten { domain: String, result: Result<Written, Words> },
+    CfWritten { domain: String, company: crate::ws_cloudflare::Company, result: Result<WriteReport, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
     ApplyLink { domain: String, result: Result<String, Words> },
-    TextSaved(Result<PathBuf, Words>),
     KeyReady(Result<KeyRef, Words>),
     HostScanned { server: String, result: Result<HostTrust, Words> },
     HostPinned { server: String, fingerprint: String, result: Result<(), Words> },
@@ -654,18 +650,14 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = domain_facts::look(dns.as_ref(), &rdap, &name, i64::try_from(at).unwrap_or(i64::MAX), limits).map(Box::new);
             WsResult::Waited { result, at }
         }
-        WsJob::CfCheck { domain, token, services } => {
-            let client = Cloudflare::new(services.http.as_ref(), token, Endpoints::production(), limits.clone());
-            let result = client
-                .verify_token()
-                .and_then(|_| client.find_zone(&domain)?.ok_or_else(|| Words::new("azworkspace-cf-no-zone").arg("domain", &domain)));
-            WsResult::CfChecked { domain, result }
+        WsJob::CfCheck { domain, company, token, services } => {
+            let result = crate::ws_cloudflare::check(services.http.as_ref(), limits, &domain, company, token);
+            WsResult::CfChecked { domain, company, result }
         }
-        WsJob::CfWrite { domain, token, records, replace, services } => {
-            let client = Cloudflare::new(services.http.as_ref(), token, Endpoints::production(), limits.clone());
-            let writer = CloudflareWriter { client: &client, replace_conflicts: replace };
-            let result = writer.write(&Wanted { zone: domain.clone(), records, template: None }).map(|report| report.written);
-            WsResult::CfWritten { domain, result }
+        WsJob::CfWrite { domain, company, token, records, replace, services } => {
+            let wanted = Wanted { zone: domain.clone(), records, template: None };
+            let result = crate::ws_cloudflare::write(services.http.as_ref(), limits, &wanted, company, token, replace);
+            WsResult::CfWritten { domain, company, result }
         }
         WsJob::Look { domain, records, source, ptr, services } => {
             let at = now();
@@ -678,13 +670,6 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::ApplyLink { domain, discovery, spec, services } => {
             let result = apply_link(&discovery, &spec, &services);
             WsResult::ApplyLink { domain, result }
-        }
-        WsJob::SaveText { path, text } => {
-            let saved = azul_appkit::update::write_bytes(&path, text.as_bytes());
-            WsResult::TextSaved(match saved {
-                Ok(()) => Ok(path),
-                Err(_) => Err(Words::new("azworkspace-model-save-failed").arg("path", path.display())),
-            })
         }
         WsJob::KeepShare { name, part, keyring } => {
             let keys = key_store(keyring);
@@ -848,13 +833,13 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
-        WsResult::CfChecked { domain, result } => {
-            ws.domain_view(&domain).cf = crate::ws_cloudflare::checked(result);
+        WsResult::CfChecked { domain, company, result } => {
+            crate::ws_cloudflare::said(ws, &domain, company, crate::ws_cloudflare::checked(result));
             Next::nothing()
         }
-        WsResult::CfWritten { domain, result } => {
+        WsResult::CfWritten { domain, company, result } => {
             let wrote = result.is_ok();
-            ws.domain_view(&domain).cf = crate::ws_cloudflare::written(result);
+            crate::ws_cloudflare::said(ws, &domain, company, crate::ws_cloudflare::written(result));
             // a sample run: the sample zone now holds every line
             if wrote && ws.services.sample_dns.is_some() {
                 ws.services.sample_dns = Some(usize::MAX);
@@ -870,6 +855,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             Next::nothing()
         }
         WsResult::Discovered { domain, result, can_sign } => {
+            let company = crate::ws_cloudflare::company_of(ws, &domain);
             let view = ws.domain_view(&domain);
             view.can_sign = can_sign;
             match result {
@@ -887,6 +873,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                             Route::Automatic => ConnectPath::Connect,
                             Route::Checklist { .. } => ConnectPath::Checklist,
                         };
+                    }
+                    if company != crate::ws_cloudflare::company_of(ws, &domain) {
+                        crate::ws_cloudflare::company_changed(ws, &domain);
                     }
                     Next::save()
                 }
@@ -929,13 +918,6 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
-        WsResult::TextSaved(result) => {
-            ws.notice = Some(match result {
-                Ok(path) => Words::new("azworkspace-adv-saved").arg("path", path.display()),
-                Err(words) => words,
-            });
-            Next::nothing()
-        }
         WsResult::KeyReady(result) => {
             // the pasted text is let go whatever came of it
             ws.drafts.key_text.clear();
@@ -945,6 +927,8 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     ws.notice = None;
                     // the first setup shows the key on its own page
                     ws.sheet = if ws.onboarding_open { Sheet::None } else { Sheet::AddServer };
+                    // its public half may be at the provider before the server is in the list
+                    return if ws.onboarding_open { Next::save() } else { Next::nothing() };
                 }
                 Err(words) => ws.notice = Some(words),
             }

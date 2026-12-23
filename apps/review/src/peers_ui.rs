@@ -54,6 +54,10 @@ pub enum Act {
     NotNow(String),
     Answer(String, Answer),
     Claim(bool),
+    /// Is the board wanted that somebody offers?
+    TakeBoard(bool),
+    SendBoard(String),
+    StopBoard,
     TakeBack,
     Choose(String),
     GoThere(String),
@@ -127,9 +131,15 @@ pub fn bars(s: &AppState, app: &RefAny) -> Vec<Dom> {
     }
     let members = room.members();
     if !members.is_empty() || g.said().is_some() {
-        out.push(strip(&g, room, &members, app));
+        let has_board = s.wb.try_borrow().is_ok_and(|glue| !glue.panel.wb.board.is_empty());
+        out.push(strip(&g, room, &members, has_board, app));
     }
     out
+}
+
+/// A size in words: megabytes with one place, and nothing smaller than 0.1.
+fn size_words(bytes: u32) -> String {
+    format!("{:.1} MB", (f64::from(bytes) / 1_000_000.0).max(0.1))
 }
 
 fn question_bar(question: &Question, room: &Room, app: &RefAny) -> Dom {
@@ -158,6 +168,12 @@ fn question_bar(question: &Question, room: &Room, app: &RefAny) -> Dom {
         Question::Claim { who: w, .. } => bar("claim", &t_args("azreview-peers-claims", &who(w)))
             .with_child(button("claim-yes", &t("azreview-peers-allow"), true, Some(w), app, Act::Claim(true)))
             .with_child(button("claim-no", &t("azreview-peers-decline"), false, Some(w), app, Act::Claim(false))),
+        Question::Gift { who: w, name, size } => {
+            let args = [("who", Arg::from(who_words(w))), ("name", Arg::from(name.clone())), ("size", Arg::from(size_words(*size)))];
+            bar("board", &t_args("azreview-peers-board-offer", &args))
+                .with_child(button("board-yes", &t("azreview-peers-board-open"), true, Some(w), app, Act::TakeBoard(true)))
+                .with_child(button("board-no", &t("azreview-peers-decline"), false, Some(w), app, Act::TakeBoard(false)))
+        }
     }
 }
 
@@ -174,7 +190,7 @@ fn place_words(m: &Member) -> String {
 }
 
 /// Who is in the session and where, and the keys for the one that is chosen.
-fn strip(g: &Glue, room: &Room, members: &[Member], app: &RefAny) -> Dom {
+fn strip(g: &Glue, room: &Room, members: &[Member], has_board: bool, app: &RefAny) -> Dom {
     let mut strip = Dom::create_div()
         .with_id(ids::PEERS_STRIP)
         .with_accessibility_info(AccessibilityInfo::named(label("azreview-category-session"), AccessibilityRole::Grouping))
@@ -192,6 +208,19 @@ fn strip(g: &Glue, room: &Room, members: &[Member], app: &RefAny) -> Dom {
         for key in member_keys(room, m, app) {
             strip.add_child(key);
         }
+        if has_board && room.giving().is_none() {
+            strip.add_child(button("send-board", &t("azreview-peers-board-send"), false, Some(&m.who), app, Act::SendBoard(m.who.id.clone())));
+        }
+    }
+    // a board that is under way
+    let way = |id: &str, words: String| Dom::create_span_with_text(words.as_str()).with_id(AzString::from(format!("__azreview_peers-{id}")));
+    if let Some((_, percent)) = room.giving() {
+        let words = percent.map_or_else(|| t("azreview-peers-board-offered"), |p| t_args("azreview-peers-board-going", &[("percent", Arg::from(u32::from(p)))]));
+        strip.add_child(way("board-going", words));
+        strip.add_child(button("board-stop", &t("azreview-peers-cancel"), false, None, app, Act::StopBoard));
+    }
+    if let Some((_, percent)) = room.getting() {
+        strip.add_child(way("board-coming", t_args("azreview-peers-board-coming", &[("percent", Arg::from(u32::from(percent)))])));
     }
     if let Some(said) = g.said() {
         strip.add_child(Dom::create_span_with_text(said).with_id(ids::PEERS_SAID).with_css("color: system:secondary-text;"));
@@ -264,6 +293,8 @@ pub fn play(g: &mut Glue, now: Millis, act: &Act) -> After {
             Act::NotNow(id) => room.not_now(id),
             Act::Answer(id, answer) => room.answer(now, id, *answer),
             Act::Claim(yes) => room.answer_claim(now, *yes),
+            Act::TakeBoard(yes) => room.answer_gift(now, *yes),
+            Act::StopBoard => room.stop_giving(now),
             Act::TakeBack => room.take_back(now, ScreenId::MAIN),
             Act::GoThere(id) => {
                 after.go = room.members().iter().find(|m| m.who.id == *id).and_then(|m| m.screens.first()).filter(|s| !s.file.is_empty()).map(|s| (s.file.clone(), s.page));
@@ -275,7 +306,8 @@ pub fn play(g: &mut Glue, now: Millis, act: &Act) -> After {
             Act::Drive(id) => room.claim(now, id, ScreenId::MAIN),
             Act::Release => room.release(now),
             Act::Leave => room.leave(now),
-            Act::Choose(_) | Act::Forget(_) => {}
+            // (the window does this one: the board has to be written first)
+            Act::SendBoard(_) | Act::Choose(_) | Act::Forget(_) => {}
         }),
     }
     if matches!(act, Act::TakeBack | Act::Leave | Act::Follow(_) | Act::GoThere(_)) {
@@ -288,6 +320,10 @@ extern "C" fn on_act(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((app, act)) = data.downcast_ref::<ActTag>().map(|tag| (tag.app.clone(), tag.act.clone())) else {
         return Update::DoNothing;
     };
+    if let Act::SendBoard(id) = &act {
+        crate::peers::send_board(&app, &mut info, id);
+        return Update::DoNothing;
+    }
     let after = with_peers(&app, |g, _| {
         let now = g.now();
         play(g, now, &act)

@@ -314,6 +314,8 @@ pub(crate) struct CalState {
     /// The pen of the location is a field now, and what it holds.
     pub(crate) goto_editing: bool,
     pub(crate) goto_text: String,
+    /// What the first line of the Home band holds while the person types in it (`None`: the shown day).
+    pub(crate) jump_draft: Option<String>,
     /// The event the last delete took, or the day its series skips now: Undo puts it back.
     pub(crate) undo: Option<Undo>,
     /// The notice the undo belongs to: another notice offers none ([`CalState::undo_offered`]).
@@ -1823,6 +1825,7 @@ pub fn start() {
         importer: azul_importer::ui::Host::default(),
         goto_editing: false,
         goto_text: String::new(),
+        jump_draft: None,
         undo: None,
         undo_says: azul_appkit::l10n::Text::default(),
         language,

@@ -31,7 +31,7 @@ use azul_review_link::{
     limits::SESSION_ALPN,
     link::{Link, Millis},
     pairing::{Entropy, OsEntropy},
-    session::{Gone, Here, Me, Session, SessionEvent, Who},
+    session::{Given, Gone, Here, Me, Session, SessionEvent, Who},
     session_frame::Refused,
 };
 
@@ -85,6 +85,8 @@ pub struct Polled {
     pub missing: bool,
     /// The pace from now on, when it is another, ms.
     pub rate: Option<u64>,
+    /// A board that came: what it is called here, and its document.
+    pub board: Option<(String, Vec<u8>)>,
 }
 
 /// A page that waits until the pen is up.
@@ -241,6 +243,12 @@ impl Glue {
     #[must_use]
     pub fn said(&self) -> Option<&str> {
         self.said.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// The board could not be sent.
+    fn not_sent(&mut self) {
+        let now = self.now();
+        self.say(now, t("azreview-peers-board-not-sent"));
     }
 
     fn say(&mut self, now: Millis, text: String) {
@@ -518,6 +526,14 @@ impl Glue {
                     self.waiting = None;
                 }
                 SessionEvent::Show { .. } => {}
+                SessionEvent::Gift { who, name, bytes } => {
+                    self.note("a board came");
+                    let args = [("name", Arg::from(name)), ("who", Arg::from(who_words(&who)))];
+                    out.board = Some((t_args("azreview-peers-board-of", &args), bytes));
+                }
+                SessionEvent::GiftTaken(who) => self.say(now, t_args("azreview-peers-board-taken", &[("who", Arg::from(who_words(&who)))])),
+                SessionEvent::GiftRefused(who) => self.say(now, t_args("azreview-peers-board-refused", &[("who", Arg::from(who_words(&who)))])),
+                SessionEvent::GiftLost(who) => self.say(now, t_args("azreview-peers-board-lost", &[("who", Arg::from(who_words(&who)))])),
                 SessionEvent::Diagnostic(text) => self.note(&text),
             }
         }
@@ -771,6 +787,9 @@ extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbac
     if polled.save {
         save(&data, &mut info.callback_info);
     }
+    if let Some((name, bytes)) = polled.board {
+        crate::whiteboard_plug::take_sent_board(&data, &mut info.callback_info, name, bytes);
+    }
     let shown = polled.show.is_some();
     if let Some((file, page)) = polled.show {
         if !polled.missing && !go_to(&data, &mut info.callback_info, &file, page) {
@@ -810,6 +829,54 @@ pub fn go_to(app: &RefAny, info: &mut CallbackInfo, file: &str, page: u32) -> bo
     ui::scroll_to_page(info, page, ui::zoom_of(&data));
     info.trigger_all_virtual_view_rerender();
     true
+}
+
+// ==== a board goes out ====
+
+struct SendInit {
+    job: Option<(String, String, crate::whiteboard_export::ExportRequest)>,
+}
+
+/// The document of a board that is to go to `id`.
+struct SendDone {
+    id: String,
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// The open board is written as a document, on a Thread, and then offered to `id`.
+pub fn send_board(app: &RefAny, info: &mut CallbackInfo, id: &str) {
+    let mut handle = app.clone();
+    let job = handle.downcast_ref::<AppState>().and_then(|s| crate::whiteboard_plug::board_to_send(&s));
+    if let Some((name, request)) = job {
+        let init = SendInit { job: Some((id.to_string(), name, request)) };
+        info.add_thread(ThreadId::unique(), Thread::create(RefAny::new(init), app.clone(), send_worker));
+    }
+}
+
+extern "C" fn send_worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some((id, name, request)) = init.downcast_mut::<SendInit>().and_then(|mut i| i.job.take()) else {
+        return;
+    };
+    let written = crate::whiteboard_azboard::document(&request.data, &request.meta, &crate::whiteboard_azboard::Pictures::Embedded);
+    let done = SendDone { id, name, bytes: written.text.into_bytes() };
+    let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_board_written as WriteBackCallbackType, RefAny::new(Some(done)))));
+}
+
+extern "C" fn on_board_written(app: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
+    let Some(done) = msg.downcast_mut::<Option<SendDone>>().and_then(|mut m| m.take()) else {
+        return Update::DoNothing;
+    };
+    with_peers(&app, |g, _| {
+        let mut given = None;
+        g.with_room(|room, now| given = Some(room.give(now, &done.id, &done.name, done.bytes)));
+        match given {
+            Some(Given::Offered) => {}
+            // (`None`: the session has ended meanwhile)
+            Some(Given::NotThisSize | Given::OneIsUnderWay | Given::NotHere) | None => g.not_sent(),
+        }
+    });
+    Update::RefreshDom
 }
 
 // ==== the file ====

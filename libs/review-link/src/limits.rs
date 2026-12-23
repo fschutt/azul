@@ -153,6 +153,16 @@ pub const CLAIM_AGAIN_MS: u64 = 60_000;
 pub const MAX_CLAIMS: usize = 3;
 /// How long a dial of a computer nearby may take.
 pub const JOIN_DIAL_MS: u64 = 15_000;
+/// The largest board one computer hands to another, bytes; its name; the piece of it in one frame; how many of them are asked for at once.
+pub const MAX_GIFT_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_GIFT_NAME_BYTES: usize = 320;
+pub const GIFT_PART_BYTES: usize = 48 * 1024;
+pub const GIFT_STRETCH_PARTS: usize = 16;
+/// How long an offer waits for a yes, and how long a gift that is under way may stand still.
+pub const GIFT_OFFER_MS: u64 = 120_000;
+pub const GIFT_IDLE_MS: u64 = 30_000;
+/// Gifts one person may offer within [`CLAIM_AGAIN_MS`].
+pub const MAX_OFFERS: usize = 3;
 /// The wait between two dials of an own computer that is nearby: the first, and the longest it doubles to.
 pub const REJOIN_FIRST_MS: u64 = 5_000;
 pub const REJOIN_MAX_MS: u64 = 300_000;

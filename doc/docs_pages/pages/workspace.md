@@ -89,7 +89,7 @@ If the new version fails more often, Page Proxy goes back by itself, and Version
 
 Open the database, approval and audit screens of a page: [A database for a page](/pages/proxy/docs/database), [Send a page for approval](/pages/proxy/docs/approval), [A log that can be checked](/pages/proxy/docs/audit-log).
 
-Watch the pages. The dashboard shows Pages served, Page reachability, Page answer time, and Page certificate: days left. An alert says that a page does not answer.
+Watch the pages. The dashboard shows Requests a minute, Page reachability, Page answer time, and Page certificate: days left. An alert says that a page does not answer.
 
 ## Reference
 

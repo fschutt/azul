@@ -42,7 +42,7 @@ use azul_appkit::{
     sidebar_rules::{self as plan, Plan, Status, Tone, User},
     ui::title_insets,
 };
-use azworkspace_core::{account, checks::Level};
+use azworkspace_core::checks::Level;
 
 use crate::{
     ws::Ws,
