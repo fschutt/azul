@@ -1511,6 +1511,7 @@ azworkspace-sync-code-waiting = The backup program waits for its rules or its st
 azworkspace-sync-code-large = A message is too large for the storage. It stays on the server.
 azworkspace-sync-code-unproven = The storage does not prove what it stored. Switch the bucket to SSE-S3 encryption.
 azworkspace-sync-code-unsupported = This storage cannot protect a copy from being written over. Use another storage.
+azworkspace-sync-code-trust = The server cannot read its list of blocked certificate authorities, so it connects to nobody.
 azworkspace-sync-code-stopped = The backup program is not running.
 azworkspace-sync-code-other = The backup program reports { $code }.
 # The signing service for Domain Connect links

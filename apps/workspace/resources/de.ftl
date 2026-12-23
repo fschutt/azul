@@ -1511,6 +1511,7 @@ azworkspace-sync-code-waiting = Das Sicherungsprogramm wartet auf seine Regeln o
 azworkspace-sync-code-large = Eine Nachricht ist für den Speicher zu groß. Die Nachricht bleibt auf dem Server.
 azworkspace-sync-code-unproven = Der Speicher weist nicht nach, was er gespeichert hat. Stellen Sie den Bucket auf die Verschlüsselung SSE-S3 um.
 azworkspace-sync-code-unsupported = Dieser Speicher kann eine Kopie nicht vor dem Überschreiben schützen. Verwenden Sie einen anderen Speicher.
+azworkspace-sync-code-trust = Der Server kann seine Liste der gesperrten Zertifizierungsstellen nicht lesen und verbindet sich mit niemandem.
 azworkspace-sync-code-stopped = Das Sicherungsprogramm läuft nicht.
 azworkspace-sync-code-other = Das Sicherungsprogramm meldet { $code }.
 # Der Signaturdienst für Domain-Connect-Links

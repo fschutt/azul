@@ -13,6 +13,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
+    time::SystemTime,
 };
 
 use serde_json::{Map, Value};
@@ -66,18 +67,105 @@ pub fn object_of(text: &str) -> Result<Option<Map<String, Value>>, String> {
 /// The file is no config, or a root it names cannot be read: nothing is trusted then, rather than more
 /// than the person asked for.
 pub fn shared_trust(var: Option<&str>, home: Option<&Path>) -> Result<TrustPems, String> {
+    read_trust(var, home, &mut Stamp::default())
+}
+
+/// [`shared_trust`], and what tells whether it would say the same now.
+pub fn stamped_trust(var: Option<&str>, home: Option<&Path>) -> (Result<TrustPems, String>, Stamp) {
+    let mut stamp = Stamp::default();
+    (read_trust(var, home, &mut stamp), stamp)
+}
+
+/// The files that something was read from, as they looked just before.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stamp(Vec<(PathBuf, Face)>);
+
+/// A file seen from outside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Face {
+    There {
+        len: u64,
+        written: Option<SystemTime>,
+        /// Another file under the same name has another one, also when it is as long and as old.
+        number: Number,
+    },
+    Not(std::io::ErrorKind),
+    /// It was not read, and not because it is missing: too many files were open, another program held it. Nothing about the
+    /// file need change before it can be read.
+    NotRead,
+}
+
+/// The number the disk gives a file, and when anything about it changed last.
+#[cfg(unix)]
+type Number = (u64, u64, i64, i64);
+/// Windows says neither without opening the file.
+#[cfg(not(unix))]
+type Number = ();
+
+impl Face {
+    fn of(path: &Path) -> Face {
+        match std::fs::metadata(path) {
+            Ok(about) => {
+                #[cfg(unix)]
+                let number = {
+                    use std::os::unix::fs::MetadataExt;
+                    (about.dev(), about.ino(), about.ctime(), about.ctime_nsec())
+                };
+                #[cfg(not(unix))]
+                let number = ();
+                Face::There { len: about.len(), written: about.modified().ok(), number }
+            }
+            Err(why) => Face::Not(why.kind()),
+        }
+    }
+}
+
+impl Stamp {
+    /// Call it before `path` is read: a change in between is seen the next time then.
+    fn note(&mut self, path: &Path) {
+        self.0.push((path.to_path_buf(), Face::of(path)));
+    }
+
+    /// Call it when reading `path` failed. What was made of that is asked again each time, unless the file is missing: one that
+    /// appears looks different.
+    fn note_failure(&mut self, path: &Path, why: &std::io::Error) {
+        if !is_missing(why) {
+            self.0.push((path.to_path_buf(), Face::NotRead));
+        }
+    }
+
+    /// Whether every file still looks as it did, and each was read or missing.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.0.iter().all(|(path, face)| match face {
+            Face::There { .. } | Face::Not(_) => *face == Face::of(path),
+            Face::NotRead => false,
+        })
+    }
+}
+
+/// Whether there is no such file. A service whose home folder is no folder (`/dev/null`) has none either.
+fn is_missing(why: &std::io::Error) -> bool {
+    matches!(why.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
+fn read_trust(var: Option<&str>, home: Option<&Path>, stamp: &mut Stamp) -> Result<TrustPems, String> {
     let Some(path) = config_path(var, home) else {
+        if var.is_none() {
+            // The system did not say which folder is this person's home. It may the next time.
+            stamp.0.push((PathBuf::new(), Face::NotRead));
+        }
         return Ok(TrustPems::default());
     };
+    stamp.note(&path);
     let broken =
         |why: String| TrustSection::broken(&format!("{}: {why}", path.display())).pems(None, None);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        // A service whose home folder is no folder (`/dev/null`) has no config either.
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
-            return Ok(TrustPems::default());
+        Err(e) => {
+            stamp.note_failure(&path, &e);
+            return if is_missing(&e) { Ok(TrustPems::default()) } else { broken(format!("unreadable: {e}")) };
         }
-        Err(e) => return broken(format!("unreadable: {e}")),
     };
     let mut config = match object_of(&text) {
         Ok(Some(config)) => config,
@@ -89,7 +177,7 @@ pub fn shared_trust(var: Option<&str>, home: Option<&Path>) -> Result<TrustPems,
     for problem in problems {
         say_once(format!("[azlin] {}: {problem}", path.display()));
     }
-    section.pems(path.parent(), home)
+    section.pems_noting(path.parent(), home, stamp)
 }
 
 /// Writes `line` to the standard error stream the first time it comes: some clients read the section for every request.
@@ -109,12 +197,17 @@ fn say_once(line: String) {
 ///
 /// As [`shared_trust`], and a variable that is no text.
 pub fn trust_of_this_person() -> Result<TrustPems, String> {
+    stamped_trust_of_this_person().0
+}
+
+/// [`trust_of_this_person`], and what tells whether it would say the same now: for a program that runs for months.
+pub fn stamped_trust_of_this_person() -> (Result<TrustPems, String>, Stamp) {
     let var = match std::env::var(CONFIG_VAR) {
         Ok(var) => Some(var),
         Err(std::env::VarError::NotPresent) => None,
-        Err(why) => return Err(format!("{CONFIG_VAR}: {why}; every TLS connection is refused until it is fixed")),
+        Err(why) => return (Err(format!("{CONFIG_VAR}: {why}; every TLS connection is refused until it is fixed")), Stamp::default()),
     };
-    shared_trust(var.as_deref(), std::env::home_dir().as_deref())
+    stamped_trust(var.as_deref(), std::env::home_dir().as_deref())
 }
 
 // ---------------------------------------------------------------------------
@@ -341,16 +434,27 @@ impl TrustSection {
     /// A file that cannot be read or holds no PEM certificate, named. The app then trusts
     /// nothing rather than more than the user asked for.
     pub fn pems(&self, base: Option<&Path>, home: Option<&Path>) -> Result<TrustPems, String> {
+        self.pems_noting(base, home, &mut Stamp::default())
+    }
+
+    fn pems_noting(&self, base: Option<&Path>, home: Option<&Path>, stamp: &mut Stamp) -> Result<TrustPems, String> {
         // A policy nobody could read is not an empty one: refuse before looking at a root.
         if let Some(why) = &self.invalid {
             return Err(why.clone());
         }
-        let read = |entry: &String| -> Result<String, String> {
+        let mut read = |entry: &String| -> Result<String, String> {
             if entry.contains("-----BEGIN") {
                 return Ok(entry.clone());
             }
             let path = match entry.strip_prefix("~/") {
-                Some(tail) => home.map_or_else(|| PathBuf::from(entry), |h| h.join(tail)),
+                Some(tail) => match home {
+                    Some(home) => home.join(tail),
+                    None => {
+                        // The system may name the home folder the next time.
+                        stamp.0.push((PathBuf::from(entry), Face::NotRead));
+                        PathBuf::from(entry)
+                    }
+                },
                 None => {
                     let path = PathBuf::from(entry);
                     match base {
@@ -359,8 +463,11 @@ impl TrustSection {
                     }
                 }
             };
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("{TRUST_KEY}: {}: {e}", path.display()))?;
+            stamp.note(&path);
+            let text = std::fs::read_to_string(&path).map_err(|e| {
+                stamp.note_failure(&path, &e);
+                format!("{TRUST_KEY}: {}: {e}", path.display())
+            })?;
             if text.contains("-----BEGIN CERTIFICATE-----") {
                 Ok(text)
             } else {
@@ -376,7 +483,7 @@ impl TrustSection {
             Some(
                 self.pinned_roots
                     .iter()
-                    .map(read)
+                    .map(&mut read)
                     .collect::<Result<Vec<_>, _>>()?,
             )
         };

@@ -4763,7 +4763,7 @@ fn make_anthropic_agent() -> ureq::Agent {
             .build()
             .new_agent()
     });
-    agents.agent_for_host(HOST).clone()
+    agents.agent_for_host(HOST)
 }
 
 /// Map `claude` CLI aliases (`opus`, `sonnet`, `haiku`) to Anthropic Messages API model IDs.
