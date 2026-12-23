@@ -2,7 +2,11 @@
 //! screens open the section that took their place; and the app starts in Flora with no settings file.
 
 use super::*;
-use crate::ws_nav::Section;
+use crate::{
+    ws_actions::Act,
+    ws_flow::{Flow, FlowAct},
+    ws_nav::Section,
+};
 
 fn manager() -> Manager {
     Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), UpdatesSection::default())
@@ -38,7 +42,7 @@ fn every_start_opens_the_frame_and_never_the_install_by_itself() {
         m.ws.set_phone(case.phone);
         begin(&mut m, None, case.applying);
         assert_eq!(shows(&m), Shows::Frame, "{}: the frame", case.name);
-        assert!(!m.install_open, "{}: the install waits for the card's button", case.name);
+        assert_eq!(m.ws.flows.shown(), None, "{}: the install waits for the card's button", case.name);
         assert_eq!(m.ws.section, case.section, "{}", case.name);
         if case.section == Section::Overview {
             let page = crate::ws_overview::page(&m, &app, &m.ws.lines());
@@ -86,14 +90,22 @@ fn the_card_opens_the_install_on_a_computer_and_finish_lands_in_updates() {
     let _words = crate::l10n::in_english();
     let mut m = manager();
     wizard::open(&mut m);
-    assert!(m.install_open);
+    assert_eq!(m.ws.flows.shown(), Some(Flow::Apps));
     assert_eq!(place_name(&m), "wizard");
-    wizard::cancel(&mut m);
-    assert!(!m.install_open, "Cancel on the first step closes it");
+    let app = RefAny::new(0u8);
+    let discard = Act::Flow(FlowAct::Discard(Flow::Apps));
+    let cancel = |m: &Manager| ws_flow::press_of(m, &app, ws_flow::Button::Cancel);
+    assert_eq!(cancel(&m), Some(ws_flow::Press::Act(Box::new(discard.clone()))), "nothing was picked on the first step");
+    m.wizard.step = model::Step::Components;
+    assert_eq!(cancel(&m), Some(ws_flow::Press::Act(Box::new(Act::Ask(Box::new(discard.clone()))))), "what was picked is asked about");
+    m.wizard.step = model::Step::Installing;
+    assert_eq!(cancel(&m), None, "an install that runs is not cut");
+    ws_actions::reduce(&mut m.ws, discard);
+    assert!(m.ws.flows.shown().is_none() && !m.ws.flows.is_begun(Flow::Apps));
     let mut phone = manager();
     phone.ws.set_phone(true);
     wizard::open(&mut phone);
-    assert!(!phone.install_open, "a phone installs no apps");
+    assert_eq!(phone.ws.flows.shown(), None, "a phone installs no apps");
 }
 
 #[test]

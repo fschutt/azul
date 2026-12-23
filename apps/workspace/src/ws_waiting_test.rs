@@ -58,9 +58,9 @@ fn the_first_setup_and_an_install_are_not_left_for_an_order() {
     m.ws.onboarding_open = true;
     assert_eq!(take(&mut m, When::Asked), Due::Nothing);
     m.ws.onboarding_open = false;
-    m.install_open = true;
+    m.ws.flows.open(crate::ws_flow::Flow::Apps);
     assert_eq!(take(&mut m, When::Asked), Due::Nothing);
-    m.install_open = false;
+    m.ws.flows.hide();
     assert_eq!(take(&mut m, When::Asked), opens("/home/anna/blog"));
 }
 

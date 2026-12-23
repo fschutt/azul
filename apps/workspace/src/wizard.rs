@@ -7,7 +7,6 @@
 //! `Thread` (fetch, verify, put in place, shortcuts) with its log; the end, whose Finish opens Updates.
 
 use azul::{
-    callbacks::ButtonOnClickCallbackType,
     dom::ClipboardContent,
     file::FilePath,
     option::OptionString,
@@ -15,7 +14,7 @@ use azul::{
     str::String as AzString,
     vec::{StringPairVec, StringVec, StyledTextRunVec, WizardComponentVec, WizardOptionVec},
     widgets::{
-        Button, ButtonType, RadioGroup, RadioGroupState, WizardComponent, WizardComponentsPage,
+        Button, RadioGroup, RadioGroupState, WizardComponent, WizardComponentsPage,
         WizardDestinationPage, WizardOption, WizardOptionsPage, WizardPageEvent, WizardPageEventKind,
         WizardProgressPage, WizardSummaryPage,
     },
@@ -29,7 +28,8 @@ use azul_appkit::{
 use crate::{
     jobs::{self, Job},
     model::{self, component_rows, needed_bytes, AppEntry, ComponentRow, PackageManager, Step},
-    ws_look::{controls, frame_page, heading, muted, plain},
+    ws_flow::{self, Flow, FlowPage, Main},
+    ws_look::{muted, plain},
     Manager,
 };
 
@@ -460,64 +460,40 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
     }
 }
 
-/// What a button of the install does.
+/// What a button of the install does. Cancel is the frame's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Press {
     Back,
     Next,
     Finish,
-    Cancel,
 }
 
-/// A button of the install: the manager's data and what it does.
-struct PressRef {
-    app: RefAny,
-    press: Press,
-}
-
-fn flow_button(app: &RefAny, label: &str, id: &str, press: Press, primary: bool, held: &str) -> Dom {
-    let mut b = Button::create(s(&t(label)))
-        .with_button_type(if primary { ButtonType::Primary } else { ButtonType::Default })
-        .with_on_click(RefAny::new(PressRef { app: app.clone(), press }), on_press as ButtonOnClickCallbackType);
-    if !held.is_empty() {
-        b = b.with_disabled(s(held));
-    }
-    b.dom().with_id(s(id))
-}
-
-/// The install, drawn in the frame as a page: the step and how far along, the page of the step, why Next waits,
-/// and the buttons. The pages are the wizard's; the frame, the look and the buttons are the workspace's.
-pub(crate) fn flow(m: &Manager, app: &RefAny) -> Dom {
+/// The open page of the install, for the frame of the flows. The pages are the wizard's.
+pub(crate) fn flow_page(m: &Manager, app: &RefAny) -> FlowPage {
     let w = &m.wizard;
     let (page, reason) = page(m, app);
-    let index = w.steps.iter().position(|st| *st == w.step).unwrap_or(0);
-    let head = pieces::flex_row(
-        "gap: 10px; align-items: baseline;",
-        vec![
-            heading(&t(w.step.label_key())),
-            muted(&t_args("azworkspace-install-step", &[("step", Arg::from(index + 1)), ("steps", Arg::from(w.steps.len()))])),
-        ],
-    )
-    .with_id(s("workspace-install-step"));
-    let mut buttons = Vec::new();
-    if can_go_back(w.step) {
-        buttons.push(flow_button(app, "azworkspace-button-back", "workspace-install-back", Press::Back, false, ""));
+    let (label, press) = match w.step {
+        Step::Finish => ("azworkspace-button-finish", Press::Finish),
+        Step::Ready => ("azworkspace-button-install", Press::Next),
+        _ => ("azworkspace-button-next", Press::Next),
+    };
+    let why = if !reason.is_empty() {
+        reason
+    } else if m.busy && w.step != Step::Finish {
+        t("azworkspace-busy")
+    } else {
+        String::new()
+    };
+    FlowPage {
+        flow: Flow::Apps,
+        steps: w.steps.iter().map(|step| t(step.label_key())).collect(),
+        step: w.steps.iter().position(|step| *step == w.step).unwrap_or(0),
+        page: vec![page],
+        back: can_go_back(w.step).then_some(ws_flow::Press::Apps(Press::Back)),
+        main: if why.is_empty() { Main::Go { label: t(label), press: ws_flow::Press::Apps(press) } } else { Main::Held { label: t(label), why } },
+        // what was picked goes with the install; one that runs is not cut in the middle
+        cancel: (!matches!(w.step, Step::Installing | Step::Finish)).then(|| ws_flow::cancel(Flow::Apps, w.step != Step::Welcome)),
     }
-    let held = if m.busy && w.step != Step::Finish { t("azworkspace-busy") } else { reason.clone() };
-    match w.step {
-        Step::Finish => buttons.push(flow_button(app, "azworkspace-button-finish", "workspace-install-finish", Press::Finish, true, "")),
-        Step::Ready => buttons.push(flow_button(app, "azworkspace-button-install", "workspace-install-next", Press::Next, true, &held)),
-        _ => buttons.push(flow_button(app, "azworkspace-button-next", "workspace-install-next", Press::Next, true, &held)),
-    }
-    if !matches!(w.step, Step::Installing | Step::Finish) {
-        buttons.push(flow_button(app, "azworkspace-button-cancel", "workspace-install-cancel", Press::Cancel, false, ""));
-    }
-    let mut children = vec![head, pieces::column("flex-shrink: 0; min-width: 0px;", vec![page]).with_id(s("workspace-install-page"))];
-    if !reason.is_empty() {
-        children.push(muted(&reason).with_id(s("workspace-install-reason")));
-    }
-    children.push(controls(buttons));
-    frame_page("workspace-page-install", children)
 }
 
 /// Back goes to a step already passed, never once the install began.
@@ -525,22 +501,15 @@ fn can_go_back(step: Step) -> bool {
     !matches!(step, Step::Welcome | Step::Installing | Step::Finish)
 }
 
-/// Opens the install over the page: a new run of the wizard on its first step. Not on a phone, which installs no
-/// apps.
+/// Opens the install: a new run of the wizard on its first step, or the one that was begun. Not on a phone, which installs no apps.
 pub(crate) fn open(m: &mut Manager) {
     let way = crate::install_way(m);
-    if way == crate::InstallWay::NotHere || m.install_open {
+    if way == crate::InstallWay::NotHere {
         return;
     }
-    // an install that runs is shown again, not started over
-    if installs(&m.wizard) {
-        m.install_open = true;
-        println!("AZWORKSPACE_SCREEN wizard");
-        return;
-    }
-    // and one that ended while another page was on show, with what failed
-    if std::mem::take(&mut m.install_unseen) {
-        m.install_open = true;
+    // one that runs, or that ended while another page was on show, is shown again with what failed, and not started over
+    if m.ws.flows.is_begun(Flow::Apps) {
+        m.ws.flows.open(Flow::Apps);
         println!("AZWORKSPACE_SCREEN wizard");
         return;
     }
@@ -552,39 +521,19 @@ pub(crate) fn open(m: &mut Manager) {
     // the page of the channel holds for every app: it starts with what was chosen for them (nothing chosen: Stable, and on)
     let chosen = m.updates.policy_for("");
     m.wizard.options = options_page(chosen.channel, chosen.autoupdate);
-    m.install_open = true;
+    m.ws.flows.open(Flow::Apps);
     m.notice.clear();
     println!("AZWORKSPACE_SCREEN wizard");
     m.wizard.announce();
 }
 
-/// Leaves the install: the page under it is back.
-pub(crate) fn close(m: &mut Manager) {
-    if !m.install_open {
-        return;
-    }
-    m.install_open = false;
-    println!("AZWORKSPACE_SCREEN {}", crate::place_name(m));
-}
-
-/// Cancel: on the first step the install closes, after it the question comes first.
-pub(crate) fn cancel(m: &mut Manager) {
-    match m.wizard.step {
-        Step::Welcome => close(m),
-        Step::Installing | Step::Finish => {}
-        _ => m.confirm_cancel = true,
-    }
-}
-
-extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((mut app, press)) = data.downcast_ref::<PressRef>().map(|r| (r.app.clone(), r.press)) else {
+/// A button of the frame while the install is shown.
+pub(crate) fn press(data: &mut RefAny, info: &mut CallbackInfo, press: Press) -> Update {
+    let app = data.clone();
+    let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    let app_ref = app.clone();
-    let Some(mut m) = app.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    pressed(&mut m, &mut info, &app_ref, press);
+    pressed(&mut m, info, &app, press);
     Update::RefreshDom
 }
 
@@ -621,11 +570,10 @@ fn pressed(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, press: Press)
         Press::Finish => {
             // the installed apps are the Updates section
             println!("AZWORKSPACE_FINISHED show_apps=true");
-            m.install_open = false;
+            m.ws.flows.end(Flow::Apps);
             crate::ws_host_fleet::open_view(&mut m.ws, crate::ws_nav::View::Apps);
             println!("AZWORKSPACE_SCREEN apps");
         }
-        Press::Cancel => cancel(m),
     }
 }
 
@@ -824,10 +772,11 @@ mod tests {
         m.wizard.step = Step::Installing;
         m.wizard.progress.failed = 3;
         m.wizard.progress.finished = true;
-        m.install_unseen = true;
+        m.ws.flows.open(Flow::Apps);
+        m.ws.flows.hide();
         open(&mut m);
         if crate::install_way(&m) != crate::InstallWay::NotHere {
-            assert!(m.install_open && !m.install_unseen);
+            assert_eq!(m.ws.flows.shown(), Some(Flow::Apps));
             assert_eq!((m.wizard.step, m.wizard.progress.failed), (Step::Installing, 3), "the run is shown, not started over");
         }
     }

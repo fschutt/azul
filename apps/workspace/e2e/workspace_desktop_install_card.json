@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_install_card",
-    "description": "No Azlin app on a desktop window (1280 x 800, flora): the Overview has the card No apps installed yet, its button starts the install in the frame, Back and Cancel lead back to the card.",
+    "description": "No Azlin app on a desktop window (1280 x 800, flora): the Overview has the card No apps installed yet, its button starts the install in the frame of the flows. Another page of the sidebar keeps it, and the Overview goes on with it. Enter is the main button, Back goes back, Cancel leads to the card.",
     "only_on": [
       "linux",
       "windows",
@@ -68,8 +68,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.install_open",
-        "equals": false
+        "path": "result.flow",
+        "equals": "none"
       },
       {
         "op": "azworkspace_state"
@@ -109,23 +109,39 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-page-install"
+        "selector": "#workspace-sidebar"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-install-step"
+        "selector": "#workspace-flow-apps"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-page"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-cancel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-main"
       },
       {
         "op": "assert_exists",
         "selector": "#workspace-storage-server"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
         "op": "azworkspace_state"
       },
       {
         "op": "assert_response",
-        "path": "result.install_open",
-        "equals": true
+        "path": "result.flow",
+        "equals": "apps"
       },
       {
         "op": "azworkspace_state"
@@ -144,19 +160,51 @@
         "equals": "wizard"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-install-back"
-      },
-      {
         "op": "print",
-        "text": "SHOT The install in the frame: step 1, the storage question, Next and Cancel"
+        "text": "SHOT The install in the frame: step 1, the storage question, Cancel at the left, Next at the right"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#workspace-install-next"
+        "selector": "#workspace-flow-main"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "apps"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The install, step 2, with Back"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-servers"
       },
       {
         "op": "wait_frame"
@@ -176,23 +224,130 @@
       },
       {
         "op": "assert_response",
-        "path": "result.install_open",
-        "equals": true
+        "path": "result.flow",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "servers"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-apps"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-nav-overview"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-install-back"
+        "selector": "#workspace-flow-card-apps"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-install-card"
       },
       {
         "op": "print",
-        "text": "SHOT The install, step 2"
+        "text": "SHOT Another page was looked at: the Overview goes on with the install"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#workspace-install-back"
+        "selector": "#workspace-flow-continue-apps"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.flow",
+        "equals": "apps"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Enter is the main button: one step on"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-flow-back"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-flow-back"
       },
       {
         "op": "wait_frame"
@@ -216,8 +371,12 @@
         "equals": "welcome"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-back"
+      },
+      {
         "op": "click",
-        "selector": "#workspace-install-cancel"
+        "selector": "#workspace-flow-cancel"
       },
       {
         "op": "wait_frame"
@@ -237,8 +396,8 @@
       },
       {
         "op": "assert_response",
-        "path": "result.install_open",
-        "equals": false
+        "path": "result.flow",
+        "equals": "none"
       },
       {
         "op": "assert_exists",
@@ -246,7 +405,11 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-page-install"
+        "selector": "#workspace-flow-card-apps"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-flow-apps"
       }
     ]
   }

@@ -219,25 +219,23 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
         SidebarEventKind::StateChanged => None,
         _ => return Update::DoNothing,
     };
-    let chosen = act.is_some();
     let update = match act {
         Some(act) => ws_actions::run(&mut data, &mut info, act),
         None => Update::RefreshDom,
     };
     if let Some(mut m) = data.downcast_mut::<Manager>() {
         m.ws.sidebar = kit_sidebar::after_report(m.ws.sidebar, &event, m.ws.phone);
-        // a page chosen in the sidebar leaves the install (one that runs goes on, and its card shows it again)
-        if chosen && m.install_open {
-            crate::wizard::close(&mut m);
-        }
     }
     update
 }
 
 // ---- the band ----
 
-/// The big name of the band: the open section's name, or what the open view is about.
+/// The big name of the band: the open section's name, what the open view is about, or the flow that is shown.
 fn place(ws: &Ws) -> String {
+    if let Some(flow) = ws.flows.shown() {
+        return t(flow.title());
+    }
     match (ws.section, ws.view()) {
         (Section::Overview, View::Overview) => t("azworkspace-section-overview"),
         (Section::Domains, View::Names) => ws_actions::current_domain(ws).unwrap_or_else(|| t(ws.view().name())),
@@ -279,21 +277,20 @@ fn header(ws: &Ws, strip: &Strip, info: &LayoutCallbackInfo) -> Dom {
 
 // ---- the page ----
 
-/// The body: the page of the open view, or the install over it.
+/// The body: the page of the open view, or the flow in its place.
 fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     // the saved workspace is of a newer version: it is not shown as an empty one, and nothing is changed or saved
     if let Some(words) = &m.ws.unreadable {
         return crate::ws_look::frame_page("workspace-page-unreadable", vec![crate::ws_look::card("workspace-unreadable", vec![crate::ws_look::plain(&crate::ws_look::say(words))])]);
     }
     let ws = &m.ws;
-    // the install of apps lies over the page until it is finished or left
-    let page = if m.install_open { crate::wizard::flow(m, app) } else { page(m, app, lines) };
+    let page = crate::ws_flow::on_show(m, app).unwrap_or_else(|| page(m, app, lines));
     let mut column = vec![];
     column.extend(not_saved(ws, Some(crate::ws_look::button(app, "azworkspace-access-again", "workspace-save-again", Act::Access(AccessAct::Tick)))));
     if let Some(words) = ws.notice.as_ref().filter(|_| !ws_sheet::is_open(ws) && !crate::has_id(&page, crate::ws_group_sheets::SAID)) {
         column.push(notice(app, &crate::ws_look::say(words)));
     }
-    if ws.waits_for_keys() && !m.install_open {
+    if ws.waits_for_keys() && ws.flows.shown().is_none() {
         column.push(keys_waiting(app));
     }
     if let Some(line) = crate::ws_waiting::line(ws).filter(|_| !ws_sheet::is_open(ws)) {

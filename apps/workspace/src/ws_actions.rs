@@ -38,6 +38,8 @@ pub(crate) enum Act {
     Start(crate::ws_guide::Step),
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
+    /// Goes on with a flow, or leaves it for good ([`crate::ws_flow`]).
+    Flow(crate::ws_flow::FlowAct),
     CloseSheet,
     /// Shows or hides the text typed into the field of a secret.
     Reveal(Field),
@@ -854,6 +856,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::CloseSheet => {
             ws.close_sheet();
         }
+        Act::Flow(act) => crate::ws_flow::reduce(ws, act, &mut out),
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
         Act::Own(address) => ws.own(address.as_deref(), &mut out),

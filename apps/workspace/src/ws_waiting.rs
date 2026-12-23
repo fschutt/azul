@@ -120,7 +120,7 @@ pub(crate) fn take(m: &mut Manager, when: When) -> Due {
         // bad news of the work before stay until the person has read them and presses something
         When::Later => m.ws.running == 0 && m.ws.notice.as_ref().is_none_or(|words| crate::ws_close::went_well(&words.key)),
     };
-    let is_free = !m.install_open && m.ws.deploy_ui.new_page.is_none() && nothing_is_open(&m.ws);
+    let is_free = m.ws.flows.shown().is_none() && m.ws.deploy_ui.new_page.is_none() && nothing_is_open(&m.ws);
     if m.ws.waiting.is_empty() || !has_time || !is_free {
         return Due::Nothing;
     }

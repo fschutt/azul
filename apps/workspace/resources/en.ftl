@@ -8,12 +8,19 @@ azworkspace-about-summary = Installs the Azlin apps and keeps them up to date.
 azworkspace-version = Version
 azworkspace-yes = Yes
 azworkspace-no = No
-azworkspace-exit-title = Cancel install?
-azworkspace-exit-text = No app is installed yet.
 azworkspace-shortcuts = Azlin Workspace
 azworkspace-shortcut-about = About Azlin Workspace
 azworkspace-shortcut-check = Check for updates
 azworkspace-shortcut-escape = Close open box
+
+## The frame of the flows
+azworkspace-flow-step = Step { $step } of { $steps }
+azworkspace-flow-place = { $step }: { $name }
+azworkspace-flow-back = Back
+azworkspace-flow-continue = Continue
+azworkspace-ask-flow-title = Discard entries?
+azworkspace-ask-flow = What you entered here is deleted.
+azworkspace-ask-flow-go = Discard
 
 ## The wizard's steps
 azworkspace-step-welcome = Welcome
@@ -24,7 +31,6 @@ azworkspace-step-channel = Updates
 azworkspace-step-ready = Ready to install
 azworkspace-step-installing = Installing
 azworkspace-step-finish = Done
-azworkspace-button-back = Back
 azworkspace-button-next = Next
 azworkspace-button-install = Install
 azworkspace-button-finish = Finish
@@ -112,7 +118,6 @@ azworkspace-app-azerp = Assets and records of a business
 azworkspace-install-title = Install apps
 azworkspace-install-none = No apps installed yet
 azworkspace-install-start = Install apps
-azworkspace-install-step = Step { $step } of { $steps }
 azworkspace-app-checking = { $installed }, checking
 azworkspace-app-working = { $installed }, working
 azworkspace-app-up-to-date = { $installed }, up to date

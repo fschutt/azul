@@ -1165,9 +1165,9 @@ key = "apps"
 alt = "The step of the apps to install, in groups, with a box to tick for each app."
 steps = [
   { op = "azworkspace_scene", name = "install-open" },
-  { op = "click", selector = "#workspace-install-next" },
-  { op = "click", selector = "#workspace-install-next" },
-  { op = "click", selector = "#workspace-install-next" },
+  { op = "click", selector = "#workspace-flow-main" },
+  { op = "click", selector = "#workspace-flow-main" },
+  { op = "click", selector = "#workspace-flow-main" },
 ]
 
 [[app.scene]]
