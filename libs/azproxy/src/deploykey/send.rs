@@ -612,7 +612,7 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
     outcome::say_troubles(&sent.servers, err);
     let status = sent.servers.end().code();
     if parsed.has("json") {
-        let mut shown: Value = serde_json::from_str(&sent.servers.to_json(|did| format!("\"{}\"", did.word()))).unwrap_or_default();
+        let mut shown = outcome::to_value_with(&sent.servers, |did| json!(did.word()));
         for (field, value) in [("site", json!(secret.site)), ("did", json!(sent.did.word())), ("version", json!(sent.version)), ("link", json!(sent.link.as_ref().map(|(link, _)| link))), ("until", json!(sent.link.as_ref().map(|(_, until)| until)))] {
             shown[field] = value;
         }
