@@ -15,6 +15,7 @@ use azlin_sdt::{
     limits::Limits as SdtLimits,
     sitefile,
     sitefill::{self, ProjectFacts},
+    sitemeta::SiteMeta,
     templates::{self, Template},
 };
 use azul_crypto::Rng;
@@ -432,12 +433,39 @@ pub fn says(folder: &Path, limits: &SdtLimits) -> Result<Says, Failure> {
     let meta = site_of(folder, limits)?.meta;
     let is_wordpress = folder.join(&meta.package.root).join("wp-login.php").is_file();
     let has_setup = meta.run.as_ref().is_some_and(|run| run.setup.is_some());
-    Ok(Says { host: meta.site.hosts.iter().find(|host| !templates::is_example(host)).cloned(), setup: (is_wordpress && has_setup).then(|| values_of(&folder.join(SETUP_FILE))) })
+    Ok(Says { host: named_hosts(&meta).next(), setup: (is_wordpress && has_setup).then(|| values_of(folder)) })
 }
 
-/// The values in `path`. A file that is missing or broken says nothing: the person types them.
-fn values_of(path: &Path) -> SetupValues {
-    let bytes = azlin_sdt::source::read_plain_file(path, None, MAX_SETUP).unwrap_or_default();
+/// The addresses that `site.hosts` names, without the example of the template.
+fn named_hosts(meta: &SiteMeta) -> impl Iterator<Item = String> + '_ {
+    meta.site.hosts.iter().filter(|host| !templates::is_example(host)).cloned()
+}
+
+/// The addresses of the site in `folder`; none while it has only the example of its template.
+///
+/// # Errors
+///
+/// The error of a file that is no `azproxy.json`.
+pub fn hosts(folder: &Path, limits: &SdtLimits) -> Result<Vec<String>, Failure> {
+    Ok(named_hosts(&site_of(folder, limits)?.meta).collect())
+}
+
+/// The `setup.json` of `folder`; `None` when it has none.
+///
+/// # Errors
+///
+/// (74) for a file that cannot be read, is no plain file or is larger than 64 KB.
+pub fn setup_text(folder: &Path) -> Result<Option<Vec<u8>>, Failure> {
+    let path = folder.join(SETUP_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(_) | Err(_) => azlin_sdt::source::read_plain_file(&path, None, MAX_SETUP).map(Some).map_err(|error| failure(&error)),
+    }
+}
+
+/// The values in the `setup.json` of `folder`. A file that is missing or broken says nothing: the person types them.
+fn values_of(folder: &Path) -> SetupValues {
+    let bytes = setup_text(folder).ok().flatten().unwrap_or_default();
     // drop: the form shows the empty fields, the person fills them in, and the site is made of what is typed
     let values: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let text = |key: &str| values.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();

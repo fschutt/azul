@@ -187,9 +187,15 @@ fn a_folder_says_its_address_and_the_values_of_a_wordpress() {
     let written = std::fs::read(dir.path().join("azproxy.json")).unwrap();
     set_host(dir.path(), "www.kestrel.test", &limits).unwrap();
     assert_eq!(std::fs::read(dir.path().join("azproxy.json")).unwrap(), written);
+    assert_eq!(hosts(dir.path(), &limits).unwrap(), ["www.kestrel.test"]);
     // values that nobody can read are typed by the person
     std::fs::write(dir.path().join("setup.json"), "{").unwrap();
     assert_eq!(says(dir.path(), &limits).unwrap().setup, Some(SetupValues::default()));
+    std::fs::write(dir.path().join("setup.json"), vec![b' '; 70_000]).unwrap();
+    assert!(setup_text(dir.path()).is_err());
+    std::fs::remove_file(dir.path().join("setup.json")).unwrap();
+    assert_eq!(setup_text(dir.path()).unwrap(), None);
     let dir = of(starter("react"), &[]);
+    assert_eq!(hosts(dir.path(), &limits).unwrap(), Vec::<String>::new());
     assert_eq!(says(dir.path(), &limits).unwrap(), Says::default());
 }

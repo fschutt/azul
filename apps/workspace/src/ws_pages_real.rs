@@ -110,10 +110,31 @@ impl AzproxyPages {
         if self.azproxy.holds_the_home(own) {
             return Err(PagesError::Failed(format!("{}: not the folder of a site", own.display())));
         }
-        // a later try without the folder does not take this file for the one of its own app
-        gone(&sites.join(host).join("setup.json"))?;
+        let limits = azproxy::limits::Limits::default().sdt;
+        // several addresses are the choice of a person
+        let hosts = project::hosts(own, &limits).map_err(|failure| PagesError::Failed(failure.message))?;
+        if let ([first, _, ..], false) = (hosts.as_slice(), hosts.iter().any(|named| named == host)) {
+            return Err(PagesError::Refused(Words::new("azworkspace-newsite-folder-other").arg("host", first)));
+        }
+        // a later try without the folder does not take this file for the one of its own app. An earlier try may have made the folder itself.
+        let fetched = sites.join(host);
+        if !is_same_folder(own, &fetched) {
+            gone(&fetched.join("setup.json"))?;
+        }
         std::fs::create_dir_all(sites).map_err(|error| PagesError::Failed(format!("{}: {error}", sites.display())))?;
-        project::set_host(own, host, &azproxy::limits::Limits::default().sdt).map_err(|failure| PagesError::Failed(failure.message))
+        project::set_host(own, host, &limits).map_err(|failure| PagesError::Failed(failure.message))
+    }
+
+    /// The values of the setup of `plan`: what the form says, over what its folder says already.
+    fn setup_of(plan: &MakePlan) -> Result<String, PagesError> {
+        let own = match &plan.files {
+            SiteFiles::Fetched => return Ok(plan.setup_json()),
+            SiteFiles::Folder(own) => project::setup_text(Path::new(own)).map_err(|failure| PagesError::Failed(failure.message))?,
+        };
+        match own {
+            Some(own) => plan.setup_json_over(&own).ok_or_else(|| PagesError::Refused(Words::new("azworkspace-newsite-setup-broken"))),
+            None => Ok(plan.setup_json()),
+        }
     }
 
     /// A strong password, made here.
@@ -164,6 +185,14 @@ fn said(ran: &Ran) -> String {
     let last = text.lines().rev().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("Next: "));
     let why = last.filter(|_| ran.why.starts_with("exit ")).unwrap_or(&ran.why);
     why.chars().take(300).collect()
+}
+
+/// Whether both paths lead to one folder. A path that leads nowhere is not the same as any other.
+fn is_same_folder(one: &Path, other: &Path) -> bool {
+    match (one.canonicalize(), other.canonicalize()) {
+        (Ok(one), Ok(other)) => one == other,
+        (Ok(_) | Err(_), Err(_)) | (Err(_), Ok(_)) => false,
+    }
 }
 
 /// Whether two texts of `setup.json` need the same files in the package: the language and the kind of the database decide.
@@ -549,7 +578,8 @@ impl PagesBackend for AzproxyPages {
         on(MakeStep::Files);
         // A file that is there is the one of an earlier try: it goes on where that one stopped. A site that somebody else put there is left alone.
         let tried = file.is_file();
-        let same = tried && std::fs::read_to_string(&values).is_ok_and(|text| same_parts(&text, &plan.setup_json()));
+        let setup = AzproxyPages::setup_of(plan)?;
+        let same = tried && std::fs::read_to_string(&values).is_ok_and(|text| same_parts(&text, &setup));
         let place = self.of_the_list(&plan.network, |json| place_of(json, &plan.host))?;
         let is_open = match place {
             Place::Free => true,
@@ -576,7 +606,7 @@ impl PagesBackend for AzproxyPages {
             }
             must(self.azproxy.run(self.keychain_with_key()?, &plan.package_args(&dir_text, &file_text), None))?;
         }
-        std::fs::write(&values, plan.setup_json()).map_err(|error| PagesError::Failed(format!("{}: {error}", values.display())))?;
+        std::fs::write(&values, setup).map_err(|error| PagesError::Failed(format!("{}: {error}", values.display())))?;
         on(MakeStep::Servers);
         let made = self.read_file(&file_text)?;
         let (delivery, binding) = match place {

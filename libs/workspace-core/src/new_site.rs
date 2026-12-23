@@ -359,8 +359,21 @@ impl MakePlan {
     /// The values of the setup (`setup.json`). No password is in them.
     #[must_use]
     pub fn setup_json(&self) -> String {
-        let value = serde_json::json!({ "title": self.title, "admin": self.admin, "email": self.email, "language": self.language, "database": "outside" });
-        serde_json::to_string_pretty(&value).unwrap_or_default() + "\n"
+        self.setup_over(serde_json::Map::new())
+    }
+
+    /// The same for a folder that has values of its own already (`own`): what the form does not ask for stays, as whether search engines may list
+    /// the site, its theme and its plugins. `None`: `own` is no list of values.
+    #[must_use]
+    pub fn setup_json_over(&self, own: &[u8]) -> Option<String> {
+        serde_json::from_slice(own).ok().map(|own| self.setup_over(own))
+    }
+
+    fn setup_over(&self, mut values: serde_json::Map<String, serde_json::Value>) -> String {
+        for (name, value) in [("title", self.title.as_str()), ("admin", &self.admin), ("email", &self.email), ("language", &self.language), ("database", "outside")] {
+            values.insert(name.to_string(), value.into());
+        }
+        serde_json::to_string_pretty(&values).unwrap_or_default() + "\n"
     }
 
     fn on_network(&self, mut args: Vec<String>) -> Vec<String> {

@@ -111,6 +111,8 @@ pub(crate) enum Ordered {
 pub(crate) struct NewUi {
     /// The folder of the site; `None`: the program gets the app.
     pub(crate) folder: Option<String>,
+    /// The address that stood in the folder when the form opened.
+    folder_address: Option<String>,
     pub(crate) title: String,
     pub(crate) address: String,
     pub(crate) admin: String,
@@ -317,7 +319,7 @@ fn open_for(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, from: FromFolder, 
     }
     let FromFolder { folder, address, setup } = from;
     let is_offered = LANGUAGES.iter().any(|(word, _)| *word == setup.language);
-    *st = NewUi { folder: Some(folder), address: address.unwrap_or_default(), title: setup.title, language: if is_offered { setup.language } else { String::new() }, ..NewUi::default() };
+    *st = NewUi { folder: Some(folder), folder_address: address.clone(), address: address.unwrap_or_default(), title: setup.title, language: if is_offered { setup.language } else { String::new() }, ..NewUi::default() };
     open(st, model, f, cmds);
 }
 
@@ -334,6 +336,11 @@ fn make(st: &mut NewUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
             return;
         }
     };
+    // the next version of that page would be refused: its folder names one address
+    if let Some(host) = st.folder_address.as_ref().filter(|host| **host != plan.host && model.pages.list.iter().any(|page| page.address == **host)) {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-newsite-folder-other").arg("host", host))));
+        return;
+    }
     let Some(database) = st.db_password.clone() else {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-databases-secret-value-empty"))));
         return;

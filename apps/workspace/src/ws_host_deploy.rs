@@ -30,6 +30,8 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::Job { busy, job } => work(ws, busy, WsJob::Pages(Box::new(job)), out),
         Out::Quietly(job) => work_quietly(ws, WsJob::Pages(Box::new(job)), out),
         Out::Page(id) => ws.sheet = Sheet::Pages(PageSheet::Page { id }),
+        // the look at the folder took a moment, and a password may stand on the screen now
+        Out::NewPage { folder, .. } | Out::NewSite { folder, .. } if !crate::ws_waiting::makes_room(ws, &folder) => {}
         Out::NewPage { folder, address } => crate::ws_host_pages::reduce(ws, PagesAct::Sheet(PageSheet::AddFor { folder, address }), out),
         Out::NewSite { folder, address, setup } => crate::ws_host_newsite::reduce(ws, NewAct::OpenFor(Box::new(FromFolder { folder, address, setup })), out),
     }

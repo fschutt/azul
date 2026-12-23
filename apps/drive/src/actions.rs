@@ -636,7 +636,7 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::SendPage => crate::page_send::open_form(info, app, s),
         Action::SentPages => crate::page_send::open_sent(info, app, s),
         // A website goes the way of its menu entry. With a server's name the file goes to that one.
-        Action::Deploy(args) if args.trim().is_empty() && website_folder::offer(s) == Offer::Deploy => website_folder::deploy(info, app, s),
+        Action::Deploy(args) if args.trim().is_empty() && website_folder::is_for_azworkspace(s) => website_folder::deploy(info, app, s),
         Action::Deploy(args) => package_as_page(info, app, s, true, &args),
         Action::Download => download_selected(info, app, s),
         Action::Upload => {

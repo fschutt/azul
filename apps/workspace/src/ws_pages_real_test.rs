@@ -518,6 +518,25 @@ fn a_new_site_from_a_folder_takes_the_folder_as_it_is() {
     assert_eq!(look(), FolderLook::HasSiteFile { workflow: None, address: Some("shop.kestrel.test".to_string()), setup: Some(setup) });
     assert_eq!(std::fs::read_to_string(own.join("setup.json")).unwrap(), before);
     assert!(!sites.join("shop.kestrel.test/setup.json").exists(), "a later site that is made without the folder starts anew");
+    // what the folder says beside the form goes into the setup
+    std::fs::write(own.join("setup.json"), r#"{"title": "Old", "public": false}"#).unwrap();
+    let values: serde_json::Value = serde_json::from_str(&AzproxyPages::setup_of(&plan).unwrap()).unwrap();
+    assert_eq!((values["title"].as_str(), values["public"].as_bool()), (Some("My shop"), Some(false)));
+    std::fs::write(own.join("setup.json"), "{").unwrap();
+    assert!(matches!(AzproxyPages::setup_of(&plan), Err(PagesError::Refused(words)) if words.key == "azworkspace-newsite-setup-broken"));
+    // an earlier try made the folder itself, and the person put a theme into it
+    let fetched = sites.join("shop.kestrel.test");
+    for file in ["azproxy.json", "setup.json"] {
+        std::fs::copy(own.join(file), fetched.join(file)).unwrap();
+    }
+    pages.take_folder(&fetched, "shop.kestrel.test", &sites).unwrap();
+    assert!(fetched.join("setup.json").exists());
+    // two addresses are the choice of a person
+    let site_file = std::fs::read_to_string(own.join("azproxy.json")).unwrap().replace("\"shop.kestrel.test\"", "\"www.kestrel.test\", \"kestrel.test\"");
+    std::fs::write(own.join("azproxy.json"), &site_file).unwrap();
+    assert!(matches!(pages.take_folder(&own, "new.kestrel.test", &sites), Err(PagesError::Refused(words)) if words.key == "azworkspace-newsite-folder-other"));
+    pages.take_folder(&own, "kestrel.test", &sites).unwrap();
+    assert_eq!(std::fs::read_to_string(own.join("azproxy.json")).unwrap(), site_file);
     // the folder with azproxy's keys in it is no site
     assert!(matches!(pages.take_folder(dir.path(), "shop.kestrel.test", &sites), Err(PagesError::Failed(_))));
 }

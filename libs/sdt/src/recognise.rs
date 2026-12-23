@@ -593,7 +593,7 @@ pub fn recognise(tree: &Tree) -> Recognised {
         return Recognised::None(Why::Unreadable("package.json".to_string()));
     }
     if tree.capped {
-        // The files of the top are all there: finished pages say so by their index.html. A folder in it may hold a site that was not seen.
+        // The walk lists the files of the top first: finished pages say so by their index.html. A folder in it may hold a site that was not seen.
         return match plain_pages(tree, &package) {
             Recognised::Known(site) if site.folder.is_empty() => Recognised::Known(site),
             Recognised::Known(_) | Recognised::Several(_) | Recognised::None(_) => Recognised::None(Why::TooMany),
