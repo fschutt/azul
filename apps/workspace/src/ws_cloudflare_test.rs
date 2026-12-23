@@ -435,18 +435,32 @@ fn after_a_sign_out_the_key_is_checked_again() {
     assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
 }
 
-/// A write reads the saved token when it runs. One that took the place of the checked one meanwhile is checked before the first record.
+/// A write reads the saved token when it runs. One that took the place of the checked one meanwhile is checked before the first record: here
+/// it has run out, and the simulated account would still write with it.
 #[test]
-fn a_saved_token_that_was_replaced_while_the_write_waited_writes_nothing() {
+fn a_saved_token_that_was_replaced_while_the_write_waited_is_checked_before_the_first_record() {
+    use azworkspace_testbeds::{
+        cloudflare_sim::{CloudflareSim, Token},
+        net::VirtualNet,
+    };
     let entry = azworkspace_core::connect::zone_token_entry(CASE_CONNECT);
-    let mut ws = window();
-    ws.services.keyring.set(&entry, SAMPLE_CF_TOKEN).expect("the keyring of the sample");
-    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
-    let mut waiting = reduce(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false });
-    ws.services.keyring.set(&entry, "another-token").expect("the keyring of the sample");
-    let Some(Effect::Job(job)) = waiting.pop() else { panic!("the write is a job") };
-    let ws_jobs::WsResult::CfWritten { result, .. } = ws_jobs::run(*job, &Limits::default()) else { panic!("the end of a write") };
-    assert_eq!(result.expect_err("the token is not good").key, "azworkspace-cf-token-denied");
+    let ws = window();
+    let sim = CloudflareSim::new();
+    let zone = sim.add_zone(CASE_CONNECT, "active");
+    sim.add_token("good-token-0123456789");
+    sim.add_token_with(Token { value: "old-token-0123456789".to_string(), status: "expired".to_string(), can_read: true, can_edit: true });
+    let net = VirtualNet::new();
+    net.add("api.cloudflare.com", Arc::new(sim.clone()));
+    let wanted = Wanted { zone: CASE_CONNECT.to_string(), records: ws.workspace.lines_to_have(CASE_CONNECT), template: None };
+    let keyring = ws.services.keyring.as_ref();
+    let write = |token: &str| {
+        keyring.set(&entry, token).expect("the keyring of the sample");
+        write_from(&net, keyring, &Limits::default(), &wanted, Company::Cloudflare, KeyFrom::Saved(ws.saved_tokens), false)
+    };
+    assert_eq!(write("old-token-0123456789").expect_err("a token that has run out").key, "azworkspace-cf-token-inactive");
+    assert!(sim.records(&zone).is_empty(), "nothing was written with it");
+    write("good-token-0123456789").expect("the lines are written");
+    assert!(!sim.records(&zone).is_empty());
 }
 
 /// The card stands on the saved token, and that one is taken away or replaced: from "Advanced" of this domain or of another one, also while
