@@ -78,6 +78,7 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     if st.queue_save(&id, &markdown, tag) {
         return;
     }
+    st.shared.saving(&id, &markdown);
     let text = storage::file_text(&markdown, st.is_from_word(&id), st.own_mark(&id));
     st.sent.insert(id.clone(), Mark::of(text.as_bytes()));
     let job = storage::save_job(&id, text, st.known(&id));

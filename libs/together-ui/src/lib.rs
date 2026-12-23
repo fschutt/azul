@@ -11,6 +11,7 @@
 pub mod doc;
 pub mod editor;
 pub mod home;
+mod kept;
 pub mod live;
 pub mod program;
 pub mod rich;

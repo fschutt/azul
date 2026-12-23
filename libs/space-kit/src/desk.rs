@@ -28,6 +28,8 @@ pub const PIECE_MAX: usize = 48 * 1024;
 pub const QUESTION_MAX: usize = LINE_FILE_MAX as usize + 64;
 /// The most devices of one link that say at the same time that they are here.
 const WORDS_MAX: usize = 100;
+/// How long such a word counts. (It is said again every minute.)
+const WORD_FOR: Duration = Duration::from_secs(180);
 /// The most guests a desk keeps the budget of.
 const GUESTS_MAX: usize = 256;
 
@@ -213,8 +215,8 @@ impl Budget {
 pub struct Desk {
     doc: Document,
     guests: BTreeMap<[u8; 32], Budget>,
-    /// The devices that said that they are here, and the link they came by.
-    words: BTreeMap<[u8; 32], Option<[u8; 16]>>,
+    /// The devices that said that they are here, the link they came by, and when they said it last.
+    words: BTreeMap<[u8; 32], (Option<[u8; 16]>, Instant)>,
 }
 
 fn link_of(by: &Writer) -> Option<[u8; 16]> {
@@ -300,11 +302,13 @@ impl Desk {
             }
             Question::SayHere(bytes) => {
                 // So many devices for one link say that they are here, and no more: the list is read by everybody.
-                let others = self.words.iter().filter(|(d, w)| *d != device && **w == link_of(by)).count();
+                // (Whoever left without a word is forgotten.)
+                self.words.retain(|_, (_, at)| at.elapsed() < WORD_FOR);
+                let others = self.words.iter().filter(|(d, (link, _))| *d != device && *link == link_of(by)).count();
                 if others >= WORDS_MAX {
                     return Ok(Answer::Refused);
                 }
-                self.words.insert(*device, link_of(by));
+                self.words.insert(*device, (link_of(by), Instant::now()));
                 drive.put(&folder(&self.doc, &format!("h/{}", note_name(device))), bytes)?;
                 return Ok(Answer::Done);
             }
@@ -354,6 +358,8 @@ pub type Ask = std::sync::Arc<dyn Fn(&Question, u64) -> Result<Answer> + Send + 
 
 /// So many things of each kind are asked for at once when a document is opened.
 const EARLY: u64 = 6;
+/// The most bytes of an entry of the lists or of a key that is taken along.
+const EARLY_MAX: u64 = 1 << 20;
 /// How long an answer that came early counts.
 const EARLY_FOR: Duration = Duration::from_secs(2);
 
@@ -398,8 +404,9 @@ impl FarFolder {
             let mut all: Vec<Question> = few(0).map(Question::People).chain(few(0).map(Question::Chain)).collect();
             all.extend((1..=3).flat_map(|n| [Question::Key(n), Question::LinkKey(n)]));
             all.extend(few(1).map(Question::Line));
+            let most = |q: &Question| if matches!(q, Question::Line(_)) { LINE_FILE_MAX } else { EARLY_MAX };
             let answers = std::thread::scope(|scope| {
-                let all: Vec<_> = all.iter().map(|q| scope.spawn(|| self.all("early", q, crate::documents::SNAPSHOT_MAX))).collect();
+                let all: Vec<_> = all.iter().map(|q| scope.spawn(move || self.all("early", q, most(q)))).collect();
                 all.into_iter().map(|t| t.join().ok()).collect::<Vec<_>>()
             });
             let there = all.into_iter().zip(answers).filter_map(|(question, answer)| match answer {

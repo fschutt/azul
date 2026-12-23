@@ -8,9 +8,8 @@ use azlin_together_ui::program::{Program, WithOthers};
 
 use crate::{editor, jobs, model::{self, Note}, AppState};
 
-/// A page that is not in the window has no editor: one is made of its text for a moment, always with this number, so that nobody
-/// takes it for a change of the person.
-const NOT_SHOWN: u64 = 1 << 60;
+/// A page that others write in is saved so long after the first change, while they go on: a pause may not come.
+const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
 
 impl Program for AppState {
     const NAME: &'static str = "AzNotes";
@@ -36,10 +35,11 @@ impl Program for AppState {
         if self.open.as_deref() == Some(id) {
             return Some(f(&mut self.editor));
         }
+        // A page that is not in the window has no editor: one is made of its text for a moment.
         let mut state = editor::state_for(&doc);
-        state.revision = NOT_SHOWN;
+        let before = state.revision;
         let out = f(&mut state);
-        if let Some(note) = self.library.get_mut(id).filter(|_| state.revision != NOT_SHOWN) {
+        if let Some(note) = self.library.get_mut(id).filter(|_| state.revision != before) {
             note.doc = state.doc;
         }
         Some(out)
@@ -56,7 +56,7 @@ impl Program for AppState {
             note.touch(azul_storage::time::now_unix());
             note.adopt_text();
         }
-        self.last_edit = Some(std::time::Instant::now());
+        let _ = self.last_edit.get_or_insert_with(|| std::time::Instant::now() + SAVED_WITHIN);
     }
 
     fn show(&mut self, id: &str, info: &mut CallbackInfo, app: &RefAny) -> bool {

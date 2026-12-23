@@ -106,6 +106,21 @@ impl WithOthers {
         matches!(live.says(), Says::ReadOnly | Says::Opening) || (!live.may_write() && live.says() != Says::Over)
     }
 
+    /// The program is about to write its file of `id` with this Markdown. To be said each time: a file with another text was changed by
+    /// somebody else.
+    pub fn saving(&self, id: &str, markdown: &str) {
+        if let Some(live) = self.of(id) {
+            live.saving(markdown);
+        }
+    }
+
+    /// The program found `file` in the place of its own file of `id`, which is open with others: the text to show then. `None`: the one it
+    /// shows, because nobody changed anything.
+    #[must_use]
+    pub fn with_file(&self, id: &str, file: &RichTextDoc) -> Option<RichTextDoc> {
+        self.of(id).map_or_else(|| Some(file.clone()), |live| live.with_file(file))
+    }
+
     /// The sentence for the status bar: the state of `id`, else who has it open.
     #[must_use]
     pub fn status(&self, id: &str) -> Option<String> {
@@ -292,6 +307,7 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
     // Nobody sits in front of a run without a window: a script reads what it needs, and takes the network away.
     let script = std::env::var("AZ_BACKEND").is_ok_and(|b| b == "headless");
     let off = script.then(|| std::env::var("AZSHARE_OFFLINE_FILE").ok()).flatten().is_some_and(|file| PathBuf::from(file).exists());
+    let text_file = script.then(|| std::env::var("AZSHARE_TEXT_FILE").ok()).flatten();
     for (id, right) in std::mem::take(&mut app.with_others_mut().wants) {
         match app.with_others_mut().of_mut(&id) {
             Some(live) => live.want_link(right),
@@ -309,11 +325,18 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
             app.with_others_mut().told = now;
             tell(&live, now);
         }
-        // (A document that is not open any more is open to nobody.)
-        let Some(looked) = looked else { continue };
+        // (A document that is not open any more is open to nobody, until it is shown again.)
+        let Some(looked) = looked else {
+            app.with_others_mut().followed.clear();
+            continue;
+        };
         app.with_others_mut().live.push((id.clone(), live));
         if looked.changed {
             app.changed(&id);
+        }
+        if let (Some(file), Some(doc)) = (text_file.as_ref().filter(|_| shown.as_ref() == Some(&id)), app.text(&id)) {
+            let new = format!("{file}.new");
+            let _ = std::fs::write(&new, doc.plain_text().as_str()).and_then(|()| std::fs::rename(&new, file));
         }
         if let Some(link) = link {
             info.callback_info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(&link, false));

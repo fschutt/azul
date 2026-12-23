@@ -446,6 +446,15 @@ fn parts(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     rest.split_at_checked(u32::from_le_bytes(*len) as usize)
 }
 
+/// What a file of keys is.
+enum KeyFile {
+    /// No key, or one of somebody who may make none.
+    None,
+    Key(Box<KeyBody>),
+    /// It names a state that is not there; the hash of the file.
+    Ahead(Missing, String),
+}
+
 /// What an entry `never` names when it is about the key a line says it is sealed under, and not about its state.
 fn about_its_key(bytes: &[u8]) -> Vec<u8> {
     [bytes, b"\0its key"].concat()
@@ -683,7 +692,7 @@ impl Document {
         self.read_keys()?;
         if self.key_due() && matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit) {
             self.end_dated_links()?;
-            self.make_key()?;
+            self.make_key(false)?;
         }
         if matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit) {
             self.box_missing()?;
@@ -772,7 +781,7 @@ impl Document {
         let word = right.word().ok_or_else(|| invalid("a link does not manage a document"))?;
         self.refresh()?;
         if self.keys.is_empty() {
-            self.make_key()?;
+            self.make_key(false)?;
         }
         let secret = Zeroizing::new(random::<32>()?);
         let keys = SecretKeys::of_secret(&secret)?;
@@ -883,15 +892,30 @@ impl Document {
 
     /// Reads the keys that came since the newest one here. A file that is no key, or one of somebody who may make
     /// none, is passed over: it has a number and says nothing.
+    ///
+    /// One that names a state that is not there is neither: it could be there tomorrow. The keys end before it until somebody
+    /// who shares here has said that this state never was, as with the lines ([`Document::judge`]).
     fn read_keys(&mut self) -> Result<()> {
         let mut found: Vec<KeyBody> = Vec::new();
         let files_before = self.key_files;
         let mut before = self.key_state;
+        let mut settled = 0;
         while let Some(bytes) = read_or_big(self.drive.as_ref(), &self.at(&format!("k/{:08}.json", self.key_files + 1)), KEY_LIMIT)? {
             let number = self.key_files + 1;
-            if let Some(body) = bytes.ok().and_then(|bytes| self.signed_key(number, &bytes, before).transpose()).transpose()? {
-                before = body.state;
-                found.push(body);
+            match bytes.map_or(Ok(KeyFile::None), |bytes| self.signed_key(number, &bytes, before))? {
+                KeyFile::None => {}
+                KeyFile::Key(body) => {
+                    before = body.state;
+                    found.push(*body);
+                }
+                KeyFile::Ahead(missing, file) => {
+                    settled += 1;
+                    if settled > 4 || !matches!(self.me, Me::Member(..)) || self.my_right() < Some(Right::Edit) {
+                        break;
+                    }
+                    self.say_never(missing, vec![file])?;
+                    continue;
+                }
             }
             self.key_files = number;
         }
@@ -932,20 +956,52 @@ impl Document {
     }
 
     /// The key in `bytes`, if somebody made it who may, in a state that is not before `since`.
-    fn signed_key(&mut self, number: u32, bytes: &[u8], since: State) -> Result<Option<KeyBody>> {
-        let Some((raw, sig)) = parts(bytes) else { return Ok(None) };
-        let Ok(body) = serde_json::from_slice::<KeyBody>(raw) else { return Ok(None) };
+    fn signed_key(&mut self, number: u32, bytes: &[u8], since: State) -> Result<KeyFile> {
+        let Some((raw, sig)) = parts(bytes) else { return Ok(KeyFile::None) };
+        let Ok(body) = serde_json::from_slice::<KeyBody>(raw) else { return Ok(KeyFile::None) };
         if body.v != 1 || body.space != hex(self.space.as_bytes()) || body.doc != hex(&self.folder) || body.number != number {
-            return Ok(None);
+            return Ok(KeyFile::None);
         }
         let state = body.state;
-        self.reach(state)?;
+        let Writer::Device(device) = body.by else { return Ok(KeyFile::None) };
+        // (As with a line: the signature first, and nobody waits for what anybody can write.)
+        let is_known = |doc: &Document| doc.people.devices.contains_key(&DeviceId::from_bytes(device));
+        if is_known(self) && !self.verify(&body.by, KEY_DOMAIN, raw, sig) {
+            return Ok(KeyFile::None);
+        }
+        if self.is_ahead(state) {
+            self.reach(state)?;
+        }
+        if self.people.never_was(bytes, state.people) || self.chain.never_was(bytes, state.chain) {
+            return Ok(KeyFile::None);
+        }
+        if self.is_ahead(state) {
+            return Ok(KeyFile::Ahead(self.missing(state), crate::places::file_hash(bytes)));
+        }
         if state.people < since.people || state.chain < since.chain {
-            return Ok(None);
+            return Ok(KeyFile::None);
         }
         let known = self.ends(state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
-        let may = matches!(body.by, Writer::Device(_)) && self.right_of(&body.by, state) >= Some(Right::Edit);
-        Ok((known && may && self.verify(&body.by, KEY_DOMAIN, raw, sig)).then_some(body))
+        let may = self.right_of(&body.by, state) >= Some(Right::Edit);
+        Ok(if known && may && self.verify(&body.by, KEY_DOMAIN, raw, sig) { KeyFile::Key(Box::new(body)) } else { KeyFile::None })
+    }
+
+    /// Which of the two logs does not reach `state`.
+    fn missing(&self, state: State) -> Missing {
+        if state.people > self.people.next { Missing::People } else { Missing::Chain }
+    }
+
+    /// Says for everybody that what these files name never was.
+    fn say_never(&mut self, missing: Missing, files: Vec<String>) -> Result<()> {
+        let Me::Member(svc, _) = &self.me else { return Err(denied("a guest settles nothing")) };
+        let svc = Arc::clone(svc);
+        if missing == Missing::People {
+            svc.append(&PeopleOp::Never { files }, None)?;
+        } else {
+            self.append(&ChainOp::Never { files })?;
+        }
+        self.people.refresh(self.drive.as_ref())?;
+        self.chain.refresh(self.drive.as_ref(), &mut self.people).map(|_| ())
     }
 
     /// The keys of the space, read again: it gets a new one when somebody goes.
@@ -984,8 +1040,9 @@ impl Document {
         }
     }
 
-    /// Makes the next key, for the members as they are now and the links that stand, if one is due.
-    fn make_key(&mut self) -> Result<()> {
+    /// Makes the next key, for the members as they are now and the links that stand, if one is due or `anyway`.
+    fn make_key(&mut self, anyway: bool) -> Result<()> {
+        let files_before = self.key_files;
         for _ in 0..8 {
             let Me::Member(svc, _) = &self.me else { return Err(denied("the document waits for a member to give it a new key")) };
             let svc = Arc::clone(svc);
@@ -999,7 +1056,7 @@ impl Document {
             self.people.refresh(self.drive.as_ref())?;
             self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
             self.read_keys()?;
-            if !self.key_due() {
+            if !self.key_due() && (!anyway || self.key_files > files_before) {
                 // Another device has made it meanwhile.
                 return Ok(());
             }
@@ -1050,7 +1107,7 @@ impl Document {
             }
             // Another device was first. Its key does as well, if nobody went since.
             self.read_keys()?;
-            if !self.key_due() {
+            if !self.key_due() && (!anyway || self.key_files > files_before) {
                 return Ok(());
             }
         }
@@ -1095,7 +1152,7 @@ impl Document {
             return over(line);
         }
         if self.is_ahead(state) {
-            return Ok(Judged::Ahead(if state.people > self.people.next { Missing::People } else { Missing::Chain }));
+            return Ok(Judged::Ahead(self.missing(state)));
         }
         if !is_known(self) || !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
             return over(line);
@@ -1132,11 +1189,13 @@ impl Document {
     fn settle(&mut self, number: u64, missing: Missing) -> Result<()> {
         // (No refusal: this device is as welcome as before.)
         let waits = || conflict("the document (it waits for a member: a line in it names what is not there)");
-        let Me::Member(svc, _) = &self.me else { return Err(waits()) };
-        if self.my_right() < Some(Right::Edit) {
+        if !matches!(self.me, Me::Member(..)) || self.my_right() < Some(Right::Edit) {
             return Err(waits());
         }
-        let svc = Arc::clone(svc);
+        if missing == Missing::Key {
+            // The next key is made now: then nobody makes one with that number while the word about it is on its way.
+            self.make_key(true)?;
+        }
         let mut files = Vec::new();
         while files.len() < LOOKED_AT_MAX {
             let at = self.line_at(number + files.len() as u64);
@@ -1148,13 +1207,7 @@ impl Document {
             }
             files.push(crate::places::file_hash(&bytes));
         }
-        if missing == Missing::People {
-            svc.append(&PeopleOp::Never { files }, None)?;
-        } else {
-            self.append(&ChainOp::Never { files })?;
-        }
-        self.people.refresh(self.drive.as_ref())?;
-        self.chain.refresh(self.drive.as_ref(), &mut self.people).map(|_| ())
+        self.say_never(missing, files)
     }
 
     /// [`Document::judge`], and what cannot be judged yet is settled if this device may.
@@ -1246,16 +1299,31 @@ impl Document {
     /// The line `number` is not there. If one lies behind it the log has a hole, and whoever wrote into it would be
     /// heard by some and not by others.
     fn check_end(&self, number: u64) -> Result<()> {
-        let there = |n: u64| match self.drive.head(&self.line_at(n)) {
-            Ok(_) => Ok(true),
-            Err(DriveError::NotFound { .. }) => Ok(false),
-            Err(e) => Err(e),
-        };
-        // (Two lines may have come since: then the first of them is there now.)
-        if there(number + 1)? && !there(number)? {
-            return Err(corrupt("a document", format!("its line {number} is missing, and there are later ones")));
+        let behind = read_or_big(self.drive.as_ref(), &self.line_at(number + 1), LINE_LIMIT)?;
+        self.check_hole(number, behind.into_iter().map(|bytes| (number + 1, bytes)))
+    }
+
+    /// The same for files that were read behind it. (Only a line that somebody signed who may write is one: anybody
+    /// who can store a file could else end the document for all.)
+    fn check_hole(&self, number: u64, behind: impl Iterator<Item = (u64, std::result::Result<Vec<u8>, ()>)>) -> Result<()> {
+        let mut signed = behind.filter(|(at, bytes)| bytes.as_ref().is_ok_and(|bytes| self.is_signed_line(*at, bytes)));
+        if signed.next().is_none() {
+            return Ok(());
         }
-        Ok(())
+        match self.drive.head(&self.line_at(number)) {
+            // (Two lines came since: the first of them is there now.)
+            Ok(_) => Ok(()),
+            Err(DriveError::NotFound { .. }) => Err(corrupt("a document", format!("its line {number} is missing, and there are later ones"))),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether somebody who may write here signed these bytes as the line `number`.
+    fn is_signed_line(&self, number: u64, bytes: &[u8]) -> bool {
+        let Some((raw, sig)) = parts(bytes) else { return false };
+        let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { return false };
+        let ours = body.v == 1 && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
+        ours && self.right_now(&body.by) >= Some(Right::Comment) && self.verify(&body.by, LINE_DOMAIN, raw, sig)
     }
 
     /// The files of the lines from `from` on, until one is missing, `count` at once. A hole among them is an error.
@@ -1270,16 +1338,14 @@ impl Document {
             })
         };
         let mut out = Vec::new();
-        let mut answers = answers.into_iter();
-        for answer in answers.by_ref() {
+        let mut answers = (from..).zip(answers);
+        for (_, answer) in answers.by_ref() {
             match answer? {
                 Some(bytes) => out.push(bytes),
                 None => break,
             }
         }
-        if answers.any(|a| matches!(a, Ok(Some(_)))) {
-            self.check_end(from + out.len() as u64)?;
-        }
+        self.check_hole(from + out.len() as u64, answers.filter_map(|(at, answer)| Some((at, answer.ok()??))))?;
         Ok(out)
     }
 
@@ -1598,6 +1664,15 @@ impl Document {
     /// It is no such link.
     pub fn id_of_link(secret: &str) -> Result<[u8; 16]> {
         Ok(Ticket::read(secret)?.folder)
+    }
+
+    /// The number of a permission link: each link to a document has its own.
+    ///
+    /// # Errors
+    ///
+    /// It is no such link.
+    pub fn number_of_link(secret: &str) -> Result<[u8; 16]> {
+        Ok(Ticket::read(secret)?.link)
     }
 
     /// Every device of the account and what it may do now.

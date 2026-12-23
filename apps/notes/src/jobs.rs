@@ -301,6 +301,7 @@ pub fn save_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
         note.dirty = false;
         return false;
     }
+    state.shared.saving(id, note.doc.to_markdown().as_str());
     let keep_version = version || now.saturating_sub(last) >= every;
     let move_assets = note.moved_from.as_deref().and_then(model::parse_note_key).map(|(old_notebook, id)| {
         (model::assets_prefix(&old_notebook, &id), note.assets_prefix())
@@ -670,6 +671,14 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     }
                     Some(mine) if mine.saved == note.saved && mine.key() == note.key() => {}
                     _ => {
+                        // Others write in it, too: what the file has goes in beside what they did.
+                        let mut note = note;
+                        if let Some(doc) = state.shared.of(&note.id).and_then(|live| live.with_file(&note.doc).or_else(|| live.shown_doc())) {
+                            note.doc = doc;
+                            note.adopt_text();
+                            note.dirty = true;
+                            let _ = state.last_edit.get_or_insert_with(Instant::now);
+                        }
                         if open {
                             state.editor = editor::state_for(&note.doc);
                             azul_appkit::spelling::opened(&state.spelling, info, 0, &state.editor);

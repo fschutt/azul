@@ -301,7 +301,7 @@ fn one_key_is_made_and_a_link_made_at_the_same_moment_gets_it() {
     let mut people = ben.people.clone();
     ben.chain.refresh(w.drive().as_ref(), &mut people).unwrap();
     assert!(ben.key_due());
-    ben.make_key().unwrap();
+    ben.make_key(false).unwrap();
     assert_eq!((ben.newest_key(), anna.newest_key()), (2, 2));
     // A link whose key was sealed for the key before the newest one.
     let link = anna.make_link(Right::Read, 0).unwrap();
@@ -348,6 +348,65 @@ fn a_line_that_names_what_will_be_there_tomorrow_says_nothing_to_anybody() {
     anna.stop_link(&link.id).unwrap();
     assert_eq!(anna.newest_key(), 2);
     assert_eq!((texts(&mut anna)[3].clone(), texts(&mut w.doc(&w.ben))[3].clone()), (None, None));
+}
+
+#[test]
+fn a_key_that_names_what_will_be_there_tomorrow_is_none_for_anybody() {
+    let w = world(Role::Editor);
+    let (mut anna, mut ben) = (w.doc(&w.anna), w.doc(&w.ben));
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    ben.refresh().unwrap();
+    // Ben's program ends the link on a copy of the folder, and makes the key that is due then. Only the key goes to the others.
+    let copy = TempDir::new("space-kit-copy");
+    crate::tests::copy_tree(w.root.path(), copy.path());
+    let mut tomorrow = w.doc(&w.ben);
+    tomorrow.drive = Arc::new(crate::ServiceFolder::new(copy.path()));
+    tomorrow.append(&ChainOp::LinkEnd { link: link.id.clone(), boxes: BTreeMap::new() }).unwrap();
+    let (state, at) = (tomorrow.state(), tomorrow.at("k/00000002.json"));
+    let ends = tomorrow.ends(state).unwrap();
+    let body = KeyBody {
+        v: 1,
+        space: hex(tomorrow.space.as_bytes()),
+        doc: hex(&tomorrow.folder),
+        number: 2,
+        by: tomorrow.me.writer(),
+        state,
+        ends: hex(ends.as_bytes()),
+        key: String::new(),
+        older: String::new(),
+        space_epoch: 1,
+        space_box: String::new(),
+        links: BTreeMap::new(),
+    };
+    w.drive().put(&at, &signed(tomorrow.me.keys(), KEY_DOMAIN, &body).unwrap()).unwrap();
+    // A guest cannot say what it is, and goes on with the key there is.
+    let mut guest = w.guest(&link, 1);
+    assert_eq!((guest.newest_key(), guest.read(1, 9).unwrap().len()), (1, 1));
+    // A member's device settles it. Whoever ends the link then makes a key that all have.
+    anna.refresh().unwrap();
+    anna.stop_link(&link.id).unwrap();
+    assert_eq!(anna.newest_key(), 3);
+    assert_eq!(anna.add(0, b"two").unwrap(), 2);
+    let want = vec![Some("one".to_string()), Some("two".into())];
+    assert_eq!((texts(&mut ben), texts(&mut w.doc(&w.ben))), (want.clone(), want));
+    assert_eq!((ben.newest_key(), w.doc(&w.ben).newest_key()), (3, 3));
+}
+
+#[test]
+fn a_file_behind_the_end_that_nobody_signed_stops_nobody() {
+    let w = world(Role::Viewer);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    // Ben may read, and his program writes into the folder all the same: rubbish, and a line that he signed.
+    let mut ben = w.doc(&w.ben);
+    w.drive().put(&anna.line_at(3), b"rubbish").unwrap();
+    let signed = ben.line_file(4, Hash32::ZERO, b"ben").unwrap();
+    w.drive().put(&anna.line_at(4), &signed).unwrap();
+    assert_eq!(anna.read(1, 9).unwrap().len(), 1);
+    assert_eq!((anna.add(0, b"two").unwrap(), anna.add(0, b"three").unwrap()), (2, 5));
+    let want: Vec<Option<String>> = vec![Some("one".into()), Some("two".into()), None, None, Some("three".into())];
+    assert_eq!((texts(&mut anna), texts(&mut w.doc(&w.ben))), (want.clone(), want));
 }
 
 #[test]

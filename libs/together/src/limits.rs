@@ -33,6 +33,8 @@ pub const EACH_MAX: usize = 3;
 pub const UNKNOWN_KEY_MAX: u32 = 300;
 /// The lists are read again because of such a frame at most so often (ms).
 pub const KEY_LOOK_MS: u64 = 3_000;
+/// Looks at the log and the lists because one connection says that it knows more: at once, and each second.
+pub const LOOKS: (f64, f64) = (20.0, 0.5);
 /// Whoever is so many lines behind is not waited for: what others type names the newer lines, and they see it with the log.
 pub const BEHIND: u64 = 64;
 /// Lines of the log that are read at once.

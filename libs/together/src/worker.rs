@@ -171,7 +171,9 @@ impl Worker {
                 asked.clear();
             }
             // Of its own, who is there comes first: others wait for the answer.
-            let first = waiting.iter().position(|j| matches!(j, Job::Prove { .. } | Job::Check { .. })).unwrap_or(0);
+            // (But for a change of the rights: a link that is to end lets nobody in any more.)
+            let is_urgent = |j: &Job| matches!(j, Job::Prove { .. } | Job::Check { .. });
+            let first = waiting.iter().position(|j| matches!(j, Job::Change(_))).or_else(|| waiting.iter().position(is_urgent)).unwrap_or(0);
             let mut now: Vec<Job> = waiting.remove(first).into_iter().collect();
             for _ in 0..asked.len().min(8) {
                 let next = asked.range((Excluded(turn), Unbounded)).next().or_else(|| asked.iter().next()).map(|(d, _)| *d);

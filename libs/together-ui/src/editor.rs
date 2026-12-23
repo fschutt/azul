@@ -8,7 +8,7 @@ use azul::{
     widgets::{RichPerson, RichTextEditorState},
 };
 
-use crate::doc::{LiveDoc, PersonHere, Taken};
+use crate::doc::{LiveDoc, PersonHere, Says, Taken};
 
 /// What a look did, for the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,13 +96,32 @@ impl LiveDoc {
             self.typed_behind(before, &editor.doc);
         }
         let mut looked = Looked { update: Update::DoNothing, changed: typed, people: false };
-        let is_mine = editor.revision != self.revision || self.unsaid;
+        if said == Says::Over {
+            // The text belongs to the person now: nothing is put into it or taken out.
+            self.part();
+            self.revision = editor.revision;
+            self.no_caret();
+            let _ = self.pump(now);
+            looked.people = std::mem::take(&mut self.is_news);
+            if looked.people && is_shown {
+                editor.show_people(*info, everybody(&[]));
+            }
+            return looked;
+        }
+        // (It is open to them again: what they wrote since goes in with what the others did.)
+        let again = self.meet(&editor.doc);
+        // A page nobody looks at has no number of its own: its text says whether it was changed.
+        let is_other = if is_shown { editor.revision != self.revision } else { self.is_not_shown(&editor.doc) };
+        let is_mine = again.is_none() && (is_other || self.unsaid);
+        if is_mine {
+            self.not_open_yet(&editor.doc);
+        }
         // What this person wrote goes in first, so that the others' document that comes back has it.
         let taken = if is_mine && self.is_open() { self.mine(&editor.doc, now) } else { Taken::Yes };
         let refused = taken == Taken::No;
-        self.unsaid = taken == Taken::Later;
+        self.unsaid = taken == Taken::Later || again.is_some();
         // What could not be taken now stays in the editor, whatever the others write meanwhile.
-        let base = self.unsaid.then(|| self.shown_doc()).flatten();
+        let base = (taken == Taken::Later).then(|| self.shown_doc()).flatten();
         if let (true, Some(before)) = (typed, &before) {
             trace("typed", before, &editor.doc, (editor.caret_block, editor.caret_byte));
         }
@@ -123,6 +142,9 @@ impl LiveDoc {
             self.no_caret();
         }
         let mut news = self.pump(now);
+        if let (Some(again), None) = (again, &news.doc) {
+            news.doc = Some(again);
+        }
         if refused && news.doc.is_none() {
             // They may only read: the document is what the others have.
             news.doc = self.shown_doc();

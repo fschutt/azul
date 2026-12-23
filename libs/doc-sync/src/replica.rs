@@ -249,6 +249,12 @@ impl Replica {
         read(&self.screen, Owner::Root)
     }
 
+    /// The document as the log has it, and as this person has it, when some of their steps are not in the log.
+    #[must_use]
+    pub fn unsent(&self) -> Option<(Node, Node)> {
+        (!self.is_saved()).then(|| (read(&self.settled, Owner::Root), self.read()))
+    }
+
     /// Who this copy writes as.
     #[must_use]
     pub fn me(&self) -> Actor {

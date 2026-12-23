@@ -127,6 +127,8 @@ struct Peer {
     since: u64,
     who: Option<(Writer, Person, Right)>,
     asked: bool,
+    /// How often what it says of newer lines and lists makes this device look at once.
+    looks: Bucket,
     /// Its questions that wait for an answer.
     questions: BTreeSet<u32>,
     /// Those that came while the thread of the folder looks who it is.
@@ -391,6 +393,16 @@ impl Peers for Mouth {
     fn next(&mut self) -> Option<(Person, Vec<u8>)> {
         self.inbox.pop_front()
     }
+}
+
+/// What lies in a device's own copy and never went to the others: the document as they had it, and as this person had it.
+/// `None`: there is no copy, or nothing is left to send.
+#[must_use]
+pub fn unsent(files: &mut dyn Files) -> Option<(Node, Node)> {
+    let (person, roles) = Roles::decode(&files.load(FILE_WHO).ok()??)?;
+    let (state, steps) = JournalSide(files).load().ok()?;
+    let replica = Replica::open(person, 0, state.as_deref(), steps.as_deref(), &roles).ok()?;
+    replica.unsent()
 }
 
 struct JournalSide<'a>(&'a mut dyn Files);
@@ -804,6 +816,7 @@ impl Together {
             since: now,
             who: None,
             asked: false,
+            looks: Bucket::new(limits::LOOKS, now),
             questions: BTreeSet::new(),
             early: Vec::new(),
             unknown: 0,
@@ -1001,11 +1014,12 @@ impl Together {
         // Whoever knows more says so, and this device looks. (What they say is only a reason to look.)
         let state = self.table.state.unwrap_or(State { people: 0, chain: 0 });
         let theirs = moment.state();
-        if theirs.people > state.people || theirs.chain > state.chain {
-            self.window.all = true;
-            self.window.look_at = self.window.look_at.min(now + 300);
-        } else if moment.lines >= self.window.next {
-            self.window.look_at = self.window.look_at.min(now + 300);
+        let knows_lists = theirs.people > state.people || theirs.chain > state.chain;
+        if knows_lists || moment.lines >= self.window.next {
+            // (What somebody makes up is never there: after a while that is looked for now and then.)
+            let at_once = peer.looks.take(1.0, now);
+            self.window.all |= knows_lists && at_once;
+            self.window.look_at = self.window.look_at.min(now + if at_once { 300 } else { limits::KEY_LOOK_MS });
         }
         if !moment.here.is_empty() && self.mouth.inbox.len() < limits::INBOX_MAX {
             self.mouth.inbox.push_back((person, moment.here.clone()));
@@ -1075,7 +1089,7 @@ impl Together {
         };
         let line = session.replica.line();
         let read = self.peers.iter().filter(|p| p.who.is_some() && p.last.count > 0).map(|p| p.last.lines);
-        session.floor = read.filter(|read| read + limits::BEHIND >= line).min();
+        session.floor = read.filter(|read| read.saturating_add(limits::BEHIND) >= line).min();
         let mut links = Links {
             log: &mut LogSide { window: &mut self.window, jobs: &self.jobs },
             rights: &self.roles,
@@ -1214,10 +1228,18 @@ impl Together {
     fn make_room(&mut self, by: Writer) {
         let is_guest = |w: &Writer| matches!(w, Writer::Link { .. });
         let guests = self.peers.iter().filter(|p| p.who.is_some_and(|w| is_guest(&w.0))).count();
-        if guests > limits::PEERS_MAX * 3 / 4 {
-            // The last one who came by a link goes; they come back when there is room.
-            let last = self.peers.iter().rev().find(|p| p.who.is_some_and(|w| is_guest(&w.0))).map(|p| p.handle);
-            if let Some(handle) = last.filter(|_| is_guest(&by)) {
+        if guests > limits::PEERS_MAX * 3 / 4 && is_guest(&by) {
+            // The last one goes who came by the link with the most: so one link leaves room for the others. They come
+            // back when there is some.
+            let link = |p: &Peer| match p.who {
+                Some((Writer::Link { link, .. }, ..)) => Some(link),
+                _ => None,
+            };
+            let mut each: BTreeMap<[u8; 16], usize> = BTreeMap::new();
+            self.peers.iter().filter_map(link).for_each(|l| *each.entry(l).or_default() += 1);
+            let most = each.into_iter().max_by_key(|(_, count)| *count).map(|(l, _)| l);
+            let last = self.peers.iter().rev().find(|p| most.is_some() && link(p) == most).map(|p| p.handle);
+            if let Some(handle) = last {
                 self.put_out(handle);
             }
         }

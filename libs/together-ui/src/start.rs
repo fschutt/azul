@@ -2,7 +2,7 @@
 //! never read on the window's thread.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         mpsc::{channel, Receiver},
         Arc,
@@ -14,9 +14,10 @@ use azul::widgets::RichTextDoc;
 use azul_storage::keyring::KeyringStore;
 
 use crate::{
-    doc::LiveDoc,
+    doc::{Left, LiveDoc},
     home::{device, Home},
     live::{Live, Relay},
+    rich::from_node,
 };
 
 /// How the document is opened.
@@ -53,10 +54,14 @@ impl std::fmt::Debug for Starting {
     }
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The number of the document a link leads to, as text: the same link opens the same document again.
 #[must_use]
 pub fn id_of(invite: &Invite) -> Option<String> {
-    Document::id_of_link(&invite.secret).ok().map(|id| id.iter().map(|b| format!("{b:02x}")).collect())
+    Document::id_of_link(&invite.secret).ok().map(|id| hex(&id))
 }
 
 impl Starting {
@@ -80,13 +85,31 @@ impl Starting {
         let keys = self.keys.try_recv().ok()?;
         let wish = self.wish.take()?;
         Some(keys.and_then(|(key, guest)| {
-            let files = Folder::new(&wish.own.join("own")).map_err(|e| e.to_string())?;
+            // Each link is another person to the others, with steps of their own.
+            let name = match &wish.how {
+                How::Home(_) => String::from("own"),
+                How::Link(invite) => format!("own-{}", hex(&Document::number_of_link(&invite.secret).map_err(|e| e.to_string())?)),
+            };
+            let left = left_by_others(&wish.own, &name);
+            let files = Folder::new(&wish.own.join(&name)).map_err(|e| e.to_string())?;
             let setup = match wish.how {
                 How::Home(home) => home.setup(),
                 How::Link(invite) => Setup::Invited { secret: invite.secret, places: invite.places, guest },
             };
             let live = Live::open(setup, &wish.name, Box::new(files), key, wish.relay)?;
-            Ok(LiveDoc::new(live, wish.doc))
+            LiveDoc::new(live, wish.doc, &wish.own.join("file"), left).map_err(|e| e.to_string())
         }))
     }
+}
+
+/// What this person wrote under earlier links to the document and nobody else has.
+fn left_by_others(folder: &Path, name: &str) -> Option<Left> {
+    let all = std::fs::read_dir(folder).ok()?.filter_map(Result::ok);
+    let mut folders: Vec<PathBuf> =
+        all.filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("own-") && n != name)).map(|e| e.path()).collect();
+    // The newest: a page of today came out of it.
+    folders.sort_by_key(|at| std::fs::metadata(at.join("steps")).and_then(|m| m.modified()).ok());
+    let mut of = |at: &PathBuf| azlin_together::unsent(&mut Folder::new(at).ok()?);
+    let (others, mine) = folders.last().and_then(&mut of)?;
+    Some(Left { others: from_node(&others).doc, mine: from_node(&mine).doc, folders })
 }
