@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use azlin_sdt::starters::MadeWith;
+use azlin_sdt::starters::{MadeWith, STARTERS};
 use azul_storage::{testing::TempDir, HttpReply, LocalDrive};
 
 use super::*;

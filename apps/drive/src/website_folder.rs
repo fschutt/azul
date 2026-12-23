@@ -20,7 +20,7 @@ use azlin_sdt::{
     sitefile,
     treewalk::{walk, WalkLimits, LOOK_WALK},
 };
-use azul::prelude::*;
+use azul::file::FilePath;
 use azul_appkit::{
     azlin_config,
     l10n::{t, t_args, Arg, Phrase, Text},
@@ -28,7 +28,7 @@ use azul_appkit::{
 };
 
 use crate::{
-    actions::{self, page_source, sibling_app, Action},
+    actions::{page_source, sibling_app, Action},
     ui_git, DriveState,
 };
 

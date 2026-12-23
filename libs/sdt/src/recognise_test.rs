@@ -71,7 +71,7 @@ fn each_of_the_27_is_known_by_its_own_files_and_names_its_output_folder() {
     }
     let hono = known(&[("package.json", &needs(&["hono"]))]);
     assert_eq!((hono.framework, hono.output), (Framework::Hono, Output::Unsaid));
-    assert_eq!(rows.len() + 1, azlin_sdt::framework::ROWS.len());
+    assert_eq!(rows.len() + 1, crate::framework::ROWS.len());
 }
 
 #[test]
