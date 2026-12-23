@@ -731,26 +731,26 @@
       "cache_subdir": "compiled/cranelift-opts-unwind644e69365d6edcac-rkyv-v26",
       "engines": {
         "x86_64-unknown-linux-gnu": {
-          "size": 134721400,
-          "sha384": "918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
-          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
-          "store_version": "7.6.0-p83",
-          "built_in_run": "vps3 jobs/FORK eng-row 2026-12-22, fork commit ae60cd11f1, ingest.sh wasmer (sha256 e7e758f5e635)",
-          "regress_run": "vps3 jobs/FORK PINNED-suite5 2026-12-22, on exactly this file: see conformance.json beside the upload"
+          "size": 135495264,
+          "sha384": "eb7d9dec35e8f22b2d05b67159caab81fc338491ca02549210ee84f8232b72db9b86070dfcaf304e74f9698dff56a7cd",
+          "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
+          "store_version": "7.6.0-p104",
+          "built_in_run": "vps2 queue job 654 2026-12-23, fork commit 2df597a468, ingest.sh wasmer (sha256 ee4708a721f1)",
+          "regress_run": "vps1 queue job 497 2026-12-23, on exactly this file: see conformance.json beside the upload"
         },
         "aarch64-unknown-linux-gnu": {
-          "size": 52418920,
-          "sha384": "c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
-          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
-          "store_version": "7.6.0-p83",
-          "untried": "No ARM machine was there for the conformance suite. Tried in qemu 6.2 on 2026-12-22: the same short script as on the Mac (bash, git, pipes, umask, a link out of the folder, a loop that timeout ends), all right. Built with zig on azbuild-vps3 from ae60cd11f1, without N-API: node does not run on it."
+          "size": 52863128,
+          "sha384": "36279b481f7b49bee3fa7187101adec2d572767ef5cdda2ddbedd2f8377d4e6ded2f49c668af96993dbed5e05be66a9e",
+          "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
+          "store_version": "7.6.0-p104",
+          "untried": "No ARM machine was there, and this file was not started anywhere. Built with zig in vps2 queue job 656 2026-12-23 from 2df597a468, without N-API: node does not run on it."
         },
         "aarch64-apple-darwin": {
-          "size": 70667648,
-          "sha384": "35869ff9ab72bf0bc224655e7a1a3ae96f5e80a5c4d3e2b63ddc1ee08d17c631bf36d368abad6045a40c851a2690b0f7",
-          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
-          "store_version": "7.6.0-p83",
-          "untried": "The conformance suite needs Linux and did not run on it. Tried on an Apple-silicon Mac on 2026-12-22: the 199 unit tests of virtual-fs (the 3 of volumes and links among them) and a short script with bash and git (pipes, umask, a link out of the folder, a loop that timeout ends), all right. Built with zig on azbuild-vps3 from ae60cd11f1, without N-API: node does not run on it."
+          "size": 71388624,
+          "sha384": "b0526c42eb2f007bb738be34b9444c51c0f04a3fb5a0dff18b561121921e6eb33cfd49223f3577e075384e93a186f09a",
+          "patch_set": "sha384:f623ef02a329734505f26e49f0765fd3e9ca6d50223c7a306bfe47be37174a00aab6be8f40371f7647103f396d7b4997",
+          "store_version": "7.6.0-p104",
+          "untried": "The conformance suite needs Linux and did not run on it. Tried on an Apple-silicon Mac on 2026-12-23: a short script with bash (umask, a pipe, a subshell, a killed loop) and killed children with 2 to 9 threads, all right. Built with zig in vps2 queue job 657 2026-12-23 from 2df597a468, without N-API: node does not run on it."
         }
       },
       "node_requires": "A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13). On libgcc 12 the first load of the rustc artifact takes 38 s (measured: run 49027030598 on ubuntu-22.04-arm; 0.26 s on libgcc 14, run 49028234346; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The libgcc mechanism is our reading of the source. x86 on libgcc 12: 32 s for the first load of the rustc artifact (measured: run 49400371401 on ubuntu-22.04).",
