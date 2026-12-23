@@ -21,6 +21,11 @@ fn the_report_counts_every_file_and_names_the_ones_to_look_at() {
     assert_eq!(fates.of_file("/a.jpg"), "pictures: smaller; compressed copies: nothing to do for the kind");
     assert_eq!(fates.of_file("/f.jpg"), "pictures: not enough memory");
     assert_eq!(fates.of_file("/not-here"), "");
+    fates.change(Step::Pictures, "/a.jpg", Fate::Left(Why::NoRoom));
+    fates.change(Step::Pictures, "/e.jpg", Fate::Smaller);
+    assert_eq!((fates.all(Step::Pictures), fates.count(Step::Pictures, Fate::Smaller), fates.count(Step::Pictures, Fate::NotUnderstood)), (6, 1, 0));
+    assert_eq!(fates.of_file("/a.jpg"), "pictures: no room in the package; compressed copies: nothing to do for the kind");
+    assert!(fates.report().contains("not understood or failed: /f.jpg\n"), "{}", fates.report());
 }
 
 #[test]
