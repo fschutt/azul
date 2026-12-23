@@ -383,7 +383,7 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     if is_new && hosts.len() > 1 {
         return Err(Failure::usage(format!("package: {from} has no azproxy.json: name one host with --site HOST, and write the others into the azproxy.json that azproxy makes")));
     }
-    if !is_new && parsed.has("site") {
+    if !is_new && parsed.has("site") && (!folder.is_dir() || hosts.len() > 1 || !project::is_unnamed(folder, &limits.sdt)?) {
         return Err(Failure::usage("package: --site goes with a file of an earlier version (azproxy package OLD.sdt NEW.sdt --site HOST) or a folder without azproxy.json; the host of this folder is in its azproxy.json"));
     }
     if folder.is_dir() {
@@ -466,7 +466,7 @@ pub(crate) fn optimize(folder: &Path, words: &str, limits: &SdtLimits, err: &mut
 }
 
 /// Changes the `azproxy.json` of a folder: the new text is written beside it and takes its place in one step. A text that stays as it is is not written.
-fn rewrite(folder: &Path, limits: &SdtLimits, err: &mut dyn Write, change: impl FnOnce(&str) -> azlin_sdt::error::Result<String>) -> Result<(), Failure> {
+pub(crate) fn rewrite(folder: &Path, limits: &SdtLimits, err: &mut dyn Write, change: impl FnOnce(&str) -> azlin_sdt::error::Result<String>) -> Result<(), Failure> {
     let path = folder.join(sitefile::FILE);
     // A folder with the file of before gets its azproxy.json now, as every other run gives it.
     if let Some(text) = sitefile::read(folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?.made {

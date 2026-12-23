@@ -152,3 +152,12 @@ fn a_part_that_is_turned_off_is_written_and_what_else_stands_there_stays() {
     assert!(on.contains("[\"gzip\"]") && !on.contains("texts"), "a list of copies that the person wrote stays: {on}");
     assert!(optimize("{ \"format\": 3,\n  \"page\": [] }", &[], NOW).unwrap_err().detail.starts_with("azproxy.json line 2"));
 }
+
+#[test]
+fn a_site_of_a_template_gets_its_address_and_keeps_the_rest() {
+    let base = "{\n  \"format\": 3,\n  \"site\": { \"name\": \"Garden\", \"hosts\": [\"garden.example.org\"], \"kind\": \"static\" },\n  \"package\": { \"root\": \"dist\" }\n}\n";
+    let text = hosted(base, "www.garden.test", NOW).unwrap();
+    let meta = sitefile::parse(&text, NOW).unwrap().meta;
+    assert_eq!((meta.site.hosts, meta.site.name.as_str(), meta.package.root.as_str()), (vec!["www.garden.test".to_string()], "Garden", "dist"));
+    assert!(hosted("[1]", "www.garden.test", NOW).is_err());
+}
