@@ -59,7 +59,7 @@ fn a_key_is_one_word_of_a_sane_length() {
     assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Typed(key))) if key.expose() == SAMPLE_CF_TOKEN));
     for empty in ["", "   "] {
         paste(&mut ws, CASE_CONNECT, empty);
-        assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Saved))), "the saved token is taken");
+        assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Saved(_)))), "the saved token is taken");
     }
 }
 
@@ -372,7 +372,7 @@ fn nothing_of_the_old_company_stays_on_the_card_when_another_one_keeps_the_names
     company_changed(&mut ws, CASE_NO_TEMPLATE);
     assert_eq!(ws.drafts.cf_token.text(), SAMPLE_CF_TOKEN);
     // an answer of Gandi that was still on its way
-    let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), key: KeyFrom::Saved, result: Ok(Works::At(ProviderId::Gandi)) };
+    let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), key: KeyFrom::Saved(ws.saved_tokens), result: Ok(Works::At(ProviderId::Gandi)) };
     ws_jobs::apply(&mut ws, late);
     assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Idle);
 }
@@ -420,4 +420,33 @@ fn after_a_write_another_key_is_checked_first() {
     let end = ws_jobs::WsResult::CfWritten { domain: CASE_CONNECT.to_string(), company: Company::Cloudflare, result: Ok(*report) };
     ws_jobs::apply(&mut ws, end);
     assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+}
+
+/// The card stands on the saved token, and that one is taken away or replaced: from "Advanced" of this domain or of another one, also while
+/// a check of the old one runs.
+#[test]
+fn a_changed_keychain_is_checked_again_before_anything_is_written() {
+    let entry = azworkspace_core::connect::zone_token_entry(CASE_CONNECT);
+    let mut ws = window();
+    ws.services.keyring.set(&entry, SAMPLE_CF_TOKEN).expect("the keyring of the sample");
+    let write = Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false };
+    let answers = [
+        crate::ws_zone::Answer::Removed(Ok(())),
+        crate::ws_zone::Answer::Removed(Err(Words::new("azworkspace-zone-keychain"))),
+        crate::ws_zone::Answer::Kept(Err(Words::new("azworkspace-zone-keychain"))),
+    ];
+    for answer in answers {
+        press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+        assert!(ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+        let mut running = reduce(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+        // the part was closed by then: its flow is another one
+        let closed = ws.zone_ui.flow.wrapping_add(1);
+        let _next = crate::ws_host_zone::apply(&mut ws, closed, answer);
+        assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write));
+        assert!(reduce(&mut ws, write.clone()).is_empty());
+        let Some(Effect::Job(job)) = running.pop() else { panic!("the check is a job") };
+        let late = ws_jobs::run(*job, &Limits::default());
+        ws_jobs::apply(&mut ws, late);
+        assert!(!ws.domain_view_of(CASE_CONNECT).is_some_and(may_write), "a check of the token that was there before");
+    }
 }

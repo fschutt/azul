@@ -14,7 +14,7 @@ use azul_storage::transport::Method;
 use serde_json::{json, Value};
 
 use crate::{
-    cloudflare::{record_of, safe_id, txt_text, CfRecord, Cloudflare, Fault, Written},
+    cloudflare::{record_of, safe_id, txt_text, CfRecord, Cloudflare, Fault, TxtForm},
     words::{Outcome, Words},
 };
 
@@ -225,10 +225,10 @@ fn host_value(typed: &str) -> Result<String, DraftFault> {
 
 /// The text that somebody typed, or pasted as it stands in a zone file.
 fn text_typed(typed: &str) -> Result<String, DraftFault> {
-    match Written::of(typed) {
-        Written::Plain => Ok(typed.trim().to_string()),
-        Written::Strings(text) => Ok(text),
-        Written::Unreadable => Err(DraftFault::TextUnreadable),
+    match TxtForm::of(typed) {
+        TxtForm::Plain => Ok(typed.trim().to_string()),
+        TxtForm::Strings(text) => Ok(text),
+        TxtForm::Unreadable => Err(DraftFault::TextUnreadable),
     }
 }
 
@@ -251,7 +251,7 @@ impl RecordDraft {
     pub fn read_change(&self, zone: &str, shown: &ZoneRecord) -> Result<NewRecord, DraftFault> {
         let before = shown.value();
         // quotes that the text has are its own, but not the ones of a value that cannot be read and is shown as it stands
-        let own_quotes = before.starts_with('"') && Written::of(&shown.record.content) != Written::Unreadable;
+        let own_quotes = before.starts_with('"') && TxtForm::of(&shown.record.content) != TxtForm::Unreadable;
         self.read_with(zone, |typed| {
             if typed == before {
                 Ok(before.clone())

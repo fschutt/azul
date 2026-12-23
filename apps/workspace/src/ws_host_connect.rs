@@ -88,6 +88,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: ConnectAct, out: &mut Vec<Effect>) {
 /// Puts an answer into the window and starts the next step. Nothing follows the answer of a flow that was closed or started again: only
 /// what was not done is told, and what a page card asked for is kept.
 pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
+    if answer.touched_keychain() {
+        crate::ws_cloudflare::saved_tokens_changed(ws);
+    }
     if flow != ws.connect_ui.flow {
         match answer {
             Answer::Looked { page, result: Ok(kinds) } => {

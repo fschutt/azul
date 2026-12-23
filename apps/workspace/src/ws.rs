@@ -917,6 +917,8 @@ pub(crate) struct Ws {
     pub(crate) connect_ui: crate::ws_connect::ConnectUi,
     /// "Advanced" of the domain that is open: the token and the records of its zone.
     pub(crate) zone_ui: crate::ws_zone::ZoneUi,
+    /// Moves when a token in the keychain is saved or removed.
+    pub(crate) saved_tokens: crate::ws_cloudflare::SavedTokens,
     /// The requests of the people who send a page.
     pub(crate) requests_ui: crate::ws_requests::RequestsUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
@@ -1227,6 +1229,7 @@ impl Ws {
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
             connect_ui: crate::ws_connect::ConnectUi::default(),
             zone_ui: crate::ws_zone::ZoneUi::default(),
+            saved_tokens: crate::ws_cloudflare::SavedTokens::default(),
             requests_ui: crate::ws_requests::RequestsUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),

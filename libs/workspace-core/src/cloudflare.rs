@@ -624,7 +624,7 @@ pub(crate) fn label_of(record: &Expected) -> String {
 
 /// A text read as the value of a TXT record in a zone file.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Written {
+pub(crate) enum TxtForm {
     /// It is not strings in quotes from end to end: it is the text itself.
     Plain,
     /// Strings in quotes with only space between them: their text.
@@ -633,13 +633,13 @@ pub(crate) enum Written {
     Unreadable,
 }
 
-impl Written {
+impl TxtForm {
     /// Reads `text`. A backslash makes the next character part of the text, or names one byte of it with three digits (`\195\188` is one
     /// letter).
-    pub(crate) fn of(text: &str) -> Written {
+    pub(crate) fn of(text: &str) -> TxtForm {
         let mut rest = text.trim().as_bytes();
         if rest.first() != Some(&b'"') {
-            return Written::Plain;
+            return TxtForm::Plain;
         }
         let (mut out, mut inside, mut broken) = (Vec::new(), false, false);
         while let Some((&byte, after)) = rest.split_first() {
@@ -649,7 +649,7 @@ impl Written {
                 (b'\\', true) => {
                     let digits = after.iter().take(3).take_while(|b| b.is_ascii_digit()).count();
                     // a backslash at the very end: the last string is not closed
-                    let Some((&next, after_next)) = after.split_first() else { return Written::Plain };
+                    let Some((&next, after_next)) = after.split_first() else { return TxtForm::Plain };
                     if digits == 0 {
                         out.push(next);
                         rest = after_next;
@@ -665,13 +665,13 @@ impl Written {
                 }
                 (b, true) => out.push(b),
                 (b, false) if b.is_ascii_whitespace() => {}
-                (_, false) => return Written::Plain,
+                (_, false) => return TxtForm::Plain,
             }
         }
         match (inside, broken, String::from_utf8(out)) {
-            (true, _, _) => Written::Plain,
-            (false, false, Ok(text)) => Written::Strings(text),
-            (false, _, _) => Written::Unreadable,
+            (true, _, _) => TxtForm::Plain,
+            (false, false, Ok(text)) => TxtForm::Strings(text),
+            (false, _, _) => TxtForm::Unreadable,
         }
     }
 }
@@ -682,9 +682,9 @@ impl Written {
 /// of it is lost.
 #[must_use]
 pub fn txt_text(content: &str) -> String {
-    match Written::of(content) {
-        Written::Strings(text) => text,
-        Written::Plain | Written::Unreadable => content.trim().to_string(),
+    match TxtForm::of(content) {
+        TxtForm::Strings(text) => text,
+        TxtForm::Plain | TxtForm::Unreadable => content.trim().to_string(),
     }
 }
 

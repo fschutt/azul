@@ -43,6 +43,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: ZoneAct, out: &mut Vec<Effect>) {
 
 /// Puts an answer into the window. The answer of a part that was closed goes nowhere: only what was not done is told.
 pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
+    if answer.touched_keychain() {
+        crate::ws_cloudflare::saved_tokens_changed(ws);
+    }
     if flow != ws.zone_ui.flow {
         if let Some(words) = answer.not_done() {
             ws.tell_apart(words);
