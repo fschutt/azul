@@ -707,19 +707,19 @@
       "cache_subdir": "compiled/cranelift-opts-unwinde8f320b8fedeeff4-rkyv-v26",
       "engines": {
         "x86_64-unknown-linux-gnu": {
-          "size": 134721400,
-          "sha384": "918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
-          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
-          "store_version": "7.6.0-p83",
-          "built_in_run": "vps3 jobs/FORK eng-row 2026-12-22, fork commit ae60cd11f1, ingest.sh wasmer (sha256 e7e758f5e635)",
-          "regress_run": "vps3 jobs/FORK PINNED-suite5 2026-12-22, on exactly this file: see conformance.json beside the upload"
+          "size": 135431608,
+          "sha384": "bdc9033ae6846630f8bd187863c7ee6fab93cdb56c71efde2a21980d3784900d775acecdb8fbf0c2c884a80cc485ef55",
+          "patch_set": "sha384:1d9a287703324fbfa271f0b13b564140292e828ed2ec63285c2cc47f2256504d9c1961a05c1b72521f8eff7f6b0fb2ce",
+          "store_version": "7.6.0-p100",
+          "built_in_run": "vps2 queue job 291 2026-12-23, fork commit b376e8aad0, ingest.sh wasmer (sha256 147ae1f2682d)",
+          "regress_run": "vps1 queue jobs 266 and 315 2026-12-23, on exactly this file: see conformance.json beside the upload"
         },
         "aarch64-unknown-linux-gnu": {
-          "size": 52418920,
-          "sha384": "c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
-          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
-          "store_version": "7.6.0-p83",
-          "untried": "No ARM machine was there for the conformance suite. Tried in qemu 6.2 on 2026-12-22: the same short script as on the Mac (bash, git, pipes, umask, a link out of the folder, a loop that timeout ends), all right. Built with zig on azbuild-vps3 from ae60cd11f1, without N-API: node does not run on it."
+          "size": 52848152,
+          "sha384": "48de1366bbcf74048e05a3284b97571ac45e2d8f3ab1895f42a95e24e9c4b5978f2ea60253a677e7f75185adfbc4275e",
+          "patch_set": "sha384:1d9a287703324fbfa271f0b13b564140292e828ed2ec63285c2cc47f2256504d9c1961a05c1b72521f8eff7f6b0fb2ce",
+          "store_version": "7.6.0-p100",
+          "untried": "No ARM machine was there, and this file was not started anywhere. Built with zig in vps2 queue job 292 2026-12-23 from b376e8aad0, without N-API: node does not run on it."
         },
         "aarch64-apple-darwin": {
           "size": 70667648,
