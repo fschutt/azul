@@ -6,12 +6,16 @@
 //!
 //! [`Seen`] is what somebody knew at one moment: the last number of each server without a gap before it. What is made from a database carries
 //! the `Seen` from before its first question, and [`Numbers::since`] says from which number on a change makes it old.
+//!
+//! A server speaks for itself alone. A [`Word`] does not say whose it is: that is the server that proved itself on the link over which it came
+//! ([`crate::link::Link::peer`]). And what is remembered has an end, for each server and in all; what is over it is counted ([`Numbers::over`]).
 
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt::Write as _,
-    sync::Arc,
 };
+
+use crate::Id;
 
 /// The own changes that are kept for a server that missed some, and the most of one word.
 const MOST_KEPT: usize = 4_096;
@@ -20,19 +24,20 @@ pub const MOST_LINES: usize = 1_024;
 pub const MOST_LINE_BYTES: usize = 32 * 1024;
 /// The pieces behind a gap that are held for one server. One more is not taken: it is asked for with the gap.
 const MOST_PIECES: usize = 64;
+/// The other servers that are remembered, also the ones that left the network. When there are more in one run of the program, everything counts as old.
+pub const MOST_OTHERS: usize = 256;
 
 /// One change of one server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Number {
-    pub origin: Arc<str>,
+    pub origin: Id,
     pub boot: u64,
     pub number: u64,
 }
 
-/// Changes of `origin` in a row, the first one with the number `first`.
+/// Changes of one server in a row, the first one with the number `first`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
-    pub origin: Arc<str>,
     pub boot: u64,
     pub first: u64,
     pub lines: Vec<String>,
@@ -50,11 +55,12 @@ impl Word {
         (self.first > 0).then(|| self.first.checked_add(more)).flatten()
     }
 
-    /// `changed ORIGIN BOOT FIRST LAST`, then a line for each number.
+    /// `numbered BOOT FIRST LAST`, then a line for each number.
     #[must_use]
     pub fn text(&self) -> String {
-        let mut out = format!("changed {} {} {} {}\n", self.origin, self.boot, self.first, self.last().unwrap_or(0));
+        let mut out = format!("numbered {} {} {}\n", self.boot, self.first, self.last().unwrap_or(0));
         self.lines.iter().for_each(|line| {
+            // drop: nothing fails that writes to a String
             let _ = writeln!(out, "{line}");
         });
         out
@@ -64,15 +70,14 @@ impl Word {
     #[must_use]
     pub fn parse(text: &str) -> Option<Word> {
         let mut lines = text.strip_suffix('\n')?.split('\n');
-        let mut head = lines.next()?.strip_prefix("changed ")?.split(' ');
-        let origin = head.next().filter(|origin| !origin.is_empty())?;
+        let mut head = lines.next()?.strip_prefix("numbered ")?.split(' ');
         let mut number = || head.next()?.parse::<u64>().ok();
         let (boot, first, last) = (number()?, number()?, number()?);
         if head.next().is_some() {
             return None;
         }
         let lines: Vec<String> = lines.take(MOST_LINES + 1).map(str::to_string).collect();
-        let word = Word { origin: Arc::from(origin), boot, first, lines };
+        let word = Word { boot, first, lines };
         (word.lines.len() <= MOST_LINES && word.last() == Some(last) && word.lines.iter().all(|line| fits(line))).then_some(word)
     }
 }
@@ -80,7 +85,7 @@ impl Word {
 /// Numbers of a server that are missing here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gap {
-    pub origin: Arc<str>,
+    pub origin: Id,
     pub boot: u64,
     pub first: u64,
     pub last: u64,
@@ -88,13 +93,31 @@ pub struct Gap {
 
 /// What was known at one moment: for each server its start and its last number without a gap before it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Seen(BTreeMap<Arc<str>, (u64, u64)>);
+pub struct Seen(BTreeMap<Id, (u64, u64)>);
+
+impl Seen {
+    /// `SERVER BOOT NUMBER` for each server, in one line.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.0.iter().map(|(origin, (boot, number))| format!("{origin} {boot} {number}")).collect::<Vec<_>>().join(" ")
+    }
+
+    /// `None` for a text that is none.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Seen> {
+        let words: Vec<&str> = text.split(' ').take(3 * (MOST_OTHERS + 1) + 1).collect();
+        if words.len() % 3 != 0 || words.len() > 3 * (MOST_OTHERS + 1) {
+            return None;
+        }
+        words.chunks_exact(3).map(|words| Some((Id::parse(words.first()?)?, (words.get(1)?.parse().ok()?, words.get(2)?.parse().ok()?)))).collect::<Option<_>>().map(Seen)
+    }
+}
 
 /// What the changes since a [`Seen`] can say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Since {
     /// For each server: a change counts when its number is above this one.
-    After(Vec<(Arc<str>, u64)>),
+    After(Vec<(Id, u64)>),
     /// A change was missed for good, or a server was started again: everything of that time is old.
     Lost,
 }
@@ -154,6 +177,30 @@ pub enum Turn {
     Again,
 }
 
+/// Why something that a server said about its changes was not taken.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotHeard {
+    /// It is the one with the id of this server.
+    Own,
+    /// It has no lines, or numbers that cannot be.
+    NoNumbers,
+    /// [`MOST_OTHERS`] are remembered already.
+    ManyServers,
+}
+
+impl std::fmt::Display for NotHeard {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotHeard::Own => out.write_str("this server hears nothing from itself"),
+            NotHeard::NoNumbers => out.write_str("the changes have no numbers"),
+            NotHeard::ManyServers => write!(out, "changes of more than {MOST_OTHERS} servers"),
+        }
+    }
+}
+
+impl std::error::Error for NotHeard {}
+
 /// Why changes get no number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoWord {
@@ -192,21 +239,24 @@ pub enum Missed {
 /// The numbers of this server and of all others.
 #[derive(Debug)]
 pub struct Numbers {
-    own: Arc<str>,
+    own: Id,
     boot: u64,
     last: u64,
     kept: VecDeque<String>,
-    others: BTreeMap<Arc<str>, Other>,
+    others: BTreeMap<Id, Other>,
+    over: u64,
+    /// The changes of some server are not known here.
+    is_deaf: bool,
 }
 
 impl Numbers {
     #[must_use]
-    pub fn new(own: &str, boot: u64) -> Numbers {
-        Numbers { own: Arc::from(own), boot, last: 0, kept: VecDeque::new(), others: BTreeMap::new() }
+    pub fn new(own: &Id, boot: u64) -> Numbers {
+        Numbers { own: *own, boot, last: 0, kept: VecDeque::new(), others: BTreeMap::new(), over: 0, is_deaf: false }
     }
 
     #[must_use]
-    pub fn own(&self) -> &Arc<str> {
+    pub fn own(&self) -> &Id {
         &self.own
     }
 
@@ -235,7 +285,7 @@ impl Numbers {
         self.last += lines.len() as u64;
         self.kept.extend(lines.iter().cloned());
         self.kept.drain(..self.kept.len().saturating_sub(MOST_KEPT));
-        Ok(Word { origin: Arc::clone(&self.own), boot: self.boot, first, lines })
+        Ok(Word { boot: self.boot, first, lines })
     }
 
     /// What another server missed of this one.
@@ -252,32 +302,44 @@ impl Numbers {
         }
         let from = usize::try_from(gap.first - oldest).unwrap_or(usize::MAX);
         let count = usize::try_from(gap.last - gap.first).map_or(MOST_LINES, |more| more.saturating_add(1).min(MOST_LINES));
-        Missed::Word(Word { origin: Arc::clone(&self.own), boot: self.boot, first: gap.first, lines: self.kept.iter().skip(from).take(count).cloned().collect() })
+        Missed::Word(Word { boot: self.boot, first: gap.first, lines: self.kept.iter().skip(from).take(count).cloned().collect() })
     }
 
     /// The server as it is known, made new when it is not, or when it was started again. `before` is the last number that nobody told here.
-    fn other(&mut self, origin: &Arc<str>, boot: u64, before: u64) -> (&mut Other, Turn) {
-        let is_again = self.others.get(origin).is_some_and(|other| other.boot != boot);
-        let turn = match (is_again, self.others.contains_key(origin)) {
-            (true, _) => Turn::Again,
-            (false, false) if before > 0 => Turn::Met,
-            _ => Turn::Same,
-        };
-        if is_again {
-            self.others.insert(Arc::clone(origin), Other::new(boot, before, true));
+    fn other(&mut self, from: &Id, boot: u64, before: u64) -> Result<(&mut Other, Turn), NotHeard> {
+        if *from == self.own {
+            return Err(NotHeard::Own);
         }
-        let other = self.others.entry(Arc::clone(origin)).or_insert_with(|| Other::new(boot, before, false));
-        (other, turn)
+        let known = self.others.get(from).map(|other| other.boot);
+        let turn = match known {
+            Some(known) if known != boot => Turn::Again,
+            None if self.others.len() >= MOST_OTHERS => {
+                self.over = self.over.saturating_add(1);
+                self.is_deaf = true;
+                return Err(NotHeard::ManyServers);
+            }
+            None if before > 0 => Turn::Met,
+            Some(_) | None => Turn::Same,
+        };
+        if turn == Turn::Again {
+            self.others.insert(*from, Other::new(boot, before, true));
+        }
+        Ok((self.others.entry(*from).or_insert_with(|| Other::new(boot, before, false)), turn))
     }
 
-    /// Another server tells what changed there. The lines that were not known come back, each once.
-    pub fn hear(&mut self, word: &Word) -> News {
-        let Some(last) = word.last().filter(|_| word.origin != self.own) else { return News::default() };
-        let (other, turn) = self.other(&word.origin, word.boot, word.first - 1);
+    /// The server `from`, which is the one that proved itself on the link, tells what changed there. The lines that were not known come back, each once.
+    ///
+    /// # Errors
+    ///
+    /// [`NotHeard`]: it was not taken, and what is known of that server is as it was.
+    pub fn hear(&mut self, from: &Id, word: &Word) -> Result<News, NotHeard> {
+        let last = word.last().ok_or(NotHeard::NoNumbers)?;
+        let (other, turn) = self.other(from, word.boot, word.first - 1)?;
         other.said = other.said.max(last);
         let is_behind_a_gap = word.first > other.heard.saturating_add(1);
         if is_behind_a_gap && other.pieces.len() >= MOST_PIECES {
-            return News { lines: Vec::new(), turn };
+            self.over = self.over.saturating_add(1);
+            return Ok(News { lines: Vec::new(), turn });
         }
         let lines = (word.first..=last).zip(&word.lines).filter(|(number, _)| !other.has(*number)).map(|(number, line)| (number, line.clone())).collect();
         if last > other.heard {
@@ -285,17 +347,25 @@ impl Numbers {
             *held = (*held).max(last);
             other.join();
         }
-        News { lines, turn }
+        Ok(News { lines, turn })
     }
 
-    /// Another server says its start and its last number.
-    pub fn hear_of(&mut self, origin: &Arc<str>, boot: u64, last: u64) -> Turn {
-        if *origin == self.own {
-            return Turn::Same;
-        }
-        let (other, turn) = self.other(origin, boot, last);
+    /// The server `from`, which is the one that proved itself on the link, says its start and its last number.
+    ///
+    /// # Errors
+    ///
+    /// As [`Numbers::hear`].
+    pub fn hear_of(&mut self, from: &Id, boot: u64, last: u64) -> Result<Turn, NotHeard> {
+        let (other, turn) = self.other(from, boot, last)?;
         other.said = other.said.max(last);
-        turn
+        Ok(turn)
+    }
+
+    /// How often something was not taken because too much is remembered already: more than [`MOST_OTHERS`] servers, or too many pieces behind a gap of one, which are
+    /// asked for with the gap.
+    #[must_use]
+    pub const fn over(&self) -> u64 {
+        self.over
     }
 
     /// What is missing first, for each server.
@@ -304,7 +374,7 @@ impl Numbers {
         self.others
             .iter()
             .filter(|(_, other)| other.said > other.heard)
-            .map(|(origin, other)| Gap { origin: Arc::clone(origin), boot: other.boot, first: other.heard + 1, last: other.pieces.first_key_value().map_or(other.said, |(first, _)| first - 1) })
+            .map(|(origin, other)| Gap { origin: *origin, boot: other.boot, first: other.heard + 1, last: other.pieces.first_key_value().map_or(other.said, |(first, _)| first - 1) })
             .collect()
     }
 
@@ -319,7 +389,7 @@ impl Numbers {
 
     /// The servers that `is_there` does not name left the network. What they changed still counts, so they are not forgotten; what is missing of
     /// them comes no more.
-    pub fn keep(&mut self, is_there: impl Fn(&str) -> bool) {
+    pub fn keep(&mut self, is_there: impl Fn(&Id) -> bool) {
         for (_, other) in self.others.iter_mut().filter(|(origin, other)| other.said > other.heard && !is_there(origin)) {
             (other.floor, other.heard) = (other.said, other.said);
             other.pieces.clear();
@@ -328,8 +398,8 @@ impl Numbers {
 
     #[must_use]
     pub fn seen(&self) -> Seen {
-        let others = self.others.iter().map(|(origin, other)| (Arc::clone(origin), (other.boot, other.heard)));
-        Seen(others.chain([(Arc::clone(&self.own), (self.boot, self.last))]).collect())
+        let others = self.others.iter().map(|(origin, other)| (*origin, (other.boot, other.heard)));
+        Seen(others.chain([(self.own, (self.boot, self.last))]).collect())
     }
 
     /// Whether this server knows of the change: a visitor who made it may be answered from memory here.
@@ -351,11 +421,14 @@ impl Numbers {
     /// From which numbers on a change makes old what was made when `seen` was known.
     #[must_use]
     pub fn since(&self, seen: &Seen) -> Since {
+        if self.is_deaf {
+            return Since::Lost;
+        }
         let mut after = Vec::with_capacity(self.others.len() + 1);
         match seen.0.get(&self.own) {
-            Some((boot, number)) if *boot == self.boot => after.push((Arc::clone(&self.own), *number)),
+            Some((boot, number)) if *boot == self.boot => after.push((self.own, *number)),
             // Another server made it, and knew nothing of this one yet.
-            None => after.push((Arc::clone(&self.own), 0)),
+            None => after.push((self.own, 0)),
             Some(_) => return Since::Lost,
         }
         for (origin, other) in &self.others {
@@ -367,7 +440,7 @@ impl Numbers {
             if number < other.floor {
                 return Since::Lost;
             }
-            after.push((Arc::clone(origin), number));
+            after.push((*origin, number));
         }
         Since::After(after)
     }

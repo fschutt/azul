@@ -66,7 +66,7 @@ fn a_file_comes_from_several_servers_and_each_piece_once() {
         }
     }
     assert_eq!(pieces, 10);
-    getting.finish().unwrap();
+    assert!(matches!(getting.finish().unwrap(), Finished::Safe));
     assert!(fs::read(folder.path().join("here")).unwrap() == content);
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2, "the part has become the file");
 }
@@ -148,7 +148,7 @@ fn a_server_that_lies_or_fails_is_left_and_its_piece_comes_from_another() {
     while let Step::Ask(words) = good.next(answer).unwrap() {
         answer = Came::Reply(ask(&shelf, &words));
     }
-    getting.finish().unwrap();
+    assert!(matches!(getting.finish().unwrap(), Finished::Safe));
     assert!(fs::read(folder.path().join("here")).unwrap() == content);
 }
 
@@ -186,7 +186,7 @@ fn servers_that_fetch_the_same_file_give_each_other_what_they_have() {
         }
     }
     for (getting, own) in gettings.iter().zip(own) {
-        getting.finish().unwrap();
+        assert!(matches!(getting.finish().unwrap(), Finished::Safe));
         assert!(fs::read(folder.path().join(format!("here{own}"))).unwrap() == content);
     }
     assert!(from_origin < 30, "the origin gave {from_origin} of 36 pieces");
@@ -207,9 +207,12 @@ fn a_file_is_given_to_its_network_alone_and_odd_questions_get_none() {
         assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} {number}").as_bytes()).unwrap().0, "odd", "{number}");
     }
     assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 1").as_bytes()).unwrap().1.len(), 1);
-    // The file is shorter than it was: no piece, and not a wrong one.
-    fs::write(folder.path().join("there"), b"x").unwrap();
-    assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 0").as_bytes()).unwrap().0, "unread");
+    // The file is another one than it was, or shorter: no piece, and not a wrong one.
+    let long = fs::metadata(folder.path().join("there")).unwrap().len();
+    for content in [vec![7u8; usize::try_from(long).unwrap()], b"x".to_vec()] {
+        fs::write(folder.path().join("there"), content).unwrap();
+        assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 0").as_bytes()).unwrap(), ("unread", Vec::new()));
+    }
     shelf.take_off("main", &id);
     assert_eq!(shelf.answer("main", &ask_sheet(&id)).unwrap().0, "none");
 }

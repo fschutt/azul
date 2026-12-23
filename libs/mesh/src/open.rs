@@ -4,27 +4,39 @@
 //! - [`call`] and [`answer`] do the TLS as well, over a socket.
 //! - [`call_on`] and [`answer_on`] prove both sides on a connection that has a TLS 1.3 of its own, and need its exporter ([`crate::proof::EXPORTER`]): QUIC by iroh,
 //!   whose TLS must take hybrid key exchange only. [`Open::on`] is one more stream of that connection.
+//! - A program that starts asks the other servers first ([`begin`]). What comes of it opens the [`Door`](crate::door::Door), without which nothing is answered.
+//! - [`compare`] is the question about the list, with everything that follows from its answer.
 //! - The questions of the crate itself are answered by [`Kept::answer`](crate::kept::Kept::answer) and [`Shelf::answer`](crate::files::Shelf::answer), which read the
 //!   disk: `spawn_blocking`. [`fetch`] is the other side of the files.
-//! - [`Open::into_stream`] gives the stream to a program that speaks something else on it from then on, HTTP for example. It asks [`Me::member`] for every
-//!   request itself, and ends the connection after [`LIFE`](crate::me::LIFE).
+//! - [`Open::into_stream`] gives the stream to a program that speaks something else on it from then on, HTTP for example. It stays a link of a member: a [`Watched`]
+//!   stream reads and writes nothing for a server that was taken out, and has an end.
 
 use std::{
     future::Future,
+    io::{self, IoSlice},
     net::{IpAddr, Ipv4Addr},
+    pin::Pin,
     sync::Arc,
+    task::{ready, Context, Poll},
     time::{Duration, Instant},
 };
 
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    task::{spawn_blocking, JoinSet},
+    time::Sleep,
+};
 use tokio_rustls::{client, server, TlsAcceptor, TlsConnector};
 
 use crate::{
+    door::{Begun, Place, BEGIN_TIME},
     fault::{Fault, Odd},
     files::{Came, Getting, NoSource, NotFetched, Source, Step},
+    kept::{Kept, Next, NotCompared},
     link::turned_away,
-    me::{Me, Proven, PROTOCOL},
+    list::{News, Server},
+    me::{Me, Proven, LIFE, PROTOCOL},
     peer::Failed,
     proof::{self, EXPORTER, EXPORTER_BYTES},
     record::{head, read_head, Gathered, Kind, Reply, HEAD, MOST_RECORD, PIECE, PROOF},
@@ -97,16 +109,16 @@ pub async fn call<S: Stream>(me: &Me, socket: S, network: &str, wanted: &Id, dea
     .await
 }
 
-/// Answers a call on `socket`, until `deadline` at the latest.
+/// Answers a call on `socket`, until the end of `place` at the latest.
 ///
 /// # Errors
 ///
 /// As [`crate::link::answer`].
-pub async fn answer<S: Stream>(me: &Me, socket: S, deadline: Instant) -> Result<Open<server::TlsStream<S>>, Fault> {
-    within(deadline, async {
+pub async fn answer<S: Stream>(me: &Me, place: Place, socket: S) -> Result<Open<server::TlsStream<S>>, Fault> {
+    within(place.deadline(), async {
         let stream = TlsAcceptor::from(Arc::clone(&me.answers)).accept(socket).await?;
         let exporter = exporter_of(stream.get_ref().1)?;
-        answer_on(me, stream, &exporter, deadline).await
+        answer_on(me, place, stream, &exporter).await
     })
     .await
 }
@@ -126,18 +138,63 @@ pub async fn call_on<S: Stream>(me: &Me, mut stream: S, exporter: &[u8; EXPORTER
     .await
 }
 
-/// The other side of [`call_on`].
+/// The other side of [`call_on`]. `place` is from before the TLS of the connection.
 ///
 /// # Errors
 ///
 /// As [`crate::link::answer`].
-pub async fn answer_on<S: Stream>(me: &Me, mut stream: S, exporter: &[u8; EXPORTER_BYTES], deadline: Instant) -> Result<Open<S>, Fault> {
-    within(deadline, async {
+pub async fn answer_on<S: Stream>(me: &Me, place: Place, mut stream: S, exporter: &[u8; EXPORTER_BYTES]) -> Result<Open<S>, Fault> {
+    within(place.deadline(), async {
         let (who, own) = me.admit(&receive_proof(&mut stream).await?, exporter)?;
         send(&mut stream, PROOF, &own).await?;
         Ok(Open { stream, who })
     })
     .await
+}
+
+/// Asks the server `other` which list it has, takes a newer one, and gives it the one that is here when it is behind. `ask` puts one question to that server and
+/// reads the answer, whose body has at most [`crate::kept::MOST_ANSWER`] bytes. The program does it with every server now and then.
+///
+/// # Errors
+///
+/// Why this server does not know which list the other one has.
+pub async fn compare<A>(kept: &Arc<Kept>, other: &Id, mut ask: impl FnMut(Vec<u8>) -> A) -> Result<News, Arc<NotCompared>>
+where
+    A: Future<Output = Result<Reply, Failed>>,
+{
+    let ended = |_| Arc::new(NotCompared::Ended);
+    let take = |answer| {
+        let (kept, other) = (Arc::clone(kept), *other);
+        spawn_blocking(move || kept.take(&other, answer))
+    };
+    let asks = Arc::clone(kept);
+    let question = spawn_blocking(move || asks.question()).await.map_err(ended)?;
+    let first = take(ask(question).await).await.map_err(ended)??;
+    if let Next::Give(list) = first.next {
+        take(ask(list).await).await.map_err(ended)??;
+    }
+    Ok(first.news)
+}
+
+/// The start of a program: asks every other server of the list for a newer one, for at most [`BEGIN_TIME`], before anybody is answered; `own` is this server.
+/// `ask` puts one question to one server ([`compare`]).
+pub async fn begin<A>(kept: &Arc<Kept>, own: &Id, ask: impl Fn(&Server, Vec<u8>) -> A + Clone + Send + 'static) -> Begun
+where
+    A: Future<Output = Result<Reply, Failed>> + Send + 'static,
+{
+    let looks = Arc::clone(kept);
+    // Without its list it asks nobody, and lets nobody in.
+    let servers = spawn_blocking(move || looks.held().known().map(|known| known.list().servers.clone()).unwrap_or_default()).await.unwrap_or_default();
+    let mut asked = JoinSet::new();
+    for server in servers.into_iter().filter(|server| server.id != *own) {
+        let (kept, ask) = (Arc::clone(kept), ask.clone());
+        asked.spawn(async move { compare(&kept, &server.id, |words| ask(&server, words)).await.is_ok() });
+    }
+    let (count, mut answered, end) = (asked.len(), 0, tokio::time::Instant::now() + BEGIN_TIME);
+    while let Ok(Some(ended)) = tokio::time::timeout_at(end, asked.join_next()).await {
+        answered += usize::from(ended.is_ok_and(|is_answered| is_answered));
+    }
+    Begun { kept: Arc::clone(kept), asked: count, answered }
 }
 
 /// Fetches pieces of a file from the server of `link` until all are here, or until it is of no use any more. Several servers can give pieces of the same file at the
@@ -153,7 +210,7 @@ pub async fn fetch<S: Stream>(link: &mut Open<S>, getting: &Arc<Getting>, deadli
     let mut came = Came::Nothing;
     loop {
         // It reads and writes the disk.
-        let (next, step) = tokio::task::spawn_blocking(move || {
+        let (next, step) = spawn_blocking(move || {
             let step = source.next(came);
             (source, step)
         })
@@ -200,9 +257,96 @@ impl<S> Open<S> {
         Open { stream, who: self.who.clone() }
     }
 
-    /// The stream, for a program that speaks something else on it.
-    pub fn into_stream(self) -> S {
-        self.stream
+    /// The stream, for a program that speaks something else on it. To be called in a runtime of tokio.
+    pub fn into_stream(self) -> Watched<S> {
+        Watched { stream: self.stream, who: self.who, look: Box::pin(tokio::time::sleep(LOOK)) }
+    }
+}
+
+/// How often a stream that waits looks whether its server is still a member.
+const LOOK: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5_000 });
+/// How long a [`Watched`] stream lives. A program closes it in good order before that, when [`Watched::is_due`] says so and no request runs.
+pub const LONGEST: Duration = Duration::from_secs(LIFE.as_secs() + 600);
+
+/// The stream of a link on which a program speaks something of its own. It looks itself whether the server on the other side is still a member: once that one is
+/// taken out, not a byte comes in or goes out, and a stream on which nothing happens ends within 5 seconds. After [`LONGEST`] it ends in any case.
+pub struct Watched<S> {
+    stream: S,
+    who: Proven,
+    look: Pin<Box<Sleep>>,
+}
+
+impl<S> std::fmt::Debug for Watched<S> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Watched").field("network", &self.who.network).field("peer", &self.who.peer).finish_non_exhaustive()
+    }
+}
+
+impl<S> Watched<S> {
+    /// The server on the other side.
+    #[must_use]
+    pub const fn peer(&self) -> &Id {
+        &self.who.peer
+    }
+
+    #[must_use]
+    pub fn network(&self) -> &str {
+        &self.who.network
+    }
+
+    /// Whether it is time for a new connection: no new request belongs on this one.
+    #[must_use]
+    pub fn is_due(&self) -> bool {
+        self.who.is_due()
+    }
+
+    fn allows(&self) -> io::Result<()> {
+        if self.who.since.elapsed() >= LONGEST {
+            return Err(Fault::TooOld.into());
+        }
+        Ok(self.who.allows(Kind::Data)?)
+    }
+}
+
+impl<S: Stream> AsyncRead for Watched<S> {
+    fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, into: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        while this.look.as_mut().poll(context).is_ready() {
+            this.allows()?;
+            this.look.as_mut().reset(tokio::time::Instant::now() + LOOK);
+        }
+        let before = into.filled().len();
+        ready!(Pin::new(&mut this.stream).poll_read(context, into))?;
+        // It may have waited for these bytes, and the server was taken out meanwhile.
+        if let Err(error) = this.allows() {
+            into.set_filled(before);
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<S: Stream> AsyncWrite for Watched<S> {
+    fn poll_write(mut self: Pin<&mut Self>, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.allows()?;
+        Pin::new(&mut self.stream).poll_write(context, bytes)
+    }
+
+    fn poll_write_vectored(mut self: Pin<&mut Self>, context: &mut Context<'_>, bytes: &[IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        self.allows()?;
+        Pin::new(&mut self.stream).poll_write_vectored(context, bytes)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
     }
 }
 

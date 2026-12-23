@@ -1,0 +1,200 @@
+//! The door: how many strangers may stand at it at the same time, and for how long. Until somebody has proved which server he is, he costs a connection, a handshake
+//! and a signature, and all that is known of him is the address that he comes from.
+//!
+//! A [`Place`] is what [`crate::link::answer`] and `open::answer` ask for before anything else, so no program can answer without a limit. And a door is opened
+//! with [`Begun`], which there is only after the other servers were asked for a newer list.
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use crate::{kept::Kept, peer::lock};
+
+/// The links before their proof, in all.
+pub const MOST: usize = 64;
+/// The ones of them from addresses that no list names. The rest is left for the servers.
+pub const MOST_STRANGERS: usize = 24;
+/// The ones from one address that no list names, and from one that a list names.
+pub const MOST_FROM_STRANGER: usize = 4;
+pub const MOST_FROM_SERVER: usize = 16;
+/// How long somebody has to prove which server he is; ten times as long in the tests of the crate, whose arithmetic is not optimized.
+pub const PROOF_TIME: Duration = Duration::from_millis(if cfg!(test) { 30_000 } else { 3_000 });
+/// How long a server that starts waits for the others before it answers anybody.
+pub const BEGIN_TIME: Duration = Duration::from_secs(5);
+
+/// The servers of one network were asked for a newer list. A server that was not running may have missed that somebody was taken out, so this comes before the
+/// first answer to anybody. `Net::start` and `open::begin` do it.
+#[derive(Clone, Debug)]
+pub struct Begun {
+    pub(crate) kept: Arc<Kept>,
+    /// How many servers were asked, and how many said which list they have in time. When none did, the program goes on with its own list, and
+    /// [`Kept::agreement`] says that nobody confirmed it.
+    pub asked: usize,
+    pub answered: usize,
+}
+
+/// Where somebody comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    At(IpAddr),
+    /// Over a relay, which does not say it. All of them count as one address.
+    NotKnown,
+}
+
+impl From<SocketAddr> for Caller {
+    fn from(address: SocketAddr) -> Caller {
+        Caller::At(address.ip())
+    }
+}
+
+/// Why somebody finds no place at the door. The program closes the connection.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Full {
+    /// Too many come from this address.
+    ThisAddress,
+    /// Too many come from addresses that no list names.
+    Strangers,
+    All,
+}
+
+impl fmt::Display for Full {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Full::ThisAddress => "too many links from this address have not said yet who they are",
+            Full::Strangers => "too many links from unknown addresses have not said yet who they are",
+            Full::All => "too many links have not said yet who they are",
+        })
+    }
+}
+
+impl std::error::Error for Full {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Server(IpAddr),
+    /// Of an address of IPv6 the first half: whoever has one has all with that half.
+    Stranger(IpAddr),
+    NotKnown,
+}
+
+#[derive(Debug, Default)]
+struct Inside {
+    lists: Mutex<Vec<Arc<Kept>>>,
+    places: Mutex<BTreeMap<Source, usize>>,
+}
+
+/// The door of a program. A clone is the same one.
+#[derive(Clone, Debug)]
+pub struct Door(Arc<Inside>);
+
+/// One place at the door, until the proof is there or the time is over. Free again when it is dropped.
+#[derive(Debug)]
+pub struct Place {
+    door: Arc<Inside>,
+    from: Source,
+    deadline: Instant,
+}
+
+impl Place {
+    /// Until when the link has to be proved.
+    #[must_use]
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// The same place until another time.
+    #[cfg(test)]
+    pub fn until(mut self, deadline: Instant) -> Place {
+        self.deadline = deadline;
+        self
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut places = lock(&self.door.places);
+        if let Some(count) = places.get_mut(&self.from) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                places.remove(&self.from);
+            }
+        }
+    }
+}
+
+impl Door {
+    /// The door for the networks whose servers were asked.
+    #[must_use]
+    pub fn new(networks: Vec<Begun>) -> Door {
+        let door = Door(Arc::default());
+        networks.into_iter().for_each(|begun| door.add(begun));
+        door
+    }
+
+    /// One more network, when the server gets into it.
+    pub fn add(&self, begun: Begun) {
+        let mut lists = lock(&self.0.lists);
+        lists.retain(|kept| kept.network() != begun.kept.network());
+        lists.push(begun.kept);
+    }
+
+    fn from(&self, caller: Caller) -> Source {
+        let Caller::At(address) = caller else { return Source::NotKnown };
+        let address = address.to_canonical();
+        let lists = lock(&self.0.lists).clone();
+        if lists.iter().any(|kept| kept.held().known().is_some_and(|known| known.list().has_address(address))) {
+            return Source::Server(address);
+        }
+        Source::Stranger(match address {
+            IpAddr::V4(_) => address,
+            IpAddr::V6(address) => {
+                let mut parts = address.segments();
+                parts[4..].fill(0);
+                IpAddr::from(parts)
+            }
+        })
+    }
+
+    /// A place for somebody who has just connected, before anything is read from him.
+    ///
+    /// # Errors
+    ///
+    /// [`Full`]: the connection is to be closed.
+    pub fn enter(&self, caller: impl Into<Caller>) -> Result<Place, Full> {
+        let from = self.from(caller.into());
+        let mut places = lock(&self.0.places);
+        let count = |which: &dyn Fn(&Source) -> bool| places.iter().filter(|(from, _)| which(from)).map(|(_, count)| count).sum::<usize>();
+        let is_stranger = |from: &Source| !matches!(from, Source::Server(_));
+        let most = match from {
+            Source::Server(_) => MOST_FROM_SERVER,
+            Source::Stranger(_) => MOST_FROM_STRANGER,
+            Source::NotKnown => MOST_STRANGERS,
+        };
+        if count(&|_| true) >= MOST {
+            return Err(Full::All);
+        }
+        if is_stranger(&from) && count(&is_stranger) >= MOST_STRANGERS {
+            return Err(Full::Strangers);
+        }
+        if count(&|other| *other == from) >= most {
+            return Err(Full::ThisAddress);
+        }
+        *places.entry(from).or_insert(0) += 1;
+        Ok(Place { door: Arc::clone(&self.0), from, deadline: Instant::now() + PROOF_TIME })
+    }
+
+    /// How many stand at the door now.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        lock(&self.0.places).values().sum()
+    }
+}
+
+#[cfg(test)]
+#[path = "door_test.rs"]
+mod tests;

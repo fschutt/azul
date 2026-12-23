@@ -9,6 +9,7 @@
 //! before 77aa..(96 digits) 41c0.. 9e02..
 //! server fra1 3f9a..(96 digits) 203.0.113.10:443 [2001:db8::10]:443 | place 50.11,8.68 Frankfurt
 //! server sfo1 9b21.. 198.51.100.7:443
+//! removed c07d..(96 digits) 3
 //! sig HEX
 //! ```
 //!
@@ -18,12 +19,17 @@
 //! **Which list holds** is decided by the serial alone: a server takes a higher one and never goes back. The time in `issued` is for people to read. No clock
 //! decides anything here: a server whose clock is wrong would refuse the list that takes a thief out, or its own.
 //!
-//! **Two changes at once.** When two computers of the owner sign the next list at the same moment, one of the two changes is lost, and a server that was taken
-//! out could be back. So a list names the ones that it was made from in `before` (their digests, the last one first). Who holds number 5 and gets another
-//! number 5 keeps his ([`Refused::Conflict`]); who gets number 6 that was not made from his number 5 takes it, for all must end with the same list, and
-//! hears that a change was lost ([`News::LostChange`]). The program must say both to the owner.
+//! **A removal is for ever.** The id of a server that was taken out stays in the list as `removed`, with the serial of the list that took it out, and no list
+//! names it as a server again: one that comes back makes new keys, so it has a new id.
+//!
+//! **Two changes at once.** When two computers of the owner sign the next list at the same moment, one of the two changes is lost. So a list names the ones
+//! that it was made from in `before` (their digests, the last one first). Who holds number 5 and gets another number 5 keeps his ([`Refused::Conflict`]); who
+//! gets number 6 that was not made from his number 5 takes it, for all must end with the same list, and hears that a change was lost ([`News::LostChange`]).
+//! The program must say both to the owner. A removal is never lost with it: a list that takes out a server which the newest one does not name as removed is kept
+//! beside that one ([`Known`]) and handed on with it, until the owner signs the next.
 
 use std::{
+    collections::BTreeSet,
     fmt,
     net::{IpAddr, SocketAddr},
 };
@@ -46,6 +52,11 @@ pub const MOST_NOTE: usize = 200;
 pub const MOST_BYTES: usize = 128 * 1024;
 /// How many lists before it a list names.
 pub const MOST_BEFORE: usize = 8;
+/// The most servers that a list names as removed.
+pub const MOST_REMOVED: usize = 512;
+/// The most older lists that are kept beside the newest one, and the bytes of all together.
+const MOST_FORKS: usize = 31;
+pub const MOST_KNOWN_BYTES: usize = 1024 * 1024;
 
 /// What is wrong with a list that is not written as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +96,12 @@ pub enum Wrong {
     Order,
     /// Two servers with one id.
     SameId(String, String),
+    /// More than [`MOST_REMOVED`].
+    ManyRemoved,
+    /// A line `removed` that is not written as one, is there twice, or is not in the order of the ids.
+    NoRemoval,
+    /// This server was taken out before, and that is for ever: it comes back with new keys.
+    WasRemoved(String),
     /// It says the same as a list, and in another way than the one way to write it.
     OtherWriting,
 }
@@ -111,6 +128,9 @@ impl fmt::Display for Wrong {
             Wrong::Note(name) => write!(out, "the note of {name} is one line of at most {MOST_NOTE} bytes"),
             Wrong::Order => out.write_str("each server is listed once, in the order of the names"),
             Wrong::SameId(one, other) => write!(out, "{one} and {other} have the same id"),
+            Wrong::ManyRemoved => write!(out, "a list names at most {MOST_REMOVED} servers that were taken out: begin a new network"),
+            Wrong::NoRemoval => out.write_str("a server that was taken out is named once by its id and a number, in the order of the ids"),
+            Wrong::WasRemoved(name) => write!(out, "{name} was taken out of the network before and stays out: make new keys on it, then add it again"),
             Wrong::OtherWriting => out.write_str("it is not written the one way a list is written"),
         }
     }
@@ -193,6 +213,21 @@ impl Server {
     }
 }
 
+/// A server that was taken out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Removed {
+    pub id: Id,
+    /// The serial of the list that took it out.
+    pub serial: u64,
+}
+
+impl Removed {
+    fn parse(line: &str) -> Option<Removed> {
+        let (id, serial) = line.strip_prefix("removed ")?.split_once(' ')?;
+        Some(Removed { id: Id::parse(id)?, serial: serial.parse().ok()? })
+    }
+}
+
 /// What came of taking a server out of a list.
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,13 +250,15 @@ pub struct List {
     pub before: Vec<Digest>,
     /// In the order of their names.
     pub servers: Vec<Server>,
+    /// In the order of their ids. [`crate::kept::Kept::change`] adds every server that the change took out, or gave a new id.
+    pub removed: Vec<Removed>,
 }
 
 impl List {
     /// The list of a network without servers, before the first one is signed.
     #[must_use]
     pub fn new(network: &str) -> List {
-        List { network: network.to_string(), serial: 0, issued: 0, before: Vec::new(), servers: Vec::new() }
+        List { network: network.to_string(), serial: 0, issued: 0, before: Vec::new(), servers: Vec::new(), removed: Vec::new() }
     }
 
     #[must_use]
@@ -259,7 +296,29 @@ impl List {
             text.push_str(&server.line());
             text.push('\n');
         }
+        for removed in &self.removed {
+            text.push_str(&format!("removed {} {}\n", removed.id, removed.serial));
+        }
         text
+    }
+
+    #[must_use]
+    pub fn is_removed(&self, id: &Id) -> bool {
+        self.removed.binary_search_by(|removed| removed.id.cmp(id)).is_ok()
+    }
+
+    /// The list that the owner signs next when he wants `wanted` in place of `held`; `None` when there is no number after the one of `held`. Only the servers
+    /// of `wanted` count.
+    #[must_use]
+    pub fn follow(held: Option<&Known>, wanted: List, now: u64) -> Option<List> {
+        let Some(held) = held else { return Some(List { serial: 1, issued: now, before: Vec::new(), removed: Vec::new(), ..wanted }) };
+        let newest = &held.newest.list;
+        let serial = newest.serial.checked_add(1)?;
+        let before = std::iter::once(newest.digest()).chain(newest.before.iter().copied()).take(MOST_BEFORE).collect();
+        let gone = held.list.servers.iter().filter(|server| wanted.server(&server.id).is_none()).map(|server| Removed { id: server.id, serial });
+        let mut removed: Vec<Removed> = held.list.removed.iter().copied().chain(gone).collect();
+        removed.sort_by_key(|removed| removed.id);
+        Some(List { network: newest.network.clone(), serial, issued: now, before, servers: wanted.servers, removed })
     }
 
     /// Which list this is, by all that it says.
@@ -278,6 +337,12 @@ impl List {
         }
         if self.servers.len() > MOST_SERVERS {
             return Err(Wrong::ManyServers);
+        }
+        if self.removed.len() > MOST_REMOVED {
+            return Err(Wrong::ManyRemoved);
+        }
+        if self.removed.windows(2).any(|pair| pair[0].id >= pair[1].id) {
+            return Err(Wrong::NoRemoval);
         }
         for (at, server) in self.servers.iter().enumerate() {
             let name = &server.name;
@@ -299,6 +364,9 @@ impl List {
                     return Err(Wrong::SameId(name.clone(), other.name.clone()));
                 }
             }
+            if self.is_removed(&server.id) {
+                return Err(Wrong::WasRemoved(name.clone()));
+            }
         }
         Ok(())
     }
@@ -314,8 +382,15 @@ impl List {
         let (serial, issued) = (number("serial")?, number("issued")?);
         let before = lines.next().and_then(|line| line.strip_prefix("before")).ok_or(Wrong::NoLine("before"))?;
         let before = before.split(' ').skip(1).take(MOST_BEFORE + 1).map(|word| unhex(word)?.try_into().ok()).collect::<Option<Vec<Digest>>>().ok_or(Wrong::NoDigest)?;
-        let servers = lines.take(MOST_SERVERS + 1).map(Server::parse).collect::<Result<Vec<Server>, Wrong>>()?;
-        let list = List { network, serial, issued, before, servers };
+        let (mut servers, mut removed) = (Vec::new(), Vec::new());
+        for line in lines.take(MOST_SERVERS + MOST_REMOVED + 1) {
+            if line.starts_with("removed ") {
+                removed.push(Removed::parse(line).ok_or(Wrong::NoRemoval)?);
+            } else {
+                servers.push(Server::parse(line)?);
+            }
+        }
+        let list = List { network, serial, issued, before, servers, removed };
         list.check()?;
         if list.body() != body {
             return Err(Wrong::OtherWriting);
@@ -391,7 +466,85 @@ pub fn said_serial(text: &str) -> Option<u64> {
     text.lines().nth(2)?.strip_prefix("serial ")?.parse().ok()
 }
 
-/// Which list a server holds, in 56 bytes: what servers tell each other all the time, so that the list itself travels only when it is needed.
+/// What a server knows: the newest list, and the older ones that take out a server which the newest does not name as removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    newest: Signed,
+    /// The newest first.
+    forks: Vec<Signed>,
+    list: List,
+}
+
+impl Known {
+    /// `newest`, and of `others` the ones that are needed for their removals.
+    fn of(newest: Signed, mut others: Vec<Signed>) -> Known {
+        others.sort_by_key(|signed| std::cmp::Reverse((signed.list.serial, signed.list.digest())));
+        let (mut list, mut forks) = (newest.list.clone(), Vec::new());
+        for other in others {
+            let more: Vec<Removed> = other.list.removed.iter().filter(|removed| !list.is_removed(&removed.id)).copied().collect();
+            if !more.is_empty() {
+                list.removed.extend(more);
+                list.removed.sort_by_key(|removed| removed.id);
+                forks.push(other);
+            }
+        }
+        let removed: BTreeSet<Id> = list.removed.iter().map(|removed| removed.id).collect();
+        list.servers.retain(|server| !removed.contains(&server.id));
+        Known { newest, forks, list }
+    }
+
+    /// What the owner knows who signed the next list: it names every removal, so no older one is needed.
+    pub(crate) fn alone(newest: Signed) -> Known {
+        Known::of(newest, Vec::new())
+    }
+
+    /// The newest list as the owner signed it. Who is a member says [`Known::list`].
+    #[must_use]
+    pub const fn newest(&self) -> &Signed {
+        &self.newest
+    }
+
+    /// The list that holds: the newest one without the servers that an older one takes out.
+    #[must_use]
+    pub const fn list(&self) -> &List {
+        &self.list
+    }
+
+    /// The servers of the newest list that are kept out because an older one takes them out: two changes were made at once, and one of them removed these. The
+    /// owner must hear it. The next change makes it good.
+    #[must_use]
+    pub fn kept_out(&self) -> Vec<&Server> {
+        self.newest.list.servers.iter().filter(|server| self.list.is_removed(&server.id)).collect()
+    }
+
+    /// The signed texts, the newest first.
+    #[must_use]
+    pub fn text(&self) -> String {
+        std::iter::once(&self.newest).chain(&self.forks).map(Signed::text).collect()
+    }
+
+    /// As many of the signed texts as fit into `most` bytes, the newest first.
+    #[must_use]
+    pub fn text_within(&self, most: usize) -> String {
+        let mut text = String::new();
+        for signed in std::iter::once(&self.newest).chain(&self.forks) {
+            if text.len() + signed.text().len() > most {
+                break;
+            }
+            text.push_str(signed.text());
+        }
+        text
+    }
+
+    #[must_use]
+    pub fn stand(&self) -> Stand {
+        // The ids alone: two servers that know the same removals from different lists agree.
+        let removed = self.list.removed.iter().flat_map(|removed| removed.id.bytes().iter().copied());
+        Stand { serial: self.newest.list.serial, digest: digest("azlin-servers-stand-1", &self.newest.list.digest().into_iter().chain(removed).collect::<Vec<u8>>()) }
+    }
+}
+
+/// What a server knows, in 56 bytes: what servers tell each other all the time, so that the lists themselves travel only when they are needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stand {
     pub serial: u64,
@@ -399,10 +552,12 @@ pub struct Stand {
 }
 
 impl Stand {
-    /// Of the list that is held, or of none.
+    /// The one of a server that has no list.
+    pub const NONE: Stand = Stand { serial: 0, digest: [0; 48] };
+
     #[must_use]
-    pub fn of(held: Option<&Signed>) -> Stand {
-        held.map_or(Stand { serial: 0, digest: [0; 48] }, |held| Stand { serial: held.list.serial, digest: held.list.digest() })
+    pub fn of(known: Option<&Known>) -> Stand {
+        known.map_or(Stand::NONE, Known::stand)
     }
 
     #[must_use]
@@ -418,14 +573,44 @@ impl Stand {
         let (serial, digest) = bytes.split_at(8);
         Stand { serial: serial.iter().fold(0, |serial, byte| serial << 8 | u64::from(*byte)), digest: std::array::from_fn(|at| digest[at]) }
     }
+
+    #[must_use]
+    pub fn text(&self) -> String {
+        hex(&self.bytes())
+    }
+
+    /// `None` for a text that is none.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Stand> {
+        Some(Stand::read(&unhex(text)?.try_into().ok()?))
+    }
 }
 
-/// The list to give to a server that says it holds `said`: the one that is held here when it is newer, or when it has the same serial and another
-/// content, so that the other one sees the [`Refused::Conflict`] and says it. A higher number is only heard: whoever has such a list gives it when it hears
-/// ours, and somebody who only says so changes nothing.
+/// What a server says to one that says how it stands.
 #[must_use]
-pub fn better(held: Option<&Signed>, said: Stand) -> Option<&Signed> {
-    held.filter(|signed| signed.list.serial > said.serial || (signed.list.serial == said.serial && Stand::of(held) != said))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// Both know the same.
+    Same,
+    /// The other one has a list with a higher number. It is only heard: the other one gives the list, and somebody who only says so changes nothing.
+    Older(Stand),
+    /// This server has no list.
+    HasNone,
+    /// What is known here, with something that the other one does not know, or another list with the same number.
+    List(String),
+}
+
+/// What a server that knows `held` says to one that says that it stands at `said`.
+pub fn tell(held: Option<&Known>, said: Stand) -> Told {
+    let Some(held) = held else { return Told::HasNone };
+    let own = held.stand();
+    if own == said {
+        Told::Same
+    } else if said.serial > own.serial {
+        Told::Older(own)
+    } else {
+        Told::List(held.text())
+    }
 }
 
 /// What a list that was offered changes.
@@ -436,50 +621,124 @@ pub enum News {
     Same,
     /// It holds from now on.
     Newer,
-    /// It holds from now on, and it was not made from the one that was here: two changes were made at once, and one of them is lost. The owner must
-    /// hear it, for a server that he took out may be back.
+    /// It holds from now on, and it was not made from the one that was here: two changes were made at once, and one of them is lost. The owner must hear it.
     LostChange,
+    /// It holds from now on. It is so much newer that nobody can say whether it was made from the one that was here: the owner looks at his servers.
+    NewerNotKnown,
+    /// It is not newer, and takes out a server that the one that holds does not name as removed. That counts from now on.
+    Removal,
 }
 
-/// The list that holds after one was offered.
+/// What is known after a list was offered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taken {
-    pub held: Signed,
+    pub held: Known,
     pub news: News,
+    /// Where the one stands that offered it.
+    pub theirs: Stand,
 }
 
-/// Judges the text `offered` against the list that is `held`. The one place that decides which of two lists holds.
+/// The texts of signed lists that stand one after the other, each up to the end of its line `sig`.
+fn split(texts: &str) -> Result<Vec<&str>, Refused> {
+    let (mut found, mut rest) = (Vec::new(), texts);
+    while !rest.is_empty() {
+        let at = if rest.starts_with("sig ") { 0 } else { rest.find("\nsig ").ok_or(Wrong::NoSignature)? + 1 };
+        let end = at + rest[at..].find('\n').ok_or(Wrong::NoEnd)? + 1;
+        let (one, more) = rest.split_at(end);
+        if found.len() > MOST_FORKS {
+            return Err(Wrong::TooLong.into());
+        }
+        found.push(one);
+        rest = more;
+    }
+    if found.is_empty() {
+        return Err(Wrong::NoEnd.into());
+    }
+    Ok(found)
+}
+
+/// Whether a text says, unchecked, that it takes out a server which `list` does not name as removed. When it does not, an older one is not worth a check of its
+/// signature.
+fn says_more(text: &str, list: &List) -> bool {
+    text.lines().filter(|line| line.starts_with("removed ")).take(MOST_REMOVED).any(|line| Removed::parse(line).is_none_or(|removed| !list.is_removed(&removed.id)))
+}
+
+/// What `newer` changes for somebody who holds `held`. Of a list that is further back than the ones it names, nobody can say whether it was made from it.
+fn news_of(held: &List, newer: &List) -> News {
+    match usize::try_from(newer.serial - held.serial - 1) {
+        Ok(back) if back < MOST_BEFORE => {
+            if newer.before.get(back) == Some(&held.digest()) {
+                News::Newer
+            } else {
+                News::LostChange
+            }
+        }
+        Ok(_) | Err(_) => News::NewerNotKnown,
+    }
+}
+
+/// Judges the text `offered` (one signed list, or a newer one with older ones behind it) against what is known. The one place that decides which list holds.
 ///
 /// # Errors
 ///
-/// Why it is not taken; what is held stays then.
-pub fn judge(held: Option<&Signed>, offered: &str, network: &str, owner: &VerifyKeys) -> Result<Taken, Refused> {
-    if let Some(held) = held {
-        if held.text == offered {
-            return Ok(Taken { held: held.clone(), news: News::Same });
+/// Why nothing of it is taken; what is held stays then.
+pub fn judge(held: Option<&Known>, offered: &str, network: &str, owner: &VerifyKeys) -> Result<Taken, Refused> {
+    let (mut known, mut news, mut theirs) = (held.cloned(), News::Same, Vec::new());
+    let texts = split(offered)?;
+    let highest = texts.iter().filter_map(|text| said_serial(text)).max().unwrap_or(0);
+    for text in &texts {
+        if let Some(known) = &known {
+            if [&known.newest].into_iter().chain(&known.forks).any(|have| have.text == *text) {
+                theirs.extend([&known.newest].into_iter().chain(&known.forks).filter(|have| have.text == *text).cloned());
+                continue;
+            }
+            // Before the work of a signature: a true one is no better.
+            if said_serial(text).is_some_and(|serial| serial < known.newest.list.serial) && !says_more(text, &known.list) {
+                continue;
+            }
         }
-        // An older list is refused by the number it says, before the work of a signature: a true one is no better.
-        if let Some(serial) = said_serial(offered).filter(|serial| *serial < held.list.serial) {
-            return Err(Refused::Older { serial, held: held.list.serial });
+        let signed = Signed::open(text, owner)?;
+        if signed.list.network != network {
+            return Err(Refused::OtherNetwork(signed.list.network));
+        }
+        theirs.push(signed.clone());
+        known = Some(match known {
+            None => {
+                news = News::Newer;
+                Known::of(signed, Vec::new())
+            }
+            Some(before) if signed.list.serial > before.newest.list.serial => {
+                news = news_of(&before.newest.list, &signed.list);
+                let Known { newest, mut forks, .. } = before;
+                forks.push(newest);
+                Known::of(signed, forks)
+            }
+            Some(before) => {
+                let count = before.list.removed.len();
+                let Known { newest, mut forks, .. } = before;
+                forks.push(signed);
+                let now = Known::of(newest, forks);
+                if now.list.removed.len() > count && news == News::Same {
+                    news = News::Removal;
+                }
+                now
+            }
+        });
+    }
+    let Some(known) = known else { return Err(Wrong::NoEnd.into()) };
+    // What the other one knows is what it gave.
+    theirs.sort_by_key(|signed| signed.list.serial);
+    let theirs = theirs.pop().map(|newest| Known::of(newest, theirs));
+    let (own, stand) = (known.stand(), Stand::of(theirs.as_ref()));
+    if news == News::Same && stand != own {
+        if theirs.is_some_and(|theirs| theirs.newest.list.serial == own.serial && theirs.newest.list != known.newest.list) {
+            return Err(Refused::Conflict { serial: own.serial });
+        }
+        if highest < own.serial {
+            return Err(Refused::Older { serial: highest, held: own.serial });
         }
     }
-    let signed = Signed::open(offered, owner)?;
-    let list = &signed.list;
-    if list.network != network {
-        return Err(Refused::OtherNetwork(list.network.clone()));
-    }
-    let Some(held) = held else { return Ok(Taken { held: signed, news: News::Newer }) };
-    if list.serial < held.list.serial {
-        return Err(Refused::Older { serial: list.serial, held: held.list.serial });
-    }
-    if list.serial == held.list.serial {
-        // The signature is made with randomness: the same list signed twice has two texts and says one thing.
-        return if *list == held.list { Ok(Taken { held: held.clone(), news: News::Same }) } else { Err(Refused::Conflict { serial: list.serial }) };
-    }
-    // Of a list that is further back than the ones it names, nobody can say whether it was made from it.
-    let back = usize::try_from(list.serial - held.list.serial - 1).unwrap_or(usize::MAX);
-    let is_from_held = back >= MOST_BEFORE || list.before.get(back) == Some(&held.list.digest());
-    Ok(Taken { held: signed, news: if is_from_held { News::Newer } else { News::LostChange } })
+    Ok(Taken { held: known, news, theirs: stand })
 }
 
 #[cfg(test)]

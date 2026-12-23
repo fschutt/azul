@@ -8,7 +8,7 @@ use rustls::{crypto::CryptoProvider, ClientConfig, HandshakeKind};
 
 use super::*;
 use crate::{
-    help::{id, keys, me, me_with, member_if},
+    help::{id, keys, me, me_with, member_if, place},
     me::{AnyKey, Member, NoMe},
     proof::{Claim, NoProof, Part},
 };
@@ -28,7 +28,7 @@ fn wire() -> (TcpStream, TcpStream) {
 fn meet(caller: &Me, wanted: &Id, answerer: &Me) -> (Result<Link, Fault>, Result<Link, Fault>) {
     let (one, two) = wire();
     thread::scope(|threads| {
-        let answered = threads.spawn(|| answer(answerer, two, Vec::new(), soon()));
+        let answered = threads.spawn(|| answer(answerer, place(), two, Vec::new()));
         (call(caller, one, "main", wanted, soon()), answered.join().unwrap())
     })
 }
@@ -87,7 +87,7 @@ fn what_was_read_before_the_link_began_counts() {
         let mut held = vec![0u8; 100];
         two.read_exact(&mut held).unwrap();
         assert_eq!(held[0], 0x16, "by this byte a listener knows a link");
-        assert!(answer(&b, two, held, soon()).is_ok());
+        assert!(answer(&b, place(), two, held).is_ok());
         assert!(called.join().unwrap().is_ok());
     });
 }
@@ -99,7 +99,7 @@ fn a_stranger_is_refused_before_his_signature_is_looked_at() {
         let (a, b) = (me(), me_with(Arc::new(move |_, _| is_in)));
         let (one, two) = wire();
         thread::scope(|threads| {
-            let answered = threads.spawn(|| answer(&b, two, Vec::new(), soon()));
+            let answered = threads.spawn(|| answer(&b, place(), two, Vec::new()));
             let tls = ClientConnection::new(Arc::clone(&a.calls), ServerName::try_from("b").unwrap()).unwrap();
             let mut open = Unproven::open(tls.into(), one, Vec::new(), soon()).unwrap();
             let mut proof = a.call("main", b.id(), &open.exporter().unwrap()).unwrap();
@@ -146,7 +146,7 @@ fn a_proof_that_is_passed_on_opens_nothing() {
     let ((from_a, to_middle), (from_middle, to_b)) = (wire(), wire());
     thread::scope(|threads| {
         let called = threads.spawn(|| call(&a, from_a, "main", b.id(), soon()));
-        let answered = threads.spawn(|| answer(&b, to_b, Vec::new(), soon()));
+        let answered = threads.spawn(|| answer(&b, place(), to_b, Vec::new()));
         let near = ServerConnection::new(Arc::clone(&middle.answers)).unwrap();
         let mut near = Unproven::open(near.into(), to_middle, Vec::new(), soon()).unwrap();
         let far = ClientConnection::new(Arc::clone(&middle.calls), ServerName::try_from("b").unwrap()).unwrap();
@@ -237,6 +237,9 @@ fn a_link_with_a_late_answer_is_not_used_again() {
     assert!(one.is_stale(), "at once, not only when the answer comes");
     two.question(soon()).unwrap();
     two.reply(b"the first answer", b"", b"", soon()).unwrap();
+    // The second question does not even go out: the answer to it would be the one to the first.
+    assert!(matches!(one.send(Kind::Ask, b"second", soon()), Err(Fault::Broken)));
+    assert!(matches!(two.question(Instant::now() + Duration::from_millis(100)), Err(Fault::Late)));
     assert!(matches!(one.ask(b"second", 10, soon()), Err(Fault::Broken)));
 }
 
@@ -256,7 +259,7 @@ fn a_silent_or_slow_other_side_ends_at_the_deadline() {
                 }
             });
             let start = Instant::now();
-            let ended = answer(&b, two, Vec::new(), start + Duration::from_millis(300));
+            let ended = answer(&b, place().until(start + Duration::from_millis(300)), two, Vec::new());
             assert!(matches!(ended, Err(Fault::Late)), "{ended:?}");
             assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
         });
@@ -310,7 +313,7 @@ fn tls_without_hybrid_keys_or_for_something_else_is_no_link() {
                 }
             });
             // `Fault::Closed` would say that the handshake was good and the caller went away.
-            fault(answer(&b, two, Vec::new(), Instant::now() + Duration::from_secs(5)))
+            fault(answer(&b, place().until(Instant::now() + Duration::from_secs(5)), two, Vec::new()))
         })
     };
     assert!(matches!(opens(config(rustls_rustcrypto::provider(), PROTOCOL)), Fault::Tls(_)));

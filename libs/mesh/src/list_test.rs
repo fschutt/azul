@@ -9,7 +9,8 @@ fn full() -> List {
     second.note = "place 37.77,-122.41 San Francisco | west".to_string();
     let mut third = server("ams.2", id(3));
     third.addresses.clear();
-    List { before: vec![[0x11; 48], [0x22; 48]], ..list(4, &[server("fra1", id(1)), second, third]) }
+    let removed = vec![Removed { id: id(0x40), serial: 2 }, Removed { id: id(0x50), serial: 4 }];
+    List { before: vec![[0x11; 48], [0x22; 48]], removed, ..list(4, &[server("fra1", id(1)), second, third]) }
 }
 
 #[test]
@@ -74,6 +75,12 @@ fn a_list_that_the_owner_signed_but_no_list_should_look_like_is_refused() {
         (good.replace("server fra1", "server zzz"), Wrong::Order),
         (good.replace(" | place", " |  place"), Wrong::Note(name("sfo1"))),
         (format!("{good}\n"), Wrong::NoServerLine),
+        (good.replace(&format!("removed {} 2\n", id(0x40)), &format!("removed {} 2\n", id(0x60))), Wrong::NoRemoval),
+        (good.replace(&format!("removed {} 2\n", id(0x40)), &format!("removed {} 2\nremoved {} 3\n", id(0x40), id(0x40))), Wrong::NoRemoval),
+        (good.replace(&format!("removed {} 2", id(0x40)), &format!("removed {}", id(0x40))), Wrong::NoRemoval),
+        (good.replace(&format!("removed {} 2", id(0x40)), &format!("removed {} 02", id(0x40))), Wrong::OtherWriting),
+        (good.replace(&id(0x50).to_string(), &id(0x51).to_string()).replace(&id(3).to_string(), &id(0x51).to_string()), Wrong::WasRemoved(name("ams.2"))),
+        (format!("{}{first}", good.replace(&first, "")), Wrong::OtherWriting),
         (good.trim_end().to_string(), Wrong::NoSignature),
     ];
     for (body, wrong) in bad {
@@ -100,6 +107,8 @@ fn nobody_signs_a_list_that_no_server_takes() {
     refused(Wrong::SameId(name("ams.2"), name("fra1")), &|list| list.servers[1].id = id(3));
     refused(Wrong::Order, &|list| list.servers.swap(0, 1));
     refused(Wrong::ManyAddresses(name("ams.2")), &|list| list.servers[0].addresses = vec!["203.0.113.10:443".parse().unwrap(); MOST_ADDRESSES + 1]);
+    refused(Wrong::WasRemoved(name("fra1")), &|list| list.removed[0].id = id(1));
+    refused(Wrong::ManyRemoved, &|list| list.removed = vec![Removed { id: id(0x40), serial: 2 }; MOST_REMOVED + 1]);
     refused(Wrong::ManyServers, &|list| list.servers = (0..=MOST_SERVERS as u8).map(|number| server(&format!("s{number:03}"), id(number))).collect());
 }
 
@@ -112,8 +121,10 @@ fn the_largest_list_fits() {
         addresses: vec!["[2001:db8:ffff:ffff:ffff:ffff:ffff:ffff]:65535".parse().unwrap(); MOST_ADDRESSES],
         note: "x".repeat(MOST_NOTE),
     });
-    let signed = signed(list(u64::MAX, &servers.collect::<Vec<_>>()), &secret);
+    let removed = (0..MOST_REMOVED).map(|number| Removed { id: Id::parse(&format!("f{number:03x}").repeat(24)).unwrap(), serial: u64::MAX }).collect();
+    let signed = signed(List { removed, before: vec![[0xff; 48]; MOST_BEFORE], ..list(u64::MAX, &servers.collect::<Vec<_>>()) }, &secret);
     assert!(Signed::open(signed.text(), &public).is_ok());
+    assert!(signed.text().len() < crate::record::MOST_RECORD - 1024, "it goes with a question to another server");
 }
 
 #[test]
@@ -121,21 +132,89 @@ fn only_a_newer_list_of_this_network_is_taken() {
     let (public, secret) = keys();
     let with = |serial, servers: &[Server]| signed(list(serial, servers), &secret);
     let (one, two) = (server("a", id(1)), server("b", id(2)));
-    let held = with(4, &[one.clone(), two.clone()]);
+    let held = Known::alone(with(4, &[one.clone(), two.clone()]));
     let judged = |offered: &Signed| judge(Some(&held), offered.text(), "main", &public);
-    let same = Ok(Taken { held: held.clone(), news: News::Same });
+    let taken = |held: &Known, news| Ok(Taken { held: held.clone(), news, theirs: held.stand() });
 
-    assert_eq!(judged(&held), same);
-    assert_eq!(judged(&with(4, &[one.clone(), two])), same, "the same list signed twice says one thing");
+    assert_eq!(judged(held.newest()), taken(&held, News::Same));
+    assert_eq!(judged(&with(4, &[one.clone(), two])), taken(&held, News::Same), "the same list signed twice says one thing");
     let newer = signed(List { before: vec![held.list().digest()], ..list(5, &[one.clone()]) }, &secret);
-    assert_eq!(judged(&newer), Ok(Taken { held: newer.clone(), news: News::Newer }));
+    assert_eq!(judged(&newer), taken(&Known::alone(newer.clone()), News::Newer));
     assert_eq!(judged(&with(3, &[one.clone()])), Err(Refused::Older { serial: 3, held: 4 }));
     assert_eq!(judged(&with(4, &[one.clone()])), Err(Refused::Conflict { serial: 4 }));
-    assert_eq!(judge(None, held.text(), "main", &public), Ok(Taken { held: held.clone(), news: News::Newer }));
-    assert_eq!(judge(None, held.text(), "other", &public), Err(Refused::OtherNetwork("main".to_string())));
+    assert_eq!(judge(None, &held.text(), "main", &public), taken(&held, News::Newer));
+    assert_eq!(judge(None, &held.text(), "other", &public), Err(Refused::OtherNetwork("main".to_string())));
     // The clock of the owner was a year ahead, or this one is behind: that is no reason to stay with an older list.
     let future = signed(List { issued: NOW * 2, before: vec![held.list().digest()], ..list(5, &[one]) }, &secret);
     assert_eq!(judged(&future).unwrap().news, News::Newer);
+}
+
+/// The next list of the owner who knows `held`.
+fn next(held: &Known, servers: &[Server], secret: &sig::SigningKeys) -> Known {
+    let mut wanted = List::new("main");
+    servers.iter().for_each(|server| wanted.put(server.clone()));
+    Known::alone(signed(List::follow(Some(held), wanted, NOW).unwrap(), secret))
+}
+
+#[test]
+fn whoever_was_taken_out_stays_out_whatever_order_the_lists_come_in() {
+    let (public, secret) = keys();
+    let [a, b, c, d] = [1, 2, 3, 4].map(|number| server(&format!("s{number}"), id(number)));
+    let one = Known::alone(signed(list(1, &[a.clone(), b.clone(), c.clone(), d.clone()]), &secret));
+    // One computer of the owner takes b out, another one that knows nothing of it takes c out and signs one more.
+    let without_b = next(&one, &[a.clone(), c.clone(), d.clone()], &secret);
+    let without_c = next(&one, &[a.clone(), b.clone(), d.clone()], &secret);
+    let later = next(&without_c, &[a.clone(), b.clone(), d.clone()], &secret);
+    assert_eq!(later.list().removed, [Removed { id: id(3), serial: 2 }], "the serial of the list that did it");
+    let all = [&one, &without_b, &without_c, &later];
+    let mut ends = Vec::new();
+    for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 0, 3, 1], [3, 1, 0, 2], [1, 0, 2, 3]] {
+        let mut held: Option<Known> = None;
+        for at in order {
+            match judge(held.as_ref(), &all[at].text(), "main", &public) {
+                Ok(taken) => held = Some(taken.held),
+                Err(why) => assert!(matches!(why, Refused::Older { .. } | Refused::Conflict { .. }), "{why:?}"),
+            }
+        }
+        ends.push(held.unwrap());
+    }
+    for held in &ends {
+        assert_eq!(held.newest(), later.newest());
+        assert_eq!(held.list().servers, [a.clone(), d.clone()], "both removals count");
+        assert_eq!(held.kept_out(), [&b], "the owner hears that his newest list names one that he took out");
+        assert_eq!(held.stand(), ends[0].stand());
+        assert_ne!(held.stand(), later.stand());
+    }
+    // Whoever knows less gets all of it in one text, and says then that it knows the same.
+    let held = &ends[0];
+    let Told::List(text) = tell(Some(held), later.stand()) else { panic!() };
+    let taken = judge(Some(&later), &text, "main", &public).unwrap();
+    assert_eq!((taken.news, taken.held.stand(), taken.theirs), (News::Removal, held.stand(), held.stand()));
+    assert_eq!(judge(None, &text, "main", &public).unwrap().held.stand(), held.stand());
+    let behind = judge(Some(held), &later.text(), "main", &public).unwrap();
+    assert_eq!((behind.news, behind.theirs), (News::Same, later.stand()), "the other one is behind, and that is seen");
+    // The next list of the owner has it all in one, and nobody who was taken out can be named again.
+    let healed = next(held, &held.list().servers, &secret);
+    assert_eq!(judge(Some(held), &healed.text(), "main", &public).unwrap().held, healed);
+    assert_eq!(healed.list().removed.len(), 2);
+    let back = List::follow(Some(&healed), List { servers: vec![a, b], ..List::new("main") }, NOW).unwrap();
+    assert_eq!(Signed::sign(back, &secret, &mut OsRng), Err(Refused::Malformed(Wrong::WasRemoved("s2".to_string()))));
+}
+
+#[test]
+fn a_text_of_several_lists_is_taken_whole_or_not() {
+    let (public, secret) = keys();
+    let one = Known::alone(signed(list(1, &[server("a", id(1))]), &secret));
+    let foreign = signed(list(2, &[]), &keys().1);
+    for (text, wrong) in [
+        (format!("{}{}", foreign.text(), one.text()), Refused::NotSigned),
+        (format!("{}server", one.text()), Wrong::NoSignature.into()),
+        (format!("{}sig 00", one.text()), Wrong::NoEnd.into()),
+        (one.text().repeat(MOST_FORKS + 2), Wrong::TooLong.into()),
+        (String::new(), Wrong::NoEnd.into()),
+    ] {
+        assert_eq!(judge(None, &text, "main", &public), Err(wrong));
+    }
 }
 
 /// Two computers of the owner sign number 5 at the same moment, one of them to take a server out. Number 6 is made from the other one.
@@ -151,7 +230,7 @@ fn a_change_that_got_lost_is_noticed_by_whoever_had_it() {
     let four = signed(list(4, &both), &secret);
     let (without, other) = (next(&four, &[good]), next(&four, &both));
     let six = next(&other, &both);
-    let news = |held: &Signed, offered: &Signed| judge(Some(held), offered.text(), "main", &public).unwrap().news;
+    let news = |held: &Signed, offered: &Signed| judge(Some(&Known::alone(held.clone())), offered.text(), "main", &public).unwrap().news;
     assert_eq!(news(&without, &six), News::LostChange);
     assert_eq!(news(&other, &six), News::Newer);
     assert_eq!(news(&four, &six), News::Newer);
@@ -161,7 +240,7 @@ fn a_change_that_got_lost_is_noticed_by_whoever_had_it() {
         assert_eq!(news(&without, &last), News::LostChange, "{back} lists later");
         last = next(&last, &both);
     }
-    assert_eq!(news(&without, &last), News::Newer, "too far back to say");
+    assert_eq!(news(&without, &last), News::NewerNotKnown, "too far back to say");
     // A list that names fewer than it should was not made from this one.
     let bare = signed(list(6, &both), &secret);
     assert_eq!(news(&without, &bare), News::LostChange);
@@ -180,18 +259,18 @@ fn a_signature_with_something_behind_it_is_refused() {
 #[test]
 fn who_holds_less_is_given_the_list_and_who_says_more_changes_nothing() {
     let secret = keys().1;
-    let held = signed(list(4, &[server("a", id(1))]), &secret);
-    let again = signed(list(4, &[server("a", id(1))]), &secret);
-    let other = signed(list(4, &[server("a", id(2))]), &secret);
-    let newer = signed(list(5, &[]), &secret);
-    assert_eq!(better(Some(&held), Stand::of(None)), Some(&held));
-    assert_eq!(better(Some(&held), Stand::of(Some(&again))), None);
-    assert_eq!(better(Some(&held), Stand::of(Some(&other))), Some(&held));
-    assert_eq!(better(Some(&held), Stand::of(Some(&newer))), None);
-    assert_eq!(better(None, Stand::of(Some(&held))), None);
-    assert_eq!(better(None, Stand::of(None)), None);
-    let stand = Stand::of(Some(&held));
-    assert_eq!(Stand::read(&stand.bytes()), stand);
+    let with = |serial, servers: &[Server]| Known::alone(signed(list(serial, servers), &secret));
+    let held = with(4, &[server("a", id(1))]);
+    let (again, other, newer) = (with(4, &[server("a", id(1))]), with(4, &[server("a", id(2))]), with(5, &[]));
+    assert_eq!(tell(Some(&held), Stand::NONE), Told::List(held.text()));
+    assert_eq!(tell(Some(&held), again.stand()), Told::Same);
+    assert_eq!(tell(Some(&held), other.stand()), Told::List(held.text()));
+    assert_eq!(tell(Some(&held), newer.stand()), Told::Older(held.stand()));
+    assert_eq!(tell(None, held.stand()), Told::HasNone);
+    assert_eq!(tell(None, Stand::NONE), Told::HasNone);
+    let stand = held.stand();
+    assert_eq!((Stand::read(&stand.bytes()), Stand::parse(&stand.text())), (stand, Some(stand)));
+    assert_eq!(Stand::parse("00"), None);
 }
 
 #[test]
