@@ -456,22 +456,23 @@ impl<'a> Live<'a> {
         self.stuck.is_some() || self.frames[0].failed.is_some()
     }
 
-    /// The cause, when all of these names are values of steps that azci left out: what reads them is left out with them.
-    fn left_with(&self, frame: usize, names: &[String]) -> Option<Cause> {
-        let cause_of = |name: &String| {
-            let id = name.strip_prefix("steps.")?.split('.').next()?;
-            self.frames[frame].past.iter().find(|(there, _)| there.eq_ignore_ascii_case(id)).and_then(|(_, past)| past.left)
+    /// Whether all of these names are values of steps that azci left out: what reads them is left out with them.
+    fn hangs_on_left_out(&self, frame: usize, names: &[String]) -> bool {
+        let is_left = |name: &String| {
+            let id = name.strip_prefix("steps.").and_then(|rest| rest.split('.').next());
+            id.is_some_and(|id| self.frames[frame].past.iter().any(|(there, past)| there.eq_ignore_ascii_case(id) && past.left.is_some()))
         };
-        let causes: Option<Vec<Cause>> = names.iter().map(cause_of).collect();
-        causes?.first().copied()
+        !names.is_empty() && names.iter().all(is_left)
     }
 
-    /// What is done with a step of which `part` reads `names`, which nobody knows here.
+    /// What is done with a step of which `part` reads `names`, which nobody knows here. The cause is never the one of the step that gives the value:
+    /// a step that only reads what a release or a deploy says does something else, and nobody has seen it pass.
     fn not_known(&self, frame: usize, part: &str, names: &[String]) -> Act {
         let why = ctx::missing_text(part, names);
-        match self.left_with(frame, names) {
-            Some(cause) => Act::LeftOut(cause, format!("{why}: azci left out the step that gives it")),
-            None => Act::NoRun(why),
+        if self.hangs_on_left_out(frame, names) {
+            Act::LeftOut(Cause::NeedsLeftOut, format!("{why}: azci left out the step that gives it"))
+        } else {
+            Act::NoRun(why)
         }
     }
 
@@ -633,12 +634,12 @@ impl<'a> Live<'a> {
         let act = job_run::act_of(&filled, &self.plan.root, &Listing::new(work), number)?;
         match act {
             // a step that writes to GitHub gets what every script gets
-            Act::Asks(run, why, gh) => match *run {
+            Act::Asks(run, cause, why, gh) => match *run {
                 Act::Run { script, interpreter, env, dir, .. } => {
                     let run = self.script_of(frame, script, interpreter, env, dir, strict)?;
-                    Ok(Act::Asks(Box::new(run), why, gh))
+                    Ok(Act::Asks(Box::new(run), cause, why, gh))
                 }
-                other => Ok(Act::Asks(Box::new(other), why, gh)),
+                other => Ok(Act::Asks(Box::new(other), cause, why, gh)),
             },
             Act::Run { script, interpreter, env, dir, .. } => Ok(self.script_of(frame, script, interpreter, env, dir, strict)?),
             Act::Foreign => {

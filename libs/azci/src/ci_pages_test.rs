@@ -171,6 +171,10 @@ fn a_job_that_makes_the_pages_and_deploys_them_runs_and_is_deployed_after_it() {
     // another step that was left out stays left out
     let other = Left { step: "Release".to_string(), cause: Cause::Publishes, ..kept_pages() };
     assert_eq!(run(Final::Partly(vec![kept_pages(), other.clone()]), Vec::new(), Ok(said)), (Final::Partly(vec![other]), note, 1));
+    // so does one that only read the address of the pages: the deploy says nothing of it
+    let reader = Left { step: "Look at it".to_string(), cause: Cause::NeedsLeftOut, ..kept_pages() };
+    let (end, _, calls) = run(Final::Partly(vec![kept_pages(), reader.clone()]), Vec::new(), Ok(said));
+    assert_eq!((end.word(), &end, calls), ("partly", &Final::Partly(vec![reader]), 1));
     assert!(matches!(run(left(), Vec::new(), Err("no")), (Final::Failed(why), _, 1) if why.contains("not deployed: no")));
     // a job that failed deploys nothing, and one whose deploy step the workflow left out neither
     assert_eq!(run(Final::Failed("exit 1".to_string()), Vec::new(), Ok("")).2, 0);

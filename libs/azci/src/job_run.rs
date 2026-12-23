@@ -91,9 +91,9 @@ pub enum Act {
     Own(String, Vec<(String, String)>),
     /// azci leaves it out, and what it saw.
     LeftOut(Cause, String),
-    /// A step that writes to GitHub and nowhere else, what it does, and whether it starts `gh`: it runs where azci answers for GitHub, and never
-    /// elsewhere.
-    Asks(Box<Act>, String, bool),
+    /// A step that writes to GitHub and nowhere else, the cause when it is left out, what it does, and whether it starts `gh`: it runs where azci
+    /// answers for GitHub, and never elsewhere.
+    Asks(Box<Act>, Cause, String, bool),
     /// A step that cannot run here, and the reason.
     NoRun(String),
     /// A step of a local action: its own steps follow.
@@ -231,6 +231,19 @@ struct Sends {
     github: bool,
     /// A command of the script, or of one that it starts, is `gh`.
     gh: bool,
+    /// The script does something else besides, which does not run either when it is left out.
+    more: bool,
+}
+
+impl Sends {
+    /// The cause when the step is left out, and what azci saw.
+    fn left_out(&self) -> (Cause, String) {
+        match (self.more, self.github) {
+            (true, _) => (Cause::SendsAndMore, format!("{}; what else the step does did not run either", self.why)),
+            (false, true) => (Cause::NoAnswerHere, self.why.clone()),
+            (false, false) => (Cause::Publishes, self.why.clone()),
+        }
+    }
 }
 
 /// The text of a script of the checkout, also behind a link that stays in it. A step before can have left a link to any file of this
@@ -248,38 +261,38 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
     let read_text = |p: &str| script_below(root, p);
     let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
     let cx = ClassContext { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
-    let (mut first, mut gh): (Option<String>, bool) = (None, false);
+    // the first command that sends to GitHub, and the first that sends elsewhere
+    let (mut to_github, mut elsewhere): (Option<String>, Option<String>) = (None, None);
+    let (mut gh, mut more) = (false, false);
     for command in shell::commands(script, kind) {
         gh |= shell::program_base(&command.program) == "gh";
         match step_class::judge(&command, &cx) {
             Some(judgement) if judgement.class == Some(Class::Publisher) => {
                 let why = format!("{}: {}", command.text(), judgement.why);
-                if !crate::door_reach::is_github_call(&command, &|| own_name(root)) {
-                    return Some(Sends { why, github: false, gh });
-                }
+                let first = if crate::door_reach::is_github_call(&command, &|| own_name(root)) { &mut to_github } else { &mut elsewhere };
                 first.get_or_insert(why);
             }
-            Some(_) => {}
-            None if depth < DEEPEST_SCRIPT => {
+            Some(_) => more |= !step_class::is_shell_work(&command),
+            None => {
                 // `bash script.sh`, `./script.sh`
                 let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
-                if let Some(path) = word.filter(|w| plain_relative(w)) {
-                    if let Some(text) = script_below(root, path) {
-                        match publishers_in(root, &text, kind, depth + 1) {
-                            Some(sends) if sends.github => {
-                                gh |= sends.gh;
-                                first.get_or_insert(format!("{path}: {}", sends.why));
-                            }
-                            Some(sends) => return Some(Sends { why: format!("{path}: {}", sends.why), ..sends }),
-                            None => {}
-                        }
+                let called = word.filter(|w| command.kind == shell::Kind::Program && depth < DEEPEST_SCRIPT && plain_relative(w)).and_then(|path| Some((path, script_below(root, path)?)));
+                match called.map(|(path, text)| (path, publishers_in(root, &text, kind, depth + 1))) {
+                    Some((path, Some(sends))) => {
+                        gh |= sends.gh;
+                        more |= sends.more;
+                        let first = if sends.github { &mut to_github } else { &mut elsewhere };
+                        first.get_or_insert(format!("{path}: {}", sends.why));
                     }
+                    // a script that sends nothing does something else
+                    Some((_, None)) => more = true,
+                    None => more |= !functions.contains(&command.program) && !step_class::is_shell_work(&command),
                 }
             }
-            None => {}
         }
     }
-    first.map(|why| Sends { why, github: true, gh })
+    let github = elsewhere.is_none();
+    elsewhere.or(to_github).map(|why| Sends { why, github, gh, more })
 }
 
 /// Whether a step of the plan calls GitHub, itself or in a script of the checkout that it starts.
@@ -404,7 +417,15 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
     }
     let judgement = step_class::judge_action(action);
     if judgement.class == Some(Class::Publisher) {
-        return Act::LeftOut(if is(crate::ci_pages::DEPLOYS) { Cause::DeploysPages } else { Cause::Publishes }, judgement.why);
+        let cause = if is(crate::ci_pages::DEPLOYS) {
+            Cause::DeploysPages
+        } else if is("docker/build-push-action") {
+            // it builds the image too
+            Cause::SendsAndMore
+        } else {
+            Cause::Publishes
+        };
+        return Act::LeftOut(cause, judgement.why);
     }
     match check::refusal_of_action(action) {
         Some(why) => Act::NoRun(format!("{action}: {why}")),
@@ -525,12 +546,18 @@ pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _num
                     (Some(Ok(step_plan::Line::Restore(spec))), _) => Act::Restore { step: spec, id: step.id.clone() },
                     (Some(Ok(step_plan::Line::Save(name))), _) => Act::SaveStep { name },
                     (Some(Err(why)), _) => Act::NoRun(why),
-                    (None, Some(Sends { why, github: false, .. })) => Act::LeftOut(Cause::Publishes, why),
+                    (None, Some(sends)) if !sends.github => {
+                        let (cause, why) = sends.left_out();
+                        Act::LeftOut(cause, why)
+                    }
                     (None, asks) => {
                         let env = step.env.iter().map(|(key, value)| Ok((export::env_name(key)?.to_string(), value.clone()))).collect::<Result<Vec<_>, String>>()?;
                         let run = Act::Run { script: script.clone(), interpreter: interpreter.clone(), env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
                         match asks {
-                            Some(sends) => Act::Asks(Box::new(run), sends.why, sends.gh),
+                            Some(sends) => {
+                                let (cause, why) = sends.left_out();
+                                Act::Asks(Box::new(run), cause, why, sends.gh)
+                            }
                             None => run,
                         }
                     }
@@ -1762,9 +1789,9 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     exec.begin(live.count());
     let mut asked = false;
     while let Some(mut planned) = live.next(&work) {
-        if let Act::Asks(run, why, gh) = &planned.act {
+        if let Act::Asks(run, cause, why, gh) = &planned.act {
             let runs = exec.answers() && (!gh || options.tools.iter().any(|tool| tool == "gh"));
-            planned.act = if runs { (**run).clone() } else { Act::LeftOut(Cause::NoAnswerHere, why.clone()) };
+            planned.act = if runs { (**run).clone() } else { Act::LeftOut(*cause, why.clone()) };
         }
         let planned = &planned;
         let held = live.hold();
@@ -1809,7 +1836,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 report.agreed = if cause.only_sends() && options.pass_without.contains(&report.label) { Agreed::InAzciJson } else { Agreed::No };
             }
             // a step that writes to GitHub was made a script or one that is left out
-            (Act::Asks(_, why, _) | Act::NoRun(why), _) => report.reason = why.clone(),
+            (Act::Asks(_, _, why, _) | Act::NoRun(why), _) => report.reason = why.clone(),
             (Act::Checkout { whole, unknown, .. }, _) => {
                 report.end = StepEnd::Provided;
                 report.reason = match (place, &options.repository) {
@@ -2733,7 +2760,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             .iter()
             .filter_map(|s| match &s.act {
                 Act::LeftOut(cause, why) if cause.only_sends() => Some(format!("step {} {}: {why}", s.number, s.label)),
-                Act::Asks(_, why, _) => Some(format!("step {} {}: {why}", s.number, s.label)),
+                Act::Asks(_, _, why, _) => Some(format!("step {} {}: {why}", s.number, s.label)),
                 _ => None,
             })
             .collect();

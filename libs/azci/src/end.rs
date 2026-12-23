@@ -42,6 +42,8 @@ pub enum Cause {
     DeploysPages,
     /// It writes to GitHub, and nobody answers for GitHub here.
     NoAnswerHere,
+    /// It sends something out and does more than that: a build, a test, a program that is not known. None of it ran.
+    SendsAndMore,
     /// Only a run on GitHub has what it reads.
     OnlyOnGitHub,
     /// Its `if` is not known, and `--unknown skip` leaves such a step out.
@@ -54,19 +56,24 @@ pub enum Cause {
     NoDeployStep,
     /// The files that it made did not all arrive.
     FilesNotHere,
+    /// It needs what a step or a job gives that azci left out. It has a cause of its own, whatever that one does: a build that reads the tag of a
+    /// release publishes nothing itself.
+    NeedsLeftOut,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 9] = [
+    pub const ALL: [Cause; 11] = [
         Cause::Publishes,
         Cause::DeploysPages,
         Cause::NoAnswerHere,
+        Cause::SendsAndMore,
         Cause::OnlyOnGitHub,
         Cause::IfUnknown,
         Cause::BranchUnknown,
         Cause::NotSupported,
         Cause::NoDeployStep,
         Cause::FilesNotHere,
+        Cause::NeedsLeftOut,
     ];
 
     /// Its name between programs.
@@ -75,12 +82,14 @@ impl Cause {
             Cause::Publishes => "publishes",
             Cause::DeploysPages => "deploys-pages",
             Cause::NoAnswerHere => "no-answer-here",
+            Cause::SendsAndMore => "sends-and-more",
             Cause::OnlyOnGitHub => "only-on-github",
             Cause::IfUnknown => "if-unknown",
             Cause::BranchUnknown => "branch-unknown",
             Cause::NotSupported => "not-supported",
             Cause::NoDeployStep => "no-deploy-step",
             Cause::FilesNotHere => "files-not-here",
+            Cause::NeedsLeftOut => "needs-left-out",
         }
     }
 
@@ -94,13 +103,20 @@ impl Cause {
             Cause::Publishes => "it publishes, and a run here never does",
             Cause::DeploysPages => "it deploys the pages, and this run has no place for them",
             Cause::NoAnswerHere => "it writes to GitHub, and nobody answers for GitHub here",
+            Cause::SendsAndMore => "it sends something out, and what else it does did not run either",
             Cause::OnlyOnGitHub => "only GitHub runs it",
             Cause::IfUnknown => "its `if` is not known",
             Cause::BranchUnknown => "whether it is for this branch is not known",
             Cause::NotSupported => "azci has nothing that stands in for it",
             Cause::NoDeployStep => "the pages stay here: no job deploys them",
             Cause::FilesNotHere => "its files did not all arrive",
+            Cause::NeedsLeftOut => "it needs something that was left out",
         }
+    }
+
+    /// Whether the step sends something away. Such a step does not run here, so it needs nothing here.
+    pub fn sends(self) -> bool {
+        self.only_sends() || self == Cause::SendsAndMore
     }
 
     /// Whether the step only sends something away: the files of the job are the same without it. Only such a step can be named in azci.json, and only
@@ -108,7 +124,7 @@ impl Cause {
     pub fn only_sends(self) -> bool {
         match self {
             Cause::Publishes | Cause::DeploysPages | Cause::NoAnswerHere => true,
-            Cause::OnlyOnGitHub | Cause::IfUnknown | Cause::BranchUnknown | Cause::NotSupported | Cause::NoDeployStep | Cause::FilesNotHere => false,
+            Cause::SendsAndMore | Cause::OnlyOnGitHub | Cause::IfUnknown | Cause::BranchUnknown | Cause::NotSupported | Cause::NoDeployStep | Cause::FilesNotHere | Cause::NeedsLeftOut => false,
         }
     }
 }
@@ -908,7 +924,7 @@ impl Final {
         match self {
             // GitHub skips it too
             Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::Skipped(_) => Final::Skipped(why),
-            Final::LeftOut(cause, _) => Final::LeftOut(*cause, why),
+            Final::LeftOut(..) => Final::LeftOut(Cause::NeedsLeftOut, why),
             // on GitHub it would run
             Final::Blocked(_) => Final::Blocked(why),
             Final::Passed | Final::Unchanged(_) | Final::Partly(_) => Final::Blocked(why),

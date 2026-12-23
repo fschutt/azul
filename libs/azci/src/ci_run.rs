@@ -191,9 +191,9 @@ static NOT_FOR_THE_EVENT: &str = "its `if:` is false for this event";
 /// Whether a step only sends something out and does not run here: it needs no tool, no secret and no host.
 fn stays_out(act: &Act, listing: &Listing) -> bool {
     match act {
-        Act::LeftOut(cause, _) => cause.only_sends(),
+        Act::LeftOut(cause, _) => cause.sends(),
         // azci answers for GitHub: the step runs
-        Act::Asks(_, _, gh) => !listing.answers(*gh),
+        Act::Asks(.., gh) => !listing.answers(*gh),
         Act::Run { .. }
         | Act::Download { .. }
         | Act::Upload { .. }
@@ -856,7 +856,7 @@ pub fn effective(entries: &[Entry]) -> Vec<Fate> {
                     Some(Fate::Run) => None,
                     Some(Fate::Skip(_) | Fate::LeaveOut(..) | Fate::Block(_)) if entries[at].always => None,
                     Some(Fate::Skip(_)) => Some(Fate::Skip(format!("it needs {need}, which was skipped"))),
-                    Some(Fate::LeaveOut(cause, _)) => Some(Fate::LeaveOut(*cause, format!("it needs {need}, which was left out"))),
+                    Some(Fate::LeaveOut(..)) => Some(Fate::LeaveOut(Cause::NeedsLeftOut, format!("it needs {need}, which was left out"))),
                     Some(Fate::Block(_)) => Some(Fate::Block(format!("it needs {need}, which could not run"))),
                 };
                 if let Some(fate) = broken {

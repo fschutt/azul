@@ -147,7 +147,7 @@ fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     assert!(matches!(acts[1], Act::Toolchain { command } if command == "rustup toolchain install 1.100.1 --profile minimal --no-self-update -c clippy && rustup default 1.100.1"));
     assert!(matches!(acts[2], Act::Download { name: Some(n), path, merge: false, .. } if n == "tool-bin" && path == "dl"));
     assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
-    assert!(matches!(acts[4], Act::Asks(_, why, true) if why.contains("gh release")), "{:?}", acts[4]);
+    assert!(matches!(acts[4], Act::Asks(_, Cause::NoAnswerHere, why, true) if why.contains("gh release")), "{:?}", acts[4]);
     assert!(matches!(acts[5], Act::LeftOut(Cause::IfUnknown, why) if why.contains("not known")), "{:?}", acts[5]);
     assert!(matches!(acts[6], Act::Upload { name, paths, must: false, hidden: Hidden::LeftOut } if name == "out" && paths == &["out.txt".to_string()]));
     assert!(matches!(acts[7], Act::Cache { key, paths, restore: true, save: true, left_out: 0, .. } if key == "y" && paths == &["x".to_string()]), "{:?}", acts[7]);
@@ -371,6 +371,45 @@ fn a_collect_copies_files_and_folders_of_the_job_and_refuses_a_link_with_its_nam
         assert!(fs::read_dir(into.join(name)).unwrap().next().is_none(), "{path} left a file");
     }
     assert!(!into.join("one/leak").exists() && !into.join("two/secret.txt").exists());
+}
+
+#[test]
+fn a_step_that_reads_what_a_left_out_step_gives_is_no_step_that_sends_and_azci_json_cannot_name_it() {
+    let workflow = of("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: release\n        id: rel\n        uses: softprops/action-gh-release@v2\n      - name: build\n        run: ./build.sh ${{ steps.rel.outputs.tag }}\n      - name: look\n        if: steps.rel.outcome == 'success'\n        run: ./test.sh\n      - name: last\n        run: echo done\n");
+    let plan = plan_of_first(&workflow);
+    let mut fake = Fake::new("reads-left-out", Place::Guest, Vec::new());
+    let options = Options { pass_without: ["release", "build", "look"].map(str::to_string).to_vec(), ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut fake, &options, &[]);
+    let ends: Vec<(StepEnd, Agreed)> = report.steps.iter().map(|step| (step.end, step.agreed)).collect();
+    let needs = (StepEnd::LeftOut(Cause::NeedsLeftOut), Agreed::No);
+    assert_eq!(ends, [(StepEnd::LeftOut(Cause::Publishes), Agreed::InAzciJson), needs, needs, (StepEnd::Passed, Agreed::No)], "{:?}", report.steps);
+    assert_eq!((ended(&report), fake.commands.len()), (is("partly", end::LEFT_OUT_EXIT), 1));
+    assert!(!report.verdict().keeps_files(), "the build did not run: no cache is kept");
+}
+
+#[test]
+fn a_step_that_builds_and_sends_in_one_script_is_no_step_that_only_sends() {
+    let root = scratch("sends-and-more");
+    fs::write(root.join("build.sh"), "cargo build --release\n").unwrap();
+    fs::write(root.join("ship.sh"), "tar czf x.tgz out\ngh release upload v1 x.tgz\n").unwrap();
+    fs::write(root.join("all.sh"), "bash build.sh\nbash ship.sh\n").unwrap();
+    let cause = |script: &str| publishers_in(&root, script, Shell::Bash, 0).map(|sends| sends.left_out().0);
+    for (script, wanted) in [
+        ("cargo publish", Some(Cause::Publishes)),
+        ("echo x > ~/.npmrc\nnpm publish", Some(Cause::Publishes)),
+        ("git add -A && git commit -m x && scp x host:", Some(Cause::Publishes)),
+        ("cargo test && cargo publish", Some(Cause::SendsAndMore)),
+        ("cargo publish; cargo test", Some(Cause::SendsAndMore)),
+        ("npm ci\nnpm publish", Some(Cause::SendsAndMore)),
+        ("./a-program-that-nobody-knows\nnpm publish", Some(Cause::SendsAndMore)),
+        ("bash build.sh && npm publish", Some(Cause::SendsAndMore)),
+        ("bash ship.sh", Some(Cause::NoAnswerHere)),
+        ("bash all.sh", Some(Cause::SendsAndMore)),
+        ("cargo test", None),
+    ] {
+        assert_eq!(cause(script), wanted, "{script}");
+    }
+    assert!(!Cause::SendsAndMore.only_sends() && Cause::SendsAndMore.sends());
 }
 
 #[test]
@@ -1742,7 +1781,7 @@ fn a_step_that_writes_to_github_runs_where_azci_answers_and_nowhere_else() {
     let workflow = of(flow);
     let plan = plan_of_first(&workflow);
     // whether it runs is decided where it runs
-    assert!(matches!(&plan.steps[0].act, Act::Asks(run, _, false) if matches!(**run, Act::Run { .. })) && matches!(plan.steps[2].act, Act::Asks(_, _, true)), "{:?}", plan.steps);
+    assert!(matches!(&plan.steps[0].act, Act::Asks(run, _, _, false) if matches!(**run, Act::Run { .. })) && matches!(plan.steps[2].act, Act::Asks(.., true)), "{:?}", plan.steps);
     let mut plain = Fake::new("asks-plain", Place::Guest, Vec::new());
     let report = run(&plan, &workflow.jobs[0], &[], &mut plain, &Options::default(), &[]);
     assert_eq!((state_of(&report, "r"), state_of(&report, "both"), plain.commands.len()), (StepEnd::LeftOut(Cause::NoAnswerHere), StepEnd::LeftOut(Cause::Publishes), 0));

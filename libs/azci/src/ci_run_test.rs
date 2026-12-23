@@ -408,13 +408,13 @@ fn a_job_that_only_github_runs_and_the_jobs_after_it_end_the_run_with_exit_3() {
     let entries = vec![lane, entry("deploy", &["scan"]), entry("lint", &[])];
     let (done, log) = go(&entries, 2, &[]);
     assert!(matches!(&done[0].end, Final::LeftOut(Cause::OnlyOnGitHub, why) if why.contains("marketplace action")), "{:?}", done[0].end);
-    assert_eq!(done[1].end, Final::LeftOut(Cause::OnlyOnGitHub, "it needs scan, which was left out".to_string()));
+    assert_eq!(done[1].end, Final::LeftOut(Cause::NeedsLeftOut, "it needs scan, which was left out".to_string()));
     assert_eq!(done[2].end, Final::Passed);
     assert_eq!(log.borrow().started, ["lint"]);
     assert_eq!(done[0].end.word(), "left out");
     assert_eq!(code_of(&done), 3);
     let fates = effective(&entries);
-    assert!(matches!(&fates[1], Fate::LeaveOut(Cause::OnlyOnGitHub, why) if why == "it needs scan, which was left out"), "{:?}", fates[1]);
+    assert!(matches!(&fates[1], Fate::LeaveOut(Cause::NeedsLeftOut, why) if why == "it needs scan, which was left out"), "{:?}", fates[1]);
 }
 
 #[test]
