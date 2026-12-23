@@ -7,7 +7,7 @@ use crate::{
     dns::{DnsLookup, Kind, StaticDns, SRV_PRESENT},
     domain_connect::Service,
     dns_records::{
-        checklist, conflicts, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, verify,
+        checklist, conflicts, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, to_have, verify,
         zone_text, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Need, Role, State,
     },
     words::Outcome,
