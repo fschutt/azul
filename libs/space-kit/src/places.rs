@@ -51,13 +51,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use azlin_seams::{hash32, DeviceId, Hash32};
 use azul_crypto::hash::blake3_256;
 use azul_storage::{ByteRange, Drive, DriveError, Limit, Precondition};
 
-use crate::util::{corrupt, create, hex, read, Result, RECORD_LIMIT};
+use crate::util::{conflict, corrupt, create, hex, read, Result, RECORD_LIMIT};
 
 const PASSED_OVER: &str = "azlin-space-kit place that is passed over v1";
 const FILE_HASH: &str = "azlin-space-kit file of a place v1";
@@ -65,6 +66,9 @@ const FILE_HASH: &str = "azlin-space-kit file of a place v1";
 pub(crate) const LOOKED_AT_MAX: usize = 256;
 /// The most places that were passed over and are looked at again before an entry is added.
 const PASSED_LOOKED_AT: usize = 32;
+/// How often a copy is put back when somebody writes there at the same moment, and when a drive that did not take one is asked again.
+const PUT_BACK_ATTEMPTS: usize = 3;
+const MEND_AGAIN: Duration = Duration::from_secs(60);
 /// More places than any log has. A file with such a number is none of a log, and what names such a state names nothing.
 pub(crate) const NUMBER_MAX: u64 = 1 << 50;
 
@@ -108,8 +112,8 @@ pub(crate) fn numbers(drive: &dyn Drive, folder: &str, prefix: &str, from: u64, 
     Ok(out)
 }
 
-/// The copies of the places that this device has read, under the keys that they have on the drive. A copy is never the reason of a failure: one that
-/// cannot be written is not there, and one that was damaged is none.
+/// The copies of the places that this device has read, under the keys that they have on the drive. One that was damaged is none. One that cannot be
+/// written is an error: what this device notes as seen is never ahead of its copies, or it would not see that the end of a log was cut.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Kept {
     folder: Option<PathBuf>,
@@ -128,10 +132,10 @@ impl Kept {
         Kept { folder: None, first: Some(Arc::default()) }
     }
 
-    /// Writes what `first` has read.
-    pub(crate) fn take_over(&self, first: &Kept) {
+    /// Writes what `first` has read. The first place comes last: copies without that one are none, and the log is read for the first time once more.
+    pub(crate) fn take_over(&self, first: &Kept) -> Result<()> {
         let copies = first.first.as_ref().map(|first| std::mem::take(&mut *first.lock().unwrap_or_else(PoisonError::into_inner)));
-        copies.into_iter().flatten().for_each(|(key, bytes)| self.put(&key, &bytes));
+        copies.into_iter().flatten().rev().try_for_each(|(key, bytes)| self.put(&key, &bytes))
     }
 
     /// The hash of the bytes in front, then the bytes.
@@ -148,15 +152,21 @@ impl Kept {
         self.first.is_none() && self.folder.as_ref().is_some_and(|folder| folder.join(key).exists())
     }
 
-    pub(crate) fn put(&self, key: &str, bytes: &[u8]) {
+    pub(crate) fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
         if let Some(first) = &self.first {
             first.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_string(), bytes.to_vec());
         }
-        let Some(path) = self.folder.as_ref().map(|folder| folder.join(key)) else { return };
-        let file = [blake3_256(bytes).as_slice(), bytes].concat();
-        let _ = path.parent().map(std::fs::create_dir_all);
-        self.forget(key);
-        let _ = std::fs::write(path, file);
+        let Some(path) = self.folder.as_ref().map(|folder| folder.join(key)) else { return Ok(()) };
+        // Another window of this device has read it, too.
+        if self.get(key).as_deref() == Some(bytes) {
+            return Ok(());
+        }
+        self.forget(key)?;
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(path, [blake3_256(bytes).as_slice(), bytes].concat())?;
+        Ok(())
     }
 
     /// What the drive called the version of a file that had these bytes: while it says the same, they need not be read.
@@ -165,12 +175,15 @@ impl Kept {
     }
 
     pub(crate) fn put_tag(&self, key: &str, tag: &str) {
-        let _ = self.folder.as_ref().map(|folder| std::fs::write(folder.join(format!("{key}.tag")), tag));
+        if let Some(folder) = &self.folder {
+            // drop: without the tag, or with a part of it, the next look reads the file itself
+            let _ = std::fs::write(folder.join(format!("{key}.tag")), tag);
+        }
     }
 
     /// Keeps something that this device said in the log `of`, and that is lost because the drive was right, until it is said again.
-    pub(crate) fn lose(&self, of: &str, number: u64, bytes: &[u8]) {
-        self.put(&format!("lost/{of}/{number:012}-{}", file_hash(bytes).get(..8).unwrap_or_default()), bytes);
+    pub(crate) fn lose(&self, of: &str, number: u64, bytes: &[u8]) -> Result<()> {
+        self.put(&format!("lost/{of}/{number:012}-{}", file_hash(bytes).get(..8).unwrap_or_default()), bytes)
     }
 
     /// What was lost in the log `of`, in its order, each with the key to [`Kept::forget`] it by.
@@ -181,23 +194,69 @@ impl Kept {
         keys.into_iter().filter_map(|key| self.get(&key).map(|bytes| (key, bytes))).collect()
     }
 
-    pub(crate) fn forget(&self, key: &str) {
-        for name in [key.to_string(), format!("{key}.tag")] {
-            let _ = self.folder.as_ref().map(|folder| std::fs::remove_file(folder.join(name)));
+    pub(crate) fn forget(&self, key: &str) -> Result<()> {
+        let Some(folder) = &self.folder else { return Ok(()) };
+        for name in [format!("{key}.tag"), key.to_string()] {
+            let gone = std::fs::remove_file(folder.join(name));
+            if gone.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+                gone?;
+            }
         }
+        Ok(())
     }
 }
 
-/// Puts a copy back, where nothing lies, or in place of what lies there. A drive that this device may not write keeps what it has: another device mends it.
-pub(crate) fn put_back(drive: &dyn Drive, key: &str, copy: &[u8]) {
-    let condition = match drive.head(key) {
-        Ok(there) => there.etag.map(Precondition::Matches),
-        Err(DriveError::NotFound { .. }) => Some(Precondition::Absent),
-        Err(_) => None,
-    };
-    if let Some(condition) = condition {
-        let _ = drive.put_if(key, copy, &condition);
+/// Puts a copy back, where nothing lies, or in place of what lies there. An error unless the drive has it then: a drive that this device may not write
+/// keeps what it has, and another device has to mend it.
+pub(crate) fn put_back(drive: &dyn Drive, key: &str, copy: &[u8]) -> Result<()> {
+    for _ in 0..PUT_BACK_ATTEMPTS {
+        let condition = match drive.head(key) {
+            Ok(there) => Precondition::Matches(there.etag.ok_or_else(|| DriveError::Unsupported(String::from("the drive does not say which version of a file it has")))?),
+            Err(DriveError::NotFound { .. }) => Precondition::Absent,
+            Err(e) => return Err(e),
+        };
+        let put = drive.put_if(key, copy, &condition);
+        // The place says whether it is back: another device may have put the same there, and a write whose answer was lost has happened.
+        if place(drive, key, Limit::new("a copy that was put back", copy.len() as u64))?.as_deref() == Some(copy) {
+            return Ok(());
+        }
+        match put {
+            // Somebody wrote there at the same moment.
+            Ok(_) | Err(DriveError::Conflict { .. }) => {}
+            Err(e) => return Err(e),
+        }
     }
+    Err(conflict(key))
+}
+
+/// The first place that the drive did not take back. This device goes on with what it has read. It adds nothing, because the others would not see what
+/// lies behind a hole, and asks the drive again after a while.
+#[derive(Clone, Debug)]
+pub(crate) struct Unmended {
+    key: String,
+    why: DriveError,
+    since: Instant,
+}
+
+impl Unmended {
+    pub(crate) fn now(key: &str, why: DriveError) -> Unmended {
+        Unmended { key: key.to_string(), why, since: Instant::now() }
+    }
+
+    pub(crate) fn is_due(&self) -> bool {
+        self.since.elapsed() >= MEND_AGAIN
+    }
+
+    /// What to say of it, and to whoever wants to add something.
+    pub(crate) fn error(&self) -> DriveError {
+        let why = "something is missing or was exchanged there, and the drive did not take back what this device has. It goes on with what it has read, and adds nothing until the drive takes it";
+        corrupt(&self.key, format!("{why} ({})", self.why))
+    }
+}
+
+/// `Ok` when the drive has everything that this device has read, as far as it was compared.
+pub(crate) fn is_mended(unmended: Option<&Unmended>) -> Result<()> {
+    unmended.map_or(Ok(()), |left| Err(left.error()))
 }
 
 /// Whether an error says that the account needs a newer program. Nothing may be done then.
@@ -292,7 +351,9 @@ pub(crate) fn read_on<L: Places>(log: &mut L, drive: &dyn Drive, kept: &Kept, ju
                 (grew, is_doubted, left) = (true, false, None);
                 loose.clear();
                 files.push((key, bytes));
-                files.drain(..).for_each(|(key, bytes): (String, Vec<u8>)| kept.put(&key, &bytes));
+                for (key, bytes) in files.drain(..) {
+                    kept.put(&key, &bytes)?;
+                }
             }
             Step::Ahead => {
                 (ahead, cut) = names_ahead(&now, drive, bytes, judge)?;
@@ -518,6 +579,8 @@ pub(crate) fn choose(mine: &Side, theirs: &Side) -> Choice {
 pub(crate) enum Mended<L> {
     /// The drive has what this device has read, or has it again.
     Whole,
+    /// This device is right, and the drive did not take back all that it has.
+    Refused(Unmended),
     /// The drive is right. The log up to the place where the two part: read on from there. The entries that this device has read are lost.
     Theirs(L),
     /// Nobody can tell ([`Choice::Open`]).
@@ -607,15 +670,13 @@ pub(crate) fn mend<L: Places>(
     let my_side = Side { has_first: mine.counts(first), hash: mine.hash_after(first).unwrap_or(Hash32::ZERO), ..my_side };
     let their_side = Side { has_first, hash: theirs.hash_after(first).unwrap_or(Hash32::ZERO), ..their_side };
     match choose(&my_side, &their_side) {
-        Choice::Mine => {
-            impose(mine, first, drive, kept);
-            Ok(Mended::Whole)
-        }
+        Choice::Mine => Ok(impose(mine, first, drive, kept).map_or(Mended::Whole, Mended::Refused)),
         Choice::Theirs => {
             for (number, bytes) in (first..).zip(&two.my_entries) {
-                kept.lose(of, number, bytes);
+                kept.lose(of, number, bytes)?;
             }
-            (first..mine.next()).for_each(|number| kept.forget(&mine.key(number)));
+            // The last one first: when that stops, what is left is a log, and is compared once more.
+            (first..mine.next()).rev().try_for_each(|number| kept.forget(&mine.key(number)))?;
             before.back(passed);
             Ok(Mended::Theirs(before))
         }
@@ -623,26 +684,30 @@ pub(crate) fn mend<L: Places>(
     }
 }
 
-/// Puts back every place from `first` on that is another one on the drive.
-pub(crate) fn impose<L: Places>(mine: &L, first: u64, drive: &dyn Drive, kept: &Kept) {
+/// Puts back every place from `first` on that is another one on the drive. Answers the first one that the drive did not take.
+#[must_use]
+pub(crate) fn impose<L: Places>(mine: &L, first: u64, drive: &dyn Drive, kept: &Kept) -> Option<Unmended> {
+    let mut left = None;
     for key in (first..mine.next()).map(|number| mine.key(number)) {
-        if let Some(copy) = kept.get(&key) {
-            if !matches!(place(drive, &key, RECORD_LIMIT), Ok(Some(there)) if there == copy) {
-                put_back(drive, &key, &copy);
+        let Some(copy) = kept.get(&key) else { continue };
+        if !matches!(place(drive, &key, RECORD_LIMIT), Ok(Some(there)) if there == copy) {
+            if let Err(why) = put_back(drive, &key, &copy) {
+                left.get_or_insert_with(|| Unmended::now(&key, why));
             }
         }
     }
+    left
 }
 
 /// Forgets the copies behind the end of a log that this device has gone over anew: another list of people has turned out to be the right one, and what
 /// they say does not hold by that. What this device said there is lost ([`Kept::lose`]).
-pub(crate) fn forget_behind<L: Places>(of: &str, log: &L, kept: &Kept) {
-    for number in log.next().. {
-        let key = log.key(number);
-        let Some(bytes) = kept.get(&key) else { break };
-        kept.lose(of, number, &bytes);
-        kept.forget(&key);
+pub(crate) fn forget_behind<L: Places>(of: &str, log: &L, kept: &Kept) -> Result<()> {
+    let behind: Vec<(u64, String, Vec<u8>)> = (log.next()..).map_while(|number| kept.get(&log.key(number)).map(|bytes| (number, log.key(number), bytes))).collect();
+    for (number, _, bytes) in &behind {
+        kept.lose(of, *number, bytes)?;
     }
+    // The last one first: a hole would hide those behind it from the next look.
+    behind.iter().rev().try_for_each(|(_, key, _)| kept.forget(key))
 }
 
 /// Writes nothing over the files behind the last entry of a log that `is_mine` says this device signed, also behind a gap: they are left from a
