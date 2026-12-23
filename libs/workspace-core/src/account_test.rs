@@ -80,26 +80,40 @@ fn what_is_not_a_key_is_refused_by_name() {
 #[test]
 fn the_file_is_written_read_and_a_broken_one_put_aside() {
     let dir = TempDir::new("account-file");
-    assert_eq!(load_file(dir.path()), Ok(None));
+    assert_eq!(load_file(dir.path()), None);
     let store = MemoryKeyStore::new();
     let account = create(&store, &Policy::default(), &mut rng(1), NOW).expect("an account");
     save_file(dir.path(), &account.file, &Limits::default()).expect("saved");
-    assert_eq!(load_file(dir.path()).expect("read").as_ref(), Some(&account.file));
+    assert_eq!(load_file(dir.path()).as_ref(), Some(&account.file));
     assert_eq!(account.file.key_id(), account.key_id);
     fs::write(path_in(dir.path()), b"{ not json").expect("written");
-    assert_eq!(load_file(dir.path()), Ok(None));
+    assert_eq!(load_file(dir.path()), None);
     assert!(dir.path().join("account.json.broken").exists(), "the broken file is kept beside");
 }
 
 #[test]
-fn a_file_of_a_newer_version_is_left_alone() {
+fn a_file_of_another_version_is_put_aside_and_locks_nobody_out() {
     let dir = TempDir::new("account-newer");
     let store = MemoryKeyStore::new();
     let mut file = create(&store, &Policy::default(), &mut rng(1), NOW).expect("an account").file;
     file.header.fmt_ver = ACCOUNT_FILE_FMT + 1;
     save_file(dir.path(), &file, &Limits::default()).expect("saved");
-    assert_eq!(load_file(dir.path()).expect_err("newer").key, "azworkspace-login-file-newer");
-    assert!(path_in(dir.path()).exists());
+    assert_eq!(load_file(dir.path()), None);
+    assert!(!path_in(dir.path()).exists() && dir.path().join("account.json.broken").exists());
+    // the key is where it was, and signs in without the file
+    assert_eq!(log_in(&store, None, &Policy::default(), &mut rng(2), NOW).expect("signed in").key_id, file.public.key_id);
+}
+
+#[test]
+fn an_account_beside_the_first_has_an_entry_of_its_own_and_touches_no_other() {
+    let store = MemoryKeyStore::new();
+    let first = create_now(&store, NOW).expect("an account");
+    assert_eq!(create_now(&store, NOW).expect_err("there is one").key, "azworkspace-login-exists");
+    let (second, _session) = create_beside_now(&store, NOW, 3600).expect("another account");
+    assert!(is_id(&second.key_id) && !is_id("../../etc") && !is_id(""));
+    let text = |entry: &str| store.get(entry).expect("read").expect("there");
+    assert_eq!(keys_of_text(&text(ACCOUNT_KEY_NAME)).expect("a key").verify_keys().bundle_id().to_hex(), first.key_id);
+    assert_eq!(keys_of_text(&text(&own_entry(&second.key_id))).expect("a key").verify_keys().bundle_id().to_hex(), second.key_id);
 }
 
 #[test]
@@ -121,7 +135,7 @@ fn a_sign_in_is_remembered_for_its_own_account_only_until_expiry() {
     let dir = TempDir::new("account-remember");
     let store = MemoryKeyStore::new();
     let (account, session) =
-        create_with_session(&store, &Policy::default(), &mut rng(1), NOW, SESSION_MAX_SECONDS).expect("an account");
+        create_with_session(&store, Place::First, &Policy::default(), &mut rng(1), NOW, SESSION_MAX_SECONDS).expect("an account");
     assert_eq!(remembered_now(dir.path(), Some(&account.file), NOW), None, "nothing remembered yet");
     save_session(dir.path(), &session, &Limits::default()).expect("remembered");
     #[cfg(unix)]
@@ -146,7 +160,7 @@ fn a_sign_in_is_remembered_for_its_own_account_only_until_expiry() {
 fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted() {
     let dir = TempDir::new("account-marker-security");
     let store = MemoryKeyStore::new();
-    let (account, session) = create_with_session(&store, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
+    let (account, session) = create_with_session(&store, Place::First, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
     let marker = dir.path().join(SIGNED_IN_FILE);
 
     // 1. Legacy unsigned v1 JSON is rejected and deleted.
@@ -169,7 +183,7 @@ fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted()
 
     // 3. Tampered key_id fails verification and is deleted.
     let (other, other_session) =
-        create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(2), NOW, 3600).expect("other");
+        create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(2), NOW, 3600).expect("other");
     let mut wrong_sig = other_session.clone();
     wrong_sig.key_id = account.key_id.clone();
     save_session(dir.path(), &wrong_sig, &Limits::default()).expect("saved");
@@ -178,7 +192,7 @@ fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted()
     assert_ne!(other.key_id, account.key_id);
 
     // 4. Even a legitimately signed marker exceeding SESSION_MAX_SECONDS is refused.
-    assert!(create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(3), NOW, SESSION_MAX_SECONDS + 1).is_err());
+    assert!(create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(3), NOW, SESSION_MAX_SECONDS + 1).is_err());
     let text = store.get(ACCOUNT_KEY_NAME).expect("get").expect("key");
     let keys = keys_of_text(&text).expect("keys");
     let stretched_exp = NOW + SESSION_MAX_SECONDS + 1;
@@ -209,7 +223,7 @@ fn unsigned_v1_tampered_stretched_and_expired_markers_are_rejected_and_deleted()
 #[test]
 fn sign_out_forgets_and_a_second_sign_out_is_fine() {
     let dir = TempDir::new("account-forget");
-    let (account, session) = create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
+    let (account, session) = create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
     save_session(dir.path(), &session, &Limits::default()).expect("remembered");
     forget(dir.path()).expect("signed out");
     assert_eq!(remembered_now(dir.path(), Some(&account.file), NOW), None);
@@ -219,7 +233,7 @@ fn sign_out_forgets_and_a_second_sign_out_is_fine() {
 #[test]
 fn a_broken_or_newer_marker_remembers_nothing() {
     let dir = TempDir::new("account-marker-broken");
-    let (account, session) = create_with_session(&MemoryKeyStore::new(), &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
+    let (account, session) = create_with_session(&MemoryKeyStore::new(), Place::First, &Policy::default(), &mut rng(1), NOW, 3600).expect("an account");
     let marker = dir.path().join(SIGNED_IN_FILE);
     fs::create_dir_all(dir.path()).expect("dir");
     fs::write(&marker, b"{ not json").expect("written");

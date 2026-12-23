@@ -131,10 +131,6 @@ impl Services for System {
         backing::get(service, true, entry)
     }
 
-    fn has_other_builds(&self) -> bool {
-        cfg!(target_os = "macos")
-    }
-
     fn are_apart(&self) -> bool {
         cfg!(not(target_os = "android"))
     }
@@ -338,10 +334,6 @@ impl KeyringStore for AzulKeyring {
         let done = self.system.remake(key, secret, how.is_just_read || was_bound);
         binds.store(false, std::sync::atomic::Ordering::SeqCst);
         done
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        if self.is_placed() { self.system.look(key) } else { self.get(key) }
     }
 
     fn could_be_bound(&self, key: &str) -> bool {

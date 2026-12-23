@@ -48,6 +48,19 @@ use crate::{
 
 /// The name of the account's private key in the key store.
 pub const ACCOUNT_KEY_NAME: &str = "azlin-workspace-account";
+/// The entry of the key of the account `id` when [`ACCOUNT_KEY_NAME`] is another account's: every account after the first one on a
+/// computer has one of its own.
+#[must_use]
+pub fn own_entry(id: &str) -> String {
+    format!("{ACCOUNT_KEY_NAME}-{id}")
+}
+
+/// Whether `id` has the form of the id of an account: 32 hexadecimal digits. It is the name of a folder too.
+#[must_use]
+pub fn is_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The file of the account's public half, in the folder of the workspace.
 pub const ACCOUNT_FILE: &str = "account.json";
 /// The layout version of [`ACCOUNT_FILE`].
@@ -167,20 +180,17 @@ pub fn path_in(dir: &Path) -> PathBuf {
     dir.join(ACCOUNT_FILE)
 }
 
-/// The account file of `dir`: `None` when there is none. A file that cannot be read is put aside as
-/// `account.json.broken` (never deleted), and the window starts as if there were none; the key in the
-/// key store is untouched, so "Sign in" still finds it and writes the file again.
-///
-/// # Errors
-///
-/// `azworkspace-login-file-newer` when the file was written by a newer version: it stays as it is.
-pub fn load_file(dir: &Path) -> Outcome<Option<AccountFile>> {
+/// The account file of `dir`: `None` when there is none. A file that cannot be read, or that another version of the
+/// program wrote, is put aside as `account.json.broken` (never deleted), and the window starts as if there were none:
+/// nobody is locked out by a file. The key in the key store is untouched, so "Log in" still finds it and writes the file again.
+#[must_use]
+pub fn load_file(dir: &Path) -> Option<AccountFile> {
     let path = path_in(dir);
     // no file is no account yet; a file the system does not let us read is the same for the window
-    let Ok(bytes) = fs::read(&path) else { return Ok(None) };
+    let bytes = fs::read(&path).ok()?;
     let aside = || {
         let _ = fs::rename(&path, dir.join(format!("{ACCOUNT_FILE}.broken")));
-        Ok(None)
+        None
     };
     if bytes.len() > MAX_FILE_BYTES {
         return aside();
@@ -188,13 +198,10 @@ pub fn load_file(dir: &Path) -> Outcome<Option<AccountFile>> {
     let Ok(file) = serde_json::from_slice::<AccountFile>(&bytes) else {
         return aside();
     };
-    if file.header.fmt_ver > ACCOUNT_FILE_FMT {
-        return Err(Words::new("azworkspace-login-file-newer").arg("path", path.display()));
-    }
     if file.header.accepted(Kind::File, ACCOUNT_FILE_FMT, &[SUITE_PLAIN]).is_err() || file.public.keys().is_err() {
         return aside();
     }
-    Ok(Some(file))
+    Some(file)
 }
 
 /// Writes the account file into `dir`: a new file next to the old one, then the rename.
@@ -379,18 +386,32 @@ fn account_of(file: AccountFile, made: bool) -> Account {
     Account { key_id: file.public.key_id.clone(), suite: file.public.suite, file, made }
 }
 
+/// Which entry of the key store a new account gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// [`ACCOUNT_KEY_NAME`], when nothing is there: the first account of a computer.
+    First,
+    /// [`own_entry`]: it asks nothing about any other key and stands in the way of none, so it always works.
+    Own,
+}
+
 /// "Create Account": a new key pair in the key store, read back and proven. Returns the account
 /// and the unlocked [`SigningKeys`] so the caller can sign a session marker without re-reading the
 /// keyring.
-fn create_keys(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
-    if store.get(ACCOUNT_KEY_NAME)?.is_some() {
+fn create_keys(store: &dyn KeyStore, place: Place, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
+    if place == Place::First && store.get(ACCOUNT_KEY_NAME)?.is_some() {
         return Err(Words::new("azworkspace-login-exists"));
     }
-    let (_public, keys) = sig::sig_keygen(sig::default_suite(false), rng).map_err(|e| failed(e.code()))?;
+    let (public, keys) = sig::sig_keygen(sig::default_suite(false), rng).map_err(|e| failed(e.code()))?;
+    let entry = match place {
+        Place::First => ACCOUNT_KEY_NAME.to_string(),
+        // the id was made this moment: nothing can be there
+        Place::Own => own_entry(&public.bundle_id().to_hex()),
+    };
     let text = keys_text(&keys);
-    store.put(ACCOUNT_KEY_NAME, &text)?;
+    store.put(&entry, &text)?;
     // a store that does not give back what was put would lose the account silently
-    let back = store.get(ACCOUNT_KEY_NAME)?.ok_or_else(|| failed("not-kept"))?;
+    let back = store.get(&entry)?.ok_or_else(|| failed("not-kept"))?;
     if back.expose() != text.expose() {
         return Err(failed("not-kept"));
     }
@@ -426,7 +447,7 @@ fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy
 /// `azworkspace-key-store-failed` when the store refuses; `azworkspace-login-failed` with a reason
 /// when no key can be made or what was put does not come back.
 pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<Account> {
-    create_keys(store, policy, rng, now).map(|(account, _)| account)
+    create_keys(store, Place::First, policy, rng, now).map(|(account, _)| account)
 }
 
 /// [`create`] that also signs a remembered session marker for `ttl_seconds` using the unlocked
@@ -437,12 +458,13 @@ pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64
 /// As [`create`], plus `azworkspace-login-failed` (`session-ttl`) when `ttl_seconds` is invalid.
 pub fn create_with_session(
     store: &dyn KeyStore,
+    place: Place,
     policy: &Policy,
     rng: &mut dyn Rng,
     now: u64,
     ttl_seconds: u64,
 ) -> Outcome<(Account, SignedInFile)> {
-    let (account, keys) = create_keys(store, policy, rng, now)?;
+    let (account, keys) = create_keys(store, place, policy, rng, now)?;
     let session = sign_session(&keys, &account.key_id, policy, rng, now, ttl_seconds)?;
     Ok((account, session))
 }
@@ -493,7 +515,16 @@ pub fn create_now(store: &dyn KeyStore, now: u64) -> Outcome<Account> {
 ///
 /// As [`create_with_session`].
 pub fn create_with_session_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Outcome<(Account, SignedInFile)> {
-    create_with_session(store, &Policy::default(), &mut OsRng, now, ttl_seconds)
+    create_with_session(store, Place::First, &Policy::default(), &mut OsRng, now, ttl_seconds)
+}
+
+/// The same for an account beside the others of this computer: its key is the entry [`own_entry`] of its id.
+///
+/// # Errors
+///
+/// As [`create_with_session`], but never `azworkspace-login-exists`.
+pub fn create_beside_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Outcome<(Account, SignedInFile)> {
+    create_with_session(store, Place::Own, &Policy::default(), &mut OsRng, now, ttl_seconds)
 }
 
 /// [`log_in`] under the default policy and with the random source of the system: what the window calls.

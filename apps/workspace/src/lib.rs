@@ -998,7 +998,7 @@ pub fn start() {
             None,
         )
     } else {
-        ws::Ws::open(places.azlin_dir.clone(), ws::Services::real_for(&places.azlin_dir))
+        ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
     let package_manager = model::detect_package_manager(

@@ -61,9 +61,8 @@ impl std::error::Error for KeyringError {}
 pub struct KeyringNamespace(String);
 
 impl KeyringNamespace {
-    /// The name of the entries the Azlin apps share: of their locks, and of the service all of them lay in before
-    /// each purpose had its own ([`crate::keyring_places`] says where an entry is).
-    pub const AZLIN_SHARED: &'static str = crate::keyring_places::BEFORE;
+    /// The name of the entries the Azlin apps share ([`crate::keyring_places`] says in which service each of them is).
+    pub const AZLIN_SHARED: &'static str = crate::keyring_places::OTHERS;
 
     /// The entries every Azlin app reads and writes.
     #[must_use]
@@ -142,16 +141,6 @@ pub trait KeyringStore: Send + Sync {
     /// Whether the system could bind the entry `key` to the person (Touch ID, the password of the computer) and has not.
     fn could_be_bound(&self, _key: &str) -> bool {
         false
-    }
-
-    /// The text under `key` as [`KeyringStore::get`] gives it, for a program that only looks at what belongs to another one: a store
-    /// that puts its entries in order leaves this one where it is.
-    ///
-    /// # Errors
-    ///
-    /// As [`KeyringStore::get`].
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.get(key)
     }
 
     /// What keeps the entries safe from the other programs of this device
@@ -302,6 +291,12 @@ impl KeyringGate {
         // under the door: nothing of the ended session is put in after this
         self.known_entries().clear();
         door.opened_by.take().is_some()
+    }
+
+    /// The next read of `key` asks the system again, also when it was read in this session: for a moment in which the person has to
+    /// show anew who it is.
+    pub fn forget(&self, key: &str) {
+        self.known_entries().remove(key);
     }
 
     fn known_entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Zeroizing<String>>> {
@@ -497,11 +492,6 @@ impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
         self.gate.is_open() && self.inner.could_be_bound(key)
     }
 
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.admit("get")?;
-        self.inner.look(key)
-    }
-
     fn protection(&self) -> Protection {
         self.inner.protection()
     }
@@ -559,13 +549,6 @@ impl KeyringStore for SessionKeyring {
 
     fn could_be_bound(&self, key: &str) -> bool {
         self.check("get").is_ok() && self.inner.could_be_bound(key)
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.check("get")?;
-        let answer = self.inner.look(key);
-        self.check("get")?;
-        answer
     }
 
     fn protection(&self) -> Protection {
@@ -799,10 +782,6 @@ impl<T: KeyringStore + ?Sized> KeyringStore for Arc<T> {
 
     fn could_be_bound(&self, key: &str) -> bool {
         (**self).could_be_bound(key)
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        (**self).look(key)
     }
 }
 

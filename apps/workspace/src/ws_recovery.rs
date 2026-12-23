@@ -37,8 +37,9 @@ pub(crate) const SHARED: &str = "azlin";
 const OWNER: &str = azproxy::keychain::OWNER_SERVICE;
 const CI: &str = azworkspace_core::secret_stores_library::KEYRING_SERVICE;
 
-/// The entry of the shared keyring that says when the newest code was made: an older file that somebody brings back is not taken for the newest one.
-const NEWEST: &str = "azworkspace.recovery.newest";
+/// The entry of the shared keyring that says when the newest code of the account was made: an older file that somebody brings back is not
+/// taken for the newest one.
+pub(crate) const NEWEST: &str = "azworkspace.recovery.newest";
 
 /// What the key of the account gives for the copies, read when it was proven.
 #[derive(Clone, Debug)]
@@ -136,7 +137,7 @@ impl WithCopy {
 fn mine(dir: &std::path::Path, proven: &Proven) -> Option<(RecoveryFile, Proof)> {
     let (id, proof) = proven.get()?;
     let file = recovery::load(dir).ok()??;
-    let account = account::load_file(dir).ok()??;
+    let account = account::load_file(dir)?;
     let is_newest = proof.newest.is_none_or(|made| made == file.made);
     (account.key_id() == id && file.is_of(&account.public) && is_newest).then_some((file, proof))
 }
@@ -168,10 +169,6 @@ impl KeyringStore for WithCopy {
 
     fn could_be_bound(&self, key: &str) -> bool {
         self.below.could_be_bound(key)
-    }
-
-    fn look(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.below.look(key)
     }
 
     fn protection(&self) -> Protection {
@@ -367,11 +364,7 @@ pub(crate) fn restore(dir: &std::path::Path, code: &str, keyrings: &Keyrings) ->
             Some(_) => left.push(key.name.clone()),
         }
     }
-    let there = match keyrings.shared.get(ACCOUNT_KEY_NAME) {
-        // another build of the program on this Mac has a key of its own; this one gets the one of the code
-        Err(KeyringError::Failed(why)) if why == azul_storage::keyring_places::ELSEWHERE => None,
-        found => found.map_err(|_| failed(ACCOUNT_KEY_NAME))?.map(Zeroizing::new),
-    };
+    let there = keyrings.shared.get(ACCOUNT_KEY_NAME).map_err(|_| failed(ACCOUNT_KEY_NAME))?.map(Zeroizing::new);
     if let Some(other) = there.filter(|there| there.as_str() != opened.account.expose()) {
         let keys = keys_of_text(&Secret::new(&other)).ok();
         let aside = keys.as_ref().map_or_else(|| String::from("unreadable"), |keys| keys.verify_keys().bundle_id().to_hex());

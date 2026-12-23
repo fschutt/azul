@@ -101,6 +101,8 @@
 
 pub mod access;
 pub mod account;
+/// What an account leaves on this computer when it is removed.
+pub mod account_remove;
 /// The accounts this computer knows and what the person calls them.
 pub mod accounts_here;
 pub mod account_passkey;
