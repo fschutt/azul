@@ -1,0 +1,66 @@
+//! What the tests of this crate share.
+
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+use azul_crypto::{
+    rng::OsRng,
+    sig::{sig_keygen, SigningKeys, VerifyKeys},
+};
+
+use crate::{
+    list::{List, Server, Signed},
+    Id, SUITE,
+};
+
+/// The time of the tests, in seconds since 1970.
+pub const NOW: u64 = 1_800_000_000;
+
+pub fn keys() -> (VerifyKeys, SigningKeys) {
+    sig_keygen(SUITE, &mut OsRng).unwrap()
+}
+
+/// An id that belongs to no keys.
+pub fn id(number: u8) -> Id {
+    Id::parse(&format!("{number:02x}").repeat(32)).unwrap()
+}
+
+pub fn server(name: &str, id: Id) -> Server {
+    Server { name: name.to_string(), id, addresses: vec!["203.0.113.10:443".parse::<SocketAddr>().unwrap()], note: String::new() }
+}
+
+/// The list of the network "main" with these servers.
+pub fn list(serial: u64, servers: &[Server]) -> List {
+    let mut list = List { serial, issued: NOW, ..List::new("main") };
+    for server in servers {
+        list.put(server.clone());
+    }
+    list
+}
+
+pub fn signed(list: List, owner: &SigningKeys) -> Signed {
+    Signed::sign(list, owner, &mut OsRng).unwrap()
+}
+
+/// A folder of one test, gone with it.
+pub struct Folder(PathBuf);
+
+impl Folder {
+    pub fn new(test: &str) -> Folder {
+        let path = std::env::temp_dir().join(format!("azlin-mesh-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Folder(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}

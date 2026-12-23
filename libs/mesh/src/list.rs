@@ -18,9 +18,13 @@
 //! mistake of the owner's side (two programs signed at once): the one that is held stays, and it is said aloud, because a server that
 //! was taken out could stay a member for some of the others.
 
-use std::{fmt, net::SocketAddr};
+use std::{
+    fmt,
+    net::{IpAddr, SocketAddr},
+};
 
 use azul_crypto::{
+    hash::{hash_role, HashRole},
     policy::Policy,
     sig::{self, SigSet, SigningKeys, VerifyKeys},
     Rng,
@@ -133,6 +137,13 @@ impl List {
     #[must_use]
     pub fn server(&self, id: &Id) -> Option<&Server> {
         self.servers.iter().find(|server| server.id == *id)
+    }
+
+    /// Whether a server of the list has this address, for a listener that gives its servers a limit of their own. It proves nothing about who calls. An IPv4
+    /// address that a listener for both kinds writes as an IPv6 one (`::ffff:203.0.113.10`) is the same address.
+    #[must_use]
+    pub fn has_address(&self, address: IpAddr) -> bool {
+        self.servers.iter().flat_map(|server| &server.addresses).any(|have| have.ip().to_canonical() == address.to_canonical())
     }
 
     /// Puts a server in, in place of the one that has its name.
@@ -274,6 +285,49 @@ impl Signed {
 #[must_use]
 pub fn said_serial(text: &str) -> Option<u64> {
     text.lines().nth(2)?.strip_prefix("serial ")?.parse().ok()
+}
+
+/// Which list a server holds, in 40 bytes: what servers tell each other all the time, so that the list itself travels only when it is needed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stand {
+    pub serial: u64,
+    digest: [u8; 32],
+}
+
+impl Stand {
+    /// Of the list that is held, or of none.
+    #[must_use]
+    pub fn of(held: Option<&Signed>) -> Stand {
+        held.map_or_else(Stand::default, |held| {
+            let mut digest = [0u8; 32];
+            for (to, from) in digest.iter_mut().zip(&hash_role(HashRole::Id, held.list.body().as_bytes()).bytes) {
+                *to = *from;
+            }
+            Stand { serial: held.list.serial, digest }
+        })
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> [u8; 40] {
+        let mut bytes = [0u8; 40];
+        bytes[..8].copy_from_slice(&self.serial.to_be_bytes());
+        bytes[8..].copy_from_slice(&self.digest);
+        bytes
+    }
+
+    #[must_use]
+    pub fn read(bytes: &[u8; 40]) -> Stand {
+        let (serial, digest) = bytes.split_at(8);
+        Stand { serial: serial.iter().fold(0, |serial, byte| serial << 8 | u64::from(*byte)), digest: std::array::from_fn(|at| digest[at]) }
+    }
+}
+
+/// The list to give to a server that says it holds `said`: the one that is held here when it is newer, or when it has the same serial and another
+/// content, so that the other one sees the [`Refused::Conflict`] and says it. A higher number is only heard: whoever has such a list gives it when it hears
+/// ours, and somebody who only says so changes nothing.
+#[must_use]
+pub fn better(held: Option<&Signed>, said: Stand) -> Option<&Signed> {
+    held.filter(|signed| signed.list.serial > said.serial || (signed.list.serial == said.serial && Stand::of(held) != said))
 }
 
 /// What became of a list that was offered.

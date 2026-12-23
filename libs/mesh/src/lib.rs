@@ -94,5 +94,8 @@ pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "help_test.rs"]
+mod help;
+#[cfg(test)]
 #[path = "sim_test.rs"]
 mod sim_tests;
