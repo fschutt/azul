@@ -34,8 +34,8 @@ fn take(store: &Store, owner: &SigningKeys, pause: &Pause) -> Result<Option<Paus
     accept(store, &sign(pause, owner, NOW, &mut OsRng).unwrap(), NOW, DAYS)
 }
 
-fn code(result: Result<Option<Pause>, Failure>) -> &'static str {
-    result.err().map_or("taken", |failure| failure.code)
+fn code(result: Result<Option<Pause>, Failure>) -> String {
+    result.err().map_or_else(|| "taken".to_string(), |failure| failure.code.to_string())
 }
 
 #[test]

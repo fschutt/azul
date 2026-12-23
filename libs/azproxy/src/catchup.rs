@@ -323,6 +323,8 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> Stri
         What::Access { host } => format!("access/{host}"),
         What::Releases => "releases".to_string(),
         What::Release { host } => format!("release/{host}"),
+        What::Pauses => "pauses".to_string(),
+        What::Pause { host } => format!("pause/{host}"),
         What::Deploys { host } => format!("deploys/{host}"),
         What::Build { host, root } => format!("build/{host}/{root}"),
     };
