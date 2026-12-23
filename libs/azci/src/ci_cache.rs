@@ -391,6 +391,10 @@ impl Memory for Files {
         if art.as_ref().is_some_and(|a| !a.is_dir()) {
             return None;
         }
+        // and its log, which this run gives in its place: the folder of an old run is cleaned up some day
+        if !crate::ci_outputs::log_file(&self.dir.with_file_name(run.to_string()), &entry.id).is_file() {
+            return None;
+        }
         let is = |name: &str| field(&text, name)?.parse::<bool>().ok();
         // a job that asked GitHub or a host is not remembered
         let basis = Basis { assumed: is("assumed")?, approximated: is("approximated")?, asked: false };

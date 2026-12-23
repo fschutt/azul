@@ -63,7 +63,7 @@ pub fn place_of(text: &str) -> Result<Folder, String> {
 // what is kept in the folder of the run
 
 /// Where the log of a job of the run is kept.
-fn log_file(dir: &Path, id: &str) -> PathBuf {
+pub fn log_file(dir: &Path, id: &str) -> PathBuf {
     dir.join("logs").join(format!("{}.log", slug(id)))
 }
 
