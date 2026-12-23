@@ -21,10 +21,9 @@ use azul_crypto::Rng;
 
 use super::{
     detect::{self, Framework as Kind},
-    frameworks::under,
     hostfiles::{self, HostFile, MAX_FILE_BYTES},
     recognise::{named, Project, Recognised},
-    walk::{self, walk, Tree, WalkLimits, HARD_WALK, LOOK_WALK},
+    walk::{self, under, walk, Tree, WalkLimits, HARD_WALK, LOOK_WALK},
 };
 use crate::{
     args::Parsed,

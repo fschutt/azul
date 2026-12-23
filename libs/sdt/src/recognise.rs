@@ -7,12 +7,11 @@
 //! The named folder itself decides when it holds a sign. Only when it holds none, the folders below it are looked at, two deep: a
 //! repository often keeps its site in `website/` or `docs/`. Nothing of the project is run.
 
-use azlin_sdt::framework::{BuildScript, Framework};
 use serde_json::Value as Json;
 
-use super::{
-    frameworks::under,
-    walk::{self, Tree},
+use crate::{
+    framework::{BuildScript, Framework},
+    treewalk::{self, under, Tree},
 };
 
 /// The most projects that an answer lists.
@@ -235,7 +234,7 @@ fn asked_of<'a>(package: &'a Json, name: &str) -> Option<&'a str> {
 }
 
 /// The lists of Python packages of a project, from its folder; the first one that is there counts.
-pub(super) static PYTHON_LISTS: [&str; 3] = ["requirements.txt", "requirements-docs.txt", "docs/requirements.txt"];
+pub static PYTHON_LISTS: [&str; 3] = ["requirements.txt", "requirements-docs.txt", "docs/requirements.txt"];
 
 fn has_build_script(package: &Json) -> BuildScript {
     let script = package.get("scripts").and_then(|scripts| scripts.get("build")).and_then(Json::as_str).is_some_and(|line| !line.trim().is_empty());
@@ -331,7 +330,7 @@ fn settle(found: Vec<Framework>) -> Vec<Framework> {
 /// The project file of a Blazor app that runs in the browser, and the framework it is built for (`net10.0`).
 fn blazor_project(tree: &Tree, dir: &str) -> Option<Option<String>> {
     let start = if dir.is_empty() { String::new() } else { format!("{dir}/") };
-    let mut files = tree.starting(&start).filter(|file| walk::parent(&file.path) == dir && file.path.ends_with(".csproj"));
+    let mut files = tree.starting(&start).filter(|file| treewalk::parent(&file.path) == dir && file.path.ends_with(".csproj"));
     files.find_map(|file| {
         let text = text_of(tree, &file.path)?;
         text.contains("Microsoft.NET.Sdk.BlazorWebAssembly").then(|| text.split_once("<TargetFramework>").and_then(|(_, rest)| rest.split_once("</TargetFramework>")).map(|(name, _)| name.trim().to_string()))
@@ -343,11 +342,12 @@ fn blazor_project(tree: &Tree, dir: &str) -> Option<Option<String>> {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// The folders from the project up to the named one: the lock file of a workspace lies at its top.
-pub(super) fn upwards(dir: &str) -> Vec<&str> {
+#[must_use]
+pub fn upwards(dir: &str) -> Vec<&str> {
     let mut dirs = vec![dir];
     let mut at = dir;
     while !at.is_empty() {
-        at = walk::parent(at);
+        at = treewalk::parent(at);
         dirs.push(at);
     }
     dirs
@@ -475,7 +475,7 @@ fn output_of(tree: &Tree, dir: &str, framework: Framework, package: &Package) ->
         _ => {}
     }
     places.extend(framework.row().outputs.iter().map(|place| (*place).to_string()));
-    let mut inside = places.iter().filter_map(|place| walk::join(dir, place));
+    let mut inside = places.iter().filter_map(|place| treewalk::join(dir, place));
     let shown = |place: String| if place.is_empty() { ".".to_string() } else { place };
     let built = inside.clone().find(|place| framework.start_pages().iter().any(|name| tree.root.join(place).join(name).is_file()));
     match (built, inside.next()) {
@@ -527,12 +527,12 @@ pub fn named(tree: &Tree, framework: Framework) -> Project {
 fn folders_below(tree: &Tree) -> Option<Vec<&str>> {
     let mut dirs: Vec<&str> = Vec::new();
     for file in &tree.files {
-        let mut at = walk::parent(&file.path);
+        let mut at = treewalk::parent(&file.path);
         while !at.is_empty() {
             if at.matches('/').count() < DEEPEST && !at.split('/').any(|part| NOT_ASKED.contains(&part)) {
                 dirs.push(at);
             }
-            at = walk::parent(at);
+            at = treewalk::parent(at);
         }
     }
     dirs.sort_unstable_by_key(|dir| (dir.matches('/').count(), *dir));
