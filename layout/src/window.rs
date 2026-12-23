@@ -32,7 +32,7 @@ use azul_core::{
     dom::{
         AccessibilityAction, AttributeType, Dom, DomId, DomIdVec, DomNodeId, NodeId, NodeType, On,
     },
-    events::{EasingFunction, EventFilter, FocusEventFilter, HoverEventFilter},
+    events::{EasingFunction, EventFilter, FocusEventFilter, FocusMovedBy, HoverEventFilter},
     geom::{LogicalPosition, LogicalRect, LogicalSize, OptionLogicalPosition},
     gl::OptionGlContextPtr,
     gpu::{GpuScrollbarOpacityEvent, GpuValueCache},
@@ -18711,6 +18711,47 @@ impl LayoutWindow {
         }
     }
 
+    /// The focus goes to `node`, or away with `None`: its ring, the scrolling that brings the node into view, the caret
+    /// (after the next layout) and the timer of its blink, which the host drives. The host restyles the two nodes after
+    /// it. Both hosts do a [`SystemChange::SetFocus`](azul_core::events::SystemChange::SetFocus) with this.
+    pub fn move_focus(
+        &mut self,
+        node: Option<DomNodeId>,
+        moved_by: FocusMovedBy,
+        window_state: &FullWindowState,
+        now: Instant,
+    ) -> CursorBlinkTimerAction {
+        use crate::managers::scroll_into_view::ScrollIntoViewOptions;
+
+        self.focus_manager.set_focused_node_with_visibility(node, moved_by.shows_the_ring());
+        if let Some(node) = node {
+            self.scroll_node_into_view(node, ScrollIntoViewOptions::nearest(), now);
+        }
+        let blink = self.handle_focus_change_for_cursor_blink(node, window_state);
+        match moved_by {
+            FocusMovedBy::Keys => self.focus_manager.select_the_value_on_arrival(),
+            FocusMovedBy::PressOrApp | FocusMovedBy::Overlay { .. } => {}
+        }
+        blink
+    }
+
+    /// The value of the filled field of one line that `node` is, from its first caret to its last. `None` for an empty
+    /// field, and for a host whose text can have several lines: a key that brings the focus to a note must not have the
+    /// whole note selected, where the next letter would replace it.
+    fn value_of_a_one_line_field(&self, node: DomNodeId) -> Option<(TextBlock, SelectionRange)> {
+        let host = self.find_contenteditable_host(node)?;
+        if self.is_host_of_blocks(host) || crate::form::is_multiline(host.dom_node(), &self.layout_results) {
+            return None;
+        }
+        let (value, range) = self.select_all_preview(host.dom_node())?;
+        // `white-space: pre` keeps the lines a text has: a host with it can still hold several.
+        if value.is_empty() || value.contains('\n') {
+            return None;
+        }
+        let (block, _) = self.select_all_extent(host.dom_node())?;
+        Some((block, range))
+    }
+
     /// Handle focus change for cursor blink timer management (W3C "flag and defer" pattern)
     ///
     /// This method implements the W3C focus/selection model:
@@ -19036,6 +19077,8 @@ impl LayoutWindow {
     }
 
     pub fn finalize_pending_focus_changes(&mut self) -> bool {
+        use crate::managers::focus_cursor::CaretOnArrival;
+
         // A focus request that arrived before the first layout waited here for
         // one. Applying it BEFORE taking the pending contenteditable focus lets
         // the caret it flags be seeded in this very call.
@@ -19052,6 +19095,21 @@ impl LayoutWindow {
         let Some(pending) = self.focus_manager.take_pending_contenteditable_focus() else {
             return false;
         };
+
+        let container = DomNodeId {
+            dom: pending.dom_id,
+            node: NodeHierarchyItemId::from_crate_internal(Some(pending.container_node_id)),
+        };
+        // Before the caret it was left with: a field that Tab comes back to has its value selected too. What is in view
+        // of a long value stays: the caret at its end is not scrolled to.
+        let value = match pending.caret {
+            CaretOnArrival::AroundTheValue => self.value_of_a_one_line_field(container),
+            CaretOnArrival::WhereItWasLeft => None,
+        };
+        if let Some((block, value)) = value {
+            self.open_session(block, value);
+            return true;
+        }
 
         // Bug B+H fix: If process_mouse_click_for_selection already positioned
         // the cursor in this node during the same event cycle, don't override it
@@ -19087,10 +19145,6 @@ impl LayoutWindow {
         }
 
         // One nobody has written in yet is read, and written in, from its top.
-        let container = DomNodeId {
-            dom: pending.dom_id,
-            node: NodeHierarchyItemId::from_crate_internal(Some(pending.container_node_id)),
-        };
         if self.open_at_the_top(container) {
             self.request_session_reveal();
             return true;

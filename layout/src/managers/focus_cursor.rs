@@ -32,6 +32,18 @@ pub struct PendingContentEditableFocus {
     pub container_node_id: NodeId,
     /// The text node where the cursor should be placed (often a child of the container)
     pub text_node_id: NodeId,
+    /// Where the caret goes in it.
+    pub caret: CaretOnArrival,
+}
+
+/// Where the caret goes in an editing host the focus has come to.
+#[derive(Copy, Debug, Clone, PartialEq, Eq)]
+pub enum CaretOnArrival {
+    /// To where it was left; in a host nobody has written in yet to the top of its blocks, or to the end of its text.
+    WhereItWasLeft,
+    /// Around the value of a field of one line: the next letter replaces it. A host that is no such field, and an empty
+    /// one, takes the caret as in [`Self::WhereItWasLeft`].
+    AroundTheValue,
 }
 
 /// Manager for keyboard focus and tab navigation
@@ -296,7 +308,15 @@ impl FocusManager {
             dom_id,
             container_node_id,
             text_node_id,
+            caret: CaretOnArrival::WhereItWasLeft,
         });
+    }
+
+    /// The field that waits for its caret, if one does, has its value selected instead: a key brought the focus to it.
+    pub const fn select_the_value_on_arrival(&mut self) {
+        if let Some(pending) = self.pending_contenteditable_focus.as_mut() {
+            pending.caret = CaretOnArrival::AroundTheValue;
+        }
     }
 
     /// Put a just-taken pending contenteditable focus BACK because the text
@@ -1622,6 +1642,7 @@ mod autotest_generated {
                 dom_id: dom(2),
                 container_node_id: NodeId::new(7),
                 text_node_id: NodeId::new(9),
+                caret: CaretOnArrival::WhereItWasLeft,
             })
         );
         // Flag consumed; a second take must not replay the pending focus.
@@ -1646,6 +1667,7 @@ mod autotest_generated {
                 dom_id: dom(usize::MAX),
                 container_node_id: NodeId::new(usize::MAX),
                 text_node_id: NodeId::new(usize::MAX),
+                caret: CaretOnArrival::WhereItWasLeft,
             })
         );
     }
@@ -1676,6 +1698,7 @@ mod autotest_generated {
             dom_id: dom(0),
             container_node_id: NodeId::new(1),
             text_node_id: NodeId::new(2),
+            caret: CaretOnArrival::WhereItWasLeft,
         });
 
         assert!(!fm.needs_cursor_initialization());
@@ -2690,6 +2713,7 @@ mod autotest_generated {
                 dom_id: dom(0),
                 container_node_id: NodeId::new(10),
                 text_node_id: NodeId::new(11),
+                caret: CaretOnArrival::WhereItWasLeft,
             })
         );
     }

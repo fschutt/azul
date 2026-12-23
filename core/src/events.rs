@@ -4150,6 +4150,30 @@ pub fn event_type_to_filters(event_type: EventType, event_data: &EventData) -> V
 
 // Internal System Event Processing
 
+/// What moved the focus of the keyboard to a node, or took it away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusMovedBy {
+    /// A key that walks from stop to stop: Tab, an arrow key, Home, End, a direction pad. The focus ring shows, and a
+    /// field of one line has its value selected, so that data is entered as Tab, type, Tab, type.
+    Keys,
+    /// A press, a callback or `autofocus`: focused, and no ring.
+    PressOrApp,
+    /// An overlay that opened or closed handed it on. The ring shows if it showed where the focus was.
+    Overlay { ring: bool },
+}
+
+impl FocusMovedBy {
+    /// Whether the node is ringed (`:focus-visible`).
+    #[must_use]
+    pub const fn shows_the_ring(self) -> bool {
+        match self {
+            Self::Keys => true,
+            Self::PressOrApp => false,
+            Self::Overlay { ring } => ring,
+        }
+    }
+}
+
 /// Framework-determined side effects (system changes).
 ///
 /// Unlike `CallbackChange` (from user callbacks), these are determined by the
@@ -4255,9 +4279,9 @@ pub enum SystemChange {
     SetFocus {
         new_focus: Option<DomNodeId>,
         old_focus: Option<DomNodeId>,
-        /// Whether `:focus-visible` should be indicated; carried with the focus
-        /// change so the immediately regenerated display list emits the focus ring.
-        visible: bool,
+        /// What moved it: whether the focus ring shows (carried with the change, so that the display list
+        /// made right after it has the ring), and whether a field takes the focus with its value selected.
+        moved_by: FocusMovedBy,
     },
     /// Clear all text selections.
     ClearAllSelections,
@@ -5633,7 +5657,7 @@ pub fn post_callback_filter_system_changes(
                 // A focus move a callback made (or that survived
                 // preventDefault) is programmatic, not a keyboard walk: focused
                 // but not indicated, like `autofocus`.
-                visible: false,
+                moved_by: FocusMovedBy::PressOrApp,
             });
         }
         return changes;
@@ -5674,7 +5698,7 @@ pub fn post_callback_filter_system_changes(
         changes.push(SystemChange::SetFocus {
             new_focus,
             old_focus,
-            visible: false,
+            moved_by: FocusMovedBy::PressOrApp,
         });
     }
 
