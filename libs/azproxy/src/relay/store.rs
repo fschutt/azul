@@ -955,23 +955,6 @@ pub fn handles_in(manifest: &str) -> Vec<String> {
     }).collect()
 }
 
-/// The file in which azproxy 0.3.0 kept several database servers of one site.
-pub static SEVERAL: &str = "topology.toml";
-
-/// Whether the site has the one database that its configuration names. A site that azproxy 0.3.0 had spread over several servers is not opened:
-/// the address in its configuration may be a server that is behind, and what is written there would be missing in the others.
-///
-/// # Errors
-///
-/// A sentence that says what to do.
-pub fn one_address(relay_dir: &Path) -> Result<(), String> {
-    let file = relay_dir.join(SEVERAL);
-    if fs_missing(&file) {
-        return Ok(());
-    }
-    Err(format!("this site was set to several database servers, and azproxy uses one: put the server that has all rows into it with relay unbind and relay bind ({} names the servers)", file.display()))
-}
-
 /// The names of the secrets that a configuration reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SecretsNamed {

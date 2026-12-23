@@ -88,10 +88,6 @@ fn a_password_is_read_where_the_app_writes_it() {
         other => panic!("{other:?}"),
     };
     assert_eq!(chosen(&site), ("db0".to_string(), "DB_PASSWORD".to_string()));
-    // A site of 0.3.0 with several servers: the address may be one that is behind, where a password that somebody else knows is still good.
-    std::fs::write(site.relay_dir().join(relay_store::SEVERAL), "kind = \"replicas\"\n").unwrap();
-    assert!(matches!(database_of(&site), Err(RelayError::BadConfig(why)) if why.contains("several database servers")));
-    std::fs::remove_file(site.relay_dir().join(relay_store::SEVERAL)).unwrap();
     std::fs::write(site.relay_dir().join("config.toml"), "who_may_write = \"somebody\"\n").unwrap();
     assert!(matches!(database_of(&site), Err(RelayError::BadConfig(why)) if why.contains("cannot be read")));
 }

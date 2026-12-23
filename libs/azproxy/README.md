@@ -135,9 +135,6 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   `write-seconds` plus one second for each 64 KiB of its body for its whole length. A client that takes a few
   bytes at a time is cut off at that time, and its place is free again. `azproxy status` shows the connections that are open and
   the address with the most, counted every five seconds.
-* A proxy of the first version kept its files in the state folder itself. When the new version starts and finds them, it
-  moves them into `sites/HOST/`, where HOST is the first name of the old certificate (or `localhost` when there was none).
-  The move is one rename for each item and can be run again after it was cut short.
 
 ## More than one proxy on a server
 
@@ -210,10 +207,6 @@ process and the program while it is held). The system lets the lock go when the 
 judges whether a holder is alive. A lock that a living process holds is waited on for 5 seconds, then the program stops with
 one line, `the folder is in use by PROGRAM (process N); try again`, and exit code 75. The networks, the records of the proxies,
 the servers and the host keys are written under it.
-
-A file `lock` of the first format (`azproxy-lock 1`, the one an older azproxy keeps) is read before it is taken: when its process
-has ended, the file becomes one of format 2 and a line on the standard error says so; when that process lives, the program stops
-with `the folder is in use by PROGRAM (process N), an older azproxy that locks by file; try again when it has ended`.
 
 ## Networks
 

@@ -41,7 +41,6 @@ use crate::{
     limits::Limits,
     line::{self, Line},
     memory::{pinned_modified, MemoryPool, PinnedList},
-    migrate,
     proxylist::ListPuller,
     pull::Puller,
     runner::Runner,
@@ -370,11 +369,8 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
         log(&sentence);
     }
     let limits = &capped;
-    for line in migrate::heal(store)? {
+    for line in crate::acme_dns::forget_removed(store, true) {
         log(&line);
-    }
-    if let Some(done) = migrate::run(store)? {
-        log(&format!("the files of the first version are now the site {}: moved {}{}", done.host, done.moved.join(", "), if done.left.is_empty() { String::new() } else { format!("; left where they were because the site has them already: {}", done.left.join(", ")) }));
     }
     let mut fleet = Fleet::new(store, config, limits, clock, patience.is_some(), log);
     if patience.is_some() {

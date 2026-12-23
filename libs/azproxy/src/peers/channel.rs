@@ -237,7 +237,7 @@ fn read_upgrade(stream: &mut TcpStream, held: &mut Vec<u8>, deadline: Instant) -
         Ok(())
     } else {
         let line = String::from_utf8_lossy(&head);
-        Err(bad(&format!("it takes no link ({}): its azproxy is older than 0.3.0, or its list does not name this server at this address", line.lines().next().unwrap_or_default())))
+        Err(bad(&format!("it takes no link ({}): its list does not name this server at this address", line.lines().next().unwrap_or_default())))
     }
 }
 

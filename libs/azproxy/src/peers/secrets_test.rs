@@ -29,27 +29,6 @@ fn a_secret_that_a_server_made_travels_with_its_date() {
 }
 
 #[test]
-fn what_an_azproxy_without_marks_made_gets_its_mark_once() {
-    let dir = TempDir::new("secrets");
-    let (root, made) = (dir.path(), "0123456789abcdef".repeat(4));
-    let read = |name: &str| Secret::read(root, APP, name).unwrap().made > 0;
-    for (name, value) in [("WP_SECRET", made.as_str()), ("SMTP_PASSWORD", "hunter2"), ("API_KEY", &made.to_uppercase()), ("DB_PASSWORD", &made)] {
-        assert_eq!(put(root, name, value, false).made, 0);
-    }
-    mark_old_ones(root, |app, name| app == APP && name == "DB_PASSWORD");
-    assert_eq!(["WP_SECRET", "SMTP_PASSWORD", "API_KEY", "DB_PASSWORD"].map(read), [true, false, false, false]);
-    // From now on a value without a mark was set by a person, also one of that form.
-    put(root, "WP_SECRET", &"fedcba9876543210".repeat(4), false);
-    mark_old_ones(root, |_, _| false);
-    assert_eq!(["WP_SECRET", "DB_PASSWORD"].map(read), [false, false]);
-    // A new server has nothing to look at, and looks no second time.
-    let new = dir.path().join("new");
-    fs::create_dir(&new).unwrap();
-    mark_old_ones(&new, |_, _| false);
-    assert!(new.join("secrets/.looked").is_file());
-}
-
-#[test]
 fn each_secret_of_an_app_goes_by_itself() {
     let dir = TempDir::new("secrets");
     put(dir.path(), "WP_SECRET", "made", true);

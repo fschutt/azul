@@ -28,6 +28,10 @@ use crate::ws_keyssh::KeySsh;
 /// The exit status azproxy and azci give when the server could not be reached (sysexits' "try again later").
 const TRY_LATER: i32 = 75;
 
+/// Where a server for pages answers its visitors: on every address it has, with HTTPS on 443 and the redirect on 80.
+static EVERY_ADDRESS: &str = "0.0.0.0";
+const HTTPS_PORT: u16 = 443;
+
 /// The most characters of what azproxy or azci said that a failure keeps for the log.
 const MAX_TEXT_CHARS: usize = 300;
 
@@ -114,10 +118,10 @@ impl AzproxyInstall {
 }
 
 /// The arguments of `azproxy install --ssh` for the plan: the login, the key, the name of the program, the host key the person
-/// confirmed. Nothing else is set: the defaults of the command line hold.
+/// confirmed. The server is there for visitors, so it answers on 443 and 80 (`--public`); for the rest the defaults of the command line hold.
 pub(crate) fn install_args(plan: &InstallPlan, key: PathBuf, source: Option<ServerSource>) -> InstallArgs {
     let ssh = if plan.ssh_port == 22 { plan.login.clone() } else { format!("{}:{}", plan.login, plan.ssh_port) };
-    InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), server_source: source, ..InstallArgs::default() }
+    InstallArgs { ssh, key, name: Some(plan.name.clone()), host_key: Some(plan.host_key.clone()), https_bind: Some(EVERY_ADDRESS.to_string()), server_source: source, ..InstallArgs::default() }
 }
 
 /// The arguments of `azci install --ssh` for the plan.
@@ -176,6 +180,7 @@ impl InstallBackend for AzproxyInstall {
                     changed: installed.changed,
                     answers_on: None,
                     next: Some(installed.next),
+                    in_the_way: None,
                 }),
                 Err(failure) => Err(error_of(&failure.code, failure.exit, &failure.message, step)),
             };
@@ -208,8 +213,9 @@ impl InstallBackend for AzproxyInstall {
             Ok(installed) => Ok(Installed {
                 version: installed.version,
                 changed: installed.changed,
-                answers_on: Some(installed.port),
+                answers_on: Some(HTTPS_PORT),
                 next: Some(format!("azproxy status --proxy {}", installed.name)),
+                in_the_way: installed.firewall,
             }),
             Err(failure) => Err(error_of(&failure.code, failure.exit, &failure.message, step)),
         }

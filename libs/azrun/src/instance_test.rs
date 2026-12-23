@@ -141,12 +141,29 @@ fn a_restart_that_is_asked_for_ends_the_process_and_starts_a_new_one() {
     let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", ""));
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     let first_pid = instance.view()["pid"].as_u64().unwrap();
-    instance.restart("a request ran over its time");
+    instance.restart(Wish::Broken("a request ran over its time".to_string()));
     assert!(instance.port().is_none() && instance.state() == State::Starting, "the old process gets no request any more: {}", instance.view());
     wait_until("the restart", || instance.view()["restarts"].as_u64().unwrap_or(0) >= 1 && instance.state() == State::Ready);
     let view = instance.view();
     assert_ne!(view["pid"].as_u64().unwrap(), first_pid);
     assert_eq!(view["last_end"].as_str(), Some("a request ran over its time"));
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(10)));
+}
+
+#[test]
+fn a_person_may_order_a_restart_more_often_than_an_app_may_fail() {
+    let limits = test_limits();
+    let (often, wait) = (limits.failed_starts as u64 + 1, Duration::from_secs(limits.restart_wait(1)));
+    let rig = rig(limits);
+    let instance = start(&rig, plan(&rig, 1, "memory_mb = 64", ""));
+    for turn in 1..=often {
+        instance.wait_ready(Duration::from_secs(30)).unwrap();
+        instance.restart(Wish::Ordered);
+        wait_until("the restart", || instance.view()["restarts"].as_u64() == Some(turn));
+    }
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    assert_eq!((instance.state(), instance.view()["last_end"].as_str()), (State::Ready, Some("a restart was ordered")), "after {often} restarts, with pauses of {wait:?} for one that failed");
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(10)));
 }

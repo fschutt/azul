@@ -46,11 +46,3 @@ fn a_site_needs_a_certificate_with_a_host_name() {
     }
 }
 
-#[test]
-fn first_host_is_the_first_exact_name_of_the_leaf() {
-    let of = |hosts: &[&str]| first_host(&pki::make(hosts, pki::LONG, 1).chain_pem);
-    assert_eq!(of(&["*.pages.test", "pages.test", "www.pages.test"]).as_deref(), Some("pages.test"));
-    assert_eq!(of(&["*.pages.test"]), None);
-    assert_eq!(first_host(b"not a chain"), None);
-    assert_eq!(of(&["Example.test"]).as_deref(), Some("example.test"));
-}

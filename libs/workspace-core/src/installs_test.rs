@@ -31,7 +31,7 @@ fn key_ref(path: &str) -> KeyRef {
 }
 
 fn plain_installed(version: &str) -> Installed {
-    Installed { version: version.to_string(), changed: true, answers_on: None, next: None }
+    Installed { version: version.to_string(), changed: true, answers_on: None, next: None, in_the_way: None }
 }
 
 #[test]

@@ -354,20 +354,6 @@ fn the_log_says_when_the_relay_is_ready_and_a_full_disk_once() {
     assert!(key.contains(starting.word.text()) || key.contains("audit"), "the state is part of what is news: {key}");
 }
 
-/// A site that 0.3.0 had spread over several servers: the address of its configuration may be one that is behind, so it is not opened, and it
-/// is after the owner named one.
-#[test]
-fn a_site_of_several_servers_is_not_opened_with_one_of_them() {
-    let mut rig = rig();
-    rig.bind(closed_port());
-    rig.secret("DB_PASSWORD", "pw");
-    std::fs::write(rig.store.relay_dir().join(crate::relay::store::SEVERAL), "kind = \"replicas\"\n").unwrap();
-    rig.until("the owner is told", |state| state.note.contains("several database servers"));
-    assert!(rig.shared.relay().unwrap().visitors().is_none() && rig.front_target_is_shut());
-    std::fs::remove_file(rig.store.relay_dir().join(crate::relay::store::SEVERAL)).unwrap();
-    rig.until("the one database", |state| state.note.contains("127.0.0.1:"));
-}
-
 #[test]
 fn the_pause_between_two_tries_grows_to_half_a_minute() {
     assert_eq!([0, 1, 2, 3, 4, 5, u32::MAX].map(|tries| pause(tries).as_secs()), [2, 4, 8, 16, 30, 30, 30]);

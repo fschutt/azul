@@ -40,7 +40,7 @@ fn every_standing_has_a_word_of_its_own_and_says_whether_the_cap_is_in_force() {
 }
 
 #[test]
-fn a_runner_that_no_service_or_an_older_one_started_has_no_caps() {
+fn a_runner_that_a_person_started_has_no_caps() {
     let of = |set: &[(&str, &str)]| {
         let set: Vec<(String, String)> = set.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
         let (caps, refused) = Caps::take(&|name| set.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone()));
@@ -49,7 +49,7 @@ fn a_runner_that_no_service_or_an_older_one_started_has_no_caps() {
         assert!(refused.is_none() && app.is_none() && matches!(place, Place::NoCaps));
         caps.standing()
     };
-    assert_eq!([of(&[]), of(&[("INVOCATION_ID", "ab")]), of(&[("INVOCATION_ID", "ab"), ("AZRUN_UNIT", "2")])], [Standing::ByHand, Standing::OlderUnit, Standing::OlderUnit]);
+    assert_eq!(of(&[]), Standing::ByHand);
 }
 
 #[test]

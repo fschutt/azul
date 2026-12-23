@@ -28,7 +28,7 @@ fn the_four_steps_come_in_order_and_the_first_install_changes_something() {
     let installed = result.expect("installed");
     assert!(installed.changed);
     assert_eq!(installed.version, "azproxy 0.1.0 (sample)");
-    assert_eq!(installed.answers_on, Some(8080));
+    assert_eq!(installed.answers_on, Some(443));
     assert_eq!(installed.next.as_deref(), Some("azproxy status --proxy proxy-1"));
     let (_, again) = run(&fake, &plan);
     assert!(!again.expect("installed again").changed, "everything was as wanted");

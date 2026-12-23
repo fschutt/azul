@@ -6,7 +6,7 @@
 //!
 //! Only secrets that azproxy made, and marked, travel. One that a person set (`azproxy set --secret`: a mail password, a key of a service, a
 //! database) stays on its server. An app that misses such a secret here does not start here; the server that has it runs the app, and
-//! `azproxy status` says what to set. An azproxy before 0.3.0 wrote no marks: what it made gets them once, by its form ([`mark_old_ones`]).
+//! `azproxy status` says what to set.
 
 use std::{fs, path::Path, time::UNIX_EPOCH};
 
@@ -123,34 +123,6 @@ pub fn mark_made(root: &Path, app: &str, name: &str, value: &str) {
     // A mark that cannot be written costs only that the secret counts as one that a person set.
     let _ = perm::make_private_dir(&root.join("secrets").join(".made")).and_then(|()| perm::make_private_dir(&root.join("secrets").join(".made").join(app)));
     let _ = perm::write_file(&mark(root, app, name), mark_text(name, value).as_bytes(), 0o600, true);
-}
-
-/// What [`crate::app::secrets_of`] makes: 32 random bytes in small hex digits.
-fn looks_made(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Gives the secrets that an azproxy before 0.3.0 made their mark. It wrote none, and without one the key of the login cookies of a site of
-/// that time never reaches the second server, which then does not start the app.
-///
-/// This happens once, at the first start of a version that does it: what a person sets later is never taken for one of them. Until then only
-/// the form tells ([`looks_made`]), so a key of a service with that very form goes to the other servers that run the app, too. `is_kept` says
-/// of a site and a name that the secret is one of a database, which stays.
-pub fn mark_old_ones(root: &Path, is_kept: impl Fn(&str, &str) -> bool) {
-    let dir = root.join("secrets");
-    let looked = dir.join(".looked");
-    if looked.exists() {
-        return;
-    }
-    let names = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| !name.starts_with('.')).collect::<Vec<_>>();
-    for app in names(&dir) {
-        for name in names(&dir.join(&app)) {
-            if let Some(secret) = Secret::read(root, &app, &name).filter(|secret| secret.made == 0 && looks_made(&secret.value) && !is_kept(&app, &name)) {
-                mark_made(root, &app, &name, &secret.value);
-            }
-        }
-    }
-    let _ = perm::make_private_dir(&dir).and_then(|()| perm::write_file(&looked, b"", 0o600, true));
 }
 
 impl Secret {

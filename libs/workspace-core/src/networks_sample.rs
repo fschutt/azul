@@ -85,7 +85,7 @@ fn put_programs(ws: &mut Workspace, c: &PagesCtx<'_>) {
             server.host_key = Some(SAMPLE_HOST_KEY.to_string());
         }
         if let Ok(plan) = ws.plan_install(c, &id, program) {
-            let installed = Installed { version: format!("{} 0.1.0 (sample)", program.bin()), changed: true, answers_on: None, next: None };
+            let installed = Installed { version: format!("{} 0.1.0 (sample)", program.bin()), changed: true, answers_on: None, next: None, in_the_way: None };
             let _ = ws.note_installed(&plan, &installed, SAMPLE_SECONDS);
         }
     }

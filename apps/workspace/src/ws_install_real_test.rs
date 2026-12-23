@@ -178,6 +178,7 @@ fn the_arguments_are_the_ones_of_the_command_line() {
     let args = install_args(&one, PathBuf::from("store:deploy-0011"), None);
     assert_eq!((args.ssh.as_str(), args.name.as_deref(), args.host_key.as_deref()), ("root@203.0.113.12", Some("web1"), Some(SEEN)));
     assert_eq!(args.key, PathBuf::from("store:deploy-0011"));
+    assert!(azproxy::install::https_lines(&args).unwrap().is_some_and(|lines| lines.contains("443") && lines.contains("80")), "a server for pages answers its visitors");
     one.ssh_port = 2222;
     assert_eq!(install_args(&one, PathBuf::from("/k"), None).ssh, "root@203.0.113.12:2222");
     let azci_args = azci_install_args(&one, PathBuf::from("store:deploy-0011"), None);

@@ -87,10 +87,10 @@ impl InstallBackend for FakeInstall {
         }
         let first = self.state().done.insert((plan.server.clone(), plan.program.bin()));
         let (answers_on, next) = match plan.program {
-            Program::Azproxy => (Some(8080), Some(format!("azproxy status --proxy {}", plan.name))),
+            Program::Azproxy => (Some(443), Some(format!("azproxy status --proxy {}", plan.name))),
             Program::Azci => (None, Some(format!("azci run --node {} -- 'ls'", plan.name))),
         };
-        Ok(Installed { version: format!("{} {SAMPLE_VERSION}", plan.program.bin()), changed: first, answers_on, next })
+        Ok(Installed { version: format!("{} {SAMPLE_VERSION}", plan.program.bin()), changed: first, answers_on, next, in_the_way: None })
     }
 }
 
