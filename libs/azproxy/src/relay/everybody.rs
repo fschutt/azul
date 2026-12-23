@@ -519,7 +519,7 @@ pub(super) fn attend(target: &Arc<Target>) {
         watch.look(&target, &answers);
         if answers.is_foreign() {
             // Which other tables were written nobody knows.
-            target.wrote(super::watch::SOMETHING);
+            target.wrote(crate::refresh::SOMETHING);
         }
         drop(target);
         // A write of many statements comes as one round.

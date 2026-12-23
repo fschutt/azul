@@ -24,8 +24,6 @@ pub(super) const LOOK_EVERY: Duration = Duration::from_secs(30);
 static TIMES: &str = "SELECT CONCAT(COALESCE(update_time, '-'), '|', table_name) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'";
 /// MySQL 8 keeps the times for a day unless a connection says otherwise; MariaDB does not know the word, and does not keep them.
 static FRESH: &str = "SET SESSION information_schema_stats_expiry = 0";
-/// What stands for a write that nobody knows the tables of.
-pub(super) static SOMETHING: &str = "CALL written_past_the_proxy()";
 /// The most tables that are looked at.
 const MOST_TABLES: usize = 5_000;
 
@@ -63,7 +61,7 @@ fn word_of(tables: &[String]) -> Vec<String> {
 impl Watch {
     /// Looks when it is time, and only while the site has visitors: what was written in a quiet time is found at the first look after it.
     pub(super) fn look(&mut self, target: &Arc<Target>, answers: &Answers) {
-        if !answers.is_visited() || self.next.is_some_and(|next| Instant::now() < next) {
+        if answers.is_only_ours() || !answers.is_visited() || self.next.is_some_and(|next| Instant::now() < next) {
             return;
         }
         self.next = Some(Instant::now() + LOOK_EVERY);

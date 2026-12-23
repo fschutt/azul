@@ -65,6 +65,7 @@ fn a_page_of_tables_waits_for_a_visitor_or_a_write_when_its_time_is_up() {
     make(&kept, &app, &a, T);
     assert_eq!(due(&kept, T + 200), ["/b idle"], "one that is made of no table costs the database nothing");
     make(&kept, &app, &b, T + 200);
+    kept.rested(0, 0);
     kept.before(&a, Class::default()).unwrap().touch(T + 210);
     assert_eq!(due(&kept, T + 211), ["/a"]);
     make(&kept, &app, &a, T + 211);

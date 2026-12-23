@@ -186,7 +186,15 @@ static HTTP2_FLAGS: [Flag; 4] = [
     JSON_FLAG,
 ];
 
-static RELAY_FLAGS: [Flag; 26] = [
+static REFRESH_FLAGS: [Flag; 5] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    JSON_FLAG,
+];
+
+static RELAY_FLAGS: [Flag; 27] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -197,6 +205,7 @@ static RELAY_FLAGS: [Flag; 26] = [
     Flag { name: "access", value: Some("MODE"), help: "ro or rw; needed for a new relay. With ro every session is read only; give a database user with SELECT alone as well (check says when it may do more)" },
     Flag { name: "secret", value: Some("NAME"), help: "the name of the secret that holds the password (default DB_URL)" },
     Flag { name: "browser", value: Some("MODE"), help: "what a visitor's browser may do with approved statements: off, read (the default) or write. With write a visitor may also begin a transaction (one at the same moment, 10 seconds), in which a statement that is approved as a read is held to that by its approval alone: approve no read that calls a stored function which writes. Visitors without a sign-in share the places of the site: 4, 2 for an address" },
+    Flag { name: "only-our-writes", value: Some("on|off"), help: "on when nobody writes to the database but the apps of this network: then it is never asked whether something changed. Off by default: a change by another way is in the pages after ten minutes at most, or at once with azproxy refresh" },
     Flag { name: "browser-text", value: Some("on|off"), help: "whether PHP in the browser may name an approved statement by its text as well (off by default). The text is looked up and never run; whoever tries can find out whether a text is one of the approved ones" },
     Flag { name: "tls", value: Some("MODE"), help: "system (the default: the certificate of the database is checked by the authorities of the server), ca (by the one of --ca) or plaintext (no TLS: the password and every row cross the network unprotected)" },
     Flag { name: "ca", value: Some("FILE"), help: "the certificate (PEM) of the authority that signed the one of the database" },
@@ -393,7 +402,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 42] = [
+pub static COMMANDS: [Command; 43] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -546,6 +555,15 @@ pub static COMMANDS: [Command; 42] = [
         flags: &HTTP2_FLAGS,
         positionals: 2,
         examples: &["azproxy http2 off --network main", "azproxy http2 off blog.example.org --network main", "azproxy http2 status --proxy web1"],
+    },
+    Command {
+        name: "refresh",
+        summary: "makes every page of a site again, for a change that no server saw",
+        usage: "refresh --site HOST (--proxy NAME | --network NAME | --root DIR)",
+        details: "What an app of the network writes to its database is in its pages at once, and this command is not needed for it. It is for a change by another way: a console of the database, a program elsewhere, a file that was put into the folder of the site. A second later every page and every answer of the database that is kept is old: each page is made again, and the visitors get the one of before until then.",
+        flags: &REFRESH_FLAGS,
+        positionals: 0,
+        examples: &["azproxy refresh --site wp.azlin.io --network main"],
     },
     Command {
         name: "numbers",

@@ -30,7 +30,7 @@ use super::{
     visitor_rules, PackageLimits, Relay,
 };
 use crate::{
-    answers::Answers,
+    answers::{Answers, Watched},
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -297,6 +297,9 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     let offers = cfg.browser != BrowserAccess::Off && list.len() > 0;
     let (read_only, most, mode) = (cfg.who_may_write == WritePolicy::ReadOnly, cfg.pool_max, cfg.mode);
     let answers = Arc::new(Answers::new(crate::answers::cap(crate::answers::server_memory(), Store::new(store.proxy_root()).site_names().len())));
+    if cfg.only_our_writes {
+        answers.set_watched(Watched::Ours);
+    }
     let relay = Arc::new(Relay::new(cfg, list, pool, audit).beside(Arc::clone(&answers)));
     let target = if backend.kind() == BackendKind::MySql && mode == RelayMode::Text {
         let dialer = Dialer::of(&backend).map_err(said)?;

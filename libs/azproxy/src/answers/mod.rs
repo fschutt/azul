@@ -36,6 +36,8 @@ pub const LONGEST: Duration = Duration::from_secs(300);
 /// when a table was written ([`crate::relay::watch`]).
 const LONGEST_IN_TURN: Duration = Duration::from_secs(600);
 const LONGEST_TOLD: Duration = Duration::from_secs(3_600);
+/// The same where only the apps of the network write: each write is known, and this is for what nobody thought of.
+const LONGEST_OURS: Duration = Duration::from_secs(86_400);
 /// How long after an answer that changed by itself the word of another server may come, that it was an app that wrote.
 const WORD_TIME: Duration = Duration::from_secs(5);
 /// The most bytes of one answer, and of all of a site.
@@ -128,6 +130,8 @@ pub enum Watched {
     InTurn = 1,
     /// The database says when a table was written.
     Told = 2,
+    /// There are none: the owner says that only the apps of the network write.
+    Ours = 3,
 }
 
 impl Entry {
@@ -293,8 +297,14 @@ impl Answers {
         match self.watched.load(Ordering::Relaxed) {
             1 => LONGEST_IN_TURN,
             2 => LONGEST_TOLD,
+            3 => LONGEST_OURS,
             _ => LONGEST,
         }
+    }
+
+    #[must_use]
+    pub fn is_only_ours(&self) -> bool {
+        self.watched.load(Ordering::Relaxed) == Watched::Ours as u8
     }
 
     pub fn set_watched(&self, watched: Watched) {
