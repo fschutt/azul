@@ -179,6 +179,7 @@ done
 echo "SERIAL=$($SUDO cat {binary}.serial 2>/dev/null | head -n 1)"
 $SUDO ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
 for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  [ "$($SUDO head -n 1 "$ROOT/proxylist/$F")" = '{form}' ] || continue
   echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^serial //p' "$ROOT/proxylist/$F" | head -n 1)"
 done
 "#,
@@ -187,6 +188,8 @@ done
         root = instance.root_word(),
         binary = instance.binary(),
         service = instance.service(),
+        // one that the program there cannot read is none
+        form = proxylist::LIST_HEADER,
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
             Mode::System => format!("if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; fi\n", azrun::unit::BINARY_PATH, service = names.service()),

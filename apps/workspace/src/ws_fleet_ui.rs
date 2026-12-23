@@ -95,8 +95,11 @@ fn server_row(st: &FleetUi, model: &Workspace, app: &RefAny, network: Option<&Ne
     let mut tags = Vec::new();
     if let Some(Ok(seen)) = seen {
         tags.extend(seen.nodes.iter().map(node_tag));
-        if let Some((_, serial)) = seen.lists.iter().find(|(list, _)| network.is_some_and(|network| *list == network.name)) {
-            tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("serial", Arg::from(*serial as usize))]), GREY));
+        match network.map(|network| seen.lists.iter().find(|(list, _)| *list == network.name)) {
+            Some(Some((_, serial))) => tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("serial", Arg::from(*serial as usize))]), GREY)),
+            // an azproxy that is to be updated first may have one that a newer one does not read
+            Some(None) if !seen.outdated() => tags.push(tag(&t("azworkspace-fleet-list-none"), YELLOW)),
+            Some(None) | None => {}
         }
         if seen.runs_apps() {
             tags.push(tag(&t("azworkspace-fleet-runs-apps"), GREEN).with_id(format!("{id}-apps").as_str()));

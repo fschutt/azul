@@ -4728,6 +4728,7 @@ azworkspace-fleet-stopped-service = Ein Dienst ist angehalten
 azworkspace-fleet-outdated-tag = { $program }, alt
 azworkspace-fleet-stopped-tag = { $program }, angehalten
 azworkspace-fleet-list-tag = Serverliste { $serial }
+azworkspace-fleet-list-none = Serverliste fehlt
 azworkspace-fleet-line = { $count ->
     [one] Ein Server ist veraltet.
    *[other] { $count } Server sind veraltet.
@@ -4777,6 +4778,7 @@ azworkspace-fleet-step-broken = Antwortet nach dem Zurücksetzen nicht
 azworkspace-fleet-step-unknown = Unklar, was hier läuft
 azworkspace-fleet-step-no-program = Die Version enthält kein Programm dafür
 azworkspace-fleet-step-skipped = Nicht aktualisiert
+azworkspace-fleet-step-no-list = Aktualisiert, die neue Serverliste fehlt noch
 azworkspace-fleet-why-service = Zurückgesetzt: { $service } lief nicht stabil
 azworkspace-fleet-why-site = Zurückgesetzt: { $site } antwortete nicht mehr
 azworkspace-fleet-why-other = Zurückgesetzt
@@ -4785,6 +4787,7 @@ azworkspace-fleet-stopped = Die Aktualisierung ist auf { $server } fehlgeschlage
 azworkspace-fleet-broken = { $server } antwortet nach dem Zurücksetzen nicht. Sehen Sie sich den Server an.
 azworkspace-fleet-not-known = Es ist nicht bekannt, was jetzt auf { $server } läuft. Sehen Sie auf dem Server nach; der Grund steht im Verlauf.
 azworkspace-fleet-no-program = Die Version enthält kein Programm für { $server }.
+azworkspace-fleet-no-list = { $server } ist aktualisiert und hat die neue Serverliste noch nicht. Der Grund steht im Verlauf.
 azworkspace-fleet-back-done = Wieder auf der vorherigen Version: { $network }
 azworkspace-fleet-back-failed = Das Zurücksetzen ist auf { $server } fehlgeschlagen.
 azworkspace-fleet-list-done = { $network } hat die Serverliste { $serial }.
