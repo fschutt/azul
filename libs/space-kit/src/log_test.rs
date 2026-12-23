@@ -1,27 +1,86 @@
-use azlin_seams::hash32;
+use azlin_seams::{hash32, Hash32};
 use azul_storage::Drive as _;
 
-use super::{line_key, Body, Entry, Log, LINE_DOMAIN, LINE_HASH};
+use super::{line_key, place, Body, Entry, Log, OldBody, Reached, LINE_DOMAIN, LINE_HASH, LINE_LIMIT, LINE_VERSION};
 use crate::{
+    space::Moment,
     util::{b64, hex, now, seal},
     Service,
 };
 
+/// The last place and the running hash, as anybody works them out who can read the drive.
+fn ending(log: &Log<'_>) -> Reached {
+    let mut at = Reached::START;
+    while let Some(bytes) = place(log.space.bucket.as_ref(), &log.key_of(at.lines + 1), LINE_LIMIT).unwrap() {
+        at = at.after(&bytes);
+    }
+    at
+}
+
 /// Writes the next line of `log` as somebody past every check of the program does: signed by the device
 /// of `by`, under the key of `epoch`.
-pub(crate) fn forge(log: &Log<'_>, by: &Service, epoch: u32, folder: &str) {
-    assert_eq!(folder, log.folder);
+pub(crate) fn forge(log: &Log<'_>, by: &Service, epoch: u32) -> u64 {
+    let now = log.space.moment().unwrap();
+    forge_as_of(log, by, epoch, &now)
+}
+
+/// The same, as of the state `as_of`.
+pub(crate) fn forge_as_of(log: &Log<'_>, by: &Service, epoch: u32, as_of: &Moment) -> u64 {
+    let end = ending(log);
+    put_line(log, by, epoch, as_of, end.lines + 1, &hex(end.hash.as_bytes()), "hostile");
+    end.lines + 1
+}
+
+/// The same, with a hash of the place before it that is not the one there.
+pub(crate) fn forge_loose(log: &Log<'_>, by: &Service, epoch: u32) -> u64 {
+    let (end, now) = (ending(log), log.space.moment().unwrap());
+    put_line(log, by, epoch, &now, end.lines + 1, &hex(Hash32::from_bytes([7; 32]).as_bytes()), "hostile");
+    end.lines + 1
+}
+
+pub(crate) fn put_line(log: &Log<'_>, by: &Service, epoch: u32, as_of: &Moment, number: u64, prev: &str, text: &str) {
     let keys = &by.inner.me.keys;
-    let number = log.last().unwrap() + 1;
-    let before = log.load(number - 1).unwrap().unwrap().1;
     let ready = log.space.ready().unwrap();
-    let sealed = seal("x", &line_key(&ready, epoch).unwrap(), &log.context(number), b"hostile").unwrap();
+    let sealed = seal("x", &line_key(&ready, epoch).unwrap(), &log.context(number), text.as_bytes()).unwrap();
     let body = Body {
-        v: 1,
+        v: LINE_VERSION,
         space: hex(log.space.id.as_bytes()),
         log: log.folder.clone(),
         number,
-        prev: hex(hash32(LINE_HASH, &[&before]).as_bytes()),
+        prev: prev.to_string(),
+        at: now(),
+        by: hex(keys.id.as_bytes()),
+        chain: as_of.chain,
+        chain_head: hex(as_of.chain_head.as_bytes()),
+        people: as_of.people,
+        people_head: hex(as_of.people_head.as_bytes()),
+        epoch: Some(epoch),
+        text: Some(b64(&sealed)),
+    };
+    let raw = serde_json::to_vec(&body).unwrap();
+    let entry = Entry { body: b64(&raw), sig: b64(&keys.sign(LINE_DOMAIN, &raw).unwrap()) };
+    log.space.bucket.put(&log.key_of(number), &serde_json::to_vec(&entry).unwrap()).unwrap();
+}
+
+/// The key of the line `number` on the drive of the space.
+pub(crate) fn key(log: &Log<'_>, number: u64) -> String {
+    log.key_of(number)
+}
+
+/// Writes the next line of `log` in the form of version 1, under the key of `epoch`, after whatever lies there.
+pub(crate) fn put_old_line(log: &Log<'_>, by: &Service, epoch: u32) {
+    let end = ending(log);
+    let keys = &by.inner.me.keys;
+    let last = place(log.space.bucket.as_ref(), &log.key_of(end.lines.max(1)), LINE_LIMIT).unwrap();
+    let prev = last.map_or(Hash32::ZERO, |bytes| hash32(LINE_HASH, &[&super::parts(&bytes).unwrap().0]));
+    let ready = log.space.ready().unwrap();
+    let sealed = seal("x", &line_key(&ready, epoch).unwrap(), &log.context(end.lines + 1), b"hostile").unwrap();
+    let body = OldBody {
+        v: 1,
+        space: hex(log.space.id.as_bytes()),
+        log: log.folder.clone(),
+        number: end.lines + 1,
+        prev: hex(prev.as_bytes()),
         at: now(),
         by: hex(keys.id.as_bytes()),
         epoch,
@@ -29,5 +88,5 @@ pub(crate) fn forge(log: &Log<'_>, by: &Service, epoch: u32, folder: &str) {
     };
     let raw = serde_json::to_vec(&body).unwrap();
     let entry = Entry { body: b64(&raw), sig: b64(&keys.sign(LINE_DOMAIN, &raw).unwrap()) };
-    log.space.bucket.put(&log.key_of(number), &serde_json::to_vec(&entry).unwrap()).unwrap();
+    log.space.bucket.put(&log.key_of(end.lines + 1), &serde_json::to_vec(&entry).unwrap()).unwrap();
 }

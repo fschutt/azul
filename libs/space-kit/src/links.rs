@@ -61,6 +61,7 @@ use crate::{
     chain::{AsOf, Chain, ChainOp, Noted, Whose, NOTED_MAX},
     keys::{id16, policy, PublicKeys},
     people::People,
+    places::Kept,
     service::{Inner, Service},
     space::{Ready, Role, Space},
     uploads::{boxes, hashes, late_boxes, leave, link_proof, take_back, Sender, BOXES},
@@ -598,14 +599,14 @@ impl LinkDesk {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         let Known { people, chains } = &mut *known;
         if people.is_none() {
-            *people = People::load(drive)?;
+            *people = People::load(drive, Kept::default())?;
         }
         let people = people.as_mut().ok_or_else(|| missing("the account"))?;
         people.refresh(drive)?;
         let first = people.spaces.get(&id).ok_or_else(gone)?.first;
         let mut chain = match chains.remove(&id) {
             Some(chain) => chain,
-            None => Chain::load(drive, people, id)?.filter(|chain| chain.first == first).ok_or_else(gone)?,
+            None => Chain::load(drive, people, id, &first)?.ok_or_else(gone)?,
         };
         chain.refresh(drive, people)?;
         let answer = f(people, &chain);

@@ -248,7 +248,9 @@ fn a_file_that_is_no_link_and_a_space_that_is_damaged_stand_in_nobodys_way() {
     std::fs::create_dir_all(dir.path().join("links")).unwrap();
     std::fs::write(dir.path().join("links/abcdefghijkl.json"), vec![b' '; 9 << 20]).unwrap();
     std::fs::write(dir.path().join(format!("s/{}/c/000000000000.json", hex(other.id.as_bytes()))), b"rubbish").unwrap();
-    assert!(owner.remove_member("anna", false).is_err(), "the damage is said");
+    // This device has read the space before, and puts it right.
+    assert!(owner.remove_member("anna", false).unwrap().is_empty());
+    assert_eq!(other.role().unwrap(), Role::Manager);
     assert_eq!((space.members().unwrap().len(), space.stamp().unwrap().epoch), (1, 2));
     assert!(space.links().unwrap().is_empty());
     assert_eq!(owner.space_names().unwrap(), ["books", "other"]);

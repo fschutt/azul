@@ -163,10 +163,9 @@ fn a_removed_member_cannot_bring_in_a_key_or_a_role() {
     for what in [ChainOp::Grant { member: me, role: "manager".into() }, rekey, ChainOp::Sealed { epoch: 2 }, ChainOp::Seen] {
         for as_of in [before, before + 1] {
             let chain = space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
-            let entry = forge(&ServiceFolder::new(dir.path()), &chain, &anna.inner.me.keys, as_of, what.clone());
-            // The entry is there and nobody takes it: the space stops with an error, it does not let her in.
-            assert!(space.members().is_err(), "{what:?} as of {as_of}");
-            ServiceFolder::new(dir.path()).delete(&entry).unwrap();
+            forge(&ServiceFolder::new(dir.path()), &chain, &anna.inner.me.keys, as_of, what.clone());
+            // The entry is there and nobody takes it. It stops nobody.
+            assert_eq!(space.members().unwrap().len(), 1, "{what:?} as of {as_of}");
         }
     }
     assert_eq!(space.members().unwrap().len(), 1);
@@ -294,7 +293,10 @@ fn pause() {
 #[test]
 fn a_log_has_one_order_and_shows_a_changed_line() {
     let dir = folder();
-    let (_owner, space, anna) = team(&dir);
+    let pc = Computer::new(dir.path(), "owner");
+    let owner = pc.connect().unwrap();
+    let space = owner.space("books", true).unwrap();
+    let anna = Computer::new(dir.path(), "anna-pc").join(&owner.invite_member("anna").unwrap()).unwrap();
     space.grant("anna", Role::Editor).unwrap();
     let hers = anna.space("books", false).unwrap();
     let mine = space.log("web").unwrap();
@@ -317,7 +319,8 @@ fn a_log_has_one_order_and_shows_a_changed_line() {
 
     // The key changes; the log goes on in the same place, and her lines still name her.
     space.revoke("anna").unwrap();
-    assert_eq!(space.log("web").unwrap().append("after").unwrap(), 12);
+    // One line between says nothing: from it on she signs nothing that counts.
+    assert_eq!(space.log("web").unwrap().append("after").unwrap(), 13);
     assert_eq!(space.log("web").unwrap().read(1, 100).unwrap().len(), 12);
     denied(hers.log("web").map(|_| ()));
 
@@ -329,11 +332,20 @@ fn a_log_has_one_order_and_shows_a_changed_line() {
     denied(space.log("audit").unwrap().append("x"));
     assert_eq!(space.log("audit").unwrap().read(2, 1).unwrap()[0].text, "gave anna the role editor");
 
-    // A line that is exchanged for another one.
+    // A line that is exchanged for another one: whoever has not read the log sees it, and whoever has puts it right.
     let lines = azul_storage::ops::list_all(space.bucket.as_ref(), "l/").unwrap();
     let (third, fourth) = (&lines[2].key, &lines[3].key);
+    let real = space.bucket.get(third).unwrap();
     space.bucket.put(third, &space.bucket.get(fourth).unwrap()).unwrap();
-    assert!(matches!(space.log("web").unwrap().read(1, 100), Err(DriveError::Corrupt { .. })));
+    let phone = Computer::new(dir.path(), "phone").join(&owner.invite_device().unwrap()).unwrap().space("books", false).unwrap();
+    assert!(matches!(phone.log("web").unwrap().read(1, 100), Err(DriveError::Corrupt { .. })));
+    assert_eq!(space.log("web").unwrap().read(1, 100).unwrap().len(), 12);
+    space.bucket.delete(third).unwrap();
+    assert!(matches!(phone.log("web").unwrap().read(1, 100), Err(DriveError::Corrupt { .. })));
+    let again = pc.connect().unwrap().space("books", false).unwrap();
+    assert_eq!(again.log("web").unwrap().read(1, 100).unwrap().len(), 12);
+    assert_eq!(space.bucket.get(third).unwrap(), real);
+    assert_eq!(phone.log("web").unwrap().read(1, 100).unwrap().len(), 12);
 }
 
 #[test]
@@ -391,8 +403,9 @@ fn a_damaged_space_does_not_keep_a_member_in_the_others() {
     let first = spaces.iter().min_by_key(|s| *s.id.as_bytes()).unwrap().name().to_string();
     let damaged = spaces.iter().find(|s| s.name() == first).unwrap();
     damaged.bucket.put("c/000000000000.json", b"rubbish").unwrap();
-    assert!(matches!(owner.remove_member("anna", false), Err(DriveError::Corrupt { .. })), "the damage is said");
-    for space in spaces.iter().filter(|s| s.name() != first) {
+    // This device has read the space before: it puts it right.
+    assert!(owner.remove_member("anna", false).unwrap().is_empty());
+    for space in &spaces {
         assert_eq!(space.members().unwrap().len(), 1);
         assert_eq!(space.stamp().unwrap().epoch, 2, "{} has a new key", space.name());
     }

@@ -629,9 +629,8 @@ fn an_owner_who_was_put_out_of_a_space_writes_no_note_that_lets_him_in() {
         for people in [now(), removed[0], removed[1]] {
             for (whose, before) in [(&me, revoked), (&anna, revoked), (&me, 1), (&anna, 1), (&me, chain().next), (&anna, chain().next)] {
                 let what = arrived(whose, at, &hash(sealed), people, before);
-                let entry = forge(&drive, &chain(), &owner.inner.me.keys, now(), what);
-                assert!(hers.members().is_err(), "of {whose} as of {people}, {before}");
-                drive.delete(&entry).unwrap();
+                forge(&drive, &chain(), &owner.inner.me.keys, now(), what);
+                assert!(chain().noted().is_empty(), "of {whose} as of {people}, {before}");
             }
         }
     }
@@ -650,9 +649,8 @@ fn an_owner_who_was_put_out_of_a_space_writes_no_note_that_lets_him_in() {
         let named = [(at.clone(), hash(sealed))].into();
         let ends = ChainOp::LinkEnd { link: link.id.clone(), boxes: named };
         for what in [arrived(&anna, at, &hash(sealed), gone, revoked), arrived(&anna, at, &hash(sealed), gone, chain().next), ends] {
-            let entry = forge(&drive, &chain(), &owner.inner.me.keys, now(), what.clone());
-            assert!(hers.members().is_err(), "{what:?}");
-            drive.delete(&entry).unwrap();
+            forge(&drive, &chain(), &owner.inner.me.keys, now(), what.clone());
+            assert!(chain().noted().is_empty(), "{what:?}");
         }
     }
     let again = lab.annas_pc.connect().unwrap().space("books", false).unwrap();
@@ -705,14 +703,14 @@ fn a_note_counts_only_from_those_who_may_write_one() {
     let anna = crate::util::hex(lab.anna.inner.me.member.as_bytes());
     let note = |people, before| arrived(&anna, &at, &hash, people, before);
     let drive = ServiceFolder::new(lab.dir.path());
-    let len = lab.space.with_chain(|chain, _| Ok(chain.clone())).unwrap().next;
+    let chain = || lab.space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
+    let len = chain().next;
     for what in [note(before, len), note(before, len - 1), note(before, 1), ChainOp::Taken { boxes: vec![at.clone()] }] {
         for as_of in [before, before + 1] {
-            let chain = lab.space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
-            let entry = forge(&drive, &chain, &lab.anna.inner.me.keys, as_of, what.clone());
-            assert!(lab.space.members().is_err(), "{what:?} as of {as_of}");
-            drive.delete(&entry).unwrap();
+            forge(&drive, &chain(), &lab.anna.inner.me.keys, as_of, what.clone());
+            assert!(chain().noted().is_empty(), "{what:?} as of {as_of}");
         }
     }
+    assert_eq!(lab.space.members().unwrap().len(), 1);
     assert_eq!(lab.files(), ["in/form.txt"]);
 }
