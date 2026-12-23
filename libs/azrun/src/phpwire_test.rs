@@ -203,6 +203,10 @@ fn only_wordpress_on_the_database_of_the_relay_may_have_workers() {
     assert!(!may_have_workers(&plan), "its database is a SQLite file");
     let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(!words.contains("sessions"), "{words}");
+    // PHP cannot reach the folder that all processes share, and the version names none of its own.
+    let scratch = Scratch::new("many-sessions");
+    assert!(!may_have_workers(&plan_in(scratch.path(), true, "open_basedir = /app:/data\n")));
+    assert!(may_have_workers(&plan_in(scratch.path(), true, "open_basedir = /app:/data\nsession.save_path = /data/sessions\n")));
     let other = Scratch::new("many2");
     assert!(!may_have_workers(&plan_in(other.path(), false, "")));
 }

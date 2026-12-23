@@ -53,10 +53,25 @@ fn runs_php(plan: &Plan) -> bool {
 pub static SESSIONS: &str = "/run/sessions";
 
 /// Whether several processes of this version may work at the same moment. WordPress on the database of the relay keeps nothing in a file that
-/// two of them write; the engine has no file locks, so an app on a SQLite file has one process, and any other app has the one it was made for.
+/// two of them write, and each of them finds the PHP sessions of the others; the engine has no file locks, so an app on a SQLite file has one
+/// process, and any other app has the one it was made for.
 #[must_use]
 pub fn may_have_workers(plan: &Plan) -> bool {
     prepend_for(plan).is_some()
+        && match settings(&plan.run.command, plan).map(|found| found.sessions(plan)) {
+            Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
+            Some(Sessions::OfEachProcess) | None => false,
+        }
+}
+
+/// Where the PHP sessions of an app are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sessions {
+    /// In [`SESSIONS`].
+    InTheirFolder,
+    WhereTheVersionSays,
+    /// Each process keeps its own: the version does not let PHP into [`SESSIONS`].
+    OfEachProcess,
 }
 
 /// Whether somebody waits for this request who writes, or who is signed in or has a cart. A reader gets most pages from the memory of the proxy.
@@ -113,6 +128,18 @@ struct Settings {
     basedir: Option<String>,
     /// The settings of the cache of compiled files and of the sessions that it names.
     named: Vec<String>,
+}
+
+impl Settings {
+    fn sessions(&self, plan: &Plan) -> Sessions {
+        if self.named.iter().any(|name| name.starts_with("session.")) {
+            Sessions::WhereTheVersionSays
+        } else if self.basedir.as_ref().is_none_or(|dirs| covers_all(dirs, plan)) {
+            Sessions::InTheirFolder
+        } else {
+            Sessions::OfEachProcess
+        }
+    }
 }
 
 /// The settings of this command. `None` for a settings file that is there for PHP and cannot be read here: nobody knows what it says.
@@ -229,7 +256,7 @@ pub fn tuned(mut words: Vec<String>, plan: &Plan, run_dir: &Path, serves: bool) 
     if found.basedir.as_ref().is_some_and(|dirs| covers_all(dirs, plan)) {
         own.push("open_basedir=".to_string());
     }
-    if serves && may_have_workers(plan) && !found.named.iter().any(|name| name.starts_with("session.")) && found.basedir.as_ref().is_none_or(|dirs| covers_all(dirs, plan)) {
+    if serves && may_have_workers(plan) && found.sessions(plan) == Sessions::InTheirFolder {
         own.push(format!("session.save_path={SESSIONS}"));
     }
     if serves {
