@@ -77,7 +77,8 @@ static COMMON: &str = "acl autoconf automake binutils bind9-dnsutils bison brotl
 static PREPARE: &str = r#"set -e
 export DEBIAN_FRONTEND=noninteractive
 echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/azci
-echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99azci
+# the door takes one question for each connection
+printf 'APT::Sandbox::User "root";\nAcquire::http::Pipeline-Depth "0";\n' > /etc/apt/apt.conf.d/99azci
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 cat > /usr/local/bin/sudo <<'END'
 #!/bin/bash
