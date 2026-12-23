@@ -52,7 +52,7 @@ The Domains section on a desktop window (1280 x 800, flora) and the way each dom
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button
+3. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
 4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
 5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
 6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
@@ -395,7 +395,7 @@ The Domains section on the phone's layout (Pixel 8, 412 x 915, flora) and the wa
 
 1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
 2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
-3. A provider that does not know our lines yet: the checklist is the page, with the lines to add, and no Connect button
+3. A provider that does not know our lines yet but takes a key: the card for the key is the page, and no Connect button
 4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
 5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
 6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
