@@ -617,7 +617,7 @@ fn command_over(parsed: &Parsed, env: &Env, (ssh, home, servers): (&dyn SshTrans
 }
 
 /// The flags that are sent on, with their dashes.
-static FLAG_WORDS: [(&str, &str); 11] = [("browser-text", "--browser-text"), ("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
+static FLAG_WORDS: [(&str, &str); 12] = [("only-our-writes", "--only-our-writes"), ("browser-text", "--browser-text"), ("alias", "--alias"), ("engine", "--engine"), ("url", "--url"), ("access", "--access"), ("browser", "--browser"), ("secret", "--secret"), ("tls", "--tls"), ("id", "--id"), ("limit", "--limit"), ("until", "--until")];
 
 #[cfg(test)]
 #[path = "remote_test.rs"]

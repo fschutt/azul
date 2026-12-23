@@ -583,8 +583,8 @@ fn text_of(path: &Path, name: &str, cap: u64) -> Result<String> {
 ///
 /// # Errors
 ///
-/// `sdt-pack-folder` when the folder or the file is not there, `sdt-too-large` for a file over its cap, and what [`parse`] and
-/// [`from_toml`] return.
+/// `sdt-pack-folder` when the folder or the file is not there, `sdt-too-large` for a file over its cap, `sdt-two-files` when an `sdt.toml`
+/// was changed after the `azproxy.json` and says something else, and what [`parse`] and [`from_toml`] return.
 pub fn read(folder: &Path, program_version: &str, limits: &Limits) -> Result<Site> {
     let shown = folder.display();
     let name = folder.file_name().map_or_else(|| "site".to_string(), |name| name.to_string_lossy().to_string());
@@ -613,8 +613,40 @@ pub fn read(folder: &Path, program_version: &str, limits: &Limits) -> Result<Sit
         return from_toml(&text, program_version, limits);
     }
     let mut site = parse(&text, program_version)?;
-    site.old_beside = there(OLD_FILE).is_some();
+    if let Some(old) = there(OLD_FILE) {
+        nothing_lost(folder, &old, &meta, &site, program_version, limits)?;
+        site.old_beside = true;
+    }
     Ok(site)
+}
+
+/// Refuses a folder whose `sdt.toml` was changed after its `azproxy.json` and says something else: a rule that somebody wrote into the file
+/// that is not read any more (a path below `deny`) would be missing on the site without a word. An older `sdt.toml` is only named.
+fn nothing_lost(folder: &Path, old: &fs::Metadata, new: &fs::Metadata, site: &Site, program_version: &str, limits: &Limits) -> Result<()> {
+    let is_later = matches!((old.modified(), new.modified()), (Ok(old), Ok(new)) if old > new);
+    if !is_later || !old.is_file() {
+        return Ok(());
+    }
+    let path = folder.join(OLD_FILE);
+    let what = match text_of(&path, OLD_FILE, limits.meta_bytes.min(jsontree::MAX_FILE_BYTES) as u64).and_then(|text| from_toml(&text, program_version, limits)) {
+        Ok(other) => match first_difference(&other.signed, &site.signed) {
+            Some(line) => format!("says something else than {FILE}: {line}"),
+            None => return Ok(()),
+        },
+        Err(error) => format!("cannot be read ({})", error.detail),
+    };
+    Err(SdtError::input("sdt-two-files", format!("{} was changed after {FILE} and {what}. {FILE} is the file of the site: write the change there and remove {OLD_FILE}", path.display())))
+}
+
+/// The first line of one signed text that the other has not, with the file that has it. `None` when the two say the same.
+fn first_difference(old: &str, new: &str) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let missing = |from: &str, there: &str| from.lines().find(|line| !there.lines().any(|other| other == *line)).map(|line| line.chars().take(200).collect::<String>());
+    let only = |file: &str, line: String| format!("only {file} has `{line}`");
+    let found = missing(old, new).map(|line| only(OLD_FILE, line)).or_else(|| missing(new, old).map(|line| only(FILE, line)));
+    Some(found.unwrap_or_else(|| "the same lines stand in another place".to_string()))
 }
 
 /// Writes the `azproxy.json` that was made of an `sdt.toml`. A file that is there already is never replaced.

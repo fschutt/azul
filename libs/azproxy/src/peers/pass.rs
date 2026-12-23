@@ -19,6 +19,7 @@ use azrun::{
     bridge::{self, Link, Relayed, Visit},
     forward::REFUSAL_HEADER,
     http::{self as raw, Framing, ReadError, Request},
+    stands::Stands,
 };
 
 use super::{
@@ -56,6 +57,19 @@ pub struct Refused {
     pub retry_after: Option<u64>,
     /// Whether another server may be asked: the app did not see the request.
     pub again: bool,
+    /// How the app stood there: one that starts is good in a moment, and nobody is told that it is gone.
+    pub app: Stands,
+}
+
+impl Refused {
+    /// What the visitor hears after a server refused with `self` and the next one with `next`: the word of the last one, but an app that
+    /// starts somewhere is not covered by a server that has none.
+    fn or(self, next: Refused) -> Refused {
+        match (self.app, next.app) {
+            (Stands::Starting, Stands::Stopped | Stands::Failed | Stands::NotKnown) => self,
+            (Stands::Starting, Stands::Started | Stands::Starting) | (Stands::Started | Stands::Stopped | Stands::Failed | Stands::NotKnown, _) => next,
+        }
+    }
 }
 
 /// Whether a request with this method may run twice.
@@ -107,9 +121,10 @@ pub fn status_of(head: &[u8]) -> Option<u16> {
     text.strip_prefix("HTTP/1.1 ").or_else(|| text.strip_prefix("HTTP/1.0 "))?.parse().ok()
 }
 
-fn is_refusal(head: &[u8]) -> bool {
+/// How the app stood, when `head` is of an answer that the runner made itself; `None` for an answer of the app.
+fn refusal_in(head: &[u8]) -> Option<Stands> {
     let end = head.windows(4).position(|four| four == b"\r\n\r\n").unwrap_or(head.len());
-    String::from_utf8_lossy(&head[..end]).lines().any(|line| line.split_once(':').is_some_and(|(name, _)| name.eq_ignore_ascii_case(REFUSAL_HEADER)))
+    String::from_utf8_lossy(&head[..end]).lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.eq_ignore_ascii_case(REFUSAL_HEADER)).map(|(_, word)| Stands::of_word(word))
 }
 
 impl<'a> Outlet<'a> {
@@ -126,7 +141,7 @@ impl<'a> Outlet<'a> {
         let retry_after = head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.eq_ignore_ascii_case("retry-after")).and_then(|(_, value)| value.trim().parse().ok());
         // 503 and 404: the app was not asked. 502: it was, and it broke off.
         let again = !body_used && (matches!(relayed.status, 404 | 503) || (relayed.status == 502 && is_safe(method)));
-        Some(Refused { status: relayed.status, text: words.trim().to_string(), retry_after, again })
+        Some(Refused { status: relayed.status, text: words.trim().to_string(), retry_after, again, app: refusal_in(held).unwrap_or(Stands::NotKnown) })
     }
 }
 
@@ -138,7 +153,7 @@ impl Write for Outlet<'_> {
             return Ok(buffer.len());
         }
         if !self.started && !buffer.is_empty() && !buffer.starts_with(b"HTTP/1.1 100 ") {
-            if is_refusal(buffer) {
+            if refusal_in(buffer).is_some() {
                 self.held = Some(buffer[..buffer.len().min(MOST_REFUSAL)].to_vec());
                 return Ok(buffer.len());
             }
@@ -238,6 +253,9 @@ pub fn question(app: &str, version: Option<u64>, request: &Request, signed_in: b
     if signed_in {
         text.push_str("signed-in\n");
     }
+    if visit.patient {
+        text.push_str("patient\n");
+    }
     for (name, value) in visit.add_headers.iter().filter(|(name, value)| !name.contains(['\r', '\n', ':']) && !value.contains(['\r', '\n'])) {
         text.push_str(&format!("add {name}: {value}\n"));
     }
@@ -252,12 +270,13 @@ pub fn question(app: &str, version: Option<u64>, request: &Request, signed_in: b
     text
 }
 
-/// The refusal in `refused STATUS RETRY-AFTER AGAIN` and its words on the next line.
+/// The refusal in `refused STATUS RETRY-AFTER AGAIN APP` ([`Stands::word`]) and its words on the next line.
 fn refusal_of(reply: &str) -> Option<Refused> {
     let (first, words) = reply.split_once('\n').unwrap_or((reply, ""));
     let mut parts = first.strip_prefix("refused ")?.split(' ');
     let (status, retry, again) = (parts.next()?.parse().ok()?, parts.next()?, parts.next()?);
-    Some(Refused { status, text: words.to_string(), retry_after: retry.parse().ok(), again: again == "1" })
+    let app = parts.next().map_or(Stands::NotKnown, Stands::of_word);
+    Some(Refused { status, text: words.to_string(), retry_after: retry.parse().ok(), again: again == "1", app })
 }
 
 /// One try to have `peer` run the request, which [`Peer::sent`] has counted: it is counted off here ([`Peer::ended`]), and by the caller for
@@ -270,7 +289,7 @@ fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, version: O
     let text = question(app, version, request, signed_in, visit, offer);
     if text.len() > MOST_QUESTION {
         peer.ended(app, None);
-        return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true }), false));
+        return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true, app: Stands::NotKnown }), false));
     }
     let mut lease = peer.lease(hub.key(), fresh).map_err(|why| (Stopped::NoLink(why), false))?;
     let reused = lease.reused;
@@ -356,7 +375,7 @@ fn send_body<R: BufRead>(lease: &mut Lease, framing: Framing, request: &Request,
             raw::read_chunked(reader, visit.body_cap, &mut chunks).and_then(|_| chunks.end().map_err(ReadError::Io))
         },
     };
-    let last = |status: u16, text: &str| Stopped::Refused(Refused { status, text: text.to_string(), retry_after: None, again: false });
+    let last = |status: u16, text: &str| Stopped::Refused(Refused { status, text: text.to_string(), retry_after: None, again: false, app: Stands::NotKnown });
     match sent {
         Ok(()) => pieces.flush().map_err(|_| Stopped::Broken { ran: false }),
         Err(ReadError::BodyTooLarge) => Err(last(413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)))),
@@ -430,22 +449,27 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
         return refuse(writer, 413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)), None);
     }
     let why = if hub.waits_for_seat(app) { "the server that keeps the files of this site does not answer: try again in a moment" } else { "no server can run the app now: try again in a moment" };
-    let mut last = Refused { status: 503, text: why.to_string(), retry_after: Some(5), again: false };
+    let mut last = Refused { status: 503, text: why.to_string(), retry_after: Some(5), again: false, app: Stands::NotKnown };
     // Whether the last refusal is one of the runner of this server, which had the whole request: that counts against the version here.
     let mut last_whole = false;
     let mut reader = Once { inner: reader, used: false };
     // The servers that broke off are not asked for the same request again: whatever broke them would do it once more.
     let mut broke: Vec<Arc<Peer>> = Vec::new();
-    for step in hub.steps(app, work.version, &work.root, visit.version.is_some()).into_iter().take(MOST_STEPS) {
+    let mut steps = hub.steps(app, work.version, &work.root, visit.version.is_some()).into_iter().take(MOST_STEPS).peekable();
+    while let Some(step) = steps.next() {
         if matches!(&step, Step::There { peer, .. } if broke.iter().any(|have| Arc::ptr_eq(have, peer))) {
             continue;
         }
+        // Nobody is asked after this server, so the request waits there for an app that starts. A page that is made ahead of the visitors comes
+        // again by itself.
+        let visit = &Visit { patient: steps.peek().is_none() && visit.peer != bridge::RENDERER, ..**visit };
         let again = match step {
             Step::Here => match run_here(hub, app, request, &mut reader, writer, visit) {
                 Ok(relayed) => return Ran { relayed, same: true },
                 Err((refused, whole)) => {
                     let again = refused.again;
-                    (last, last_whole) = (refused, whole);
+                    last_whole = whole;
+                    last = last.or(refused);
                     again
                 }
             },
@@ -453,7 +477,8 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
                 Ok(relayed) => return Ran { relayed, same: exact },
                 Err(Stopped::Refused(refused)) => {
                     let again = refused.again;
-                    (last, last_whole) = (refused, false);
+                    last_whole = false;
+                    last = last.or(refused);
                     again
                 }
                 Err(Stopped::NoLink(_)) => {
@@ -463,7 +488,7 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
                 Err(Stopped::Broken { ran }) => {
                     broke.push(peer);
                     last_whole = false;
-                    last = Refused { status: 502, text: "the server that ran the app broke off: try again in a moment".to_string(), retry_after: Some(5), again: false };
+                    last = Refused { status: 502, text: "the server that ran the app broke off: try again in a moment".to_string(), retry_after: Some(5), again: false, app: Stands::NotKnown };
                     !reader.used && (!ran || is_safe(&request.method))
                 }
             },
@@ -476,3 +501,7 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
     ran.relayed.body_read = last_whole;
     ran
 }
+
+#[cfg(test)]
+#[path = "pass_test.rs"]
+mod tests;

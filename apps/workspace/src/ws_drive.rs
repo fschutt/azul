@@ -327,6 +327,7 @@ fn steps_job(ws: &mut Ws) -> Outcome<WsJob> {
     let entry = ws.workspace.server_mut(&server).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
     entry.install.set_storage(true);
     entry.install.reset_unfinished();
+    entry.install.storage_again();
     let install = entry.install.clone();
     Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, target, domain, install, link, drop, rules, binaries, records, services })))))
 }
@@ -385,7 +386,7 @@ pub(crate) struct Steps {
 /// A piece of work of the card.
 #[derive(Clone)]
 pub(crate) enum Job {
-    /// The four steps that are not done.
+    /// The four steps that are not done; all four when none is open.
     Steps(Box<Steps>),
     /// The upload key: put on the server, or taken off.
     Key(Box<crate::ws_drive_key::KeyJob>),

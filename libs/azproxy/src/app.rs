@@ -798,7 +798,7 @@ impl App for OwnApp {
         // The version is named, also when it is the live one: the runner may still have the one before, and its page would be kept as one of
         // this version. The app of another site has numbers of its own.
         let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
-        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None };
+        let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None, ahead: None, patient: false };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
         let missed = missed(&self.shared);
         let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, request, false, &mut io::empty(), &mut answer, &passed);
@@ -905,7 +905,8 @@ fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, r
         None => {
             let _running = hub.map(|hub| hub.begin(passed.site));
             let ahead = hub.and_then(|hub| hub.ask_ahead(passed.site, request));
-            let passed = Passed { ahead: ahead.as_ref().map(Running::id), ..*passed };
+            // A page that is made ahead of the visitors (`peer` is nobody) comes again by itself.
+            let passed = Passed { ahead: ahead.as_ref().map(Running::id), patient: passed.peer != NOBODY, ..*passed };
             Ran { relayed: bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, &passed), same: true }
         }
     }
@@ -1147,6 +1148,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         add_headers: &added,
         error_page: page.as_deref(),
         ahead: None,
+        patient: false,
     };
     let cell = RefCell::new(&mut *wire);
     let mut reader = BufReader::new(Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));

@@ -53,7 +53,11 @@ impl Drop for AudioSink {
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl AudioSink {
     /// Opens an audio output stream for `config`; returns a closed handle on failure (`error_message` explains why).
-    pub fn open(_config: AudioConfig) -> AudioSink {
+    pub fn open(config: AudioConfig) -> AudioSink {
+        Self::open_on_device(config, AzString::from_const_str(""))
+    }
+    /// Opens an audio output stream for `config` on the speaker called `device`; here there is none.
+    pub fn open_on_device(_config: AudioConfig, _device: AzString) -> AudioSink {
         AudioSink {
             ptr: core::ptr::null_mut(),
             error: OptionString::Some(AzString::from(

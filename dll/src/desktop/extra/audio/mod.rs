@@ -27,6 +27,9 @@ mod avfoundation_mic;
     feature = "objc2-avf-audio"
 ))]
 mod avfoundation_sink;
+/// A microphone's own format made into the one asked for (pure, so it is tested on every host; ALSA and AAudio do it themselves).
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "windows", test))]
+mod as_asked;
 #[cfg(target_os = "windows")]
 mod cpal_mic;
 #[cfg(target_os = "windows")]
@@ -136,17 +139,48 @@ trait OutputDevice {
     }
 }
 
-/// This build's output device for `config`, or a readable reason there is
+/// Says once per opening that a chosen device is not there and the system's own is used.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn say_gone(what: &str, name: &str) {
+    crate::plog_warn!("[audio] the {what} {name:?} is not there: the system's own is used");
+}
+
+/// Opens the chosen device, and the system's own where none is chosen, it is gone, or it does not open.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn chosen_or_own<D, T, E: core::fmt::Display>(
+    what: &str,
+    name: &str,
+    chosen: Option<D>,
+    own: impl FnOnce() -> Option<D>,
+    none: E,
+    open: impl Fn(D) -> Result<T, E>,
+) -> Result<T, E> {
+    match chosen {
+        Some(device) => match open(device) {
+            Ok(opened) => return Ok(opened),
+            Err(why) => crate::plog_warn!("[audio] the {what} {name:?} does not open ({why}): the system's own is used"),
+        },
+        None if !name.is_empty() => say_gone(what, name),
+        None => {}
+    }
+    own().map_or(Err(none), open)
+}
+
+/// This build's output device for `config`, the one called `device` (empty,
+/// or gone: the system's own), or a readable reason there is
 /// none (no device, no backend, or the device refuses the format).
-fn platform_output(config: AudioConfig) -> Result<Box<dyn OutputDevice>, String> {
+fn platform_output(config: AudioConfig, device: &str) -> Result<Box<dyn OutputDevice>, String> {
+    // a phone chooses the speaker itself
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let _ = device;
     #[cfg(target_os = "linux")]
     {
-        alsa::AlsaPcm::open(config.sample_rate, u32::from(config.channels))
+        alsa::AlsaPcm::open(config.sample_rate, u32::from(config.channels), device)
             .map(|pcm| Box::new(pcm) as Box<dyn OutputDevice>)
     }
     #[cfg(target_os = "windows")]
     {
-        cpal_sink::CpalSink::open(config.sample_rate, config.channels)
+        cpal_sink::CpalSink::open(config.sample_rate, config.channels, device)
             .map(|sink| Box::new(sink) as Box<dyn OutputDevice>)
     }
     #[cfg(target_os = "android")]
@@ -159,7 +193,11 @@ fn platform_output(config: AudioConfig) -> Result<Box<dyn OutputDevice>, String>
         feature = "objc2-avf-audio"
     ))]
     {
-        avfoundation_sink::AvfSink::open(config.sample_rate, config.channels)
+        #[cfg(target_os = "macos")]
+        let id = output_id(device);
+        #[cfg(not(target_os = "macos"))]
+        let id = None;
+        avfoundation_sink::AvfSink::open(config.sample_rate, config.channels, id)
             .map(|sink| Box::new(sink) as Box<dyn OutputDevice>)
     }
     #[cfg(all(
@@ -235,20 +273,34 @@ impl AudioSink {
     ///
     /// A new `AudioSink` instance initialized via `open` (for example `AudioSink::open(...)`).
     pub fn open(config: AudioConfig) -> AudioSink {
+        Self::open_on_device(config, AzString::from_const_str(""))
+    }
+
+    /// Opens an audio output stream for `config` on the speaker called `device`. One that is not there any more: the system's own is opened. A phone always uses the system's.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`AudioConfig`, passed as `AudioConfig`).
+    /// * `device` - A name out of `AudioDeviceList.outputs`; empty for the system's own speaker.
+    ///
+    /// # Returns
+    ///
+    /// A new `AudioSink` instance initialized via `open_on_device` (for example `AudioSink::open_on_device(...)`).
+    pub fn open_on_device(config: AudioConfig, device: AzString) -> AudioSink {
         use azul_layout::request::mock::{self, DeviceKind, MockDevice};
-        let device = mock::device(DeviceKind::AudioSink);
-        if device == MockDevice::Unavailable {
+        let mocked = mock::device(DeviceKind::AudioSink);
+        if mocked == MockDevice::Unavailable {
             mock::record_unavailable_device(DeviceKind::AudioSink);
         }
-        Self::open_as(config, device)
+        Self::open_as(config, device.as_str(), mocked)
     }
 
     /// [`open`](Self::open) once the mock store has decided what `open`
     /// resolves to (split out so tests need not arm the process-wide store).
-    fn open_as(config: AudioConfig, device: azul_layout::request::mock::MockDevice) -> AudioSink {
+    fn open_as(config: AudioConfig, name: &str, device: azul_layout::request::mock::MockDevice) -> AudioSink {
         use azul_layout::request::mock::{DeviceKind, MockDevice};
         match device {
-            MockDevice::Real => Self::open_on(config, platform_output(config)),
+            MockDevice::Real => Self::open_on(config, platform_output(config, name)),
             MockDevice::Unavailable => Self::closed(DeviceKind::AudioSink.unavailable_message()),
             MockDevice::Synthetic => {
                 crate::plog_info!(
@@ -550,13 +602,13 @@ pub fn ensure_mic_backend() {
 }
 
 /// A microphone as a plain set of functions: open at `rate` Hz x `channels`, read what was
-/// captured (interleaved `f32`, the frame count back), close. The speech recognizers call them
+/// captured (interleaved `f32`), close. The speech recognizers call them
 /// themselves, because they need the samples and not a widget.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 pub(crate) struct RawMicrophone {
-    pub open: fn(sample_rate: u32, channels: u16) -> u64,
-    pub read: fn(handle: u64, out: &mut Vec<f32>) -> u32,
+    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> Result<u64, azul_layout::widgets::capture_common::MicClosed>,
+    pub read: fn(handle: u64, out: &mut Vec<f32>) -> azul_layout::widgets::capture_common::AudioRead,
     pub close: fn(handle: u64),
 }
 
@@ -704,19 +756,50 @@ fn pactl_device_names(kind: &str) -> StringVec {
     let names: Vec<AzString> = text
         .lines()
         .filter_map(|l| l.split('\t').nth(1))
-        .filter(|n| !n.is_empty())
+        // the sound of a speaker is no microphone
+        .filter(|n| !n.is_empty() && !n.ends_with(".monitor"))
         .map(AzString::from)
         .collect();
     StringVec::from_vec(names)
 }
 
-/// Returns `(output_names, input_names)` from the CoreAudio HAL via runtime `dlopen`.
+/// The id of the output called `name`; `None` for the system's own (an empty name, or a device that is gone).
+#[cfg(all(target_os = "macos", feature = "objc2-avf-audio"))]
+fn output_id(name: &str) -> Option<u32> {
+    if name.is_empty() {
+        return None;
+    }
+    let id = coreaudio_devices().into_iter().find(|d| d.output && d.name == name).map(|d| d.id);
+    if id.is_none() {
+        say_gone("speaker", name);
+    }
+    id
+}
+
+/// The names of the outputs and of the inputs.
+#[cfg(target_os = "macos")]
+fn coreaudio_device_names() -> (StringVec, StringVec) {
+    let devices = coreaudio_devices();
+    let names = |wanted: fn(&HalDevice) -> bool| StringVec::from_vec(devices.iter().filter(|d| wanted(d)).map(|d| AzString::from(d.name.as_str())).collect());
+    (names(|d| d.output), names(|d| d.input))
+}
+
+/// An audio device as the HAL knows it.
+#[cfg(target_os = "macos")]
+struct HalDevice {
+    id: u32,
+    name: String,
+    output: bool,
+    input: bool,
+}
+
+/// The devices of the CoreAudio HAL via runtime `dlopen`.
 ///
 /// Loads `CoreAudio.framework` lazily with `libloading` so cross-compiles stay clean,
 /// queries `kAudioHardwarePropertyDevices`, and classifies each device by non-empty
 /// input/output `AudioBufferList` stream configurations (duplex devices appear in both).
 #[cfg(target_os = "macos")]
-fn coreaudio_device_names() -> (StringVec, StringVec) {
+fn coreaudio_devices() -> Vec<HalDevice> {
     use core::ptr::NonNull;
     use std::sync::OnceLock;
 
@@ -764,10 +847,7 @@ fn coreaudio_device_names() -> (StringVec, StringVec) {
         Some(f) => f,
         None => {
             crate::plog_warn!("[audio] CoreAudio.framework not loadable - no device names");
-            return (
-                StringVec::from_vec(Vec::new()),
-                StringVec::from_vec(Vec::new()),
-            );
+            return Vec::new();
         }
     };
 
@@ -813,8 +893,7 @@ fn coreaudio_device_names() -> (StringVec, StringVec) {
         u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) > 0
     }
 
-    let mut outputs: Vec<AzString> = Vec::new();
-    let mut inputs: Vec<AzString> = Vec::new();
+    let mut devices: Vec<HalDevice> = Vec::new();
     unsafe {
         // All device IDs on the system object.
         let addr = PropAddr {
@@ -824,10 +903,7 @@ fn coreaudio_device_names() -> (StringVec, StringVec) {
         };
         let mut size = 0u32;
         if (fns.get_size)(SYSTEM_OBJECT, &addr, 0, core::ptr::null(), &mut size) != 0 || size < 4 {
-            return (
-                StringVec::from_vec(Vec::new()),
-                StringVec::from_vec(Vec::new()),
-            );
+            return Vec::new();
         }
         let mut ids = vec![0u32; size as usize / 4];
         if (fns.get_data)(
@@ -839,10 +915,7 @@ fn coreaudio_device_names() -> (StringVec, StringVec) {
             ids.as_mut_ptr() as *mut c_void,
         ) != 0
         {
-            return (
-                StringVec::from_vec(Vec::new()),
-                StringVec::from_vec(Vec::new()),
-            );
+            return Vec::new();
         }
         ids.truncate(size as usize / 4);
 
@@ -875,15 +948,10 @@ fn coreaudio_device_names() -> (StringVec, StringVec) {
             if name.is_empty() {
                 continue;
             }
-            if has_buffers(fns, id, SCOPE_OUTPUT) {
-                outputs.push(AzString::from(name.as_str()));
-            }
-            if has_buffers(fns, id, SCOPE_INPUT) {
-                inputs.push(AzString::from(name.as_str()));
-            }
+            devices.push(HalDevice { id, output: has_buffers(fns, id, SCOPE_OUTPUT), input: has_buffers(fns, id, SCOPE_INPUT), name });
         }
     }
-    (StringVec::from_vec(outputs), StringVec::from_vec(inputs))
+    devices
 }
 
 #[cfg(test)]
@@ -917,7 +985,7 @@ mod headless_sink_tests {
     /// no-op, never a sound.
     #[test]
     fn a_headless_audio_sink_opens_no_device_and_is_not_open() {
-        let sink = AudioSink::open_as(CONFIG, MockDevice::Unavailable);
+        let sink = AudioSink::open_as(CONFIG, "", MockDevice::Unavailable);
         assert!(!sink.is_open());
         sink.play(chunk());
         assert_eq!(sink.frames_played(), 0);
@@ -926,7 +994,7 @@ mod headless_sink_tests {
     /// A synthetic headless sink accepts frames and counts them without audio output.
     #[test]
     fn a_synthetic_audio_sink_counts_the_frames_it_is_given() {
-        let mut sink = AudioSink::open_as(CONFIG, MockDevice::Synthetic);
+        let mut sink = AudioSink::open_as(CONFIG, "", MockDevice::Synthetic);
         assert!(sink.is_open());
         for _ in 0..3 {
             sink.play(chunk());
@@ -1017,7 +1085,7 @@ mod headless_sink_tests {
     /// heard - so a headless player's position moves like a real one's.
     #[test]
     fn a_synthetic_sink_plays_what_it_takes_in_real_time() {
-        let sink = AudioSink::open_as(CONFIG, MockDevice::Synthetic);
+        let sink = AudioSink::open_as(CONFIG, "", MockDevice::Synthetic);
         // 4800 frames: 100 ms at 48 kHz.
         let frame = AudioFrame {
             sample_rate: 48_000,
@@ -1040,7 +1108,7 @@ mod headless_sink_tests {
     /// is gone and the position stays where the listener was.
     #[test]
     fn a_paused_synthetic_sink_holds_and_a_cleared_one_drops_its_queue() {
-        let sink = AudioSink::open_as(CONFIG, MockDevice::Synthetic);
+        let sink = AudioSink::open_as(CONFIG, "", MockDevice::Synthetic);
         let second = AudioFrame {
             sample_rate: 48_000,
             channels: 1,
@@ -1123,12 +1191,12 @@ mod headless_sink_tests {
     /// the synthetic sink reports no error.
     #[test]
     fn a_headless_sink_that_opens_nothing_says_why() {
-        let sink = AudioSink::open_as(CONFIG, MockDevice::Unavailable);
+        let sink = AudioSink::open_as(CONFIG, "", MockDevice::Unavailable);
         let why = reason(&sink).expect("an unavailable sink says why");
         assert!(why.contains("not available in a headless run"), "{why}");
         assert!(why.contains("AZ_SYNTHETIC_DEVICES=audio_sink"), "{why}");
 
-        let synthetic = AudioSink::open_as(CONFIG, MockDevice::Synthetic);
+        let synthetic = AudioSink::open_as(CONFIG, "", MockDevice::Synthetic);
         assert!(synthetic.is_open());
         assert_eq!(reason(&synthetic), None);
         assert_eq!(reason(&AudioSink::default()), None);

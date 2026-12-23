@@ -170,7 +170,7 @@ fn the_script_installs_the_staged_copy_and_never_calls_a_download_for_it() {
     let staged = vec![("azdrive".to_string(), format!("{STAGE}/azdrive"))];
     let script = deliver_script_staged(&list, TRIPLE, Mode::Apply, &staged).unwrap().script;
     for entry in &list {
-        let line = format!("want_program '{}' 'file:{STAGE}/{}' '{}'\n", entry.name, entry.name, entry.sha256);
+        let line = format!("want_program '{}' 'file:{STAGE}/{}' '{}' '{}'\n", entry.name, entry.name, entry.sha256, entry.version);
         assert!(script.contains(&line), "{line}");
     }
     // both units are written from the installed copy
@@ -315,7 +315,7 @@ fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_c
     let functions = script[start..end].replace("/usr/local/bin", &dir.path().join("bin").to_string_lossy()).replace(" -o root -g root", "");
     fs::create_dir(dir.path().join("bin")).unwrap();
     let run = |sha: &str| {
-        let program = format!("set -eu\nSUDO=''\nMODE=apply\nCHANGED=0\nMISSING=0\nDRIFT=0\nTMP=$(mktemp -d)\n{functions}want_program azdrive 'file:{}/azdrive' '{sha}'\necho \"CHANGED=$CHANGED\"\n", staged_dir.display());
+        let program = format!("set -eu\nSUDO=''\nMODE=apply\nCHANGED=0\nMISSING=0\nDRIFT=0\nTMP=$(mktemp -d)\n{functions}want_program azdrive 'file:{}/azdrive' '{sha}' 0.5.0\necho \"CHANGED=$CHANGED\"\n", staged_dir.display());
         Command::new("sh").arg("-c").arg(program).output().unwrap()
     };
     let good = run(&list[0].sha256);
@@ -331,10 +331,22 @@ fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_c
     // a staged file that is not there ends with its own error and not with a download
     let missing = Command::new("sh")
         .arg("-c")
-        .arg(format!("set -eu\nSUDO=''\nMODE=apply\nCHANGED=0\nMISSING=0\nDRIFT=0\nTMP=$(mktemp -d)\n{functions}want_program azdrive 'file:{}/nothing' '{}'\n", staged_dir.display(), list[0].sha256))
+        .arg(format!("set -eu\nSUDO=''\nMODE=apply\nCHANGED=0\nMISSING=0\nDRIFT=0\nTMP=$(mktemp -d)\n{functions}want_program azdrive 'file:{}/nothing' '{}' 0.5.0\n", staged_dir.display(), list[0].sha256))
         .output()
         .unwrap();
     assert_eq!(missing.status.code(), Some(22), "{}", String::from_utf8_lossy(&missing.stderr));
+    // a program that is there: an older one and one that says no version are replaced, a newer one stays
+    let program = dir.path().join("bin/azdrive");
+    for (says, stays) in [("azdrive 0.4.0", false), ("azdrive 0.5.0", false), ("", false), ("azdrive 0.5.1", true), ("azdrive 0.10.0", true)] {
+        let there = format!("#!/bin/sh\necho '{says}'\n");
+        fs::write(&program, &there).unwrap();
+        assert!(Command::new("chmod").arg("0755").arg(&program).status().unwrap().success());
+        let ran = run(&list[0].sha256);
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert_eq!(ran.status.code(), Some(if stays { 23 } else { 0 }), "{says}: {said}");
+        assert_eq!(said.contains("AZ-ERROR=program-newer:"), stays, "{says}: {said}");
+        assert_eq!(fs::read(&program).unwrap() == there.as_bytes(), stays, "{says}");
+    }
 }
 
 /// The list the programs publish, as it is checked in.

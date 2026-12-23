@@ -67,7 +67,7 @@ impl Net {
         let (bytes, _) = container(&self.site_keys, SITE, version, &[("index.html", b"<h1>front</h1>"), ("members/index.html", b"<h1>members</h1>")]);
         let path = self.dir.path().join(format!("push-{version}.sdt"));
         std::fs::write(&path, bytes).unwrap();
-        crate::push::accept(&site, &Limits::default(), self.now(), &path, false).unwrap();
+        crate::push::accept(&site, &Limits::default(), self.now(), &path, crate::push::Put::AsSet).unwrap();
     }
 
     /// The signed settings that follow what `from` holds, for `servers`.
@@ -572,7 +572,7 @@ pub(crate) mod owner_side {
             std::fs::write(&file, bytes).unwrap();
             assert!(!held(&ssh, "b"));
             ssh.ran();
-            crate::push::remote_push::push_remote(&ssh, &home, "b", Some(HOST), &file, &[], 1 << 28, false, &mut OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+            crate::push::remote_push::push_remote(&ssh, &home, "b", Some(HOST), &file, &[], 1 << 28, crate::push::Put::AsSet, &mut OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
             let ran = ssh.ran();
             let at = |what: &str| ran.iter().position(|line| line == what).unwrap_or_else(|| panic!("{what}: {ran:?}"));
             assert!(at("b apply") < at("b script") && held(&ssh, "b"), "{ran:?}");

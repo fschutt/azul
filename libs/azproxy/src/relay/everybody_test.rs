@@ -430,7 +430,7 @@ fn a_view_is_new_after_the_write_of_the_request() {
     let mut all = Vec::new();
     for version in ["11.4.2-MariaDB-test", "8.0.11-TiDB-v8.5.4"] {
         let bed = bed_as(version);
-        bed.answers.set_behind(Some(Behind { views: HashSet::from(["wp_order_view".to_string()]), more: HashSet::new() }));
+        bed.answers.set_behind(Some(Behind { tables: ["wp_order_view", "wp_orders"].map(str::to_string).into(), views: HashSet::from(["wp_order_view".to_string()]), ..Behind::default() }));
         for id in ["a1", "b2"] {
             bed.says("SELECT total", "value-before");
             let running = open_as_ann(&bed, id);

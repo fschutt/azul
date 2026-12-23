@@ -182,14 +182,29 @@ async function entries(request, env, ctx, ecosystem, key) {
   return conditional(request, response);
 }
 
-// The entries of the pool as a list, for a cache that copies them: one row for each key and signer (crate, version, bytes, compile time, and the
-// second the entry was added), in pages. `limit` is the size of a page (500 when it is not given, a number outside 1 to 1000 is set to the nearest
+// The entries of the pool as a list, for a cache that copies them: one row for each key and signer (crate, version, bytes, compile time, the
+// second the entry was added and the ecosystem the entry belongs to), in pages. `limit` is the size of a page (500 when it is not given, a number outside 1 to 1000 is set to the nearest
 // of the two), `after` the `next` of the page before (the first page when it is not given). A page is read with ONE statement that seeks on the
 // primary key, so a page costs the same at the end of the list as at its start, and it asks for one row more than the page holds to see whether
 // more follow: `next` is the cursor of the last row of the page, or null on the last page. The answer is kept in the cache of the Worker for a
 // minute under the page that was asked for (the defaults filled in, the limit set into its range), carries an etag and answers 304. A page
 // leaves the counts of the entries as they are.
-const INDEX_SQL = "SELECT key, signer, crate, version, bytes, compile_ms, inserted_at FROM entries WHERE namespace = 'pool'";
+const INDEX_SQL = "SELECT key, signer, crate, version, bytes, compile_ms, inserted_at, ecosystem FROM entries WHERE namespace = 'pool'";
+// A database of before the ecosystem column holds rust entries only: the rows are read without the column and every row says rust.
+const INDEX_SQL_BEFORE_COLUMN = "SELECT key, signer, crate, version, bytes, compile_ms, inserted_at FROM entries WHERE namespace = 'pool'";
+
+async function indexRows(env, cursor, limit) {
+  const run = (select) =>
+    cursor
+      ? query(env, `${select} AND (key, signer) > (?1, ?2) ORDER BY key, signer LIMIT ?3`, [cursor[1], cursor[2], limit + 1])
+      : query(env, `${select} ORDER BY key, signer LIMIT ?1`, [limit + 1]);
+  try {
+    return await run(INDEX_SQL);
+  } catch (error) {
+    if (!/no such column/i.test(error.message)) throw error;
+    return (await run(INDEX_SQL_BEFORE_COLUMN)).map((row) => ({ ...row, ecosystem: "rust" }));
+  }
+}
 
 function pageRows(text) {
   if (text === null) return INDEX_DEFAULT_ROWS;
@@ -209,16 +224,14 @@ async function entryIndex(request, env, ctx) {
     fromEdge(env);
     return conditional(request, cached);
   }
-  const rows = cursor
-    ? await query(env, `${INDEX_SQL} AND (key, signer) > (?1, ?2) ORDER BY key, signer LIMIT ?3`, [cursor[1], cursor[2], limit + 1])
-    : await query(env, `${INDEX_SQL} ORDER BY key, signer LIMIT ?1`, [limit + 1]);
+  const rows = await indexRows(env, cursor, limit);
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   const body = JSON.stringify({
     format: 1,
     count: page.length,
     next: rows.length > limit ? `${last.key}:${last.signer}` : null,
-    entries: page.map((row) => ({ key: row.key, signer: row.signer, crate: row.crate, version: row.version, bytes: row.bytes, compile_ms: row.compile_ms, added: row.inserted_at })),
+    entries: page.map((row) => ({ key: row.key, signer: row.signer, crate: row.crate, version: row.version, bytes: row.bytes, compile_ms: row.compile_ms, added: row.inserted_at, ecosystem: row.ecosystem })),
   });
   const response = new Response(body, {
     headers: { "content-type": "application/json", "cache-control": `public, max-age=${INDEX_SECONDS}`, etag: await tagOf(Buffer.from(body, "utf8")) },
@@ -548,7 +561,7 @@ function page(data, percent) {
 ${rows}
 </table>
 <h2>The list of entries</h2>
-<p><code>/v2/index</code> lists the entries of the pool, one row for each key and signer with the crate, the version, the bytes, the compile time and the second it was added. A page holds up to 1000 rows (<code>limit</code>), and its <code>next</code> is the <code>after</code> of the page that follows. A request for an entry with <code>?pull=1</code> answers like the entry route and leaves the count of the entry as it is, which is the way for a cache that copies the entries of this host.</p>
+<p><code>/v2/index</code> lists the entries of the pool, one row for each key and signer with the crate, the version, the bytes, the compile time, the second it was added and the ecosystem. A page holds up to 1000 rows (<code>limit</code>), and its <code>next</code> is the <code>after</code> of the page that follows. A request for an entry with <code>?pull=1</code> answers like the entry route and leaves the count of the entry as it is, which is the way for a cache that copies the entries of this host.</p>
 <h2>How to check it</h2>
 <p><code>azci cache stats</code> prints the id of the release key of your AzCI. <code>azci cache pool-list verify FILE SIG</code> checks a pool list. The plain files are at <code>/v2/pool-list</code> and <code>/v2/pool-list.sig</code>. Both answer with an ETag, the SHA-256 of the file, and a request that sends it back in <code>If-None-Match</code> gets a short 304 answer. The host keeps the pair of one serial for a minute, so a new pool list reaches every reader within a minute.</p>`;
   return shell({ host: "cache.azlin.io", about: "the compile cache of AzCI", title: "cache.azlin.io", heading: "The compile cache of AzCI", body, privacy: PRIVACY });

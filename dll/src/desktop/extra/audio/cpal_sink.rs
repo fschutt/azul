@@ -29,14 +29,23 @@ unsafe impl Send for CpalSink {}
 unsafe impl Sync for CpalSink {}
 
 impl CpalSink {
-    /// Open the default output device for `rate` x `channels` (f32 interleaved),
+    /// Open the output device called `name` (empty, or gone: the default one) for `rate` x `channels` (f32 interleaved),
     /// or a readable reason why not: no output device, or the device refused
     /// the format.
-    pub fn open(rate: u32, channels: u16) -> Result<CpalSink, String> {
+    pub fn open(rate: u32, channels: u16, name: &str) -> Result<CpalSink, String> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| String::from("no audio output device (WASAPI has no default output)"))?;
+        let chosen = if name.is_empty() {
+            None
+        } else {
+            host.output_devices().ok().and_then(|mut list| list.find(|d| d.name().is_ok_and(|n| n == name)))
+        };
+        let none = String::from("no audio output device (WASAPI has no default output)");
+        let own = || host.default_output_device();
+        super::chosen_or_own("speaker", name, chosen, own, none, |device| Self::open_device(&device, rate, channels))
+    }
+
+    /// `device` playing `rate` x `channels`.
+    fn open_device(device: &cpal::Device, rate: u32, channels: u16) -> Result<CpalSink, String> {
         let config = cpal::StreamConfig {
             channels: channels.max(1),
             sample_rate: cpal::SampleRate(if rate == 0 { 48_000 } else { rate }),

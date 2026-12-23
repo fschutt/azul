@@ -134,6 +134,8 @@ mod a_dom_drawn_by_faces_in_memory_needs_no_system_font;
 mod a_family_behind_a_matched_one_is_not_reported_missing;
 #[path = "a_drag_selection_owns_the_scroll_of_its_field.rs"]
 mod a_drag_selection_owns_the_scroll_of_its_field;
+#[path = "a_drag_shows_its_states_and_hands_their_colour_down.rs"]
+mod a_drag_shows_its_states_and_hands_their_colour_down;
 #[path = "a_hundred_and_twenty_nested_blocks_lay_out_on_a_two_megabyte_thread.rs"]
 mod a_hundred_and_twenty_nested_blocks_lay_out_on_a_two_megabyte_thread;
 #[path = "a_numeric_font_weight_draws_the_variable_font_at_exactly_that_weight.rs"]
