@@ -4978,7 +4978,10 @@ mod autotest_generated {
     };
     use rust_fontconfig::FcFontCache;
 
-    use super::*;
+    use super::{
+        audit_a3_solver_tests::{graph_of, wire},
+        *,
+    };
     #[cfg(feature = "icu")]
     use crate::icu::IcuLocalizerHandle;
     use crate::{
@@ -8513,7 +8516,7 @@ mod audit_a3_solver_tests {
     /// A graph of one node type (one input and one output of one port type,
     /// no field: a node's box is bound by 250 x 136 px) with a node at each
     /// of `at`, ids from 1.
-    fn graph_of(at: &[(f32, f32)]) -> NodeGraph {
+    pub(super) fn graph_of(at: &[(f32, f32)]) -> NodeGraph {
         let mut g = NodeGraph {
             node_types: vec![NodeTypeIdInfoMap {
                 node_type_id: KIND,
@@ -8556,7 +8559,7 @@ mod audit_a3_solver_tests {
     }
 
     /// Wires output 0 of node `from` to input 0 of node `to`.
-    fn wire(g: &mut NodeGraph, from: u64, to: u64) {
+    pub(super) fn wire(g: &mut NodeGraph, from: u64, to: u64) {
         g.connect_input_output(
             NodeGraphNodeId { inner: to },
             0,
