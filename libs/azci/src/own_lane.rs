@@ -344,11 +344,12 @@ pub(crate) fn git_that_looks(dir: &Path) -> Command {
     command
 }
 
-/// What both have. The two about fetching are variables: a setting of the repository wins over one of the command line that is less exact
-/// (`protocol.file.allow` over `protocol.allow`), and over a variable none does. An old git knows the second one only.
-fn starts_little(command: &mut Command, dir: &Path) {
+/// What both have: git starts no hook, no watcher of files, no program for a signature and nothing that fetches. The two about fetching are variables: a
+/// setting of the repository wins over one of the command line that is less exact (`protocol.file.allow` over `protocol.allow`), and over a variable none
+/// does. An old git knows the second one only.
+pub(crate) fn starts_little(command: &mut Command, dir: &Path) {
     command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
-    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]).arg("-C").arg(dir);
+    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]).arg("-C").arg(dir);
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -1201,8 +1202,8 @@ fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_b
 }
 
 /// The limits of the line `native` of azci.json, when the owner of this machine has approved it.
-fn approved(store: &Path, checkout: &Path) -> Result<Option<own_limits::Limits>, String> {
-    let loaded = crate::azci_approve::load(store, checkout, None)?;
+fn approved(store: &Path, of: &Admitted) -> Result<Option<own_limits::Limits>, String> {
+    let loaded = crate::azci_approve::load_of(store, &of.top, &of.common, None)?;
     Ok(loaded.rules.asks.iter().find_map(|ask| if let crate::azci_json::Ask::Native(limits) = ask { Some(*limits) } else { None }))
 }
 
@@ -1221,7 +1222,8 @@ impl Own {
     /// `branch`: the run is for this one. `door`: the address of the door of the job, the only way out of its box.
     #[allow(clippy::too_many_arguments)]
     pub fn enter(store: &Store, checkout: &Path, sha: &str, branch: Option<&str>, of: &workflow::Job, plan: &job_run::Plan, door: Option<&str>) -> Result<Own, String> {
-        let Admitted { repo, top: checkout, .. } = &admitted(&store.root, checkout)?;
+        let let_in = admitted(&store.root, checkout)?;
+        let Admitted { repo, top: checkout, .. } = &let_in;
         // what a run of another branch leaves is not what the runs of the default branch begin with: a place of its own, and of the caches it reads only
         let keeps = branch.map_or_else(|| of_the_default(checkout, sha), |branch| branch == default_branch(checkout));
         let name = place_of(&plan.job_env)? + if keeps { "" } else { "-other" };
@@ -1234,7 +1236,7 @@ impl Own {
             if let Some(branch) = branch {
                 place.on_branch(branch, sha)?;
             }
-            let limits = own_limits::Limits::here(approved(&store.root, checkout)?)?;
+            let limits = own_limits::Limits::here(approved(&store.root, &let_in)?)?;
             let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
@@ -1298,15 +1300,16 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
     let ran = (|| -> Result<BoxEnd, NotStarted> {
         let folder = PathBuf::from(crate::fsio::read_text_capped(&job.dir.join(FOLDER_FILE), MOST_CONTROL_BYTES)?);
         // the list is read again: a repository that was taken off it runs nothing more
-        let Admitted { repo, top, below, common } = admitted(&store.root, &folder)?;
+        let let_in = admitted(&store.root, &folder)?;
+        let Admitted { repo, top, below, common } = &let_in;
         let temporary = job.dir.join("tmp");
         private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
-        let keeper = crate::door_guest::Keeper::for_a_command(store, &top, job, COMMAND_LIMIT.as_secs())?;
-        let limits = own_limits::Limits::here(approved(&store.root, &top)?)?;
-        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: Some(&common), keeps: head_of(&top).is_ok_and(|head| of_the_default(&top, &head)), repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+        let keeper = crate::door_guest::Keeper::for_a_command(store, &let_in, job, COMMAND_LIMIT.as_secs())?;
+        let limits = own_limits::Limits::here(approved(&store.root, &let_in)?)?;
+        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: top, below, temporary: &temporary, persons: Some(common), keeps: head_of(top).is_ok_and(|head| of_the_default(common, &head)), repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
-        let before = strangers(&top);
+        let before = strangers(top);
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
         let vars = crate::environment::variables();
@@ -1330,7 +1333,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
             crate::ci_log::line(job, &text);
         }
         // the next git of the person that looks into such a folder starts the programs that its settings name
-        for (made, _) in strangers(&top).into_iter().filter(|(made, settings)| before.get(made) != Some(settings)) {
+        for (made, _) in strangers(top).into_iter().filter(|(made, settings)| before.get(made) != Some(settings)) {
             crate::ci_log::line(job, &format!("the command made or changed the repository in {}: look at its settings before you use git there", made.display()));
         }
         Ok(end)

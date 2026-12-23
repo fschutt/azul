@@ -213,6 +213,6 @@ pub fn socket_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     get("AZCI_CACHE_SIGNER_SOCKET").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "cache_signer_test.rs"]
 mod tests;

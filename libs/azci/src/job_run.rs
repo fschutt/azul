@@ -2774,7 +2774,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if forge.is_none() && (!native || native_door) {
         let has_engine = native || crate::door_guest::engine_has_one(&*crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?);
         let workflow = options.facts.field("workflow").unwrap_or(&file).to_string();
-        let opening = crate::door_guest::Opening { store, root: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
+        let opening = crate::door_guest::Opening { store, root: &root, clone: &root, facts: &options.facts, workflow: &workflow, job: &job_name, work: crate::door_guest::Work::File(&file), permissions: crate::github_rights::Rights::of(&file, &job_name), no_login: crate::github_rights::keeps_no_login(&file, &job_name), has_engine, away: sender.is_some(), seconds: 4 * DEFAULT_LIMIT_S, native };
         match crate::door_guest::Keeper::open(&opening, &secrets) {
             Ok((opened, packed, names)) => {
                 opened.notes.iter().for_each(|line| eprintln!("AzCI: {line}"));

@@ -563,6 +563,11 @@ impl Hub {
             let Some(live) = sites.get(&host).and_then(|shared| shared.get()) else {
                 if self.is_loading(&host) {
                     report.sites.push(SiteLine { host, need: Need::Unknown, ..SiteLine::default() });
+                } else if sites.get(&host).is_some_and(|shared| self.with_app(&shared).is_some()) {
+                    // No version for visitors yet. The others learn that the app may run here, and pass on who looks at a preview.
+                    let need = if self.shares_apps() { self.app(&host).need() } else { Need::Unknown };
+                    let secrets = if self.shares_apps() { self.held_secrets(&host).iter().map(Secret::told).collect() } else { Vec::new() };
+                    report.sites.push(SiteLine { host, need, secrets, ..SiteLine::default() });
                 }
                 continue;
             };
@@ -795,19 +800,25 @@ impl Hub {
         }
     }
 
+    /// The version whose app this server places: the live one, else one that somebody looks at in a preview. A new site is a preview until it
+    /// goes live, and its app needs a server for that too.
+    fn with_app(&self, shared: &Shared) -> Option<Arc<Site>> {
+        crate::app::shown(shared, self.now()).into_iter().next()
+    }
+
     /// Works out where each app of this server runs, and gives the seats that are to be given when that is the work of this server.
     pub fn settle_seats(&self) {
         let Some(sites) = self.sites.upgrade() else { return };
         self.read_seats();
         for name in sites.hosts() {
             let Some(shared) = sites.get(&name) else { continue };
-            let Some(live) = shared.get().filter(|live| live.meta.as_ref().is_some_and(|meta| meta.run.is_some())) else { continue };
+            let Some(site) = self.with_app(&shared) else { continue };
             // The app of another site may answer for this one.
-            if self.store.site(&name).is_ok_and(|store| crate::app::name_for(&store, &live).is_some_and(|app| app != name)) {
+            if self.store.site(&name).is_ok_and(|store| crate::app::name_for(&store, &site).is_some_and(|app| app != name)) {
                 let _ = self.app(&name).settle(Place::Open, Need::None);
                 continue;
             }
-            let (place, need) = self.place_of(&name, &live);
+            let (place, need) = self.place_of(&name, &site);
             let before = self.app(&name).settle(place.clone(), need);
             if self.partners().is_empty() {
                 // The time in which the servers have to agree begins with the first other server.
@@ -1017,8 +1028,8 @@ impl Hub {
 
     /// The names of the secrets of an app that servers hand each other: all but the ones of a database.
     fn secret_names(&self, name: &str) -> Vec<String> {
-        let live = self.sites.upgrade().and_then(|sites| sites.get(name)).and_then(|shared| shared.get());
-        let names = live.as_ref().and_then(|live| live.meta.as_ref()).and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
+        let site = self.sites.upgrade().and_then(|sites| sites.get(name)).and_then(|shared| self.with_app(&shared));
+        let names = site.as_ref().and_then(|site| site.meta.as_ref()).and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         names.into_iter().filter(|name| !crate::app::is_external_db_secret(name)).collect()
     }
 

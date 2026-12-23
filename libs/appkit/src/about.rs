@@ -6,6 +6,9 @@
 
 use std::path::Path;
 
+#[cfg(feature = "look")]
+use azul::file::{RiceFileState, RiceFileStatus};
+
 /// The facts of one app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AboutInfo {
@@ -34,20 +37,44 @@ pub static ICON_CREDITS: &[(&str, &str)] = &[azul_icons_haiku::CREDIT, MATERIAL_
 #[cfg(not(feature = "haiku-icons"))]
 pub static ICON_CREDITS: &[(&str, &str)] = &[MATERIAL_ICONS_CREDIT];
 
+/// The style files of this person that change how the app looks, each as its theme and version, or as its file; empty: none does. Text of the
+/// files' own, shown as it is.
+#[cfg(feature = "look")]
+#[must_use]
+pub fn look_changed_by(files: &[RiceFileStatus]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for file in files {
+        if file.state != RiceFileState::Applied || file.live_rules == 0 {
+            continue;
+        }
+        let name = if file.theme.as_str().is_empty() {
+            Path::new(file.path.as_str()).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            format!("{} {}", file.theme.as_str(), file.version.as_str()).trim().to_string()
+        };
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
+}
+
 /// The About rows: version, license, where the data lives, the toolkit and the icon
 /// sets ([`ICON_CREDITS`]).
 #[must_use]
 pub fn about_rows(info: &AboutInfo, data_root: &Path) -> Vec<(String, String)> {
-    about_rows_with_fonts(info, data_root, &[])
+    about_rows_with_fonts(info, data_root, &[], "")
 }
 
 /// The About rows of [`about_rows`], and after them one row for the typefaces the app ships
-/// (`fonts`: each as (what, its license), from [`crate::ui::add_font_credit`]); none, no row.
+/// (`fonts`: each as (what, its license), from [`crate::ui::add_font_credit`]), and one for whose style files changed the look
+/// ([`look_changed_by`]); none, no row.
 #[must_use]
 pub fn about_rows_with_fonts(
     info: &AboutInfo,
     data_root: &Path,
     fonts: &[(String, String)],
+    look: &str,
 ) -> Vec<(String, String)> {
     let icons: Vec<String> = ICON_CREDITS
         .iter()
@@ -71,6 +98,9 @@ pub fn about_rows_with_fonts(
             .map(|(what, license)| format!("{what}, {license}"))
             .collect();
         rows.push(("kit-about-fonts".to_string(), shipped.join("; ")));
+    }
+    if !look.is_empty() {
+        rows.push(("kit-about-look".to_string(), look.to_string()));
     }
     rows
 }

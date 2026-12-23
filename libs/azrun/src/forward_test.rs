@@ -349,6 +349,27 @@ fn an_app_that_does_not_answer_in_time_gives_504_and_is_restarted() {
 }
 
 #[test]
+fn the_next_visitor_after_a_request_that_hangs_gets_the_new_process() {
+    let rig = rig(Limits { start_wait_seconds: 30, ..test_limits() });
+    let runner = live(&rig, "memory_mb = 64, request_seconds = 1");
+    let old = runner.lookup("blog.test", None).unwrap().view()["pid"].clone();
+    thread::scope(|scope| {
+        let hangs = scope.spawn(|| visit(&runner, &request("GET", "/hang", &[]), b""));
+        thread::sleep(Duration::from_millis(300));
+        // These stand in the queue behind it, and one of them has the place as soon as it is free.
+        let next: Vec<_> = (0..3).map(|_| scope.spawn(|| visit(&runner, &request("GET", "/ok", &[(crate::bridge::PATIENT, "1")]), b""))).collect();
+        assert_eq!(status_of(&hangs.join().unwrap().0), 504);
+        for visitor in next {
+            let (head, _, _) = visitor.join().unwrap();
+            assert_eq!(status_of(&head), 200, "{head}");
+        }
+    });
+    let view = runner.lookup("blog.test", None).unwrap().view();
+    assert!(view["restarts"].as_u64() == Some(1) && view["pid"] != old, "{view}");
+    runner.shutdown();
+}
+
+#[test]
 fn a_request_that_cannot_be_served_gets_a_status_and_a_sentence() {
     let rig = rig(test_limits());
     let runner = live(&rig, "memory_mb = 64");
