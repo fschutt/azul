@@ -93,14 +93,14 @@ fn a_voice_counts_as_in_until_who_records_says_it_is_out() {
     r.heard(BEN, Word::Started(3), 0);
     let ben = |r: &Recordings| r.theirs().next().expect("Ben records").1;
     r.answer(BEN, Answer::Yes);
-    assert!(ben(&r).is_in() && !ben(&r).is_leaving());
+    assert!(ben(&r).maybe_in && !ben(&r).is_leaving());
     r.answer(BEN, Answer::No);
     assert!(ben(&r).is_leaving());
     r.heard(BEN, Word::In(3), 0);
     assert!(ben(&r).is_leaving(), "the answer to the yes, before the one to the no");
     assert!(!r.heard(BEN, Word::Out(2), 0), "of an earlier recording");
     assert!(r.heard(BEN, Word::Out(3), 0));
-    assert!(!ben(&r).is_in() && !ben(&r).is_leaving());
+    assert!(!ben(&r).maybe_in && !ben(&r).is_leaving());
 }
 
 #[test]

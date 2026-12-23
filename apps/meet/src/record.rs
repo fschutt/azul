@@ -150,12 +150,6 @@ pub struct Theirs {
 }
 
 impl Theirs {
-    /// The voice is in it, or can still be.
-    #[must_use]
-    pub const fn is_in(&self) -> bool {
-        self.maybe_in
-    }
-
     /// The person took their yes back, and who records has not said yet that it counts.
     #[must_use]
     pub fn is_leaving(&self) -> bool {
