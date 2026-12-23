@@ -59,9 +59,9 @@ pub(crate) enum DatabasesAct {
     /// "Unbind" of the question.
     Unbind { id: String, host: String, alias: String },
     /// Shows the entries of the log with this result, or all.
-    AuditResult(Option<bool>),
-    /// Shows the entries of the log of the last so many seconds, or all.
-    AuditSince(Option<u64>),
+    AuditResult(LogOf),
+    /// Shows the entries of the log since then.
+    AuditSince(LogSince),
     /// Selects read-only or read-write access in the Bind sheet.
     Access(DbAccess),
     /// Picks a host chip in the Bind or Rotate Secret sheet.
@@ -175,19 +175,57 @@ pub(crate) struct DatabasesUi {
     pub(crate) statements: BTreeMap<String, Vec<StatementRow>>,
     pub(crate) audit: BTreeMap<String, AuditSummary>,
     pub(crate) audit_verify: BTreeMap<String, AuditVerify>,
-    /// The entries of the log that are shown: `Some(true)` the statements that ran, `Some(false)` the others.
-    pub(crate) audit_result: Option<bool>,
-    /// The entries of the last so many seconds.
-    pub(crate) audit_since: Option<u64>,
+    /// The entries of the log that are shown.
+    pub(crate) audit_result: LogOf,
+    pub(crate) audit_since: LogSince,
     pub(crate) exported: Option<(AuditFormat, String)>,
 }
 
 /// How many entries of the log a look reads: the filter looks at these.
 pub(crate) const AUDIT_READ: usize = 1000;
 
-/// Whether an entry of the log says that something ran.
-pub(crate) fn ran(entry: &AuditEntry) -> bool {
-    matches!(entry.outcome.as_str(), "allow" | "ok")
+/// The results the log is filtered by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogOf {
+    #[default]
+    All,
+    /// What ran.
+    Ran,
+    /// What was refused or failed, and what this app has no word for.
+    Stopped,
+}
+
+impl LogOf {
+    fn holds(self, entry: &AuditEntry) -> bool {
+        let ran = matches!(entry.outcome.as_str(), "allow" | "ok");
+        match self {
+            LogOf::All => true,
+            LogOf::Ran => ran,
+            LogOf::Stopped => !ran,
+        }
+    }
+}
+
+/// The time the log is filtered by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LogSince {
+    #[default]
+    Ever,
+    Hour,
+    Day,
+    Week,
+}
+
+impl LogSince {
+    fn holds(self, entry: &AuditEntry, now: u64) -> bool {
+        let ago = now.saturating_sub(entry.at);
+        match self {
+            LogSince::Ever => true,
+            LogSince::Hour => ago <= 3_600,
+            LogSince::Day => ago <= 86_400,
+            LogSince::Week => ago <= 7 * 86_400,
+        }
+    }
 }
 
 impl DatabasesUi {
@@ -200,8 +238,7 @@ impl DatabasesUi {
             .get(host)
             .map_or(&[][..], |summary| &summary.entries)
             .iter()
-            .filter(|entry| self.audit_result.is_none_or(|wanted| ran(entry) == wanted))
-            .filter(|entry| self.audit_since.is_none_or(|seconds| now.saturating_sub(entry.at) <= seconds))
+            .filter(|entry| self.audit_result.holds(entry) && self.audit_since.holds(entry, now))
             .filter(|entry| text.is_empty() || holds(&entry.action) || holds(&entry.outcome) || [&entry.statement_id, &entry.reason, &entry.alias].into_iter().flatten().any(|field| holds(field)))
             .collect();
         shown.sort_by_key(|entry| std::cmp::Reverse(entry.seq));
@@ -462,7 +499,7 @@ fn open_sheet(st: &mut DatabasesUi, model: &Workspace, f: &Facts<'_>, sheet: Dat
         }
     }
     st.drafts.clear();
-    (st.audit_result, st.audit_since) = (None, None);
+    (st.audit_result, st.audit_since) = (LogOf::All, LogSince::Ever);
     st.access = DbAccess::ReadOnly;
     if let DatabaseSheet::RotateSecret { id } = &sheet {
         if let Some(db) = model.database(id) {
@@ -659,7 +696,7 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
             }
         }
         DatabasesAct::AuditResult(result) => st.audit_result = result,
-        DatabasesAct::AuditSince(seconds) => st.audit_since = seconds,
+        DatabasesAct::AuditSince(since) => st.audit_since = since,
         DatabasesAct::Access(access) => st.access = access,
         DatabasesAct::PickHost(host) => st.drafts.bind_host = host,
         DatabasesAct::RotateSecret => {

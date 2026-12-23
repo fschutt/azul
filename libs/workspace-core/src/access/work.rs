@@ -28,6 +28,16 @@ const MAX_WITH: usize = 500;
 /// person says whether it is right before access is taken away.
 pub const DAYS_UNASKED: u32 = 31;
 
+/// What a new day means.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DayStep {
+    /// [`Workspace::follow_days`] needs no question.
+    Follow,
+    /// The day is so much later than the last one (`before`) that the clock of this computer may be ahead, and `people` would lose access.
+    Ask { before: u32, people: usize },
+}
+
 /// What only one step at a time may work on. Two at one server undo each other: both read a list, take
 /// something out and put the whole list back. The administration of a mail server restarts it.
 fn bench(place: &Place) -> Place {
@@ -624,15 +634,16 @@ impl Workspace {
         Ok(made)
     }
 
-    /// How many people would lose access because the day is so much later than the last one that the clock of this computer
-    /// may be ahead ([`DAYS_UNASKED`]). None: [`Workspace::follow_days`] needs no question.
-    #[must_use]
-    pub fn jumped(&self, looks: &Looks, places: &[Place], today: u32) -> usize {
+    /// What the day `today` means for the memberships that end on a day.
+    pub fn day_step(&self, looks: &Looks, places: &[Place], today: u32) -> DayStep {
         let day = self.access.day;
         if day == 0 || today <= day.saturating_add(DAYS_UNASKED) {
-            return 0;
+            return DayStep::Follow;
         }
-        plan::plan_change((self, day), (self, today), looks, places).len()
+        match plan::plan_change((self, day), (self, today), looks, places).len() {
+            0 => DayStep::Follow,
+            people => DayStep::Ask { before: day, people },
+        }
     }
 
     /// Memberships that ended since the last day this was asked: their access goes, as it was decided

@@ -29,13 +29,21 @@ pub struct PageReading {
     pub per_minute: Option<f64>,
 }
 
+/// Whether a runner answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Answers,
+    Silent,
+    /// Nobody asked it since the window was opened.
+    NotAsked,
+}
+
 /// What one runner (a machine that runs jobs) is doing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunnerReading {
     /// A short name, the label `runner`.
     pub name: String,
-    /// `None`: nobody asked it, so nothing is known.
-    pub online: Option<bool>,
+    pub reach: Reach,
     /// The jobs that wait for it.
     pub queue: u64,
     /// How long the last job took.
@@ -80,12 +88,12 @@ pub fn page_readings(days: &[SiteDay], now: u64) -> Vec<PageReading> {
 /// machine that only a run knows is left out: it is gone.
 #[must_use]
 pub fn runner_readings(machines: &[Machine], runs: &[Run], here: &str, now: u64) -> Vec<RunnerReading> {
-    let reading = |name: String, online: Option<bool>, is: &dyn Fn(&str) -> bool| {
+    let reading = |name: String, reach: Reach, is: &dyn Fn(&str) -> bool| {
         let jobs = || runs.iter().flat_map(|run| run.jobs.iter().map(move |job| (run, job))).filter(|(_, job)| is(&job.node));
         let ended = |state: RunState| matches!(state, RunState::Passed | RunState::Failed);
         RunnerReading {
             name,
-            online,
+            reach,
             queue: jobs().filter(|(_, job)| job.state == RunState::Waiting).count() as u64,
             job_seconds: jobs().find(|(_, job)| ended(job.state)).map(|(_, job)| job.seconds as f64),
             failed_day: jobs().filter(|(run, job)| job.state == RunState::Failed && now.saturating_sub(run.started_at) < 86_400).count() as u64,
@@ -94,16 +102,16 @@ pub fn runner_readings(machines: &[Machine], runs: &[Run], here: &str, now: u64)
     let mut out: Vec<RunnerReading> = machines
         .iter()
         .map(|machine| {
-            let online = match machine.state {
-                MachineState::Idle | MachineState::Running(_) => Some(true),
-                MachineState::Silent(_) | MachineState::Refused(_) => Some(false),
-                MachineState::Unasked | MachineState::Unconfirmed => None,
+            let reach = match machine.state {
+                MachineState::Idle | MachineState::Running(_) => Reach::Answers,
+                MachineState::Silent(_) | MachineState::Refused(_) => Reach::Silent,
+                MachineState::Unasked | MachineState::Unconfirmed => Reach::NotAsked,
             };
-            reading(machine.whole_name().to_string(), online, &|node| node == machine.whole_name() || node == machine.name)
+            reading(machine.whole_name().to_string(), reach, &|node| node == machine.whole_name() || node == machine.name)
         })
         .collect();
     if runs.iter().any(|run| run.jobs.iter().any(|job| job.node.is_empty())) && !out.iter().any(|one| one.name == here) {
-        out.push(reading(here.to_string(), Some(true), &str::is_empty));
+        out.push(reading(here.to_string(), Reach::Answers, &str::is_empty));
     }
     out
 }
@@ -229,8 +237,11 @@ impl Source for RunnersSource {
             Ok(runners) => {
                 for runner in runners {
                     let labels = [("runner", runner.name.as_str())];
-                    if let Some(online) = runner.online {
-                        out.put(&ctx.limits, "runner.offline", &labels, Kind::State, if online { 0.0 } else { 1.0 });
+                    match runner.reach {
+                        Reach::Answers => out.put(&ctx.limits, "runner.offline", &labels, Kind::State, 0.0),
+                        Reach::Silent => out.put(&ctx.limits, "runner.offline", &labels, Kind::State, 1.0),
+                        // no number: it is not known to be off
+                        Reach::NotAsked => {}
                     }
                     out.put(&ctx.limits, "runner.queue.length", &labels, Kind::Gauge, runner.queue as f64);
                     if let Some(s) = runner.job_seconds {

@@ -21,7 +21,7 @@ use crate::{
     screen::Facts,
     ws::Field,
     ws_actions::Act,
-    ws_databases::{DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi},
+    ws_databases::{DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi, LogOf, LogSince},
     ws_graphs::when,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
@@ -446,36 +446,36 @@ fn chain_banner(summary: Option<&AuditSummary>, verify: Option<&AuditVerify>) ->
     pieces::flex_row("gap: 8px; align-items: center;", vec![dot(level), plain(&text).with_id("workspace-database-audit-status")])
 }
 
-/// Audit sheet: displays hash chain status, Verify, Export JSON / CSV, and entries.
 /// The most lines of the log that are drawn at once.
 const AUDIT_LINES: usize = 200;
 
 /// The filter of the log: a word, the result, the time.
 fn audit_filter(st: &DatabasesUi, app: &RefAny) -> Vec<Dom> {
-    let result = |wanted: Option<bool>, label: &str, id: &str| chip(app, &t(label), id, act(DatabasesAct::AuditResult(wanted)), st.audit_result == wanted);
-    let since = |seconds: Option<u64>, label: &str, id: &str| chip(app, &t(label), id, act(DatabasesAct::AuditSince(seconds)), st.audit_since == seconds);
+    let result = |wanted: LogOf, label: &str, id: &str| chip(app, &t(label), id, act(DatabasesAct::AuditResult(wanted)), st.audit_result == wanted);
+    let since = |from: LogSince, label: &str, id: &str| chip(app, &t(label), id, act(DatabasesAct::AuditSince(from)), st.audit_since == from);
     vec![
         field(app, key(DatabaseField::AuditFilter), &st.drafts.audit_filter, "azworkspace-databases-audit-filter", "azworkspace-databases-audit-filter-ph", "workspace-database-audit-filter", "gap: 3px;"),
         pieces::flex_row(
             "gap: 6px; flex-wrap: wrap;",
             vec![
-                result(None, "azworkspace-databases-audit-all", "workspace-database-audit-result-all"),
-                result(Some(true), "azworkspace-databases-audit-ran", "workspace-database-audit-result-ran"),
-                result(Some(false), "azworkspace-databases-audit-stopped", "workspace-database-audit-result-stopped"),
+                result(LogOf::All, "azworkspace-databases-audit-all", "workspace-database-audit-result-all"),
+                result(LogOf::Ran, "azworkspace-databases-audit-ran", "workspace-database-audit-result-ran"),
+                result(LogOf::Stopped, "azworkspace-databases-audit-stopped", "workspace-database-audit-result-stopped"),
             ],
         ),
         pieces::flex_row(
             "gap: 6px; flex-wrap: wrap;",
             vec![
-                since(None, "azworkspace-databases-audit-any-time", "workspace-database-audit-since-all"),
-                since(Some(3_600), "azworkspace-databases-audit-hour", "workspace-database-audit-since-hour"),
-                since(Some(86_400), "azworkspace-databases-audit-day", "workspace-database-audit-since-day"),
-                since(Some(7 * 86_400), "azworkspace-databases-audit-week", "workspace-database-audit-since-week"),
+                since(LogSince::Ever, "azworkspace-databases-audit-any-time", "workspace-database-audit-since-all"),
+                since(LogSince::Hour, "azworkspace-databases-audit-hour", "workspace-database-audit-since-hour"),
+                since(LogSince::Day, "azworkspace-databases-audit-day", "workspace-database-audit-since-day"),
+                since(LogSince::Week, "azworkspace-databases-audit-week", "workspace-database-audit-since-week"),
             ],
         ),
     ]
 }
 
+/// Audit sheet: displays hash chain status, Verify, Export JSON / CSV, and entries.
 fn audit_view(st: &DatabasesUi, f: &Facts<'_>, app: &RefAny, host: &str) -> Vec<Dom> {
     let summary = st.audit.get(host);
     let verify = st.audit_verify.get(host);
