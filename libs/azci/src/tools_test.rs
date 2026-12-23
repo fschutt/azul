@@ -46,6 +46,14 @@ fn a_tool_with_patches_is_marked_and_says_why_one_line_each() {
         ]
     );
     assert_eq!(table(&[patched]).len(), 3);
+    let record = |whys: &[&str]| {
+        let patches: Vec<String> = whys.iter().enumerate().map(|(n, why)| format!(r#"{{"file":"{n}.patch","why":"{why}"}}"#)).collect();
+        tool(Some(&format!(r#"{{"patches":[{}]}}"#, patches.join(",")))).warnings()
+    };
+    assert_eq!(record(&["", "", ""]), ["warning: gh 2.0 has 3 patches"]);
+    assert_eq!(record(&["", "slow", ""]), ["warning: gh 2.0 is patched (1.patch): slow", "warning: gh 2.0 has 2 more patches"]);
+    assert_eq!(record(&[""; 90]).len(), 1);
+    assert_eq!(record(&["x"; 90]).len(), 51);
 }
 
 #[test]

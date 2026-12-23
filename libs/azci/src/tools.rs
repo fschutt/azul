@@ -232,17 +232,13 @@ impl Tool {
         let tool = format!("{} {}", self.name, self.version);
         match &self.provenance {
             Provenance::Patched(patches) => {
-                let mut lines: Vec<String> = patches
-                    .iter()
-                    .take(MOST_PATCHES)
-                    .map(|p| {
-                        let why = if p.why.is_empty() { "no reason recorded" } else { &p.why };
-                        format!("warning: {tool} is patched ({}): {why}", p.file)
-                    })
-                    .collect();
-                if patches.len() > MOST_PATCHES {
-                    let more = patches.len() - MOST_PATCHES;
-                    lines.push(format!("warning: {tool} has {more} more patches"));
+                // the engine has a patch for each fault of it: those without a word of their own are counted
+                let told = patches.iter().filter(|patch| !patch.why.is_empty()).take(MOST_PATCHES);
+                let mut lines: Vec<String> = told.map(|patch| format!("warning: {tool} is patched ({}): {}", patch.file, patch.why)).collect();
+                let more = patches.len() - lines.len();
+                if more > 0 {
+                    let (more, plural) = (if lines.is_empty() { more.to_string() } else { format!("{more} more") }, if more == 1 { "patch" } else { "patches" });
+                    lines.push(format!("warning: {tool} has {more} {plural}"));
                 }
                 lines
             }
