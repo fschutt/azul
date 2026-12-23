@@ -135,13 +135,16 @@ fn code() -> Code {
 fn every_end_of_a_job_has_one_meaning_for_every_reader() {
     let why = || "why".to_string();
     // the end, the exit code of a run of this job, whether the next job starts, how a job that needs it ends else, whether it has a log
-    let rows: [(Final, u8, bool, &str, bool); 10] = [
+    let silent = |last_ms, began| Final::StoppedAnswering(Silent { machine: "box".to_string(), last_ms, began, why: why() });
+    let rows: [(Final, u8, bool, &str, bool); 12] = [
         (Final::Passed, 0, true, "blocked", true),
         (Final::Partly(vec![some_left(Cause::NotSupported)]), 3, true, "blocked", true),
         (Final::Failed(why()), 1, false, "skipped", true),
         (Final::TimedOut(why()), 1, false, "skipped", true),
         (Final::Cancelled, 130, false, "skipped", true),
         (Final::Lost(why()), 1, false, "skipped", true),
+        (silent(Some(1_766_000_000_000), HadBegun::Yes), 1, false, "skipped", true),
+        (silent(None, HadBegun::NotKnown), 1, false, "skipped", true),
         (Final::Skipped(why()), 0, false, "skipped", false),
         (Final::LeftOut(Cause::OnlyOnGitHub, why()), 3, false, "left out", false),
         (Final::Blocked(why()), 3, false, "blocked", false),
@@ -158,7 +161,9 @@ fn every_end_of_a_job_has_one_meaning_for_every_reader() {
         assert!(end.standing().is_final());
     }
     for at in Standing::ALL {
-        assert_eq!(rows.iter().filter(|row| row.0.standing() == at).count(), usize::from(at.is_final()), "{at:?} is the standing of one end");
+        // a job that was lost, and two of a machine that stopped answering
+        let ends = if at == Standing::Lost { 3 } else { usize::from(at.is_final()) };
+        assert_eq!(rows.iter().filter(|row| row.0.standing() == at).count(), ends, "{at:?}");
         assert_eq!(Standing::of_word(at.word()), Some(at));
     }
     assert_eq!(Standing::named("fine"), Standing::Lost, "a word that is not known says nothing");

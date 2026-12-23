@@ -18,17 +18,35 @@ fn job_in(name: &str) -> Held<Job> {
 
 #[test]
 fn a_record_keeps_its_words_on_one_line_each() {
-    let record = Record { node: "box".to_string(), job: Some("abc-defg-hij".to_string()), out: Some("dist/out dir".to_string()), note: "box does not answer\nand more".to_string() };
+    let record = Record { node: "box".to_string(), job: Some("abc-defg-hij".to_string()), out: Some("dist/out dir".to_string()), note: "box does not answer\nand more".to_string(), late: Some(Late::Stopped { at_ms: 7 }) };
     let text = record.to_text();
-    assert_eq!(text.lines().count(), 4, "{text}");
+    assert_eq!(text.lines().count(), 5, "{text}");
     let back = Record::parse(&text).unwrap();
     assert_eq!((back.node.as_str(), back.job.as_deref(), back.out.as_deref()), ("box", Some("abc-defg-hij"), Some("dist/out dir")));
-    assert_eq!(back.note, "box does not answer and more");
+    assert_eq!((back.note.as_str(), back.late), ("box does not answer and more", record.late));
     // a job that was not started on the box has no code, and the record needs no other word
     let bare = Record::parse("node=box\n").unwrap();
     assert_eq!((bare.job, bare.out, bare.note.as_str()), (None, None, ""));
     assert_eq!(Record::parse("job=abc\n"), None, "a record names its node");
     assert_eq!(Record::parse("node=box\njob=\nother=1\n").unwrap().job, None);
+}
+
+/// What a box says of a job that had ended here without it: the words come back as they were written, and an unknown one is not taken for a pass.
+#[test]
+fn what_a_box_says_too_late_is_kept_and_an_unknown_word_is_not_known() {
+    let all = [
+        Late::Ended { status: Status::Passed, exit: Some(0), at_ms: 5 },
+        Late::Ended { status: Status::Cancelled, exit: None, at_ms: 5 },
+        Late::Stopped { at_ms: 5 },
+        Late::NotKnown { at_ms: 5 },
+    ];
+    for late in all {
+        let back = Record::parse(&Record { node: "box".to_string(), late: Some(late), ..Record::default() }.to_text()).unwrap();
+        assert_eq!(back.late, Some(late));
+        assert!(late.line("box").starts_with("late: box answered again at 1970-01-01T00:00:00Z: ") && late.line("box").ends_with("stays as it is"), "{}", late.line("box"));
+    }
+    assert_eq!(Late::parse("ended 5 great 0"), Some(Late::NotKnown { at_ms: 5 }));
+    assert_eq!(Late::parse("came-back 5"), Some(Late::NotKnown { at_ms: 5 }));
 }
 
 #[test]

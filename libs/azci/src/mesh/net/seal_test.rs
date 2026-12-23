@@ -9,14 +9,22 @@ fn pair() -> Pair {
     Pair { machine: Identity::generate().unwrap(), sender: Identity::generate().unwrap() }
 }
 
+/// The key and the signature of an answer.
+fn parts(answer: &Said) -> (String, String) {
+    match answer {
+        Said::SealKey { key, sig } => (key.clone(), sig.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
 const NONCE: &str = "00112233445566778899aabbccddeeff";
 const PACK: &[u8] = b"TOKEN\0very-secret-value\0";
 
 /// A key of the machine for the sender, checked, and the secrets sealed to it.
 fn sealed(p: &Pair, keys: &mut Keys) -> (Sealed, Vec<u8>) {
-    let answer = keys.offer(&p.machine, &p.sender.id_hex(), &json!({"n": NONCE})).unwrap();
-    let public = check_key(&answer, &p.sender.id_hex(), &p.machine.id_hex(), NONCE, &p.machine.verify).unwrap();
-    seal_for(&public, &p.sender.id_hex(), &p.machine.id_hex(), "tree", "spec", PACK).unwrap()
+    let (key, sig) = parts(&keys.offer(&p.machine, &p.sender.id_text(), NONCE).unwrap());
+    let public = check_key(&key, &sig, &p.sender.id_text(), &p.machine.id_text(), NONCE, &p.machine.verify).unwrap();
+    seal_for(&public, &p.sender.id_text(), &p.machine.id_text(), "tree", "spec", PACK).unwrap()
 }
 
 #[test]
@@ -24,7 +32,7 @@ fn the_machine_opens_the_secrets_once() {
     let (p, mut keys) = (pair(), Keys::default());
     let (what, bytes) = sealed(&p, &mut keys);
     assert!(!bytes.windows(6).any(|w| w == b"secret"), "sealed");
-    let open = |keys: &mut Keys| keys.open(&p.machine.id_hex(), &p.sender.id_hex(), &what, &bytes, "tree", "spec");
+    let open = |keys: &mut Keys| keys.open(&p.machine.id_text(), &p.sender.id_text(), &what, &bytes, "tree", "spec");
     assert_eq!(&open(&mut keys).unwrap()[..], PACK);
     assert!(open(&mut keys).unwrap_err().contains("used once"));
 }
@@ -32,8 +40,8 @@ fn the_machine_opens_the_secrets_once() {
 #[test]
 fn the_secrets_open_for_this_job_and_this_sender_only() {
     let p = pair();
-    let other = Identity::generate().unwrap().id_hex();
-    let (me, machine) = (p.sender.id_hex(), p.machine.id_hex());
+    let other = Identity::generate().unwrap().id_text();
+    let (me, machine) = (p.sender.id_text(), p.machine.id_text());
     for (sender, tree, spec) in [(&me, "tree", "other spec"), (&me, "other tree", "spec"), (&other, "tree", "spec")] {
         let mut keys = Keys::default();
         let (what, bytes) = sealed(&p, &mut keys);
@@ -49,24 +57,24 @@ fn the_secrets_open_for_this_job_and_this_sender_only() {
 #[test]
 fn a_key_counts_only_when_the_machine_signed_it_for_this_sender_and_nonce() {
     let (p, mut keys) = (pair(), Keys::default());
-    let (me, machine) = (p.sender.id_hex(), p.machine.id_hex());
-    let answer = keys.offer(&p.machine, &me, &json!({"n": NONCE})).unwrap();
-    assert!(check_key(&answer, &me, &machine, NONCE, &p.machine.verify).is_ok());
-    assert!(check_key(&answer, &me, &machine, "ffff2233445566778899aabbccddeeff", &p.machine.verify).is_err(), "another nonce");
-    assert!(check_key(&answer, &machine, &machine, NONCE, &p.machine.verify).is_err(), "another sender");
-    assert!(check_key(&answer, &me, &machine, NONCE, &p.sender.verify).is_err(), "signed by another machine");
+    let (me, machine) = (p.sender.id_text(), p.machine.id_text());
+    let (key, sig) = parts(&keys.offer(&p.machine, &me, NONCE).unwrap());
+    assert!(check_key(&key, &sig, &me, &machine, NONCE, &p.machine.verify).is_ok());
+    assert!(check_key(&key, &sig, &me, &machine, "ffff2233445566778899aabbccddeeff", &p.machine.verify).is_err(), "another nonce");
+    assert!(check_key(&key, &sig, &machine, &machine, NONCE, &p.machine.verify).is_err(), "another sender");
+    assert!(check_key(&key, &sig, &me, &machine, NONCE, &p.sender.verify).is_err(), "signed by another machine");
     // a key in the middle: the public key is swapped, the signature stays
-    let mut swapped = answer.clone();
-    swapped["key"] = keys.offer(&p.machine, &me, &json!({"n": NONCE})).unwrap()["key"].clone();
-    assert!(check_key(&swapped, &me, &machine, NONCE, &p.machine.verify).is_err());
+    let (other, _) = parts(&keys.offer(&p.machine, &me, NONCE).unwrap());
+    assert!(check_key(&other, &sig, &me, &machine, NONCE, &p.machine.verify).is_err());
 }
 
 #[test]
 fn one_sender_holds_a_limited_number_of_keys() {
     let (p, mut keys) = (pair(), Keys::default());
     for _ in 0..MAX_KEYS_PER_MEMBER {
-        keys.offer(&p.machine, "a", &json!({"n": NONCE})).unwrap();
+        let _ = parts(&keys.offer(&p.machine, "a", NONCE).unwrap());
     }
-    assert!(keys.offer(&p.machine, "a", &json!({"n": NONCE})).is_err());
-    assert!(keys.offer(&p.machine, "b", &json!({"n": NONCE})).is_ok());
+    assert!(keys.offer(&p.machine, "a", NONCE).is_err());
+    assert!(keys.offer(&p.machine, "b", NONCE).is_ok());
+    assert!(keys.offer(&p.machine, "b", "no hex").is_err());
 }

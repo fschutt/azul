@@ -103,6 +103,18 @@ pub struct Machines {
     pub list: Vec<Machine>,
     /// Which machines are not in the list, and why. The others are shown all the same.
     pub missing: Option<Words>,
+    /// Why the relay that this computer names is not used; `None` when it names none or reaches it.
+    pub relay: Option<Words>,
+}
+
+/// Which machines know that a machine was taken out.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// Every machine that has to.
+    Everywhere,
+    /// It is out, and these still have the old list: they take the new one when they answer again.
+    NotYetAt(Vec<String>),
 }
 
 /// A machine that wants to join, as the program says it. Untrusted: see [`clean_text`].
@@ -314,7 +326,7 @@ pub trait MeshBackend: Send + Sync {
     /// # Errors
     ///
     /// [`MeshError::Refused`] with words when there is no such machine.
-    fn remove(&self, id: &str, kind: MachineKind) -> Result<(), MeshError>;
+    fn remove(&self, id: &str, kind: MachineKind) -> Result<Removed, MeshError>;
 }
 
 /// `text` of an unknown machine made safe to show: control characters, new lines and the characters that turn text around are

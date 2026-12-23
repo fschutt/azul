@@ -28,7 +28,7 @@ use crate::{
 use super::{
     firewall::{self, Mode},
     net::{
-        devices,
+        members,
         util::Home,
     },
     settings,
@@ -42,9 +42,30 @@ pub const REMOVE_WORD: &str = "azci uninstall";
 pub const BEAT_S: u64 = 15;
 /// A file that was renewed within this many seconds says the listener runs.
 const FRESH_S: u64 = 3 * BEAT_S;
-const MOST_BEAT_BYTES: usize = 256;
+const MOST_BEAT_BYTES: usize = 1024;
+/// The bytes of the reason in there.
+const MOST_WHY: usize = 600;
 /// The hidden word the unit runs.
 pub const HIDDEN_WORD: &str = "__serve";
+
+/// Whom a listener that runs lets in.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LetsIn {
+    /// The members of its network.
+    Members,
+    /// It cannot read the list of the members, and why.
+    Nobody(String),
+}
+
+impl LetsIn {
+    pub fn trouble(&self) -> Option<&str> {
+        match self {
+            LetsIn::Members => None,
+            LetsIn::Nobody(why) => Some(why),
+        }
+    }
+}
 
 /// What the listener writes into the file `listening`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,24 +73,30 @@ pub struct Beat {
     pub port: u16,
     pub pid: u32,
     pub at: u64,
+    pub lets_in: LetsIn,
 }
 
 impl Beat {
     pub fn to_text(&self) -> String {
-        format!("port={}\npid={}\nat={}\n", self.port, self.pid, self.at)
+        let closed = self.lets_in.trouble().map_or(String::new(), |why| {
+            let line: String = why.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            format!("nobody={}\n", crate::textfmt::cut_bytes(&line, MOST_WHY))
+        });
+        format!("port={}\npid={}\nat={}\n{closed}", self.port, self.pid, self.at)
     }
 
     pub fn parse(text: &str) -> Option<Beat> {
-        let (mut port, mut pid, mut at) = (None, None, None);
+        let (mut port, mut pid, mut at, mut lets_in) = (None, None, None, LetsIn::Members);
         for line in text.lines() {
             match line.split_once('=') {
                 Some(("port", value)) => port = value.parse().ok(),
                 Some(("pid", value)) => pid = value.parse().ok(),
                 Some(("at", value)) => at = value.parse().ok(),
+                Some(("nobody", why)) => lets_in = LetsIn::Nobody(why.to_string()),
                 _ => {}
             }
         }
-        Some(Beat { port: port?, pid: pid?, at: at? })
+        Some(Beat { port: port?, pid: pid?, at: at?, lets_in })
     }
 
     /// Whether it was renewed within [`FRESH_S`] seconds of `now`.
@@ -79,8 +106,8 @@ impl Beat {
 }
 
 /// Renews the file of the listener: this process serves on `port`.
-pub fn write_beat(home: &Home, port: u16) -> Result<(), String> {
-    write_private(&home.listening_file(), Beat { port, pid: std::process::id(), at: now_s() }.to_text().as_bytes())
+pub fn write_beat(home: &Home, port: u16, lets_in: &LetsIn) -> Result<(), String> {
+    write_private(&home.listening_file(), Beat { port, pid: std::process::id(), at: now_s(), lets_in: lets_in.clone() }.to_text().as_bytes())
 }
 
 /// The listener stopped: its file goes.
@@ -90,14 +117,18 @@ pub fn clear_beat(home: &Home) {
 
 /// The port the listener serves on, when its file was renewed lately.
 pub fn running_port(home: &Home, now: u64) -> Option<u16> {
+    beat_of(home, now).map(|beat| beat.port)
+}
+
+/// The last sign of life of the listener, when it is not old.
+fn beat_of(home: &Home, now: u64) -> Option<Beat> {
     let bytes = read_capped(&home.listening_file(), MOST_BEAT_BYTES).ok()?;
-    let beat = Beat::parse(&String::from_utf8_lossy(&bytes))?;
-    beat.fresh(now).then_some(beat.port)
+    Beat::parse(&String::from_utf8_lossy(&bytes)).filter(|beat| beat.fresh(now))
 }
 
 /// Whether this machine is in a network (it has a list of members).
 pub fn has_network(home: &Home) -> bool {
-    matches!(devices::load(home), Ok(Some(_)))
+    matches!(members::load(home), Ok(Some(_)))
 }
 
 /// The unit of the listener: the program with the hidden word, in the folder of the jobs, with the folders the person's own
@@ -207,6 +238,7 @@ pub struct State {
     pub installed: bool,
     /// The port it serves on, when it runs.
     pub running: Option<u16>,
+    pub lets_in: LetsIn,
     /// Installed, and the machine is in no network yet.
     pub waiting: bool,
     /// The port of `ci.toml` (or the default).
@@ -215,15 +247,19 @@ pub struct State {
 
 pub fn state(env: &Env, unit: &Unit, ask: Ask, now: u64) -> State {
     let installed = service::is_installed(env.manager, env.user_home, unit, ask);
-    let running = running_port(env.home, now);
-    State { installed, running, waiting: installed && running.is_none() && !has_network(env.home), port: settings::load(env.store).listener_port() }
+    let beat = beat_of(env.home, now);
+    let running = beat.as_ref().map(|beat| beat.port);
+    State { installed, running, lets_in: beat.map_or(LetsIn::Members, |beat| beat.lets_in), waiting: installed && running.is_none() && matches!(members::load(env.home), Ok(None)), port: settings::load(env.store).listener_port() }
 }
 
 /// The line `azci status` prints for the listener.
 pub fn status_line(manager: Manager, unit: &Unit, state: &State) -> String {
     let what = format!("{} {}", manager.word(), unit.name);
     match (state.installed, state.running) {
-        (_, Some(port)) => format!("listener: running on UDP port {port} ({what}); remove it with: {REMOVE_WORD}"),
+        (_, Some(port)) => match &state.lets_in {
+            LetsIn::Members => format!("listener: running on UDP port {port} ({what}); remove it with: {REMOVE_WORD}"),
+            LetsIn::Nobody(why) => format!("listener: running on UDP port {port} ({what}) and letting nobody in: {why}. `azci join NAME` starts it again; remove it with: {REMOVE_WORD}"),
+        },
         (true, None) if state.waiting => format!("listener: installed ({what}), waiting for a network: azci network create, or azci join; it then serves on UDP port {}", state.port),
         (true, None) => format!("listener: installed ({what}) but not running; `azci join NAME` starts it again, UDP port {}; remove it with: {REMOVE_WORD}", state.port),
         (false, None) => "listener: not installed; `azci network create NAME` or `azci join NAME` makes this machine take the jobs of its network".to_string(),
@@ -351,8 +387,8 @@ pub fn remove_command(store: &Store, json_out: bool, args: &[String]) -> Result<
 /// by hand with `__serve`.
 fn by_hand(store: &Store) -> Option<State> {
     let home = Home::open().ok()?;
-    let port = running_port(&home, now_s())?;
-    Some(State { installed: false, running: Some(port), waiting: false, port: settings::load(store).listener_port() })
+    let beat = beat_of(&home, now_s())?;
+    Some(State { installed: false, running: Some(beat.port), lets_in: beat.lets_in, waiting: false, port: settings::load(store).listener_port() })
 }
 
 /// The line of `azci status` for the listener; `None` on a system without a service manager, and, with `quiet_if_absent`, when
@@ -373,7 +409,10 @@ pub fn status_text(store: &Store, quiet_if_absent: bool) -> Option<String> {
     });
     match line {
         Ok(line) => line,
-        Err(_) => by_hand(store).and_then(|st| st.running).map(|port| format!("listener: running on UDP port {port}, started by hand (no service installed)")),
+        Err(_) => by_hand(store).and_then(|st| Some((st.running?, st.lets_in))).map(|(port, lets_in)| {
+            let closed = lets_in.trouble().map_or(String::new(), |why| format!(", letting nobody in: {why}"));
+            format!("listener: running on UDP port {port}, started by hand (no service installed){closed}")
+        }),
     }
 }
 

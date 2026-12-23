@@ -2,7 +2,7 @@ use std::process::Command;
 
 use super::*;
 use crate::scratch::Scratch;
-use crate::{ci_run::{CacheUse, Fate, Final}, dircache::DirCache, end::{Agreed, Cause, Left}};
+use crate::{ci_run::{CacheUse, Fate, Final}, dircache::DirCache, end::{Agreed, Cause, HadBegun, Left, Silent}};
 
 fn c(n: u64) -> Code {
     Code::from_value(n).unwrap()
@@ -266,6 +266,7 @@ fn a_job_that_failed_or_has_no_print_is_not_remembered() {
         Final::TimedOut("5 minutes".to_string()),
         Final::Cancelled,
         Final::Lost("box".to_string()),
+        Final::StoppedAnswering(Silent { machine: "box".to_string(), last_ms: None, began: HadBegun::NotKnown, why: "no answer".to_string() }),
         Final::Skipped("its if".to_string()),
         Final::LeftOut(Cause::OnlyOnGitHub, "a service".to_string()),
         Final::Blocked("no machine".to_string()),

@@ -29,10 +29,11 @@ async fn three(name: &str) -> Three {
     let exec = Arc::new(SecretExecutor { shell: ShellExecutor::new(&format!("{name}-exec")), got: Mutex::new(Vec::new()) });
     let box_ = serve(joined.home.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
     let owner = keys::load_owner(&pc.home).unwrap().unwrap();
-    let agent_id = agent.id_hex();
-    let (_, list) = pc.server.edit_list(|list| list.set_role(&agent_id, devices::ROLE_AGENT)).unwrap();
+    let agent_id = agent.id_text();
+    pc.server.edit_list(move |network, owner| network.set_role(owner, &agent_id, Role::Agent)).await.unwrap();
+    let list = fs::read_to_string(pc.home.members_file()).unwrap();
     for to in [&box_.home, &home] {
-        devices::offer(to, &list.envelope).unwrap();
+        let _ = members::load(to).unwrap().unwrap().0.offer(&list).unwrap();
     }
     client::remember(&home, &box_.id.to_string(), &[box_.addr]).unwrap();
     Three { owner, pc, box_, exec, home, agent, _keep: (kept, [box_home, agent_home]) }
@@ -50,26 +51,25 @@ impl Three {
 
     /// .. and hands them to the box as another machine does.
     async fn hand_over(&self) -> String {
-        let pc = keys::load_or_create(&self.pc.home).unwrap();
-        let (_endpoint, conn) = dial(&pc, &self.box_).await;
-        let pong = client::ping(&conn).await.unwrap();
-        client::sync_list(&conn, &self.pc.home, &pong).await.unwrap_or_default()
+        let (caller, link) = dial(&self.pc.home, &self.box_).await;
+        let pong = caller.ping(&link).await.unwrap();
+        caller.sync(&link, &pong).await.unwrap_or_default()
     }
 
     /// A job of the agent, sent by a program that asks nobody whether it may.
     async fn send(&self, command: &str, pack: Option<&[u8]>) -> Result<String, String> {
-        let (_endpoint, conn) = dial(&self.agent, &self.box_).await;
-        let box_id = self.box_.id.to_string();
+        let caller = caller_of(&self.home).await;
+        let link = caller.call(&target_of(&self.box_)).await.map_err(|none| none.to_string())?;
         let keep = scratch(&format!("rights-tree-{}", command.len()));
         let store = BlobStore::open(self.home.blobs_dir()).unwrap();
         let secrets = match pack {
             Some(pack) => {
-                let verify = devices::load(&self.home).unwrap().unwrap().list.find(&box_id).unwrap().verify_keys().unwrap();
-                Some(client::Secrets { key: seal::ask_key(&conn, &self.agent.id_hex(), &box_id, &verify).await?, pack })
+                let verify = caller.ping(&link).await?.keys;
+                Some(client::Secrets { key: seal::ask_key(&link, &self.agent.id_text(), &verify).await?, pack })
             }
             None => None,
         };
-        client::start_sealed(&conn, &self.agent, &box_id, &store, tree_with(&keep, &format!("a file of the job {command}\n")), &job(command), now_s(), secrets).await.map_err(|error| error.why)
+        client::start_sealed(&link, &self.agent, &store, tree_with(&keep, &format!("a file of the job {command}\n")), &job(command), now_s(), secrets).await.map_err(|error| error.why)
     }
 
     fn started(&self) -> u32 {
@@ -98,16 +98,14 @@ async fn settings_go_from_machine_to_machine_and_only_the_newest_of_the_owner_co
     assert!(net.hand_over().await.contains("version 2"));
 
     // the older ones, ones of another owner, and the good ones with another word in them, from a member
-    let (_endpoint, conn) = dial(&net.agent, &net.box_).await;
+    let (caller, conn) = dial(&net.home, &net.box_).await;
     let other = founder_home("rights-go-other");
     let foreign = rights::commit(&other, &keys::load_owner(&other).unwrap().unwrap(), |_| Ok(())).unwrap();
     let mut bent = first.envelope.clone();
     bent["body"] = json!(bent["body"].as_str().unwrap().replacen("66616c7365", "74727565", 1));
     for (what, envelope) in [("older", &first.envelope), ("foreign", &foreign.envelope), ("bent", &bent), ("nothing", &json!(null)), ("no text", &json!({"v": 1, "body": 3, "sig": []}))] {
-        let (mut send, mut recv) = conn.open_bi().await.unwrap();
-        send_json(&mut send, &json!({"t": "rights-push", "rights": envelope})).await.unwrap();
-        let answer = recv_json(&mut recv).await.unwrap();
-        assert_eq!(text(&answer, "t").unwrap(), "error", "{what}: {answer}");
+        let answer = first_said(&conn, &Ask::RightsPush { rights: envelope.clone() }).await;
+        assert!(matches!(answer, Said::RightsRefused { .. }), "{what}: {answer:?}");
         assert!(rights::status_lines(&net.box_.home).join("\n").contains("refused"), "{what}");
         let id = net.box_.id.to_string();
         assert_eq!(rights::applied(&net.box_.home, &id).unwrap().unwrap().version, 2, "{what}");
@@ -116,9 +114,9 @@ async fn settings_go_from_machine_to_machine_and_only_the_newest_of_the_owner_co
     assert_eq!(net.started(), 0);
 
     // the agent brings the machine nothing, and takes the newest from it
-    let pong = client::ping(&conn).await.unwrap();
-    assert_eq!((pong["rights"]["epoch"].as_u64(), pong["rights"]["builds"].as_bool()), (Some(2), Some(false)));
-    client::sync_list(&conn, &net.home, &pong).await.unwrap();
+    let pong = caller.ping(&conn).await.unwrap();
+    assert_eq!((pong.about["rights"]["epoch"].as_u64(), pong.about["rights"]["builds"].as_bool()), (Some(2), Some(false)));
+    caller.sync(&conn, &pong).await.unwrap();
     assert_eq!(rights::load(&net.home).unwrap().unwrap().record.epoch, 2);
 }
 
@@ -127,7 +125,7 @@ async fn a_sender_that_is_not_ticked_is_refused_before_anything_is_fetched() {
     let net = three("rights-from").await;
     // a member that is an agent may send while nobody decided
     assert!(net.send("echo one", None).await.is_ok());
-    let (fetched, pc) = (net.fetched(), keys::load_or_create(&net.pc.home).unwrap().id_hex());
+    let (fetched, pc) = (net.fetched(), keys::load_or_create(&net.pc.home).unwrap().id_text());
     net.save(Rule { senders: some(&[&pc]), ..Rule::default() });
     net.hand_over().await;
     let why = net.send("echo another one", None).await.unwrap_err();
@@ -141,8 +139,8 @@ async fn a_sender_that_is_not_ticked_is_refused_before_anything_is_fetched() {
     assert!(net.send("echo third", None).await.is_err());
     assert_eq!((net.started(), net.fetched()), (1, fetched), "nothing of a refused job came here");
     // the machine says so to whoever asks, and only about the one that asks
-    let (_endpoint, conn) = dial(&net.agent, &net.box_).await;
-    assert!(client::ping(&conn).await.unwrap()["rights"]["refuses"]["no"] == "sender");
+    let (caller, conn) = dial(&net.home, &net.box_).await;
+    assert!(caller.ping(&conn).await.unwrap().about["rights"]["refuses"]["no"] == "sender");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -177,7 +175,7 @@ async fn a_secret_that_is_not_named_neither_leaves_nor_starts_a_job() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_jobs_of_a_sender_that_went_out_end() {
     let net = three("rights-out").await;
-    let pc = keys::load_or_create(&net.pc.home).unwrap().id_hex();
+    let pc = keys::load_or_create(&net.pc.home).unwrap().id_text();
     let ended = |code: String| {
         let exec = net.exec.clone();
         async move { until("the job to end", || exec.shell.open(&code)?.finished()).await.status }
@@ -191,8 +189,8 @@ async fn the_jobs_of_a_sender_that_went_out_end() {
     net.save(Rule::default());
     net.hand_over().await;
     let code = net.send("sleep 301", None).await.unwrap();
-    let gone = net.agent.id_hex();
-    net.pc.server.edit_list(|list| list.remove(&gone).map(|_| ())).unwrap();
+    let gone = net.agent.id_text();
+    net.pc.server.edit_list(move |network, owner| network.remove(owner, &gone)).await.unwrap();
     net.hand_over().await;
     assert_eq!(ended(code).await, "cancelled");
     assert!(net.send("echo again", None).await.is_err());
