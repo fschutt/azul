@@ -15,7 +15,7 @@ use azul_css::{
     props::{
         basic::{
             font::{StyleFontStyle, StyleFontWeight},
-            pixel::{DEFAULT_FONT_SIZE, PT_TO_PX},
+            pixel::PT_TO_PX,
             ColorU, PhysicalSize, PropertyContext, ResolutionContext, SizeMetric,
         },
         layout::{
@@ -483,12 +483,8 @@ pub(super) fn resolve_explicit_dimension_width<T: ParsedFontTrait>(
             }
             LayoutWidth::Calc(items) => {
                 let node_state = &ctx.styled_dom.styled_nodes.as_container()[id].styled_node_state;
-                let em = get_element_font_size(ctx.styled_dom, id, node_state);
-                let calc_ctx = super::super::calc::CalcResolveContext {
-                    items,
-                    em_size: em,
-                    rem_size: DEFAULT_FONT_SIZE,
-                };
+                let units = super::super::calc::UnitSizes::of(ctx.styled_dom, id, ctx.viewport_size);
+                let calc_ctx = super::super::calc::CalcResolveContext { items, units };
                 let px = super::super::calc::evaluate_calc(&calc_ctx, constraints.available_size.width);
                 let content_px =
                     border_box_to_content(ctx, node, id, node_state, px, false, Axis::Width);
@@ -546,12 +542,8 @@ pub(super) fn resolve_explicit_dimension_height<T: ParsedFontTrait>(
             }
             LayoutHeight::Calc(items) => {
                 let node_state = &ctx.styled_dom.styled_nodes.as_container()[id].styled_node_state;
-                let em = get_element_font_size(ctx.styled_dom, id, node_state);
-                let calc_ctx = super::super::calc::CalcResolveContext {
-                    items,
-                    em_size: em,
-                    rem_size: DEFAULT_FONT_SIZE,
-                };
+                let units = super::super::calc::UnitSizes::of(ctx.styled_dom, id, ctx.viewport_size);
+                let calc_ctx = super::super::calc::CalcResolveContext { items, units };
                 let px = super::super::calc::evaluate_calc(&calc_ctx, constraints.available_size.height);
                 let content_px =
                     border_box_to_content(ctx, node, id, node_state, px, false, Axis::Height);

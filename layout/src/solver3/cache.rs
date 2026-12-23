@@ -6105,6 +6105,7 @@ fn calculate_layout_for_subtree_visit_counted<T: ParsedFontTrait>(
                     cb_extent.unwrap_or(f32::NAN),
                     &box_props,
                     horizontal,
+                    ctx.viewport_size,
                 );
                 final_used_size = final_used_size.with_main(writing_mode, clamped);
             }

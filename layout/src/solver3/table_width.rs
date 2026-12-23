@@ -21,13 +21,12 @@
 //! - the min-content of a column is its cells' min-content - a `width` does not raise it (only
 //!   `min-width` does, through the cell's own intrinsic sizes).
 
-use azul_core::{dom::NodeId, styled_dom::StyledDom};
+use azul_core::{dom::NodeId, geom::LogicalSize, styled_dom::StyledDom};
 use azul_css::props::layout::{dimensions::LayoutWidth, LayoutBoxSizing};
 
 use crate::solver3::{
-    getters::{
-        get_css_box_sizing, get_css_width, get_element_font_size, get_root_font_size, MultiValue,
-    },
+    calc::{CalcResolveContext, UnitSizes},
+    getters::{get_css_box_sizing, get_css_width, MultiValue},
     layout_tree::{LayoutNodeId, LayoutTree},
 };
 
@@ -58,9 +57,14 @@ pub enum SpecifiedWidth {
 /// The specified `width` of the element `dom_id` (a cell or a `<col>`) as a
 /// [`SpecifiedWidth`]. `h_extras` is its horizontal padding + border: a
 /// `content-box` length gets them added, so every width here is a border box
-/// like the columns' min- and max-content.
+/// like the columns' min- and max-content. `viewport` is what a width in `vw` or `vh` is of.
 #[must_use]
-pub fn specified_width(styled_dom: &StyledDom, dom_id: NodeId, h_extras: f32) -> SpecifiedWidth {
+pub fn specified_width(
+    styled_dom: &StyledDom,
+    dom_id: NodeId,
+    h_extras: f32,
+    viewport: LogicalSize,
+) -> SpecifiedWidth {
     let node_state = &styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
     let as_percent = |percent: f32| {
         if percent.is_finite() && percent > 0.0 {
@@ -69,21 +73,14 @@ pub fn specified_width(styled_dom: &StyledDom, dom_id: NodeId, h_extras: f32) ->
             SpecifiedWidth::Auto
         }
     };
-    // The font sizes `em` / `rem` lengths resolve against (only a length needs them).
-    let font_sizes = || {
-        (
-            get_element_font_size(styled_dom, dom_id, node_state),
-            get_root_font_size(styled_dom, node_state),
-        )
-    };
+    // (Only a length needs them.)
+    let units = || UnitSizes::of(styled_dom, dom_id, viewport);
     let w = match get_css_width(styled_dom, dom_id, node_state) {
         MultiValue::Exact(LayoutWidth::Px(px)) => {
             if let Some(p) = px.to_percent() {
                 return as_percent(p.get() * 100.0);
             }
-            let (em, rem) = font_sizes();
-            let Some(w) = crate::solver3::calc::resolve_pixel_value_no_percent(&px, em, rem)
-            else {
+            let Some(w) = units().px(&px) else {
                 return SpecifiedWidth::Auto;
             };
             w
@@ -96,12 +93,7 @@ pub fn specified_width(styled_dom: &StyledDom, dom_id: NodeId, h_extras: f32) ->
         // 100% of its basis, the length its value at a zero basis (the sums
         // and products of calc() are linear in it).
         MultiValue::Exact(LayoutWidth::Calc(items)) => {
-            let (em, rem) = font_sizes();
-            let calc = crate::solver3::calc::CalcResolveContext {
-                items,
-                em_size: em,
-                rem_size: rem,
-            };
+            let calc = CalcResolveContext { items, units: units() };
             let at_zero = crate::solver3::calc::evaluate_calc(&calc, 0.0);
             let percent = crate::solver3::calc::evaluate_calc(&calc, 100.0) - at_zero;
             if percent.abs() > 1e-4 {
@@ -136,12 +128,13 @@ pub(crate) fn column_element_widths(
     tree: &LayoutTree,
     column_boxes: &[crate::solver3::fc::TableColumnBox],
     num_columns: usize,
+    viewport: LogicalSize,
 ) -> Vec<SpecifiedWidth> {
     let width_of = |index: usize| {
         tree.get(LayoutNodeId::new(index))
             .and_then(|n| n.dom_node_id)
             .map_or(SpecifiedWidth::Auto, |dom| {
-                specified_width(styled_dom, dom, 0.0)
+                specified_width(styled_dom, dom, 0.0, viewport)
             })
     };
     let mut out = vec![SpecifiedWidth::Auto; num_columns];
@@ -730,7 +723,7 @@ mod tests {
                 azul_core::dom::Dom::create_body()
                     .with_child(azul_core::dom::Dom::create_div().with_css(css)),
             );
-            specified_width(&styled, NodeId::new(1), 0.0)
+            specified_width(&styled, NodeId::new(1), 0.0, LogicalSize::new(1_000.0, 500.0))
         };
         assert_eq!(width("width: 50%;"), SpecifiedWidth::Percent(50.0), "harness");
         assert_eq!(
@@ -753,7 +746,7 @@ mod tests {
                 azul_core::dom::Dom::create_body()
                     .with_child(azul_core::dom::Dom::create_div().with_css(css)),
             );
-            specified_width(&styled, NodeId::new(1), 0.0)
+            specified_width(&styled, NodeId::new(1), 0.0, LogicalSize::new(1_000.0, 500.0))
         };
         assert_eq!(width("width: calc(100px + 1%);"), SpecifiedWidth::Auto);
         assert_eq!(width("width: calc(50% - 10px);"), SpecifiedWidth::Auto);

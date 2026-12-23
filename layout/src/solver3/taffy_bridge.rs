@@ -12,7 +12,7 @@ use azul_css::{
     css::CssPropertyValue,
     props::{
         basic::{
-            pixel::{capped_length_px, DEFAULT_FONT_SIZE, MAX_LENGTH_PX, PT_TO_PX},
+            pixel::MAX_LENGTH_PX,
             PixelValue, SizeMetric,
         },
         layout::{
@@ -35,13 +35,10 @@ use azul_css::{
 use taffy::style::{MaxTrackSizingFunction, MinTrackSizingFunction, TrackSizingFunction};
 
 use crate::solver3::{
-    calc::CalcResolveContext,
-    getters::{get_effective_zoom, get_overflow_x, get_overflow_y},
+    calc::{CalcResolveContext, UnitSizes},
+    getters::{get_overflow_x, get_overflow_y},
     layout_tree::LayoutNodeId,
 };
-
-/// CSS reference pixels per inch (96 dpi per CSS Values spec).
-const CSS_PX_PER_INCH: f32 = 96.0;
 
 /// The largest percentage that goes to taffy, as a factor (204,800 %).
 ///
@@ -50,10 +47,50 @@ const CSS_PX_PER_INCH: f32 = 96.0;
 /// any screen, this one is just that length.
 const MAX_PERCENT_FACTOR: f32 = MAX_LENGTH_PX / 16_384.0;
 
-/// The factor of a percentage for taffy (`0.5` for `50%`), within [`MAX_PERCENT_FACTOR`]; `None` for every other unit.
-fn percent_factor(pv: &PixelValue) -> Option<f32> {
-    pv.to_percent().map(|p| p.get().clamp(-MAX_PERCENT_FACTOR, MAX_PERCENT_FACTOR))
+/// What a length of a style is for taffy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Length {
+    Px(f32),
+    /// The factor of a percentage (`0.5` for `50%`), within [`MAX_PERCENT_FACTOR`]: taffy knows the box it is of.
+    Share(f32),
 }
+
+/// `pv` by the units of its node.
+fn length_of(pv: &PixelValue, units: &UnitSizes) -> Length {
+    units.px(pv).map_or_else(
+        || {
+            let factor = pv.to_percent().map_or(0.0, |percentage| percentage.get());
+            Length::Share(factor.clamp(-MAX_PERCENT_FACTOR, MAX_PERCENT_FACTOR))
+        },
+        Length::Px,
+    )
+}
+
+impl From<Length> for LengthPercentage {
+    fn from(length: Length) -> Self {
+        match length {
+            Length::Px(px) => Self::length(px),
+            Length::Share(factor) => Self::percent(factor),
+        }
+    }
+}
+
+impl From<Length> for LengthPercentageAuto {
+    fn from(length: Length) -> Self {
+        LengthPercentage::from(length).into()
+    }
+}
+
+impl From<Length> for Dimension {
+    fn from(length: Length) -> Self {
+        LengthPercentage::from(length).into()
+    }
+}
+
+/// The `calc()`s of a pass ([`TaffyPassMemo::calc_storage`]). The `Box` gives each a stable address for the pointer in taffy's
+/// `Dimension::calc()`.
+#[allow(clippy::vec_box)]
+type CalcStorage = std::cell::RefCell<Vec<Box<CalcResolveContext>>>;
 
 /// From this factor on (1,600 %) the percentage of a width or a height goes to taffy as a `calc()`.
 const LARGE_PERCENT_FACTOR: f32 = 16.0;
@@ -61,95 +98,63 @@ const LARGE_PERCENT_FACTOR: f32 = 16.0;
 /// The width or the height a large percentage asks for: a `calc()`, whose product with the box is held at [`MAX_LENGTH_PX`]
 /// ([`crate::solver3::calc::evaluate_calc`]). As a plain percentage the grid multiplies it twice, once for the row and once more for the
 /// item in the row it made that tall. `None` for the percentages that pages use, and for every other unit.
-#[allow(clippy::vec_box)] // calc_storage Box gives stable addresses for taffy calc() pointers
-fn large_percent(
-    pv: &PixelValue,
-    calc_storage: &std::cell::RefCell<Vec<Box<CalcResolveContext>>>,
-    em_size: f32,
-    rem_size: f32,
-) -> Option<Dimension> {
+fn large_percent(pv: &PixelValue, calc_storage: &CalcStorage, units: &UnitSizes) -> Option<Dimension> {
     let factor = pv.to_percent()?.get();
     if factor.abs() <= LARGE_PERCENT_FACTOR {
         return None;
     }
     let percentage = CalcAstItemVec::from_vec(vec![azul_css::props::layout::dimensions::CalcAstItem::Value(*pv)]);
-    Some(store_calc_and_make_dimension(percentage, calc_storage, em_size, rem_size))
+    Some(store_calc_and_make_dimension(percentage, calc_storage, units))
 }
 
-/// Convert `PixelValue` to pixels, only for absolute units (no %, and em/rem use fallback)
-/// Used where proper resolution context is not available (grid tracks, etc.)
-#[allow(clippy::match_same_arms)] // enum/value mapping/dispatch table: one arm per input variant
-                                  // (or cross-type bindings that can't merge)
-fn pixel_value_to_pixels_fallback(pv: &PixelValue) -> Option<f32> {
-    match pv.metric {
-        SizeMetric::Px => Some(pv.number.get()),
-        SizeMetric::Pt => Some(pv.number.get() * PT_TO_PX),
-        SizeMetric::In => Some(pv.number.get() * CSS_PX_PER_INCH),
-        SizeMetric::Cm => Some(pv.number.get() * CSS_PX_PER_INCH / 2.54),
-        SizeMetric::Mm => Some(pv.number.get() * CSS_PX_PER_INCH / 25.4),
-        // For em/rem, use DEFAULT_FONT_SIZE as fallback (not ideal but needed without context)
-        SizeMetric::Em | SizeMetric::Rem => Some(capped_length_px(
-            pv.number.get() * DEFAULT_FONT_SIZE,
-            DEFAULT_FONT_SIZE,
-        )),
-        SizeMetric::Percent => None, // Cannot resolve without containing block
-        // Viewport units: Cannot resolve without viewport context
-        SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax => None,
-    }
+/// The width or the height `pv` asks for, or a bound of one.
+fn dimension_of(pv: &PixelValue, calc_storage: &CalcStorage, units: &UnitSizes) -> Dimension {
+    large_percent(pv, calc_storage, units).unwrap_or_else(|| length_of(pv, units).into())
 }
 
 /// Converts an Azul `grid-template-rows` value into Taffy grid template components.
 fn grid_template_rows_to_taffy(
     val: LayoutGridTemplateRowsValue,
+    units: &UnitSizes,
 ) -> Vec<GridTemplateComponent<String>> {
     let auto_tracks = val.get_property_or_default().unwrap_or_default();
     auto_tracks
         .tracks
         .iter()
-        .map(|track| GridTemplateComponent::Single(translate_track(track)))
+        .map(|track| GridTemplateComponent::Single(translate_track(track, units)))
         .collect()
 }
 
 /// Converts an Azul `grid-template-columns` value into Taffy grid template components.
 fn grid_template_columns_to_taffy(
     val: LayoutGridTemplateColumnsValue,
+    units: &UnitSizes,
 ) -> Vec<GridTemplateComponent<String>> {
     let auto_tracks = val.get_property_or_default().unwrap_or_default();
     auto_tracks
         .tracks
         .iter()
-        .map(|track| GridTemplateComponent::Single(translate_track(track)))
+        .map(|track| GridTemplateComponent::Single(translate_track(track, units)))
         .collect()
 }
 
 /// Converts an Azul `grid-auto-rows` value into Taffy min/max track sizing pairs.
-fn grid_auto_rows_to_taffy(
-    val: LayoutGridAutoRowsValue,
-) -> Vec<taffy::MinMax<MinTrackSizingFunction, MaxTrackSizingFunction>> {
+fn grid_auto_rows_to_taffy(val: LayoutGridAutoRowsValue, units: &UnitSizes) -> Vec<taffy::TrackSizingFunction> {
     let auto_tracks = val.get_property_or_default().unwrap_or_default();
-    let tracks = auto_tracks.tracks;
-    tracks
-        .iter()
-        .map(|track| taffy::MinMax {
-            min: translate_track(track).min,
-            max: translate_track(track).max,
-        })
-        .collect()
+    auto_tracks.tracks.iter().map(|track| translate_track(track, units)).collect()
 }
 
 /// Converts an Azul `grid-auto-columns` value into Taffy track sizing functions.
-fn grid_auto_columns_to_taffy(val: LayoutGridAutoColumnsValue) -> Vec<taffy::TrackSizingFunction> {
+fn grid_auto_columns_to_taffy(
+    val: LayoutGridAutoColumnsValue,
+    units: &UnitSizes,
+) -> Vec<taffy::TrackSizingFunction> {
     let auto_tracks = val.get_property_or_default().unwrap_or_default();
-    auto_tracks.tracks.iter().map(translate_track).collect()
+    auto_tracks.tracks.iter().map(|track| translate_track(track, units)).collect()
 }
 
 #[allow(clippy::cast_precision_loss)] // bounded layout/render numeric cast
-fn translate_track(track: &GridTrackSizing) -> taffy::TrackSizingFunction {
-    // Helper to resolve PixelValue to absolute pixels (handles em, rem, but not %)
-    // Grid track sizing in Taffy doesn't support % - only absolute values
-    let px_to_float =
-        |pv: PixelValue| -> f32 { pixel_value_to_pixels_fallback(&pv).unwrap_or(0.0) };
-
+fn translate_track(track: &GridTrackSizing, units: &UnitSizes) -> taffy::TrackSizingFunction {
     match track {
         GridTrackSizing::MinContent => minmax(
             MinTrackSizingFunction::min_content(),
@@ -160,18 +165,15 @@ fn translate_track(track: &GridTrackSizing) -> taffy::TrackSizingFunction {
             MaxTrackSizingFunction::max_content(),
         ),
         GridTrackSizing::MinMax(minmax_box) => minmax(
-            translate_track(&minmax_box.min).min,
-            translate_track(&minmax_box.max).max,
+            translate_track(&minmax_box.min, units).min,
+            translate_track(&minmax_box.max, units).max,
         ),
-        GridTrackSizing::Fixed(px) => {
-            // Fixed tracks: resolve em/rem to pixels
-            // Note: % is not supported in grid track sizing (CSS Grid spec)
-            let pixels = px_to_float(*px);
-            minmax(
-                MinTrackSizingFunction::length(pixels),
-                MaxTrackSizingFunction::length(pixels),
-            )
-        }
+        GridTrackSizing::Fixed(pv) => match length_of(pv, units) {
+            Length::Px(px) => minmax(MinTrackSizingFunction::length(px), MaxTrackSizingFunction::length(px)),
+            Length::Share(factor) => {
+                minmax(MinTrackSizingFunction::percent(factor), MaxTrackSizingFunction::percent(factor))
+            }
+        },
         GridTrackSizing::Fr(fr) => {
             // Fr units: minmax(auto, Xfr) per CSS Grid spec
             // The min is auto, max is the fractional value
@@ -185,14 +187,15 @@ fn translate_track(track: &GridTrackSizing) -> taffy::TrackSizingFunction {
             MinTrackSizingFunction::min_content(),
             MaxTrackSizingFunction::max_content(),
         ),
-        GridTrackSizing::FitContent(px) => {
-            // fit-content: resolve em/rem to pixels
-            let pixels = px_to_float(*px);
-            minmax(
-                MinTrackSizingFunction::length(pixels),
-                MaxTrackSizingFunction::max_content(),
-            )
-        }
+        // The larger of the min-content and the limit, and never more than the max-content: `minmax(auto, max-content)` with a
+        // limit (CSS Grid, 7.2.4).
+        GridTrackSizing::FitContent(limit) => minmax(
+            MinTrackSizingFunction::auto(),
+            match length_of(limit, units) {
+                Length::Px(px) => MaxTrackSizingFunction::fit_content_px(px),
+                Length::Share(factor) => MaxTrackSizingFunction::fit_content_percent(factor),
+            },
+        ),
     }
 }
 
@@ -465,19 +468,20 @@ fn compute_taffy_scrollbar_info<T: ParsedFontTrait>(
     // the container clips at the specified size.
     let css_height = get_css_height(ctx.styled_dom, dom_id, &styled_node_state);
     let css_width = get_css_width(ctx.styled_dom, dom_id, &styled_node_state);
+    let units = UnitSizes::of(ctx.styled_dom, dom_id, ctx.viewport_size);
 
     let result_content_w = result_width - padding_width - border_width;
     let result_content_h = result_height - padding_height - border_height;
 
     let css_container_w = css_width
         .exact()
-        .and_then(|w| css_width_to_px(&w))
+        .and_then(|w| css_width_to_px(&w, &units))
         .unwrap_or(result_content_w)
         .max(0.0);
 
     let css_container_h = css_height
         .exact()
-        .and_then(|h| css_height_to_px(&h))
+        .and_then(|h| css_height_to_px(&h, &units))
         .unwrap_or(result_content_h)
         .max(0.0);
 
@@ -528,214 +532,55 @@ fn compute_taffy_scrollbar_info<T: ParsedFontTrait>(
     (scrollbar_info, content_w, content_h)
 }
 
-/// Convert `LayoutWidth::Px(…)` to `f32`, returning None for non-px units.
-fn css_width_to_px(w: &LayoutWidth) -> Option<f32> {
+/// The width a style asks for in px: `None` for a percentage, `auto` and everything that is not one length.
+fn css_width_to_px(w: &LayoutWidth, units: &UnitSizes) -> Option<f32> {
     match w {
-        LayoutWidth::Px(px) => pixel_value_to_pixels_fallback(px),
-        _ => None,
+        LayoutWidth::Px(px) => units.px(px),
+        LayoutWidth::Auto
+        | LayoutWidth::MinContent
+        | LayoutWidth::MaxContent
+        | LayoutWidth::FitContent(_)
+        | LayoutWidth::Calc(_) => None,
     }
 }
 
-/// Convert `LayoutHeight::Px(…)` to `f32`, returning None for non-px units.
-fn css_height_to_px(h: &LayoutHeight) -> Option<f32> {
+/// [`css_width_to_px`] of the height.
+fn css_height_to_px(h: &LayoutHeight, units: &UnitSizes) -> Option<f32> {
     match h {
-        LayoutHeight::Px(px) => pixel_value_to_pixels_fallback(px),
-        _ => None,
+        LayoutHeight::Px(px) => units.px(px),
+        LayoutHeight::Auto
+        | LayoutHeight::MinContent
+        | LayoutHeight::MaxContent
+        | LayoutHeight::FitContent(_)
+        | LayoutHeight::Calc(_) => None,
     }
 }
 
-/// `style` of a box under the `zoom` of its subtree (`zoom` other than 1): every absolute length of
-/// it scaled - the sizes and their bounds, the margins, the padding, the borders, the insets, the
-/// gaps, the flex basis and the fixed tracks of a grid. CSS Viewport `zoom` scales the box and
-/// everything inside it; the block layout reads its lengths through `getters::zoomed_length`, and
-/// a flex or grid item is laid out by taffy from THIS style, so this is where its lengths are
-/// scaled. Percentages, `auto`, `fr` and `calc()` are not lengths: they follow what they are of.
-fn zoom_taffy_style(style: &mut Style, zoom: f32) {
-    fn dimension(d: Dimension, zoom: f32) -> Dimension {
-        let raw = d.into_raw();
-        if raw.tag() == CompactLength::LENGTH_TAG {
-            Dimension::length(raw.value() * zoom)
-        } else {
-            d
-        }
-    }
-    fn length_percentage(d: LengthPercentage, zoom: f32) -> LengthPercentage {
-        let raw = d.into_raw();
-        if raw.tag() == CompactLength::LENGTH_TAG {
-            LengthPercentage::length(raw.value() * zoom)
-        } else {
-            d
-        }
-    }
-    fn length_percentage_auto(d: LengthPercentageAuto, zoom: f32) -> LengthPercentageAuto {
-        let raw = d.into_raw();
-        if raw.tag() == CompactLength::LENGTH_TAG {
-            LengthPercentageAuto::length(raw.value() * zoom)
-        } else {
-            d
-        }
-    }
-    fn min_track(t: MinTrackSizingFunction, zoom: f32) -> MinTrackSizingFunction {
-        let raw = t.into_raw();
-        if raw.tag() == CompactLength::LENGTH_TAG {
-            MinTrackSizingFunction::length(raw.value() * zoom)
-        } else {
-            t
-        }
-    }
-    fn max_track(t: MaxTrackSizingFunction, zoom: f32) -> MaxTrackSizingFunction {
-        let raw = t.into_raw();
-        if raw.tag() == CompactLength::LENGTH_TAG {
-            MaxTrackSizingFunction::length(raw.value() * zoom)
-        } else {
-            t
-        }
-    }
-    fn track(t: TrackSizingFunction, zoom: f32) -> TrackSizingFunction {
-        minmax(min_track(t.min, zoom), max_track(t.max, zoom))
-    }
-    for size in [&mut style.size, &mut style.min_size, &mut style.max_size] {
-        size.width = dimension(size.width, zoom);
-        size.height = dimension(size.height, zoom);
-    }
-    for rect in [&mut style.padding, &mut style.border] {
-        rect.left = length_percentage(rect.left, zoom);
-        rect.right = length_percentage(rect.right, zoom);
-        rect.top = length_percentage(rect.top, zoom);
-        rect.bottom = length_percentage(rect.bottom, zoom);
-    }
-    for rect in [&mut style.margin, &mut style.inset] {
-        rect.left = length_percentage_auto(rect.left, zoom);
-        rect.right = length_percentage_auto(rect.right, zoom);
-        rect.top = length_percentage_auto(rect.top, zoom);
-        rect.bottom = length_percentage_auto(rect.bottom, zoom);
-    }
-    style.gap.width = length_percentage(style.gap.width, zoom);
-    style.gap.height = length_percentage(style.gap.height, zoom);
-    style.flex_basis = dimension(style.flex_basis, zoom);
-    // The tracks of a grid: the lengths of `grid-template-columns` and `-rows` and of the tracks
-    // `grid-auto-columns` and `-rows` make for the items that have none. `fr`, `auto`,
-    // `min-content`, `max-content` and percentages are not lengths.
-    for component in style
-        .grid_template_columns
-        .iter_mut()
-        .chain(style.grid_template_rows.iter_mut())
-    {
-        match component {
-            GridTemplateComponent::Single(single) => *single = track(*single, zoom),
-            GridTemplateComponent::Repeat(repetition) => {
-                for repeated in &mut repetition.tracks {
-                    *repeated = track(*repeated, zoom);
-                }
-            }
-        }
-    }
-    for implicit in style
-        .grid_auto_columns
-        .iter_mut()
-        .chain(style.grid_auto_rows.iter_mut())
-    {
-        *implicit = track(*implicit, zoom);
-    }
-}
-
-// Helper function to convert MultiValue<PixelValue> to LengthPercentageAuto
-fn multi_value_to_lpa(mv: MultiValue<PixelValue>) -> LengthPercentageAuto {
+/// An inset: a keyword is `auto`.
+fn multi_value_to_lpa(mv: MultiValue<PixelValue>, units: &UnitSizes) -> LengthPercentageAuto {
     match mv {
-        MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => {
-            LengthPercentageAuto::auto()
-        }
-        MultiValue::Exact(pv) => pixel_value_to_pixels_fallback(&pv)
-            .map(LengthPercentageAuto::length)
-            .or_else(|| {
-                percent_factor(&pv).map(LengthPercentageAuto::percent)
-            })
-            .unwrap_or_else(LengthPercentageAuto::auto),
+        MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => LengthPercentageAuto::auto(),
+        MultiValue::Exact(pv) => length_of(&pv, units).into(),
     }
 }
 
-// Helper function to convert MultiValue<PixelValue> to LengthPercentageAuto for margins
-// CSS spec: margin initial value is 0, but `auto` has special centering meaning in flexbox
-fn multi_value_to_lpa_margin(mv: MultiValue<PixelValue>) -> LengthPercentageAuto {
+/// A margin: `auto` stays, it centres a flex item; the initial margin is 0.
+fn multi_value_to_lpa_margin(mv: MultiValue<PixelValue>, units: &UnitSizes) -> LengthPercentageAuto {
     match mv {
-        MultiValue::Auto => {
-            LengthPercentageAuto::auto() // Preserve auto for flexbox centering
-        }
-        MultiValue::Initial | MultiValue::Inherit => {
-            LengthPercentageAuto::length(0.0) // Margins' initial value is 0
-        }
-        MultiValue::Exact(pv) => {
-            pixel_value_to_pixels_fallback(&pv)
-                .map(LengthPercentageAuto::length)
-                .or_else(|| {
-                    percent_factor(&pv).map(LengthPercentageAuto::percent)
-                })
-                .unwrap_or_else(|| LengthPercentageAuto::length(0.0)) // Fallback to 0 for
-                                                                      // margins
-        }
+        MultiValue::Auto => LengthPercentageAuto::auto(),
+        MultiValue::Initial | MultiValue::Inherit => LengthPercentageAuto::length(0.0),
+        MultiValue::Exact(pv) => length_of(&pv, units).into(),
     }
 }
 
-/// `em` / `rem` resolved against the NODE's font sizes; every other unit as
-/// [`pixel_value_to_pixels_fallback`].
-///
-/// The fallback's `DEFAULT_FONT_SIZE`
-/// (16 px) is only right for a 16 px font: a widget label's `margin: 1em`
-/// at 11 px came out as 16 px top and bottom, which is the bug class "a
-/// relative unit resolved against a constant" — use this wherever the font
-/// size is known.
-fn pixel_value_to_pixels_ctx(pv: &PixelValue, em_size: f32, rem_size: f32) -> Option<f32> {
-    match pv.metric {
-        SizeMetric::Em => Some(capped_length_px(pv.number.get() * em_size, em_size)),
-        SizeMetric::Rem => Some(capped_length_px(pv.number.get() * rem_size, rem_size)),
-        _ => pixel_value_to_pixels_fallback(pv),
-    }
-}
-
-/// [`multi_value_to_lpa_margin`] with the node's font sizes for `em` / `rem`.
-fn multi_value_to_lpa_margin_ctx(
-    mv: MultiValue<PixelValue>,
-    em_size: f32,
-    rem_size: f32,
-) -> LengthPercentageAuto {
-    match mv {
-        MultiValue::Exact(pv) if matches!(pv.metric, SizeMetric::Em | SizeMetric::Rem) => {
-            pixel_value_to_pixels_ctx(&pv, em_size, rem_size).map_or_else(
-                || LengthPercentageAuto::length(0.0),
-                LengthPercentageAuto::length,
-            )
-        }
-        other => multi_value_to_lpa_margin(other),
-    }
-}
-
-/// [`multi_value_to_lp`] with the node's font sizes for `em` / `rem`.
-fn multi_value_to_lp_ctx(
-    mv: MultiValue<PixelValue>,
-    em_size: f32,
-    rem_size: f32,
-) -> LengthPercentage {
-    match mv {
-        MultiValue::Exact(pv) if matches!(pv.metric, SizeMetric::Em | SizeMetric::Rem) => {
-            pixel_value_to_pixels_ctx(&pv, em_size, rem_size)
-                .map_or(LengthPercentage::ZERO, LengthPercentage::length)
-        }
-        other => multi_value_to_lp(other),
-    }
-}
-
-// Helper function to convert MultiValue<PixelValue> to LengthPercentage
-fn multi_value_to_lp(mv: MultiValue<PixelValue>) -> LengthPercentage {
+/// A padding or a border: a keyword is 0.
+fn multi_value_to_lp(mv: MultiValue<PixelValue>, units: &UnitSizes) -> LengthPercentage {
     match mv {
         MultiValue::Auto | MultiValue::Initial | MultiValue::Inherit => LengthPercentage::ZERO,
-        MultiValue::Exact(pv) => pixel_value_to_pixels_fallback(&pv)
-            .map(LengthPercentage::length)
-            .or_else(|| percent_factor(&pv).map(LengthPercentage::percent))
-            .unwrap_or(LengthPercentage::ZERO),
+        MultiValue::Exact(pv) => length_of(&pv, units).into(),
     }
 }
 
-// Helper function to convert plain PixelValue to LengthPercentage
 /// Converts Azul's CSS overflow value to Taffy's Overflow enum.
 ///
 /// Taffy only has Visible, Clip, Hidden, Scroll (no Auto).
@@ -755,21 +600,6 @@ const fn azul_overflow_to_taffy(
         MultiValue::Exact(LayoutOverflow::Clip) => taffy::Overflow::Clip,
         _ => taffy::Overflow::Visible, // default
     }
-}
-
-fn pixel_to_lp(pv: PixelValue) -> LengthPercentage {
-    pixel_value_to_pixels_fallback(&pv)
-        .map(LengthPercentage::length)
-        .or_else(|| percent_factor(&pv).map(LengthPercentage::percent))
-        .unwrap_or(LengthPercentage::ZERO)
-}
-
-/// [`pixel_to_lp`] with the node's font sizes for `em` / `rem`.
-fn pixel_to_lp_ctx(pv: PixelValue, em_size: f32, rem_size: f32) -> LengthPercentage {
-    pixel_value_to_pixels_ctx(&pv, em_size, rem_size)
-        .map(LengthPercentage::length)
-        .or_else(|| percent_factor(&pv).map(LengthPercentage::percent))
-        .unwrap_or(LengthPercentage::ZERO)
 }
 
 /// Whether the main axis of `id`, as a flex item, is its width.
@@ -901,6 +731,7 @@ fn flex_basis_slow_path(
     node_data: &azul_core::dom::NodeData,
     id: &NodeId,
     node_state: &azul_core::styled_dom::StyledNodeState,
+    units: &UnitSizes,
     taffy_style: &mut Style,
 ) -> Dimension {
     cache
@@ -909,10 +740,7 @@ fn flex_basis_slow_path(
             if let CssProperty::FlexBasis(v) = p {
                 let basis = match v.get_property_or_default().unwrap_or_default() {
                     LayoutFlexBasis::Auto => Dimension::auto(),
-                    LayoutFlexBasis::Exact(pv) => pixel_value_to_pixels_fallback(&pv)
-                        .map(Dimension::length)
-                        .or_else(|| percent_factor(&pv).map(Dimension::percent))
-                        .unwrap_or_else(Dimension::auto),
+                    LayoutFlexBasis::Exact(pv) => length_of(&pv, units).into(),
                 };
                 definite_basis_takes_the_width(styled_dom, *id, basis, taffy_style);
                 Some(basis)
@@ -960,8 +788,8 @@ struct WidthOnlyRow {
 /// per node of the WHOLE document (and one per layout box) initialised and
 /// dropped with every bridge, and the style of every node a bridge reached
 /// converted again (`translate_style_to_taffy`, some 36 cascade getters per
-/// node). The styles are a function of the styled DOM alone, and a
-/// `LayoutContext` holds one styled DOM for its whole life: the pass keeps
+/// node). The styles are a function of the styled DOM and of the viewport, and
+/// a `LayoutContext` holds one of each for its whole life: the pass keeps
 /// them, sized by its first bridge.
 ///
 /// Reached through `&self` of a bridge (`self.ctx.pass_memo.taffy`), so a
@@ -975,10 +803,7 @@ pub struct TaffyPassMemo {
     /// with the styles that hold those pointers ([`Self::dom_styles`]):
     /// nothing is ever taken out of it.
     /// Uses `RefCell` because `get_core_container_style` takes `&self`.
-    // Box gives each CalcResolveContext a stable heap address for the `*const` handed to
-    // taffy `Dimension::calc()`; a plain Vec<T> would invalidate those pointers on realloc.
-    #[allow(clippy::vec_box)]
-    calc_storage: std::cell::RefCell<Vec<Box<CalcResolveContext>>>,
+    calc_storage: CalcStorage,
     /// Memoised `translate_style_to_taffy` results, indexed by DOM node id
     /// (`NodeId::index`). Taffy calls `get_core_container_style` many times
     /// per node during a single layout pass; each build is ~13
@@ -1288,8 +1113,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
 
     /// Cache-backed wrapper for `translate_style_to_taffy`: built on the
     /// first ask of the pass (`TaffyPassMemo::dom_styles`), lent after.
-    /// Indexed by DOM node (not tree index) because the result depends only
-    /// on the styled DOM, not on the transient layout tree.
+    /// Indexed by DOM node (not tree index) because the result does not
+    /// depend on the transient layout tree.
     fn translate_style_to_taffy_cached(&self, dom_id: Option<NodeId>) -> &Style {
         let Some(id) = dom_id else {
             return &self.default_style;
@@ -1320,6 +1145,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         let node_data = &styled_dom.node_data.as_ref()[id.index()];
         let node_state = &styled_dom.styled_nodes.as_container()[id].styled_node_state;
         let cache = &styled_dom.css_property_cache.ptr;
+        let units = UnitSizes::of(styled_dom, id, self.ctx.viewport_size);
+        let calc_storage = &self.ctx.pass_memo.taffy.calc_storage;
         let mut taffy_style = Style::default();
 
         // Box Sizing — CSS default is content-box, but Taffy defaults to border-box
@@ -1345,10 +1172,10 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         // with `top: 10px` moved 20 px.
         taffy_style.inset = if taffy_style.position == Position::Absolute {
             Rect {
-                left: multi_value_to_lpa(get_css_left(styled_dom, id, node_state)),
-                right: multi_value_to_lpa(get_css_right(styled_dom, id, node_state)),
-                top: multi_value_to_lpa(get_css_top(styled_dom, id, node_state)),
-                bottom: multi_value_to_lpa(get_css_bottom(styled_dom, id, node_state)),
+                left: multi_value_to_lpa(get_css_left(styled_dom, id, node_state), &units),
+                right: multi_value_to_lpa(get_css_right(styled_dom, id, node_state), &units),
+                top: multi_value_to_lpa(get_css_top(styled_dom, id, node_state), &units),
+                bottom: multi_value_to_lpa(get_css_bottom(styled_dom, id, node_state), &units),
             }
         } else {
             Rect {
@@ -1363,26 +1190,8 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         let width = get_css_width(self.ctx.styled_dom, id, node_state);
         let height = get_css_height(self.ctx.styled_dom, id, node_state);
 
-        // Resolve node-local font sizes for calc() em/rem resolution
-        let em_size = crate::solver3::getters::get_element_font_size(styled_dom, id, node_state);
-        let rem_size = {
-            let root_id = NodeId::new(0);
-            let root_state = &styled_dom.styled_nodes.as_container()[root_id].styled_node_state;
-            crate::solver3::getters::get_element_font_size(styled_dom, root_id, root_state)
-        };
-
-        let taffy_width = from_layout_width(
-            width.unwrap_or_default(),
-            &self.ctx.pass_memo.taffy.calc_storage,
-            em_size,
-            rem_size,
-        );
-        let taffy_height = from_layout_height(
-            height.unwrap_or_default(),
-            &self.ctx.pass_memo.taffy.calc_storage,
-            em_size,
-            rem_size,
-        );
+        let taffy_width = from_layout_width(width.unwrap_or_default(), calc_storage, &units);
+        let taffy_height = from_layout_height(height.unwrap_or_default(), calc_storage, &units);
 
         taffy_style.size = Size {
             width: taffy_width,
@@ -1430,11 +1239,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         // their content size. We must map Auto to Dimension::Auto, NOT to 0px.
         let min_width_css = get_css_min_width(styled_dom, id, node_state);
         let min_height_css = get_css_min_height(styled_dom, id, node_state);
-        let calc_storage = &self.ctx.pass_memo.taffy.calc_storage;
-        let limit = |pv: PixelValue| {
-            large_percent(&pv, calc_storage, em_size, rem_size)
-                .unwrap_or_else(|| pixel_to_lp_ctx(pv, em_size, rem_size).into())
-        };
+        let limit = |pv: PixelValue| dimension_of(&pv, calc_storage, &units);
 
         taffy_style.min_size = Size {
             width: match min_width_css {
@@ -1470,37 +1275,18 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         let margin_top_css = get_css_margin_top(styled_dom, id, node_state);
         let margin_bottom_css = get_css_margin_bottom(styled_dom, id, node_state);
 
-        // `em`/`rem` against THIS node's font size (the UA `<p>` margin is
-        // `1em`; resolving it against the 16 px constant gave an 11 px label
-        // 16 px margins).
         taffy_style.margin = Rect {
-            left: multi_value_to_lpa_margin_ctx(margin_left_css, em_size, rem_size),
-            right: multi_value_to_lpa_margin_ctx(margin_right_css, em_size, rem_size),
-            top: multi_value_to_lpa_margin_ctx(margin_top_css, em_size, rem_size),
-            bottom: multi_value_to_lpa_margin_ctx(margin_bottom_css, em_size, rem_size),
+            left: multi_value_to_lpa_margin(margin_left_css, &units),
+            right: multi_value_to_lpa_margin(margin_right_css, &units),
+            top: multi_value_to_lpa_margin(margin_top_css, &units),
+            bottom: multi_value_to_lpa_margin(margin_bottom_css, &units),
         };
 
         taffy_style.padding = Rect {
-            left: multi_value_to_lp_ctx(
-                get_css_padding_left(styled_dom, id, node_state),
-                em_size,
-                rem_size,
-            ),
-            right: multi_value_to_lp_ctx(
-                get_css_padding_right(styled_dom, id, node_state),
-                em_size,
-                rem_size,
-            ),
-            top: multi_value_to_lp_ctx(
-                get_css_padding_top(styled_dom, id, node_state),
-                em_size,
-                rem_size,
-            ),
-            bottom: multi_value_to_lp_ctx(
-                get_css_padding_bottom(styled_dom, id, node_state),
-                em_size,
-                rem_size,
-            ),
+            left: multi_value_to_lp(get_css_padding_left(styled_dom, id, node_state), &units),
+            right: multi_value_to_lp(get_css_padding_right(styled_dom, id, node_state), &units),
+            top: multi_value_to_lp(get_css_padding_top(styled_dom, id, node_state), &units),
+            bottom: multi_value_to_lp(get_css_padding_bottom(styled_dom, id, node_state), &units),
         };
 
         // The USED widths (`getters::used_border_width` via `get_border_info`):
@@ -1511,7 +1297,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         let used_border = crate::solver3::getters::get_border_info(styled_dom, id, node_state);
         let used = |w: Option<PixelValue>| w.map_or(MultiValue::Auto, MultiValue::Exact);
         taffy_style.border = Rect {
-            left: multi_value_to_lp_ctx(
+            left: multi_value_to_lp(
                 used(
                     used_border
                         .widths
@@ -1519,10 +1305,9 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         .and_then(CssPropertyValue::get_property_owned)
                         .map(|w| w.inner),
                 ),
-                em_size,
-                rem_size,
+                &units,
             ),
-            right: multi_value_to_lp_ctx(
+            right: multi_value_to_lp(
                 used(
                     used_border
                         .widths
@@ -1530,10 +1315,9 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         .and_then(CssPropertyValue::get_property_owned)
                         .map(|w| w.inner),
                 ),
-                em_size,
-                rem_size,
+                &units,
             ),
-            top: multi_value_to_lp_ctx(
+            top: multi_value_to_lp(
                 used(
                     used_border
                         .widths
@@ -1541,10 +1325,9 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         .and_then(CssPropertyValue::get_property_owned)
                         .map(|w| w.inner),
                 ),
-                em_size,
-                rem_size,
+                &units,
             ),
-            bottom: multi_value_to_lp_ctx(
+            bottom: multi_value_to_lp(
                 used(
                     used_border
                         .widths
@@ -1552,8 +1335,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         .and_then(CssPropertyValue::get_property_owned)
                         .map(|w| w.inner),
                 ),
-                em_size,
-                rem_size,
+                &units,
             ),
         };
 
@@ -1572,9 +1354,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 Some(CssProperty::Gap(v)) => v.get_property().map(|g| g.inner),
                 _ => None,
             });
-            gap.map_or(LengthPercentage::ZERO, |pv| {
-                pixel_to_lp_ctx(pv, em_size, rem_size)
-            })
+            gap.map_or(LengthPercentage::ZERO, |pv| length_of(&pv, &units).into())
         };
         taffy_style.gap = cache.compact_cache.as_ref().map_or_else(
             || Size {
@@ -1587,8 +1367,10 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 let decode = |raw: azul_css::compact_cache::PxSlot,
                               longhand: CssPropertyType|
                  -> LengthPercentage {
-                    azul_css::compact_cache::decode_px_slot(raw)
-                        .map_or_else(|| gap_from_cascade(longhand), LengthPercentage::length)
+                    azul_css::compact_cache::decode_px_slot(raw).map_or_else(
+                        || gap_from_cascade(longhand),
+                        |px| LengthPercentage::length(units.zoomed(SizeMetric::Px, px)),
+                    )
                 };
                 Size {
                     width: decode(col, CssPropertyType::ColumnGap),
@@ -1600,24 +1382,10 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         // Skip grid properties when not in a grid context.
         // Grid container props: only if this node has display:grid.
         // Grid item props: only if parent has display:grid.
-        let (self_is_grid, parent_is_grid) =
-            cache.compact_cache.as_ref().map_or((false, false), |cc| {
-                #[allow(clippy::wildcard_imports)]
-                // widget/render module pulls in the css property/value types it builds with
-                use azul_css::compact_cache::*;
-                let self_t1 = cc.tier1_enums[id.index()];
-                let self_display = ((self_t1 >> DISPLAY_SHIFT) & DISPLAY_MASK) as u8;
-                let grid_val = layout_display_to_u8(LayoutDisplay::Grid);
-                let self_grid = self_display == grid_val;
-
-                let parent_idx = styled_dom.node_hierarchy.as_ref()[id.index()]
-                    .parent_id()
-                    .map_or(0, |p| p.index());
-                let parent_t1 = cc.tier1_enums[parent_idx];
-                let parent_display = ((parent_t1 >> DISPLAY_SHIFT) & DISPLAY_MASK) as u8;
-                let parent_grid = parent_display == grid_val;
-                (self_grid, parent_grid)
-            });
+        let self_is_grid = taffy_style.display == Display::Grid;
+        let parent_is_grid = styled_dom.node_hierarchy.as_ref()[id.index()].parent_id().is_some_and(|parent| {
+            matches!(get_display_type(styled_dom, parent), LayoutDisplay::Grid | LayoutDisplay::InlineGrid)
+        });
 
         if self_is_grid {
             taffy_style.grid_template_rows = cache
@@ -1634,7 +1402,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_template_rows_to_taffy);
+                .map_or_default(|tracks| grid_template_rows_to_taffy(tracks, &units));
 
             // Grid template columns - convert GridTemplate to Vec<GridTemplateComponent>
             taffy_style.grid_template_columns = cache
@@ -1651,7 +1419,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_template_columns_to_taffy);
+                .map_or_default(|tracks| grid_template_columns_to_taffy(tracks, &units));
 
             // Grid template areas - convert GridTemplateAreas to
             // Vec<taffy::GridTemplateArea<String>>
@@ -1693,7 +1461,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_auto_rows_to_taffy);
+                .map_or_default(|tracks| grid_auto_rows_to_taffy(tracks, &units));
 
             taffy_style.grid_auto_columns = cache
                 .get_property(
@@ -1709,7 +1477,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         None
                     }
                 })
-                .map_or_default(grid_auto_columns_to_taffy);
+                .map_or_default(|tracks| grid_auto_columns_to_taffy(tracks, &units));
 
             taffy_style.grid_auto_flow = cache.compact_cache.as_ref().map_or_else(
                 || {
@@ -1964,12 +1732,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                         | azul_css::compact_cache::U32_INHERIT => None,
                         _ => {
                             if let Some(pv) = azul_css::compact_cache::decode_pixel_value_u32(raw) {
-                                let basis = pixel_value_to_pixels_fallback(&pv)
-                                    .map(Dimension::length)
-                                    .or_else(|| {
-                                        percent_factor(&pv).map(Dimension::percent)
-                                    })
-                                    .unwrap_or_else(Dimension::auto);
+                                let basis = length_of(&pv, &units).into();
                                 definite_basis_takes_the_width(styled_dom, id, basis, &mut taffy_style);
                                 Some(basis)
                             } else {
@@ -1982,7 +1745,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
                 None
             };
             compact.unwrap_or_else(|| {
-                flex_basis_slow_path(styled_dom, cache, node_data, &id, node_state, &mut taffy_style)
+                flex_basis_slow_path(styled_dom, cache, node_data, &id, node_state, &units, &mut taffy_style)
             })
         };
         taffy_style.align_self = cache.compact_cache.as_ref().map_or_else(
@@ -2056,13 +1819,6 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         };
         // CSS spec: default align-content is "normal". Taffy handles
         // this internally when align_content is None.
-
-        // `zoom`: the lengths above are the author's; the box and its subtree are laid out at
-        // `zoom` times them ([`zoom_taffy_style`]).
-        let zoom = get_effective_zoom(styled_dom, id);
-        if (zoom - 1.0).abs() > f32::EPSILON {
-            zoom_taffy_style(&mut taffy_style, zoom);
-        }
 
         taffy_style
     }
@@ -2232,7 +1988,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
 
     /// Whether the min-content `calculate_intrinsic_sizes` stored for `node_idx` is the box's own `width` and not its content's: that is
     /// the css-sizing contribution of a box with a definite preferred size, which it stores for a length that needs no containing block
-    /// (`px`, `em`, ... not `%` or a viewport unit) and not for a table cell. Read from the CSS, not from the taffy style: a flex item
+    /// (not `%`) and not for a table cell. Read from the CSS, not from the taffy style: a flex item
     /// with a `flex-basis` has the `width` of that style cleared (`definite_basis_takes_the_width`), and its stored min-content is
     /// still its width.
     fn stored_min_content_is_the_own_width(&self, node_idx: usize) -> bool {
@@ -2248,14 +2004,7 @@ impl<'a, 'b, T: ParsedFontTrait> TaffyBridge<'a, 'b, T> {
         };
         let state = &self.ctx.styled_dom.styled_nodes.as_container()[dom_id].styled_node_state;
         match get_css_width(self.ctx.styled_dom, dom_id, state) {
-            MultiValue::Exact(LayoutWidth::Px(px)) => !matches!(
-                px.metric,
-                SizeMetric::Percent
-                    | SizeMetric::Vw
-                    | SizeMetric::Vh
-                    | SizeMetric::Vmin
-                    | SizeMetric::Vmax
-            ),
+            MultiValue::Exact(LayoutWidth::Px(px)) => px.metric != SizeMetric::Percent,
             _ => false,
         }
     }
@@ -4795,81 +4544,33 @@ impl<T: ParsedFontTrait> LayoutGridContainer for TaffyBridge<'_, '_, T> {
 
 // --- Conversion Functions ---
 
-#[allow(clippy::match_same_arms)]
-// enum/value mapping/dispatch table: one arm per input variant (or cross-type bindings that can't
-// merge)
-#[allow(clippy::vec_box)] // calc_storage Box gives stable addresses for taffy calc() pointers
-fn from_layout_width(
-    val: LayoutWidth,
-    calc_storage: &std::cell::RefCell<Vec<Box<CalcResolveContext>>>,
-    em_size: f32,
-    rem_size: f32,
-) -> Dimension {
+fn from_layout_width(val: LayoutWidth, calc_storage: &CalcStorage, units: &UnitSizes) -> Dimension {
     match val {
-        LayoutWidth::Auto => Dimension::auto(),
-        LayoutWidth::Px(px) => pixel_value_to_pixels_ctx(&px, em_size, rem_size).map_or_else(
-            || {
-                large_percent(&px, calc_storage, em_size, rem_size)
-                    .or_else(|| percent_factor(&px).map(Dimension::percent))
-                    .unwrap_or_else(Dimension::auto)
-            },
-            Dimension::length,
-        ),
-        LayoutWidth::MinContent | LayoutWidth::MaxContent | LayoutWidth::FitContent(_) => {
+        LayoutWidth::Px(px) => dimension_of(&px, calc_storage, units),
+        LayoutWidth::Calc(items) => store_calc_and_make_dimension(items, calc_storage, units),
+        LayoutWidth::Auto | LayoutWidth::MinContent | LayoutWidth::MaxContent | LayoutWidth::FitContent(_) => {
             Dimension::auto()
-        }
-        LayoutWidth::Calc(items) => {
-            store_calc_and_make_dimension(items, calc_storage, em_size, rem_size)
         }
     }
 }
 
-#[allow(clippy::match_same_arms)]
-// enum/value mapping/dispatch table: one arm per input variant (or cross-type bindings that can't
-// merge)
-#[allow(clippy::vec_box)] // calc_storage Box gives stable addresses for taffy calc() pointers
-fn from_layout_height(
-    val: LayoutHeight,
-    calc_storage: &std::cell::RefCell<Vec<Box<CalcResolveContext>>>,
-    em_size: f32,
-    rem_size: f32,
-) -> Dimension {
+fn from_layout_height(val: LayoutHeight, calc_storage: &CalcStorage, units: &UnitSizes) -> Dimension {
     match val {
-        LayoutHeight::Auto => Dimension::auto(),
-        LayoutHeight::Px(px) => pixel_value_to_pixels_ctx(&px, em_size, rem_size).map_or_else(
-            || {
-                large_percent(&px, calc_storage, em_size, rem_size)
-                    .or_else(|| percent_factor(&px).map(Dimension::percent))
-                    .unwrap_or_else(Dimension::auto)
-            },
-            Dimension::length,
-        ),
-        LayoutHeight::MinContent | LayoutHeight::MaxContent | LayoutHeight::FitContent(_) => {
+        LayoutHeight::Px(px) => dimension_of(&px, calc_storage, units),
+        LayoutHeight::Calc(items) => store_calc_and_make_dimension(items, calc_storage, units),
+        LayoutHeight::Auto | LayoutHeight::MinContent | LayoutHeight::MaxContent | LayoutHeight::FitContent(_) => {
             Dimension::auto()
-        }
-        LayoutHeight::Calc(items) => {
-            store_calc_and_make_dimension(items, calc_storage, em_size, rem_size)
         }
     }
 }
 
-/// Stores the calc AST + font-size context in heap-pinned storage and returns
+/// Stores the calc AST with the units of its node in heap-pinned storage and returns
 /// a `Dimension::calc(ptr)` with a stable pointer to the `CalcResolveContext`.
 ///
 /// The `Box` ensures the address doesn't move when the outer `Vec` reallocates.
 /// The `RefCell<Vec<…>>` keeps all boxes alive for the layout pass duration.
-#[allow(clippy::vec_box)] // calc_storage Box gives stable addresses for taffy calc() pointers
-fn store_calc_and_make_dimension(
-    items: CalcAstItemVec,
-    storage: &std::cell::RefCell<Vec<Box<CalcResolveContext>>>,
-    em_size: f32,
-    rem_size: f32,
-) -> Dimension {
-    let boxed = Box::new(CalcResolveContext {
-        items,
-        em_size,
-        rem_size,
-    });
+fn store_calc_and_make_dimension(items: CalcAstItemVec, storage: &CalcStorage, units: &UnitSizes) -> Dimension {
+    let boxed = Box::new(CalcResolveContext { items, units: *units });
     let ptr: *const CalcResolveContext = &raw const *boxed;
     storage.borrow_mut().push(boxed);
     // SAFETY: Box gives ≥8-byte-aligned heap pointer; taffy masks low 3 bits.
@@ -4927,25 +4628,15 @@ mod autotest_generated {
         }
     }
 
-    /// The absolute metrics `pixel_value_to_pixels_fallback` can resolve.
-    const ABSOLUTE_METRICS: [SizeMetric; 7] = [
-        SizeMetric::Px,
-        SizeMetric::Pt,
-        SizeMetric::In,
-        SizeMetric::Cm,
-        SizeMetric::Mm,
-        SizeMetric::Em,
-        SizeMetric::Rem,
-    ];
+    const VIEWPORT_METRICS: [SizeMetric; 4] = [SizeMetric::Vw, SizeMetric::Vh, SizeMetric::Vmin, SizeMetric::Vmax];
 
-    /// The metrics that need a resolution context this function does not have.
-    const CONTEXTUAL_METRICS: [SizeMetric; 5] = [
-        SizeMetric::Percent,
-        SizeMetric::Vw,
-        SizeMetric::Vh,
-        SizeMetric::Vmin,
-        SizeMetric::Vmax,
-    ];
+    /// A node with fonts of `em` and `rem` px in a window of 1,000 by 500 px.
+    const fn units(em: f32, rem: f32) -> UnitSizes {
+        UnitSizes { em, rem, viewport: LogicalSize { width: 1_000.0, height: 500.0 }, zoom: 1.0, root_zoom: 1.0 }
+    }
+
+    /// Fonts of 16 px.
+    const UNITS: UnitSizes = units(16.0, 16.0);
 
     fn approx(actual: f32, expected: f32) {
         assert!(
@@ -4955,104 +4646,55 @@ mod autotest_generated {
     }
 
     // ==================================================================
-    // pixel_value_to_pixels_fallback — numeric
+    // length_of
     // ==================================================================
 
     #[test]
-    fn pixel_value_to_pixels_fallback_is_zero_at_zero_for_every_absolute_metric() {
-        for m in ABSOLUTE_METRICS {
-            assert_eq!(
-                pixel_value_to_pixels_fallback(&PixelValue::from_metric(m, 0.0)),
-                Some(0.0),
-                "{m:?}"
-            );
+    fn a_length_is_px_in_every_unit_and_a_percentage_is_a_share() {
+        for (metric, number, px) in [
+            (SizeMetric::Px, 10.5, 10.5),
+            (SizeMetric::Pt, 72.0, 96.0),
+            (SizeMetric::In, 1.0, 96.0),
+            (SizeMetric::Cm, 2.54, 96.0),
+            (SizeMetric::Mm, -25.4, -96.0),
+            (SizeMetric::Em, 2.0, 22.0),
+            (SizeMetric::Rem, 2.0, 40.0),
+            (SizeMetric::Vw, 10.0, 100.0),
+            (SizeMetric::Vh, 10.0, 50.0),
+            (SizeMetric::Vmin, 10.0, 50.0),
+            (SizeMetric::Vmax, 10.0, 100.0),
+        ] {
+            match length_of(&PixelValue::from_metric(metric, number), &units(11.0, 20.0)) {
+                Length::Px(got) => approx(got, px),
+                Length::Share(factor) => panic!("{metric:?} is a share: {factor}"),
+            }
         }
+        assert_eq!(length_of(&PixelValue::percent(50.0), &UNITS), Length::Share(0.5));
+        assert_eq!(length_of(&PixelValue::percent(1e20), &UNITS), Length::Share(MAX_PERCENT_FACTOR));
     }
 
+    /// Under a `zoom` the lengths are scaled where they are resolved, each once: an `em` follows its font size, which carries
+    /// the zoom already, and the window is as wide as it is.
     #[test]
-    fn pixel_value_to_pixels_fallback_converts_each_absolute_unit_to_css_px() {
-        assert_eq!(
-            pixel_value_to_pixels_fallback(&PixelValue::px(10.5)),
-            Some(10.5)
-        );
-        assert_eq!(
-            pixel_value_to_pixels_fallback(&PixelValue::inch(1.0)),
-            Some(96.0)
-        );
-        assert_eq!(
-            pixel_value_to_pixels_fallback(&PixelValue::em(2.0)),
-            Some(2.0 * DEFAULT_FONT_SIZE)
-        );
-        assert_eq!(
-            pixel_value_to_pixels_fallback(&PixelValue::rem(2.0)),
-            Some(2.0 * DEFAULT_FONT_SIZE)
-        );
-        approx(
-            pixel_value_to_pixels_fallback(&PixelValue::pt(72.0)).unwrap(),
-            96.0,
-        );
-        approx(
-            pixel_value_to_pixels_fallback(&PixelValue::cm(2.54)).unwrap(),
-            96.0,
-        );
-        approx(
-            pixel_value_to_pixels_fallback(&PixelValue::mm(25.4)).unwrap(),
-            96.0,
-        );
-        // PT_TO_PX is the documented factor — 1pt = 96/72 px.
-        approx(
-            pixel_value_to_pixels_fallback(&PixelValue::pt(1.0)).unwrap(),
-            PT_TO_PX,
-        );
-    }
-
-    #[test]
-    fn pixel_value_to_pixels_fallback_keeps_the_sign_of_negative_lengths() {
-        for m in ABSOLUTE_METRICS {
-            let out = pixel_value_to_pixels_fallback(&PixelValue::from_metric(m, -4.0))
-                .expect("absolute metric resolves");
-            assert!(out < 0.0, "{m:?} produced {out} for -4");
+    fn a_length_is_zoomed_once() {
+        let zoomed = UnitSizes { zoom: 2.0, ..units(32.0, 16.0) };
+        for (metric, px) in
+            [(SizeMetric::Px, 20.0), (SizeMetric::Em, 320.0), (SizeMetric::Rem, 320.0), (SizeMetric::Vw, 100.0)]
+        {
+            assert_eq!(length_of(&PixelValue::from_metric(metric, 10.0), &zoomed), Length::Px(px), "{metric:?}");
         }
+        assert_eq!(length_of(&PixelValue::percent(50.0), &zoomed), Length::Share(0.5));
     }
 
+    /// `FloatValue` stores a number as an integer: a NaN is 0 there and an infinity a very large number.
     #[test]
-    fn pixel_value_to_pixels_fallback_returns_none_for_context_dependent_metrics() {
-        for m in CONTEXTUAL_METRICS {
-            assert_eq!(
-                pixel_value_to_pixels_fallback(&PixelValue::from_metric(m, 50.0)),
-                None,
-                "{m:?} must not be resolved without a containing block / viewport"
-            );
-        }
-    }
-
-    #[test]
-    fn pixel_value_to_pixels_fallback_sanitises_nan_and_infinite_inputs() {
-        // `FloatValue` stores `f32 * 1000` in an `isize` via an `as` cast, which
-        // saturates: NaN → 0, ±inf → isize::MIN/MAX. So no NaN and no infinity can
-        // reach the layout through a PixelValue, whatever the caller passes in.
-        assert_eq!(
-            pixel_value_to_pixels_fallback(&PixelValue::px(f32::NAN)),
-            Some(0.0),
-            "NaN must be flattened to 0, not propagated"
-        );
-
-        let pos =
-            pixel_value_to_pixels_fallback(&PixelValue::px(f32::INFINITY)).expect("px resolves");
-        assert!(pos.is_finite() && pos > 0.0, "+inf px became {pos}");
-
-        let neg = pixel_value_to_pixels_fallback(&PixelValue::px(f32::NEG_INFINITY))
-            .expect("px resolves");
-        assert!(neg.is_finite() && neg < 0.0, "-inf px became {neg}");
-    }
-
-    #[test]
-    fn pixel_value_to_pixels_fallback_stays_finite_at_the_f32_extremes() {
-        for v in [f32::MAX, f32::MIN, f32::MIN_POSITIVE, -f32::MIN_POSITIVE] {
-            for m in ABSOLUTE_METRICS {
-                let out = pixel_value_to_pixels_fallback(&PixelValue::from_metric(m, v))
-                    .expect("absolute metric resolves");
-                assert!(out.is_finite(), "{m:?} at {v} overflowed to {out}");
+    fn a_length_is_finite_whatever_was_written() {
+        assert_eq!(length_of(&PixelValue::px(f32::NAN), &UNITS), Length::Px(0.0));
+        for number in [f32::MAX, f32::MIN, f32::INFINITY, f32::NEG_INFINITY] {
+            for metric in [SizeMetric::Px, SizeMetric::Em, SizeMetric::Vw, SizeMetric::Percent] {
+                let (Length::Px(got) | Length::Share(got)) =
+                    length_of(&PixelValue::from_metric(metric, number), &UNITS);
+                assert!(got.is_finite(), "{number} {metric:?} is {got}");
             }
         }
     }
@@ -5074,14 +4716,14 @@ mod autotest_generated {
     #[test]
     fn translate_track_maps_the_intrinsic_keywords() {
         assert_eq!(
-            translate_track(&GridTrackSizing::MinContent),
+            translate_track(&GridTrackSizing::MinContent, &UNITS),
             minmax(
                 MinTrackSizingFunction::min_content(),
                 MaxTrackSizingFunction::min_content()
             )
         );
         assert_eq!(
-            translate_track(&GridTrackSizing::MaxContent),
+            translate_track(&GridTrackSizing::MaxContent, &UNITS),
             minmax(
                 MinTrackSizingFunction::max_content(),
                 MaxTrackSizingFunction::max_content()
@@ -5089,7 +4731,7 @@ mod autotest_generated {
         );
         // `auto` is minmax(min-content, max-content) per CSS Grid §7.2.
         assert_eq!(
-            translate_track(&GridTrackSizing::Auto),
+            translate_track(&GridTrackSizing::Auto, &UNITS),
             minmax(
                 MinTrackSizingFunction::min_content(),
                 MaxTrackSizingFunction::max_content()
@@ -5100,72 +4742,66 @@ mod autotest_generated {
     #[test]
     fn translate_track_resolves_fixed_tracks_through_the_absolute_unit_table() {
         assert_eq!(
-            translate_track(&GridTrackSizing::Fixed(PixelValue::px(120.0))),
+            translate_track(&GridTrackSizing::Fixed(PixelValue::px(120.0)), &UNITS),
             minmax(
                 MinTrackSizingFunction::length(120.0),
                 MaxTrackSizingFunction::length(120.0)
             )
         );
         assert_eq!(
-            translate_track(&GridTrackSizing::Fixed(PixelValue::em(2.0))),
+            translate_track(&GridTrackSizing::Fixed(PixelValue::em(2.0)), &UNITS),
             minmax(
                 MinTrackSizingFunction::length(32.0),
                 MaxTrackSizingFunction::length(32.0)
             )
         );
         assert_eq!(
-            translate_track(&GridTrackSizing::FitContent(PixelValue::px(50.0))),
+            translate_track(&GridTrackSizing::FitContent(PixelValue::px(50.0)), &UNITS),
             minmax(
-                MinTrackSizingFunction::length(50.0),
-                MaxTrackSizingFunction::max_content()
+                MinTrackSizingFunction::auto(),
+                MaxTrackSizingFunction::fit_content_px(50.0)
             )
         );
     }
 
+    /// A track in a unit of the window, and one in percent: taffy resolves the share against the grid.
     #[test]
-    fn translate_track_collapses_unresolvable_track_units_to_zero_px() {
-        // % / vw / vh cannot be expressed as a taffy track sizing fn here, and the
-        // `.unwrap_or(0.0)` inside translate_track turns them into a 0px track
-        // rather than dropping the track. Locking the (lossy) behaviour in.
-        for m in CONTEXTUAL_METRICS {
-            let pv = PixelValue::from_metric(m, 50.0);
+    fn a_track_can_be_a_part_of_the_window_or_of_the_grid() {
+        for (metric, px) in VIEWPORT_METRICS.into_iter().zip([100.0, 50.0, 50.0, 100.0]) {
             assert_eq!(
-                translate_track(&GridTrackSizing::Fixed(pv)),
-                minmax(
-                    MinTrackSizingFunction::length(0.0),
-                    MaxTrackSizingFunction::length(0.0)
-                ),
-                "{m:?}"
-            );
-            assert_eq!(
-                translate_track(&GridTrackSizing::FitContent(pv)),
-                minmax(
-                    MinTrackSizingFunction::length(0.0),
-                    MaxTrackSizingFunction::max_content()
-                ),
-                "{m:?}"
+                translate_track(&GridTrackSizing::Fixed(PixelValue::from_metric(metric, 10.0)), &UNITS),
+                minmax(MinTrackSizingFunction::length(px), MaxTrackSizingFunction::length(px)),
+                "{metric:?}"
             );
         }
+        assert_eq!(
+            translate_track(&GridTrackSizing::Fixed(PixelValue::percent(50.0)), &UNITS),
+            minmax(MinTrackSizingFunction::percent(0.5), MaxTrackSizingFunction::percent(0.5))
+        );
+        assert_eq!(
+            translate_track(&GridTrackSizing::FitContent(PixelValue::percent(50.0)), &UNITS),
+            minmax(MinTrackSizingFunction::auto(), MaxTrackSizingFunction::fit_content_percent(0.5))
+        );
     }
 
     #[test]
     fn translate_track_divides_fr_by_the_hundredfold_scaling_factor() {
         assert_eq!(
-            translate_track(&GridTrackSizing::Fr(100)),
+            translate_track(&GridTrackSizing::Fr(100), &UNITS),
             minmax(
                 MinTrackSizingFunction::auto(),
                 MaxTrackSizingFunction::fr(1.0)
             )
         );
         assert_eq!(
-            translate_track(&GridTrackSizing::Fr(50)),
+            translate_track(&GridTrackSizing::Fr(50), &UNITS),
             minmax(
                 MinTrackSizingFunction::auto(),
                 MaxTrackSizingFunction::fr(0.5)
             )
         );
         assert_eq!(
-            translate_track(&GridTrackSizing::Fr(0)),
+            translate_track(&GridTrackSizing::Fr(0), &UNITS),
             minmax(
                 MinTrackSizingFunction::auto(),
                 MaxTrackSizingFunction::fr(0.0)
@@ -5176,7 +4812,7 @@ mod autotest_generated {
     #[test]
     fn translate_track_does_not_overflow_at_the_fr_integer_bounds() {
         for fr in [i32::MIN, i32::MIN + 1, -100, i32::MAX, i32::MAX - 1] {
-            let t = translate_track(&GridTrackSizing::Fr(fr));
+            let t = translate_track(&GridTrackSizing::Fr(fr), &UNITS);
             let v = t.max.into_raw().value();
             assert!(v.is_finite(), "Fr({fr}) produced a non-finite fr: {v}");
             assert_eq!(v, fr as f32 / 100.0, "Fr({fr})");
@@ -5190,7 +4826,7 @@ mod autotest_generated {
             GridTrackSizing::Fr(200),
         ));
         assert_eq!(
-            translate_track(&t),
+            translate_track(&t, &UNITS),
             minmax(
                 MinTrackSizingFunction::length(10.0),
                 MaxTrackSizingFunction::fr(2.0)
@@ -5204,7 +4840,7 @@ mod autotest_generated {
             GridTrackSizing::MinContent,
         ));
         assert_eq!(
-            translate_track(&t),
+            translate_track(&t, &UNITS),
             minmax(
                 MinTrackSizingFunction::max_content(),
                 MaxTrackSizingFunction::min_content()
@@ -5220,7 +4856,7 @@ mod autotest_generated {
             t = GridTrackSizing::MinMax(GridMinMax::new(t, GridTrackSizing::MaxContent));
         }
         assert_eq!(
-            translate_track(&t),
+            translate_track(&t, &UNITS),
             minmax(
                 MinTrackSizingFunction::length(7.0),
                 MaxTrackSizingFunction::max_content()
@@ -5240,7 +4876,7 @@ mod autotest_generated {
             t = GridTrackSizing::MinMax(GridMinMax::new(t.clone(), t));
         }
         assert_eq!(
-            translate_track(&t),
+            translate_track(&t, &UNITS),
             minmax(
                 MinTrackSizingFunction::length(3.0),
                 MaxTrackSizingFunction::length(3.0)
@@ -5262,11 +4898,11 @@ mod autotest_generated {
             CssPropertyValue::Auto,
             CssPropertyValue::Initial,
         ] {
-            assert!(grid_template_rows_to_taffy(v.clone()).is_empty(), "{v:?}");
-            assert!(grid_template_columns_to_taffy(v).is_empty());
+            assert!(grid_template_rows_to_taffy(v.clone(), &UNITS).is_empty(), "{v:?}");
+            assert!(grid_template_columns_to_taffy(v, &UNITS).is_empty());
         }
         assert!(
-            grid_template_rows_to_taffy(CssPropertyValue::Exact(template(Vec::new()))).is_empty()
+            grid_template_rows_to_taffy(CssPropertyValue::Exact(template(Vec::new())), &UNITS).is_empty()
         );
     }
 
@@ -5280,8 +4916,8 @@ mod autotest_generated {
             CssPropertyValue::Auto,
             CssPropertyValue::Initial,
         ] {
-            assert!(grid_auto_rows_to_taffy(v.clone()).is_empty(), "{v:?}");
-            assert!(grid_auto_columns_to_taffy(v).is_empty());
+            assert!(grid_auto_rows_to_taffy(v.clone(), &UNITS).is_empty(), "{v:?}");
+            assert!(grid_auto_columns_to_taffy(v, &UNITS).is_empty());
         }
     }
 
@@ -5292,8 +4928,8 @@ mod autotest_generated {
             GridTrackSizing::Fixed(PixelValue::px(20.0)),
             GridTrackSizing::Auto,
         ]);
-        let rows = grid_template_rows_to_taffy(CssPropertyValue::Exact(t.clone()));
-        let cols = grid_template_columns_to_taffy(CssPropertyValue::Exact(t));
+        let rows = grid_template_rows_to_taffy(CssPropertyValue::Exact(t.clone()), &UNITS);
+        let cols = grid_template_columns_to_taffy(CssPropertyValue::Exact(t), &UNITS);
 
         assert_eq!(rows.len(), 3);
         assert_eq!(rows, cols, "rows and columns share one translation path");
@@ -5331,22 +4967,20 @@ mod autotest_generated {
                 GridTrackSizing::MaxContent,
             )),
         ];
-        let rows = grid_auto_rows_to_taffy(CssPropertyValue::Exact(auto_tracks(tracks.clone())));
-        let cols = grid_auto_columns_to_taffy(CssPropertyValue::Exact(auto_tracks(tracks.clone())));
+        let rows = grid_auto_rows_to_taffy(CssPropertyValue::Exact(auto_tracks(tracks.clone())), &UNITS);
+        let cols = grid_auto_columns_to_taffy(CssPropertyValue::Exact(auto_tracks(tracks.clone())), &UNITS);
 
         assert_eq!(rows.len(), tracks.len());
-        // grid_auto_rows_to_taffy rebuilds the MinMax by calling translate_track
-        // twice; it must land on exactly the same value as the single-call path.
         assert_eq!(rows, cols);
         for (i, track) in tracks.iter().enumerate() {
-            assert_eq!(rows[i], translate_track(track), "track #{i}");
+            assert_eq!(rows[i], translate_track(track, &UNITS), "track #{i}");
         }
     }
 
     #[test]
     fn grid_templates_handle_a_very_long_track_list() {
         let tracks: Vec<GridTrackSizing> = (0..2048).map(GridTrackSizing::Fr).collect();
-        let out = grid_template_columns_to_taffy(CssPropertyValue::Exact(template(tracks)));
+        let out = grid_template_columns_to_taffy(CssPropertyValue::Exact(template(tracks)), &UNITS);
         assert_eq!(out.len(), 2048);
         assert_eq!(
             out[2047],
@@ -5970,29 +5604,28 @@ mod autotest_generated {
     #[test]
     fn css_width_and_height_to_px_only_resolve_absolute_px_lengths() {
         assert_eq!(
-            css_width_to_px(&LayoutWidth::Px(PixelValue::px(120.0))),
+            css_width_to_px(&LayoutWidth::Px(PixelValue::px(120.0)), &UNITS),
             Some(120.0)
         );
         assert_eq!(
-            css_height_to_px(&LayoutHeight::Px(PixelValue::px(120.0))),
+            css_height_to_px(&LayoutHeight::Px(PixelValue::px(120.0)), &UNITS),
             Some(120.0)
         );
-        // em/rem go through the 16px fallback rather than returning None.
         assert_eq!(
-            css_width_to_px(&LayoutWidth::Px(PixelValue::em(2.0))),
+            css_width_to_px(&LayoutWidth::Px(PixelValue::em(2.0)), &UNITS),
             Some(32.0)
         );
         assert_eq!(
-            css_height_to_px(&LayoutHeight::Px(PixelValue::rem(2.0))),
+            css_height_to_px(&LayoutHeight::Px(PixelValue::rem(2.0)), &UNITS),
             Some(32.0)
         );
         // …but a percentage width has no containing block here.
         assert_eq!(
-            css_width_to_px(&LayoutWidth::Px(PixelValue::percent(50.0))),
+            css_width_to_px(&LayoutWidth::Px(PixelValue::percent(50.0)), &UNITS),
             None
         );
         assert_eq!(
-            css_height_to_px(&LayoutHeight::Px(PixelValue::percent(50.0))),
+            css_height_to_px(&LayoutHeight::Px(PixelValue::percent(50.0)), &UNITS),
             None
         );
     }
@@ -6009,7 +5642,7 @@ mod autotest_generated {
             )])),
         ];
         for w in &widths {
-            assert_eq!(css_width_to_px(w), None, "{w:?}");
+            assert_eq!(css_width_to_px(w, &UNITS), None, "{w:?}");
         }
 
         let heights = [
@@ -6020,15 +5653,15 @@ mod autotest_generated {
             LayoutHeight::Calc(CalcAstItemVec::from_vec(Vec::new())),
         ];
         for h in &heights {
-            assert_eq!(css_height_to_px(h), None, "{h:?}");
+            assert_eq!(css_height_to_px(h, &UNITS), None, "{h:?}");
         }
     }
 
     #[test]
     fn css_width_to_px_never_returns_nan_for_a_nan_pixel_value() {
-        let w = css_width_to_px(&LayoutWidth::Px(PixelValue::px(f32::NAN)));
+        let w = css_width_to_px(&LayoutWidth::Px(PixelValue::px(f32::NAN)), &UNITS);
         assert_eq!(w, Some(0.0));
-        let h = css_height_to_px(&LayoutHeight::Px(PixelValue::px(f32::INFINITY)));
+        let h = css_height_to_px(&LayoutHeight::Px(PixelValue::px(f32::INFINITY)), &UNITS);
         assert!(h.expect("px resolves").is_finite());
     }
 
@@ -6040,7 +5673,7 @@ mod autotest_generated {
     fn multi_value_to_lpa_maps_the_css_wide_keywords_to_auto() {
         for mv in [MultiValue::Auto, MultiValue::Initial, MultiValue::Inherit] {
             assert!(
-                multi_value_to_lpa(mv).is_auto(),
+                multi_value_to_lpa(mv, &UNITS).is_auto(),
                 "inset keywords must stay auto"
             );
         }
@@ -6049,75 +5682,26 @@ mod autotest_generated {
     #[test]
     fn multi_value_to_lpa_resolves_lengths_percentages_and_falls_back_to_auto() {
         assert_eq!(
-            multi_value_to_lpa(MultiValue::Exact(PixelValue::px(0.0))),
+            multi_value_to_lpa(MultiValue::Exact(PixelValue::px(0.0)), &UNITS),
             LengthPercentageAuto::length(0.0)
         );
         assert_eq!(
-            multi_value_to_lpa(MultiValue::Exact(PixelValue::px(-12.5))),
+            multi_value_to_lpa(MultiValue::Exact(PixelValue::px(-12.5)), &UNITS),
             LengthPercentageAuto::length(-12.5),
             "negative insets are legal and must not be clamped"
         );
         assert_eq!(
-            multi_value_to_lpa(MultiValue::Exact(PixelValue::percent(50.0))),
+            multi_value_to_lpa(MultiValue::Exact(PixelValue::percent(50.0)), &UNITS),
             LengthPercentageAuto::percent(0.5),
             "taffy percentages are 0..1, azul's are 0..100"
         );
         assert_eq!(
-            multi_value_to_lpa(MultiValue::Exact(PixelValue::em(2.0))),
-            LengthPercentageAuto::length(32.0)
-        );
-        // Viewport units resolve to neither a length nor a percent → auto.
-        for m in [
-            SizeMetric::Vw,
-            SizeMetric::Vh,
-            SizeMetric::Vmin,
-            SizeMetric::Vmax,
-        ] {
-            assert!(
-                multi_value_to_lpa(MultiValue::Exact(PixelValue::from_metric(m, 10.0))).is_auto(),
-                "{m:?} is silently dropped to auto"
-            );
-        }
-    }
-
-    /// Bug class: a relative unit resolved against a CONSTANT. The fallback's
-    /// 16 px is only right for a 16 px font; the UA `<p>` margin is `1em`, so
-    /// an 11 px widget label carried 16 px of margin top and bottom. With the
-    /// node's font sizes in hand, `em`/`rem` resolve against them and every
-    /// absolute unit is untouched.
-    #[test]
-    fn margins_paddings_and_borders_resolve_em_and_rem_against_the_nodes_font() {
-        let (em, rem) = (11.0, 16.0);
-        assert_eq!(
-            multi_value_to_lpa_margin_ctx(MultiValue::Exact(PixelValue::em(1.0)), em, rem),
-            LengthPercentageAuto::length(11.0)
-        );
-        assert_eq!(
-            multi_value_to_lpa_margin_ctx(
-                MultiValue::Exact(PixelValue::from_metric(SizeMetric::Rem, 2.0)),
-                em,
-                rem
-            ),
+            multi_value_to_lpa(MultiValue::Exact(PixelValue::em(2.0)), &UNITS),
             LengthPercentageAuto::length(32.0)
         );
         assert_eq!(
-            multi_value_to_lp_ctx(MultiValue::Exact(PixelValue::em(0.5)), em, rem),
-            LengthPercentage::length(5.5)
-        );
-        // Absolute units and the keywords go through the plain converters unchanged.
-        assert_eq!(
-            multi_value_to_lpa_margin_ctx(MultiValue::Exact(PixelValue::px(7.0)), em, rem),
-            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::px(7.0)))
-        );
-        assert!(multi_value_to_lpa_margin_ctx(MultiValue::Auto, em, rem).is_auto());
-        assert_eq!(
-            multi_value_to_lp_ctx(MultiValue::Initial, em, rem),
-            LengthPercentage::ZERO
-        );
-        // And the constant-based fallback still says 16 — which is the point.
-        assert_eq!(
-            pixel_value_to_pixels_fallback(&PixelValue::em(1.0)),
-            Some(DEFAULT_FONT_SIZE)
+            multi_value_to_lpa(MultiValue::Exact(PixelValue::from_metric(SizeMetric::Vw, 10.0)), &UNITS),
+            LengthPercentageAuto::length(100.0)
         );
     }
 
@@ -6125,94 +5709,52 @@ mod autotest_generated {
     fn multi_value_to_lpa_margin_keeps_auto_but_zeroes_the_other_keywords() {
         // The whole point of the margin variant: `auto` survives (flex centering),
         // `initial`/`inherit` become 0 (the CSS initial margin).
-        assert!(multi_value_to_lpa_margin(MultiValue::Auto).is_auto());
+        assert!(multi_value_to_lpa_margin(MultiValue::Auto, &UNITS).is_auto());
         assert_eq!(
-            multi_value_to_lpa_margin(MultiValue::Initial),
+            multi_value_to_lpa_margin(MultiValue::Initial, &UNITS),
             LengthPercentageAuto::length(0.0)
         );
         assert_eq!(
-            multi_value_to_lpa_margin(MultiValue::Inherit),
+            multi_value_to_lpa_margin(MultiValue::Inherit, &UNITS),
             LengthPercentageAuto::length(0.0)
         );
         // …which is exactly where it differs from the inset variant.
-        assert!(multi_value_to_lpa(MultiValue::Initial).is_auto());
+        assert!(multi_value_to_lpa(MultiValue::Initial, &UNITS).is_auto());
     }
 
     #[test]
-    fn multi_value_to_lpa_margin_falls_back_to_zero_not_auto_for_unresolvable_units() {
+    fn multi_value_to_lpa_margin_resolves_lengths_and_percentages() {
         assert_eq!(
-            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::from_metric(
-                SizeMetric::Vw,
-                10.0
-            ))),
-            LengthPercentageAuto::length(0.0),
-            "an unresolvable margin must not turn into `margin: auto` (it would centre the item)"
+            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::from_metric(SizeMetric::Vw, 10.0)), &UNITS),
+            LengthPercentageAuto::length(100.0)
         );
         assert_eq!(
-            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::percent(25.0))),
+            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::percent(25.0)), &UNITS),
             LengthPercentageAuto::percent(0.25)
         );
         assert_eq!(
-            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::px(-8.0))),
+            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::px(-8.0)), &UNITS),
             LengthPercentageAuto::length(-8.0),
             "negative margins are legal CSS"
         );
         assert_eq!(
-            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::px(f32::NAN))),
+            multi_value_to_lpa_margin(MultiValue::Exact(PixelValue::px(f32::NAN)), &UNITS),
             LengthPercentageAuto::length(0.0)
         );
     }
 
     #[test]
-    fn multi_value_to_lp_maps_every_keyword_and_unresolvable_unit_to_zero() {
+    fn multi_value_to_lp_maps_every_keyword_to_zero_and_resolves_every_unit() {
         for mv in [MultiValue::Auto, MultiValue::Initial, MultiValue::Inherit] {
-            assert_eq!(multi_value_to_lp(mv), LengthPercentage::ZERO);
-        }
-        for m in CONTEXTUAL_METRICS
-            .iter()
-            .filter(|m| **m != SizeMetric::Percent)
-        {
-            assert_eq!(
-                multi_value_to_lp(MultiValue::Exact(PixelValue::from_metric(*m, 10.0))),
-                LengthPercentage::ZERO,
-                "{m:?}"
-            );
+            assert_eq!(multi_value_to_lp(mv, &UNITS), LengthPercentage::ZERO);
         }
         assert_eq!(
-            multi_value_to_lp(MultiValue::Exact(PixelValue::px(4.0))),
+            multi_value_to_lp(MultiValue::Exact(PixelValue::px(4.0)), &UNITS),
             LengthPercentage::length(4.0)
         );
         assert_eq!(
-            multi_value_to_lp(MultiValue::Exact(PixelValue::percent(10.0))),
+            multi_value_to_lp(MultiValue::Exact(PixelValue::percent(10.0)), &UNITS),
             LengthPercentage::percent(0.1)
-        );
-    }
-
-    #[test]
-    fn pixel_to_lp_agrees_with_multi_value_to_lp_on_every_exact_value() {
-        let values = [
-            PixelValue::px(0.0),
-            PixelValue::px(12.0),
-            PixelValue::px(-12.0),
-            PixelValue::px(f32::NAN),
-            PixelValue::px(f32::INFINITY),
-            PixelValue::em(1.5),
-            PixelValue::rem(1.5),
-            PixelValue::pt(12.0),
-            PixelValue::percent(33.0),
-            PixelValue::from_metric(SizeMetric::Vw, 100.0),
-            PixelValue::from_metric(SizeMetric::Vmax, 100.0),
-        ];
-        for pv in values {
-            assert_eq!(
-                pixel_to_lp(pv),
-                multi_value_to_lp(MultiValue::Exact(pv)),
-                "{pv:?}"
-            );
-        }
-        assert_eq!(
-            pixel_to_lp(PixelValue::from_metric(SizeMetric::Vw, 100.0)),
-            LengthPercentage::ZERO
         );
     }
 
@@ -6220,9 +5762,7 @@ mod autotest_generated {
     // from_layout_width / from_layout_height / store_calc_and_make_dimension
     // ==================================================================
 
-    #[allow(clippy::vec_box)] // return type must mirror the production calc_storage (Box = stable
-                              // element addresses)
-    fn empty_calc_storage() -> std::cell::RefCell<Vec<Box<CalcResolveContext>>> {
+    fn empty_calc_storage() -> CalcStorage {
         std::cell::RefCell::new(Vec::new())
     }
 
@@ -6248,8 +5788,8 @@ mod autotest_generated {
         ];
         for (w, h) in pairs {
             assert_eq!(
-                from_layout_width(w.clone(), &storage, 16.0, 16.0),
-                from_layout_height(h, &storage, 16.0, 16.0),
+                from_layout_width(w.clone(), &storage, &UNITS),
+                from_layout_height(h, &storage, &UNITS),
                 "{w:?}"
             );
         }
@@ -6266,7 +5806,7 @@ mod autotest_generated {
             LayoutWidth::FitContent(PixelValue::px(10.0)),
         ] {
             assert_eq!(
-                from_layout_width(v.clone(), &storage, 16.0, 16.0),
+                from_layout_width(v.clone(), &storage, &UNITS),
                 Dimension::auto(),
                 "{v:?} is not forwarded to taffy — it becomes auto"
             );
@@ -6277,61 +5817,39 @@ mod autotest_generated {
     fn from_layout_width_resolves_lengths_and_percentages_and_defaults_to_auto() {
         let storage = empty_calc_storage();
         assert_eq!(
-            from_layout_width(LayoutWidth::Px(PixelValue::px(0.0)), &storage, 16.0, 16.0),
+            from_layout_width(LayoutWidth::Px(PixelValue::px(0.0)), &storage, &UNITS),
             Dimension::length(0.0)
         );
         assert_eq!(
-            from_layout_width(LayoutWidth::Px(PixelValue::px(-50.0)), &storage, 16.0, 16.0),
+            from_layout_width(LayoutWidth::Px(PixelValue::px(-50.0)), &storage, &UNITS),
             Dimension::length(-50.0),
             "a negative width is nonsense CSS, but the bridge passes it straight through"
         );
         assert_eq!(
-            from_layout_width(
-                LayoutWidth::Px(PixelValue::percent(100.0)),
-                &storage,
-                16.0,
-                16.0
-            ),
+            from_layout_width(LayoutWidth::Px(PixelValue::percent(100.0)), &storage, &UNITS),
             Dimension::percent(1.0)
         );
         assert_eq!(
-            from_layout_height(LayoutHeight::Px(PixelValue::em(3.0)), &storage, 16.0, 16.0),
-            Dimension::length(48.0),
-            "em uses the 16px fallback, NOT the em_size argument"
+            from_layout_height(LayoutHeight::Px(PixelValue::em(3.0)), &storage, &UNITS),
+            Dimension::length(48.0)
         );
-        // Viewport units cannot be resolved here → auto.
         assert_eq!(
-            from_layout_width(
-                LayoutWidth::Px(PixelValue::from_metric(SizeMetric::Vw, 100.0)),
-                &storage,
-                16.0,
-                16.0
-            ),
-            Dimension::auto()
+            from_layout_width(LayoutWidth::Px(PixelValue::from_metric(SizeMetric::Vw, 100.0)), &storage, &UNITS),
+            Dimension::length(1_000.0)
         );
         // NaN is already flattened to 0 by PixelValue itself.
         assert_eq!(
-            from_layout_width(
-                LayoutWidth::Px(PixelValue::px(f32::NAN)),
-                &storage,
-                16.0,
-                16.0
-            ),
+            from_layout_width(LayoutWidth::Px(PixelValue::px(f32::NAN)), &storage, &UNITS),
             Dimension::length(0.0)
         );
-        let huge = from_layout_height(
-            LayoutHeight::Px(PixelValue::px(f32::INFINITY)),
-            &storage,
-            16.0,
-            16.0,
-        );
+        let huge = from_layout_height(LayoutHeight::Px(PixelValue::px(f32::INFINITY)), &storage, &UNITS);
         assert!(huge.value().is_finite(), "an infinite height reached taffy");
     }
 
     #[test]
     fn a_large_percentage_is_a_calc_that_is_held_at_the_longest_length() {
         let storage = empty_calc_storage();
-        let of = |percent: f32| from_layout_height(LayoutHeight::Px(PixelValue::percent(percent)), &storage, 16.0, 16.0);
+        let of = |percent: f32| from_layout_height(LayoutHeight::Px(PixelValue::percent(percent)), &storage, &UNITS);
         assert_eq!(of(1_600.0), Dimension::percent(16.0), "what pages use stays a percentage");
         assert!(storage.borrow().is_empty());
 
@@ -6352,15 +5870,15 @@ mod autotest_generated {
         // against the root's, not against a 16px default.
         let storage = empty_calc_storage();
         assert_eq!(
-            from_layout_width(LayoutWidth::Px(PixelValue::em(2.0)), &storage, 11.0, 20.0),
+            from_layout_width(LayoutWidth::Px(PixelValue::em(2.0)), &storage, &units(11.0, 20.0)),
             Dimension::length(22.0)
         );
         assert_eq!(
-            from_layout_width(LayoutWidth::Px(PixelValue::rem(2.0)), &storage, 11.0, 20.0),
+            from_layout_width(LayoutWidth::Px(PixelValue::rem(2.0)), &storage, &units(11.0, 20.0)),
             Dimension::length(40.0)
         );
         assert_eq!(
-            from_layout_width(LayoutWidth::Px(PixelValue::px(30.0)), &storage, 11.0, 20.0),
+            from_layout_width(LayoutWidth::Px(PixelValue::px(30.0)), &storage, &units(11.0, 20.0)),
             Dimension::length(30.0),
             "a px width does not depend on the font"
         );
@@ -6374,15 +5892,15 @@ mod autotest_generated {
             CalcAstItem::Sub,
             CalcAstItem::Value(PixelValue::px(20.0)),
         ]);
-        let d = from_layout_width(LayoutWidth::Calc(items), &storage, 20.0, 10.0);
+        let d = from_layout_width(LayoutWidth::Calc(items), &storage, &units(20.0, 10.0));
         let raw = d.into_raw();
         assert!(raw.is_calc(), "calc() must reach taffy as a calc Dimension");
         assert_eq!(storage.borrow().len(), 1);
 
         // SAFETY: the Box is still owned by `storage`, exactly as during a layout pass.
         let ctx = unsafe { &*raw.calc_value().cast::<CalcResolveContext>() };
-        assert_eq!(ctx.em_size, 20.0);
-        assert_eq!(ctx.rem_size, 10.0);
+        assert_eq!(ctx.units.em, 20.0);
+        assert_eq!(ctx.units.rem, 10.0);
         assert_eq!(ctx.items.as_ref().len(), 3);
     }
 
@@ -6395,7 +5913,7 @@ mod autotest_generated {
             .map(|i| {
                 let items =
                     CalcAstItemVec::from_vec(vec![CalcAstItem::Value(PixelValue::px(i as f32))]);
-                store_calc_and_make_dimension(items, &storage, i as f32, 16.0)
+                store_calc_and_make_dimension(items, &storage, &units(i as f32, 16.0))
             })
             .collect();
 
@@ -6406,10 +5924,10 @@ mod autotest_generated {
             // SAFETY: every Box is still alive in `storage`.
             let ctx = unsafe { &*raw.calc_value().cast::<CalcResolveContext>() };
             assert_eq!(
-                ctx.em_size, i as f32,
+                ctx.units.em, i as f32,
                 "context #{i} moved when the Vec reallocated"
             );
-            assert_eq!(ctx.rem_size, 16.0);
+            assert_eq!(ctx.units.rem, 16.0);
             assert_eq!(ctx.items.as_ref().len(), 1);
         }
     }
@@ -6417,12 +5935,7 @@ mod autotest_generated {
     #[test]
     fn store_calc_and_make_dimension_accepts_an_empty_ast_and_nan_font_sizes() {
         let storage = empty_calc_storage();
-        let d = store_calc_and_make_dimension(
-            CalcAstItemVec::from_vec(Vec::new()),
-            &storage,
-            f32::NAN,
-            f32::INFINITY,
-        );
+        let d = store_calc_and_make_dimension(CalcAstItemVec::from_vec(Vec::new()), &storage, &units(f32::NAN, f32::INFINITY));
         let raw = d.into_raw();
         assert!(raw.is_calc());
         assert_eq!(storage.borrow().len(), 1);
@@ -6430,7 +5943,7 @@ mod autotest_generated {
         let ctx = unsafe { &*raw.calc_value().cast::<CalcResolveContext>() };
         assert!(ctx.items.as_ref().is_empty());
         assert!(
-            ctx.em_size.is_nan() && ctx.rem_size.is_infinite(),
+            ctx.units.em.is_nan() && ctx.units.rem.is_infinite(),
             "the font sizes are stored verbatim — evaluate_calc has to cope"
         );
     }
@@ -6439,9 +5952,9 @@ mod autotest_generated {
     fn store_calc_and_make_dimension_hands_out_a_distinct_pointer_per_call() {
         let storage = empty_calc_storage();
         let a =
-            store_calc_and_make_dimension(CalcAstItemVec::from_vec(Vec::new()), &storage, 1.0, 1.0);
+            store_calc_and_make_dimension(CalcAstItemVec::from_vec(Vec::new()), &storage, &units(1.0, 1.0));
         let b =
-            store_calc_and_make_dimension(CalcAstItemVec::from_vec(Vec::new()), &storage, 2.0, 2.0);
+            store_calc_and_make_dimension(CalcAstItemVec::from_vec(Vec::new()), &storage, &units(2.0, 2.0));
         assert_ne!(
             a.into_raw().calc_value(),
             b.into_raw().calc_value(),

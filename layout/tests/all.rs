@@ -1632,3 +1632,5 @@ mod a_widget_hugs_its_content_or_fills_its_parent_as_its_kind_says;
 mod a_list_cell_runs_the_height_of_its_row_and_stands_under_its_title;
 #[path = "a_stepper_connector_meets_the_next_one_at_the_cell_edge.rs"]
 mod a_stepper_connector_meets_the_next_one_at_the_cell_edge;
+#[path = "a_length_of_the_window_is_the_same_in_every_layout.rs"]
+mod a_length_of_the_window_is_the_same_in_every_layout;
