@@ -351,6 +351,10 @@
   {
    "name": "gitleaks/gitleaks",
    "cpe": "gitleaks:gitleaks"
+  },
+  {
+   "name": "gawk",
+   "cpe": "fossies:gawk"
   }
  ],
  "tools": {
