@@ -1911,9 +1911,13 @@ pub fn showcase_deck(id: &str) -> Deck {
 /// [`showcase_deck`] in `language`: its German is in `sample_de.rs`.
 #[must_use]
 pub fn showcase_deck_in(id: &str, language: &str) -> Deck {
-    let mut value: serde_json::Value = serde_json::from_str(SHOWCASE).unwrap_or_default();
-    crate::sample_de::say(language, &mut value);
-    match Deck::from_json(&value.to_string()) {
+    let told = serde_json::from_str::<serde_json::Value>(SHOWCASE)
+        .map_err(|e| e.to_string())
+        .and_then(|mut value| {
+            crate::sample_de::say(language, &mut value);
+            Deck::from_json(&value.to_string()).map_err(|e| e.to_string())
+        });
+    match told {
         Ok(mut deck) => {
             deck.id = id.to_string();
             deck
