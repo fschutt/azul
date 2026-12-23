@@ -1075,14 +1075,12 @@ pub fn read_log(path: &Path) -> LogRead {
 pub fn outcome_of(exit: Option<i32>, report: &str, log: &str) -> Judged {
     let judged = end::of_job(exit, &crate::ci_ask::report_in(report));
     let last = log.lines().rev().map(str::trim).find(|line| !line.is_empty());
-    match (&judged.end, last) {
-        (Final::Failed(_), Some(line)) if report.trim().is_empty() => {
-            let line: String = plain(line.trim_start_matches("AzCI: ")).chars().take(300).collect();
-            let how = exit.map_or("a signal".to_string(), |c| format!("exit {c}"));
-            Judged::failed(format!("azci job ended with {how}: {line}"))
-        }
-        _ => judged,
+    if let (Final::Failed(_), Some(line), true) = (&judged.end, last, report.trim().is_empty()) {
+        let line: String = plain(line.trim_start_matches("AzCI: ")).chars().take(300).collect();
+        let how = exit.map_or("a signal".to_string(), |c| format!("exit {c}"));
+        return Judged::failed(format!("azci job ended with {how}: {line}"));
     }
+    judged
 }
 
 /// The name that a job which `entry` waits for has in the file of the two: the one in the run can have the file in front ([`tell_apart`]).

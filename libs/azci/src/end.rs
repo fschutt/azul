@@ -994,14 +994,8 @@ impl Final {
         row["state"] = json!(self.word());
         row["reason"] = json!(self.reason());
         row["left_out"] = left_to_json(if let Final::Partly(left) = self { left } else { without });
-        row["cause"] = match self {
-            Final::LeftOut(cause, _) => json!(cause.word()),
-            _ => Value::Null,
-        };
-        row["unchanged_since"] = match self {
-            Final::Unchanged(since) => json!(since.to_string()),
-            _ => Value::Null,
-        };
+        row["cause"] = if let Final::LeftOut(cause, _) = self { json!(cause.word()) } else { Value::Null };
+        row["unchanged_since"] = if let Final::Unchanged(since) = self { json!(since.to_string()) } else { Value::Null };
     }
 }
 
