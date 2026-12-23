@@ -824,10 +824,9 @@ fn step(s: &mut ChatApp, forward: bool, new: bool) {
 
 /// Saves the index of the spaces (a state with no store keeps it in memory only).
 pub(crate) fn save_index(s: &mut ChatApp) {
-    if let Some(store) = s.store.as_ref() {
-        if let Err(e) = store.write_index(&s.index) {
-            s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
-        }
+    let Some(store) = s.store.as_ref() else { return };
+    if let Err(e) = store.write_index(&s.index) {
+        s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
     }
 }
 
@@ -1063,6 +1062,8 @@ pub(crate) fn let_go(s: &mut ChatApp, id: &str) {
     s.net.leave(id, s.now_ms());
     s.index.remove(id);
     s.logs.remove(id);
+    s.unkept.remove(id);
+    s.backup.unkept = s.unkept.len();
     if let Some(store) = s.store.as_mut() {
         if let Err(e) = store.forget(id) {
             s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
@@ -1454,11 +1455,10 @@ fn backup_use_key(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny) {
     };
     s.backup.entering = None;
     s.history = Some(key);
-    // it is kept when the restore is done, unless the drive's backup is under another one
+    // it is kept when it opened something of the drive; until then the field has it
     if !backup_run::begin(s, info, app, backup_run::Work::TryKey) {
-        if let Some(key) = s.history.take() {
-            keep_history_key(s, info, key);
-        }
+        s.history = None;
+        s.backup.entering = Some(typed);
         s.notice = t("azchat-backup-cannot");
     }
 }

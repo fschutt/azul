@@ -12,6 +12,13 @@ fn device_key(n: u8) -> SealKey {
     SealKey::derive(&[n; 8], "azchat/store/test").unwrap()
 }
 
+/// The segments of `writer` in `ROOM` of a drive, the oldest first.
+fn files_of(remote: &TempDir, writer: &str) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(remote.0.join("chat").join(ROOM).join(writer)).unwrap().flatten().map(|e| e.path()).collect();
+    files.sort();
+    files
+}
+
 /// The records of `ROOM` that `backup` reads.
 fn records(backup: &Backup<'_>) -> Vec<Record> {
     backup.restore().unwrap().rooms.into_iter().find(|(room, _)| room == ROOM).map(|(_, records)| records).unwrap_or_default()
@@ -34,10 +41,10 @@ fn the_segments_of_a_device_go_to_the_drive_once() {
     store.append(ROOM, &[rec(1, "one", "dev-a")]).unwrap();
     store.append(ROOM, &[rec(2, "two", "dev-a")]).unwrap();
     let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
-    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 2, there: 0 });
-    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 0, there: 2 }, "a second push writes nothing");
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 2, ..Pushed::default() });
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { there: 2, ..Pushed::default() }, "a second push writes nothing");
     store.append(ROOM, &[rec(3, "three", "dev-a")]).unwrap();
-    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 1, there: 2 });
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 1, there: 2, unread: 0 });
 }
 
 #[test]
@@ -55,8 +62,7 @@ fn the_drive_holds_no_readable_text_and_a_new_device_with_the_history_key_restor
     backup.push_room(&store, ROOM, Already::Ours).unwrap();
     backup.push_room(&store, OTHER, Already::Ours).unwrap();
     backup.push_index(&index).unwrap();
-    let file = remote.0.join("chat").join(ROOM).join("dev-a").join("00000001.seg");
-    assert!(!std::fs::read(file).unwrap().windows(6).any(|w| w == b"secret"));
+    assert!(!std::fs::read(&files_of(&remote, "dev-a")[0]).unwrap().windows(6).any(|w| w == b"secret"));
     // a new phone: another writer, another device key, the same history key
     let fresh = Backup::new(&drive, HISTORY, "dev-phone").unwrap();
     let found = fresh.restore().unwrap();
@@ -93,12 +99,12 @@ fn a_segment_copied_into_another_devices_folder_does_not_open() {
     let mut store = Store::open(&local.0, device_key(1), "dev-a").unwrap();
     store.append(ROOM, &[rec(1, "one", "dev-a")]).unwrap();
     Backup::new(&drive, HISTORY, "dev-a").unwrap().push_room(&store, ROOM, Already::Ours).unwrap();
-    let from = remote.0.join("chat").join(ROOM).join("dev-a").join("00000001.seg");
+    let from = &files_of(&remote, "dev-a")[0];
     let to = remote.0.join("chat").join(ROOM).join("dev-evil");
     std::fs::create_dir_all(&to).unwrap();
-    std::fs::copy(from, to.join("00000001.seg")).unwrap();
+    std::fs::copy(from, to.join(from.file_name().unwrap())).unwrap();
     let found = Backup::new(&drive, HISTORY, "dev-c").unwrap().restore().unwrap();
-    assert_eq!((found.rooms[0].1.len(), found.skipped, found.others), (1, 0, 1), "the copy is counted, the original reads");
+    assert_eq!((found.rooms[0].1.len(), found.skipped, found.others), (1, 1, 0), "the copy is counted, the original reads");
 }
 
 #[test]
@@ -188,7 +194,84 @@ fn a_piece_that_was_cut_is_counted_and_another_persons_device_is_not_a_loss() {
         store.append(ROOM, &[rec(2, "two", writer)]).unwrap();
         Backup::new(&drive, key, writer).unwrap().push_room(&store, ROOM, Already::Unproven).unwrap();
     }
-    std::fs::write(remote.0.join("chat").join(ROOM).join("dev-a").join("00000002.seg"), b"cut").unwrap();
+    std::fs::write(&files_of(&remote, "dev-a")[1], b"cut").unwrap();
     let found = Backup::new(&drive, HISTORY, "dev-c").unwrap().restore().unwrap();
     assert_eq!((found.rooms[0].1.len(), found.skipped, found.others), (1, 1, 1));
+}
+
+/// The data folder was lost and the keyring was not: the timer wrote an empty list of conversations over the only one there was.
+#[test]
+fn a_device_that_lost_its_list_does_not_take_the_one_in_the_drive_away() {
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
+    let mut before = Index::default();
+    before.put(Space::new(ROOM, SpaceKind::Channel, "plans"));
+    before.put(Space::new(OTHER, SpaceKind::Direct, "Ben"));
+    before.block("dev-spam");
+    backup.push_index(&before).unwrap();
+
+    backup.push_index(&Index::default()).unwrap();
+    assert_eq!(backup.restore().unwrap().index, before);
+
+    // what the person let go here stays gone, and one they joined again is no longer let go
+    let mut after = before.clone();
+    after.remove(ROOM);
+    after.unblock("dev-spam");
+    backup.push_index(&after).unwrap();
+    let found = backup.restore().unwrap();
+    assert!(found.index.find(ROOM).is_none() && found.index.find(OTHER).is_some() && !found.index.is_blocked("dev-spam"));
+    assert!(found.gone.contains(ROOM));
+    after.put(Space::new(ROOM, SpaceKind::Channel, "plans"));
+    assert!(!after.gone.contains(ROOM));
+}
+
+/// The segments were counted from 1 in each folder: after leaving and joining again the new ones were "there already".
+#[test]
+fn a_conversation_that_was_left_and_joined_again_is_copied() {
+    let local = TempDir::create();
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
+    let mut store = Store::open(&local.0, device_key(1), "dev-a").unwrap();
+    store.append(ROOM, &[rec(1, "before", "dev-a")]).unwrap();
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap().segments, 1);
+    store.forget(ROOM).unwrap();
+    store.append(ROOM, &[rec(2, "after", "dev-a")]).unwrap();
+    assert_eq!(backup.push_room(&store, ROOM, Already::Ours).unwrap(), Pushed { segments: 1, ..Pushed::default() });
+    assert_eq!(records(&backup).len(), 2);
+}
+
+#[test]
+fn a_piece_of_a_newer_version_is_no_other_key_and_no_damage() {
+    let local = TempDir::create();
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    let mut store = Store::open(&local.0, device_key(1), "dev-a").unwrap();
+    store.append(ROOM, &[rec(1, "one", "dev-a")]).unwrap();
+    let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
+    backup.push_room(&store, ROOM, Already::Unproven).unwrap();
+    let file = &files_of(&remote, "dev-a")[0];
+    let mut bytes = std::fs::read(file).unwrap();
+    let mut header = azul_crypto::header::Header::from_bytes(&bytes).unwrap();
+    header.fmt_ver = crate::seal::FORMAT + 1;
+    let head = header.to_bytes();
+    bytes[..head.len()].copy_from_slice(&head);
+    std::fs::write(file, bytes).unwrap();
+    let found = backup.restore().unwrap();
+    assert_eq!((found.opened, found.newer, found.skipped, found.others), (0, 1, 0, 0));
+}
+
+/// One damaged segment on this device ended every copy under a new key, before the list of conversations was written.
+#[test]
+fn a_segment_that_does_not_read_here_does_not_stop_the_copy() {
+    let local = TempDir::create();
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    let mut store = Store::open(&local.0, device_key(1), "dev-a").unwrap();
+    store.append(ROOM, &[rec(1, "one", "dev-a")]).unwrap();
+    store.append(ROOM, &[rec(2, "two", "dev-a")]).unwrap();
+    std::fs::write(&files_of(&local, "dev-a")[0], b"cut").unwrap();
+    let backup = Backup::new(&drive, HISTORY, "dev-a").unwrap();
+    assert_eq!(backup.push_room(&store, ROOM, Already::Unproven).unwrap(), Pushed { segments: 1, there: 0, unread: 1 });
 }

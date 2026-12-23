@@ -171,7 +171,7 @@ pub(crate) fn apply(s: &mut ChatApp, info: &mut CallbackInfo, room: &str, change
         sp.active = sp.active.max(landed.newest);
     }
     let kept = s.keep(room, &landed.records);
-    s.net.stored(room, kept);
+    s.net.stored(room, kept == ui::Kept::Whole);
     let reading = s.is_reading(room, info.get_current_window_flags().has_focus);
     if !landed.fresh.is_empty() {
         follow(s, reading, ui::list_at_end(info));

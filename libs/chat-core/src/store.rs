@@ -3,7 +3,7 @@
 //! ```text
 //! <root>/chat/spaces.sealed                      the index of the spaces, sealed
 //! <root>/chat/unsent.sealed                      the ids of the records that have not left this device yet, sealed
-//! <root>/chat/<room>/<writer>/<seq>.seg          up to 200 records, sealed; <seq> counts per writer, 8 digits
+//! <root>/chat/<room>/<writer>/<seq>.seg          up to 200 records, sealed; <seq> is when it was written (ms), 13 digits
 //! ```
 //!
 //! A segment is never changed, so a copy of the folder at any moment is a complete store, and the backup (`backup`) can
@@ -73,18 +73,26 @@ pub fn is_writer_name(name: &str) -> bool {
 
 /// The file name of segment `seq`.
 pub fn segment_name(seq: u64) -> String {
-    format!("{seq:08}.seg")
+    format!("{seq:013}.seg")
 }
 
 /// The number a segment file name carries.
 pub fn segment_seq(name: &str) -> Option<u64> {
     let stem = name.strip_suffix(".seg")?;
-    (stem.len() == 8 && stem.bytes().all(|b| b.is_ascii_digit())).then(|| stem.parse().ok()).flatten()
+    (stem.len() == 13 && stem.bytes().all(|b| b.is_ascii_digit())).then(|| stem.parse().ok()).flatten()
 }
 
 /// Where the segment belongs: the context its seal is bound to.
 pub fn segment_context(room: &str, writer: &str, seq: u64) -> String {
     format!("chat/{room}/{writer}/{}", segment_name(seq))
+}
+
+/// The number of the segment after `last` (0: there is none). It is the time, so that a folder which starts again (the conversation was left
+/// and joined again, the data folder was lost) never uses a number twice: the backup knows a segment by its number, and one counted from 1
+/// would pass for the one that is in the drive from before.
+fn next_number(last: u64) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    now.max(last.saturating_add(1))
 }
 
 /// `records` as one sealed segment for `context`.
@@ -117,7 +125,8 @@ pub struct Store {
     root: PathBuf,
     key: SealKey,
     writer: String,
-    next: HashMap<String, u64>,
+    /// The newest segment of this device in each room, once it is known.
+    last: HashMap<String, u64>,
 }
 
 /// The most indexes that are kept beside the store ([`Store::set_index_aside`]).
@@ -153,7 +162,7 @@ impl Store {
         if !is_writer_name(writer) {
             return Err(StoreError::BadName(writer.to_string()));
         }
-        Ok(Store { root: root.into(), key, writer: writer.to_string(), next: HashMap::new() })
+        Ok(Store { root: root.into(), key, writer: writer.to_string(), last: HashMap::new() })
     }
 
     pub fn writer(&self) -> &str {
@@ -171,9 +180,13 @@ impl Store {
         Ok(self.chat_dir().join(room))
     }
 
-    /// The segments in a writer's folder, by number.
-    fn segments_in(dir: &Path) -> Vec<(u64, PathBuf)> {
-        let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+    /// The segments in a writer's folder, by number; none when there is no folder.
+    fn segments_in(dir: &Path) -> Result<Vec<(u64, PathBuf)>, StoreError> {
+        let rd = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io(e)),
+        };
         let mut out: Vec<(u64, PathBuf)> = rd
             .flatten()
             .filter_map(|e| {
@@ -182,25 +195,27 @@ impl Store {
             })
             .collect();
         out.sort();
-        out
+        Ok(out)
     }
 
-    /// Writes `records` as new segments of this device's folder of `room` (up to 200 records each); how many segments.
+    /// Writes `records` as new segments of this device's folder of `room` (up to 200 records each); how many segments. When one of them
+    /// cannot be written, the ones before it are there and stay.
     pub fn append(&mut self, room: &str, records: &[Record]) -> Result<usize, StoreError> {
         let dir = self.room_dir(room)?.join(&self.writer);
-        let mut next = match self.next.get(room) {
+        let mut last = match self.last.get(room) {
             Some(n) => *n,
-            None => Self::segments_in(&dir).last().map_or(1, |(n, _)| n + 1),
+            None => Self::segments_in(&dir)?.last().map_or(0, |(n, _)| *n),
         };
         let mut written = 0;
         for chunk in records.chunks(MAX_SEGMENT_RECORDS) {
-            let context = segment_context(room, &self.writer, next);
+            let seq = next_number(last);
+            let context = segment_context(room, &self.writer, seq);
             let bytes = encode_segment(&self.key, &context, chunk)?;
-            write_whole(&dir.join(segment_name(next)), &bytes)?;
-            next += 1;
+            write_whole(&dir.join(segment_name(seq)), &bytes)?;
+            last = seq;
+            self.last.insert(room.to_string(), last);
             written += 1;
         }
-        self.next.insert(room.to_string(), next);
         Ok(written)
     }
 
@@ -209,7 +224,11 @@ impl Store {
         let dir = self.room_dir(room)?;
         let mut parts = Vec::new();
         let mut skipped = 0;
-        let Ok(writers) = fs::read_dir(&dir) else { return Ok(Loaded::default()) };
+        let writers = match fs::read_dir(&dir) {
+            Ok(writers) => writers,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded::default()),
+            Err(e) => return Err(io(e)),
+        };
         let mut writers: Vec<(String, PathBuf)> = writers
             .flatten()
             .filter(|e| e.path().is_dir())
@@ -218,7 +237,7 @@ impl Store {
             .collect();
         writers.sort();
         for (writer, path) in writers {
-            for (seq, file) in Self::segments_in(&path) {
+            for (seq, file) in Self::segments_in(&path)? {
                 let context = segment_context(room, &writer, seq);
                 match fs::read(&file).map_err(io).and_then(|b| decode_segment(&self.key, &context, &b)) {
                     Ok(records) => parts.push(records),
@@ -245,7 +264,7 @@ impl Store {
     /// The segment numbers of this device's own folder of `room`.
     pub fn own_segments(&self, room: &str) -> Result<Vec<u64>, StoreError> {
         let dir = self.room_dir(room)?.join(&self.writer);
-        Ok(Self::segments_in(&dir).into_iter().map(|(n, _)| n).collect())
+        Ok(Self::segments_in(&dir)?.into_iter().map(|(n, _)| n).collect())
     }
 
     /// The records of one of this device's own segments (the backup copies them).
@@ -258,7 +277,7 @@ impl Store {
     /// Forgets a conversation: its folder goes.
     pub fn forget(&mut self, room: &str) -> Result<(), StoreError> {
         let dir = self.room_dir(room)?;
-        self.next.remove(room);
+        self.last.remove(room);
         match fs::remove_dir_all(&dir) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
