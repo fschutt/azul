@@ -59,8 +59,9 @@ fn the_number_of_a_package_is_not_taken_for_the_version_of_node() {
     // the store has wasmer/edgejs under the name node: the row of the tool list and the table here go together
     let list = Catalogue::from_manifest(crate::runtime::MANIFEST, "tools.json").unwrap();
     let package = &list.get("node").unwrap().version;
-    assert!(matches!(Ours::of_tool(Program::Node, package), Ours::Known(version) if version != *package), "node {package}: which Node is it? Write it into NODE_OF_PACKAGE");
+    assert!(matches!(Ours::of_tool(Program::Node, package), Ours::Known(version) if version != *package), "node {package}: which Node is it? Write it into OF_PACKAGE");
     assert_eq!(Ours::of_tool(Program::Node, "0.2.5"), ours("24.13.2"));
+    assert_eq!(Ours::of_tool(Program::Python, "3.13.20"), ours("3.13.15"), "what python --version answers");
     assert_eq!(Ours::of_tool(Program::Node, "24.14.0"), ours("24.14.0"));
     let newer = Ours::of_tool(Program::Node, "0.3.0");
     assert_eq!(newer, Ours::NotKnown { package: "0.3.0".to_string() });
@@ -68,7 +69,8 @@ fn the_number_of_a_package_is_not_taken_for_the_version_of_node() {
     let found = fit(Program::Node, &Asked::Stated(vec!["22".to_string()]), &newer);
     assert_eq!((found.clone(), refusal(Program::Node, &found, &newer)), (Fit::OursNotKnown { asked: "22".to_string() }, None));
     assert!(line(Program::Node, &found, &newer).is_some());
-    for program in [Program::Python, Program::Ruby, Program::Go] {
+    // we build these two ourselves, and their rows name the version
+    for program in [Program::Ruby, Program::Go] {
         let version = &list.get(program.tool()).unwrap().version;
         assert_eq!(Ours::of_tool(program, version), ours(version));
     }

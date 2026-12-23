@@ -96,9 +96,9 @@ impl Program {
     }
 }
 
-/// The packages of the store that stand in for Node and have a version of their own, with what they answer to `process.version`. The package is
-/// `wasmer/edgejs`, and its numbers say nothing about Node.
-static NODE_OF_PACKAGE: [(&str, &str); 1] = [("0.2.5", "24.13.2")];
+/// The packages of the store whose number is not the version of the program, with what the program answers when it is asked. Node is the package
+/// `wasmer/edgejs`, whose numbers say nothing about Node, and the package `python/python` 3.13.20 holds Python 3.13.15.
+static OF_PACKAGE: [(Program, &str, &str); 2] = [(Program::Node, "0.2.5", "24.13.2"), (Program::Python, "3.13.20", "3.13.15")];
 /// The first major version that is Node itself: the numbers of edgejs begin with 0.
 const FIRST_NODE: u64 = 4;
 
@@ -113,12 +113,15 @@ pub enum Ours {
 impl Ours {
     /// From the version that the store gives the tool.
     pub fn of_tool(program: Program, version: &str) -> Ours {
-        let known = match program {
-            Program::Node => match NODE_OF_PACKAGE.iter().find(|(package, _)| *package == version) {
-                Some((_, node)) => Some(*node),
-                None => Some(version).filter(|text| Parts::of(text).and_then(|parts| parts.major()).is_some_and(|major| major >= FIRST_NODE)),
-            },
-            Program::Python | Program::Ruby | Program::Go => Some(version).filter(|text| Parts::of(text).is_some_and(|parts| parts.major().is_some())),
+        let known = match OF_PACKAGE.iter().find(|(of, package, _)| *of == program && *package == version) {
+            Some((_, _, answers)) => Some(*answers),
+            None => {
+                let least = match program {
+                    Program::Node => FIRST_NODE,
+                    Program::Python | Program::Ruby | Program::Go => 0,
+                };
+                Some(version).filter(|text| Parts::of(text).and_then(|parts| parts.major()).is_some_and(|major| major >= least))
+            }
         };
         known.map_or_else(|| Ours::NotKnown { package: version.to_string() }, |text| Ours::Known(text.to_string()))
     }
