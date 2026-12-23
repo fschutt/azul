@@ -308,7 +308,8 @@ fn open_names(ws: &mut Ws) {
     let domain = mail_server_id(ws).and_then(|id| ws_jobs::mail_domain_of(ws, &id));
     ws.open_section(Section::Domains);
     ws.tab = 1;
-    ws.domain_open = domain.or_else(|| ws.workspace.domains.first().map(|d| d.name.clone()));
+    let domain = domain.or_else(|| ws.workspace.domains.first().map(|d| d.name.clone()));
+    crate::ws_cloudflare::open(ws, domain);
 }
 
 /// Everything the four steps need, checked here so that a refusal costs no connection.

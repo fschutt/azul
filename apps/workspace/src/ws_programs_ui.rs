@@ -176,7 +176,7 @@ pub(crate) fn sheet(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &Ref
             buttons.push(primary(app, "azworkspace-program-again", "workspace-program-again", act(ProgramsAct::Install { server: run.server.clone(), program })));
         }
     }
-    rows.push(ws_cli::command(app, "workspace-program-command", &run.plan.command()));
+    rows.extend(ws_cli::command(app, "workspace-program-command", &run.plan.command()));
     buttons.push(button(app, "azworkspace-close", "workspace-sheet-close", act(ProgramsAct::Done)));
     rows.push(controls(buttons));
     ("azworkspace-program-sheet", pieces::column("gap: 8px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))

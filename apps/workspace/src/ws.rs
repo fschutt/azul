@@ -18,7 +18,7 @@ use azul_storage::{
 };
 use azul_storage_azul::azul_keyring::{azlin_keyring, azlin_keyring_of};
 use azworkspace_core::{
-    admin_model::{self, Workspace},
+    admin_model::{self, TypedServer, Workspace},
     advanced::AdvancedView,
     dns::{DnsLookup, MicroDns},
     dns_records::Expected,
@@ -299,8 +299,8 @@ pub(crate) enum Field {
     Domain,
     /// A name the user would like ("I have no domain yet").
     Idea,
-    /// The key pasted for Cloudflare. In memory only.
-    CfToken,
+    /// The key pasted for one domain at the company that keeps its names. In memory only.
+    CfToken(crate::ws_cloudflare::KeyFor),
     NameServer,
     FirstAddress,
     PersonName,
@@ -368,7 +368,7 @@ pub(crate) struct Drafts {
     /// A name the user would like to buy, typed on the page "I have no domain yet".
     pub(crate) idea: String,
     /// The key pasted for Cloudflare: in memory only, never in `workspace.json`, a log or a command line.
-    pub(crate) cf_token: String,
+    pub(crate) cf_token: crate::ws_cloudflare::PastedKey,
     /// One name server typed for "Check now" (empty: the zone's own).
     pub(crate) name_server: String,
     pub(crate) first_address: String,
@@ -415,7 +415,7 @@ impl Drafts {
             Field::KeyText => &self.key_text,
             Field::Domain => &self.domain,
             Field::Idea => &self.idea,
-            Field::CfToken => &self.cf_token,
+            Field::CfToken(_) => self.cf_token.text(),
             Field::NameServer => &self.name_server,
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
@@ -460,7 +460,10 @@ impl Drafts {
             Field::KeyText => &mut self.key_text,
             Field::Domain => &mut self.domain,
             Field::Idea => &mut self.idea,
-            Field::CfToken => &mut self.cf_token,
+            Field::CfToken(owner) => {
+                self.cf_token = crate::ws_cloudflare::PastedKey::typed(owner, text);
+                return;
+            }
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
@@ -761,6 +764,8 @@ pub(crate) struct Ws {
     pub(crate) pending_key: Option<KeyRef>,
     /// The field that has the keyboard (what a scenario types into).
     pub(crate) field: Field,
+    /// The field of a secret whose text can be read now, after a press on "Show" beside it.
+    pub(crate) readable: Field,
     pub(crate) domains: Vec<DomainView>,
     /// The domain the Domains page shows.
     pub(crate) domain_open: Option<String>,
@@ -876,6 +881,7 @@ pub(crate) struct Ws {
 impl Ws {
     /// Closes the open sheet. A sheet that holds typed keys forgets them.
     pub(crate) fn close_sheet(&mut self) {
+        self.readable = Field::None;
         match std::mem::take(&mut self.sheet) {
             Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
@@ -897,6 +903,30 @@ impl Ws {
         self.drafts.server_role = None;
     }
 
+    /// What is typed about the server of the first setup goes into the workspace with every save: closing the app loses no answer, and no
+    /// second key is made for a server that has the first one already.
+    fn keep_typed_server(&mut self) {
+        let typed = TypedServer::of(&self.drafts.server_name, &self.drafts.server_host, &self.drafts.server_port, &self.drafts.server_user, self.pending_key.clone());
+        let setup = &mut self.workspace.onboarding;
+        if setup.resume_page().is_none() || setup.server.is_some() {
+            setup.typed = TypedServer::default();
+        } else if !typed.is_empty() {
+            // the fields are empty after a sign-out: then what was kept stays
+            setup.typed = typed;
+        }
+    }
+
+    /// Back in the first setup: the fields have what was typed before the app was closed or somebody signed out.
+    pub(crate) fn bring_typed_server(&mut self) {
+        let here = !self.drafts.server_name.is_empty() || !self.drafts.server_host.is_empty() || self.pending_key.is_some();
+        if here || self.workspace.onboarding.typed.is_empty() {
+            return;
+        }
+        let typed = self.workspace.onboarding.typed.clone();
+        (self.drafts.server_name, self.drafts.server_host, self.drafts.server_port, self.drafts.server_user) = (typed.name, typed.host, typed.port, typed.user);
+        self.pending_key = typed.key;
+    }
+
     /// The save to start now: one at a time, always of the newest state. `None` while one runs (the next one starts with its
     /// answer), and when the file is not this program's to write (a newer version made it).
     pub(crate) fn take_save(&mut self) -> Option<WsJob> {
@@ -909,6 +939,7 @@ impl Ws {
         }
         self.saving = true;
         self.save_again = false;
+        self.keep_typed_server();
         Some(WsJob::Save { dir: self.dir.clone(), workspace: Box::new(self.workspace.clone()) })
     }
 
@@ -946,7 +977,7 @@ impl Ws {
         self.vm.session = None;
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
-        crate::ws_secrets::closed(self);
+        crate::ws_secrets::signed_out(self);
         self.let_go();
         let gate = self.services.gate.clone();
         gate.close();
@@ -955,7 +986,9 @@ impl Ws {
             // the signed list of the approved mail servers was read at the start or looked up since: it is no secret, and it stays
             let approved = self.services.approved.clone();
             let chosen = self.services.chosen.clone();
+            let question = self.services.secrets.system.clone();
             self.services = Services { approved, ..Services::real_behind(gate, Some(&self.dir), chosen).with_secret_stores(&self.dir) };
+            self.services.secrets.keep_question(question);
         }
     }
 
@@ -1026,6 +1059,7 @@ impl Ws {
             drafts: Drafts::default(),
             pending_key: None,
             field: Field::None,
+            readable: Field::None,
             domains,
             domain_open: None,
             server_open: None,
@@ -1121,6 +1155,7 @@ impl Ws {
         self.section = section;
         self.tab = 0;
         self.monitor.export = None;
+        self.readable = Field::None;
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
         crate::ws_host_connect::closed(self);

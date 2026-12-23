@@ -683,7 +683,7 @@ fn the_release_cache_and_a_saved_text_are_0600_in_folders_of_0700_under_umask_00
             assert_eq!(mode_bits(releases.parent().unwrap()), 0o700, "its folder");
 
             let zone = base.join("zones").join("example.org.zone");
-            run(WsJob::SaveText { path: zone.clone(), text: "example.org. IN A 192.0.2.1\n".to_string() }, &Limits::default());
+            assert_eq!(crate::ws_save::write(&zone, "example.org. IN A 192.0.2.1\n").key, "azworkspace-adv-saved");
             assert_eq!(mode_bits(&zone), 0o600, "the zone file");
             assert_eq!(mode_bits(zone.parent().unwrap()), 0o700, "its folder");
         },
