@@ -347,6 +347,7 @@ azmail-server-mode-on = Mail from this account now leaves through { $host }.
 azmail-server-mode-password = Mail from this account now leaves through { $host }. Enter the mailbox password under Account Settings, Sending.
 azmail-server-login-differs = Your mail server names the login “{ $login }” for this mailbox. AzMail signs in with the address only, so this account still sends from this computer.
 azmail-server-elsewhere = The team’s drive names the mail server { $server }, which is not at your domain. This account keeps sending as before.
+azmail-server-not-saved = The team’s mail server could not be taken into the account: { $why }
 azmail-server-file-problem = The file about your mail server in the drive cannot be used: { $why }. The account sends as before.
 azmail-reading-server-password = Reading the mailbox password from the system keyring…
 azmail-keyring-no-server-password = The system keyring has no mailbox password for this account ({ $outcome }): mail waits in the Outbox until you enter it under Account Settings, Sending.
@@ -860,6 +861,10 @@ azmail-rules-then-delete = delete it
 azmail-rules-then-forward = forward it to { $address }
 azmail-rules-summary = If the message { $when }, { $then }.
 azmail-rules-done = Rules: { $moved } filed, { $marked } marked, { $deleted } deleted.
+azmail-rules-server-only = { $count ->
+    [one] 1 message was not forwarded or tagged: only the mail server can do that.
+   *[other] { $count } messages were not forwarded or tagged: only the mail server can do that.
+ }
 azmail-rules-problem = The rules did not run: { $why }
 azmail-rules-folder-gone = A rule files mail in “{ $folder }”, but the folder does not exist. The mail stays in the Inbox.
 azmail-ai-done = On-device sorting: { $labelled } labeled, { $categorised } sorted into a category, { $suggested } suggested.

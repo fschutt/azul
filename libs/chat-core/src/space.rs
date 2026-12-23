@@ -273,6 +273,9 @@ impl Index {
                 self.put(space.clone());
             }
         }
+        // what was left stays left
+        let left: Vec<String> = before.gone.iter().filter(|id| self.find(id).is_none() && !self.blocked.contains(*id)).cloned().collect();
+        self.gone.extend(left);
         self.blocked.extend(before.blocked.difference(&self.gone).cloned().collect::<Vec<String>>());
         self.take_teams(before);
     }

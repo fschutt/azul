@@ -142,3 +142,36 @@ fn every_step_says_what_was_not_done() {
     }
     assert!(english[7].contains("“Receipts”"), "{:?}", english[7]);
 }
+
+/// One line for all the accounts: the pass of the second went well, and the first one's drafts were "up to date".
+#[test]
+fn a_pass_that_went_well_does_not_hide_the_one_that_did_not() {
+    let _words = crate::l10n::in_english();
+    let accounts = [("a", "ada@example.com"), ("b", "ben@example.com"), ("c", "cy@example.com")];
+    let mut left = BTreeMap::new();
+    assert_eq!(worst(&left, &accounts), None);
+    left.insert(String::from("a"), Undone::Partly(String::from("No drafts.")));
+    assert_eq!(worst(&left, &accounts), Some(Undone::Partly(String::from("ada@example.com: No drafts."))));
+    left.insert(String::from("b"), Undone::Failed(String::from("No password.")));
+    assert_eq!(worst(&left, &accounts), Some(Undone::Failed(String::from("ben@example.com: No password."))));
+    // one account needs no name, and an account that was removed has no say
+    assert_eq!(worst(&left, &accounts[..1]), Some(Undone::Partly(String::from("No drafts."))));
+
+    assert_eq!(undone(&SyncState::Done(String::new())), None);
+    assert_eq!(undone(&ended(&[Told::Problem(String::from("x"))])), Some(Undone::Partly(String::from("x"))));
+    assert_eq!(undone(&SyncState::Failed(String::from("y"))), Some(Undone::Failed(String::from("y"))));
+}
+
+/// "AzMail runs your rules on this computer", and nothing was forwarded.
+#[test]
+fn a_rule_that_only_the_server_can_run_is_told() {
+    let _words = crate::l10n::in_english();
+    let report = SyncReport {
+        rules: Some(crate::rules_run::Outcome { looked_at: 3, server_only: 2, ..crate::rules_run::Outcome::default() }),
+        ..SyncReport::default()
+    };
+    assert_eq!(
+        imap_sentences(&report),
+        [Told::Problem(String::from("2 messages were not forwarded or tagged: only the mail server can do that."))]
+    );
+}

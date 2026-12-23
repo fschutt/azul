@@ -399,6 +399,8 @@ pub(crate) struct MailApp {
 
     // -- Send / Receive --
     pub(crate) sync: SyncState,
+    /// What the last pass of each account left undone, by the account's id.
+    pub(crate) undone: BTreeMap<String, told::Undone>,
     /// A line for the user in the status bar (a saved setting, a refused action).
     pub(crate) notice: String,
     /// The shared search and command bar of the Home band (`ui_bar`): what it holds as typed, its
@@ -614,6 +616,14 @@ fn pending_code_notice(root: &DriveFolder) -> Option<String> {
 }
 
 impl MailApp {
+    /// The Send / Receive of `account` ended as `sync` says.
+    fn pass_ended(&mut self, account: String) {
+        match told::undone(&self.sync) {
+            Some(undone) => self.undone.insert(account, undone),
+            None => self.undone.remove(&account),
+        };
+    }
+
     fn create(
         root: DriveFolder,
         kit: RefAny,
@@ -746,6 +756,7 @@ impl MailApp {
             categories: categorize::Cache::default(),
             corrections: ui_chips::Corrections::default(),
             sync: SyncState::Idle,
+            undone: BTreeMap::new(),
             notice: pending_notice.unwrap_or_default(),
             bar: azul_appkit::command_bar::BarState::default(),
             azlin_bans: HashMap::new(),
@@ -1426,17 +1437,15 @@ extern "C" fn on_keyring_answer(mut data: RefAny, mut answer: RefAny, mut info: 
                 start_sync_for(s, &mut info, app.clone(), &account);
             }
             (Some(KeyringOp::Get { account }), _) => {
-                s.sync = SyncState::Idle;
                 let key = if s.accounts.iter().any(|a| a.id == account && a.is_azlin()) {
                     "azmail-keyring-enter-token"
                 } else {
                     "azmail-keyring-enter-password"
                 };
-                ui_account::open_settings_with_error(
-                    s,
-                    &account,
-                    t_args(key, &[("outcome", Arg::from(outcome_text(outcome)))]),
-                );
+                let why = t_args(key, &[("outcome", Arg::from(outcome_text(outcome)))]);
+                s.sync = SyncState::Failed(why.clone());
+                s.pass_ended(account.clone());
+                ui_account::open_settings_with_error(s, &account, why);
             }
             (Some(KeyringOp::StoreDkim), KeyringResult::Stored) => {
                 s.notice = t("azmail-keyring-dkim-saved");
@@ -1875,6 +1884,8 @@ enum SyncEvent {
     ServerLogin(String),
     /// The drive's file names a server outside the account's domain: the account keeps sending from this computer.
     ServerElsewhere(String),
+    /// The drive names a mail server for this mailbox, and the account could not be saved with it; why.
+    ServerNotSaved(String),
 }
 
 struct SyncMessage {
@@ -1976,7 +1987,7 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
                 Ok(_) => {
                     post(sender, job.thread, &job.account.id, SyncEvent::Server(Box::new(account)));
                 }
-                Err(e) => eprintln!("[azmail] the mail server of {} could not be saved: {e}", job.account.id),
+                Err(e) => post(sender, job.thread, &job.account.id, SyncEvent::ServerNotSaved(e.to_string())),
             }
         }
     }
@@ -2722,6 +2733,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
             let first = told::received(report.fetched(), &sentences);
             sentences.splice(0..0, first);
             s.sync = told::ended(&sentences);
+            s.pass_ended(account.clone());
             s.reload_folders();
             s.reload_messages();
             announce::announce(s, &mut info, &handle, &account);
@@ -2744,6 +2756,9 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
         }
         SyncEvent::ServerElsewhere(host) => {
             s.notice = t_args("azmail-server-elsewhere", &[("server", Arg::from(host))]);
+        }
+        SyncEvent::ServerNotSaved(why) => {
+            s.notice = t_args("azmail-server-not-saved", &[("why", Arg::from(why))]);
         }
         SyncEvent::Ban(ban) => {
             let now = u64::try_from(now_unix()).unwrap_or(0);
@@ -2781,6 +2796,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
             } else {
                 t_args("azmail-send-receive-error", &[("why", Arg::from(sync_error_text(&e)))])
             });
+            s.pass_ended(account);
             s.reload_folders();
             s.reload_messages();
         }

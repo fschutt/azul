@@ -61,6 +61,7 @@ use azul_appkit::l10n::{label, t, t_args, t_label, Arg};
 use crate::{
     compose::ComposeKind,
     folders::Role,
+    told,
     html, ids,
     listing::{self, ListRow},
     message, pictures, ui_account, ui_ai_rules, ui_ask, ui_backstage, ui_compose, ui_frame,
@@ -1973,10 +1974,10 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         segments.push(StatusBarSegment::create(s.notice.as_str()));
     }
     let keys_hint = keys_waiting_line(s);
-    if sync_speaks(&s.sync, keys_hint.is_some()) {
+    if sync_speaks(&s.sync, keys_hint.is_some()) || left_undone(s).is_some() {
         let (text, kind) = match keys_hint {
             Some(hint) => (hint, SyncKind::Offline),
-            None => sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s)),
+            None => line_of_sync(s),
         };
         let icon = match kind {
             SyncKind::Connected => "cloud_done",
@@ -2021,6 +2022,25 @@ pub(crate) enum SyncKind {
     Error,
     /// Nothing is connected.
     Offline,
+}
+
+/// What the passes before the last one left undone, as the line of the sync.
+fn left_undone(s: &MailApp) -> Option<(String, SyncKind)> {
+    match s.sync {
+        SyncState::Idle | SyncState::Done(_) => {}
+        // it speaks for itself
+        SyncState::Running { .. } | SyncState::Partly { .. } | SyncState::Waiting(_) | SyncState::Stopped(_) | SyncState::Failed(_) => return None,
+    }
+    let accounts: Vec<(&str, &str)> = s.accounts.iter().map(|a| (a.id.as_str(), a.email.as_str())).collect();
+    told::worst(&s.undone, &accounts).map(|worst| match worst {
+        told::Undone::Partly(text) => (t_label(&text), SyncKind::Partly),
+        told::Undone::Failed(text) => (t_label(&text), SyncKind::Error),
+    })
+}
+
+/// The line of the sync, at the foot and in the sidebar.
+pub(crate) fn line_of_sync(s: &MailApp) -> (String, SyncKind) {
+    left_undone(s).unwrap_or_else(|| sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s)))
 }
 
 /// The status bar's sync line: a running Send / Receive's step, else what the last one came

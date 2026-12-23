@@ -1,6 +1,8 @@
 //! What a Send / Receive is told as: news (mail came, a rule filed something), or a part that did not do its work while the rest went
 //! on. A pass with a problem has not brought "all folders up to date", and the window does not say so.
 
+use std::collections::BTreeMap;
+
 use azul_appkit::l10n::{t, t_args, Arg};
 
 use crate::{
@@ -87,6 +89,41 @@ pub(crate) fn ended(told: &[Told]) -> SyncState {
         None => SyncState::Done(text),
         Some(problem) => SyncState::Partly { text, problem: problem.clone() },
     }
+}
+
+/// What the last Send / Receive of an account left undone. The window has one line for the sync: a pass of the next account that went
+/// well does not take it away.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Undone {
+    /// It came to its end, and this part did not do its work.
+    Partly(String),
+    Failed(String),
+}
+
+/// What an account's pass that ended as `sync` left undone.
+pub(crate) fn undone(sync: &SyncState) -> Option<Undone> {
+    match sync {
+        SyncState::Partly { problem, .. } => Some(Undone::Partly(problem.clone())),
+        SyncState::Failed(text) => Some(Undone::Failed(text.clone())),
+        SyncState::Idle | SyncState::Running { .. } | SyncState::Done(_) | SyncState::Waiting(_) | SyncState::Stopped(_) => None,
+    }
+}
+
+/// The worst of what the passes of `accounts` (the id and the address) left undone, with the address when there is more than one account.
+pub(crate) fn worst(undone: &BTreeMap<String, Undone>, accounts: &[(&str, &str)]) -> Option<Undone> {
+    let named = |text: &str, address: &str| if accounts.len() > 1 { format!("{address}: {text}") } else { text.to_string() };
+    let ends = || accounts.iter().filter_map(|(id, address)| undone.get(*id).map(|end| (end, *address)));
+    let failed = ends().find_map(|(end, address)| match end {
+        Undone::Failed(text) => Some(Undone::Failed(named(text, address))),
+        Undone::Partly(_) => None,
+    });
+    failed.or_else(|| {
+        ends().find_map(|(end, address)| match end {
+            Undone::Partly(text) => Some(Undone::Partly(named(text, address))),
+            Undone::Failed(_) => None,
+        })
+    })
 }
 
 #[cfg(test)]

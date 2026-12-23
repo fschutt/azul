@@ -347,6 +347,7 @@ azmail-server-mode-on = Versand dieses Kontos jetzt über { $host }.
 azmail-server-mode-password = Versand dieses Kontos jetzt über { $host }. Postfach-Passwort unter Kontoeinstellungen, Senden eingeben.
 azmail-server-login-differs = Der Mailserver nennt für dieses Postfach den Login „{ $login }“. AzMail meldet sich nur mit der Adresse an. Dieses Konto sendet weiter von diesem Computer.
 azmail-server-elsewhere = Das Laufwerk Ihres Teams nennt den Mailserver { $server }. Er gehört nicht zu Ihrer Domain. Dieses Konto sendet weiter wie bisher.
+azmail-server-not-saved = Der Mailserver Ihres Teams konnte nicht in das Konto übernommen werden: { $why }
 azmail-server-file-problem = Datei über den Mailserver im Laufwerk nicht verwendbar: { $why }. Das Konto sendet wie bisher.
 azmail-reading-server-password = Lese Postfach-Passwort aus dem Schlüsselbund des Systems…
 azmail-keyring-no-server-password = Kein Postfach-Passwort für dieses Konto im Schlüsselbund des Systems ({ $outcome }). E-Mails warten im Postausgang. Passwort unter Kontoeinstellungen, Senden eingeben.
@@ -860,6 +861,10 @@ azmail-rules-then-delete = löschen
 azmail-rules-then-forward = an { $address } weiterleiten
 azmail-rules-summary = Wenn die Nachricht { $when }: { $then }.
 azmail-rules-done = Regeln: { $moved } abgelegt, { $marked } markiert, { $deleted } gelöscht.
+azmail-rules-server-only = { $count ->
+    [one] 1 E-Mail wurde nicht weitergeleitet oder mit einem Stichwort versehen: Das kann nur der Mailserver.
+   *[other] { $count } E-Mails wurden nicht weitergeleitet oder mit einem Stichwort versehen: Das kann nur der Mailserver.
+ }
 azmail-rules-problem = Die Regeln liefen nicht: { $why }
 azmail-rules-folder-gone = Eine Regel verschiebt nach „{ $folder }“, aber den Ordner gibt es nicht. Die E-Mails bleiben im Posteingang.
 azmail-ai-done = Sortierung auf diesem Gerät: { $labelled } beschriftet, { $categorised } in eine Kategorie sortiert, { $suggested } vorgeschlagen.
