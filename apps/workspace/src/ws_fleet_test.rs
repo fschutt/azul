@@ -172,7 +172,7 @@ fn the_sentence_at_the_end_says_no_more_than_is_known() {
     assert_eq!(words(true, &[("a", Step::TakenBack)]), "azworkspace-fleet-back-done");
 }
 
-/// The owner's servers served two sites, and Pages said "No page yet".
+/// The owner's servers served two sites, and Pages said "No website yet".
 #[test]
 fn a_site_that_is_no_page_of_the_list_is_named_with_its_servers() {
     let (_, mut model, st, _) = imported(FakeFleet::new());

@@ -7,12 +7,14 @@
 //! - [`marks`]: which tables were written, and which ones a page reads.
 //! - [`flight`]: one render of a page at a time. [`render`]: the render itself. [`run`]: the thread that starts them. [`serve`]: the way of a request.
 //! - [`deploy`] and [`pick`]: the pages that are made before a new version goes live. [`fixed`]: the files that stay in memory.
+//! - [`crowd`]: how many different visitors ask for an address. [`asked`]: what follows from it: which pages go first when memory is short, and which
+//!   ones are made before anybody asks. [`why`]: why an address is not answered from here.
 //! - [`disk`]: the copies on the disk, so that a restart begins with them. [`near`]: a page that another server of the network has. [`word`]: what
 //!   the servers of a network tell each other.
 //!
 //! **What keeps one visitor's page from another.** The app is asked by the server with a request of its own: nothing that a visitor sends is
 //! in it but the address, and that only when the rules say that it makes a page. An answer that sets a cookie, or says `private`, `no-store`
-//! or `no-cache`, or holds a form token, is not kept. A visitor with a cookie that is not known to be harmless, or with a login, is always
+//! or `no-cache`, or holds a form token, is not kept; a cookie of which the owner says that it changes no page is left out. A visitor with a cookie that is not known to be harmless, or with a login, is always
 //! answered by the app.
 //!
 //! **A copy that is there is given.** An old one is given while the new one is made, and an app that fails or answers 5xx takes nothing
@@ -30,7 +32,9 @@ use std::{
 use crate::site::Site;
 
 pub mod ask;
+pub mod asked;
 pub mod copy;
+pub mod crowd;
 pub mod deploy;
 pub mod disk;
 pub mod fixed;
@@ -43,15 +47,19 @@ pub mod rules;
 pub mod run;
 pub mod serve;
 pub mod table;
+pub mod why;
 pub mod word;
 
 use ask::{Ask, Class, Door, Ports};
+use asked::{Asked, Links, Worth};
 use copy::{Copy, Varies};
+use crowd::{Crowd, Lot, Standing, Strangers};
 use deploy::Stage;
 use flight::Flights;
 use marks::{Marks, Reads};
-use rules::Rules;
-use table::{Files, Pages, View};
+use rules::{Known, Plan, Rules, Says};
+use table::{Files, Page, Pages, View};
+use why::Why;
 
 /// The time between two renders of a page when a write comes after a quiet time: a new post is there for strangers at once. Each write soon
 /// after it finds twice the pause, up to [`WRITE_STEP_MS`], so a site that is written to all the time makes a page twice a minute.
@@ -66,10 +74,14 @@ const MOST_RUSH: u32 = 5;
 const REFUSED_SECONDS: u64 = 600;
 /// The same once the site has changed since: a page that was the way to the installation, or closed, may be there for everybody now.
 const REFUSED_SECONDS_CHANGED: u64 = 20;
+/// So long a page that had no room is asked of the app for each visitor, and not made in vain for the memory: more visitors may have come then.
+const NO_ROOM_SECONDS: u64 = 60;
 /// The most paths that are remembered so, and the most names of queries.
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
 const MOST_LINKED_NAMES: usize = 16;
+/// The most names of queries that are remembered from links that crawlers are told to leave alone.
+const MOST_LEFT_ALONE: usize = 512;
 /// How long a page that rests is there for the next visitor. What WordPress puts into a page for its forms is good for twelve hours for sure.
 pub const RESTS_SECONDS: u64 = 11 * 3_600;
 /// How long it rests while the site has visitors and others may write to its database: what they changed is on it within ten minutes.
@@ -91,6 +103,8 @@ pub trait Budget: Send + Sync {
     fn reserve(&self, host: &str, bytes: u64) -> bool;
     /// Gives back what [`Budget::reserve`] took.
     fn release(&self, host: &str, bytes: u64);
+    /// The bytes that `host` may take without anybody losing a page.
+    fn free(&self, host: &str) -> u64;
 }
 
 /// One copy of one page of one version.
@@ -107,10 +121,12 @@ pub struct Id {
 pub enum End {
     /// The page is kept.
     Kept(Arc<Copy>),
+    /// The page is one for everybody, and there is no room for it beside the ones that are asked for more: whoever waits gets it, and it is gone.
+    Passes(Arc<Copy>),
     /// The app has another answer, which names nobody: it is given to those who wait and not kept.
     Public(Arc<[u8]>),
     /// The page belongs to one visitor, and each of them has to ask for his own.
-    Private(&'static str),
+    Private(Why),
     /// The app could not answer: this is what it said, or nothing when that is for nobody else.
     Failed { answer: Arc<[u8]>, why: String },
     /// The app had the request until its time was over. Whoever waited is told so: asked again for him, the page would hold up the next process
@@ -143,13 +159,21 @@ const MOST_DOUBTS: u32 = 4;
 struct Refusal {
     at: u64,
     tick: u64,
-    why: &'static str,
+    why: Why,
+    /// How much it was asked for then ([`Set::has_risen`]).
+    standing: Standing,
 }
 
 impl Refusal {
     fn holds(&self, marks: &Marks, now: u64) -> bool {
         let any = Reads { bits: u64::MAX, all: true };
-        let long = if marks.written_since(any, self.tick) == 0 { REFUSED_SECONDS } else { REFUSED_SECONDS_CHANGED };
+        let long = if self.why == Why::NoRoom {
+            NO_ROOM_SECONDS
+        } else if marks.written_since(any, self.tick) == 0 {
+            REFUSED_SECONDS
+        } else {
+            REFUSED_SECONDS_CHANGED
+        };
         now < self.at.saturating_add(long)
     }
 }
@@ -163,6 +187,12 @@ struct Set {
     states: HashMap<(Arc<str>, Class), State>,
     /// The names of queries that pages of the site link to, by path.
     linked: HashMap<String, Vec<String>>,
+    /// The names of queries in links that crawlers are told to leave alone, on whatever page.
+    left_alone: HashSet<String>,
+    /// The addresses that several visitors asked for when there was no page of them.
+    asked: HashMap<Arc<str>, Asked>,
+    /// The links of the pages that are asked for most.
+    links: Links,
     /// The addresses that are no page for everybody. One without a query stands for all queries of its path; one with a query for itself alone: a
     /// site whose posts are `/?p=1` has every one of them, and each that is gone, at the path of its front page.
     refused: HashMap<Arc<str>, Refusal>,
@@ -176,6 +206,29 @@ struct Set {
     /// Whether the runner says that the app of the version answers.
     ready: bool,
     stage: Stage,
+}
+
+impl Set {
+    /// Why the app is asked for `text` at once, when it is. That an address had no room says nothing of the other queries of its path.
+    fn refusal(&self, text: &str, marks: &Marks, now: u64) -> Option<&Refusal> {
+        let of = |at: &str| self.refused.get(at).filter(|refusal| refusal.holds(marks, now));
+        of(text).or_else(|| of(path_of(text)).filter(|refusal| refusal.why != Why::NoRoom))
+    }
+
+    /// Whether an address that had no room is asked for more than it was then: it is tried again at once. That is twice at most in the time of a refusal.
+    fn has_risen(&mut self, text: &str, standing: Standing) -> bool {
+        let risen = self.refused.get(text).is_some_and(|refusal| refusal.why == Why::NoRoom && refusal.standing < standing);
+        if risen {
+            self.refused.remove(text);
+        }
+        risen
+    }
+
+    /// How much an address is asked for, whether there is a page of it or not.
+    fn standing(&self, text: &str, now: u64) -> Standing {
+        let crowd = self.pages.get(text).and_then(Page::crowd).or_else(|| self.asked.get(text).map(|asked| Arc::clone(&asked.crowd)));
+        crowd.map_or(Standing::Rare, |crowd| crowd.standing(now))
+    }
 }
 
 #[derive(Default)]
@@ -196,6 +249,10 @@ struct Inner {
     to_disk: Vec<(Id, Class, Option<Arc<Copy>>)>,
     /// Until when no render starts that nobody waits for.
     idle_until_ms: u64,
+    /// The visitors of the addresses that have no page.
+    strangers: Strangers,
+    /// The visitors that come with a cookie which may be a sign-in, by its name.
+    cookies: HashMap<Arc<str>, Crowd>,
 }
 
 impl Inner {
@@ -229,6 +286,11 @@ impl Inner {
         self.to_disk.push((id.clone(), class, copy));
     }
 
+    /// The classes of visitors that have a copy of an address.
+    fn classes(&self, id: &Id) -> Vec<Class> {
+        self.set(&id.root).and_then(|set| set.pages.get(&id.text)).map(|page| page.copies.iter().map(|copy| copy.class).collect()).unwrap_or_default()
+    }
+
     /// Takes a page out; returns the bytes that are free.
     fn remove(&mut self, id: &Id, class: Class) -> usize {
         let Some(set) = self.set_mut(&id.root) else { return 0 };
@@ -246,22 +308,22 @@ impl Inner {
         freed
     }
 
-    /// Takes the pages out that were asked for least recently, the ones that nobody named first, until `wanted` bytes are free.
-    fn evict(&mut self, wanted: usize, besides: Option<&Id>) -> (usize, usize) {
-        let mut all: Vec<(bool, u64, Id, Class)> = Vec::new();
+    /// Every copy with what it is worth, the one that goes first at the front.
+    fn by_worth(&self, now: u64) -> Vec<(Worth, Id, Class, usize)> {
+        let mut all = Vec::new();
         for set in &self.sets {
             for (text, page) in set.pages.iter() {
-                for copy in &page.copies {
-                    let id = Id { root: set.site.root, text: Arc::clone(text), door: copy.class.door };
-                    if besides != Some(&id) {
-                        all.push((copy.made.listed, copy.asked().max(copy.made.at), id, copy.class));
-                    }
-                }
+                all.extend(page.copies.iter().map(|copy| (Worth::of(copy, now), Id { root: set.site.root, text: Arc::clone(text), door: copy.class.door }, copy.class, copy.bytes())));
             }
         }
-        all.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
+    /// Takes the pages out that are worth least ([`Worth`]) until `wanted` bytes are free.
+    fn evict(&mut self, wanted: usize, now: u64) -> (usize, usize) {
         let (mut count, mut freed) = (0, 0);
-        for (_, _, id, class) in all {
+        for (_, id, class, _) in self.by_worth(now) {
             if freed >= wanted {
                 break;
             }
@@ -270,15 +332,69 @@ impl Inner {
         }
         (count, freed)
     }
+
+    /// The pages that go for a new one of `worth` with so many `bytes`: `over` of them, and a few more; when it has a query, so many of its path that no
+    /// more than the rules say stay; and when only visitors speak for it, so many of these that they hold no more than half of the memory. None of them
+    /// is worth more than the new one; `None` when that is not enough. All pages are looked through once at most, and only when something has to go.
+    fn room_for(&self, id: &Id, worth: Worth, (over, bytes): (usize, usize), rules: &Rules, now: u64) -> Option<Vec<(Id, Class)>> {
+        let path = id.text.split_once('?').map(|(path, _)| path).filter(|_| worth.counts_for_the_path());
+        let is_of_path = |text: &str| path.is_some_and(|path| *text != *id.text && text.strip_prefix(path).is_some_and(|rest| rest.starts_with('?')));
+        let of_path: usize = if path.is_none() { 0 } else { self.set(&id.root)?.pages.iter().filter(|(text, _)| is_of_path(text)).map(|(_, page)| page.copies.len()).sum() };
+        let of_visitors: usize = if worth.is_of_visitors() {
+            let pages = self.sets.iter().flat_map(|set| set.pages.iter().filter(move |(text, _)| set.site.root != id.root || **text != id.text));
+            pages.flat_map(|(_, page)| &page.copies).filter(|copy| copy.made.says == Says::Visitors).map(|copy| copy.bytes()).sum::<usize>() + bytes
+        } else {
+            0
+        };
+        let over_half = of_visitors.saturating_sub(rules.most_bytes / 2);
+        if over == 0 && over_half == 0 && of_path < rules.most_variants {
+            return Some(Vec::new());
+        }
+        let all = self.by_worth(now);
+        let (mut goes, mut freed, mut freed_half): (Vec<(Id, Class)>, usize, usize) = (Vec::new(), 0, 0);
+        let counted: Vec<_> = all.iter().filter(|(have, other, _, _)| other.root == id.root && have.counts_for_the_path() && is_of_path(&other.text)).collect();
+        let many = if path.is_none() { 0 } else { (counted.len() + 1).saturating_sub(rules.most_variants) };
+        for (have, other, class, bytes) in counted.into_iter().take(many) {
+            if !worth.goes_before(have) {
+                return None;
+            }
+            freed += bytes;
+            freed_half += if have.is_of_visitors() { *bytes } else { 0 };
+            goes.push((other.clone(), *class));
+        }
+        let is_new = |goes: &[(Id, Class)], other: &Id, class: Class| other != id && !goes.iter().any(|(gone, of)| gone == other && *of == class);
+        for (have, other, class, bytes) in all.iter().filter(|(have, _, _, _)| have.is_of_visitors()) {
+            // Here too a little more than needed.
+            if over_half == 0 || freed_half >= over_half + rules.most_bytes / 64 || !worth.goes_before(have) {
+                break;
+            }
+            if is_new(&goes, other, *class) {
+                freed += bytes;
+                freed_half += bytes;
+                goes.push((other.clone(), *class));
+            }
+        }
+        for (have, other, class, bytes) in &all {
+            // A little more than needed, so that not each page of a full site looks through all of them.
+            if over == 0 || freed >= over + rules.most_bytes / 32 || !worth.goes_before(have) {
+                break;
+            }
+            if is_new(&goes, other, *class) {
+                freed += bytes;
+                goes.push((other.clone(), *class));
+            }
+        }
+        (freed >= over && freed_half >= over_half).then_some(goes)
+    }
 }
 
 /// Why a finished page is not kept.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum NoRoom {
     /// It is larger than one page may be.
     TooLarge,
-    /// The memory of the proxy is used up by pages that are worth more.
-    Full,
+    /// The memory is used up by pages that are worth more. This is the page.
+    Full(Arc<Copy>),
     /// Its version is shown to nobody any more.
     Gone,
 }
@@ -288,8 +404,33 @@ pub(crate) enum NoRoom {
 pub struct Due {
     pub id: Id,
     pub class: Class,
+    pub reason: Reason,
+}
+
+/// Why a page is made now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reason {
+    /// Many ask for it ([`Standing::Popular`]): the next one is to find it ready.
+    Many,
+    /// Somebody asked for it since it was made.
+    Asked,
+    /// The owner named it, and nobody waits.
+    Named,
+    /// It is there, and nobody waits.
+    Rest,
+    /// A page that many ask for links to it, and it was never made.
+    Ahead,
+}
+
+impl Reason {
     /// Whether nobody waits for it: such renders leave three quarters of the time to the visitors.
-    pub idle: bool,
+    #[must_use]
+    pub const fn is_idle(self) -> bool {
+        match self {
+            Reason::Many | Reason::Asked => false,
+            Reason::Named | Reason::Rest | Reason::Ahead => true,
+        }
+    }
 }
 
 /// What happened, counted since the start. A number that the threads which answer count themselves is not here.
@@ -367,6 +508,12 @@ pub struct Kept {
     born: Instant,
     /// Which paths everybody may see; `None` when there is no gate in front of the site.
     gate: RwLock<Option<Gate>>,
+    /// Turns visitors into numbers.
+    lot: Lot,
+    /// The newest time that was heard, for who has no clock at hand (seconds since 1970).
+    newest: AtomicU64,
+    /// When the file for the status was written last ([`Kept::save_most_asked`]).
+    said: AtomicU64,
 }
 
 impl Default for Kept {
@@ -386,6 +533,9 @@ impl Default for Kept {
             steps: AtomicU64::new(0),
             born: Instant::now(),
             gate: RwLock::default(),
+            lot: Lot::default(),
+            newest: AtomicU64::new(0),
+            said: AtomicU64::new(0),
         }
     }
 }
@@ -410,7 +560,7 @@ impl Kept {
 
     /// Makes the view of what `inner` holds the one that the threads read.
     fn publish(&self, inner: &Inner) {
-        let mut view = View { gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open && !self.is_down() && !self.paused.load(Ordering::SeqCst), ..View::default() };
+        let mut view = View { lot: self.lot.clone(), gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open && !self.is_down() && !self.paused.load(Ordering::SeqCst), ..View::default() };
         if let Some(set) = inner.live() {
             view.root = set.site.root;
             view.version = set.site.version;
@@ -524,7 +674,7 @@ impl Kept {
         }
         let rules = site.meta.as_deref().and_then(Rules::of).map(Arc::new);
         let keeps = rules.is_some();
-        inner.sets.push(Set { site: Arc::clone(site), rules, pages: Pages::default(), files: Arc::default(), states: HashMap::new(), linked: HashMap::new(), refused: HashMap::new(), differs: Varies::default(), listed: HashSet::new(), loads: BTreeSet::new(), loads_more: true, ready: false, stage: Stage::Waits });
+        inner.sets.push(Set { site: Arc::clone(site), rules, pages: Pages::default(), files: Arc::default(), states: HashMap::new(), linked: HashMap::new(), left_alone: HashSet::new(), asked: HashMap::new(), links: Links::default(), refused: HashMap::new(), differs: Varies::default(), listed: HashSet::new(), loads: BTreeSet::new(), loads_more: true, ready: false, stage: Stage::Waits });
         keeps
     }
 
@@ -541,6 +691,8 @@ impl Kept {
             if switched {
                 let before = inner.live().map(|before| Arc::clone(&before.files)).unwrap_or_default();
                 inner.older = Arc::new(live.map(|site| before.iter().filter(|(address, _)| fixed::outlives(site, address)).map(|(address, file)| (Arc::clone(address), Arc::clone(file))).collect()).unwrap_or_default());
+                let newest = self.newest.load(Ordering::Relaxed);
+                inner.hand_over(root, newest);
                 inner.live = root;
             }
             let next = inner.next.as_ref().map(|next| next.site.root).filter(|next| Some(*next) != root);
@@ -613,25 +765,36 @@ impl Kept {
         self.gate.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Whether `query` makes a page of `path` in the version `root`, and what is planned for it.
-    #[must_use]
-    pub fn keeps(&self, root: &[u8; 32], path: &str, query: &str) -> Option<rules::Plan> {
+    /// Whether `query` makes a page of `path` in the version `root`: what is planned for it, and who says so.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not.
+    pub fn keeps(&self, root: &[u8; 32], path: &str, query: &str) -> Result<(Plan, Says), Why> {
         // The folder of the proxy: what is there it answers itself (the sign-in, the client of the database), however the path is written.
-        if of_the_proxy(path) || self.gate().is_some_and(|gate| !gate(path)) {
-            return None;
+        if of_the_proxy(path) {
+            return Err(Why::OfTheProxy);
         }
+        if self.gate().is_some_and(|gate| !gate(path)) {
+            return Err(Why::SignIn);
+        }
+        let now = self.newest.load(Ordering::Relaxed);
         let inner = self.lock();
-        let set = inner.set(root)?;
+        let set = inner.set(root).ok_or(Why::Settings)?;
         let linked = |name: &str| set.linked.get(path).is_some_and(|names| names.iter().any(|known| known == name));
-        set.rules.as_ref()?.keeps(path, query, &linked)
+        // A name that stands in a plain link too does nothing by itself: it is beside one that does.
+        // When no more of them can be noted, each may be one.
+        let is_alone = |name: &str| set.left_alone.contains(name) || set.left_alone.len() >= MOST_LEFT_ALONE;
+        let left_alone = |name: &str| is_alone(name) && !set.linked.values().any(|names| names.iter().any(|known| known == name));
+        let shared = !query.is_empty() && set.asked.get(format!("{path}?{query}").as_str()).is_some_and(|asked| asked.is_a_page(now));
+        set.rules.as_ref().ok_or(Why::Settings)?.keeps(path, query, &Known { linked: &linked, left_alone: &left_alone, shared })
     }
 
     /// Why the path of `text` goes straight to the app, when it does.
     #[must_use]
-    pub fn refused(&self, id: &Id, now: u64) -> Option<&'static str> {
+    pub fn refused(&self, id: &Id, now: u64) -> Option<Why> {
         let inner = self.lock();
-        let refused = &inner.set(&id.root)?.refused;
-        [&*id.text, path_of(&id.text)].iter().filter_map(|text| refused.get(*text)).find(|refusal| refusal.holds(&self.marks, now)).map(|refusal| refusal.why)
+        inner.set(&id.root)?.refusal(&id.text, &self.marks, now).map(|refusal| refusal.why.clone())
     }
 
     /// The names of queries that a page of the site links to: from now on they make pages of these paths.
@@ -647,6 +810,23 @@ impl Kept {
                 let names = set.linked.entry(path.to_string()).or_default();
                 if names.len() < MOST_LINKED_NAMES && !names.iter().any(|known| known == name) {
                     names.push(name.to_string());
+                }
+            }
+        }
+    }
+
+    /// The addresses in links that crawlers are told to leave alone: no visitors make pages of the names of their queries.
+    pub(crate) fn learn_left_alone(&self, root: &[u8; 32], pages: &[String]) {
+        if pages.is_empty() {
+            return;
+        }
+        let mut inner = self.lock();
+        let Some(set) = inner.set_mut(root) else { return };
+        for name in pages.iter().filter_map(|address| address.split_once('?')).flat_map(|(_, query)| query.split('&').map(ask::name_of)) {
+            // Both, because a plain link may have the first part of the name alone: `?cart=1` beside `?cart[remove]=5`.
+            for name in [rules::name_in_letters(name), rules::name_as_read(name)].into_iter().flatten() {
+                if set.left_alone.len() < MOST_LEFT_ALONE {
+                    set.left_alone.insert(name);
                 }
             }
         }
@@ -796,30 +976,36 @@ impl Kept {
         state.reads
     }
 
-    /// Puts a finished page in the place of the one before. The one before stays when there is no room for the new one.
-    pub(crate) fn store(&self, id: &Id, varies: Varies, copy: Copy, changed: bool) -> Result<Arc<Copy>, NoRoom> {
+    /// Puts a finished page in the place of the one before. No page goes for one that is worth less: then there is no room, and whoever made it takes the
+    /// one before away as well ([`Kept::take_away`]).
+    pub(crate) fn store(&self, id: &Id, varies: Varies, mut copy: Copy, changed: bool) -> Result<Arc<Copy>, NoRoom> {
         let class = copy.class;
-        let bytes = copy.bytes();
-        let copy = Arc::new(copy);
-        let (budget, host, freed) = {
+        // A page from the disk, or from another server, was made a while ago.
+        let now = self.newest.fetch_max(copy.made.at, Ordering::Relaxed).max(copy.made.at);
+        let (budget, host, freed, copy) = {
             let mut inner = self.lock();
             let set = inner.set(&id.root).ok_or(NoRoom::Gone)?;
             let rules = set.rules.clone().ok_or(NoRoom::Gone)?;
+            let page = set.pages.get(&id.text);
+            // All copies of an address have the same visitors, and a new one has the ones that were counted before there was a page.
+            let crowd = page.and_then(Page::crowd).or_else(|| set.asked.get(&id.text).map(|asked| Arc::clone(&asked.crowd)));
+            copy.crowd = Some(crowd.unwrap_or_else(|| Arc::new(Crowd::new(now))));
+            let copy = Arc::new(copy);
+            let bytes = copy.bytes();
             if bytes > rules.most_entry || bytes > rules.most_bytes {
                 return Err(NoRoom::TooLarge);
             }
-            let before: usize = set.pages.get(&id.text).map_or(0, |page| page.copies.iter().filter(|have| have.class == class).map(|have| have.bytes()).sum());
+            let before: usize = page.map_or(0, |page| page.copies.iter().filter(|have| have.class == class).map(|have| have.bytes()).sum());
             let over = (inner.bytes + bytes).saturating_sub(before).saturating_sub(rules.most_bytes);
-            let mut freed = 0;
-            if over > 0 {
-                // A little more than needed, so that not each page of a full site looks through all of them.
-                let (count, more) = inner.evict(over + rules.most_bytes / 32, Some(id));
-                self.counts.evicted.fetch_add(count as u64, Ordering::Relaxed);
-                freed += more;
-            }
-            freed += self.make_room_for_variant(&mut inner, id, rules.most_variants);
-            (inner.budget.clone(), Arc::clone(&inner.host), freed)
+            let worth = Worth::of(&copy, now);
+            let Some(goes) = inner.room_for(id, worth, (over, bytes), &rules, now) else {
+                return Err(NoRoom::Full(copy));
+            };
+            self.counts.evicted.fetch_add(goes.len() as u64, Ordering::Relaxed);
+            let freed: usize = goes.iter().map(|(other, class)| inner.remove(other, *class)).sum();
+            (inner.budget.clone(), Arc::clone(&inner.host), freed, copy)
         };
+        let bytes = copy.bytes();
         // The memory of the proxy is asked outside the lock: it may take pages of this very site.
         if let Some(budget) = &budget {
             if freed > 0 {
@@ -827,7 +1013,7 @@ impl Kept {
             }
             if !budget.reserve(&host, bytes as u64) {
                 self.publish(&self.lock());
-                return Err(NoRoom::Full);
+                return Err(NoRoom::Full(copy));
             }
         }
         let mut inner = self.lock();
@@ -854,6 +1040,9 @@ impl Kept {
         (state.failures, state.not_before_ms, state.doubts) = (0, 0, 0);
         let because_of = std::mem::take(&mut state.because_of);
         set.refused.remove(&id.text);
+        if let Some(asked) = set.asked.get_mut(&id.text) {
+            asked.has_copy();
+        }
         inner.bytes = (inner.bytes + bytes).saturating_sub(left + before);
         inner.to_disk(id, class, Some(Arc::clone(&copy)));
         self.publish(&inner);
@@ -879,29 +1068,16 @@ impl Kept {
         stored
     }
 
-    /// One path has at most so many pages with other queries: the one that was asked for least recently goes.
-    fn make_room_for_variant(&self, inner: &mut Inner, id: &Id, most: usize) -> usize {
-        let Some((path, _)) = id.text.split_once('?') else { return 0 };
-        let Some(set) = inner.set(&id.root) else { return 0 };
-        let mut of_path: Vec<(u64, Arc<str>, Class)> = Vec::new();
-        for (text, page) in set.pages.iter().filter(|(text, _)| **text != id.text && text.strip_prefix(path).is_some_and(|rest| rest.starts_with('?'))) {
-            of_path.extend(page.copies.iter().map(|copy| (copy.asked().max(copy.made.at), Arc::clone(text), copy.class)));
-        }
-        if of_path.len() < most {
-            return 0;
-        }
-        of_path.sort_by_key(|(asked, _, _)| *asked);
-        let over = of_path.len() + 1 - most;
-        self.counts.evicted.fetch_add(over as u64, Ordering::Relaxed);
-        of_path.into_iter().take(over).map(|(_, text, class)| inner.remove(&Id { root: id.root, text, door: class.door }, class)).sum()
-    }
-
     /// The app has no page for everybody at this address (any more): the copies go. With `why` the path goes straight to the app for a while.
-    /// `tick` is the one of the start of the render ([`Kept::started`]).
-    pub(crate) fn take_away(&self, id: &Id, class: Class, why: Option<&'static str>, (now, tick): (u64, u64)) {
+    /// `tick` is the one of the start of the render ([`Kept::started`]). When it only had no room, the copies for other visitors stay, and with them the
+    /// address is a page.
+    pub(crate) fn take_away(&self, id: &Id, class: Class, why: Option<Why>, (now, tick): (u64, u64)) {
         let (freed, budget, host) = {
             let mut inner = self.lock();
+            let standing = inner.set(&id.root).map_or(Standing::Rare, |set| set.standing(&id.text, now));
             let mut freed = inner.remove(id, class);
+            let why = why.filter(|why| *why != Why::NoRoom || inner.classes(id).is_empty());
+            let is_refused = why.is_some();
             if let Some(set) = inner.set_mut(&id.root) {
                 set.states.remove(&(Arc::clone(&id.text), class));
                 if let Some(why) = why {
@@ -911,12 +1087,12 @@ impl Kept {
                             set.refused.clear();
                         }
                     }
-                    set.refused.insert(Arc::clone(&id.text), Refusal { at: now, tick, why });
+                    set.refused.insert(Arc::clone(&id.text), Refusal { at: now, tick, why, standing });
                 }
             }
-            if why.is_some() {
+            if is_refused {
                 // The copies for the other classes of visitors are of the same page.
-                let others: Vec<Class> = inner.set(&id.root).and_then(|set| set.pages.get(&id.text)).map(|page| page.copies.iter().map(|copy| copy.class).collect()).unwrap_or_default();
+                let others = inner.classes(id);
                 freed += others.into_iter().map(|class| inner.remove(id, class)).sum::<usize>();
             }
             if freed > 0 {
@@ -925,6 +1101,22 @@ impl Kept {
             (freed, inner.budget.clone().filter(|_| freed > 0), Arc::clone(&inner.host))
         };
         self.counts.refused.fetch_add(1, Ordering::Relaxed);
+        if let Some(budget) = budget {
+            budget.release(&host, freed as u64);
+        }
+    }
+
+    /// The rules say no to an address that has copies: its visitors are gone, or its name turned out to do something. All of them go.
+    pub(crate) fn no_page(&self, id: &Id) {
+        let (freed, budget, host) = {
+            let mut inner = self.lock();
+            let classes = inner.classes(id);
+            let freed: usize = classes.into_iter().map(|class| inner.remove(id, class)).sum();
+            if freed > 0 {
+                self.publish(&inner);
+            }
+            (freed, inner.budget.clone().filter(|_| freed > 0), Arc::clone(&inner.host))
+        };
         if let Some(budget) = budget {
             budget.release(&host, freed as u64);
         }
@@ -960,9 +1152,10 @@ impl Kept {
         }
     }
 
-    /// The pages that are to be made now, the ones that visitors ask for first: at most `room` of them. Pages whose time is over for good go.
-    /// While a share of two versions is on, the pages of both are looked after.
+    /// The pages that are to be made now, the ones that most visitors ask for first ([`Reason`]): at most `room` of them. Pages whose time is over for
+    /// good go. While a share of two versions is on, the pages of both are looked after.
     pub fn due(&self, now: u64, now_ms: u64, room: usize) -> Vec<Due> {
+        self.hears(now);
         // No page is made again without the database, and none goes because of its age.
         // Nor is one made while the site is paused: the app is asked for nothing.
         if self.is_down() || self.paused.load(Ordering::SeqCst) {
@@ -971,9 +1164,10 @@ impl Kept {
         // The gate belongs to somebody else: it is asked outside the lock.
         let closed: HashSet<Arc<str>> = self.gate().map(|gate| self.texts().into_iter().filter(|text| !gate(path_of(text))).collect()).unwrap_or_default();
         let rests = *self.rests.read().unwrap_or_else(PoisonError::into_inner);
+        let free = self.free();
         let mut inner = self.lock();
         let next = inner.next.as_ref().map(|next| next.site.root);
-        let (mut found, mut gone) = (Vec::new(), Vec::new());
+        let (mut found, mut gone): (Vec<asked::Candidate>, _) = (Vec::new(), Vec::new());
         // The pages of a version that is held back are made by the deploy.
         for set in inner.sets.iter().filter(|set| Some(set.site.root) != next) {
             let root = set.site.root;
@@ -996,33 +1190,48 @@ impl Kept {
                     if !over && bits == 0 {
                         continue;
                     }
+                    let visitors = copy.visitors(now);
+                    if (copy.made.says == Says::Visitors && Standing::of(visitors) == Standing::Rare) || (set.links.is_unasked(text, copy) && Standing::of(visitors) == Standing::Rare && copy.made.says != Says::Owner) {
+                        // It was a page only as long as they asked for it, or was made ahead and nobody came.
+                        gone.push((id, copy.class));
+                        continue;
+                    }
                     let earliest = if over { not_before } else { not_before.max(started.saturating_add(self.marks.wait_ms(bits, WRITE_STEP_MS.min(WRITE_PAUSE_MS << rush)))) };
-                    let wanted = copy.is_wanted();
                     if earliest <= now_ms && !self.flights.is_on(&id) {
-                        let lane = if wanted { 0u8 } else if copy.made.listed { 1 } else { 2 };
-                        found.push(((lane, copy.made.at), Due { id, class: copy.class, idle: !wanted }, bits));
+                        found.push(asked::Candidate::new(id, copy, visitors, bits));
                     }
                 }
             }
         }
         let evicted: usize = gone.iter().map(|(id, class)| inner.remove(id, *class)).sum();
+        for (id, _) in &gone {
+            if let Some(set) = inner.set_mut(&id.root) {
+                if set.asked.get(&id.text).is_some_and(|asked| asked.crowd.standing(now) == Standing::Rare) {
+                    set.asked.remove(&id.text);
+                }
+            }
+        }
         if evicted > 0 {
             self.publish(&inner);
         }
-        found.sort_by_key(|(order, _, _)| *order);
+        let least = if found.iter().any(asked::Candidate::is_popular) { inner.least_of_many(now) } else { crowd::POPULAR_FROM };
+        let mut found = asked::in_order(found, least);
         let idle_may = now_ms >= inner.idle_until_ms;
         let mut idle = 0;
-        found.retain(|(_, due, _)| {
-            if due.idle {
+        found.retain(|(due, _)| {
+            if due.reason.is_idle() {
                 idle += 1;
             }
-            !due.idle || (idle_may && idle == 1)
+            !due.reason.is_idle() || (idle_may && idle == 1)
         });
         found.truncate(room);
-        if found.iter().any(|(_, due, _)| due.idle) {
+        if idle == 0 && idle_may && found.len() < room {
+            found.extend(inner.ahead(now, &self.marks, free).filter(|due| !self.flights.is_on(&due.id)).map(|due| (due, 0)));
+        }
+        if found.iter().any(|(due, _)| due.reason.is_idle()) {
             inner.idle_until_ms = u64::MAX;
         }
-        for (_, due, bits) in &found {
+        for (due, bits) in found.iter().filter(|(due, _)| due.reason != Reason::Ahead) {
             if let Some(set) = inner.set_mut(&due.id.root) {
                 set.states.entry((Arc::clone(&due.id.text), due.class)).or_default().because_of = *bits;
             }
@@ -1032,7 +1241,13 @@ impl Kept {
         if let Some((budget, host)) = release {
             budget.release(&host, evicted as u64);
         }
-        found.into_iter().map(|(_, due, _)| due).collect()
+        found.into_iter().map(|(due, _)| due).collect()
+    }
+
+    /// Notes the time, and returns it.
+    fn hears(&self, now: u64) -> u64 {
+        self.newest.store(now, Ordering::Relaxed);
+        now
     }
 
     /// The addresses of all pages.
@@ -1073,14 +1288,14 @@ impl Kept {
         self.lock().set(root).map(|set| Arc::clone(&set.files)).unwrap_or_default()
     }
 
-    /// Drops the pages that were asked for least recently until `wanted` bytes are free; the caller gives them back to the memory of the
+    /// Drops the pages that are worth least until `wanted` bytes are free; the caller gives them back to the memory of the
     /// proxy himself. Returns how many went and their bytes.
     pub fn evict_bytes(&self, wanted: usize) -> (usize, usize) {
         if wanted == 0 {
             return (0, 0);
         }
         let mut inner = self.lock();
-        let (count, freed) = inner.evict(wanted, None);
+        let (count, freed) = inner.evict(wanted, self.newest.load(Ordering::Relaxed));
         if count > 0 {
             self.publish(&inner);
         }
@@ -1093,7 +1308,7 @@ impl Kept {
     pub fn purge(&self) -> usize {
         let (count, freed, budget, host) = {
             let mut inner = self.lock();
-            let (count, freed) = inner.evict(usize::MAX, None);
+            let (count, freed) = inner.evict(usize::MAX, 0);
             inner.sets.iter_mut().for_each(|set| set.refused.clear());
             self.publish(&inner);
             (count, freed, inner.budget.clone().filter(|_| freed > 0), Arc::clone(&inner.host))

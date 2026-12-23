@@ -798,6 +798,11 @@ impl MemoryPool {
 }
 
 impl kept::Budget for MemoryPool {
+    fn free(&self, _host: &str) -> u64 {
+        let inner = self.lock();
+        inner.total_bytes.saturating_sub(inner.total_used())
+    }
+
     fn reserve(&self, host: &str, bytes: u64) -> bool {
         let over = {
             let inner = self.lock();

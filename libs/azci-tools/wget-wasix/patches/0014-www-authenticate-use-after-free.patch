@@ -1,0 +1,264 @@
+From 24df88a67afceea7ff4415426045aa7fa7bbff45 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Tim=20R=C3=BChsen?= <tim.ruehsen@gmx.de>
+Date: Mon, 10 Aug 2026 20:56:43 +0200
+Subject: [PATCH] Fix use-after-free in WWW-Authenticate handling
+
+* src/http.h (extract_param): Add end-of-string as second param.
+* src/http.c (extract_param): Likewise,
+  (check_auth): Always use heap allocation for digest params.
+* src/cookies.c: Amend calls to extract_params.
+
+Reported-by: Feng Xue and XGPT of ThreatBook
+---
+ src/cookies.c |  4 +--
+ src/http.c    | 77 +++++++++++++++++++++------------------------------
+ src/http.h    |  2 +-
+ 3 files changed, 35 insertions(+), 48 deletions(-)
+
+diff --git a/src/cookies.c b/src/cookies.c
+index 05ab302a..8274f467 100644
+--- a/src/cookies.c
++++ b/src/cookies.c
+@@ -357,7 +357,7 @@ parse_set_cookie (const char *set_cookie, bool silent)
+   struct cookie *cookie = cookie_new ();
+   param_token name, value;
+ 
+-  if (!extract_param (&ptr, &name, &value, ';', NULL))
++  if (!extract_param (&ptr, ptr + strlen(ptr), &name, &value, ';', NULL))
+     goto error;
+   if (!value.b)
+     goto error;
+@@ -371,7 +371,7 @@ parse_set_cookie (const char *set_cookie, bool silent)
+   cookie->attr = strdupdelim (name.b, name.e);
+   cookie->value = strdupdelim (value.b, value.e);
+ 
+-  while (extract_param (&ptr, &name, &value, ';', NULL))
++  while (extract_param (&ptr, ptr + strlen(ptr), &name, &value, ';', NULL))
+     {
+       if (TOKEN_IS (name, "domain"))
+         {
+diff --git a/src/http.c b/src/http.c
+index 1d14add0..e5e75ee6 100644
+--- a/src/http.c
++++ b/src/http.c
+@@ -63,6 +63,7 @@ as that of the covered work.  */
+ #include "c-strcase.h"
+ #include "version.h"
+ #include "xstrndup.h"
++#include "xmemdup0.h"
+ #ifdef HAVE_METALINK
+ # include "metalink.h"
+ #endif
+@@ -1154,24 +1155,24 @@ modify_param_value (param_token *value, int encoding_type )
+    non-US-ASCII characters in HTTP header values.  */
+ 
+ bool
+-extract_param (const char **source, param_token *name, param_token *value,
++extract_param (const char **beg, const char *end, param_token *name, param_token *value,
+                char separator, bool *is_url_encoded)
+ {
+-  const char *p = *source;
++  const char *p = *beg;
+   int param_type;
+   if (is_url_encoded)
+     *is_url_encoded = false;   /* initializing the out parameter */
+ 
+-  while (c_isspace (*p)) ++p;
++  while (p  < end && c_isspace (*p)) ++p;
+   if (!*p)
+     {
+-      *source = p;
++      *beg = p;
+       return false;             /* no error; nothing more to extract */
+     }
+ 
+   /* Extract name. */
+   name->b = p;
+-  while (*p && !c_isspace (*p) && *p != '=' && *p != separator) ++p;
++  while (p < end && *p && !c_isspace (*p) && *p != '=' && *p != separator) ++p;
+   name->e = p;
+   if (name->b == name->e)
+     return false;               /* empty name: error */
+@@ -1180,7 +1181,7 @@ extract_param (const char **source, param_token *name, param_token *value,
+     {
+       xzero (*value);
+       if (*p == separator) ++p;
+-      *source = p;
++      *beg = p;
+       return true;
+     }
+   if (*p != '=')
+@@ -1192,29 +1193,29 @@ extract_param (const char **source, param_token *name, param_token *value,
+   if (*p == '"')                /* quoted */
+     {
+       value->b = ++p;
+-      while (*p && *p != '"') ++p;
+-      if (!*p)
++      while (p < end && *p && *p != '"') ++p;
++      if (p == end || !*p)
+         return false;
+       value->e = p++;
+       /* Currently at closing quote; find the end of param. */
+       while (c_isspace (*p)) ++p;
+-      while (*p && *p != separator) ++p;
+-      if (*p == separator)
++      while (p < end && *p && *p != separator) ++p;
++      if (p < end && *p == separator)
+         ++p;
+-      else if (*p)
++      else if (p < end && *p)
+         /* garbage after closed quote, e.g. foo="bar"baz */
+         return false;
+     }
+   else                          /* unquoted */
+     {
+       value->b = p;
+-      while (*p && *p != separator) ++p;
++      while (p < end && *p && *p != separator) ++p;
+       value->e = p;
+       while (value->e != value->b && c_isspace (value->e[-1]))
+         --value->e;
+-      if (*p == separator) ++p;
++      if (p < end && *p == separator) ++p;
+     }
+-  *source = p;
++  *beg = p;
+ 
+   param_type = modify_param_name (name);
+   if (param_type != NOT_RFC2231)
+@@ -1275,7 +1276,7 @@ parse_content_disposition (const char *hdr, char **filename)
+ 
+   char *encodedFilename = NULL;
+   char *unencodedFilename = NULL;
+-  for ( ; extract_param (&hdr, &name, &value, ';', &is_url_encoded);
++  for ( ; extract_param (&hdr, hdr + strlen(hdr), &name, &value, ';', &is_url_encoded);
+         is_url_encoded = false)
+     {
+       int isFilename = BOUNDED_EQUAL_NO_CASE (name.b, name.e, "filename");
+@@ -1338,7 +1339,7 @@ parse_strict_transport_security (const char *header, int64_t *max_age, bool *inc
+   if (header)
+     {
+       /* Process the STS header. Keys should be matched case-insensitively. */
+-      for (; extract_param (&header, &name, &value, ';', &is_url_encoded); is_url_encoded = false)
++      for (; extract_param (&header, header + strlen(header), &name, &value, ';', &is_url_encoded); is_url_encoded = false)
+         {
+           if (BOUNDED_EQUAL_NO_CASE (name.b, name.e, "max-age"))
+             {
+@@ -2415,7 +2416,7 @@ check_auth (const struct url *u, char *user, char *passwd, struct response *resp
+   bool basic_auth_finished = *basic_auth_finished_ref;
+   bool auth_finished = *auth_finished_ref;
+   bool ntlm_seen = *ntlm_seen_ref;
+-  char buf[256], *tmp = NULL;
++  char *digest = NULL, *basic = NULL, *ntlm = NULL;
+ 
+   *retry = false;
+ 
+@@ -2425,9 +2426,7 @@ check_auth (const struct url *u, char *user, char *passwd, struct response *resp
+          the value "negotiate", and other(s) with data.  Loop over
+          all the occurrences and pick the one we recognize.  */
+       int wapos;
+-      const char *www_authenticate = NULL;
+       const char *wabeg, *waend;
+-      const char *digest = NULL, *basic = NULL, *ntlm = NULL;
+ 
+       for (wapos = 0; !ntlm
+              && (wapos = resp_header_locate (resp, "WWW-Authenticate", wapos,
+@@ -2435,27 +2434,13 @@ check_auth (const struct url *u, char *user, char *passwd, struct response *resp
+            ++wapos)
+         {
+           param_token name, value;
+-          size_t len = waend - wabeg;
+-
+-          if (tmp != buf)
+-            xfree (tmp);
+-
+-          if (len < sizeof (buf))
+-            tmp = buf;
+-          else
+-            tmp = xmalloc (len + 1);
+-
+-          memcpy (tmp, wabeg, len);
+-          tmp[len] = 0;
+-
+-          www_authenticate = tmp;
+ 
+           for (;!ntlm;)
+             {
+               /* extract the auth-scheme */
+-              while (c_isspace (*www_authenticate)) www_authenticate++;
+-              name.e = name.b = www_authenticate;
+-              while (*name.e && !c_isspace (*name.e)) name.e++;
++              while (wabeg < waend && c_isspace (*wabeg)) wabeg++;
++              name.e = name.b = wabeg;
++              while (name.e < waend && !c_isspace (*name.e)) name.e++;
+ 
+               if (name.b == name.e)
+                 break;
+@@ -2466,19 +2451,19 @@ check_auth (const struct url *u, char *user, char *passwd, struct response *resp
+                 {
+                   if (BEGINS_WITH (name.b, "NTLM"))
+                     {
+-                      ntlm = name.b;
++                      ntlm = xmemdup0 (name.b, waend - name.b);
+                       break; /* this is the most secure challenge, stop here */
+                     }
+                   else if (!digest && BEGINS_WITH (name.b, "Digest"))
+-                    digest = name.b;
++                    digest = xmemdup0 (name.b, waend - name.b);
+                   else if (!basic && BEGINS_WITH (name.b, "Basic"))
+-                    basic = name.b;
++                    basic = xmemdup0 (name.b, waend - name.b);
+                 }
+ 
+               /* now advance over the auth-params */
+-              www_authenticate = name.e;
+-              DEBUGP (("Auth param list '%s'\n", www_authenticate));
+-              while (extract_param (&www_authenticate, &name, &value, ',', NULL) && name.b && value.b)
++              wabeg = name.e;
++              DEBUGP (("Auth param list '%.*s'\n", (int) (waend - wabeg), wabeg));
++              while (extract_param (&wabeg, waend, &name, &value, ',', NULL) && name.b && value.b)
+                 {
+                   DEBUGP (("Auth param %.*s=%.*s\n",
+                            (int) (name.e - name.b), name.b, (int) (value.e - value.b), value.b));
+@@ -2495,6 +2480,7 @@ check_auth (const struct url *u, char *user, char *passwd, struct response *resp
+       else if (!basic_auth_finished
+                || !basic)
+         {
++          const char *www_authenticate = NULL;
+           char *pth = url_full_path (u);
+           const char *value;
+           uerr_t *auth_stat;
+@@ -2550,8 +2536,9 @@ check_auth (const struct url *u, char *user, char *passwd, struct response *resp
+     }
+ 
+  cleanup:
+-   if (tmp != buf)
+-     xfree (tmp);
++  xfree (digest);
++  xfree (basic);
++  xfree (ntlm);
+   *ntlm_seen_ref = ntlm_seen;
+   *basic_auth_finished_ref = basic_auth_finished;
+   *auth_finished_ref = auth_finished;
+@@ -5144,7 +5131,7 @@ digest_authentication_encode (const char *au, const char *user,
+   realm = opaque = nonce = algorithm = qop = NULL;
+ 
+   au += 6;                      /* skip over `Digest' */
+-  while (extract_param (&au, &name, &value, ',', NULL))
++  while (extract_param (&au, au + strlen(au), &name, &value, ',', NULL))
+     {
+       size_t i;
+       size_t namelen = name.e - name.b;
+diff --git a/src/http.h b/src/http.h
+index 46bfa03d..4e3a64fa 100644
+--- a/src/http.h
++++ b/src/http.h
+@@ -45,7 +45,7 @@ typedef struct {
+   /* A token consists of characters in the [b, e) range. */
+   const char *b, *e;
+ } param_token;
+-bool extract_param (const char **, param_token *, param_token *, char, bool *);
++bool extract_param (const char **, const char *, param_token *, param_token *, char, bool *);
+ 
+ 
+ #endif /* HTTP_H */

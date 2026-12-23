@@ -7,7 +7,8 @@ use super::{
     copy::{self, Copy, Doubt, Kind, Made, Not, Varies},
     near::{self, Near, Network},
     pick::links,
-    rules::{Again, Plan, Rules},
+    rules::{Again, Plan, Rules, Says},
+    why::Why,
     End, Id, Kept, NoRoom,
 };
 use crate::{
@@ -148,8 +149,13 @@ pub(super) fn class_for(id: &Id, wants: Class, varies: Varies) -> Class {
 /// page and does not say so must not have the phone's page kept for everybody. When the answer says that it differs, it is asked for again.
 pub fn page(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Haste, times: Times) -> Rendered {
     let began = Instant::now();
-    if let Near::Copy(copy) = near::look(kept, app, id, wants, haste, times) {
-        return Rendered { end: End::Kept(copy), not: None, took_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX) };
+    let came = match near::look(kept, app, id, wants, haste, times) {
+        Near::Copy(copy) => Some(End::Kept(copy)),
+        Near::Passes(copy) => Some(End::Passes(copy)),
+        Near::No => None,
+    };
+    if let Some(end) = came {
+        return Rendered { end, not: None, took_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX) };
     }
     let differs = kept.differs(&id.root);
     let known = kept.varies(id);
@@ -170,11 +176,18 @@ fn one(kept: &Kept, app: &dyn App, id: &Id, class: Class, haste: Haste, times: T
     let began = Instant::now();
     let ended = |end: End, not: Option<String>| Rendered { end, not, took_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX) };
     let (path, query) = id.text.split_once('?').unwrap_or((&id.text, ""));
-    let (Some(site), Some(rules), Some(plan)) = (kept.site(&id.root), kept.rules(&id.root), kept.keeps(&id.root, path, query)) else {
-        return ended(End::Private("is not kept"), Some("is not kept by the rules".to_string()));
+    let none = |why: Why| ended(End::Private(why.clone()), Some(why.to_string()));
+    let (plan, says) = match kept.keeps(&id.root, path, query) {
+        Ok(found) => found,
+        Err(why) => {
+            // Without this a copy from the time when it was a page would be due for ever.
+            kept.no_page(id);
+            return none(why);
+        }
     };
+    let (Some(site), Some(rules)) = (kept.site(&id.root), kept.rules(&id.root)) else { return none(Why::Settings) };
     if !app.is_page(&site, &id.text) {
-        return ended(End::Private("is no page of the app"), Some("is no page of the app".to_string()));
+        return none(Why::NotOfTheApp);
     }
     let tick = kept.started(id, class, times.now_ms);
     let answer = app.ask(&site, &request(&kept.host(), &id.text, class), class.door.secure, rules.most_entry);
@@ -187,7 +200,7 @@ fn one(kept: &Kept, app: &dyn App, id: &Id, class: Class, haste: Haste, times: T
             return ended(End::OverTime, Some(why.to_string()));
         }
         (By::App, false) => Err(answer.why.clone().unwrap_or_else(|| Not::failed("the app sent no whole answer"))),
-        (By::App, true) => copy::read(&answer.bytes, &answer.added).and_then(|parts| {
+        (By::App, true) => copy::read(&answer.bytes, &answer.added, &rules.cookies).and_then(|parts| {
             let cut = parts.content_type.starts_with("text/html") && before.as_ref().is_some_and(|before| copy::breaks_off(&before.parts.plain, &parts.plain));
             if cut { Err(Not::Doubt(Box::new(Doubt { parts, has_length: true }))) } else { Ok(parts) }
         }),
@@ -197,10 +210,14 @@ fn one(kept: &Kept, app: &dyn App, id: &Id, class: Class, haste: Haste, times: T
         read => read,
     };
     let not = match read {
-        Ok(parts) => match keep(kept, id, class, parts, tick, haste, times, (&rules, plan)) {
+        Ok(parts) => match keep(kept, id, class, parts, tick, haste, times, (&rules, plan, says)) {
             Ok(copy) => return ended(End::Kept(copy), None),
-            Err(NoRoom::TooLarge) => Not::Private("is larger than a page may be"),
-            Err(NoRoom::Full) => Not::failed("there is no memory for it"),
+            Err(NoRoom::TooLarge) => Not::Private(Why::TooLarge),
+            // A copy of before goes too: it would get older and older.
+            Err(NoRoom::Full(copy)) => {
+                kept.take_away(id, class, Some(Why::NoRoom), (times.now, tick));
+                return ended(End::Passes(copy), Some(Why::NoRoom.to_string()));
+            }
             Err(NoRoom::Gone) => Not::failed("its version is gone"),
         },
         Err(not) => not,
@@ -217,16 +234,16 @@ fn one(kept: &Kept, app: &dyn App, id: &Id, class: Class, haste: Haste, times: T
             End::Public(Arc::from(answer.bytes))
         }
         Not::Other { public: false, .. } => {
-            kept.take_away(id, class, Some("answers each visitor in another way"), (times.now, tick));
-            End::Private("answers each visitor in another way")
+            kept.take_away(id, class, Some(Why::EachInAnotherWay), (times.now, tick));
+            End::Private(Why::EachInAnotherWay)
         }
         Not::Private(why) => {
-            kept.take_away(id, class, Some(why), (times.now, tick));
+            kept.take_away(id, class, Some(why.clone()), (times.now, tick));
             End::Private(why)
         }
         Not::Doubt(_) => {
-            kept.take_away(id, class, Some(copy::NO_LENGTH), (times.now, tick));
-            End::Private(copy::NO_LENGTH)
+            kept.take_away(id, class, Some(Why::NoLength), (times.now, tick));
+            End::Private(Why::NoLength)
         }
     };
     ended(end, Some(sentence))
@@ -238,12 +255,12 @@ fn one(kept: &Kept, app: &dyn App, id: &Id, class: Class, haste: Haste, times: T
 fn judge(kept: &Kept, id: &Id, class: Class, doubt: Doubt) -> Result<copy::Parts, Not> {
     // A copy for any visitor counts: one that breaks off in a new language must not take the good ones of the others away.
     if !kept.has_page(id) {
-        return Err(Not::Private(copy::NO_LENGTH));
+        return Err(Not::Private(Why::NoLength));
     }
     match (kept.doubted(id, class), doubt.has_length) {
         (false, _) => Err(Not::failed("the page may have been cut on its way")),
         (true, true) => Ok(doubt.parts),
-        (true, false) => Err(Not::Private(copy::NO_LENGTH)),
+        (true, false) => Err(Not::Private(Why::NoLength)),
     }
 }
 
@@ -253,6 +270,7 @@ pub(super) fn learn(kept: &Kept, id: &Id, parts: &copy::Parts) {
         if let Ok(html) = std::str::from_utf8(&parts.plain) {
             let found = links(&kept.host(), &id.text, html);
             kept.learn_links(&id.root, &found.pages);
+            kept.learn_left_alone(&id.root, &found.left_alone);
             kept.learn_files(&id.root, found.files);
         }
     }
@@ -260,7 +278,7 @@ pub(super) fn learn(kept: &Kept, id: &Id, parts: &copy::Parts) {
 
 /// Puts what the app answered into the memory.
 #[allow(clippy::too_many_arguments)]
-fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, haste: Haste, times: Times, (rules, plan): (&Rules, Plan)) -> Result<Arc<Copy>, NoRoom> {
+fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, haste: Haste, times: Times, (rules, plan, says): (&Rules, Plan, Says)) -> Result<Arc<Copy>, NoRoom> {
     let differs = kept.differs(&id.root);
     parts.varies = Varies { phone: parts.varies.phone || differs.phone, language: parts.varies.language || differs.language };
     let before = kept.before(id, class);
@@ -281,7 +299,7 @@ fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, h
     };
     learn(kept, id, &parts);
     let varies = parts.varies;
-    let copy = parts.copy(class, Kind::Page, Made { at: times.now, due, gone, tick, reads, on_write: plan.on_write, listed: haste == Haste::Deploy || kept.is_listed(id) });
+    let copy = parts.copy(class, Kind::Page, Made { at: times.now, due, gone, tick, reads, on_write: plan.on_write, says: if kept.is_listed(id) { Says::Owner } else { says } });
     if let Some(before) = &before {
         copy.follows(before);
     }

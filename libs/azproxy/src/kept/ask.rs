@@ -209,10 +209,14 @@ impl<'a> Ask<'a> {
     /// what needs a sign-in is never in memory.
     #[must_use]
     pub fn only_cookies(&self, allowed: &[String]) -> bool {
-        self.cookie.split(';').all(|part| {
-            let name = part.split_once('=').map_or(part, |(name, _)| name).trim();
-            name.is_empty() || name.starts_with(crate::visitor::COOKIE_PREFIX) || super::rules::is_harmless(name, allowed)
-        })
+        self.other_cookie(allowed).is_none()
+    }
+
+    /// The name of the first cookie that is none of these.
+    #[must_use]
+    pub fn other_cookie(&self, allowed: &[String]) -> Option<&str> {
+        let names = self.cookie.split(';').map(|part| part.split_once('=').map_or(part, |(name, _)| name).trim());
+        names.into_iter().find(|name| !(name.is_empty() || name.starts_with(crate::visitor::COOKIE_PREFIX) || super::rules::is_harmless(name, allowed)))
     }
 
     /// The languages that the visitor likes; zeros for none.

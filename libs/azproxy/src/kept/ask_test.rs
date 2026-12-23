@@ -108,7 +108,7 @@ fn the_form_of_the_body_is_the_one_that_the_files_get() {
 
 #[test]
 fn a_cookie_that_nobody_names_may_be_a_login() {
-    let allowed = vec!["seen_banner".to_string(), "theme*".to_string()];
+    let allowed = ["seen_banner", "theme*", "sbjs_*", "tk_ai"].map(str::to_string).to_vec();
     let with = |cookie: &'static str| Ask { cookie, ..Ask::default() }.only_cookies(&allowed);
     assert!(with("") && with("azp-bucket=4; _ga_X=1") && with(" ; ") && with("seen_banner=1; theme_dark=1"));
     // What the scripts of a shop give to everybody from his second page on.

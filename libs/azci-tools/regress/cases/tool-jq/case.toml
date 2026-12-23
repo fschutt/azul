@@ -1,5 +1,5 @@
 id = "tool-jq"
-title = "the smoke test of tools.json for jq 1.8.1 still gives what it expects"
+title = "the smoke test of tools.json for jq 1.8.2 still gives what it expects"
 guards = ["jq"]
 kind = "tool"
 owner = "tools"

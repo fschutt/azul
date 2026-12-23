@@ -155,12 +155,12 @@
     "ttl": "60s",
     "stale_while_revalidate": "10m",
     "max_entry_kb": 512,
-    "max_mb": 8,
-    "max_variants_per_path": 8,
+    "max_mb": 64,
+    "max_variants_per_path": 64,
     "ignore_query": ["utm_*", "fbclid", "gclid", "msclkid", "mc_*", "_ga"],
     "bypass": ["/wp-admin/*", "/wp-login.php", "/wp-comments-post.php", "/wp-json/*"],
-    "bypass_query": ["s", "preview", "preview_id", "preview_nonce", "replytocom", "customize_changeset_uuid"],
-    "allow_cookies": ["azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_gcl_*"]
+    "bypass_query": ["s", "preview", "preview_id", "preview_nonce", "replytocom", "customize_*", "add-to-cart", "remove_item", "undo_item", "wc-ajax", "rest_route"],
+    "allow_cookies": ["azp-bucket", "_ga*", "_gid", "_gat*", "_fbp", "_gcl_*", "sbjs_*", "tk_ai", "tk_or", "tk_lr", "tk_r3d", "tk_tc"]
   },
   "optimize": { "variants": ["br", "gzip"] },
   "health": {

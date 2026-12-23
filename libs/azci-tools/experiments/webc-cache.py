@@ -283,7 +283,7 @@ def dns_names(text):
 
 
 def part2(lab):
-    for n in ("find", "bash", "coreutils"):
+    for n in ("find", "azci-bash", "coreutils"):
         lab.atoms(n)
     find_webc = lab.fetch("find")
     flags = ["--cranelift"]
@@ -302,7 +302,7 @@ def part2(lab):
             result(f"expected {cmd_name}", "none", "no atom of this name in the unpacked find package")
             continue
         result(f"expected {cmd_name}", "info", f"atom sha256 {a['sha256']}: {expected(cmd_name, a['sha256'])}; file in the cache: {'yes' if a['sha256'] in names else 'no'}")
-    for tname in ("bash", "coreutils"):
+    for tname in ("azci-bash", "coreutils"):
         for k, v in lab.atoms(tname).items():
             result(f"store {tname} {tool(tname)['version']} atom {k}", "info", f"sha256 {v['sha256']}; file in the cache: {'yes' if v['sha256'] in names else 'no'}")
     unknown = sorted(names - {v["sha256"] for d in ATOMS.values() for v in d.values()})
@@ -312,7 +312,7 @@ def part2(lab):
     for p, s in files_of(cache_x):
         if not p.startswith("compiled/"):
             stray.append((p, s, file_digest(cache_x / p, "sha256").upper()))
-    pin = tool("bash")["sha256"].upper()
+    pin = tool("azci-bash")["sha256"].upper()
     result("job files of the registry package", "info", f"{len(stray)} files outside compiled/, the first {[(p, s, d[:16]) for p, s, d in stray][:12]}; the store's bash webc is {pin[:16]}: "
            + ("a cache file has it" if any(d == pin for _, _, d in stray) else "no cache file has this sha256"))
     rc2, md2, t2, bins2, out2, err2 = lab.go("job run 2 (same cache folder)", cache_x, ["-c", script], flags, use=[find_webc], target="wasmer/bash")

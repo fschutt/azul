@@ -1,0 +1,57 @@
+From 34b9afbafb52f9296e5a9105c71059aea9c38987 Mon Sep 17 00:00:00 2001
+From: Oriol Torrent Santiago <oriol.torrent@gmail.com>
+Date: Mon, 14 Sep 2026 12:13:06 +0200
+Subject: [PATCH] Fix headers leak and use-after-free
+
+The vulnerable logic was introduced by commit
+581b53633159200125bcdee697762c62449b1067.
+
+There were three problems:
+
+1. The URI scheme was missing. RFC 6454 defines an origin from scheme, host,
+   and port, so HTTPS and HTTP cannot be treated as the same origin.
+2. The comparison was against the immediately preceding redirect target, rather
+   than the initial origin trusted by the user. A later same-origin hop on an
+   untrusted target therefore cleared the protection.
+3. When u was an intermediate URL, it was freed before its fields were read.
+
+* src/retr.c (retrieve_url): Add URI scheme comparison, compare with origin,
+  fix use-after-free.
+
+Fixes https://gitlab.com/gnuwget/wget/-/work_items/31
+
+Copyright-paperwork-exempt: Yes
+---
+ src/retr.c | 18 ++++++++++--------
+ 1 file changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/src/retr.c b/src/retr.c
+index 85e6237e..8deca5e5 100644
+--- a/src/retr.c
++++ b/src/retr.c
+@@ -1080,15 +1080,17 @@ retrieve_url (struct url * orig_parsed, const char *origurl, char **file,
+ 
+       xfree (url);
+       url = mynewloc;
++
++      /* Scope sensitive user-provided headers to the initial origin.  An
++         origin consists of scheme, host, and port (RFC 6454).  Compute this
++         before freeing an intermediate URL.  */
++      location_changed = (orig_parsed->scheme != newloc_parsed->scheme
++                          || strcasecmp (orig_parsed->host,
++                                         newloc_parsed->host) != 0
++                          || orig_parsed->port != newloc_parsed->port);
++
+       if (orig_parsed != u)
+-        {
+-          url_free (u);
+-        }
+-      /* location_changed is true only when redirecting to a different
+-         server (different hostname or port), so that Authorization and
+-         Cookie headers are preserved for same-server redirects. */
+-      location_changed = (strcasecmp (u->host, newloc_parsed->host) != 0
+-                          || u->port != newloc_parsed->port);
++        url_free (u);
+ 
+       u = newloc_parsed;
+ 

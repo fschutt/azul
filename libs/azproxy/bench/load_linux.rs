@@ -705,13 +705,15 @@ fn parts(root: &str, host: &str, path: &str) {
     shared.set_arc(Arc::clone(&site));
     sites.add(host, Arc::clone(&shared));
     assert!(disk::load(&shared.kept, store.root(), &site.root, now) > 0, "no page on the disk of {root}");
+    // As a visitor who is counted at the page.
+    let visitor = Some(std::net::IpAddr::from([198, 51, 100, 7]));
     let secure = shared.kept.view().pages.iter().any(|(_, page)| page.copies.iter().any(|copy| copy.class.door.secure));
     let plan = Plan { address: ([127, 0, 0, 1], 1).into(), host: host.to_string(), path: path.to_string(), tls: secure, mode: Mode::Keep, connections: 1, threads: 1, cores: Vec::new(), seconds: 1, encoding: "gzip, deflate, br, zstd".to_string(), pid: None, streams: 0, rate: 0, group: rustls::NamedGroup::X25519MLKEM768 };
     let ask = request(&plan, "");
     let head = &ask[..ask.len() - 4];
     let (mut seat, mut out) = (Seat::default(), Vec::with_capacity(4096));
     let mut body = Vec::new();
-    if let Some(given) = seat.give(&sites, head, secure.then_some(host), secure, secure, now, true, &mut out) {
+    if let Some(given) = seat.give(&sites, head, visitor, secure.then_some(host), secure, secure, now, true, &mut out) {
         body = given.body.map(|body| body.to_vec()).unwrap_or_default();
     }
     assert!(!out.is_empty(), "the page is not given from memory");
@@ -724,7 +726,7 @@ fn parts(root: &str, host: &str, path: &str) {
     });
     let give = time(100_000, || {
         out.clear();
-        std::hint::black_box(seat.give(&sites, std::hint::black_box(head), secure.then_some(host), secure, secure, now, true, &mut out));
+        std::hint::black_box(seat.give(&sites, std::hint::black_box(head), visitor, secure.then_some(host), secure, secure, now, true, &mut out));
     });
     let (mut client, mut server) = pair(host);
     // The usual cap of 64 KB is less than a large page.

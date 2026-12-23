@@ -422,7 +422,7 @@ impl Worker {
         self.out.clear();
         let head = asked.head.strip_suffix(b"\r\n\r\n").unwrap_or(&asked.head);
         if !asked.body {
-            if let Some(given) = self.seat.give_in_blocks(self.lane.sites(), head, line.server_name.as_deref(), hsts, self.now, &mut self.out) {
+            if let Some(given) = self.seat.give_in_blocks(self.lane.sites(), head, line.address(), line.server_name.as_deref(), hsts, self.now, &mut self.out) {
                 two.talk.answer(asked.stream, &self.out, given.body);
                 self.batch.count(&given, began.elapsed());
                 numbers::of_memory(self.number, &given, line.address(), began.elapsed());
@@ -497,7 +497,7 @@ impl Worker {
             let began = Instant::now();
             self.out.clear();
             let may_keep = conn.line.served + 1 < MOST_REQUESTS;
-            let Some(given) = self.seat.give(self.lane.sites(), &left[..end], conn.line.server_name.as_deref(), self.lane.is_tls(), conn.hsts, self.now, may_keep, &mut self.out) else {
+            let Some(given) = self.seat.give(self.lane.sites(), &left[..end], conn.line.address(), conn.line.server_name.as_deref(), self.lane.is_tls(), conn.hsts, self.now, may_keep, &mut self.out) else {
                 return Ok((used, true));
             };
             used += after;

@@ -200,6 +200,10 @@ fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: 
         say(out, &format!("visitors      {} requests in 24 hours, {} failed, half of them in {} ms, 95 of 100 in {} ms", day.requests, day.errors, day.speed_us(50).div_ceil(1_000), day.speed_us(95).div_ceil(1_000)))?;
         say(out, &format!("limits        {} requests refused in the last hour", report.limited_in_an_hour(now)))?;
     }
+    // Ten lines are enough here: the list of the site as JSON has the rest.
+    for (at, line) in crate::kept::asked::load(&store.asked_file()).iter().flat_map(crate::kept::asked::lines).take(10).enumerate() {
+        say(out, &format!("{}{line}", if at == 0 { "asked most    " } else { "              " }))?;
+    }
     if let Some(back) = crate::plan::Plan::load(store).ok().and_then(|plan| crate::autoback::Back::load(store, &plan)) {
         say(out, &format!("taken back    {}, {}", back.sentence(), ago(now, back.at)))?;
     }

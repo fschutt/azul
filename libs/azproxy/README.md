@@ -120,7 +120,7 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
 * A site of the kind wasix with `[app_cache]` (`src/kept`): the proxy asks the app for a page once, as a visitor without a name (nothing that
   a visitor sends is in that request but the address of the page, and the app sees 192.0.2.1, an address of nobody), and answers everybody
   from memory: br, gzip and the plain form with an `ETag`, `Age` and a 304. After `ttl` it makes the page again in the background; the old
-  copy is given meanwhile, and also while the app fails or answers 5xx. Never kept: an answer with `Set-Cookie`, `private`, `no-store` or
+  copy is given meanwhile, and also while the app fails or answers 5xx. Never kept: an answer with a `Set-Cookie` that `allow_cookies` does not name (one that it names is left out of the copy), `private`, `no-store` or
   `no-cache`, a `Vary` that names more than `Accept-Encoding`, `Cookie`, `User-Agent` and `Accept-Language`, a page with a form token, one
   that is larger than `max_entry_kb`, and one that does not say its length and does not look whole (HTML without `</html>`, a feed that does
   not close its first tag, plain text): each visitor asks the app for those himself. A visitor with a cookie that neither `allow_cookies` nor the
@@ -131,6 +131,21 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   without them); `state/pages.json` says what became of each, and the first version of a site does not wait. A site keeps at most `max_mb`,
   and `max_variants_per_path` pages of one path with other queries; the copies are on the disk too (`sites/HOST/kept`), but for the pages with a
   query, so a restart begins with them. `stale_if_error` is read and changes nothing: a copy is given for as long as the app fails.
+* What many visitors ask for (`src/kept/crowd.rs`, `src/kept/asked.rs`): the proxy counts the different visitors of an address in windows of half
+  an hour, in 64 places for each address, by a hash with a key that each start draws anew; no address of a visitor is stored. An address with a
+  query that no page links to is kept from about 5 visitors on, with every other rule as for a page that is linked: a name of `bypass_query`, a
+  name that stands in links with `rel="nofollow"`, a path of `bypass`, a cookie that may be a sign-in and the answer of the app decide as before,
+  each also in another spelling (`%73` for `s`).
+  It goes when they are gone. The pages of 20 visitors and more, at most 64 of them, are made again first after a write, before anybody asks, and are
+  the last to go when `max_mb` is used up; no page takes the place of one that more visitors ask for: whoever asked gets it, and it is made for
+  the memory again after a minute, or as soon as more visitors ask for it than then. Pages for which only visitors speak hold half of `max_mb` at most.
+  The pages that they link to are made ahead while the app does nothing else, until a quarter of `max_mb` is left; when a page of a kind (one path
+  with the same names in its query) turns out to be none for everybody, or the app does not answer in time, no other of its kind is asked for; a page
+  made ahead that nobody asked for is not made again after a write; and a path with a part like `delete` or `like` is never followed. Addresses without a page are counted in
+  a sketch of a fixed size: 64 new ones for each visitor in half an hour, and after 2,048 of all visitors it forgets the older half. A new version takes the
+  counts over and makes these pages first. `state/asked.json` holds what `azproxy status` shows, and the key `asked` of `azproxy site show HOST
+  --json`: the most asked pages with the number of visitors (`*` for a value that looks made for one person), from memory or from the app and why, and the cookies because of which visitors
+  get every page from the app.
 * `[routes] preview_only` of a site of the kind wasix: paths that go to the app only for a browser that holds an active preview link
   (the cookie `azp-preview`); every other visitor gets 403, as for `deny`.
 * `[run.setup]` of a site of the kind wasix: the step that makes the site and its first admin from the owner's one-off order

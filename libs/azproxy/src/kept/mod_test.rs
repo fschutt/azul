@@ -19,7 +19,7 @@ fn body(kept: &Kept, id: &Id) -> Option<String> {
 }
 
 fn due(kept: &Kept, now: u64) -> Vec<String> {
-    kept.due(now, now * 1000, 100).into_iter().map(|due| format!("{}{}", due.id.text, if due.idle { " idle" } else { "" })).collect()
+    kept.due(now, now * 1000, 100).into_iter().map(|due| format!("{}{}", due.id.text, if due.reason.is_idle() { " idle" } else { "" })).collect()
 }
 
 fn dir() -> TempDir {
@@ -180,7 +180,7 @@ fn a_page_that_begins_to_set_a_cookie_is_everybodys_no_more() {
     make(&kept, &app, &a, T);
     assert!(matches!(make(&kept, &app, &a, T + 100), End::Private(_)));
     assert_eq!(body(&kept, &a), None);
-    assert_eq!(kept.refused(&id(&site, "/a?p=2"), T + 101), Some("sets a cookie"), "the path goes to the app, whatever its query");
+    assert_eq!(kept.refused(&id(&site, "/a?p=2"), T + 101), Some(Why::sets_cookie("s=1")), "the path goes to the app, whatever its query");
     assert_eq!(kept.refused(&a, T + 100 + REFUSED_SECONDS), None, "and is tried again after a while");
 }
 
@@ -396,6 +396,11 @@ fn one_path_has_so_many_pages_with_other_queries_and_a_page_is_no_larger_than_al
 fn the_memory_of_the_proxy_is_asked_for_each_page_and_gets_everything_back() {
     struct Room(Mutex<(u64, u64)>);
     impl Budget for Room {
+        fn free(&self, _host: &str) -> u64 {
+            let room = self.0.lock().unwrap();
+            room.1 - room.0
+        }
+
         fn reserve(&self, _host: &str, bytes: u64) -> bool {
             let mut room = self.0.lock().unwrap();
             let fits = room.0 + bytes <= room.1;
@@ -414,7 +419,7 @@ fn the_memory_of_the_proxy_is_asked_for_each_page_and_gets_everything_back() {
     let dir = dir();
     let site = app_version(&dir, 1);
     let kept = kept(&site, rules(Again::Every(100)));
-    let room = Arc::new(Room(Mutex::new((0, 2_500))));
+    let room = Arc::new(Room(Mutex::new((0, 2_500 + 3 * std::mem::size_of::<Crowd>() as u64))));
     kept.set_budget(room.clone());
     let app = told(|_, count| html(&"x".repeat(count)));
     let taken = || room.0.lock().unwrap().0;
@@ -477,7 +482,7 @@ fn a_path_behind_a_gate_is_neither_kept_nor_given() {
     kept.set_gate(Some(Arc::new(|path| !path.starts_with("/members/"))));
     let _ = due(&kept, T + 1);
     assert_eq!(kept.size().0, 1, "the owner closed the folder a moment ago");
-    assert!(kept.keeps(&site.root, "/members/a", "").is_none());
+    assert!(kept.keeps(&site.root, "/members/a", "").is_err());
     assert!(matches!(make(&kept, &app, &id(&site, "/members/a"), T), End::Private(_)));
     assert_eq!(app.count(), 2, "the app is not even asked");
 }
@@ -504,10 +509,10 @@ fn a_name_that_a_page_links_to_makes_pages_of_that_path() {
     let site = app_version(&dir, 1);
     let kept = kept(&site, rules(Again::Every(100)));
     let app = told(|_, _| html("<a href='/product.php?id=5&amp;s=x'>5</a><link rel=stylesheet href='/static/a.css?v=1'>"));
-    assert!(kept.keeps(&site.root, "/product.php", "id=7").is_none());
+    assert!(kept.keeps(&site.root, "/product.php", "id=7").is_err());
     make(&kept, &app, &id(&site, "/"), T);
-    assert!(kept.keeps(&site.root, "/product.php", "id=7").is_some());
-    assert!(kept.keeps(&site.root, "/product.php", "s=7").is_none() && kept.keeps(&site.root, "/other.php", "id=7").is_none());
+    assert!(kept.keeps(&site.root, "/product.php", "id=7").is_ok());
+    assert!(kept.keeps(&site.root, "/product.php", "s=7").is_err() && kept.keeps(&site.root, "/other.php", "id=7").is_err());
     assert_eq!(kept.new_loads(&site.root, false).unwrap().into_iter().collect::<Vec<_>>(), ["/static/a.css"]);
     assert_eq!(kept.new_loads(&site.root, false), None, "nothing new");
 }
