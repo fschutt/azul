@@ -1008,6 +1008,10 @@ impl Checker<'_> {
             let what = if closed.is_empty() { what } else { format!("{what} ({}{}", closed.join(", "), crate::door_reach::NOT_OPEN) };
             self.push_demand(Demand { job: site.job.clone(), step: site.step, kind: Ask::Network, what });
         }
+        // of the programs that start another one, this is the one that a guest does not have by itself
+        if command.wrappers.iter().any(|wrapper| wrapper == "xargs") {
+            self.program(site, "xargs");
+        }
         match command.kind {
             Kind::Dynamic => self.add(
                 site,

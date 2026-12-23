@@ -2323,11 +2323,14 @@ pub fn text(report: &Report) -> String {
         out.push_str(&format!("the jobs it waits for are assumed, not run: {}\n", report.needs.join(", ")));
     }
     for step in &report.steps {
-        let guess = if step.guess { " (approximated)" } else { "" };
-        let guess = match (step.end, step.agreed) {
-            (StepEnd::LeftOut(_), Agreed::InAzciJson) => " (the job passes without it: azci.json)",
-            (StepEnd::LetPass, _) => " (continue-on-error)",
-            _ => guess,
+        let guess = if matches!(step.end, StepEnd::LeftOut(_)) && step.agreed == Agreed::InAzciJson {
+            " (the job passes without it: azci.json)"
+        } else if step.end == StepEnd::LetPass {
+            " (continue-on-error)"
+        } else if step.guess {
+            " (approximated)"
+        } else {
+            ""
         };
         let time = if step.ms > 0 { format!(" {}", seconds(step.ms)) } else { String::new() };
         out.push_str(&format!("  step {:>2} {}: {}{}{}", step.number, step.label, step.end.word(), time, guess));
