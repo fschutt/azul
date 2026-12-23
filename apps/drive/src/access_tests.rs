@@ -19,6 +19,7 @@ const WRITES: [Action; 9] = [
     Action::Zip,
     Action::NewWebsite(crate::new_website::NewIn::OpenFolder),
     Action::PackageAsPage,
+    Action::DeployToAzPages,
     Action::Deploy(String::new()),
 ];
 const DELETES: [Action; 4] = [
