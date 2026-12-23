@@ -156,7 +156,7 @@ pub(crate) const fn step_name(step: CoreStep) -> &'static str {
     }
 }
 
-/// What Cloudflare said about the token. A refusal stays until Cloudflare takes a call that the move needs, or another token
+/// What Cloudflare said about the token for this move. A refusal stays until Cloudflare takes a call that the move needs, or another token
 /// is saved: the reason on the page may be another one by then, and the pages still ask for a token.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TokenSaid {
@@ -191,7 +191,11 @@ impl TokenSaid {
                 Ok(_) => Some(TokenSaid::NothingAgainst),
                 Err(why) => refused(why),
             },
-            Answer::Failed { why, .. } => refused(why),
+            // the token opens no account or another one than the domain's, or it left the key store: only another token helps
+            Answer::Failed { why, .. } => match why.key.as_str() {
+                "azworkspace-move-no-account" | "azworkspace-move-zone-elsewhere" | "azworkspace-move-key-needed" => Some(TokenSaid::Refused),
+                _ => refused(why),
+            },
         }
     }
 }

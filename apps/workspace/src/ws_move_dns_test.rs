@@ -158,6 +158,25 @@ fn a_token_that_may_not_add_a_domain_can_be_replaced_also_after_the_sheet_was_cl
 }
 
 #[test]
+fn a_token_that_left_the_key_store_or_opens_another_account_brings_the_field_back() {
+    let (mut ws, _world) = window();
+    ws.services.keyring.set(KEY_ENTRY, SAMPLE_CF_TOKEN).expect("kept");
+    open(&mut ws);
+    assert!(ws.mover.key_kept);
+    ws.services.keyring.delete(KEY_ENTRY).expect("deleted");
+    press(&mut ws, act(MoveAct::Start));
+    assert_eq!((problem(&ws), ws.mover.token), (Some("azworkspace-move-key-needed"), TokenSaid::Refused));
+    for key in ["azworkspace-move-no-account", "azworkspace-move-zone-elsewhere"] {
+        ws.mover.token = TokenSaid::NothingAgainst;
+        apply(&mut ws, Answer::Failed { domain: SHOP.to_string(), why: Words::new(key), phase: Some(Phase::Intro) });
+        assert_eq!(ws.mover.token, TokenSaid::Refused, "{key}");
+    }
+    ws.mover.token = TokenSaid::NothingAgainst;
+    apply(&mut ws, Answer::Failed { domain: SHOP.to_string(), why: Words::new("azworkspace-cf-unreachable"), phase: Some(Phase::Intro) });
+    assert_eq!(ws.mover.token, TokenSaid::NothingAgainst, "no answer says nothing about the token");
+}
+
+#[test]
 fn a_look_that_did_not_ask_cloudflare_does_not_take_a_refusal_back() {
     let (mut ws, _world) = waiting();
     let session = Box::new(ws.mover.session.clone().expect("a move is on"));
