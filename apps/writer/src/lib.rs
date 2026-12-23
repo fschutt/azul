@@ -41,6 +41,7 @@ pub mod pages;
 pub mod paginate;
 mod place;
 mod ribbon;
+mod samples_de;
 pub mod storage;
 mod ui_frame;
 mod ui_location;
@@ -405,7 +406,7 @@ fn make_sample(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     }
     st.sample_done = true;
-    for (index, markdown) in storage::SAMPLES.iter().copied().enumerate() {
+    for (index, markdown) in storage::samples(&azul_appkit::l10n::locale()).iter().copied().enumerate() {
         let doc = DocumentModel::from_doc(
             model::new_document_id(),
             azul::widgets::RichTextDoc::create_from_markdown(markdown),

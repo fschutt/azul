@@ -8,6 +8,7 @@ use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use crate::{
     model::{ListColor, Priority, Reminder, Subtask, Task, TaskList},
     recur::Repeat,
+    sample_de::GERMAN,
     views::ORDER_STEP,
 };
 
@@ -165,6 +166,23 @@ pub fn sample(now: NaiveDateTime, new_id: &mut dyn FnMut() -> String) -> (Vec<Ta
     tasks[i].flagged = true;
     tasks[i].priority = Priority::High;
 
+    (lists, tasks)
+}
+
+/// [`sample`] in `language`: its German is in `sample_de.rs`.
+pub fn sample_in(language: &str, now: NaiveDateTime, new_id: &mut dyn FnMut() -> String) -> (Vec<TaskList>, Vec<Task>) {
+    let (mut lists, mut tasks) = sample(now, new_id);
+    let say = |text: &mut String| azul_appkit::sample::say(language, text, GERMAN);
+    for list in &mut lists {
+        say(&mut list.name);
+        say(&mut list.group);
+    }
+    for task in &mut tasks {
+        say(&mut task.title);
+        say(&mut task.notes);
+        task.subtasks.iter_mut().for_each(|step| say(&mut step.title));
+        task.tags.iter_mut().for_each(say);
+    }
     (lists, tasks)
 }
 

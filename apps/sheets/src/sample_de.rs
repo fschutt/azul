@@ -1,0 +1,30 @@
+//! The words of the sample workbook in German: pairs of the English and the German text.
+
+pub(crate) static GERMAN: &[(&str, &str)] = &[
+    ("Household budget 2027", "Haushaltsplan 2027"),
+    ("Category", "Posten"),
+    ("Q2 est.", "Q2 gesch."),
+    ("Total", "Summe"),
+    ("Rent", "Miete"),
+    ("Food", "Essen"),
+    ("Transport", "Fahrten"),
+    ("Utilities", "Strom, Wasser"),
+    ("Leisure", "Freizeit"),
+    ("Insurance", "Versicherung"),
+    ("Health", "Gesundheit"),
+    ("Subscriptions", "Abos"),
+    ("Savings", "Sparen"),
+    ("Gifts", "Geschenke"),
+    ("Mar", "Mrz"),
+    ("May", "Mai"),
+    ("Oct", "Okt"),
+    ("Dec", "Dez"),
+    ("Assumption", "Annahme"),
+    ("Value", "Wert"),
+    ("Growth rate", "Wachstum"),
+    ("Currency", "Währung"),
+    // the sheets
+    ("Summary", "Übersicht"),
+    ("Monthly", "Monate"),
+    ("Assumptions", "Annahmen"),
+];

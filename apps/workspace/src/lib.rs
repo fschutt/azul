@@ -91,6 +91,7 @@ mod ws_e2e_runners;
 mod ws_e2e_upgrade;
 mod ws_e2e_vm;
 mod ws_fakes;
+mod ws_sample_de;
 mod ws_fleet;
 mod ws_fleet_real;
 mod ws_fleet_ui;

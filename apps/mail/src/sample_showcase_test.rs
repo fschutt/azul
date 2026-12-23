@@ -18,7 +18,7 @@ fn zone() -> FixedOffset {
 }
 
 fn all() -> Vec<Mail> {
-    mails(today(), &zone())
+    mails(today(), &zone(), "en")
 }
 
 #[test]
@@ -128,4 +128,19 @@ fn the_attachment_decodes_to_its_text() {
         String::from_utf8(parts[0].bytes.clone()).expect("text"),
         "invoice-2026-11.pdf: a file of the sample mailbox. It holds nothing.\n"
     );
+}
+
+#[test]
+fn the_inbox_is_there_in_german_too_and_reads_as_mail() {
+    let german = mails(today(), &zone(), "de-DE");
+    assert_eq!(german.len(), all().len());
+    for (mail, english) in german.iter().zip(all()) {
+        let view = message::parse_view(&mail.bytes).expect("a message");
+        let other = message::parse_view(&english.bytes).expect("a message");
+        assert!(view.subject != other.subject && view.text != other.text, "{}", view.subject);
+        assert!(!view.subject.contains("=?") && !view.from.contains("=?"), "{}: {}", view.from, view.subject);
+        assert_eq!((view.date, mail.flags.clone()), (other.date, english.flags), "{}", view.subject);
+    }
+    let offer = message::parse_view(&german[0].bytes).expect("a message");
+    assert_eq!(offer.subject, "Angebot f\u{fc}r Q4");
 }

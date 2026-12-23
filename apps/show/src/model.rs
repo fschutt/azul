@@ -1905,7 +1905,15 @@ pub const SHOWCASE: &str = include_str!("../sample/harbor_lights.show");
 /// A test holds the file to that. If it ever failed to read, [`sample_deck`] stands in.
 #[must_use]
 pub fn showcase_deck(id: &str) -> Deck {
-    match Deck::from_json(SHOWCASE) {
+    showcase_deck_in(id, "en")
+}
+
+/// [`showcase_deck`] in `language`: its German is in `sample_de.rs`.
+#[must_use]
+pub fn showcase_deck_in(id: &str, language: &str) -> Deck {
+    let mut value: serde_json::Value = serde_json::from_str(SHOWCASE).unwrap_or_default();
+    crate::sample_de::say(language, &mut value);
+    match Deck::from_json(&value.to_string()) {
         Ok(mut deck) => {
             deck.id = id.to_string();
             deck

@@ -224,6 +224,7 @@ mod notes;
 mod rate;
 mod rooms;
 mod routes;
+mod sample_de;
 mod sample_picture;
 mod share;
 mod speaker;

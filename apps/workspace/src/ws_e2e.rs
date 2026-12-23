@@ -1656,7 +1656,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                     m.sample_apps = false;
                 }
                 match scene(&mut m.ws, &wanted).map(|()| manager_scene(m, &wanted)) {
-                    Ok(()) => serde_json::json!({ "success": true, "scene": wanted }).to_string(),
+                    Ok(()) => {
+                        crate::ws_sample_de::say(&azul_appkit::l10n::locale(), &mut m.ws.workspace);
+                        serde_json::json!({ "success": true, "scene": wanted }).to_string()
+                    }
                     Err(why) => failure(&why),
                 }
             }
