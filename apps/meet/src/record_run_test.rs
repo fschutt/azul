@@ -111,8 +111,8 @@ fn a_recording_is_off_runs_and_says_when_nothing_is_heard() {
 
 #[test]
 fn the_page_of_a_room_never_lists_the_recordings_of_another() {
-    let kept = vec![Kept { path: PathBuf::from("1.wav"), title: String::from("1") }];
-    let shelf = Shelf { room: Some(String::from("a")), kept: kept.clone() };
+    let kept = vec![Kept { path: PathBuf::from("1.wav"), title: String::from("1"), to_delete: false }];
+    let shelf = Shelf { room: Some(String::from("a")), kept: kept.clone(), to_delete: None };
     assert_eq!(shelf.of("a"), kept);
     assert!(shelf.of("b").is_empty() && shelf.of_direct_calls().is_empty());
 }
@@ -135,4 +135,26 @@ fn the_oldest_question_comes_first_and_a_yes_counts_only_for_one_that_stood_a_mo
     assert!(!s.question.is_meant(ben, 2_100), "the second click of a double click");
     assert!(s.question.is_meant(ben, 2_500));
     assert_eq!(recorders(&s).len(), 2);
+}
+
+#[test]
+fn a_recording_is_deleted_with_the_file_beside_it_and_nothing_else_is() {
+    let dir = std::env::temp_dir().join(format!("azmeet-delete-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    for name in ["1.wav", "1.json", "2.wav", "2.json", "3.wav"] {
+        std::fs::write(dir.join(name), "").expect("a file");
+    }
+    delete(&dir.join("1.wav")).expect("deleted");
+    delete(&dir.join("3.wav")).expect("one without its other half");
+    let mut left: Vec<_> = std::fs::read_dir(&dir).expect("the folder").map(|entry| entry.expect("an entry").file_name()).collect();
+    left.sort();
+    std::fs::remove_dir_all(&dir).expect("gone");
+    assert_eq!(left, ["2.json", "2.wav"]);
+}
+
+#[test]
+fn only_the_recording_that_was_picked_asks() {
+    let kept = |name: &str| Kept { path: PathBuf::from(name), title: String::from(name), to_delete: false };
+    let shelf = Shelf { room: Some(String::from("a")), kept: vec![kept("2.wav"), kept("1.wav")], to_delete: Some(PathBuf::from("1.wav")) };
+    assert_eq!(shelf.of("a").iter().map(|k| k.to_delete).collect::<Vec<_>>(), [false, true]);
 }

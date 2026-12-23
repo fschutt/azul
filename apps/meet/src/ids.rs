@@ -25,6 +25,7 @@ pub const RECORD_YES: AzString = AzString::from_const_str("__azmeet_record_yes")
 pub const RECORD_NO: AzString = AzString::from_const_str("__azmeet_record_no");
 /// The recordings on a room's page.
 pub const RECORD_SHELF: AzString = AzString::from_const_str("__azmeet_record_shelf");
+pub const RECORD_DELETE_NOW: AzString = AzString::from_const_str("__azmeet_record_delete_now");
 pub const RECORD_OUT: AzString = AzString::from_const_str("__azmeet_record_out");
 pub const TRANSCRIBE_ASK: AzString = AzString::from_const_str("__azmeet_transcribe_ask");
 pub const TRANSCRIBE_ALLOW: AzString = AzString::from_const_str("__azmeet_transcribe_allow");

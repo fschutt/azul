@@ -416,3 +416,6 @@ azmeet-record-unaware = Not shown to: { $names }.
 azmeet-record-alert = Recording
 azmeet-record-finishing = The last recording is still being saved.
 azmeet-record-no-files = This session does not save files.
+azmeet-record-delete = Delete
+azmeet-record-delete-ask = Delete this recording for good?
+azmeet-record-not-deleted = The recording could not be deleted: { $why }

@@ -148,7 +148,7 @@ fn line(height: f32, words: Dom, buttons: Vec<Dom>) -> Dom {
         .with_child(keys)
 }
 
-/// The recordings of a room, or of the direct calls, on their page, each with its day and "Open". `None` while there is none.
+/// The recordings of a room, or of the direct calls, on their page, each with its day, "Open" and "Delete", which asks. `None` while there is none.
 #[must_use]
 pub(crate) fn shelf(recordings: &[record_run::Kept], data: &RefAny) -> Option<Dom> {
     if recordings.is_empty() {
@@ -161,12 +161,30 @@ pub(crate) fn shelf(recordings: &[record_run::Kept], data: &RefAny) -> Option<Do
     for kept in recordings {
         let about = RefAny::new(About { app: data.clone(), what: kept.path.clone() });
         let name = AzString::from(format!("{}: {}", t("azmeet-open"), kept.title));
+        let delete = AzString::from(format!("{}: {}", t("azmeet-record-delete"), kept.title));
         list.add_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px;")
                 .with_child(ui::text(&kept.title, "font-size: 0.875rem; flex-grow: 1; min-width: 0px;"))
-                .with_child(Button::create(label("azmeet-open")).with_on_click(about, record_run::on_open).dom().with_accessibility_name(name)),
+                .with_child(Button::create(label("azmeet-open")).with_on_click(about.clone(), record_run::on_open).dom().with_accessibility_name(name))
+                .with_child(
+                    Button::create(label("azmeet-record-delete")).with_on_click(about.clone(), record_run::on_delete).dom().with_accessibility_name(delete),
+                ),
         );
+        if kept.to_delete {
+            list.add_child(
+                Dom::create_div()
+                    .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;")
+                    .with_child(ui::text(&t("azmeet-record-delete-ask"), "font-size: 0.875rem; width: 100%; overflow-wrap: anywhere;"))
+                    .with_child(
+                        Button::with_type(label("azmeet-record-delete"), ButtonType::Danger)
+                            .with_on_click(about.clone(), record_run::on_delete_now)
+                            .dom()
+                            .with_id(ids::RECORD_DELETE_NOW),
+                    )
+                    .with_child(Button::create(label("azmeet-direct-cancel")).with_on_click(about, record_run::on_delete_no).dom()),
+            );
+        }
     }
     Some(list)
 }

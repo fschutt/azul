@@ -48,6 +48,7 @@ Built (`record.rs`, `record_tape.rs`, `record_run.rs`, `ui_record.rs`; `scripts/
   can come back through any microphone of the call, and an echo canceller leaves a rest of it.
 - The recorder's own AzMeet leaves the voices out: the others trust that program, as they trust anybody
   who can hear them. A person with another program can always record.
+- The page of the room lists the recordings, each with "Open" and "Delete".
 - The mix of the voices goes to `<n>.wav` (48 kHz mono 16-bit PCM) on a thread of its own; the header is
   brought up to date each second, so a file that broke off can be played. `<n>.json` says when it began
   and ended and from when to when each voice was in it: the transcript needs no speaker detection.
@@ -57,7 +58,6 @@ Not built:
 - Picture: the active speaker's decoded stream (or this side's camera) through the H.264 encoder that
   exists and azul's `Mp4Muxer`. It writes an H.264 track only (`writeAnnexb`); one playable file needs
   an audio track (Opus or AAC) too.
-- Deleting a recording from the room's page.
 
 ## 2. Transcript (local)
 

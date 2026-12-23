@@ -416,3 +416,6 @@ azmeet-record-unaware = Nicht angezeigt bei: { $names }.
 azmeet-record-alert = Aufnahme
 azmeet-record-finishing = Die letzte Aufnahme wird noch gespeichert.
 azmeet-record-no-files = Diese Sitzung speichert keine Dateien.
+azmeet-record-delete = Löschen
+azmeet-record-delete-ask = Diese Aufnahme endgültig löschen?
+azmeet-record-not-deleted = Die Aufnahme konnte nicht gelöscht werden: { $why }

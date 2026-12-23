@@ -128,6 +128,8 @@ pub(crate) struct Kept {
     pub path: PathBuf,
     /// Its day and time, or its number where the file beside it does not say.
     pub title: String,
+    /// The person pressed "Delete" and is asked whether it is to go.
+    pub to_delete: bool,
 }
 
 /// The recordings of the room whose page was opened last, or of the direct calls.
@@ -136,13 +138,18 @@ pub(crate) struct Shelf {
     /// `None` when they are to be read again.
     room: Option<String>,
     kept: Vec<Kept>,
+    /// The one that is asked about.
+    to_delete: Option<PathBuf>,
 }
 
 impl Shelf {
     /// The recordings of `room`; none while another one's are here.
     #[must_use]
     pub(crate) fn of(&self, room: &str) -> Vec<Kept> {
-        if self.room.as_deref() == Some(room) { self.kept.clone() } else { Vec::new() }
+        if self.room.as_deref() != Some(room) {
+            return Vec::new();
+        }
+        self.kept.iter().map(|kept| Kept { to_delete: self.to_delete.as_ref() == Some(&kept.path), ..kept.clone() }).collect()
     }
 
     /// The recordings of the direct calls.
@@ -177,7 +184,7 @@ pub(crate) fn kept_in(dir: &std::path::Path) -> Vec<Kept> {
             let about = std::fs::read_to_string(path.with_extension("json")).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
             let begun = about.and_then(|about| about["started_unix_ms"].as_u64()).and_then(|ms| i64::try_from(ms).ok());
             let begun = begun.and_then(chrono::DateTime::from_timestamp_millis).map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string());
-            Some((number, Kept { path, title: begun.unwrap_or_else(|| number.to_string()) }))
+            Some((number, Kept { path, title: begun.unwrap_or_else(|| number.to_string()), to_delete: false }))
         })
         .collect();
     found.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
@@ -190,9 +197,11 @@ pub(crate) fn look(s: &mut MeetState) -> bool {
     if s.shelf.room == shown {
         return false;
     }
-    let kept = shown.as_deref().and_then(folder).map(|dir| kept_in(&dir)).unwrap_or_default();
-    let changed = kept != s.shelf.kept;
-    s.shelf = Shelf { room: shown, kept };
+    let mut kept = shown.as_deref().and_then(folder).map(|dir| kept_in(&dir)).unwrap_or_default();
+    // the one that is being written is listed when it is finished
+    kept.retain(|kept| s.writing.as_ref().is_none_or(|writing| writing.file != kept.path));
+    let changed = kept != s.shelf.kept || s.shelf.to_delete.is_some();
+    s.shelf = Shelf { room: shown, kept, to_delete: None };
     changed
 }
 
@@ -215,6 +224,48 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
         s.notice = Phrase::new("azmeet-record-saved").arg("path", path.display().to_string()).into();
     }
     Update::RefreshDom
+}
+
+/// The window and the path behind a button of the shelf.
+fn on_shelf(mut data: RefAny, change: impl FnOnce(&mut MeetState, PathBuf)) -> Update {
+    let Some((mut app, path)) = data.downcast_ref::<About<PathBuf>>().map(|a| (a.app.clone(), a.what.clone())) else {
+        return Update::DoNothing;
+    };
+    if let Some(mut s) = app.downcast_mut::<MeetState>() {
+        change(&mut s, path);
+    }
+    Update::RefreshDom
+}
+
+/// "Delete" beside a recording: it asks.
+pub(crate) extern "C" fn on_delete(data: RefAny, _info: CallbackInfo) -> Update {
+    on_shelf(data, |s, path| s.shelf.to_delete = Some(path))
+}
+
+/// "Cancel" under that question.
+pub(crate) extern "C" fn on_delete_no(data: RefAny, _info: CallbackInfo) -> Update {
+    on_shelf(data, |s, _| s.shelf.to_delete = None)
+}
+
+/// "Delete" under it.
+pub(crate) extern "C" fn on_delete_now(data: RefAny, _info: CallbackInfo) -> Update {
+    on_shelf(data, |s, path| {
+        s.shelf = Shelf::default();
+        if let Err(e) = delete(&path) {
+            s.notice = Phrase::new("azmeet-record-not-deleted").arg("why", e.to_string()).into();
+        }
+    })
+}
+
+/// Deletes the sound at `path` and the file beside it. The sound goes first: when the disk refuses it, the recording is still whole.
+fn delete(path: &std::path::Path) -> std::io::Result<()> {
+    for file in [path.to_path_buf(), path.with_extension("json")] {
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            Ok(()) | Err(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// What the window shows of recordings.
