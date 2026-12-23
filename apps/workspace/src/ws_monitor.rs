@@ -798,9 +798,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
         }
         MonitorAct::ExportSave => {
             if let Some(shown) = &ws.monitor.export {
-                let path = ws.dir.join(&shown.file);
-                let job = WsJob::SaveText { path, text: shown.text.clone() };
-                crate::ws_actions::work(ws, "azworkspace-busy-save", job, out);
+                out.push(Effect::SaveAs { name: shown.file.clone(), text: shown.text.clone() });
             }
         }
         MonitorAct::ExportClose => ws.monitor.export = None,

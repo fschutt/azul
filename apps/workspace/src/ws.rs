@@ -18,7 +18,7 @@ use azul_storage::{
 };
 use azul_storage_azul::azul_keyring::{azlin_keyring, azlin_keyring_of};
 use azworkspace_core::{
-    admin_model::{self, Workspace},
+    admin_model::{self, TypedServer, Workspace},
     advanced::AdvancedView,
     dns::{DnsLookup, MicroDns},
     dns_records::Expected,
@@ -764,6 +764,8 @@ pub(crate) struct Ws {
     pub(crate) pending_key: Option<KeyRef>,
     /// The field that has the keyboard (what a scenario types into).
     pub(crate) field: Field,
+    /// The field of a secret whose text can be read now, after a press on "Show" beside it.
+    pub(crate) readable: Field,
     pub(crate) domains: Vec<DomainView>,
     /// The domain the Domains page shows.
     pub(crate) domain_open: Option<String>,
@@ -879,6 +881,7 @@ pub(crate) struct Ws {
 impl Ws {
     /// Closes the open sheet. A sheet that holds typed keys forgets them.
     pub(crate) fn close_sheet(&mut self) {
+        self.readable = Field::None;
         match std::mem::take(&mut self.sheet) {
             Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
@@ -900,6 +903,30 @@ impl Ws {
         self.drafts.server_role = None;
     }
 
+    /// What is typed about the server of the first setup goes into the workspace with every save: closing the app loses no answer, and no
+    /// second key is made for a server that has the first one already.
+    fn keep_typed_server(&mut self) {
+        let typed = TypedServer::of(&self.drafts.server_name, &self.drafts.server_host, &self.drafts.server_port, &self.drafts.server_user, self.pending_key.clone());
+        let setup = &mut self.workspace.onboarding;
+        if setup.resume_page().is_none() || setup.server.is_some() {
+            setup.typed = TypedServer::default();
+        } else if !typed.is_empty() {
+            // the fields are empty after a sign-out: then what was kept stays
+            setup.typed = typed;
+        }
+    }
+
+    /// Back in the first setup: the fields have what was typed before the app was closed or somebody signed out.
+    pub(crate) fn bring_typed_server(&mut self) {
+        let here = !self.drafts.server_name.is_empty() || !self.drafts.server_host.is_empty() || self.pending_key.is_some();
+        if here || self.workspace.onboarding.typed.is_empty() {
+            return;
+        }
+        let typed = self.workspace.onboarding.typed.clone();
+        (self.drafts.server_name, self.drafts.server_host, self.drafts.server_port, self.drafts.server_user) = (typed.name, typed.host, typed.port, typed.user);
+        self.pending_key = typed.key;
+    }
+
     /// The save to start now: one at a time, always of the newest state. `None` while one runs (the next one starts with its
     /// answer), and when the file is not this program's to write (a newer version made it).
     pub(crate) fn take_save(&mut self) -> Option<WsJob> {
@@ -912,6 +939,7 @@ impl Ws {
         }
         self.saving = true;
         self.save_again = false;
+        self.keep_typed_server();
         Some(WsJob::Save { dir: self.dir.clone(), workspace: Box::new(self.workspace.clone()) })
     }
 
@@ -1031,6 +1059,7 @@ impl Ws {
             drafts: Drafts::default(),
             pending_key: None,
             field: Field::None,
+            readable: Field::None,
             domains,
             domain_open: None,
             server_open: None,
@@ -1126,6 +1155,7 @@ impl Ws {
         self.section = section;
         self.tab = 0;
         self.monitor.export = None;
+        self.readable = Field::None;
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
         crate::ws_host_connect::closed(self);

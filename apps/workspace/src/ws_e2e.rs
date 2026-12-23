@@ -1428,6 +1428,9 @@ pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
         "install-card" | "install-open" => {
             m.apps.clear();
             m.ws.updates_ready = 0;
+            // a computer that can fetch: a build without the update key offers no install
+            m.updates.allow_unsigned = true;
+            m.updates.manifest_url = Some("https://example.org/updates.json".to_string());
             if name == "install-open" {
                 crate::wizard::open(m);
             }

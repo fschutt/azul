@@ -190,6 +190,7 @@ mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;
 mod ws_person;
+mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
@@ -339,9 +340,25 @@ pub(crate) fn place_name(m: &Manager) -> &'static str {
     }
 }
 
-/// Whether this window may install apps: a phone has no folder to install them into.
-pub(crate) fn can_install(m: &Manager) -> bool {
-    !m.ws.phone && !azul_appkit::form::touch_platform()
+/// Whether this window can install apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallWay {
+    Open,
+    /// A phone has no folder to install them into.
+    NotHere,
+    /// Nothing can be fetched, and no package manager of this computer brings the apps: the key of the words that say why.
+    Blocked(&'static str),
+}
+
+/// Whether `m` can install apps. An install that would end at a grey button is not offered.
+pub(crate) fn install_way(m: &Manager) -> InstallWay {
+    if m.ws.phone || azul_appkit::form::touch_platform() {
+        return InstallWay::NotHere;
+    }
+    match model::fetch_blocker(m.keys, &m.updates) {
+        Some(why) if !m.wizard.has_manager() => InstallWay::Blocked(why),
+        Some(_) | None => InstallWay::Open,
+    }
 }
 
 /// Whether an app that is offered is installed. The runtime is no app, and a retired one is no reason to hide the way to the others.

@@ -101,6 +101,14 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     // whoever has only this one still gets to the install of the others, on the Overview too
     assert!(!crate::any_app(&m), "it does not count as an app of the computer");
     assert!(has_id(&dom, "workspace-install-start"));
+    // this build can fetch nothing and no package manager is here: the Overview does not start with a way that ends at a grey button
+    assert_eq!(crate::install_way(&m), crate::InstallWay::Blocked("azworkspace-ready-no-key"));
+    let overview = crate::ws_overview::page(&m, &RefAny::new(0u8), &[]);
+    assert!(!has_id(&overview, "workspace-install-card"));
+    m.updates.allow_unsigned = true;
+    assert_eq!(crate::install_way(&m), crate::InstallWay::Blocked("azworkspace-ready-no-source"));
+    m.updates.manifest_url = Some("https://example.org/updates.json".to_string());
+    assert_eq!(crate::install_way(&m), crate::InstallWay::Open);
     let overview = crate::ws_overview::page(&m, &RefAny::new(0u8), &[]);
     assert!(has_id(&overview, "workspace-install-card"));
     m.apps = sample_installed(1_800_000_000);
