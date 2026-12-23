@@ -2,7 +2,10 @@
 //! be in it, and the way out of it. It stands above every page, the settings too, and takes its height from them, so that nothing lies over
 //! it. The state is `record.rs`'s, made into a [`View`](crate::record_run::View).
 
-use azul::dom::{AccessibilityInfo, AccessibilityRole};
+use azul::{
+    dom::{AccessibilityInfo, AccessibilityRole},
+    widgets::ButtonType,
+};
 use azul_appkit::l10n::label;
 
 use super::*;
