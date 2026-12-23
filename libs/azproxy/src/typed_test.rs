@@ -37,9 +37,17 @@ fn a_form_of_another_site_is_not_shown() {
 
 #[test]
 fn a_secret_a_file_a_part_and_too_much_are_not_shown() {
-    for body in ["log=ann&pwd=x", "user_Password=x&a=1", "billing_card_number=4111&a=1", "a=%00", "a=%zz", ""] {
+    for body in ["a=%00", "a=%zz", ""] {
         assert_eq!(typed(&[], body), Typed::NotShown, "{body}");
     }
+    let with = |field: &str| typed(&[], &format!("comment=hello+you&{field}"));
+    for field in ["pwd=x", "user_Password=x", "kennwort=x", "billing_card_number=4111", "two-factor-email-code=123456", "authcode=1", "pin=1", "ccnum=1", "kreditkarte=1", "n=4111+1111+1111+1111", "n=4111-1111-1111-1111", "n=4111%C2%A01111%C2%A01111%C2%A01111", "n=378282246310005", "Kontonummer=1", "pw=1"] {
+        assert_eq!(with(field), Typed::NotShown, "{field}");
+    }
+    for field in ["shipping_postcode=10115", "billing_phone=%2B49+30+1234567890", "n=4111+1111+1111+1112", "ak_js=1766500000008", "csrf_token=ab", "n=0"] {
+        assert_ne!(with(field), Typed::NotShown, "{field}");
+    }
+    assert_eq!(typed(&[], "add-to-cart=7&submit=Buy+it"), Typed::NotShown, "nobody wrote words");
     assert_ne!(typed(&[], "comment=hello+you&password="), Typed::NotShown, "a field that is left empty is no secret");
     assert_eq!(typed(&[("Content-Type", "multipart/form-data; boundary=x")], FORM), Typed::NotShown);
     assert_eq!(typed(&[("Content-Type", "application/json")], "{}"), Typed::NotShown);
@@ -48,4 +56,7 @@ fn a_secret_a_file_a_part_and_too_much_are_not_shown() {
     let mut get = request(&[], FORM);
     get.method = "GET".to_string();
     assert_eq!(read(&get, true, &mut FORM.as_bytes()), Typed::NotShown);
+    let mut sign_in = request(&[], FORM);
+    sign_in.target = "/wp%2Dlogin.php?action=register".to_string();
+    assert_eq!(read(&sign_in, true, &mut FORM.as_bytes()), Typed::NotShown);
 }
