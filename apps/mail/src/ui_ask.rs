@@ -19,7 +19,9 @@ use azul_appkit::l10n::{label, t, t_args, Arg};
 use crate::{
     folders::Role,
     imap_actions::{self, ImapAction},
-    listing, ui_main, with_app, MailApp,
+    listing,
+    ui_fraud::{self, FileWish},
+    ui_main, with_app, MailApp,
 };
 
 /// What the window asks.
@@ -36,6 +38,10 @@ pub(crate) enum Ask {
     },
     /// "Delete the chosen messages for good?" (Delete in the Trash).
     DeleteForGood { folder: String, uids: Vec<u32> },
+    /// "Open this address?" before a link that hides where it goes, or of a mail that may be a fraud.
+    Link { href: String, question: crate::phish::Question },
+    /// "Open this file?" before an attachment that asks for a password or is a program.
+    File { index: usize, wish: FileWish, file: String, sign: crate::phish::FileSign },
     /// A name for a new folder (`rename`: `None`) or for the folder `rename` (its local key).
     Name { rename: Option<String>, text: String },
 }
@@ -164,14 +170,31 @@ pub(crate) fn dialog(s: &MailApp, app: &RefAny) -> Option<Dom> {
             t_args("azmail-ask-delete-chosen", &[("count", Arg::from(uids.len()))]),
             t("azmail-ask-delete-chosen-detail"),
         ),
+        Ask::Link { href, question } => {
+            let (title, detail) = ui_fraud::link_question(href, question);
+            question_box(app, title, detail, "azmail-ask-button-open")
+        }
+        Ask::File { file, sign, wish, .. } => {
+            let (title, detail) = ui_fraud::file_text(file, *sign, *wish);
+            let yes = match wish {
+                FileWish::Open => "azmail-ask-button-open",
+                FileWish::Save => "azmail-ask-button-save",
+            };
+            question_box(app, title, detail, yes)
+        }
         Ask::Name { rename, text } => name_box(app, rename.is_some(), text),
     })
 }
 
 /// A question with Delete and Cancel (Escape cancels).
 fn confirm(app: &RefAny, title: String, detail: String) -> Dom {
+    question_box(app, title, detail, "azmail-ask-button-delete")
+}
+
+/// A question whose first button says `yes`, and Cancel, which Enter and Escape take.
+fn question_box(app: &RefAny, title: String, detail: String, yes: &str) -> Dom {
     let question = MessageBox::create(MessageBoxKind::Question, title.as_str(), detail.as_str())
-        .with_buttons(vec![label("azmail-ask-button-delete"), label("kit-button-cancel")], 1)
+        .with_buttons(vec![label(yes), label("kit-button-cancel")], 1)
         .with_on_event(app.clone(), on_confirm as StandardDialogOnEventCallbackType);
     Modal::create(question.dom())
         .with_title("AzMail")
@@ -224,7 +247,7 @@ fn action_of(ask: &Ask) -> Option<ImapAction> {
             folder: folder.clone(),
             uids: uids.clone(),
         }),
-        Ask::Name { .. } => None,
+        Ask::Name { .. } | Ask::Link { .. } | Ask::File { .. } => None,
     }
 }
 
@@ -256,6 +279,11 @@ extern "C" fn on_confirm(mut data: RefAny, mut info: CallbackInfo, event: Standa
             (Some(Ask::DeleteForGood { folder, uids }), true) if ui_main::shows_azlin(s) => {
                 crate::spawn_azlin(s, &mut info, app, crate::AzlinAction::Delete { folder, uids });
             }
+            (Some(Ask::Link { href, .. }), true) => ui_fraud::open_web(&href),
+            (Some(Ask::File { index, wish, .. }), true) => match wish {
+                FileWish::Open => crate::ui_share::share_attachment(s, &mut info, index, true),
+                FileWish::Save => crate::ui_share::save_attachment(s, index),
+            },
             (Some(ask), true) => {
                 if let Some(action) = action_of(&ask) {
                     crate::spawn_imap(s, &mut info, app, action);

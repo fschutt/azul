@@ -491,6 +491,7 @@ class RealWindowApp(e2e.App):
         env = dict(os.environ)
         env.pop("AZ_BACKEND", None)
         env["AZ_DEBUG"] = str(port)
+        env.setdefault("AZMEET_WORKER", "off")  # a check of the window asks the live meetings service nothing
         self.process = subprocess.Popen([binary] + list(args), env=env, stdin=subprocess.DEVNULL,
                                         stdout=open(self.out_path, "wb"),
                                         stderr=open(self.err_path, "wb"))
@@ -506,7 +507,7 @@ def start(name, binary, opts, logs, real):
         if real:
             app = RealWindowApp(name, binary, argv, opts.debug_port, logs, opts.timeout)
         else:
-            app = e2e.App(name, binary, argv, opts.debug_port, logs, opts.timeout)
+            app = e2e.App(name, binary, argv, opts.debug_port, logs, opts.timeout, extra_env={"AZMEET_WORKER": os.environ.get("AZMEET_WORKER", "off")})
         try:
             app.until("the debug server", lambda: app.op("wait_frame") is not None)
             app.frame(3)

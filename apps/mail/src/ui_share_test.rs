@@ -25,6 +25,9 @@ fn a_display_name_is_cut_at_a_character_not_in_the_middle_of_one() {
     let cut = display_name(&long, "x");
     assert_eq!(cut.chars().count(), MAX_NAME_CHARS);
     assert!(cut.chars().all(|c| c == 'ä'));
+    // the ending says what opens the file
+    let long = format!("{}.exe.pdf", "R".repeat(MAX_NAME_CHARS - 4));
+    assert_eq!(display_name(&long, "x"), format!("{}.pdf", "R".repeat(MAX_NAME_CHARS - 4)));
 }
 
 #[test]

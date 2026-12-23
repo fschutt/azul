@@ -639,9 +639,9 @@ azdrive-sync-status-offline = { $count ->
        *[other] Offline seit { $since }: { $count } Dateien warten hier ({ $names })
     }
 azdrive-sync-status-sign-in = { $count ->
-        [0] Nicht synchronisiert: Bitte neu anmelden
-        [one] Bitte neu anmelden: Eine Datei wartet hier ({ $names })
-       *[other] Bitte neu anmelden: { $count } Dateien warten hier ({ $names })
+        [0] Nicht synchronisiert: Melden Sie sich neu an
+        [one] Melden Sie sich neu an: Eine Datei wartet hier ({ $names })
+       *[other] Melden Sie sich neu an: { $count } Dateien warten hier ({ $names })
     }
 azdrive-sync-status-folder-gone = Nicht synchronisiert: Der Ordner ist nicht auf diesem Computer
 azdrive-sync-status-drive-unreadable = Nicht synchronisiert: Die Dateiliste des Laufwerks ist nicht lesbar

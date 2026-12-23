@@ -109,7 +109,9 @@ fn every_reason_the_page_can_show_is_a_key_of_the_resources() {
         Reason::DmarcFail,
         Reason::SpfFail,
         Reason::DkimFail,
-        Reason::DomainVouches,
+        Reason::Pretends,
+        Reason::Odd(crate::phish::Sign::Resembles),
+        Reason::Odd(crate::phish::Sign::Model),
     ] {
         let said = t(reason.key());
         assert!(!said.is_empty() && said != reason.key(), "{reason:?} has no words");

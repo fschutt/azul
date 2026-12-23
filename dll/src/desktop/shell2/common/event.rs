@@ -10581,7 +10581,7 @@ pub trait PlatformWindow {
             if has_mouse_down {
                 let threshold_ms = self
                     .get_layout_window()
-                    .map(|lw| lw.gesture_drag_manager.config.long_press_time_threshold_ms);
+                    .map(|lw| lw.gesture_drag_manager.long_press_after_ms());
                 if let Some(threshold_ms) = threshold_ms {
                     // +15ms so the pass runs safely past the threshold.
                     let timer = super::capability_pump::make_one_shot_pass_timer(threshold_ms + 15);

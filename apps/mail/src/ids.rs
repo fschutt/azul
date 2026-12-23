@@ -98,6 +98,8 @@ pub const DOUBT_BAR: AzString = AzString::from_const_str("__azmail_doubt_bar");
 /// The domain of the open message's sender says that the message is false; and the mark of a domain that signed it.
 pub const DENIED_BAR: AzString = AzString::from_const_str("__azmail_denied_bar");
 pub const SENDER_MARK: AzString = AzString::from_const_str("__azmail_sender_mark");
+/// The bar above a mail that is a fraud (`ui_fraud.rs`).
+pub const FRAUD_BAR: AzString = AzString::from_const_str("__azmail_fraud_bar");
 /// What holds for the open message (encrypted, signed by), above its sender line.
 pub const CRYPT_BAR: AzString = AzString::from_const_str("__azmail_crypt_bar");
 /// For which addresses the keys of a file are taken (File > Info > Encryption).

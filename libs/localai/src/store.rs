@@ -263,15 +263,16 @@ impl ModelStore {
         }
     }
 
+    /// The folders of the commits this model had before ([`ModelSpec::superseded`]) that are on the disk.
+    fn stale_dirs(&self, spec: &ModelSpec) -> Vec<PathBuf> {
+        let of_model = self.root.join(spec.id);
+        spec.superseded.iter().filter_map(|commit| commit.get(..12)).filter(|dir| *dir != spec.commit_dir()).map(|dir| of_model.join(dir)).filter(|dir| dir.is_dir()).collect()
+    }
+
     /// Bytes of older commits of this model that are still on disk (a catalog update left them).
     #[must_use]
     pub fn stale_bytes(&self, spec: &ModelSpec) -> u64 {
-        let Ok(entries) = fs::read_dir(self.root.join(spec.id)) else { return 0 };
-        entries
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy() != spec.commit_dir())
-            .map(|e| dir_bytes(&e.path()))
-            .sum()
+        self.stale_dirs(spec).iter().map(|dir| dir_bytes(dir)).sum()
     }
 
     /// Removes the folders of older commits. Returns the bytes freed.
@@ -281,11 +282,8 @@ impl ModelStore {
     /// [`StoreError::Io`] when the disk refuses.
     pub fn prune_stale(&self, spec: &ModelSpec) -> Result<u64, StoreError> {
         let freed = self.stale_bytes(spec);
-        let Ok(entries) = fs::read_dir(self.root.join(spec.id)) else { return Ok(0) };
-        for e in entries.flatten() {
-            if e.file_name().to_string_lossy() != spec.commit_dir() {
-                fs::remove_dir_all(e.path()).map_err(|err| io(&err))?;
-            }
+        for dir in self.stale_dirs(spec) {
+            fs::remove_dir_all(dir).map_err(|err| io(&err))?;
         }
         Ok(freed)
     }
@@ -338,7 +336,11 @@ impl ModelStore {
             report(file.bytes);
             done_before += file.bytes;
         }
-        self.write_manifest(spec, &dir)
+        self.write_manifest(spec, &dir)?;
+        // The new files are checked and named: the older ones of this model go. Where the system holds one open they stay and count as
+        // stale; the model that was just fetched is good all the same.
+        drop(self.prune_stale(spec));
+        Ok(())
     }
 
     fn fetch_one(&self, file: &FileSpec, target: &Path, fetch: &dyn Fetch, report: &dyn Fn(u64), cancel: &dyn Fn() -> bool) -> Result<(), StoreError> {
