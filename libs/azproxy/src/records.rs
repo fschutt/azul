@@ -20,17 +20,18 @@
 //!
 //! The kinds are `page` (the state of a site: `live` is the mode auto, `staged` the mode staged, `removed` takes the site
 //! away), `proxy` (the settings), `rollout` (the share of the visitors that gets a new version), `preview` (the browsers
-//! that may see a version before it is live), `pin` (a site that stays in memory) and `client` (what the browsers that keep a site are told).
+//! that may see a version before it is live), `pin` (a site that stays in memory), `client` (what the browsers that keep a site are told) and
+//! `setup` (a one-off order with secrets: its values are sealed to the key of the proxy, so a public link shows ciphertext only).
 //!
-//! What is not here yet: sealing a record to the key of the proxy (a public link would show ciphertext only), the
-//! kind `keys` (a new owner key signed by the old one), and the page state `paused`.
+//! What is not here yet: sealing the other kinds in the same way, the kind `keys` (a new owner key signed by the old one), and the page state `paused`.
 
 use std::fmt;
 
 use azlin_sdt::{
     json::{self, Json},
-    text::{hex, unhex},
+    text::{hex, unhex, unhex_vec},
 };
+use azrun::setup::Do;
 use azul_crypto::{
     registry::SUITE_STRONG_1024,
     sig::{self, SigSet, SigningKeys, VerifyKeys},
@@ -39,6 +40,7 @@ use azul_crypto::{
 use zeroize::Zeroizing;
 
 use crate::{
+    firstrun::Sealed,
     plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     webclient::switch::Switch,
 };
@@ -154,6 +156,8 @@ pub enum Body {
     /// Nothing new of this publisher goes live on the site without an approval: what is live stays ([`crate::approval::ask_again`]). It names
     /// no build, so it can only close: whoever signs it needs to know nothing of what the server holds.
     AskAgain { host: String, publisher: [u8; 32] },
+    /// The one-off setup of the app of a site, or a new password for its admin, sealed to the server ([`crate::firstrun`]).
+    Setup { host: String, order: Sealed },
 }
 
 /// What an admin approved: one build of one publisher, and whether later builds of it that ask for nothing new may follow.
@@ -202,6 +206,7 @@ impl Record {
             Body::Client { .. } => "client",
             Body::Approval { .. } => "approval",
             Body::AskAgain { .. } => "ask-again",
+            Body::Setup { .. } => "setup",
         }
     }
 
@@ -218,6 +223,7 @@ impl Record {
             Body::Client { host, .. } => format!("client:{host}"),
             // one counter: an approval that was held back never opens again what was closed after it
             Body::Approval { host, .. } | Body::AskAgain { host, .. } => format!("approval:{host}"),
+            Body::Setup { host, .. } => format!("setup:{host}"),
         }
     }
 
@@ -271,6 +277,12 @@ impl Record {
             Body::AskAgain { host, publisher } => {
                 members.push(("host".to_string(), Json::Str(host.clone())));
                 members.push(("publisher".to_string(), Json::Str(hex(publisher))));
+            }
+            Body::Setup { host, order } => {
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                members.push(("do".to_string(), Json::Str(order.what.word().to_string())));
+                members.push(("id".to_string(), Json::Str(hex(&order.id))));
+                members.push(("sealed".to_string(), Json::Str(hex(&order.bytes))));
             }
         }
         json::to_text(&Json::Obj(members))
@@ -406,7 +418,14 @@ impl Record {
                 let publisher = unhex::<32>(text("publisher")?).ok_or_else(|| Refusal::malformed("the publisher of the record is 64 hexadecimal digits"))?;
                 Body::AskAgain { host, publisher }
             }
-            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin, approval, client and ask-again"))),
+            "setup" => {
+                let host = host_of(text("host")?)?;
+                let what = Do::from_word(text("do")?).ok_or_else(|| Refusal::malformed("the member \"do\" of a setup record is setup or password"))?;
+                let id = unhex::<16>(text("id")?).ok_or_else(|| Refusal::malformed("the number of a setup record is 32 hexadecimal digits"))?;
+                let bytes = unhex_vec(text("sealed")?).ok_or_else(|| Refusal::malformed("the sealed order of a setup record is hexadecimal digits"))?;
+                Body::Setup { host, order: Sealed { what, id, bytes } }
+            }
+            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin, approval, client, ask-again and setup"))),
         };
         let known: &[&str] = match body {
             Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "state"],
@@ -417,6 +436,7 @@ impl Record {
             Body::Client { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "switch"],
             Body::Approval { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "publisher", "build", "later"],
             Body::AskAgain { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "publisher"],
+            Body::Setup { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "do", "id", "sealed"],
         };
         if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
             return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));

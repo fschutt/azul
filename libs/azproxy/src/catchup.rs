@@ -118,14 +118,18 @@ fn info(network: &str, question: &str) -> Vec<u8> {
 ///
 /// The words of the crypto that refused.
 pub fn seal(key: &[u8], network: &str, question: &str, plain: &[u8], rng: &mut dyn Rng) -> Result<Vec<u8>, String> {
+    seal_bound(key, &info(network, question), plain, rng)
+}
+
+/// [`seal`], bound to the words `bound`.
+pub(crate) fn seal_bound(key: &[u8], bound: &[u8], plain: &[u8], rng: &mut dyn Rng) -> Result<Vec<u8>, String> {
     let suite = Suite::DEFAULT;
-    let bound = info(network, question);
     let mut file_key = zeroize::Zeroizing::new([0u8; azlin_sdt::suite::KEY_BYTES]);
     suite.random(rng, &mut *file_key).map_err(|error| error.detail)?;
     let mut nonce = [0u8; NONCE];
     suite.random(rng, &mut nonce).map_err(|error| error.detail)?;
-    let wrap = suite.wrap_key(key, &bound, &file_key, rng).map_err(|error| error.detail)?;
-    let sealed = suite.seal(&file_key, &nonce, &bound, plain).map_err(|error| error.detail)?;
+    let wrap = suite.wrap_key(key, bound, &file_key, rng).map_err(|error| error.detail)?;
+    let sealed = suite.seal(&file_key, &nonce, bound, plain).map_err(|error| error.detail)?;
     let mut out = Vec::with_capacity(wrap.len() + NONCE + sealed.len());
     out.extend_from_slice(&wrap);
     out.extend_from_slice(&nonce);
@@ -139,8 +143,12 @@ pub fn seal(key: &[u8], network: &str, question: &str, plain: &[u8], rng: &mut d
 ///
 /// A short sentence: the bytes are too short, or they were not sealed to this key for this question.
 pub fn open(secret: &[u8; azlin_sdt::suite::KEY_BYTES], network: &str, question: &str, bytes: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    open_bound(secret, &info(network, question), bytes)
+}
+
+/// Opens what [`seal_bound`] made.
+pub(crate) fn open_bound(secret: &[u8; azlin_sdt::suite::KEY_BYTES], bound: &[u8], bytes: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let suite = Suite::DEFAULT;
-    let bound = info(network, question);
     let wrap_len = suite.wrap_bytes();
     if bytes.len() < wrap_len + NONCE {
         return Err("the answer is too short".to_string());
@@ -148,8 +156,8 @@ pub fn open(secret: &[u8; azlin_sdt::suite::KEY_BYTES], network: &str, question:
     let (wrap, rest) = bytes.split_at(wrap_len);
     let (nonce, sealed) = rest.split_at(NONCE);
     let nonce: [u8; NONCE] = nonce.try_into().map_err(|_| "the nonce".to_string())?;
-    let file_key = suite.unwrap_key(secret, &bound, wrap).map_err(|_| "the answer was not sealed to this server".to_string())?;
-    suite.open(&file_key, &nonce, &bound, sealed).map_err(|_| "the answer does not open".to_string())
+    let file_key = suite.unwrap_key(secret, bound, wrap).map_err(|_| "the answer was not sealed to this server".to_string())?;
+    suite.open(&file_key, &nonce, bound, sealed).map_err(|_| "the answer does not open".to_string())
 }
 
 /// A question of a peer, read from the path.

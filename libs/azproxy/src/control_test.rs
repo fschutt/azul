@@ -312,6 +312,37 @@ fn a_rollout_is_for_a_site_in_the_mode_staged_and_a_refused_one_takes_no_counter
     assert_eq!((again.applied, again.replayed), (0, 1), "a counter is used once: {:?}", again.lines);
 }
 
+/// The setup of a site belongs to the version that everybody gets: a share of the visitors would meet a closed site.
+#[test]
+fn no_share_goes_to_an_app_that_has_to_be_set_up_beside_plain_pages() {
+    use crate::fixtures::{authored, container_with, keyset, small_site, HOST, SITE};
+    let bench = trusting();
+    fs::write(bench.store.root().join("azrun.sock"), b"").unwrap();
+    let site = bench.store.ensure_site(HOST).unwrap();
+    let keys = keyset();
+    let app = |step: &str| {
+        let run = format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{step}", "f2".repeat(32));
+        authored(&run).replace("kind = \"static\"", "kind = \"wasix\"")
+    };
+    let step = "\n[run.setup]\ncommand = [\"php\", \"/app/setup.php\"]\ntimeout_seconds = 60\nvalues = [\"title\"]\nsecrets = [\"password\"]\n";
+    let put = |version: u64, text: &str| {
+        let file = bench.dir.path().join(format!("{version}.sdt"));
+        fs::write(&file, container_with(&keys, text, SITE, version, &small_site()).0).unwrap();
+        crate::push::accept(&site, &crate::limits::Limits::default(), NOW, &file, crate::push::Put::Staged).unwrap();
+        let name = site.versions().into_iter().find(|name| name.starts_with(&format!("{version:020}-"))).unwrap();
+        azlin_sdt::text::unhex::<32>(name.split_once('-').unwrap().1).unwrap()
+    };
+    let (pages, plain, first) = (put(1, &authored("")), put(2, &app("")), put(3, &app(step)));
+    let share = |seq: u64, old: Option<[u8; 32]>, percent: u8| {
+        let record = Record { proxy: bench.proxy.clone(), seq, issued: NOW, until: None, body: Body::Rollout { host: HOST.to_string(), new: first, old, percent } };
+        apply(&bench.store, &bundle(&bench, &[record]), NOW).unwrap()
+    };
+    let refused = share(1, Some(pages), 10);
+    assert!(refused.refused == 1 && refused.lines[0].contains("rollout-setup"), "{:?}", refused.lines);
+    assert_eq!(share(2, Some(plain), 10).applied, 1, "beside a version of the app the site is there");
+    assert_eq!(share(3, None, 100).applied, 1);
+}
+
 #[test]
 fn the_mode_auto_is_refused_while_a_share_of_the_visitors_gets_a_new_version() {
     let bench = trusting();
