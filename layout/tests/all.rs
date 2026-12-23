@@ -1440,6 +1440,8 @@ mod a_card_that_faded_into_its_hover_look_drops_it_with_the_pointer;
 mod a_row_as_wide_as_its_content_counts_the_items_that_start_from_nothing;
 #[path = "a_mail_wider_than_its_pane_scrolls_sideways_and_shows_it.rs"]
 mod a_mail_wider_than_its_pane_scrolls_sideways_and_shows_it;
+#[path = "a_block_that_is_not_stretched_is_as_wide_as_its_content.rs"]
+mod a_block_that_is_not_stretched_is_as_wide_as_its_content;
 #[path = "a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot.rs"]
 mod a_box_as_tall_as_its_content_has_room_for_the_bar_at_its_foot;
 #[path = "a_box_with_a_stable_gutter_keeps_its_content_still.rs"]

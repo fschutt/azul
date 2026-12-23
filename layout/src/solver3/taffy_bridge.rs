@@ -2769,8 +2769,10 @@ impl<T: ParsedFontTrait> LayoutPartialTree for TaffyBridge<'_, '_, T> {
                 height: inputs.known_dimensions.height.unwrap_or(0.0),
             });
         }
-        // A row that is as wide as its content where some room is left (an item of a column that is not stretched).
-        let inputs = match self.fitted_width_of_a_row(node_idx, fc, &inputs) {
+        // A row or a block that is as wide as its content where some room is left (an item of a column that is not
+        // stretched).
+        let fitted = self.fitted_width_of_a_row(node_idx, fc, &inputs).or_else(|| self.fitted_width_of_a_block(node_idx, fc, &inputs));
+        let inputs = match fitted {
             Some(width) if inputs.run_mode == RunMode::ComputeSize && inputs.axis == taffy::RequestedAxis::Horizontal => {
                 return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
             }
@@ -3407,13 +3409,6 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
         {
             return None;
         }
-        // The room is that of the row's margin box, except in a grid, which takes the margins off itself.
-        let node = self.tree.get(LayoutNodeId::new(node_idx))?;
-        let margins = node.box_props.unpack().margin;
-        let in_a_grid = node
-            .parent
-            .and_then(|parent| self.tree.get(LayoutNodeId::new(parent)))
-            .is_some_and(|parent| parent.formatting_context == FormattingContext::Grid);
         let question = |width: AvailableSpace| LayoutInput {
             run_mode: RunMode::ComputeSize,
             axis: taffy::RequestedAxis::Horizontal,
@@ -3429,7 +3424,7 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
             }
             AvailableSpace::MinContent => return None,
         };
-        let left = if in_a_grid { room } else { (room - (margins.left + margins.right).max(0.0)).max(0.0) };
+        let left = self.room_for_the_border_box(node_idx, room)?;
         let bases = self.width_of_a_row(node_idx, question(inputs.available_space.width));
         let widest = self.width_of_a_row(node_idx, question(AvailableSpace::MaxContent)).max(bases);
         if widest <= left {
@@ -3437,6 +3432,50 @@ impl<T: ParsedFontTrait> TaffyBridge<'_, '_, T> {
         }
         let narrowest = self.width_of_a_row(node_idx, question(AvailableSpace::MinContent));
         Some(narrowest.max(left).min(widest))
+    }
+
+    /// The border-box width of a block that holds blocks and is as wide as its content where `inputs` say how much room
+    /// there is: `min(max-content, max(min-content, room))` (CSS Sizing 3, fit-content). `None`: not such a box.
+    ///
+    /// The blocks in it are as wide as the room they are laid out in, so their layout says nothing of the content's
+    /// width: such an item of a column with `align-items: center` was as wide as the column, and stood at its left.
+    /// (A box of lines answers the width of its widest line.)
+    fn fitted_width_of_a_block(&self, node_idx: usize, fc: FormattingContext, inputs: &LayoutInput) -> Option<f32> {
+        let AvailableSpace::Definite(room) = inputs.available_space.width else {
+            return None;
+        };
+        if !matches!(fc, FormattingContext::Block { .. }) || inputs.known_dimensions.width.is_some() {
+            return None;
+        }
+        // A size of its own, or of what it shows (an image).
+        let node = self.tree.get(LayoutNodeId::new(node_idx))?;
+        let edges = node.box_props.unpack();
+        let around = edges.padding.left + edges.padding.right + edges.border.left + edges.border.right;
+        let shows_an_image = node
+            .dom_node_id
+            .is_some_and(|id| self.ctx.styled_dom.node_data.as_container()[id].is_sized_replaced_node());
+        if shows_an_image || self.own_definite_width(node_idx, inputs.parent_size.width, around).is_some() {
+            return None;
+        }
+        let content = self.tree.warm(LayoutNodeId::new(node_idx))?.intrinsic_sizes?;
+        // (An empty box, or one nothing was measured of.)
+        if content.max_content_width <= 0.0 {
+            return None;
+        }
+        let left = self.room_for_the_border_box(node_idx, room)?;
+        Some((content.max_content_width + around).min(left.max(content.min_content_width + around)))
+    }
+
+    /// What `room` leaves for the border box of `node_idx`: it is the room of its margin box, except in a grid, which
+    /// takes the margins off itself.
+    fn room_for_the_border_box(&self, node_idx: usize, room: f32) -> Option<f32> {
+        let node = self.tree.get(LayoutNodeId::new(node_idx))?;
+        let margins = node.box_props.unpack().margin;
+        let in_a_grid = node
+            .parent
+            .and_then(|parent| self.tree.get(LayoutNodeId::new(parent)))
+            .is_some_and(|parent| parent.formatting_context == FormattingContext::Grid);
+        Some(if in_a_grid { room } else { (room - (margins.left + margins.right).max(0.0)).max(0.0) })
     }
 
     /// Whether `node_idx` is a flex row without a width of its own that holds an item whose `flex-basis` is not its
