@@ -6,6 +6,7 @@ use crate::{
     fixtures::{container_with, keyset, open, PROGRAM, SITE},
     keychain::Keychain,
     relay::audit::{AuditEvent, AuditLog, Decision},
+    store::version_name,
 };
 
 const HOST: &str = "blog.example.org";
@@ -54,8 +55,10 @@ fn a_list_without_the_live_version_is_not_known() {
     );
     let keys = keyset();
     let (bytes, _) = container_with(&keys, &text, SITE, 8, &[("index.php", b"<?php echo 1;")]);
-    crate::fixtures::decode(&open(bytes, &keys), &site.versions_dir().join("8-test")).unwrap();
-    site.set_current("8-test").unwrap();
+    let opened = open(bytes, &keys);
+    let name = version_name(8, &opened.root());
+    crate::fixtures::decode(&opened, &site.versions_dir().join(&name)).unwrap();
+    site.set_current(&name).unwrap();
     let hosts = || vec!["api.example.org".to_string()];
     assert_eq!(go(&store, "--site blog.example.org").0, Err(exit::FAILED), "nothing is written");
     note(&site, &BTreeMap::from([(7, hosts())])).unwrap();

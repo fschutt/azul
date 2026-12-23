@@ -183,7 +183,13 @@ fn a_damaged_log_stops_nothing_and_goes_on_when_it_is_mended() {
     let anchor = file.with_file_name("log.jsonl.anchor");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&anchor, "{").unwrap();
-    assert!(AuditLog::open(file.clone(), LOG_BYTES, LOG_FILES).is_err());
+    std::fs::create_dir_all(store.mail_log_file().parent().unwrap()).unwrap();
+    std::fs::write(store.mail_log_file().with_file_name("log.jsonl.anchor"), "{").unwrap();
+    assert!(AuditLog::open(file.clone(), LOG_BYTES, LOG_FILES).is_err() && AuditLog::open(store.mail_log_file(), LOG_BYTES, LOG_FILES).is_err());
+    let service = Service { host: HOST.to_string(), key: made_secret(store.proxy_root(), HOST, KEY).unwrap(), ..Service::default() };
+    for door in [service.open_hosts(&store, None).unwrap(), service.open_mail(&store, None).unwrap()] {
+        assert!(UnixStream::connect(door.socket()).is_ok());
+    }
     let journal = Journal { host: HOST.to_string(), of: "hosts", file: file.clone(), log: Mutex::default() };
     let event = AuditEvent { site: HOST.to_string(), alias: "hosts".to_string(), stmt: "a.example.org".to_string(), kind: "not-listed".to_string(), decision: Decision::Deny, reason: String::new(), count: 1, rows: 0 };
     journal.append(&event, 1_800_000_000);
