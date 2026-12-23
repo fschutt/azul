@@ -5,7 +5,8 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; e="$(realpath "$1")"; pg="$(realpath "$2")"; tools="$(realpath "$3")"; mkdir "$4" && cd "$4" || exit 1
 mkdir -m 700 net; mkdir work; cp "$here"/client.* work/; bad=0
 base=(--use "$tools/azci-bash.webc" --use "$tools/wasix-coreutils.webc" --env PATH=/bin:/usr/bin --env HOME=/tmp --volume "$PWD/work:/work" --cwd /work)
-guest() { "$e" run --cranelift --stack-size 33554432 --net-via=127.0.0.1:9 --net-loopback="$PWD/net" "$@"; }
+run=("$e" run --cranelift --stack-size 33554432 --net-via=127.0.0.1:9 --net-loopback="$PWD/net")
+guest() { "${run[@]}" "$@"; }
 cat > work/serve.sh <<'S'
 set -e
 export PGDATA=/tmp/pgdata; printf %s 'the secret' > /tmp/pw
@@ -14,7 +15,8 @@ printf 'local all all trust\nhost all all all scram-sha-256\n' > "$PGDATA/pg_hba
 printf 'CREATE DATABASE "app";\n' | postgres --single -j -D "$PGDATA" postgres
 exec postgres -D "$PGDATA" -h 0.0.0.0 -p 5432 -k '' -c fsync=off
 S
-guest "$tools/azci-bash.webc" --entrypoint bash --use "$pg" "${base[@]}" -- /work/serve.sh > server.txt 2>&1 & server=$!
+# not through guest(): the number has to be that of the engine, or the server stays after the end
+"${run[@]}" "$tools/azci-bash.webc" --entrypoint bash --use "$pg" "${base[@]}" -- /work/serve.sh > server.txt 2>&1 & server=$!
 trap 'kill $server 2> /dev/null' EXIT
 for _ in $(seq 120); do grep -q "ready to accept connections" server.txt && [ "$(grep -c "ready to accept" server.txt)" -ge 1 ] && break; kill -0 $server 2> /dev/null || break; sleep 0.5; done
 want="password: ok
