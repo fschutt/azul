@@ -157,8 +157,15 @@ def withdrawn_digests() -> set[str]:
     return {entry["digest"] for entry in json.loads(record.read_text())["withdrawn"]}
 
 
+def pinned_patch_sets() -> set[str]:
+    """The patch sets of the engines that tools.json pins: a compiled module of another one is loaded by no azci of this commit."""
+    tools = json.loads((pathlib.Path(__file__).resolve().parent / "tools.json").read_text())["tools"]
+    return {str(engine["patch_set"]) for tool in tools if tool["name"] == "wasmer" for engine in tool["engines"].values()}
+
+
 def compare_store_and_list(
-    index_data: dict[str, Any], list_text: str, *, allow_missing_release_rows: bool = False, withdrawn: frozenset[str] | set[str] = frozenset()
+    index_data: dict[str, Any], list_text: str, *, allow_missing_release_rows: bool = False, withdrawn: frozenset[str] | set[str] = frozenset(),
+    patch_sets: frozenset[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     index_tools, index_artifacts = parse_index_tools_and_artifacts(index_data)
     serial, list_tools, list_artifacts = parse_tools_list(list_text)
@@ -187,10 +194,13 @@ def compare_store_and_list(
         for k in sorted(index_tools.keys() & list_tools.keys())
         if index_tools[k] != list_tools[k]
     ]
+    # a compiled module of an engine that is not pinned any more stays in the store and may be off the list; None: every module has to be on it
+    at = ARTIFACT_KEY.index("patch_set")
+    retired = {k for k in index_artifacts.keys() - list_artifacts.keys() if patch_sets is not None and k[at] not in patch_sets}
     artifact_differences = [
         {"key": list(k), "index_digest": index_artifacts.get(k), "list_digest": list_artifacts.get(k)}
         for k in sorted(index_artifacts.keys() | list_artifacts.keys())
-        if index_artifacts.get(k) != list_artifacts.get(k)
+        if k not in retired and index_artifacts.get(k) != list_artifacts.get(k)
     ]
     listed, stored = tool_variables(list_text), index_variables(index_data)
     variable_differences = [
@@ -212,6 +222,7 @@ def compare_store_and_list(
         "artifact_differences": artifact_differences,
         "variable_differences": variable_differences,
         "withdrawn_in_store": kept,
+        "retired_artifacts_in_store": len(retired),
     }
 
 
@@ -230,7 +241,8 @@ def main(argv: list[str] | None = None) -> int:
         index_data = json.loads(read_source(args.index).decode("utf-8"))
         list_bytes = read_source(list_target)
         list_text = list_bytes.decode("utf-8")
-        report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows, withdrawn=withdrawn_digests())
+        report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows, withdrawn=withdrawn_digests(),
+                                        patch_sets=pinned_patch_sets())
         report["signature"] = "good"
         try:
             release_check.verify(release_check.release_key(args.key), list_bytes, read_source(list_target + ".sig"))
