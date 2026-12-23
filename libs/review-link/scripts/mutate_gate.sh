@@ -5,7 +5,7 @@
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash libs/review-link/scripts/mutate_gate.sh client'
 #
 # One table per run: a runner job ends after two hours, and each row is a build and a test run. The iroh table's tests run over the real
-# engine, so libazul is built first (--codegen on the run; AZ_REQUIRE_IROH_ENGINE=1 makes a missing engine a failure, not a skipped test);
+# engine, so libazul is built first (--codegen on the run; a missing engine is a failure);
 # the client table needs no engine and no --codegen.
 set -uo pipefail
 which="${1:?usage: mutate_gate.sh iroh|client}"

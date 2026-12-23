@@ -25,6 +25,7 @@ mod newer;
 mod old_account;
 mod people;
 mod ranks;
+mod refused;
 mod removal;
 mod review;
 mod second;

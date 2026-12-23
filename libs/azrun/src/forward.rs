@@ -30,7 +30,7 @@ use std::{
 use azlin_sdt::rng::{OsRng, Rng};
 
 use crate::{
-    gate::Denied,
+    gate::{Denied, Permit},
     http::{self, Framing, ReadError, Request},
     instance::Instance,
     logs,
@@ -452,6 +452,42 @@ fn answer_file(instance: &Instance, request: &Request, found: MountFile, writer:
     instance.logs().line("request", &format!("{id} {} {} {status} {}ms {sent}B v{} (mount file)", request.method, request.path(), started.elapsed().as_millis(), instance.plan.version));
 }
 
+/// A request that may go to the app now.
+struct Admitted {
+    permit: Permit,
+    port: u16,
+}
+
+/// Why a request got no place in the app.
+enum Turned {
+    QueueFull,
+    Busy,
+    /// The app started again while the request was in the queue, and is not ready yet.
+    Restarting,
+}
+
+/// Waits for a place in the app. When the app starts again meanwhile, the request gives its place back, so that the start is not held up, and
+/// waits `patience` for the new process.
+fn place_in(instance: &Instance, patience: Duration) -> Result<Admitted, Turned> {
+    let limits = &instance.plan.run.limits;
+    let queue = usize::try_from(limits.queue).unwrap_or(usize::MAX);
+    let until = Instant::now() + patience;
+    loop {
+        let permit = instance.gate().acquire(1, queue, Duration::from_secs(limits.queue_seconds)).map_err(|denied| match denied {
+            Denied::QueueFull => Turned::QueueFull,
+            Denied::Waited => Turned::Busy,
+        })?;
+        if let Some(port) = instance.port() {
+            return Ok(Admitted { permit, port });
+        }
+        drop(permit);
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || instance.wait_ready(left).is_err() {
+            return Err(Turned::Restarting);
+        }
+    }
+}
+
 /// Serves one request of a visitor. The answer is written to `writer`; `reader` holds the body. Returns whether the body of the
 /// request was read to its end (when it was not, the caller reads and drops what is left before it closes the connection).
 pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, writer: &mut dyn Write) -> bool {
@@ -534,22 +570,25 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             return true;
         }
     };
-    let queue = usize::try_from(run_limits.queue).unwrap_or(usize::MAX);
-    let permit = match instance.gate().acquire(1, queue, Duration::from_secs(run_limits.queue_seconds)) {
-        Ok(permit) => permit,
-        Err(why) => {
-            let text = if why == Denied::QueueFull { "the app is busy and its queue is full: try again in a moment" } else { "the app is busy: try again in a moment" };
-            refuse(writer, 503, text, Some(5), Stands::Started);
+    let Admitted { permit, port } = match place_in(&instance, patience) {
+        Ok(admitted) => admitted,
+        Err(turned) => {
+            let (text, app) = match turned {
+                Turned::QueueFull => ("the app is busy and its queue is full: try again in a moment", Stands::Started),
+                Turned::Busy => ("the app is busy: try again in a moment", Stands::Started),
+                Turned::Restarting => ("the app is restarting: try again in a moment", stands()),
+            };
+            refuse(writer, 503, text, Some(5), app);
             return true;
         }
-    };
-    let Some(port) = instance.port() else {
-        refuse(writer, 503, "the app is restarting: try again in a moment", Some(5), Stands::Starting);
-        return true;
     };
     let deadline = Instant::now() + Duration::from_secs(run_limits.request_seconds.max(1));
     let mut head_sent = false;
     let outcome = exchange(&instance, request, &id, &mut spool, port, writer, deadline, limits.head_bytes, &mut head_sent);
+    // Before the place is free: the next one in the queue must not be given to a process that hangs.
+    if matches!(&outcome, Ok(Done { restart: true, .. }) | Err(Failure { restart: true, .. })) {
+        instance.restart("a request ran over its time");
+    }
     drop(permit);
     drop(inflight);
     let done = match outcome {
@@ -561,9 +600,6 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
             Done { status: failure.status, bytes: 0, note: Some(failure.text), restart: failure.restart }
         }
     };
-    if done.restart {
-        instance.restart("a request ran over its time");
-    }
     let mut line = format!("{id} {} {} {} {}ms {}B v{}", request.method, request.path(), done.status, started.elapsed().as_millis(), done.bytes, instance.plan.version);
     if let Some(note) = done.note {
         line.push_str(&format!(" ({note})"));

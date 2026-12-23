@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use openraft::BasicNode;
 
-use super::{network, ProposeError, RaftNode};
+use super::{earlier_group, mark_group, network, ProposeError, RaftNode, Voters};
 use crate::s3d::meta::{LogStore, StateMachine};
 
 /// A Raft node `id` on a log and a meta.db in `dir`, with no peers to reach.
@@ -27,7 +27,7 @@ async fn start(id: u64, dir: &Path) -> Arc<RaftNode> {
         Duration::from_secs(3600),
         86_400,
     );
-    let client = Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None).unwrap());
+    let client = Arc::new(crate::s3d::cluster::Client::new(Arc::new(control), None));
     let log = LogStore::open(&dir.join("raft.db")).unwrap();
     let sm = StateMachine::open(&dir.join("meta.db"), &dir.join("snapshots")).unwrap();
     RaftNode::start(
@@ -168,6 +168,33 @@ async fn vote(
     req: openraft::raft::VoteRequest<u64>,
 ) -> openraft::raft::VoteResponse<u64> {
     node.vote(req).await.unwrap()
+}
+
+/// A core that knows of no voters runs on a new node and on one whose log is gone: the data disks tell them apart. A removed server is
+/// let in by the first alone, because the second would vote for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_lost_its_log_is_no_newcomer() {
+    let (log, disk) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let disks = [disk.path().to_path_buf()];
+    let node = start(1, log.path()).await;
+    let new = node.voters(&earlier_group(&disks, 1));
+    assert!(!node.knows_voters());
+    mark_group(&disks, 1);
+    let lost = node.voters(&earlier_group(&disks, 1));
+    let alone = BTreeMap::from([(1, BasicNode::default())]);
+    node.initialize(alone).await.unwrap();
+    let mut metrics = node.handle().unwrap().metrics();
+    let said = metrics.wait_for(|m| m.membership_config.voter_ids().next().is_some());
+    tokio::time::timeout(Duration::from_secs(5), said)
+        .await
+        .unwrap()
+        .unwrap();
+    let are = node.voters(&earlier_group(&disks, 1));
+    assert!(node.knows_voters());
+    node.shutdown().await;
+    assert_eq!(new, Voters::Newcomer);
+    assert_eq!(lost, Voters::NotSaid);
+    assert_eq!(are, Voters::Are(vec![[1].into()]), "the log is there");
 }
 
 /// R37: a voter whose raft.db and its mirror are both gone (with R01's layout one HDD is

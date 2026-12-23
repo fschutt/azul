@@ -90,6 +90,7 @@ fn node(id: i64, block_id: i64, slot: u32, name: &str) -> azlin_proto::control::
         slot,
         name: name.into(),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: format!("10.0.0.{id}:7000"),
         public_url: format!("https://{name}.s3.example"),

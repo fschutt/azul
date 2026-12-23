@@ -953,3 +953,42 @@ fn a_job_for_ones_own_machines_runs_here() {
     // `cancelled()` is known while the run goes on: a job with it is no skipped one
     assert_eq!(of("here"), Tri::Unknown);
 }
+
+#[test]
+fn values_that_grow_when_they_are_filled_in_are_refused() {
+    let ten = |name: &str| format!("${{{{ env.{name} }}}}").repeat(200);
+    let text = format!(
+        "env:\n  A: {}\njobs:\n  a:\n    runs-on: x\n    env:\n      B: {}\n    strategy: {{matrix: {{n: [1, 2, 3, 4, 5]}}}}\n    steps:\n{}",
+        "x".repeat(2_000),
+        ten("A"),
+        format!("      - run: {}\n", "${{ env.B }}".repeat(9)).repeat(20)
+    );
+    assert!(text.len() < 20_000);
+    assert!(read(&text, "t.yml", &Options::default()).unwrap_err().contains("too large"));
+}
+
+#[test]
+fn a_matrix_with_one_large_value_is_refused() {
+    let cells: Vec<String> = (0..200).map(|cell| cell.to_string()).collect();
+    let text = |value: &str| format!("jobs:\n  a:\n    runs-on: x\n    strategy: {{matrix: {{cell: [{}], text: [{value}]}}}}\n    steps: []\n  b:\n    needs: a\n    runs-on: x\n    steps: []\n", cells.join(", "));
+    assert_eq!(read_text(&text("one")).jobs.len(), 201);
+    assert!(read(&text(&"x".repeat(LARGEST_MATRIX)), "t.yml", &Options::default()).unwrap_err().contains("matrix"));
+}
+
+#[test]
+fn names_that_many_jobs_wait_for_are_counted_also_those_of_a_called_file() {
+    let cells: Vec<String> = (0..256).map(|cell| cell.to_string()).collect();
+    let matrix = format!("strategy: {{matrix: {{cell: [{}]}}}}", cells.join(", "));
+    let (long, plain) = ("k".repeat(4_000), "    runs-on: x\n    steps: []\n");
+    let two = |key: &str| format!("jobs:\n  {key}:\n    {matrix}\n{plain}  after:\n    needs: {key}\n    {matrix}\n{plain}");
+    assert_eq!(read_text(&two("short")).jobs.len(), 512);
+    assert!(read(&two(&long), "t.yml", &Options::default()).unwrap_err().contains("too often"));
+
+    let root = written("called-names", &[(".github/workflows/inner.yml", &format!("on: workflow_call\njobs:\n  {long}:\n    {matrix}\n{plain}"))]);
+    let options = Options { root: Some(root.to_path_buf()), facts: Context::new() };
+    let text = format!("jobs:\n  call:\n    uses: ./.github/workflows/inner.yml\n  after:\n    needs: call\n    {matrix}\n{plain}");
+    let mut workflow = read(&text, "t.yml", &options).unwrap();
+    workflow.include_called(&options);
+    assert_eq!(workflow.jobs.len(), 257, "the caller stays one job");
+    assert!(workflow.diagnostics.iter().any(|line| line.contains("too large")), "{:?}", workflow.diagnostics);
+}

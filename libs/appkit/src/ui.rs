@@ -63,7 +63,7 @@ use azul::{
 use azul_storage::LocalDrive;
 
 use crate::{
-    about::{about_rows_with_fonts, AboutInfo},
+    about::{about_rows_with_fonts, look_changed_by, AboutInfo},
     args::{AppArgs, AppSpec, LanguagePref, ModePref, Theme},
     azlin_config::{self, AzlinConfig, ConfigState},
     data::{self, app_key},
@@ -134,6 +134,8 @@ pub struct Kit {
     /// The typefaces the app ships, each as (what, its license): the About's Fonts row
     /// ([`add_font_credit`]); none, no row.
     pub font_credits: Vec<(String, String)>,
+    /// Whose style files change how the app looks ([`look_changed_by`]); empty: nobody's.
+    pub look: String,
     /// The spelling of the app ([`crate::spelling::create`] puts it here): the About names the licences of the installed dictionaries.
     pub spelling: Option<RefAny>,
     /// What the system can do for the app while it is not on the screen, once the app has offered to look for news then
@@ -411,6 +413,7 @@ pub fn create_kit_in(
         config_path,
         updates: None,
         font_credits: Vec::new(),
+        look: String::new(),
         spelling: None,
         background: azul::app::ServiceSupport::NotNeeded,
         window_size: (0.0, 0.0),
@@ -751,6 +754,9 @@ pub fn on_window_created(kit: &RefAny, info: &mut CallbackInfo) {
     }
     if kit.downcast_ref::<Kit>().is_some_and(|k| k.updates.is_some()) {
         crate::update::app::arm(&kit, info);
+    }
+    if let Some(mut k) = kit.downcast_mut::<Kit>() {
+        k.look = look_changed_by(info.get_system_style().get_rice_status().files.as_slice());
     }
     watch_window_place(&kit, info);
 }
@@ -1434,7 +1440,7 @@ fn about_section(k: &Kit, kit_ref: &RefAny) -> Dom {
             .with_child(text(k.about.name)),
         note(&l10n::app_word(k.about.name, "about-summary", k.about.summary)),
     ];
-    for (label, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits) {
+    for (label, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits, &k.look) {
         children.push(row(
             &label,
             Dom::create_div()
@@ -1493,7 +1499,7 @@ fn about_modal(k: &Kit, kit_ref: &RefAny) -> Dom {
         .with_description(l10n::app_word(k.about.name, "about-summary", k.about.summary))
         .with_copyright(format!("{} - {}", k.about.name, k.about.license))
         .with_on_event(kit_ref.clone(), on_about_event);
-    for (name, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits) {
+    for (name, value) in about_rows_with_fonts(&k.about, &k.data_root, &k.font_credits, &k.look) {
         dialog = dialog.with_credit(t_label(&name), value);
     }
     Modal::create(dialog.dom())

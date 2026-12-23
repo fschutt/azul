@@ -2,9 +2,13 @@
 
 use std::path::Path;
 
+use azdrive_cli::tools::exit::Failure;
 use serde_json::{json, Value as Json};
 
-use super::store::{self, RelayConfig};
+use super::{
+    command::{config_of, refused},
+    store::{self, RelayConfig},
+};
 
 /// One number of a relay.
 pub struct Setting {
@@ -78,6 +82,7 @@ pub fn change(config: &mut RelayConfig, word: &str) -> Result<(), String> {
 pub fn to_json(config: &RelayConfig) -> Json {
     let usual = RelayConfig::default();
     json!({
+        "ok": true,
         "settings": SETTINGS.iter().map(|setting| json!({ "name": setting.name, "value": (setting.get)(config), "usual": (setting.get)(&usual), "least": setting.least, "most": setting.most })).collect::<Vec<_>>(),
         "secret_columns": config.secret_columns,
         "only_our_writes": config.only_our_writes,
@@ -94,14 +99,14 @@ pub fn to_json(config: &RelayConfig) -> Json {
 ///
 /// # Errors
 ///
-/// A sentence: the site has no database, or what [`change`] says.
-pub fn run(words: &[String], relay_dir: &Path, as_json: bool) -> Result<String, String> {
-    let mut config = store::load_config(relay_dir).map_err(|_| "this site has no database yet: relay bind comes first".to_string())?;
+/// A refusal: the site has no database ([`crate::outcome::NO_DATABASE`]), its configuration cannot be used, or what [`change`] says.
+pub fn run(words: &[String], relay_dir: &Path, as_json: bool) -> Result<String, Failure> {
+    let mut config = config_of(relay_dir)?;
     for word in words {
-        change(&mut config, word)?;
+        change(&mut config, word).map_err(refused)?;
     }
     if !words.is_empty() {
-        store::save_config(relay_dir, &config)?;
+        store::save_config(relay_dir, &config).map_err(refused)?;
     }
     Ok(if as_json {
         format!("{}\n", to_json(&config))

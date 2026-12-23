@@ -162,6 +162,9 @@ mod ws_changes;
 mod ws_changes_ui;
 mod ws_numbers;
 mod ws_host_times;
+mod ws_team;
+mod ws_team_ui;
+mod ws_team_work;
 mod ws_times;
 mod ws_times_ui;
 mod ws_numbers_ui;
@@ -199,6 +202,7 @@ mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;
 mod ws_person;
+mod ws_sample_de;
 mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
@@ -833,15 +837,20 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
 /// The app was suspended for more than [`ws_suspend::MOST_AWAY`]: the screen is locked or dark, the computer sleeps, a phone shows
 /// another app. Whoever was signed in signs in again. It runs behind the lock screen when it can and once more when the app is
 /// back; [`ws_suspend`] looks at the clocks besides, for a system that tells of nothing.
-extern "C" fn on_away(mut data: RefAny, _info: CallbackInfo) -> Update {
+extern "C" fn on_away(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    if m.ws.suspended() {
-        Update::RefreshDom
-    } else {
-        Update::DoNothing
+    if !m.ws.suspended() {
+        return Update::DoNothing;
     }
+    let (save, limits) = (ws_team::save_untold(&mut m.ws), m.ws.limits.clone());
+    drop(m);
+    if let Some(job) = save {
+        ws_jobs::spawn(&mut info, &app, job, limits);
+    }
+    Update::RefreshDom
 }
 
 /// F1 opens the About box; Escape closes it (or the exit question), else asks to exit the
@@ -1028,9 +1037,11 @@ pub fn start() {
     let sample = args.sample;
     // `--sample`: the invented workspace of the core crate, in a folder of its own, nothing real asked.
     let mut ws = if sample {
+        let mut workspace = azworkspace_core::admin_model::sample();
+        ws_sample_de::say(&azul_appkit::l10n::locale(), &mut workspace);
         ws::Ws::with(
             ws_e2e::scratch(),
-            azworkspace_core::admin_model::sample(),
+            workspace,
             azworkspace_core::limits::Limits::default(),
             ws::Services::sample(),
             None,

@@ -81,7 +81,7 @@ fn classify(command: &Command) -> Class {
         Command::Fetch
         | Command::New { .. }
         | Command::Load { .. }
-        | Command::Sample
+        | Command::Sample { .. }
         | Command::Save
         | Command::ExportCsv { .. }
         | Command::Find { .. }

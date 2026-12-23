@@ -79,6 +79,7 @@ fn one_server() -> ClusterMap {
         dc: 1,
         name: "ams1-s1".into(),
         sign_pubkey: "c2lnbg==".into(),
+        state: Default::default(),
         cluster_addr: "10.0.0.1:7000".into(),
         public_url: "https://b1.example".into(),
     });

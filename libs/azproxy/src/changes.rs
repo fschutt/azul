@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use crate::{
     args::Parsed,
     cli::{say, Env},
+    outcome::{self, Answer, Answers},
     records::{self, Body, PageState, Record},
     relay::audit::{self, AuditEvent, AuditLog, Decision},
     store::{valid_site_name, Store},
@@ -305,7 +306,7 @@ pub fn csv(logs: &[Log]) -> String {
 }
 
 /// The table of the command line.
-fn table(logs: &[Log], missed: &[String]) -> String {
+fn table(logs: &[Log], silent: &[String]) -> String {
     let mut out = String::new();
     for (server, entry) in joined(logs) {
         let words = [stamp(entry.at).as_str(), server, entry.site.as_str(), entry.what.as_str(), entry.name.as_str(), entry.more.as_str()].iter().filter(|word| !word.is_empty()).copied().collect::<Vec<_>>().join("  ");
@@ -316,8 +317,8 @@ fn table(logs: &[Log], missed: &[String]) -> String {
             out.push_str(&format!("{}: the log was changed by somebody else: {broken}\n", if log.server.is_empty() { "this server" } else { &log.server }));
         }
     }
-    if !missed.is_empty() {
-        out.push_str(&format!("no answer: {}\n", missed.join(", ")));
+    for line in silent {
+        out.push_str(&format!("{line}\n"));
     }
     if out.is_empty() { "no change is written down yet\n".to_string() } else { out }
 }
@@ -336,65 +337,82 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         None => LIMIT,
         Some(text) => text.parse::<usize>().ok().filter(|limit| (1..=MOST).contains(limit)).ok_or_else(|| Failure::usage(format!("changes: --limit is from 1 to {MOST}")))?,
     };
-    let (logs, missed) = match parsed.value("root") {
-        Some(root) => (vec![read(Path::new(root), site, limit)?], Vec::new()),
-        None => remote(parsed, env, site, limit)?,
+    // Where the logs were read, how the reading ended, and what each server said that gave none.
+    let (logs, shown, status, silent) = match parsed.value("root") {
+        Some(root) => {
+            let log = read(Path::new(root), site, limit)?;
+            let status = if log.broken.is_some() && !parsed.has("json") { exit::REFUSED } else { exit::OK };
+            let shown = json_of(&log);
+            (vec![log], shown, status, Vec::new())
+        }
+        None => {
+            let answers = remote(parsed, env, site, limit)?;
+            env.heard.note(&answers);
+            let (mut logs, mut silent) = (Vec::new(), Vec::new());
+            for (server, answer) in answers.rows() {
+                match answer {
+                    Answer::Done(log) | Answer::Partly { did: log, .. } => logs.push(log.clone()),
+                    Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => silent.push(format!("{server}: {}", answer.trouble().unwrap_or_default())),
+                }
+            }
+            (logs, outcome::to_value_with(&answers, Log::to_json).to_string(), answers.end().code(), silent)
+        }
     };
     let text = match (parsed.has("json"), parsed.has("csv")) {
-        (true, false) => match (&logs[..], parsed.value("root")) {
-            ([log], Some(_)) => format!("{}\n", json_of(log)),
-            _ => format!("{}\n", json!({ "servers": logs.iter().map(Log::to_json).collect::<Vec<_>>(), "missed": missed })),
-        },
+        (true, false) => format!("{shown}\n"),
         (false, true) => {
             // A file for a spreadsheet has no place for it, and a status alone says nothing.
             for (log, broken) in logs.iter().filter_map(|log| Some((log, log.broken.as_ref()?))) {
                 let _ = writeln!(std::io::stderr(), "azproxy: {}: the log was changed by somebody else: {broken}", if log.server.is_empty() { "this server" } else { &log.server });
             }
+            for line in &silent {
+                // drop: a reader of the error output that went away ends no command, and the status says it too
+                let _ = writeln!(std::io::stderr(), "azproxy: {line}");
+            }
             csv(&logs)
         }
-        (false, false) => table(&logs, &missed),
+        (false, false) => table(&logs, &silent),
         (true, true) => return Err(Failure::usage("changes: give --json or --csv, not both")),
     };
     say(out, &text)?;
-    Ok(if logs.iter().any(|log| log.broken.is_some()) && !parsed.has("json") { exit::REFUSED } else { exit::OK })
+    Ok(status)
 }
 
 #[cfg(feature = "install")]
-fn remote(parsed: &Parsed, env: &Env, site: Option<&str>, limit: usize) -> Result<(Vec<Log>, Vec<String>), Failure> {
+fn remote(parsed: &Parsed, env: &Env, site: Option<&str>, limit: usize) -> Result<Answers<Log>, Failure> {
     let servers = crate::relay::remote::servers_of(parsed)?.ok_or_else(|| Failure::usage("changes: say where: --proxy NAME or --network NAME, or on the server itself --root DIR"))?;
     fetch(&crate::cli::CliSsh::of(env), &crate::cli::home_of(env)?, &servers, site, limit)
 }
 
 #[cfg(not(feature = "install"))]
-fn remote(_parsed: &Parsed, _env: &Env, _site: Option<&str>, _limit: usize) -> Result<(Vec<Log>, Vec<String>), Failure> {
+fn remote(_parsed: &Parsed, _env: &Env, _site: Option<&str>, _limit: usize) -> Result<Answers<Log>, Failure> {
     Err(Failure::usage("changes: on the server itself give --root DIR"))
 }
 
-/// The logs of all of these servers, and the names of the ones that did not answer.
+/// The logs of all of these servers. One that somebody changed is shown, with that as what is wrong with it.
 ///
 /// # Errors
 ///
-/// The failure of the last server, when none answered.
+/// A refusal for an unknown server or network.
 #[cfg(feature = "install")]
-pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::Home, servers: &crate::relay::remote::Servers, site: Option<&str>, limit: usize) -> Result<(Vec<Log>, Vec<String>), Failure> {
+pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::Home, servers: &crate::relay::remote::Servers, site: Option<&str>, limit: usize) -> Result<Answers<Log>, Failure> {
     let limit = limit.clamp(1, MOST).to_string();
     let mut words = vec!["changes", "--limit", &limit, "--json"];
     if let Some(site) = site {
         words.extend(["--site", site]);
     }
-    let mut last = Failure::usage("changes: the network has no server");
-    let (mut logs, mut missed) = (Vec::new(), Vec::new());
-    for name in crate::relay::remote::names_of(home, servers)? {
-        let answer = crate::relay::remote::ask(ssh, home, &name, &words, None, None);
-        match answer.and_then(|value| Log::of_json(&value).ok_or_else(|| Failure::new(exit::FAILED, "changes", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")))) {
-            Ok(log) => logs.push(Log { server: name, ..log }),
-            Err(failure) => {
-                missed.push(name);
-                last = failure;
-            }
-        }
-    }
-    if logs.is_empty() { Err(last) } else { Ok((logs, missed)) }
+    let of = |name: &str| {
+        crate::relay::remote::shown(ssh, home, name, &words).then(|value| {
+            let log = Log::of_json(&value).ok_or_else(|| Failure::new(exit::FAILED, "changes", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")));
+            outcome::of(log.map(|log| Log { server: name.to_string(), ..log }))
+        })
+    };
+    Ok(Answers::ask(&crate::relay::remote::names_of(home, servers)?, |name| {
+        of(name).then(|log| {
+            let left = log.broken.iter().map(|why| outcome::Left::Undone(outcome::Reason::new(outcome::Cause::LogBroken, format!("the log was changed by somebody else: {why}")))).collect();
+            Answer::with_left(log, left)
+        })
+    }))
 }
 
 #[cfg(test)]

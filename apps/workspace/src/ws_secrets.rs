@@ -416,7 +416,14 @@ fn refusal(dir: &Path, runner: &str, name: &str) -> Option<String> {
     if runner == secrets_flow::LOCAL_RUNNER {
         return None;
     }
-    match azworkspace_core::admin_model::look(dir, &azworkspace_core::limits::Limits::default()) {
+    let limits = azworkspace_core::limits::Limits::default();
+    // In a workspace that several people have the signed list decides, not what somebody wrote into the file of this computer.
+    let decides = |workspace| match azworkspace_core::team_file::load(dir) {
+        Ok(None) => Ok(workspace),
+        Ok(Some(file)) => crate::ws_team_work::signed_now(dir, file, &workspace),
+        Err(words) => Err(words),
+    };
+    match azworkspace_core::admin_model::look(dir, &limits).and_then(decides) {
         Ok(workspace) => workspace
             .runner_refused(runner, name)
             .map(|why| match why {

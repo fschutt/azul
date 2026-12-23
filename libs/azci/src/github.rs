@@ -307,6 +307,9 @@ pub fn ref_name(reference: &str) -> String {
 
 /// The host and the path of the `origin` remote of a checkout, `github.com/owner/name`.
 pub fn origin(checkout: &Path) -> Option<String> {
+    if matches!(crate::ci_ref::git_folder(checkout), crate::ci_ref::GitFolder::NotFollowed) {
+        return None;
+    }
     let out = Command::new("git").arg("-C").arg(checkout).args(["remote", "get-url", "origin"]).output().ok()?;
     let (host, path) = place_of(String::from_utf8_lossy(&out.stdout).trim()).filter(|_| out.status.success())?;
     Some(format!("{host}/{path}").to_ascii_lowercase())

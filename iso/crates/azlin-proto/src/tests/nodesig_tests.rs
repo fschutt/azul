@@ -429,6 +429,7 @@ fn verified_with(nodes: &[(i64, String)]) -> crate::rowsig::Verified {
                 slot: 0,
                 name: format!("n{id}"),
                 sign_pubkey: key.clone(),
+                mesh_id: String::new(),
                 box_pubkey: String::new(),
                 cluster_addr: String::new(),
                 public_url: String::new(),

@@ -463,13 +463,13 @@ pub fn judge(path: &Path, sources: Sources, stop: &Stop) -> Judged {
         Sources::Kept => &Nobody,
     };
     let jobs = match (tools_from(sources), reach) {
-        (Ok(tools), Ok(reach)) => Jobs::Placed(places_of(path, &workflow, root.as_deref(), &tools, reach, source)),
+        (Ok(tools), Ok(reach)) => Jobs::Placed(places_of(&workflow, root.as_deref(), &tools, reach, source)),
         (Err(why), _) | (_, Err(why)) => Jobs::Failed(short(&why)),
     };
     Judged { row: row_of(path, &Ok(workflow)), jobs }
 }
 
-fn places_of(path: &Path, workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach: Reach, source: &dyn Source) -> BTreeMap<String, Place> {
+fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach: Reach, source: &dyn Source) -> BTreeMap<String, Place> {
     let report = check::check_from(source, workflow, tools, root, reach);
     // the indexes of the packages are not fetched for a look: the table judges them, as it does for a run
     let verdicts = verdict::judge(workflow, &report, &apt::Table::builtin(), tools, None);

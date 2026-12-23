@@ -18,7 +18,7 @@ use serde_json::json;
 use crate::{
     args::Parsed,
     cli::{say, Env},
-    relay::command::{root_of, site_of},
+    relay::command::{root_of, said, site_of},
     server::Shared,
     store::Store,
 };
@@ -107,9 +107,13 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     let host = site_of(parsed, "refresh")?;
     #[cfg(feature = "install")]
     if let Some(servers) = crate::relay::remote::servers_of(parsed)? {
-        let (ssh, home) = (crate::cli::CliSsh::of(env), crate::cli::home_of(env)?);
-        return crate::relay::remote::run_on(&ssh, &home, &servers, host, &["refresh", "--site", host, "--json"], parsed.has("json"), out);
+        return crate::relay::remote::run_on(env, &servers, &["refresh", "--site", host, "--json"], parsed.has("json"), out);
     }
+    let done = here(parsed, env, host, out);
+    said(parsed, out, done)
+}
+
+fn here(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let site = Store::new(root_of(parsed, "refresh")?).site(host)?;
     if !site.root().is_dir() {
         return Err(Failure::new(exit::REFUSED, "no-site", format!("{host} is not a site of this server: publish it first")));

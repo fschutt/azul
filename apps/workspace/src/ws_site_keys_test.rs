@@ -49,7 +49,7 @@ fn what_azproxy_prints_is_read_and_something_else_is_none() {
     assert_eq!(seen.keys.iter().map(|key| (key.name.as_str(), key.may, key.last.as_ref().map(|last| last.version))).collect::<Vec<_>>(), [("GitHub", May::Preview, Some(7)), ("Old", May::Live, None)], "a right that this program does not know is no row that says something wrong");
     assert_eq!((seen.waiting[0].new.clone(), seen.waiting[0].all.as_ref().unwrap().len(), seen.waiting[1].new.clone()), (Ok(vec!["a".to_string()]), 2, Err("they differ".to_string())));
     assert_eq!((seen.missed, seen.waiting[0].asks.as_str()), (vec!["web2".to_string(), "web3".to_string(), "0a1b2c3d4e5f".to_string()], "5d5d"), "one is off, one has an older list, one is not known here");
-    assert!(Seen::of_json(&json!({"error": "no"})).is_none() && Made::of_json(&json!({"id": "3c", "key": null})).is_none());
+    assert!(Seen::of_json(&json!({"error": "no"})).is_none() && Made::of_json(&json!({"id": "3c", "key": null}), Vec::new()).is_none());
     // The words that go to azproxy are the ones that come back.
     assert!(May::ALL.into_iter().all(|may| May::of(may.word()) == Some(may)));
 }

@@ -257,7 +257,7 @@ pub fn change_here(proxy: &Store, site: &str, change: &Change, control_key: &Sig
     let keys = next(site, &servers, held.as_ref(), change, now)?;
     let text = list::sign(&keys, control_key, now, rng).map_err(refused)?;
     list::accept(proxy, &text, now)?;
-    take::settle(&folder, limits, now);
+    take::settle_now(&folder, limits, now).map_err(|failure| Failure { message: format!("the list of the deploy keys is taken, and the previews are not in line with it yet: {}", failure.message), ..failure })?;
     Ok(keys)
 }
 
@@ -285,7 +285,7 @@ pub fn new_key_for(site: &str, word: &str, by: &str, rng: &mut dyn Rng) -> Resul
 }
 
 #[cfg(feature = "install")]
-pub use remote::{change, gone, give, read, Read, Report};
+pub use remote::{change, give, gone, read, Given, Holding, Read, Report};
 
 #[cfg(feature = "install")]
 mod remote {
@@ -304,7 +304,8 @@ mod remote {
     use crate::{
         deploykey::list::{self, Keys},
         home::Home,
-        visitor::owner::{hand_out, id_of, run_command},
+        outcome::{self, Answer, Answers, Cause, End, Reason},
+        visitor::owner::{hand_one, id_of, run_command},
     };
 
     /// What one server holds.
@@ -333,22 +334,34 @@ mod remote {
     pub struct Read {
         /// The list that a change starts from ([`base`]): of the servers that answered and of what this computer signed last.
         pub held: Option<Keys>,
-        /// Each server with what it holds, or why it did not say.
-        pub servers: Vec<(String, Result<Holding, String>)>,
+        /// What each server holds.
+        pub servers: Answers<Holding>,
         /// The keys that the newest signed list still has and that are over: the name, and who says so. The next change signs them off.
         pub over: Vec<(String, String)>,
         /// The servers of the list that this computer does not know, by their ids. They stay on it.
         pub unknown: Vec<String>,
+        /// The servers of the list that were taken out of this computer, by their ids. The next list does not name them.
+        pub removed: Vec<String>,
     }
 
     /// What a change did.
     #[derive(Debug)]
     pub struct Report {
         pub keys: Keys,
-        /// The servers that took the list.
-        pub given: Vec<String>,
-        /// The servers that did not, with the reason. They take it from another server of the site; until then an old key works there.
-        pub failed: Vec<(String, String)>,
+        /// Which servers took the list: at least one of those that this computer knows has it, or may have it. One that this computer does not
+        /// know has a row too, by the first digits of its id. A server that does not have the list takes it from another one of the site; until
+        /// then an old key works there.
+        pub answers: Answers<()>,
+    }
+
+    /// What came of [`give`].
+    #[must_use]
+    #[derive(Debug)]
+    pub enum Given {
+        /// The site has no deploy keys.
+        NoKeys,
+        /// Which servers have the list that names the new one.
+        Told(Answers<()>),
     }
 
     fn note_file(home: &Home, site: &str) -> std::path::PathBuf {
@@ -376,27 +389,31 @@ mod remote {
     }
 
     /// The site was taken away from the servers with the fingerprints `from`. Is it nowhere else, this computer forgets the list and remembers
-    /// its keys as over. Else the servers that still have it get a list without the ones that do not; the lines say which did not take it.
+    /// its keys as over. Else the servers that still have it get a list without the ones that do not; the lines say which did not take it, and the
+    /// end says whether all did.
     ///
     /// # Errors
     ///
     /// An IO failure (74), a note that cannot be read (78): then it stays. The failures of [`change`].
-    pub fn gone(ssh: &dyn SshTransport, home: &Home, from: &[String], site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
-        let Some(keys) = remembered(home, site, now)? else { return Ok(()) };
+    pub fn gone(ssh: &dyn SshTransport, home: &Home, from: &[String], site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<End, Failure> {
+        let Some(keys) = remembered(home, site, now)? else { return Ok(End::Done) };
         if keys.servers.iter().all(|id| from.contains(id)) {
-            return forget(home, site, now);
+            return forget(home, site, now).map(|()| End::Done);
         }
         let mut left: Vec<String> = home.names().into_iter().filter(|name| id_of(home, name).is_ok_and(|id| keys.servers.contains(&id) && !from.contains(&id))).collect();
         left.sort();
         if left.is_empty() {
             // Only servers that this computer does not know: its keys go on there.
-            return Ok(());
+            return Ok(End::Done);
         }
         let report = change(ssh, home, &left, site, &Change::Servers, now, rng, err)?;
-        for (name, why) in &report.failed {
-            let _ = writeln!(err, "azproxy: {name} still counts the server that is gone, until it hears from another one: {why}");
+        for (name, answer) in report.answers.rows() {
+            if let Some(trouble) = answer.trouble() {
+                // drop: a reader that went away ends no command that is under way, and the status says it too
+                let _ = writeln!(err, "azproxy: {name} still counts the server that is gone, until it hears from another one: {trouble}");
+            }
         }
-        Ok(())
+        Ok(report.answers.end())
     }
 
     fn forget(home: &Home, site: &str, now: u64) -> Result<(), Failure> {
@@ -505,8 +522,47 @@ mod remote {
             .collect();
         // Not "all that this computer knows": one that was not asked would drop out without a word.
         let known: Vec<String> = asked.iter().filter_map(|(name, _)| id_of(home, name).ok()).collect();
-        let unknown = held.iter().flat_map(|held| &held.servers).filter(|id| !known.contains(id)).cloned().collect();
-        Ok(Read { held, servers: asked.into_iter().map(|(name, holding)| (name, holding.map_err(|failure| failure.message))).collect(), over, unknown })
+        // Nor one that the owner took out of this computer: no list waits for it, and the next one does not name it.
+        let gone = crate::visitor::known::removed(home)?;
+        let (removed, unknown) = held.iter().flat_map(|held| &held.servers).filter(|id| !known.contains(id)).cloned().partition(|id| gone.contains(id));
+        let names: Vec<String> = asked.iter().map(|(name, _)| name.clone()).collect();
+        let mut said = asked.into_iter().map(|(_, holding)| outcome::of(holding));
+        let servers = Answers::ask(&names, |_| said.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
+        Ok(Read { held, servers, over, unknown, removed })
+    }
+
+    /// What a change signs.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Signs {
+        Asked,
+        /// The list as it is, once more: the key is off it already, and a server still has a list with it.
+        ListAgain,
+    }
+
+    /// How the key `word` is stopped. The owner says it again when a server did not hear of it the first time: then the key is on no newest list any
+    /// more, and still opens that server.
+    ///
+    /// # Errors
+    ///
+    /// `deploy-unsure` (75) when nobody who answered has the key and a server is silent.
+    fn stop_of(read: &Read, word: &str, site: &str) -> Result<Signs, Failure> {
+        // A key that is over and still on a list is signed off by any change.
+        if read.over.iter().any(|(name, _)| name == word) {
+            return Ok(Signs::ListAgain);
+        }
+        let has = |keys: &Option<Keys>| keys.as_ref().is_some_and(|keys| !keys.named(word).is_empty());
+        if has(&read.held) {
+            return Ok(Signs::Asked);
+        }
+        let split = read.servers.split();
+        if split.done.iter().any(|(_, holding)| has(&holding.keys)) {
+            return Ok(Signs::ListAgain);
+        }
+        let silent: Vec<&str> = split.others.iter().copied().chain(read.unknown.iter().map(|id| id.get(..12).unwrap_or(id))).collect();
+        if silent.is_empty() {
+            return Ok(Signs::Asked);
+        }
+        Err(Failure::new(exit::TRY_LATER, "deploy-unsure", format!("no server that answered has a deploy key {word:?} of {site}, and this is not known of {}: a key that was stopped works there until the server hears of it. Run the command again when it answers", silent.join(", "))))
     }
 
     /// Changes the keys of `site` on `servers`: the members of a network, or the one server that has it. The ones that say that they do not have
@@ -519,60 +575,80 @@ mod remote {
     pub fn change(ssh: &dyn SshTransport, home: &Home, servers: &[String], site: &str, change: &Change, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Report, Failure> {
         let _alone = alone(home, site)?;
         let read = read(ssh, home, servers, site, now)?;
-        if !read.servers.iter().any(|(_, holding)| holding.as_ref().is_ok_and(|holding| holding.site)) {
+        if !read.servers.split().done.iter().any(|(_, holding)| holding.site) {
             return Err(Failure::new(exit::REFUSED, "deploy-no-site", format!("no server that answered has the site {site}: put its first version there (azproxy deploy FOLDER)")));
         }
-        let names: Vec<String> = read.servers.iter().filter(|(_, holding)| holding.as_ref().map_or(true, |holding| holding.site)).map(|(name, _)| name.clone()).collect();
+        // One that did not say may have the site, and with it an old list.
+        let gets = |holding: &Answer<Holding>| match holding {
+            Answer::Done(holding) | Answer::Partly { did: holding, .. } => holding.site,
+            Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => true,
+        };
+        let names: Vec<String> = read.servers.rows().iter().filter(|(_, holding)| gets(holding)).map(|(name, _)| name.clone()).collect();
         let mut ids = names.iter().map(|name| id_of(home, name)).collect::<Result<Vec<_>, _>>()?;
         // A server that another computer of the owner put there: it stays on the list, and takes the new one from the others.
         ids.extend(read.unknown.iter().take(list::MAX_SERVERS.saturating_sub(ids.len())).cloned());
-        if !read.unknown.is_empty() {
-            let digits: Vec<&str> = read.unknown.iter().map(|id| &id[..12]).collect();
-            let _ = writeln!(err, "azproxy: the list of {site} names servers that this computer does not know ({}): they get the new list from the others", digits.join(", "));
-        }
         for (name, who) in &read.over {
             let _ = writeln!(err, "azproxy: the deploy key {name} is off the list now: it was stopped, says {who}");
         }
-        // A key that is over and still on a list is signed off by any change, and that is what was asked for.
-        let signs_off = matches!(change, Change::Stop(word) if read.over.iter().any(|(name, _)| name == word));
-        let keys = next(site, &ids, read.held.as_ref(), if signs_off { &Change::Servers } else { change }, now)?;
+        for id in &read.removed {
+            // drop: a reader that went away ends no command that is under way
+            let _ = writeln!(err, "azproxy: the server {} was taken out of this computer and gets no list any more. If it still runs, the deploy keys of before work there: stop azproxy on it", id.get(..12).unwrap_or(id));
+        }
+        let signs = match change {
+            Change::Stop(word) => stop_of(&read, word, site)?,
+            Change::Add { .. } | Change::Rotate { .. } | Change::Yes(_) | Change::Servers => Signs::Asked,
+        };
+        let next_change = match signs {
+            Signs::Asked => change,
+            Signs::ListAgain => &Change::Servers,
+        };
+        let keys = next(site, &ids, read.held.as_ref(), next_change, now)?;
         let text = list::sign(&keys, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
         // Before it goes out: a stop that reaches no server is still what the next change starts from.
         let path = note_file(home, site);
         let before = std::fs::read(&path).ok();
         perm::write_file(&path, text.as_bytes(), 0o600, true)?;
-        let (given, failed) = hand_out(ssh, home, &names, &text, rng, err);
-        match failed.first() {
-            Some((name, why)) if given.is_empty() => {
-                // A new key that nobody took is not remembered: its other half is thrown away. The one that it was to replace goes on.
+        let given = match outcome::somebody(Answers::ask(&names, |name| hand_one(ssh, home, name, &text, rng, err)), "deploy-not-given", "the deploy keys") {
+            Ok(given) => given,
+            Err(failure) => {
+                // A new key that no server can have is not remembered: its other half is thrown away. The one that it was to replace goes on.
                 if matches!(change, Change::Add { .. } | Change::Rotate { .. }) {
                     match before {
                         Some(before) => perm::write_file(&path, &before, 0o600, true)?,
                         None => std::fs::remove_file(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))?,
                     }
                 }
-                Err(Failure::new(exit::FAILED, "deploy-not-given", format!("no server took the deploy keys; {name}: {why}")))
+                return Err(failure);
             }
-            _ => Ok(Report { keys, given, failed }),
-        }
+        };
+        // The rows of the servers that were told, and after them one for each that this computer cannot tell.
+        let mut told = given.rows().iter().map(|(_, answer)| answer.clone());
+        let labels: Vec<&str> = names.iter().map(String::as_str).chain(read.unknown.iter().map(|id| id.get(..12).unwrap_or(id))).collect();
+        let answers = Answers::ask(&labels, |_| told.next().unwrap_or_else(|| Answer::NotKnown(Reason::new(Cause::Stranger, "the list names this server and this computer does not know it: it takes the new list from the others"))));
+        Ok(Report { keys, answers })
     }
 
-    /// Tells the servers of the site that `new` has it too, so that they share the keys and their versions. `false` when the site has no deploy
-    /// keys. The servers `from` are asked, and every one that the list names stays on it.
+    /// Tells the servers of the site that `new` has it too, so that they share the keys and their versions. The servers `from` are asked, and every
+    /// one that the list names stays on it.
     ///
     /// # Errors
     ///
-    /// As [`change`].
+    /// As [`change`]; `deploy-unsure` when those who answered know of no keys and one did not say.
     #[allow(clippy::too_many_arguments)]
-    pub fn give(ssh: &dyn SshTransport, home: &Home, from: &[String], new: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<bool, Failure> {
-        // A server whose program does not know deploy keys has none.
-        let Ok(held) = read(ssh, home, from, site, now) else { return Ok(false) };
-        if held.held.is_none_or(|held| held.keys.is_empty()) {
-            return Ok(false);
+    pub fn give(ssh: &dyn SshTransport, home: &Home, from: &[String], new: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Given, Failure> {
+        let read = match read(ssh, home, from, site, now) {
+            Ok(read) => read,
+            // A server whose program does not know deploy keys has none.
+            Err(failure) if failure.code == "command-old" => return Ok(Given::NoKeys),
+            Err(failure) => return Err(failure),
+        };
+        if read.held.is_none_or(|held| held.keys.is_empty()) {
+            let silent = read.servers.rows().iter().find_map(|(name, holding)| Some(format!("{name}: {}", holding.trouble()?)));
+            return silent.map_or(Ok(Given::NoKeys), |why| Err(Failure::new(exit::TRY_LATER, "deploy-unsure", format!("it is not known whether {site} has deploy keys: {why}"))));
         }
         let mut servers = from.to_vec();
         servers.push(new.to_string());
-        change(ssh, home, &servers, site, &Change::Servers, now, rng, err).map(|_| true)
+        change(ssh, home, &servers, site, &Change::Servers, now, rng, err).map(|report| Given::Told(report.answers))
     }
 }
 

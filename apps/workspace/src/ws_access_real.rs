@@ -132,11 +132,12 @@ impl RealSystems {
         if ran.why.contains("there is no command \"access\"") {
             return Ok(None);
         }
-        if ran.status != 0 {
-            let words = failed(&ran.why);
-            return Err(if ran.status == TRY_LATER { Off::unreachable(words) } else { Off::refused(words) });
-        }
-        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| Off::unreachable(failed("JSON")))?;
+        // A server that is silent is a row of the answer, whatever the status says. Without an answer the status says why.
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| match ran.status {
+            0 => Off::unreachable(failed("JSON")),
+            TRY_LATER => Off::unreachable(failed(&ran.why)),
+            _ => Off::refused(failed(&ran.why)),
+        })?;
         let serial = value.get("serial").and_then(Value::as_u64).unwrap_or(0);
         let servers = value.get("servers").and_then(Value::as_array).cloned().unwrap_or_default();
         // a server of the network that does not have the site lets nobody in there
@@ -162,11 +163,12 @@ impl RealSystems {
         let args = ["access", "set", "--site", host, "--network", network].map(str::to_string);
         // the settings go to the standard input: they never hold a secret, it is left out of what is shown
         let ran = self.azproxy.run(&args, Some(&Secret::new(&settings.to_string()))).map_err(Off::refused)?;
-        match ran.status {
-            0 => Ok(()),
-            // some servers took it: the look after it says which did not
-            TRY_LATER => Ok(()),
-            _ => Err(Off::refused(failed(&ran.why))),
+        // One server has it, or may have it: the look after it says which do not.
+        let some = ran.rows.iter().any(|(_, answer)| azproxy::outcome::may_have(answer));
+        match (ran.status, some) {
+            (0, _) | (_, true) => Ok(()),
+            (TRY_LATER, false) => Err(Off::unreachable(failed(&ran.why))),
+            (_, false) => Err(Off::refused(failed(&ran.why))),
         }
     }
 

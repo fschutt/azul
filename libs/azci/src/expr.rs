@@ -1013,7 +1013,7 @@ pub fn evaluate(source: &str, context: &Context) -> Value {
     }
 }
 
-/// A text with `${{ }}` in it, as the text it becomes. Unknown when a part is.
+/// A text with `${{ }}` in it, as the text it becomes. Unknown when a part is, and when it would be longer than [`LONGEST_MADE`].
 pub fn interpolate(template: &str, context: &Context) -> Value {
     let mut out = String::new();
     let mut rest = template;
@@ -1029,8 +1029,8 @@ pub fn interpolate(template: &str, context: &Context) -> Value {
             return Value::unknown();
         };
         match evaluate(&after[..end], context).text() {
-            Some(text) => out.push_str(&text),
-            None => return Value::unknown(),
+            Some(text) if out.len() + text.len() <= LONGEST_MADE => out.push_str(&text),
+            _ => return Value::unknown(),
         }
         rest = &after[end + 2..];
     }
@@ -1038,7 +1038,8 @@ pub fn interpolate(template: &str, context: &Context) -> Value {
     Value::Text(out)
 }
 
-/// A text with the `${{ }}` that are known put in. A part that is not known stays as written.
+/// A text with the `${{ }}` that are known put in. A part that is not known stays as written, and so does one that would make the text longer
+/// than [`LONGEST_MADE`].
 pub fn fill(template: &str, context: &Context) -> String {
     let mut out = String::new();
     let mut rest = template;
@@ -1050,8 +1051,8 @@ pub fn fill(template: &str, context: &Context) -> String {
         let (Some(end), true) = (end, parts <= MOST_PARTS) else { break };
         out.push_str(&rest[..start]);
         match evaluate(&after[..end], context).text() {
-            Some(text) => out.push_str(&text),
-            None => out.push_str(&rest[start..start + 3 + end + 2]),
+            Some(text) if out.len() + text.len() <= LONGEST_MADE => out.push_str(&text),
+            _ => out.push_str(&rest[start..start + 3 + end + 2]),
         }
         rest = &after[end + 2..];
     }

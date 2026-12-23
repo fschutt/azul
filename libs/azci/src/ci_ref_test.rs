@@ -107,3 +107,20 @@ fn a_name_that_says_the_ref_in_any_way_is_about_it() {
         assert!(!works_out(line), "{line}");
     }
 }
+
+#[test]
+fn a_git_file_that_names_another_computer_is_not_followed() {
+    let root = std::env::temp_dir().join(format!("azci-ref-share-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    assert!(matches!(git_folder(&root), GitFolder::None));
+    let long = format!("gitdir: //host/share{}\n", " ".repeat(8 << 10));
+    for text in ["gitdir: //host/share\n", "gitdir: \\\\host\\share", "gitdir: /\\host/share", "gitdir: \\/host/share", "something else", &long] {
+        fs::write(root.join(".git"), text).unwrap();
+        assert!(matches!(git_folder(&root), GitFolder::NotFollowed), "{text}");
+        assert_eq!((of_checkout(&root), crate::github::origin(&root)), (None, None), "{text}");
+    }
+    fs::write(root.join(".git"), "gitdir: ../other/.git/worktrees/one\n").unwrap();
+    assert!(matches!(git_folder(&root), GitFolder::Here(folder) if folder == root.join("../other/.git/worktrees/one")));
+    fs::remove_file(root.join(".git")).unwrap();
+    fs::remove_dir(&root).unwrap();
+}

@@ -9,6 +9,10 @@
 //! naming a Berlin build's `manifest.json` (azul-routing-tiles:
 //! `scripts/build_region.sh berlin`), the Berlin trip is checked too.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -190,7 +194,7 @@ fn a_manifest_url_is_read_once_and_its_tiles_come_from_beside_it() {
 #[test]
 fn berlin_routes_as_valhalla_does_when_its_tiles_are_at_hand() {
     let Some(manifest) = std::env::var_os("AZUL_ROUTING_BERLIN") else {
-        eprintln!("AZUL_ROUTING_BERLIN is not set: the Berlin trip is not checked");
+        leave_out(Needs::BerlinTiles, "AZUL_ROUTING_BERLIN names no manifest");
         return;
     };
     let tiles = FolderTiles { root: PathBuf::from(manifest) };

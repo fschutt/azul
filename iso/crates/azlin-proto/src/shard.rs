@@ -1,10 +1,10 @@
 //! The shard RPCs between servers. An ingest server, a repairing disk or a reader puts, gets and
-//! checks shards on another server's disks over the cluster's mutual TLS. Bodies are postcard; a
+//! checks shards on another server's disks over a link of the cluster. Bodies are postcard; a
 //! put carries the shard's bytes after its head, and a get's answer carries them after its own
 //! head ([`frame`]).
 //!
 //! Every request names the server that sends it (`from`). The receiving server compares that with
-//! the key the TLS handshake proved, so a server can only ever speak for itself.
+//! the one that proved itself on the link, so a server can only ever speak for itself.
 //!
 //! | path | request | answer |
 //! |---|---|---|

@@ -11,7 +11,7 @@
 //!
 //! The pure editing steps are functions over the draft, so the tests drive them without Turso.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use azlin_proto::args;
@@ -21,12 +21,15 @@ use azlin_proto::master::{GenerationRow, Trust};
 use azlin_proto::placement::diff::{self, Plan};
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
 use azlin_proto::placement::map::{
-    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId,
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId, ServerState,
 };
 use azlin_proto::placement::sign::{self, MapKey, MapRow};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
+use azinit::s3d::cluster::roster::has_to_agree;
+use azinit::s3d::placed::map_voters;
+use azinit::s3d::raft::Voters;
 use azinit::util::now;
 
 use super::config::{config_dir, secret_name};
@@ -332,6 +335,9 @@ pub fn remove_server(
         k.state = DiskState::Out;
         n += 1;
     }
+    if let Some(s) = map.servers.iter_mut().find(|s| s.id == server) {
+        s.state = ServerState::Removed;
+    }
     map.meta_voters.retain(|v| *v != server);
     Ok(n)
 }
@@ -595,6 +601,15 @@ pub fn disk_by_serial(draft: &Draft, serial: &str) -> Option<DiskId> {
 
 // ---- the plan ---------------------------------------------------------------------------------
 
+/// Whether the servers that stay need `server`, which leaves with `new`, to change the Raft voters: they are no majority of the voters
+/// that `old` names. The servers judge it by the same rule ([`has_to_agree`]) and by the voters that Raft holds.
+fn still_votes(old: &ClusterMap, new: &ClusterMap, server: ServerId) -> bool {
+    let ids = |map: &ClusterMap| -> BTreeSet<u64> {
+        map_voters(map).unwrap_or_default().into_keys().collect()
+    };
+    has_to_agree(u64::from(server), &Voters::Are(vec![ids(old)]), &ids(new))
+}
+
 /// One line of what the draft changes against the published map.
 fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
     let mut out = Vec::new();
@@ -611,8 +626,22 @@ fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
         }
     }
     for s in &new.servers {
-        if old.server(s.id).is_none() {
-            out.push(format!("server {} ({}) joins", s.name, s.id));
+        match (old.server(s.id).map(|o| o.state), s.state) {
+            (Some(ServerState::Member), ServerState::Member)
+            | (Some(ServerState::Removed), ServerState::Removed)
+            | (None, ServerState::Removed) => {}
+            (None, ServerState::Member) => out.push(format!("server {} ({}) joins", s.name, s.id)),
+            (Some(ServerState::Member), ServerState::Removed) => {
+                let then = if still_votes(old, new, s.id) {
+                    "if it still runs and was not replaced, leave it on until the Raft voters are changed, the servers that stay are no majority without it"
+                } else {
+                    "the others let it in no more"
+                };
+                out.push(format!("server {} ({}) is removed: {then}", s.name, s.id));
+            }
+            (Some(ServerState::Removed), ServerState::Member) => {
+                out.push(format!("server {} ({}) is taken in again", s.name, s.id));
+            }
         }
     }
     for k in &new.disks {
@@ -1151,8 +1180,8 @@ pub async fn seal_keys(ctl: &Ctl, row: &MapRow) -> Vec<String> {
         Ok(m) => m,
         Err(e) => return vec![format!("epoch {}: no block key sealed: {e}", row.epoch)],
     };
-    let ids: Vec<i64> = map.servers.iter().map(|s| i64::from(s.id)).collect();
-    let k = match ctl.seal_cluster_keys(&ids).await {
+    let (all, members) = key_servers(&map);
+    let k = match ctl.seal_cluster_keys(&all, &members).await {
         Ok(k) => k,
         Err(e) => {
             return vec![format!(
@@ -1172,8 +1201,8 @@ pub async fn seal_keys_first(ctl: &Ctl, row: &MapRow) -> anyhow::Result<Vec<Stri
     let map = row
         .parse()
         .map_err(|e| out::err(out::REFUSED, format!("epoch {}: {e}", row.epoch)))?;
-    let ids: Vec<i64> = map.servers.iter().map(|s| i64::from(s.id)).collect();
-    let k = ctl.seal_cluster_keys(&ids).await.map_err(|e| {
+    let (all, members) = key_servers(&map);
+    let k = ctl.seal_cluster_keys(&all, &members).await.map_err(|e| {
         out::err(
             out::FAILED,
             format!(
@@ -1183,6 +1212,16 @@ pub async fn seal_keys_first(ctl: &Ctl, row: &MapRow) -> anyhow::Result<Vec<Stri
         )
     })?;
     Ok(seal_warnings(&k))
+}
+
+/// The servers whose blocks belong to the cluster, and the ones that get their keys: a removed server gets none, while its block stays
+/// one of the cluster's, with its buckets.
+fn key_servers(map: &ClusterMap) -> (Vec<i64>, Vec<i64>) {
+    let ids = |s: &Server| i64::from(s.id);
+    (
+        map.servers.iter().map(ids).collect(),
+        map.members().map(ids).collect(),
+    )
 }
 
 /// What a seal of the cluster's keys could not do, as warnings.
@@ -1302,7 +1341,7 @@ pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<
 
 /// [`unsettled`], and whether any server of `published` was heard at all.
 pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settling> {
-    let servers: Vec<i64> = published.servers.iter().map(|s| i64::from(s.id)).collect();
+    let servers: Vec<i64> = published.members().map(|s| i64::from(s.id)).collect();
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     let of_map: Vec<&BTreeMap<String, String>> = rows
         .iter()
@@ -1971,6 +2010,7 @@ pub fn server_from_node(n: &azlin_proto::control::Node, dc: DcId) -> Server {
         dc,
         name: n.name.clone(),
         sign_pubkey: n.sign_pubkey.clone(),
+        state: ServerState::Member,
         cluster_addr: n.cluster_addr.clone(),
         public_url: n.public_url.clone(),
     }

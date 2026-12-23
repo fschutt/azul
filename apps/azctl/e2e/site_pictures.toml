@@ -1,7 +1,7 @@
-# The pictures of the Storage Server page (doc/storage_pages/storage_server.toml of the public repository).
+# The pictures of the Storage Server page (doc/storage_pages/storage_server.toml).
 # Each one is a crop of a screenshot of the GUI E2E: `shot` is the PNG, `crop` is [x, y, width, height].
-# The pictures job (azctl-pictures.yml) takes the screenshots in a window of 1100 x 900 pixels, the fake azctl behind it,
-# its times moved to now. The page pane starts at x = 236 and is 855 wide; the sidebar spans x = 0 to 222. The engine draws
+# The screenshots are taken in a window of 1100 x 900 pixels, the fake azctl behind it, its times moved to now
+# (site_pictures.py says how). The page pane starts at x = 236 and is 855 wide; the sidebar spans x = 0 to 222. The engine draws
 # the window's own buttons over the top right corner (x > 995, y < 36): every crop starts at y = 36 or lower, so a picture
 # never shows them.
 # `about` says what the picture shows (the alt text of the page starts from it). `quality` is the first WebP quality

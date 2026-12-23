@@ -1,6 +1,8 @@
 """What the suites of the mesh bed share: the three servers, a look at a site on each, a visitor under load, the result rows.
 Runs on n3, the computer that plays the one of the owner. Standard library only."""
 import asyncio
+import collections
+import enum
 import hashlib
 import json
 import os
@@ -76,6 +78,16 @@ def cut(*pairs, ssh=False, how="stall"):
     faults(**by)
 
 
+class Verdict(enum.Enum):
+    """What a row says. A word that is not here is an error, not a new kind of result."""
+    PASS = "PASS"
+    FAIL = "FAIL"
+    BROKEN = "BROKEN"           # the test itself did not run to its end
+    NOT_RUN = "NOT RUN"
+    NOT_BUILT = "NOT BUILT"     # there is no code for it yet
+    NOTE = "NOTE"               # a number to know, nothing is promised
+
+
 class NotNow(Exception):
     """A test with load may not start now."""
 
@@ -101,6 +113,7 @@ class Rows:
         os.makedirs(RESULTS, exist_ok=True)
         self.path = os.path.join(RESULTS, suite + ".jsonl")
         self.suite, self.test = suite, "?"
+        self.said = collections.Counter()       # the verdicts of this run
         self.commit = open(os.path.join(BED, "bin", "COMMIT")).read().strip() if os.path.exists(os.path.join(BED, "bin", "COMMIT")) else "?"
 
     def begin(self, test):
@@ -112,13 +125,21 @@ class Rows:
                 f.writelines(kept)
 
     def add(self, promise, expected, measured, ok):
-        """ok: True, False, or a word (NOT RUN, NOT BUILT, NOTE)."""
-        verdict = {True: "PASS", False: "FAIL"}.get(ok, ok)
-        row = {"suite": self.suite, "test": self.test, "promise": promise, "expected": expected, "measured": measured, "verdict": verdict, "commit": self.commit, "at": time.strftime("%F %T")}
+        """ok: whether it holds, or a word of Verdict (NOT RUN, NOT BUILT, NOTE)."""
+        verdict = Verdict(ok) if isinstance(ok, str) else Verdict.PASS if ok else Verdict.FAIL
+        self.said[verdict] += 1
+        row = {"suite": self.suite, "test": self.test, "promise": promise, "expected": expected, "measured": measured, "verdict": verdict.value, "commit": self.commit, "at": time.strftime("%F %T")}
         with open(self.path, "a") as f:
             f.write(json.dumps(row) + "\n")
-        say(f"{verdict:9} {self.test}: {promise} | expected: {expected} | measured: {measured}")
-        return ok is True
+        say(f"{verdict.value:9} {self.test}: {promise} | expected: {expected} | measured: {measured}")
+        return verdict is Verdict.PASS
+
+    def end(self):
+        """The last line of a run and its exit code: 1 when a row is red, 2 when a test did not run or nothing was measured, else 0."""
+        red = self.said[Verdict.FAIL] + self.said[Verdict.BROKEN]
+        word, code = ("red", 1) if red else ("partly", 2) if self.said[Verdict.NOT_RUN] or not self.said[Verdict.PASS] else ("green", 0)
+        print(f"VERDICT {word} mesh {self.suite}: " + ", ".join(f"{self.said[verdict]} {verdict.value}" for verdict in Verdict if self.said[verdict]), flush=True)
+        return code
 
 
 def main(suite, tests, clean):
@@ -126,7 +147,7 @@ def main(suite, tests, clean):
     if names == ["clean"]:
         clean()
         return
-    rows, bad = Rows(suite), 0
+    rows = Rows(suite)
     for name in names or list(tests):
         if name not in tests:
             sys.exit(f"no test {name!r}; the tests are {' '.join(tests)}")
@@ -137,11 +158,10 @@ def main(suite, tests, clean):
         except NotNow as e:
             rows.add("a test with visitors", "announced and small", str(e), "NOT RUN")
         except Exception as e:  # a test that breaks is a row, and the next one still runs
-            bad += 1
             rows.add("the test ran to its end", "yes", f"{type(e).__name__}: {str(e)[:500]}", "BROKEN")
         finally:
             faults()
-    say("done;", bad, "broken")
+    sys.exit(rows.end())
 
 
 # ---------------------------------------------------------------------------------------------------------- a visitor

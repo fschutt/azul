@@ -20,9 +20,12 @@ use crate::{
 };
 
 /// The files and folders of the workspace in the home folder.
-static OURS: [&str; 23] = [
+static OURS: [&str; 25] = [
     "signed-in.json",
     "workspace.json",
+    // the workspace that several people share: its list, and what was read of its space
+    "team.json",
+    "space",
     "groups-settings.json",
     "runner-settings.json",
     "runner-settings.key.json",

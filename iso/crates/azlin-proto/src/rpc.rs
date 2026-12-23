@@ -1,4 +1,4 @@
-//! Internal RPC between the nodes of a block (§4.1 `cluster`), over mTLS HTTP/1.1 + h2 with pinned keys.
+//! Internal RPC between the nodes of a block (§4.1 `cluster`): HTTP/2 on a link of `libs/mesh`, on which both nodes have proved who they are.
 //!
 //! Paths (bodies are postcard unless noted):
 //! - `PUT  /rpc/piece`        headers `x-chunk`, `x-slot`, `x-blake3`; raw body -> `Locator`
