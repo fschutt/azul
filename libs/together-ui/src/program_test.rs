@@ -93,14 +93,15 @@ fn the_file_of_a_document_that_was_opened_says_what_it_was_made_from() {
     let (mut a, _) = w.begun("a", "one");
     // The window has another text than the file: that is written anyway.
     let mut pad = Pad::new("one two", file("one", None));
-    mark_file(&mut pad, ID, &mut a);
+    mark_file(&mut pad, ID, &mut a, w.now());
     assert_eq!(pad.file.mark, None);
-    let mut b = w.open("b", Some(&file("one", None)));
-    let mut pad = Pad::new("one", file("one", None));
-    mark_file(&mut pad, ID, &mut b);
-    assert!(pad.file.mark.is_some() && pad.file.mark == b.mark());
+    // That write was on its way before the document was open: it has no mark.
+    pad.file.doc = pad.doc.clone();
+    let later = w.now() + MARK_AGAIN_MS;
+    mark_file(&mut pad, ID, &mut a, later);
+    assert!(pad.file.mark.is_some() && pad.file.mark == a.mark());
     // Once, and not each time that somebody writes.
     pad.file.mark = None;
-    mark_file(&mut pad, ID, &mut b);
+    mark_file(&mut pad, ID, &mut a, later + MARK_AGAIN_MS);
     assert_eq!(pad.file.mark, None);
 }

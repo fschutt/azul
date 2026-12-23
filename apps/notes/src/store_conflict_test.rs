@@ -190,3 +190,25 @@ fn an_empty_folder_takes_no_page_out_of_the_window() {
     let seen = run_job(&drive, Job::Rescan { known });
     assert!(matches!(&seen, Outcome::Rescanned { removed, .. } if removed.is_empty()), "{seen:?}");
 }
+
+/// The page was opened to others: its file says from which text it was made, but not over what a phone wrote in the meantime.
+#[test]
+fn a_file_is_written_again_only_while_it_has_the_text_that_was_read() {
+    let temp = Temp::new("mark");
+    let drive = LocalDrive::new(&temp.0);
+    let mark = |base: &str, text: &str| {
+        let job = Job::Mark { id: "a".to_string(), key: KEY.to_string(), base: base.to_string(), text: text.to_string() };
+        match run_job(&drive, job) {
+            Outcome::Marked { result, .. } => result,
+            other => panic!("a mark answers Marked: {other:?}"),
+        }
+    };
+    assert_eq!(mark("one", "one and its mark"), Ok(Marking::ChangedElsewhere), "there is no such file");
+    drive.put(KEY, b"one").expect("the page");
+    assert_eq!(mark("one", "one and its mark"), Ok(Marking::Written));
+    assert_eq!(drive.get(KEY).expect("the page"), b"one and its mark");
+    drive.put(KEY, b"from the phone").expect("another device's edit");
+    assert_eq!(mark("one and its mark", "one and another mark"), Ok(Marking::ChangedElsewhere));
+    assert_eq!(drive.get(KEY).expect("the page"), b"from the phone");
+    assert!(versions(&drive).is_empty());
+}

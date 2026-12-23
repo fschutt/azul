@@ -63,7 +63,8 @@ pub struct DocumentModel {
     /// The number of the opening (`crate::opening`) whose whole file has not replaced this document yet: the document is the first page of
     /// a Word file that is still being read. Such a document is read-only, is not saved, and counts as clean.
     pub opening: Option<u64>,
-    /// The file does not say yet from which text it was made (`crate::together`): it is written again, also when it has the same text.
+    /// The file does not say yet from which text it was made (`crate::together`): it is written again, also when it has the same text. This is no
+    /// change of the person.
     pub is_mark_old: bool,
 }
 
@@ -140,7 +141,7 @@ impl DocumentModel {
         if self.saved.is_empty() {
             return !self.editor.doc.is_blank();
         }
-        self.is_mark_old || self.markdown() != self.saved
+        self.markdown() != self.saved
     }
 
     /// The document changed: its pages are stale.

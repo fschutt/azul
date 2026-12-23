@@ -327,7 +327,7 @@ fn what_two_devices_that_do_not_take_part_wrote_stays_also_when_one_of_them_is_b
 fn a_device_with_a_page_from_before_it_was_shared_removes_nothing_in_it() {
     let w = World::new();
     let mut a = w.open("a", Some(&file("Packing list for the lake house\n\nAsk Jon for the key", None)));
-    assert!(a.is_begun && a.mark().is_some());
+    assert!(a.mark_at.is_some() && a.mark().is_some());
     let phone = file("Packing list for the lake house\n\nBuy bread", None);
     assert_eq!(paragraphs(&w.take(&mut a, &phone)), ["Ask Jon for the key", "Buy bread", "Packing list for the lake house"]);
     assert_eq!(a.take_troubles(), []);

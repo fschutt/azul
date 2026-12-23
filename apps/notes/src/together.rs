@@ -55,8 +55,7 @@ impl Program for AppState {
             note.meta.set_text_mark(mark);
             // (A page without a file has nothing that says anything.)
             if !note.saved.is_empty() {
-                note.dirty = true;
-                self.last_edit = self.last_edit.or_else(|| Some(std::time::Instant::now() + SAVED_WITHIN));
+                self.unmarked.insert(id.to_string());
             }
         }
     }

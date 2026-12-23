@@ -30,6 +30,8 @@ use crate::{
 /// How often a document that is open with others is looked at (ms).
 const LOOK_MS: u64 = 80;
 const PREFIX: &str = "shared-";
+/// How often it is asked whether a file is written that has to say what it was made from (ms).
+const MARK_AGAIN_MS: u64 = 1_000;
 
 /// What became of the wish to show a document that came by a link.
 #[must_use]
@@ -71,7 +73,8 @@ pub trait Program: Sized + 'static {
     fn older_file(&self, id: &str) -> Option<RichTextDoc>;
     /// What the file of `id` said it was written from, when it was read or written last ([`WithOthers::saving`]).
     fn text_mark(&self, id: &str) -> Option<TextMark>;
-    /// The text of `id` in the window was made from the text of this mark: its file is written again, also when it has the same text, and says so.
+    /// The text of `id` in the window was made from the text of this mark, and its file is to say so: it is written again, also when it has the
+    /// same text. (But not over a text that the program has not read: another device wrote that in the meantime.)
     fn set_text_mark(&mut self, id: &str, mark: TextMark);
     /// Runs `f` on the editor of `id`.
     fn on_editor<R>(&mut self, id: &str, f: impl FnOnce(&mut RichTextEditorState) -> R) -> Option<R>;
@@ -263,12 +266,18 @@ fn made_from<P: Program>(app: &P, id: &str, left: Option<TextMark>) -> (Option<R
     left.map_or_else(|| (app.older_file(id), app.text_mark(id)), |mark| (None, Some(mark)))
 }
 
-/// The document was opened just now. Its file has to say what it was made from before somebody goes on in it who does not take part: else
-/// nobody knows what they removed. (When the window has another text the file is written anyway.)
-fn mark_file<P: Program>(app: &mut P, id: &str, live: &mut LiveDoc) {
-    if !std::mem::take(&mut live.is_begun) || app.older_file(id).is_some() {
+/// The document was opened. Its file has to say what it was made from before somebody goes on in it who does not take part: else nobody knows
+/// what they removed.
+fn mark_file<P: Program>(app: &mut P, id: &str, live: &mut LiveDoc, now: u64) {
+    if live.mark_at.is_none_or(|at| now < at) {
         return;
     }
+    if app.older_file(id).is_some() {
+        // (It will be written, or is just now, perhaps with what it said before.)
+        live.mark_at = Some(now + MARK_AGAIN_MS);
+        return;
+    }
+    live.mark_at = None;
     if let Some(mark) = live.mark().filter(|mark| app.text_mark(id) != Some(*mark)) {
         app.set_text_mark(id, mark);
     }
@@ -486,7 +495,7 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
         if looked.changed {
             app.changed(&id);
         }
-        mark_file(app, &id, &mut live);
+        mark_file(app, &id, &mut live, now);
         app.with_others_mut().live.push((id.clone(), live));
         if let (Some(file), Some(doc)) = (text_file.as_ref().filter(|_| shown.as_ref() == Some(&id)), app.text(&id)) {
             let new = format!("{file}.new");

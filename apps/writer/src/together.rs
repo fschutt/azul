@@ -20,6 +20,11 @@ impl AppState {
     pub fn may_only_read(&self) -> bool {
         self.doc().is_some_and(|doc| self.shared.is_read_only(&doc.id))
     }
+
+    /// The open documents whose files do not say yet from which text they were made. (After a write that failed they wait like the others.)
+    pub(crate) fn unmarked_files(&self) -> Vec<usize> {
+        self.open.iter().enumerate().filter(|(_, doc)| doc.is_mark_old && !doc.save_failed).map(|(at, _)| at).collect()
+    }
 }
 
 impl Program for AppState {

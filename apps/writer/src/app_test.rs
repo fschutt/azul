@@ -297,3 +297,20 @@ fn two_versions_of_a_document_have_two_titles_until_the_person_names_one() {
     doc.editor.doc = named;
     assert_eq!((doc.shown_title().as_str(), doc.own_mark()), ("Budget 2028", None));
 }
+
+#[test]
+fn a_file_that_is_to_say_what_it_was_made_from_is_written_and_its_document_has_no_changes() {
+    use azlin_together_ui::{program::Program as _, TextMark};
+    let mut st = state();
+    st.open.push(saved("a", "one"));
+    st.open.push(typed("b", "two"));
+    let mark = TextMark::read(&"a".repeat(32)).expect("a mark");
+    for id in ["a", "b"] {
+        st.set_text_mark(id, mark);
+    }
+    // (The second one has no file yet.)
+    assert_eq!(st.unmarked_files(), [0]);
+    assert!(!st.open[0].is_dirty());
+    st.open[0].save_failed = true;
+    assert!(st.unmarked_files().is_empty(), "it is tried again with the others that failed");
+}

@@ -170,6 +170,10 @@ pub(crate) fn changed_elsewhere(st: &mut AppState, info: &mut CallbackInfo, app:
 /// The documents with changes are written by themselves when they are due (`crate::app::autosave_due`), once per tick of the
 /// pagination timer.
 pub(crate) fn autosave(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    // (At once: a device that does not take part may go on in such a file at any moment.)
+    for index in st.unmarked_files() {
+        save_at(st, info, app, index, storage::tag::SAVE);
+    }
     st.autosave_ticks = st.autosave_ticks.saturating_add(1);
     let failed = st.open.iter().any(|d| d.save_failed);
     if crate::app::autosave_due(st.autosave_ticks, st.quiet_ticks, failed) {
@@ -183,7 +187,7 @@ pub(crate) fn autosave(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny)
 pub fn save_all(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u64) {
     sync_doc(st, info);
     let dirty: Vec<usize> = (0..st.open.len())
-        .filter(|&i| st.open[i].is_dirty())
+        .filter(|&i| st.open[i].is_dirty() || st.open[i].is_mark_old)
         .collect();
     for index in dirty {
         save_at(st, info, app, index, tag);
