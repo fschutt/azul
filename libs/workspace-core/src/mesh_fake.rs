@@ -222,8 +222,12 @@ impl MeshBackend for FakeMesh {
         Ok(self.state().rules.clone())
     }
 
-    fn save_rules(&self, id: &str, rules: &Rules) -> Result<RunnerList, MeshError> {
+    fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
         self.state().calls.push(format!("rules {id}"));
+        let is_other = |list: &RunnerList| list.get(id).is_some_and(|runner| runner.rules != *was);
+        if self.state().rules.as_ref().is_some_and(is_other) {
+            return Err(MeshError::Refused(Words::new("azworkspace-runner-overtaken").arg("name", id)));
+        }
         self.sign(id, |runner| runner.rules = rules.clone())
     }
 

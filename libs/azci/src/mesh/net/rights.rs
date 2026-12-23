@@ -26,7 +26,7 @@ use crate::{
     clock::now_s,
     fsio::{lock_file_for, read_capped, write_private},
     refusal::{Fault, Refusal},
-    rights::{compute_hardware, Applied, HeavyRuns, Rule, Size},
+    rights::{compute_hardware, Applied, HeavyRuns, Rule, Size, Standing},
 };
 
 use azlin_mesh::Id;
@@ -134,12 +134,6 @@ impl Record {
     /// The rule of the member `id`: its own, or the defaults.
     pub fn rule_of(&self, id: &str) -> Rule {
         self.runners.iter().find(|runner| runner.id == id).map(|runner| runner.rule.clone()).unwrap_or_default()
-    }
-
-    /// What the owner wants for a machine that is not in the network: when he chose the secrets of one machine, it gets none.
-    fn rule_of_stranger(&self) -> Rule {
-        let chosen = self.runners.iter().any(|runner| runner.rule.secrets.is_some());
-        Rule { secrets: chosen.then(BTreeSet::new), ..Rule::default() }
     }
 
     /// Decides for the member `id`. The defaults need no entry.
@@ -256,8 +250,13 @@ fn read(home: &Home, view: &View) -> Result<Option<Signed>, Fault> {
     Ok(Some(Signed { record, envelope }))
 }
 
+/// The members. Settings without a network are one that this machine lost the file of, not a machine in no network.
 fn view_of(home: &Home) -> Result<View, Fault> {
-    members::load(home).map_err(Fault::System)?.map(|(_, view)| view).ok_or(Fault::NoNetwork)
+    match members::load(home).map_err(Fault::System)? {
+        Some((_, view)) => Ok(view),
+        None if there(&home.rights_file())? => Err(damaged(format!("{} is missing", home.network_file().display()))),
+        None => Err(Fault::NoNetwork),
+    }
 }
 
 /// The highest number of settings that this machine has seen, for the list that its owner signs next.
@@ -288,31 +287,27 @@ pub fn envelope(home: &Home) -> Value {
     load(home).ok().flatten().map_or(Value::Null, |signed| signed.envelope)
 }
 
-/// `me`: the member that is asked about; `None` for a machine outside the network.
-fn applied_by(home: &Home, me: Option<&str>, rule: impl FnOnce(&Record) -> Rule) -> Result<Option<Applied>, Refusal> {
+/// The rule for the member `me` as it holds on this machine now; `None` in no network.
+pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, Refusal> {
     let view = match view_of(home) {
         Err(Fault::NoNetwork) => return Ok(None),
         view => view?,
     };
-    let member = me.map(|id| Id::parse(id).and_then(|id| view.find(&id)).ok_or(Refusal::Outside)).transpose()?;
-    let (rule, version) = load(home)?.map_or_else(|| (Rule::default(), 0), |signed| (rule(&signed.record), signed.record.epoch));
+    let member = Id::parse(me).and_then(|id| view.find(&id)).ok_or(Refusal::Outside)?;
+    let (rule, version) = load(home)?.map_or_else(|| (Rule::default(), 0), |signed| (signed.record.rule_of(me), signed.record.epoch));
     // a machine whose role this azci does not know takes nothing either
-    let takes_none = member.is_some_and(|member| match member.role {
+    let takes_none = match member.role {
         Role::Founder | Role::Member => false,
         Role::Agent | Role::NotKnown => true,
-    });
-    Ok(Some(Applied { rule, version, me: me.unwrap_or_default().to_string(), agent: takes_none, keeper: view.founder().map(|member| member.id_text()).unwrap_or_default() }))
-}
-
-/// The rule for the member `me` as it holds on this machine now; `None` in no network.
-pub fn applied(home: &Home, me: &str) -> Result<Option<Applied>, Refusal> {
-    applied_by(home, Some(me), |record| record.rule_of(me))
+    };
+    Ok(Some(Applied { rule, version, me: me.to_string(), agent: takes_none, keeper: view.founder().map(|member| member.id_text()).unwrap_or_default() }))
 }
 
 /// The folder of the network of this machine. Most machines are in none: they are not asked for a key.
 fn home_in_network() -> Result<Option<Home>, Refusal> {
     let dir = Home::dir_in(&|name| std::env::var(name).ok()).map_err(Fault::System)?;
-    if !there(&Home::without_keyring(dir).network_file())? {
+    let home = Home::without_keyring(dir);
+    if !there(&home.network_file())? && !there(&home.rights_file())? {
         return Ok(None);
     }
     Home::open_quietly().map(Some).map_err(|why| Fault::System(why).into())
@@ -327,16 +322,16 @@ pub fn here() -> Result<Option<Applied>, Refusal> {
     applied(&home, &me)
 }
 
-/// The rule of the machine called `name` as this one knows it: what a sender asks before it sends. `None` in no network.
-pub fn of_named(name: &str) -> Result<Option<Applied>, Refusal> {
-    home_in_network()?.map_or(Ok(None), |home| of_named_in(&home, name))
+/// The machine called `name` as this one knows it: what a sender asks before it sends.
+pub fn of_named(name: &str) -> Result<Standing, Refusal> {
+    home_in_network()?.map_or(Ok(Standing::NoNetwork), |home| of_named_in(&home, name))
 }
 
-fn of_named_in(home: &Home, name: &str) -> Result<Option<Applied>, Refusal> {
+fn of_named_in(home: &Home, name: &str) -> Result<Standing, Refusal> {
     let id = view_of(home)?.named(name).map(|member| member.id_text());
     match id {
-        Some(id) => applied(home, &id),
-        None => applied_by(home, None, Record::rule_of_stranger),
+        Some(id) => Ok(applied(home, &id)?.map_or(Standing::NoNetwork, Standing::Member)),
+        None => Ok(Standing::Stranger),
     }
 }
 
@@ -396,12 +391,13 @@ pub fn offer(home: &Home, envelope: &Value, from: &str) -> Result<Offered, Fault
 }
 
 /// Changes the settings on the machine that holds the owner key: `change` gets the record as it is, and what it leaves is signed with the
-/// next number and kept. Machines that left the list go out of it. Settings that cannot be read are not taken for none: [`start_anew`].
-pub fn commit(home: &Home, owner: &Owner, change: impl FnOnce(&mut Record)) -> Result<Signed, String> {
+/// next number and kept, unless it says why not. Machines that left the list go out of it. Settings that cannot be read are not taken for
+/// none: [`start_anew`].
+pub fn commit(home: &Home, owner: &Owner, change: impl FnOnce(&mut Record) -> Result<(), String>) -> Result<Signed, String> {
     let _alone = alone(home)?;
     let view = view_of(home)?;
     let mut record = load(home)?.map_or_else(|| Record::empty(&view), |held| held.record);
-    change(&mut record);
+    change(&mut record)?;
     sign_next(home, owner, &view, record)
 }
 

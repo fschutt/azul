@@ -82,6 +82,16 @@ impl std::fmt::Display for SyncError {
     }
 }
 
+/// Messages that stayed on the server.
+#[must_use]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftThere {
+    /// The server did not give them out.
+    pub refused: usize,
+    /// They weigh more than AzMail takes.
+    pub too_large: usize,
+}
+
 /// A mail server, as the sync sees it. `imap_client::ImapSource` is the real one.
 pub trait MailSource {
     fn list(&mut self) -> Result<Vec<ServerMailbox>, SyncError>;
@@ -91,6 +101,12 @@ pub trait MailSource {
     fn fetch_meta(&mut self, uids: &[u32]) -> Result<Vec<MessageMeta>, SyncError>;
     /// The bodies of `uids` that still exist, with their UIDs.
     fn fetch_bodies(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, SyncError>;
+
+    /// The messages that [`MailSource::fetch_bodies`] left on the server although they are there. A source that has some brings them
+    /// again in the next sync.
+    fn left_there(&self) -> LeftThere {
+        LeftThere::default()
+    }
 
     /// The UIDs of the folder's messages that arrived on or after `since` (`UID SEARCH SINCE`, a date as
     /// `5-Dec-2025`). `None`: this source cannot say, and the sync leaves the date out of its choice.
@@ -225,6 +241,8 @@ pub enum Progress {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FolderReport {
     pub key: String,
+    /// An IMAP or JMAP account's: the folder's name on the server, as a rule may name it.
+    pub server_name: String,
     pub display: String,
     /// Bodies fetched from the server.
     pub fetched: u64,
@@ -276,10 +294,34 @@ pub struct FolderReport {
     pub not_downloaded: u64,
 }
 
-/// The whole sync's outcome.
+/// A step of a Send / Receive that did not do its work, while the rest went on. The next one tries it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// Drafts written here are not on the server: no other device has them.
+    DraftsNotFiled(SyncError),
+    /// Drafts that were sent or saved anew are still on the server as they were.
+    OldDraftsStay(SyncError),
+    /// Mail sent from here is not in the server's Sent folder.
+    SentNotFiled(SyncError),
+    /// A sent mail stands in the folder here a second time, beside the server's copy.
+    SentTwice(SyncError),
+    /// A POP3 account's: its folders on this computer could not be made.
+    NoFolders(SyncError),
+    /// So many messages did not come: the server did not give them out.
+    NotGiven(usize),
+    /// So many messages did not come: they weigh more than AzMail takes.
+    TooLarge(usize),
+    /// A rule that is on files mail in a folder (its name in the rule) that the server does not have: the mail stays in the Inbox.
+    RuleFolderGone(String),
+}
+
+/// The whole sync's outcome. Every field is judged in [`crate::imap_actions::imap_sentences`] and in
+/// [`crate::azlin_sync::drive_sentences`], which take it apart by name: a new one has to be placed there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncReport {
     pub folders: Vec<FolderReport>,
+    /// The steps that did not do their work this time.
+    pub problems: Vec<Problem>,
     /// An Azlin account's: why the token server could not be asked whether the drive was restored
     /// (the text of the error), when some folder had mail the drive no longer lists. `None`:
     /// it was not needed, or it answered.
@@ -289,7 +331,7 @@ pub struct SyncReport {
     /// mail waits in the drive and nothing was deleted; the sync of the folders went on. `None`: the
     /// drops were filed, or there were none.
     pub drops_waiting: Option<crate::mail_drive::DropsWait>,
-    /// An Azlin account's: why the holding area could not be swept this time (the text of the
+    /// Why the holding area could not be swept this time (the text of the
     /// error); nothing was deleted then. `None`: it was swept, or there was nothing to sweep.
     pub sweep_failed: Option<String>,
     /// An Azlin account's: why no hold was dated this time (the clock of this computer is not set, or far off the
@@ -562,9 +604,7 @@ pub fn sync_account(
     // INTERNALDATE of the mail fetched now (X-APPS4B-3: it was never swept for an IMAP account). No new mail, no
     // reading, no sweep; a sweep that cannot read its list deletes nothing and never fails the Send/Receive.
     let reading = report.folders.iter().filter_map(|f| f.server_time).max();
-    if let Err(why) = crate::azlin_sync::sweep_removed(store, options.now, reading) {
-        eprintln!("[azmail] the removed mail held here could not be swept: {why}");
-    }
+    report.sweep_failed = crate::azlin_sync::sweep_removed(store, options.now, reading).err().map(|why| why.to_string());
     Ok(report)
 }
 
@@ -665,6 +705,7 @@ fn sync_folder_with(
     }
     let mut report = FolderReport {
         key: key.to_string(),
+        server_name: mailbox.server_name.clone(),
         display: mailbox.display.clone(),
         renumbered: plan.renumbered,
         ..FolderReport::default()

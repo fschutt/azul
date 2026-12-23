@@ -50,18 +50,52 @@ fn no_tests() -> Rules {
     Rules { tests: false, ..Rules::default() }
 }
 
+/// The switch "Tests" of the runner `id`, with the defaults before.
+fn no_tests_of(id: &str) -> RunnersAct {
+    RunnersAct::Draft(Box::new(Draft { id: id.to_string(), was: Rules::default(), rules: no_tests() }))
+}
+
 #[test]
 fn a_change_is_held_until_it_is_saved_and_shown_only_for_its_runner() {
     let (mut model, stage) = world();
     let mut st = RunnersUi::default();
     let saved = Rules::default();
     assert_eq!(shape(&go(&mut st, &mut model, &stage, None, RunnersAct::SaveRules)), Vec::<&str>::new(), "nothing to save");
-    go(&mut st, &mut model, &stage, None, RunnersAct::Draft("a".to_string(), no_tests()));
+    go(&mut st, &mut model, &stage, None, no_tests_of("a"));
     assert_eq!(shown_rules(&st, "a", &saved), &no_tests());
     assert_eq!(shown_rules(&st, "b", &saved), &saved);
     let cmds = go(&mut st, &mut model, &stage, None, RunnersAct::SaveRules);
-    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::Mesh(MeshAct::SaveRules(id, rules)))] if id == "a" && *rules == no_tests()));
+    assert!(matches!(cmds.as_slice(), [Cmd::Out(Out::Mesh(MeshAct::SaveRules(draft)))] if draft.id == "a" && draft.was == saved && draft.rules == no_tests()));
     assert_eq!(shown_rules(&st, "a", &saved), &no_tests(), "a refusal loses nothing");
+}
+
+#[test]
+fn a_change_goes_when_it_is_held_and_when_somebody_else_was_first() {
+    use azworkspace_core::runner_rules::{Follows, Hardware, Heavy, Runner};
+    let (mut model, stage) = world();
+    let list = |rules: Rules| {
+        let runner = |id: &str, rules: Rules| Runner { id: id.to_string(), name: "build".to_string(), this: false, keeper: false, agent: false, rules, follows: Follows::Silent, heavy: Heavy::NotSaid, compute: Hardware::NotSaid };
+        RunnerList { version: 1, may_sign: true, list: vec![runner("a", rules)] }
+    };
+    let mut st = RunnersUi::default();
+    go(&mut st, &mut model, &stage, None, no_tests_of("a"));
+    assert_eq!(settle(&mut st, &list(Rules::default()), false), None);
+    assert!(st.draft.is_some(), "a look takes no change away");
+    // the second switch keeps what the first one was made from
+    let both = Rules { builds: false, ..no_tests() };
+    go(&mut st, &mut model, &stage, None, RunnersAct::Draft(Box::new(Draft { id: "a".to_string(), was: both.clone(), rules: both.clone() })));
+    assert!(st.draft.as_ref().is_some_and(|draft| draft.was == Rules::default() && draft.rules == both));
+    // the first one was saved while the second one was pressed
+    assert_eq!(settle(&mut st, &list(no_tests()), true), None);
+    assert!(st.draft.as_ref().is_some_and(|draft| draft.was == no_tests() && draft.rules == both));
+    // somebody else saved something
+    assert_eq!(settle(&mut st, &list(Rules { heavy: Some(false), ..no_tests() }), false).as_deref(), Some("build"));
+    assert!(st.draft.is_none());
+    // a sender that left the network is not signed: the change is held without it
+    let gone = Rules { senders: Some(["a".to_string(), "left".to_string()].into()), ..Rules::default() };
+    go(&mut st, &mut model, &stage, None, RunnersAct::Draft(Box::new(Draft { id: "a".to_string(), was: Rules::default(), rules: gone })));
+    assert_eq!(settle(&mut st, &list(Rules { senders: Some(["a".to_string()].into()), ..Rules::default() }), true), None);
+    assert!(st.draft.is_none());
 }
 
 #[test]
@@ -70,7 +104,7 @@ fn another_runner_opens_closed_and_without_the_change_of_the_last_one() {
     let mut st = RunnersUi::default();
     assert_eq!(shape(&go(&mut st, &mut model, &stage, None, RunnersAct::OpenRunner("a".to_string()))), ["quiet"]);
     go(&mut st, &mut model, &stage, None, RunnersAct::Advanced);
-    go(&mut st, &mut model, &stage, None, RunnersAct::Draft("a".to_string(), no_tests()));
+    go(&mut st, &mut model, &stage, None, no_tests_of("a"));
     go(&mut st, &mut model, &stage, None, RunnersAct::OpenRunner("a".to_string()));
     assert!(st.advanced && st.draft.is_some(), "the same one stays as it is");
     stage.phone = true;
@@ -85,7 +119,7 @@ fn a_member_gets_words_and_nothing_changes() {
     stage.actor = "clara@example.org".to_string();
     let before = model.runners.clone();
     let mut st = RunnersUi::default();
-    for act in [RunnersAct::Draft("a".to_string(), no_tests()), RunnersAct::AddRunner, RunnersAct::RemoveSecret("sec-1".to_string())] {
+    for act in [no_tests_of("a"), RunnersAct::AddRunner, RunnersAct::RemoveSecret("sec-1".to_string())] {
         assert_eq!(said_key(&go(&mut st, &mut model, &stage, None, act)), Some("azworkspace-runners-not-allowed"));
     }
     assert!(st.draft.is_none());

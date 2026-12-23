@@ -14,7 +14,7 @@ const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: 
 
 const INSTANCE_HELP: &str = "an instance name: from 1 to 24 lower case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row";
 
-static INSTALL_FLAGS: [Flag; 24] = [
+static INSTALL_FLAGS: [Flag; 25] = [
     Flag { name: "ssh", value: Some("USER@HOST[:PORT]"), help: "the server to install on (this or --server)" },
     Flag { name: "server", value: Some("NAME"), help: "a server of the list that AzWorkspace keeps in the folder of azproxy (servers/NAME): the login, the ssh port, the host key and the key come from it, and the proxy is called after it; a flag you give wins" },
     Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (default: the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)" },
@@ -32,6 +32,7 @@ static INSTALL_FLAGS: [Flag; 24] = [
     Flag { name: "runner", value: None, help: "put the app runner (azrun) on the server too: the service that starts the apps of the sites of the kind wasix, under Wasmer. A proxy with a runner takes such a site; see azproxy help install" },
     Flag { name: "mode", value: Some("system|user"), help: MODE_HELP },
     Flag { name: "runner-files", value: Some("DIR"), help: "the folder with azrun-<triple> and wasmer-<triple> for the server and a folder tools with the packages of the tools store that the sites name (default: the folder of this program)" },
+    Flag { name: "runner-memory", value: Some("PERCENT"), help: "with --runner: the share of the memory of the server that all apps together may take, from 10 to 90 (default: 60, at least 1 GB). The server keeps it when it is updated" },
     Flag { name: "network", value: Some("NAME"), help: "after the install, put the server in this network (made when there is none): the pages of the network go to it, and the picture of status --network and the order of the certificates take it in. Run again on a server that is a member and it stays one" },
     Flag { name: "location", value: Some("LAT,LON"), help: "where the server is, in decimal degrees (37.77,-122.42; the latitude is from -90 to 90, the longitude from -180 to 180). status --network shows the places and the nearest servers of each server" },
     Flag { name: "label", value: Some("TEXT"), help: "with --location: a name for the place, for people (\"San Francisco\"; at most 64 characters)" },

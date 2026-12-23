@@ -304,6 +304,12 @@ impl Transcription {
         self.engine = Some(start_engine(meeting));
     }
 
+    /// Whether a stream that was told to stop still has its last utterances.
+    #[must_use]
+    pub(crate) fn is_finishing(&self) -> bool {
+        !self.draining.is_empty()
+    }
+
     /// Ends the stream after the utterances that go on; their lines arrive with the next pumps.
     pub(crate) fn stop(&mut self) {
         self.wants = false;
@@ -542,6 +548,12 @@ impl Transcription {
             }
             Appended::Dropped => false,
         }
+    }
+
+    /// Whether lines were added that no write took yet.
+    #[must_use]
+    pub(crate) fn has_unsaved(&self) -> bool {
+        self.unsaved
     }
 
     /// The file as it is now, once per change: `None` when nothing was added since the last call.
@@ -823,32 +835,31 @@ const POLL_EVERY_MS: u64 = 100;
 
 /// One turn of the call's timer: this device's consent follows the setting and the room's answer, the streams' events become lines,
 /// the lines are written. True when the window changes.
-pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo) -> bool {
+pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) -> bool {
     sync_consent(s);
     let now = now_ms(s);
     let mut changed = false;
     if s.transcription.is_due(now, POLL_EVERY_MS) {
         changed = s.transcription.pump();
     }
-    flush(s, info);
+    flush(s, info, app);
     changed
 }
 
 /// Writes `transcript.jsonl` as it is when lines were added: the whole file, on the save thread (the next write replaces one that
 /// waits), so a crash loses one line at most. Not while the files of an earlier visit are on their way back (they come first), and
 /// nothing in a run without a data root.
-pub(crate) fn flush(s: &mut MeetState, info: &mut CallbackInfo) {
+pub(crate) fn flush(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
     let meeting = s.transcription.meeting().to_string();
-    if meeting.is_empty() || s.reading_history.contains(&meeting) {
+    if meeting.is_empty() || data_tree::is_held_back(s, &meeting) {
         return;
     }
     let Some(text) = s.transcription.take_unsaved() else {
         return;
     };
-    let (Some(root), Some(key)) = (data_tree::files_root(), crate::notes::transcript_key(&meeting)) else {
-        return;
-    };
-    store::save(info, root, vec![(key, text.into_bytes()).into()]);
+    if let Some(key) = crate::notes::transcript_key(&meeting) {
+        data_tree::keep(s, info, app, vec![(key, text.into_bytes()).into()]);
+    }
 }
 
 /// The transcript an earlier visit left has been read: new lines follow it.
@@ -868,6 +879,11 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
     let s = &mut *guard;
     s.call.popup = None;
     let meeting = data_tree::meeting_name(s);
+    if s.blocked.has_room(&meeting) {
+        // the line of the window says which file does not read
+        eprintln!("[azmeet] {}: the transcript of the earlier visit does not read", s.name);
+        return Update::RefreshDom;
+    }
     if s.reading_history.contains(&meeting) {
         // The lines of the earlier visit are on their way: the new ones follow them, so the button waits a moment.
         eprintln!("[azmeet] {}: the transcript of the earlier visit is being read; try again in a moment", s.name);

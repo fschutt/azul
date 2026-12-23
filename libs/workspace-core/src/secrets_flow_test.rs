@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    admin_model::{Person, Role, ServerRole},
+    admin_model::{Person, Role},
     runners_sample::sample_with_runners,
     secret_stores::CheckError,
     secret_stores_fake::{account_token, database_token, FakeCheck, FakeStores, NoStores, BUILT_IN_STORE},

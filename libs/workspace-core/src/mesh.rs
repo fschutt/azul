@@ -306,12 +306,14 @@ pub trait MeshBackend: Send + Sync {
     /// [`MeshError::Refused`] when the settings on this computer cannot be read.
     fn rules(&self) -> Result<Option<RunnerList>, MeshError>;
 
-    /// Signs the rules of the machine with this id and hands them out. What each machine follows afterwards.
+    /// Signs the rules of the machine with this id and hands them out. `was`: the rules that the change was made from. What each machine
+    /// follows afterwards.
     ///
     /// # Errors
     ///
-    /// [`MeshError::Refused`] with words when this computer does not hold the key of the owner, or there is no such machine.
-    fn save_rules(&self, id: &str, rules: &Rules) -> Result<RunnerList, MeshError>;
+    /// [`MeshError::Refused`] with words when this computer does not hold the key of the owner, there is no such machine, or its rules
+    /// are not `was` any more.
+    fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError>;
 
     /// Makes a member an agent, or an agent a member again. An agent sends runs and takes none.
     ///

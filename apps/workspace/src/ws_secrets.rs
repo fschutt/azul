@@ -17,7 +17,7 @@ use std::{
     sync::Arc,
 };
 
-use azci::{refusal::Refusal, rights::Applied};
+use azci::{refusal::Refusal, rights::Standing};
 use azul_storage::keyring::KeyringStore;
 use azul_storage_azul::azul_keyring::AppKeyrings;
 use azworkspace_core::{
@@ -35,6 +35,7 @@ use crate::{
     ws_jobs::{Next, WsJob},
     ws_nav::{Section, View},
     ws_person::{Begun, SystemCheck},
+    ws_sign_out::Kind,
 };
 
 // ---- what the window reaches ----
@@ -349,6 +350,16 @@ pub(crate) struct Job {
     call: Call,
 }
 
+impl Job {
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Refresh | Call::CheckStore(_) | Call::Reveal(..) => Kind::Looks,
+            Call::Connect(_) | Call::Switch(_) | Call::DeleteStore(_) | Call::Put(..) | Call::MakeRandom(..) | Call::Rotate(_) | Call::Edit { .. } | Call::DeleteSecret(_) => Kind::Changes,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Call {
     /// Looks at the stores.
@@ -410,54 +421,22 @@ fn read_test_switches() {
     }
 }
 
-/// What azci knows of the machines: the rule of one, and whether this computer is in a network.
-trait Rights {
-    fn of(&self, runner: &str) -> Result<Option<Applied>, Refusal>;
-    fn in_network(&self) -> Result<bool, Refusal>;
-}
-
-/// The rights as azci of this computer holds them.
-struct AzciRights;
-
-impl Rights for AzciRights {
-    fn of(&self, runner: &str) -> Result<Option<Applied>, Refusal> {
-        azci::rights::of_machine(runner)
-    }
-
-    fn in_network(&self) -> Result<bool, Refusal> {
-        azci::rights::here().map(|here| here.is_some())
-    }
-}
-
-/// Why a job on `runner` does not get the secret `name`; `None`: it does. A machine of the network has its rule. Another one has none: it
-/// gets no secret of a computer that is in a network, and none that the workspace in `dir` lists. What cannot be read refuses, and the
-/// file stays where it is for the window to find. A job on this computer is asked by azci itself.
-fn refusal(rights: &dyn Rights, dir: &Path, runner: &str, name: &str) -> Option<String> {
+/// Why a job on `runner` does not get the secret `name`; `None`: it does. `rights` is what azci knows of the machines. In a network its
+/// signed settings decide, and a machine outside it gets nothing. In no network nobody can say so for a machine: then no other one gets a
+/// secret of a computer that has a workspace in `dir`. What cannot be read refuses, and the file stays where it is for the window to
+/// find. A job on this computer is asked by azci itself.
+fn refusal(rights: &dyn Fn(&str) -> Result<Standing, Refusal>, dir: &Path, runner: &str, name: &str) -> Option<String> {
     if runner == secrets_flow::LOCAL_RUNNER {
         return None;
     }
-    let unread = |why: Refusal| Some(format!("the settings of the machines cannot be read, so {runner} gets no secret: {why}"));
-    let outside = || Some(format!("{runner} is not in the network of this computer, so it does not get the secret {name}"));
-    match rights.of(runner) {
-        Ok(Some(applied)) => return applied.may_see(name).err().map(|why| why.to_string()),
-        Ok(None) => {}
-        Err(why) => return unread(why),
-    }
-    match rights.in_network() {
-        Ok(false) => {}
-        Ok(true) => return outside(),
-        Err(why) => return unread(why),
-    }
-    let limits = azworkspace_core::limits::Limits::default();
-    // In a workspace that several people have the signed list decides, not what somebody wrote into the file of this computer.
-    let decides = |workspace| match azworkspace_core::team_file::load(dir) {
-        Ok(None) => Ok(workspace),
-        Ok(Some(file)) => crate::ws_team_work::signed_now(dir, file, &workspace),
-        Err(words) => Err(words),
-    };
-    match azworkspace_core::admin_model::look(dir, &limits).and_then(decides) {
-        Ok(workspace) => workspace.lists_secret(name).then(outside).flatten(),
-        Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
+    match rights(runner) {
+        Ok(standing @ (Standing::Member(_) | Standing::Stranger)) => standing.may_see(name).err().map(|why| format!("{runner}: {why}")),
+        Ok(Standing::NoNetwork) => match azworkspace_core::admin_model::look(dir, &azworkspace_core::limits::Limits::default()) {
+            Ok(workspace) if workspace == azworkspace_core::admin_model::Workspace::default() => None,
+            Ok(_) => Some(format!("this computer is in no network of runners, so {runner} does not get the secret {name}")),
+            Err(why) => Some(format!("the workspace cannot be read, so {runner} gets no secret. Open AzWorkspace: {why}")),
+        },
+        Err(why) => Some(format!("the settings of the machines cannot be read, so {runner} gets no secret: {why}")),
     }
 }
 
@@ -467,9 +446,9 @@ pub(crate) fn answer_azci() -> i32 {
     read_test_switches();
     let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
     let answered = azci::nodehome::node_dir().and_then(|root| {
-        // the workspace is in the folder above the node folder (`Ws::open`): it lists the names of the secrets
+        // the workspace is in the folder above the node folder (`Ws::open`)
         let dir = root.parent().ok_or("the node folder of azci has no folder above it")?.to_path_buf();
-        let refused = |runner: &str, name: &str| refusal(&AzciRights, &dir, runner, name);
+        let refused = |runner: &str, name: &str| refusal(&azci::rights::of_machine, &dir, runner, name);
         azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), &refused, std::io::stdin().lock(), std::io::stdout().lock())
     });
     match answered {

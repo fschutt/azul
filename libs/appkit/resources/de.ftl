@@ -31,6 +31,7 @@ kit-exported = Exportiert nach { $path }
 kit-open-too-big = Diese Datei ist { $size } MiB groß. Mehr als { $cap } MiB öffnet diese App nicht.
 kit-copy-saved = Kopie als { $name } gespeichert.
 kit-copy-failed = Die Kopie ließ sich nicht speichern: { $why }
+kit-copy-no-answer = das System hat nicht geantwortet
 kit-share-failed = Die Datei wurde unter { $path } gespeichert, konnte aber nicht geteilt werden: { $why }
 kit-open-failed = { $name } ließ sich nicht öffnen: { $why }
 

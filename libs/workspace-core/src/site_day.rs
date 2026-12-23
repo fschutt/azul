@@ -81,6 +81,27 @@ pub struct Service {
     pub note: String,
 }
 
+/// What all processes of the app of a site hold together on one server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppMemory {
+    Holds {
+        held_bytes: u64,
+        /// The limit that the site has for all of them; `None` for a site without one.
+        limit_bytes: Option<u64>,
+        processes: u64,
+        /// How often the system ended a process of the app because of the memory.
+        ends_for_memory: u64,
+    },
+    /// The app sleeps, starts, or failed.
+    NoProcess { ends_for_memory: u64 },
+    /// The app runner of the server has no such site.
+    NotAtRunner,
+    /// The app runner did not answer.
+    NoAnswer,
+    /// The server says something that this program does not know.
+    NotKnown,
+}
+
 /// One server of the network.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerDay {
@@ -109,6 +130,8 @@ pub struct ServerDay {
     pub certificate: Certificate,
     pub app: Option<Service>,
     pub relay: Option<Service>,
+    /// `None` for a site without an app.
+    pub app_memory: Option<AppMemory>,
 }
 
 /// One site on every server of its network.
@@ -143,6 +166,22 @@ fn service(value: Option<&Value>) -> Option<Service> {
     Some(Service { state: text(value, "state", 20), since: number(value, "since"), note: text(value, "note", 300) })
 }
 
+fn app_memory(value: Option<&Value>) -> Option<AppMemory> {
+    let value = value.filter(|value| value.is_object())?;
+    let mib = |key: &str| value.get(key).and_then(Value::as_u64).map(|mib| mib.saturating_mul(1 << 20));
+    let ends_for_memory = value["ends_for_memory"].as_u64();
+    Some(match value["is"].as_str() {
+        Some("holds") => match (mib("held_mib"), value["processes"].as_u64(), ends_for_memory) {
+            (Some(held_bytes), Some(processes), Some(ends_for_memory)) => AppMemory::Holds { held_bytes, limit_bytes: mib("limit_mib"), processes, ends_for_memory },
+            (None, _, _) | (_, None, _) | (_, _, None) => AppMemory::NotKnown,
+        },
+        Some("no-process") => ends_for_memory.map_or(AppMemory::NotKnown, |ends_for_memory| AppMemory::NoProcess { ends_for_memory }),
+        Some("not-at-runner") => AppMemory::NotAtRunner,
+        Some("no-answer") => AppMemory::NoAnswer,
+        Some(_) | None => AppMemory::NotKnown,
+    })
+}
+
 fn certificate(value: Option<&Value>) -> Certificate {
     let Some(value) = value.filter(|value| value.is_object()) else { return Certificate::None };
     // A server of tomorrow says `none` and `self_signed` for its own pair, the one of today says it in the state.
@@ -168,6 +207,7 @@ fn server(value: &Value, host: &str) -> ServerDay {
     out.pinned = site.get("pinned").and_then(Value::as_bool).unwrap_or(false);
     out.memory_bytes = number(site, "memory_index_bytes") + number(site, "memory_body_bytes") + number(site, "app_cache_bytes");
     out.certificate = certificate(site.get("certificate"));
+    out.app_memory = app_memory(site.get("app_memory"));
     if let Some(services) = site.get("services") {
         (out.app, out.relay) = (service(services.get("app")), service(services.get("relay")));
     }
@@ -373,6 +413,7 @@ impl SiteDay {
                 certificate: Certificate::Days(61),
                 app: Some(Service { state: "ready".to_string(), since: now - 86_400, note: String::new() }),
                 relay: Some(Service { state: "ready".to_string(), since: now - 86_400, note: String::new() }),
+                app_memory: Some(AppMemory::Holds { held_bytes: (1_280 + tilt * 32) << 20, limit_bytes: None, processes: 3, ends_for_memory: 0 }),
             }
         };
         SiteDay { host: host.to_string(), servers: vec![server("pages-1", 1), server("pages-2", 4)] }

@@ -34,7 +34,11 @@ fn no_tests() -> Rule {
 
 impl Net {
     fn save(&self, rule: Rule) -> Signed {
-        commit(&self.pc, &self.owner, |record| record.set(&self.box_id, rule)).unwrap()
+        commit(&self.pc, &self.owner, |record| {
+            record.set(&self.box_id, rule);
+            Ok(())
+        })
+        .unwrap()
     }
 
     fn rule(&self) -> Applied {
@@ -171,12 +175,12 @@ fn a_change_names_only_members_and_raises_the_number() {
     let signed = net.save(rule);
     assert_eq!(signed.record.rule_of(&net.box_id).senders, Some([agent.id_text()].into()), "an id that is no member goes out");
     let _ = net.network.remove(&net.owner, "helper").unwrap();
-    let signed = commit(&net.pc, &net.owner, |_| {}).unwrap();
+    let signed = commit(&net.pc, &net.owner, |_| Ok(())).unwrap();
     assert_eq!((signed.record.epoch, signed.record.rule_of(&net.box_id).senders), (2, Some(BTreeSet::new())), "nobody is left, and that is not everybody");
     let signed = net.save(Rule::default());
     assert!(signed.record.runners.is_empty() && signed.record.epoch == 3);
     let stranger = Owner::generate().unwrap();
-    assert!(commit(&net.pc, &stranger, |_| {}).is_err());
+    assert!(commit(&net.pc, &stranger, |_| Ok(())).is_err());
     assert_eq!(load(&net.pc).unwrap().unwrap().record.epoch, 3);
 }
 
@@ -212,7 +216,7 @@ fn a_machine_that_joins_has_to_have_the_settings_that_the_list_names() {
     // the owner lost both files: they are not taken for none, and the ones that start anew have a higher number all the same
     std::fs::remove_file(net.pc.rights_file()).unwrap();
     std::fs::remove_file(net.pc.rights_state_file()).unwrap();
-    assert!(commit(&net.pc, &net.owner, |_| {}).is_err());
+    assert!(commit(&net.pc, &net.owner, |_| Ok(())).is_err());
     assert_eq!(start_anew(&net.pc, &net.owner).unwrap().record.epoch, 3);
 }
 
@@ -243,10 +247,26 @@ fn a_machine_whose_key_is_not_in_the_list_has_no_defaults() {
 }
 
 #[test]
-fn a_machine_outside_the_network_gets_no_secret_when_the_owner_chose_the_ones_of_another() {
+fn a_machine_outside_the_network_gets_no_secret() {
     let net = net("rights-stranger");
-    let see = |name: &str| of_named_in(&net.pc, name).unwrap().unwrap().may_see("TOKEN").is_ok();
-    assert!(see("box") && see("stranger"));
+    let see = |name: &str| of_named_in(&net.pc, name).unwrap().may_see("TOKEN");
+    let stranger = Err(Refusal::Stranger { name: "TOKEN".to_string() });
+    assert_eq!((see("box"), see("stranger")), (Ok(()), stranger.clone()), "nobody chose anything");
     net.save(Rule { secrets: Some(["TOKEN".to_string()].into()), ..Rule::default() });
-    assert!(see("box") && !see("stranger"));
+    assert_eq!((see("box"), see("stranger")), (Ok(()), stranger.clone()));
+    net.save(Rule::default());
+    assert_eq!((see("box"), see("stranger")), (Ok(()), stranger), "back to the defaults opens nothing for it");
+}
+
+#[test]
+fn settings_without_the_list_of_the_members_are_no_machine_in_no_network() {
+    let net = net("rights-no-list");
+    net.save(no_tests());
+    std::fs::remove_file(net.pc.members_file()).unwrap();
+    assert!(matches!(of_named_in(&net.pc, "stranger"), Err(Refusal::Unreadable(Fault::System(_)))), "the list is gone");
+    std::fs::remove_file(net.pc.network_file()).unwrap();
+    assert!(matches!(of_named_in(&net.pc, "stranger"), Err(Refusal::Unreadable(Fault::Damaged(_)))));
+    assert!(matches!(applied(&net.pc, &net.box_id), Err(Refusal::Unreadable(Fault::Damaged(_)))));
+    std::fs::remove_file(net.pc.rights_file()).unwrap();
+    assert_eq!(applied(&net.pc, &net.box_id), Ok(None));
 }

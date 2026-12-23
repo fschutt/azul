@@ -35,11 +35,11 @@ impl JobResult {
     }
 }
 
-/// The places a job takes at the gate: all of them when a folder is exclusive.
+/// The places a job takes at the gate: all of them when a folder is exclusive. The database of an app that may have workers is in no folder.
 #[must_use]
 pub fn places_of(instance: &Instance) -> usize {
     let exclusive = instance.mounts().iter().any(|mount| mount.persist.as_ref().is_some_and(|persist| persist.exclusive));
-    if exclusive {
+    if exclusive && !instance.many {
         instance.gate().total()
     } else {
         1
@@ -75,7 +75,9 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
     let secrets = instance.plan.secret_values();
     // A job before a switch works for a version that has answered nobody yet.
     let databases = (job.when != When::BeforeSwitch).then(|| mounts::databases(instance.mounts()));
-    let mut spawned = match child::spawn(&line, logs, &secrets, 8192) {
+    let caps = &instance.ctx.caps;
+    let place = caps.job(&instance.allowance, &|refused| logs.line("job", &format!("{name}: {refused}")));
+    let mut spawned = match child::spawn(&line, logs, &secrets, 8192, place, caps) {
         Ok(spawned) => spawned.noted_in(instance.run_dir()),
         Err(error) => {
             logs.line("job", &format!("{name}: the engine cannot be started: {error}"));
@@ -89,7 +91,9 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
                 // the whole error output is read before the job is judged: the line of a host panic may come last
                 spawned.settle();
                 let panic = spawned.host_panic().map(|reason| redact(&reason, &secrets));
-                break finished(name.clone(), status.code(), child::describe(Some(status)), panic);
+                let how = spawned.place().how(Some(status));
+                instance.count_end(how);
+                break finished(name.clone(), status.code(), how.to_string(), panic);
             }
             Ok(None) => {}
             Err(error) => break JobResult { name: name.clone(), code: None, timed_out: false, skipped: false, note: error.to_string() },

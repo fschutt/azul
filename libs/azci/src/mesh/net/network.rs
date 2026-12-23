@@ -507,13 +507,12 @@ pub fn defaults_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // leave
 
-/// Takes the files of the network away from this machine's folder: the keys that this machine had in it, the list, the name file and the settings of its
-/// machines; an owner key is kept under the name of its network.
+/// Takes the files of the network away from this machine's folder: the keys that this machine had in it, the settings of its machines, the list, and the
+/// file that names the network last, so that a leave that broke off is done again; an owner key is kept under the name of its network.
 pub(super) fn forget_files(home: &Home, name: &str, id: &str) -> Result<Gone, String> {
-    // the keys go first: a machine that stops here is not in its own list, and leaves once more
+    // the keys go first: a machine that stops here is not in its own list, and does nothing for the network any more
     let gone = keys::forget(home)?;
-    // then the file of the network: without it this machine is in none, whatever stays of the others
-    for file in [home.network_file(), home.members_file(), home.member_keys_file(), home.rights_file(), home.rights_state_file()] {
+    for file in [home.rights_file(), home.rights_state_file(), home.member_keys_file(), home.members_file(), home.network_file()] {
         if file.is_file() {
             std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         }

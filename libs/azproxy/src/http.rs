@@ -838,8 +838,14 @@ pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
                 response
             }
         },
+        // The file may be there soon, or in another version: nobody keeps the answer.
+        Route::MissingFile(Some(page)) if site.gives(&request.path, page) => {
+            let mut response = file_answer(site, request, page, 404, now);
+            never_stored(&mut response);
+            response
+        }
         // A file of an app that came here is a request that did not go to the app (no host, a head that its reader refuses).
-        Route::File { .. } | Route::Missing => {
+        Route::File { .. } | Route::MissingFile(_) | Route::Missing => {
             let mut response = plain(404, "not found", now);
             response.extra.extend(site.always().iter().cloned());
             response

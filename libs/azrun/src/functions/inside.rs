@@ -17,7 +17,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd},
-        unix::net::UnixStream,
+        unix::{net::UnixStream, process::ExitStatusExt},
     },
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
@@ -415,7 +415,7 @@ pub fn run(words: &[String]) -> Result<i32, String> {
             let id = children.by_id.iter().find(|(_, have)| **have == pid).map(|(id, _)| id.clone());
             if let Some(id) = id {
                 children.by_id.remove(&id);
-                say(&mut answers, &json!({ "ended": id, "how": child::describe(Some(status)) }))?;
+                say(&mut answers, &json!({ "ended": id, "how": child::describe(Some(status)), "signal": status.signal() }))?;
             }
         }
         if !has_order {

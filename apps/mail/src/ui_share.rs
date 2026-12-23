@@ -1,8 +1,7 @@
 //! Handing a message or an attachment to another app through the system's share sheet (WP-F's
 //! `CallbackInfo::share` and `can_share`): the message as its `.eml` file, one attachment as the
 //! file it is, "Open with..." for one attachment. On a phone this is also how a file reaches the
-//! Files app: the sheet the system shows has "Save to Files" (`FileDialog::save_bytes` answers
-//! false there, so there is no other way). A desktop has no share sheet: nothing here shows.
+//! Files app: the sheet the system shows has "Save to Files". A desktop has no share sheet: nothing here shows.
 //!
 //! The engine copies a shared file under the display name the app gives, so this file stages the
 //! bytes once in `<data root>/staged-shares/`, hands the staged path over with the name and the MIME
@@ -209,15 +208,15 @@ fn open_attachment_bytes(s: &MailApp, index: usize) -> Option<(u32, Vec<u8>, usi
     open_message_bytes(s).map(|(uid, _, bytes)| (uid, bytes, index))
 }
 
-/// Hands a file the app made to the share sheet; whether the sheet is up.
-pub(crate) fn share_file(s: &MailApp, info: &mut CallbackInfo, name: &str, bytes: Vec<u8>) -> bool {
+/// Hands a file the app made to the share sheet.
+pub(crate) fn share_file(s: &MailApp, info: &mut CallbackInfo, name: &str, bytes: Vec<u8>) -> Handed {
     let offer = Offer {
         name: name.to_string(),
         mime: String::from("application/pgp-keys"),
         title: name.to_string(),
         bytes,
     };
-    matches!(share_offer(s, info, 0, None, &offer, false), Handed::Shown)
+    share_offer(s, info, 0, None, &offer, false)
 }
 
 /// Share the open message as an `.eml` file (the phone's sheet: Share).
@@ -232,24 +231,19 @@ pub(crate) fn share_message(s: &mut MailApp, info: &mut CallbackInfo) {
     };
 }
 
-/// A desktop's Save as: the `index`-th attachment of the open message in a file the user names
-/// (a phone has the share sheet's "Save to Files": `FileDialog::save_bytes` answers false there).
-pub(crate) fn save_attachment(s: &mut MailApp, index: usize) {
+/// Save as: the `index`-th attachment of the open message in a file the user names. The status bar says what came of it.
+pub(crate) fn save_attachment(s: &mut MailApp, app: &RefAny, index: usize) {
     let Some((_, bytes, index)) = open_attachment_bytes(s, index) else {
         s.notice = t("azmail-notice-select-first");
         return;
     };
-    s.notice = match attachment_offer(&bytes, index) {
-        Ok(offer) => {
-            let name = offer.name.clone();
-            if azul::dialog::FileDialog::save_bytes(offer.name.as_str(), offer.mime.as_str(), offer.bytes) {
-                t_args("azmail-notice-attachment-saved", &[("name", Arg::from(name))])
-            } else {
-                t("azmail-notice-attachment-not-saved")
-            }
-        }
-        Err(refusal) => refusal_notice(&refusal),
-    };
+    match attachment_offer(&bytes, index) {
+        Ok(offer) => azul_appkit::share::save_as(app, &offer.name, &offer.mime, offer.bytes, |app, _info, answer| {
+            crate::with_app(app, |s, _app| s.notice = answer.sentence().unwrap_or_default());
+            Update::RefreshDom
+        }),
+        Err(refusal) => s.notice = refusal_notice(&refusal),
+    }
 }
 
 /// Share (or, with `open_with`, open in another app) the `index`-th attachment of the open message.

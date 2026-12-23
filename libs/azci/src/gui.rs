@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use azul::{
-    dialog::FileDialog,
+    dialog::{ExportResult, FileDialog},
     notification::Notification,
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
@@ -407,26 +407,17 @@ extern "C" fn on_stop(mut data: RefAny, _info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-fn save(job: &Job, file: &str) -> String {
-    let path = match job.file(file) {
-        Ok(path) => path,
-        Err(why) => return why,
-    };
+/// The name and the bytes of `file` of the job, for "Save as"; the error says why there are none.
+fn read_file(job: &Job, file: &str) -> Result<(String, Vec<u8>), String> {
+    let path = job.file(file)?;
     if path.metadata().map_or(0, |m| m.len()) > SAVE_LIMIT {
-        return format!("{file} is over 256 MiB. Use: azci get {} {file}", job.code);
+        return Err(format!("{file} is over 256 MiB. Use: azci get {} {file}", job.code));
     }
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(why) => return format!("{file} could not be read: {why}"),
-    };
+    let bytes = std::fs::read(&path).map_err(|why| format!("{file} could not be read: {why}"))?;
     let name = path
         .file_name()
         .map_or_else(|| "file".to_string(), |n| n.to_string_lossy().into_owned());
-    if FileDialog::save_bytes(name.as_str(), "application/octet-stream", U8Vec::from_vec(bytes)) {
-        format!("Saved {name}")
-    } else {
-        format!("{name} was not saved")
-    }
+    Ok((name, bytes))
 }
 
 extern "C" fn on_save(mut data: RefAny, _info: CallbackInfo) -> Update {
@@ -437,7 +428,28 @@ extern "C" fn on_save(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some((job, file)) = wanted else {
         return Update::DoNothing;
     };
-    let message = save(&job, &file);
+    match read_file(&job, &file) {
+        Ok((name, bytes)) => {
+            let _request = FileDialog::export_bytes(name.as_str(), "application/octet-stream", U8Vec::from_vec(bytes), data, on_saved);
+            Update::DoNothing
+        }
+        Err(why) => say(&mut data, why),
+    }
+}
+
+/// The person answered where the file goes (a cancel says nothing).
+extern "C" fn on_saved(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let Some(answer) = ExportResult::downcast(result).into_option() else {
+        return say(&mut data, "The system did not answer".to_string());
+    };
+    match (answer.saved_as.into_option(), answer.error.into_option()) {
+        (Some(name), _) => say(&mut data, format!("Saved {}", name.as_str())),
+        (None, Some(why)) => say(&mut data, format!("Not saved: {}", why.as_str())),
+        (None, None) => Update::DoNothing,
+    }
+}
+
+fn say(data: &mut RefAny, message: String) -> Update {
     if let Some(mut ui) = data.downcast_mut::<Ui>() {
         ui.message = message;
     }

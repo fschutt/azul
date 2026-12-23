@@ -16,7 +16,7 @@ use crate::{
     ws::Services,
     ws_actions::Act,
     ws_e2e::press,
-    ws_programs::{is_progress, offered, ProgramSheet},
+    ws_programs::{offered, ProgramSheet},
 };
 
 const HOST_KEY: &str = "SHA256:c2FtcGxlLWhvc3Qta2V5LW9mLXRoZS1zZXJ2ZXI";
@@ -172,7 +172,6 @@ fn a_step_that_began_is_noted_and_does_not_end_the_work() {
     let mut out = Vec::new();
     reduce(&mut ws, ProgramsAct::Install { server: server.clone(), program: Program::Azproxy }, &mut out);
     let step = Answer::Step { server: server.clone(), program: Program::Azproxy, stage: 2 };
-    assert!(is_progress(&step));
     let next = apply(&mut ws, step);
     assert!(next.jobs.is_empty() && !next.save);
     assert_eq!(ws.programs_ui.run.as_ref().map(|r| r.stage), Some(2));

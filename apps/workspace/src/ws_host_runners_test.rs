@@ -19,7 +19,7 @@ use crate::{
     ws::Services,
     ws_actions::Act,
     ws_e2e::press,
-    ws_mesh::MeshAct,
+    ws_mesh::{Draft, MeshAct},
     ws_nav::Section,
 };
 
@@ -54,6 +54,16 @@ fn advanced(mesh: FakeMesh) -> Manager {
     go(&mut m, RunnersAct::OpenRunner(BUILD.to_string()));
     go(&mut m, RunnersAct::Advanced);
     m
+}
+
+/// The rules of the build server changed to `rules`, not saved.
+fn draft_of(m: &Manager, rules: Rules) -> Box<Draft> {
+    Box::new(Draft { id: BUILD.to_string(), was: rules_of(&m.ws, BUILD), rules })
+}
+
+fn change(m: &mut Manager, rules: Rules) {
+    let draft = draft_of(m, rules);
+    go(m, RunnersAct::Draft(draft));
 }
 
 fn go(m: &mut Manager, act: RunnersAct) {
@@ -127,7 +137,7 @@ fn a_change_is_signed_by_save_and_the_card_shows_what_the_runner_follows_then() 
     let _words = crate::l10n::in_english();
     let mut m = advanced(FakeMesh::sample(NOW));
     let to = Rules { builds: false, ..rules_of(&m.ws, BUILD) };
-    go(&mut m, RunnersAct::Draft(BUILD.to_string(), to.clone()));
+    change(&mut m, to.clone());
     assert!(rules_of(&m.ws, BUILD).builds, "a switch alone changes no runner");
     assert!(said_on(&page(&m, &app())).contains("3 changed"));
     go(&mut m, RunnersAct::SaveRules);
@@ -135,7 +145,7 @@ fn a_change_is_signed_by_save_and_the_card_shows_what_the_runner_follows_then() 
     assert_eq!(rules_of(&m.ws, BUILD), to);
     assert!(said_on(&page(&m, &app())).contains("Follows version 5 since"));
     // back to the defaults
-    go(&mut m, RunnersAct::Draft(BUILD.to_string(), Rules::default()));
+    change(&mut m, Rules::default());
     go(&mut m, RunnersAct::SaveRules);
     assert_eq!(rules_of(&m.ws, BUILD).changed(), 0);
 }
@@ -163,7 +173,7 @@ fn a_computer_without_the_key_of_the_network_and_a_member_see_the_switches_and_t
     let dom = page(&m, &app());
     assert_ids(&dom, &["workspace-runner-not-allowed", "workspace-runner-builds"], &[]);
     assert!(said_on(&dom).contains("Only the computer that created the network"));
-    go(&mut m, RunnersAct::Draft(BUILD.to_string(), Rules::default()));
+    change(&mut m, Rules::default());
     go(&mut m, RunnersAct::SaveRules);
     assert_eq!(notice(&m.ws), Some("azworkspace-runner-no-owner-key"));
     assert_eq!(rules_of(&m.ws, BUILD).changed(), 2, "nothing was saved");
@@ -173,9 +183,9 @@ fn a_computer_without_the_key_of_the_network_and_a_member_see_the_switches_and_t
     assert!(!m.ws.may_change_runners());
     assert!(said_on(&page(&m, &app())).contains("Only admins and owners"));
     // neither the button nor the call behind it
-    go(&mut m, RunnersAct::Draft(BUILD.to_string(), Rules::default()));
+    change(&mut m, Rules::default());
     assert!(m.ws.runners_ui.draft.is_none());
-    for act in [MeshAct::SaveRules(BUILD.to_string(), Rules::default()), MeshAct::SetAgent(BUILD.to_string(), true)] {
+    for act in [MeshAct::SaveRules(draft_of(&m, Rules::default())), MeshAct::SetAgent(BUILD.to_string(), true)] {
         press(&mut m.ws, Act::Mesh(act));
         assert_eq!(notice(&m.ws), Some("azworkspace-runners-not-allowed"));
     }

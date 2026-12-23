@@ -123,8 +123,7 @@ pub(crate) fn state(dir: &Path) -> CalState {
         calendar_typed: None,
         print: crate::print::Settings::for_view(ViewKind::Week, day(1), chrono::Weekday::Mon),
         print_preview: crate::print_ui::Preview::default(),
-        print_message: String::new(),
-        print_failed: false,
+        print_note: crate::print_ui::PrintNote::Quiet,
         ringer: crate::ringing::Ringer::new(crate::reminders::Memory::default()),
         keep_running: false,
         reminder: None,
@@ -242,6 +241,20 @@ fn a_date_left_out_and_undo() {
         other => panic!("{other:?}"),
     };
     assert!(text(0).contains("EXDATE:20260602T090000") && !text(1).contains("EXDATE"), "{} {}", text(0), text(1));
+}
+
+/// The calendar took no change any more: "Restored" was said, nothing came back and the button was gone.
+#[test]
+fn an_undo_that_is_refused_says_why_and_stays_offered() {
+    let _words = crate::l10n::in_english();
+    let dir = TempDir::create();
+    let mut s = with(&dir.0, entries(2, "a", SERIES));
+    let shown = series(&s);
+    s.undo = Some(crate::Undo::Skipped(shown.clone(), day(2)));
+    crate::chrome::undo(&mut s);
+    assert!(s.undo_offered(), "{:?}", s.notice);
+    assert_ne!(s.notice, crate::l10n::say("azcalendar-restored-event", &[("title", azul_appkit::l10n::Arg::from(shown.title.clone()))]));
+    assert!(steps(&s).is_empty());
 }
 
 #[test]

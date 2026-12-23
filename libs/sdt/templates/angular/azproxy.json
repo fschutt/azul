@@ -2,8 +2,11 @@
   "format": 3,
   "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
   "package": { "root": "dist/APP/browser" },
-  "routes": { "index": ["index.html"] },
-  "rewrites": [{ "from": "/*", "to": "/index.html", "only_if_missing": true }],
+  "routes": { "index": ["index.html", "index.csr.html"] },
+  "rewrites": [
+    { "from": "/*", "to": "/index.csr.html", "only_if_missing": true },
+    { "from": "/*", "to": "/index.html", "only_if_missing": true }
+  ],
   "cache": [{ "match": "/index.html", "ttl": "0", "revalidate": true }],
   "optimize": { "variants": ["br", "gzip"] }
 }

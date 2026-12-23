@@ -119,6 +119,10 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             argv.push("--volume".to_string());
             argv.push(format!("{}:/run/secrets", secrets_dir.display()));
+            if port.is_some() && crate::phpwire::may_have_workers(plan) {
+                argv.push("--volume".to_string());
+                argv.push(format!("{}:{}", run_dir.join("sessions").display(), crate::phpwire::SESSIONS));
+            }
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
             for (name, value) in &plain {

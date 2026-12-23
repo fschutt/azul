@@ -18,7 +18,7 @@ use crate::{
     ws::{Sheet, Ws},
     ws_actions::Act,
     ws_e2e::{press, reset},
-    ws_mesh::MeshAct,
+    ws_mesh::{Draft, MeshAct},
     ws_nav::Section,
     ws_runners::{RunnerSheet, RunnersAct},
     ws_times::TimesAct,
@@ -76,7 +76,7 @@ fn change(ws: &mut Ws, to: impl FnOnce(&mut Rules)) {
     let saved = ws.mesh_ui.rules.as_ref().and_then(|list| list.get(BUILD)).map(|r| r.rules.clone()).unwrap_or_default();
     let mut rules = crate::ws_runners::shown_rules(&ws.runners_ui, BUILD, &saved).clone();
     to(&mut rules);
-    press(ws, Act::Runners(RunnersAct::Draft(BUILD.to_string(), rules)));
+    press(ws, Act::Runners(RunnersAct::Draft(Box::new(Draft { id: BUILD.to_string(), was: saved, rules }))));
 }
 
 /// The sample mesh with its settings changed.
@@ -106,7 +106,7 @@ fn times(ws: &mut Ws, act: TimesAct) {
             }
         }
     }
-    ws.running = 0;
+    let _none = ws.recount(&[]);
 }
 
 /// Puts the window into the scene `name`.

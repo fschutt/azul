@@ -271,8 +271,8 @@ impl MeshBackend for Partly {
     fn rules(&self) -> Result<Option<RunnerList>, MeshError> {
         self.0.rules()
     }
-    fn save_rules(&self, id: &str, rules: &Rules) -> Result<RunnerList, MeshError> {
-        self.0.save_rules(id, rules)
+    fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
+        self.0.save_rules(id, was, rules)
     }
     fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {
         self.0.set_agent(id, on)

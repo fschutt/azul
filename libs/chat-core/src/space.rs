@@ -145,6 +145,10 @@ pub struct Index {
     pub blocked: BTreeSet<String>,
     #[serde(default)]
     pub teams: Vec<Team>,
+    /// What this person let go on this device: the conversations they left and the people they unblocked. An older index (the copy in the
+    /// drive) does not bring them back.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub gone: BTreeSet<String>,
 }
 
 impl Index {
@@ -250,12 +254,39 @@ impl Index {
         if self.spaces.len() >= MAX_SPACES {
             return false;
         }
+        self.gone.remove(&space.id);
         self.spaces.push(space);
         true
     }
 
+    /// The person left conversation `id`.
     pub fn remove(&mut self, id: &str) {
         self.spaces.retain(|s| s.id != id);
+        self.gone.insert(id.to_string());
+    }
+
+    /// What `before`, an index this device wrote, lists and this one has neither listed nor let go: the data folder was lost or its list did
+    /// not read, and the copy in the drive is all there is of them.
+    pub fn take_back(&mut self, before: &Index) {
+        for space in &before.spaces {
+            if self.find(&space.id).is_none() && !self.gone.contains(&space.id) {
+                self.put(space.clone());
+            }
+        }
+        // what was left stays left
+        let left: Vec<String> = before.gone.iter().filter(|id| self.find(id).is_none() && !self.blocked.contains(*id)).cloned().collect();
+        self.gone.extend(left);
+        self.blocked.extend(before.blocked.difference(&self.gone).cloned().collect::<Vec<String>>());
+        self.take_teams(before);
+    }
+
+    /// The teams of `other` whose home is listed here.
+    fn take_teams(&mut self, other: &Index) {
+        for theirs in &other.teams {
+            if self.team(&theirs.id).is_none() && self.teams.len() < MAX_TEAMS && self.find(&theirs.id).is_some() {
+                self.teams.push(theirs.clone());
+            }
+        }
     }
 
     /// The spaces of `kinds` in the order the list shows: pinned first, then the newest activity, then the title.
@@ -273,6 +304,7 @@ impl Index {
     /// Blocks a person: their message requests are dropped and the spaces they started with only them are blocked.
     pub fn block(&mut self, device: &str) {
         self.blocked.insert(device.to_string());
+        self.gone.remove(device);
         for s in &mut self.spaces {
             let only_them = s.kind == SpaceKind::Direct && s.people.iter().any(|p| p.device == device);
             if only_them {
@@ -282,7 +314,9 @@ impl Index {
     }
 
     pub fn unblock(&mut self, device: &str) {
-        self.blocked.remove(device);
+        if self.blocked.remove(device) {
+            self.gone.insert(device.to_string());
+        }
     }
 
     pub fn is_blocked(&self, device: &str) -> bool {
@@ -291,9 +325,12 @@ impl Index {
 
     /// Takes in the index another device of this person wrote (the restore from the backup): a space that is not here is
     /// added; of one that is, the one written more recently gives its title, link and people, the further read marker
-    /// stays and a block of either stays; the blocked people are joined.
+    /// stays and a block of either stays; the blocked people are joined. What was let go here stays gone.
     pub fn merge(&mut self, other: &Index) {
         for theirs in &other.spaces {
+            if self.gone.contains(&theirs.id) {
+                continue;
+            }
             let Some(mine) = self.find_mut(&theirs.id) else {
                 self.put(theirs.clone());
                 continue;
@@ -310,12 +347,8 @@ impl Index {
                 mine.state = SpaceState::Blocked;
             }
         }
-        self.blocked.extend(other.blocked.iter().cloned());
-        for theirs in &other.teams {
-            if self.team(&theirs.id).is_none() && self.teams.len() < MAX_TEAMS && self.find(&theirs.id).is_some() {
-                self.teams.push(theirs.clone());
-            }
-        }
+        self.blocked.extend(other.blocked.difference(&self.gone).cloned().collect::<Vec<String>>());
+        self.take_teams(other);
     }
 
     /// Accepts a message request: the conversation opens.

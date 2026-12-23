@@ -121,9 +121,9 @@ impl Ws {
         !self.has_sign_in() || self.team.file.as_ref().is_some_and(|file| self.login.signed_in_id() == Some(file.account.as_str()))
     }
 
-    /// The person who is signed in, as the signed list says.
+    /// The person who is signed in, or whose work an answer is ([`Ws::who_works`]), as the signed list says.
     pub(crate) fn team_me(&self) -> Option<(String, Role)> {
-        self.team.file.as_ref().filter(|_| self.is_of_the_team())?.me()
+        self.team.file.as_ref().filter(|file| !self.has_sign_in() || self.who_works() == Some(file.account.as_str()))?.me()
     }
 }
 
@@ -156,6 +156,11 @@ fn changes(ws: &Ws) -> Vec<Change> {
 
 fn start(ws: &mut Ws, call: Call, place: Place, send: Vec<Change>, out: &mut Vec<Effect>) {
     if ws.team.busy {
+        return;
+    }
+    // The workspace of this computer could not be read, and the window has an empty one: all that the list has would be signed as taken away.
+    if let Some(words) = &ws.unreadable {
+        ws.team.problem = Some(words.clone());
         return;
     }
     let begins = matches!(call, Call::Share { .. } | Call::Join { .. });
@@ -232,6 +237,7 @@ fn start_anew(ws: &mut Ws, out: &mut Vec<Effect>) {
         me.account = Some(file.account).filter(|account| !account.is_empty()).or(me.account.take());
     }
     team::nobody_is_in(&mut ws.workspace);
+    ws.workspace.list_read = 0;
     ws.team = TeamUi { on_disk: OnDisk::GivenUp, ..TeamUi::default() };
     out.push(Effect::Save);
     open_sheet(ws, TeamSheet::Share);
@@ -329,8 +335,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 }
             }
         }
+        // The looks before saw a list that did not name him yet: nothing of it is in the workspace, and he took nothing of it away.
+        if ws.workspace.list_read < before.read {
+            take_list(ws, &before);
+        }
         let mut merged = before.merge(&file.state, &found.sent, &mut ws.workspace);
         merged.overtaken.extend(found.overtaken);
+        ws.workspace.list_read = file.state.read;
         let keys: Vec<team::Key> = found.undone.iter().map(|one| one.key.clone()).collect();
         if !keys.is_empty() {
             file.state.undo(&keys, &mut ws.workspace);
@@ -400,10 +411,11 @@ fn one_of(all: &[Words]) -> Option<Words> {
     }
 }
 
-/// The window is locked: the list stays, and no connection, no code and nothing that was asked for.
+/// The window is locked: the list stays, and no connection, no code and nothing that was asked for. A look that runs is still waited for:
+/// a second one beside it would put an older list over a newer one.
 pub(crate) fn locked(ws: &mut Ws) {
     keep_untold(ws);
-    ws.team = TeamUi { file: ws.team.file.take(), on_disk: ws.team.on_disk, ..TeamUi::default() };
+    ws.team = TeamUi { file: ws.team.file.take(), on_disk: ws.team.on_disk, busy: ws.team.busy, ..TeamUi::default() };
 }
 
 /// What the notice still says of the changes of the others is told again to whoever comes back to them.
@@ -469,18 +481,35 @@ fn say_my_account(ws: &mut Ws, file: &TeamFile) {
     }
 }
 
-/// The file of the workspace is gone or was put aside, and the signed list is there: the workspace is what the list says.
+/// The file of the workspace is gone, was put aside or is older than the signed list beside it: the workspace is what the list says. Else the next
+/// look would sign that the person here took away whatever is missing.
 pub(crate) fn restore(ws: &mut Ws) {
-    let Some(state) = ws.team.file.as_ref().filter(|file| file.state.read > 0).map(|file| file.state.clone()) else { return };
-    if ws.unreadable.is_none() && ws.workspace.is_empty() {
-        own_numbers(ws);
-        state.put_all(&mut ws.workspace);
+    if ws.unreadable.is_some() {
+        return;
     }
+    let Some(file) = ws.team.file.as_mut().filter(|file| file.state.read > 0) else { return };
+    let is_older = ws.workspace.list_read < file.state.read && file.me().is_some();
+    let is_empty = ws.workspace.is_empty();
+    if !is_older && !is_empty {
+        return;
+    }
+    if !is_empty {
+        add_new(&mut file.news, vec![Words::new("azworkspace-team-older-here")]);
+    }
+    let state = file.state.clone();
+    take_list(ws, &state);
+}
+
+/// Everything that is shared is what the list says.
+fn take_list(ws: &mut Ws, state: &Team) {
+    own_numbers(ws);
+    state.put_all(&mut ws.workspace);
+    ws.workspace.list_read = state.read;
 }
 
 /// Whether the timer looks now: the key of the account was proven in this run, and the list is a minute old, or the person here changed something.
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.team.file.is_none() || !ws.is_of_the_team() || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
+    if ws.unreadable.is_some() || ws.team.file.is_none() || !ws.is_of_the_team() || ws.team.busy || !matches!(ws.login.step, Step::SignedIn(_)) || !ws.services.gate.is_open() {
         return false;
     }
     let rested = now.saturating_sub(ws.team.asked_at);

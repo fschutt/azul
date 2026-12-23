@@ -143,3 +143,24 @@ fn every_letter_of_the_shortcuts_reaches_its_command() {
         assert!(controls::LETTERS.iter().any(|(_, l)| *l == letter), "{}", s.keys);
     }
 }
+
+/// `rooms.json` did not read, and a room of it was opened again meanwhile: its older entry was written over with an emptier one.
+#[test]
+fn a_room_that_was_opened_before_the_list_was_read_keeps_what_the_list_knew() {
+    let entry = |joined, read_seq, invite: Option<&str>, gone: &str| roomlist::RoomEntry {
+        room: String::from("a"),
+        device: String::from("mine"),
+        joined,
+        read_seq,
+        invite: invite.map(String::from),
+        departed: std::iter::once((gone.to_string(), joined)).collect(),
+        ..roomlist::RoomEntry::default()
+    };
+    let mut s = state();
+    s.index.upsert(entry(200, 0, None, "ben"));
+    let mut file = roomlist::RoomIndex::default();
+    file.upsert(entry(100, 7, Some("sealed"), "cleo"));
+    take_index(&mut s, store::Read::Here(file));
+    let kept = s.index.get("mine", "a").expect("one room");
+    assert_eq!((kept.joined, kept.read_seq, kept.invite.as_deref(), kept.departed.len()), (100, 7, Some("sealed"), 2));
+}

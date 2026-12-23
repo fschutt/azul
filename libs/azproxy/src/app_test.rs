@@ -675,6 +675,7 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     assert!(site.meta.as_ref().unwrap().app_cache.is_some());
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
+    let root = site.root;
     let shared = Arc::new(Shared::new(Some(site)));
     let sites = Arc::new(Sites::with_runner(socket));
     sites.add(HOST, Arc::clone(&shared));
@@ -686,6 +687,8 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
     let get = |target: &str, extra: &str| talk(addr, &format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n{extra}Connection: close\r\n\r\n"));
+    // A page of the site links to it, and so it is a page of its own.
+    shared.kept.learn_links(&root, &[(crate::kept::pick::By::Link, "/page/a?x=1".to_string())]);
 
     let first = get("/page/a?x=1", "User-Agent: me\r\nX-Original-URL: /other\r\n");
     assert!(first.starts_with("HTTP/1.1 200") && first.ends_with("page 1") && first.contains("\r\nAge: 0\r\n") && first.contains("\r\nETag: \""), "{first}");
@@ -1361,6 +1364,19 @@ fn the_status_names_a_kernel_that_keeps_no_walls() {
 }
 
 #[test]
+fn a_memory_cap_that_is_not_in_force_is_always_said() {
+    for standing in Standing::ALL {
+        let told = MemoryCap::read(&serde_json::json!({ "memory_cap": standing.word() }));
+        assert_eq!(told, MemoryCap::Said(standing));
+        let (line, good) = (told.line().unwrap(), matches!(standing, Standing::InForce | Standing::LittleRoom | Standing::NotMeasured));
+        assert_eq!((line.to_lowercase().starts_with("not in force"), told.problem().is_some()), (!good, !good && standing != Standing::ByHand), "{line}");
+    }
+    let silent = MemoryCap::read(&serde_json::json!({ "walls": "files" }));
+    assert_eq!(silent, MemoryCap::NotSaid);
+    assert!(silent.line().is_some_and(|line| line.starts_with("not known")) && silent.problem().is_some_and(|why| why.starts_with("memory cap of the apps: not known")));
+}
+
+#[test]
 fn walls_that_nobody_can_tell_are_never_good_ones() {
     assert_eq!(Walls::read(&serde_json::json!({ "version": "0.1.0" })), Walls::NotSaid);
     assert_eq!(Walls::read(&serde_json::json!({ "walls": "all" })), Walls::NotKnown("all".to_string()));
@@ -1369,4 +1385,36 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
     }
     assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
     assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
+}
+
+#[test]
+fn the_apps_hold_a_part_of_their_memory_or_have_no_limit() {
+    let state = |memory: serde_json::Value| serde_json::json!({ "memory": memory, "sites": { "a.test": { "versions": [{ "workers": [{}, {}] }, {}] }, "b.test": { "versions": [{ "workers": [{}] }] } } });
+    assert_eq!(runner_memory(&state(serde_json::json!({ "held": 700, "most": 9581 }))), RunnerMemory::Holds { held_mib: 700, most_mib: 9581, more_processes: 3 });
+    assert_eq!(runner_memory(&state(serde_json::Value::Null)), RunnerMemory::NoLimit);
+    let dir = TempDir::new("no-runner");
+    assert_eq!(memory_of_runner(dir.path()), RunnerMemory::NoRunner);
+}
+
+#[test]
+fn the_memory_of_a_site_is_the_sum_of_all_its_processes() {
+    let state = serde_json::json!({ "sites": {
+        "shop.example.org": { "live": 3, "versions": [
+            { "version": 2, "pid": null, "held_mib": 0, "site_memory_mb": 512, "ends_for_memory": 0 },
+            { "version": 3, "pid": 11, "held_mib": 900, "site_memory_mb": 2048, "workers": [{ "pid": 12 }, { "pid": 13 }, { "pid": null }], "ends_for_memory": 0 },
+            { "version": 4, "pid": 14, "held_mib": 300, "site_memory_mb": null, "ends_for_memory": 2 }] },
+        "old.example.org": { "live": 1, "versions": [{ "version": 1, "pid": 15, "ends_for_memory": 0 }] },
+        "older.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0 }] },
+        "asleep.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0, "ends_for_memory": 5 }] } } });
+    let of = |host: &str| memory_of_site(Some(&state), host);
+    assert_eq!(of("shop.example.org"), AppMemory::Holds(Held { held_mib: 1200, limit_mib: Some(2048), processes: 4, ends_for_memory: 2 }));
+    assert_eq!([of("old.example.org"), of("older.example.org"), of("asleep.example.org"), of("other.example.org")], [AppMemory::NotKnown, AppMemory::NotKnown, AppMemory::NoProcess { ends_for_memory: 5 }, AppMemory::NotAtRunner]);
+    assert_eq!([memory_of_site(None, "shop.example.org"), memory_of_site(Some(&serde_json::json!({})), "shop.example.org")], [AppMemory::NoAnswer, AppMemory::NotKnown]);
+    let open = AppMemory::Holds(Held { held_mib: 5, limit_mib: None, processes: 1, ends_for_memory: 0 });
+    for memory in [of("shop.example.org"), open, AppMemory::NoProcess { ends_for_memory: 0 }, AppMemory::NotAtRunner, AppMemory::NoAnswer, AppMemory::NotKnown] {
+        assert_eq!(AppMemory::from_json(&memory.to_json()), memory);
+    }
+    for strange in [serde_json::json!({ "is": "rests" }), serde_json::json!({}), serde_json::json!({ "is": "holds", "held_mib": 5 })] {
+        assert_eq!(AppMemory::from_json(&strange), AppMemory::NotKnown, "{strange}");
+    }
 }

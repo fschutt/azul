@@ -38,6 +38,7 @@ fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             }
         }
         Out::OpenNetworks(kind) => crate::ws_host_networks::open_networks(ws, kind),
+        Out::Leave(left) => ws.leave(left),
     }
 }
 
@@ -48,6 +49,7 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::Job { job, .. } => out.push(Effect::Job(Box::new(WsJob::Programs(Box::new(job))))),
         Out::Sync(network) => out.extend(crate::ws_host_networks::sync_job(ws, &network).map(|job| Effect::Job(Box::new(job)))),
         Out::OpenNetworks(kind) => crate::ws_host_networks::open_networks(ws, kind),
+        Out::Leave(left) => ws.leave(left),
     }
 }
 

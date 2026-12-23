@@ -1,6 +1,8 @@
 //! The data tree (`store.rs`): the settings, each meeting's record and chat in its folder, the room
 //! list, written through azlin-appkit's file jobs.
 
+use azul_pim::write_queue::MainClose;
+
 use super::*;
 
 /// The data root this run keeps its files in: azlin-appkit's (`--data-dir`, `AZLIN_DATA`, else
@@ -142,32 +144,40 @@ pub(crate) fn note_people(s: &mut MeetState) {
 /// the meeting's record, each changed room's chat, the room list (the settings are the kit's:
 /// [`save_prefs`]). Nothing in a run without a data root. Called on every pump: without a change
 /// it returns at once.
-pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
+pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
     let mut unsaved = std::mem::take(&mut s.unsaved);
     let meeting = meeting_name(s);
-    // The rooms whose earlier visit's files are on their way back: written once they are in
+    // The rooms whose earlier visit's files are on their way back, or do not read: written once they are in
     // (`on_history_read`), never the new ones over them.
-    if unsaved.record && s.reading_history.contains(&meeting) {
+    if unsaved.record && is_held_back(s, &meeting) {
         s.unsaved.record = true;
         unsaved.record = false;
     }
     let reading: Vec<String> = unsaved
         .chats
         .iter()
-        .filter(|id| s.reading_history.contains(*id))
+        .filter(|id| is_held_back(s, id))
         .cloned()
         .collect();
     for id in reading {
         unsaved.chats.remove(&id);
         s.unsaved.chats.insert(id);
     }
-    if !unsaved.record && unsaved.chats.is_empty() && !unsaved.index {
+    if unsaved.index && s.blocked.has_index() {
+        s.unsaved.index = true;
+        unsaved.index = false;
+    }
+    let left: Vec<String> = s.kept_records.keys().filter(|id| !is_held_back(s, id)).cloned().collect();
+    if !unsaved.record && unsaved.chats.is_empty() && !unsaved.index && left.is_empty() {
         return;
     }
-    let Some(root) = files_root() else {
-        return;
-    };
     let mut files = Vec::new();
+    // the meetings that this side left; one it is in again comes after them
+    for id in &left {
+        if let (Some(key), Some(record)) = (store::meeting_key(id), s.kept_records.remove(id)) {
+            files.push(store::File { key, bytes: record.to_json().into_bytes(), written: None });
+        }
+    }
     if unsaved.record {
         if let (Some(key), Some(record)) = (store::meeting_key(&meeting), s.record.as_ref()) {
             files.push(store::File { key, bytes: record.to_json().into_bytes(), written: None });
@@ -183,7 +193,227 @@ pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
     if unsaved.index {
         files.push(store::File { key: store::index_key(), bytes: s.index.to_json().into_bytes(), written: None });
     }
-    store::save(info, root, files);
+    keep(s, info, app, files);
+}
+
+/// Queues `files` for the data tree and starts writing. Nothing in a run without a data root.
+pub(crate) fn keep(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, files: Vec<store::File>) {
+    let Some(root) = files_root() else {
+        return;
+    };
+    if !files.is_empty() {
+        s.files.put(files);
+        s.files.start(info, root, app, on_saved);
+    }
+}
+
+/// The line of the window: what was said last, and how it stands with the files for as long as it is so.
+pub(crate) fn notice_shown(s: &MeetState) -> String {
+    let close = match s.files.asked() {
+        store::Asked::Nobody => None,
+        store::Asked::Saving => Some(Text::key("azmeet-files-saving")),
+        store::Asked::Told(count) => Some(close_without(count)),
+    };
+    let missing = match s.files.missing() {
+        store::Missing::Nothing => None,
+        store::Missing::Files { count, why } => Some(not_saved(*count, why)),
+    };
+    let blocked = s.blocked.first().map(unread_words);
+    let lines = [Some(s.notice.clone()), close, missing, blocked];
+    let said: Vec<String> = lines.iter().flatten().map(t_text).filter(|line| !line.is_empty()).collect();
+    said.join(" ")
+}
+
+/// "rooms.json cannot be read. It is kept as .."
+pub(crate) fn unread_words(unread: &store::Unread) -> Text {
+    match &unread.aside {
+        store::Aside::At(aside) => say("azmeet-file-unread-aside", &[("file", Arg::from(unread.key.clone())), ("aside", Arg::from(aside.clone()))]),
+        store::Aside::InPlace => say("azmeet-file-unread", &[("file", Arg::from(unread.key.clone())), ("why", Arg::from(unread.why.clone()))]),
+    }
+}
+
+/// Whether the files of `meeting` wait for the ones of an earlier visit: those are being read, or do not read.
+pub(crate) fn is_held_back(s: &MeetState, meeting: &str) -> bool {
+    s.reading_history.contains(meeting) || s.blocked.has_room(meeting)
+}
+
+/// What was not written yet, because of a file of an earlier visit or because the last sentence is not a line yet ([`flush_files`] and
+/// `transcribe::flush` ran before).
+pub(crate) fn held_back(s: &MeetState) -> store::HeldBack {
+    let meeting = meeting_name(s);
+    let record = s.unsaved.record.then_some(meeting.as_str());
+    let transcript = s.transcription.has_unsaved().then(|| s.transcription.meeting());
+    let mut blocked = usize::from(s.unsaved.index && s.blocked.has_index());
+    let kept = s.kept_records.keys().map(String::as_str);
+    for room in s.unsaved.chats.iter().map(String::as_str).chain(record).chain(transcript).chain(kept) {
+        if s.reading_history.contains(room) {
+            return store::HeldBack::Reading;
+        }
+        blocked += usize::from(s.blocked.has_room(room));
+    }
+    if s.transcription.is_finishing() {
+        return store::HeldBack::Finishing;
+    }
+    if blocked == 0 { store::HeldBack::Nothing } else { store::HeldBack::Blocked(blocked) }
+}
+
+/// This side leaves its meeting: a record that is not written yet is written by the next [`flush_files`], or with the files of the
+/// earlier visit when it waits for those.
+pub(crate) fn keep_record(s: &mut MeetState) {
+    let is_unsaved = std::mem::take(&mut s.unsaved.record);
+    if let Some(record) = s.record.take().filter(|_| is_unsaved) {
+        s.kept_records.insert(record.meeting.clone(), record);
+    }
+}
+
+/// A room of the file that was opened again before the file was read: what only the file knew of it stays.
+fn one_room(file: &roomlist::RoomEntry, ours: roomlist::RoomEntry) -> roomlist::RoomEntry {
+    let mut departed = file.departed.clone();
+    for (device, at) in ours.departed {
+        let known = departed.entry(device).or_default();
+        *known = at.max(*known);
+    }
+    roomlist::RoomEntry {
+        joined: file.joined.min(ours.joined),
+        read_seq: file.read_seq.max(ours.read_seq),
+        invite: ours.invite.or_else(|| file.invite.clone()),
+        departed,
+        ..ours
+    }
+}
+
+/// `meet/rooms.json` as it was read. The rooms that this run knows already stay.
+pub(crate) fn take_index(s: &mut MeetState, read: store::Read<roomlist::RoomIndex>) {
+    s.blocked.read_index(&read);
+    match read {
+        store::Read::Here(index) => {
+            let ours = std::mem::replace(&mut s.index, index);
+            for entry in ours.rooms {
+                let entry = match s.index.get(&entry.device, &entry.room) {
+                    Some(file) => one_room(file, entry),
+                    None => entry,
+                };
+                s.index.upsert(entry);
+            }
+            s.index.verified.extend(ours.verified);
+        }
+        store::Read::New => {}
+        // one that is still in its place is said for as long as it is ([`notice_shown`])
+        store::Read::Unread(unread) if !s.blocked.has_index() => s.notice = unread_words(&unread),
+        store::Read::Unread(_) => {}
+    }
+}
+
+/// The list of the rooms was read again: its rooms and their chats come back.
+extern "C" fn on_index_read(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(read) = msg.downcast_ref::<store::Read<roomlist::RoomIndex>>().map(|read| (*read).clone()) else {
+        return Update::DoNothing;
+    };
+    if let Some(mut guard) = data.downcast_mut::<MeetState>() {
+        let s = &mut *guard;
+        take_index(s, read);
+        if s.blocked.has_index() {
+            return Update::DoNothing;
+        }
+        restore_rooms(s);
+    }
+    read_all_histories(&mut data, &mut info);
+    Update::RefreshDom
+}
+
+/// Now and then: what did not land is tried again, what did not read is read again, and a close that waits is looked at. Answers whether
+/// the window shows something else now.
+fn look_at_files(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) -> bool {
+    let now = wall_ms();
+    flush_files(s, info, app);
+    if let (Some(root), true) = (files_root(), s.files.retry(now)) {
+        s.files.start(info, root, app, on_saved);
+    }
+    let again = s.blocked.again(now);
+    for room in again.rooms {
+        read_history(s, info, app.clone(), &room);
+    }
+    if let (Some(root), true) = (files_root(), again.index) {
+        store::read_index_again(info, root, app.clone(), on_index_read);
+    }
+    let held = held_back(s);
+    let ended = match s.files.told_ends(now, held) {
+        store::Landed::Changed => true,
+        store::Landed::Same => false,
+    };
+    close_goes_on(s, info, now) || ended
+}
+
+/// What becomes of a close that waits. Answers whether the window says something else now.
+fn close_goes_on(s: &mut MeetState, info: &mut CallbackInfo, now: u64) -> bool {
+    match s.files.held(now, held_back(s)) {
+        Some(MainClose::Close) => {
+            println!("AZMEET_CLOSED_AFTER_WRITES");
+            info.close_window();
+            false
+        }
+        Some(MainClose::Tell) => true,
+        Some(MainClose::Wait) | None => false,
+    }
+}
+
+/// The words for a file that lies beside its place now. One that is still where it was is said for as long as it is ([`notice_shown`]).
+fn kept_words(read: &store::Read<String>) -> Option<String> {
+    match read {
+        store::Read::New | store::Read::Here(_) => None,
+        store::Read::Unread(unread) => match unread.aside {
+            store::Aside::At(_) => Some(t_text(&unread_words(unread))),
+            store::Aside::InPlace => None,
+        },
+    }
+}
+
+/// "3 files could not be saved: .."
+fn not_saved(count: usize, why: &str) -> Text {
+    say("azmeet-files-not-saved", &[("count", Arg::from(count)), ("why", Arg::from(why))])
+}
+
+/// "3 files are not saved. Close the window again to quit without them."
+fn close_without(count: usize) -> Text {
+    say("azmeet-files-close-without", &[("count", Arg::from(count))])
+}
+
+/// A batch came back: `AZMEET_SAVED <key>` per file written (for scripts), and what did not land is said in the window
+/// ([`notice_shown`]). Answers whether the window shows something else now.
+pub(crate) fn batch_landed(s: &mut MeetState, batch: store::Batch) -> bool {
+    for key in &batch.result.done {
+        println!("AZMEET_SAVED {key}");
+    }
+    for (write, why) in &batch.result.failed {
+        eprintln!("[azmeet] not saved: {}: {why}", write.key());
+    }
+    let notes = s.notes.landed(&batch.result);
+    match s.files.finish(batch) {
+        store::Landed::Changed => true,
+        store::Landed::Same => notes,
+    }
+}
+
+extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    let Some(batch) = msg.downcast_mut::<Option<store::Batch>>().and_then(|mut batch| batch.take()) else {
+        return Update::DoNothing;
+    };
+    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let mut changed = batch_landed(s, batch);
+    write_on(s, &mut info, &app);
+    changed |= close_goes_on(s, &mut info, wall_ms());
+    if changed { Update::RefreshDom } else { Update::DoNothing }
+}
+
+/// Starts what waits in the queue, or what is tried once more.
+pub(crate) fn write_on(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
+    if let Some(root) = files_root() {
+        s.files.start(info, root, app, on_saved);
+    }
 }
 
 /// Reads the files an earlier visit to room `room` left (`meet/<room>/chat.jsonl` and
@@ -195,43 +425,60 @@ pub(crate) fn read_history(s: &mut MeetState, info: &mut CallbackInfo, app: RefA
     if !s.reading_history.insert(room.to_string()) {
         return;
     }
-    store::read_meeting(info, root, room, app, on_history_read);
+    // what an earlier visit could not write yet is newer than what the disk has
+    let waiting = s.files.waiting_of(room);
+    store::read_meeting(info, root, room, waiting, app, on_history_read);
 }
 
 /// The earlier visit's files are in: its chat is listed in its places (`AZMEET_CHAT_RESTORED
 /// <n>`, the messages the file held; one the meeting server still has is listed once), the
 /// people it met join the record; then the files are written whole.
 pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((meeting, chat, record, transcript)) = msg
-        .downcast_ref::<store::Earlier>()
-        .map(|e| (e.meeting.clone(), e.chat.clone(), e.record.clone(), e.transcript.clone()))
-    else {
+    let Some(store::Earlier { meeting, chat, record, transcript }) = msg.downcast_ref::<store::Earlier>().map(|e| (*e).clone()) else {
         return Update::DoNothing;
     };
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
     let s = &mut *guard;
     s.reading_history.remove(&meeting);
+    let files = [&chat, &record, &transcript];
+    s.blocked.read(&meeting, &files);
+    let aside: Vec<String> = files.iter().filter_map(|read| kept_words(read)).collect();
+    if !aside.is_empty() {
+        s.notice = Text::from(aside.join(" "));
+    }
     let me = s
         .identity
         .as_ref()
         .map(|i| i.device().to_string())
         .unwrap_or_default();
-    let text = chat.unwrap_or_default();
+    let text = chat.text().unwrap_or_default(); // drop: a file that does not read was said above
     let earlier = store::parse_chat(&text, &me);
     if !earlier.is_empty() {
         println!("AZMEET_CHAT_RESTORED {}", earlier.len());
+        let in_the_file = earlier.len();
         if let Some(room) = s.chats.get_mut(&meeting) {
             restore_chat(room, earlier, &store::unsent_ids(&text));
+            // (a file that has all of it stays as it is)
+            if room.messages().len() != in_the_file {
+                s.unsaved.chats.insert(meeting.clone());
+            }
         }
-        s.unsaved.chats.insert(meeting.clone());
     }
     let here = meeting_name(s) == meeting;
+    let mut people = record
+        .text()
+        .map(|text| store::record_people(&text))
+        .unwrap_or_default(); // drop: a file that does not read was said above
+    if let Some(kept) = s.kept_records.get_mut(&meeting) {
+        for name in &people {
+            kept.met(name);
+        }
+        people.clone_from(&kept.people);
+    }
     if here {
-        let people = record
-            .map(|text| store::record_people(&text))
-            .unwrap_or_default();
         if let Some(current) = s.record.as_mut() {
             for name in people {
                 if current.met(&name) {
@@ -242,9 +489,9 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
     }
     // The transcript of the earlier visit: the lines of this one follow it.
     if here {
-        transcribe::earlier_read(s, &meeting, transcript.as_deref());
+        transcribe::earlier_read(s, &meeting, transcript.text().as_deref());
     }
-    flush_files(s, &mut info);
+    flush_files(s, &mut info, &app);
     Update::RefreshDom
 }
 
@@ -449,12 +696,14 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
         }
         None => (Vec::new(), None, false),
     };
+    let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         changed |= read_what_shows(&mut s, focused);
+        changed |= look_at_files(&mut s, &mut info.callback_info, &app);
         alerts::post(&mut s, &mut info.callback_info);
         // the link's timer looks at the transcript; a call shown without a link (a scenario's) has none
         if s.endpoint.is_none() {
-            changed |= transcribe::pump_all(&mut s, &mut info.callback_info);
+            changed |= transcribe::pump_all(&mut s, &mut info.callback_info, &app);
         }
         // a call that ended by itself gives the screen back too
         if s.call.fullscreen && ui_screen(&s) != ui::UiScreen::Call && ui_screen(&s) != ui::UiScreen::Settings {
@@ -622,7 +871,7 @@ pub(crate) fn apply_chat_changes(
         Some(_) => remember_room(s, id),
         None => {}
     }
-    flush_files(s, info);
+    flush_files(s, info, app);
     let update = if changes.shown || follow_up.is_some() {
         Update::RefreshDom
     } else {
@@ -924,6 +1173,7 @@ pub(crate) fn enter_room(
         chat.join();
     }
     let times = found.starts_at.zip(found.ends_at);
+    closing::call_begins(s);
     let room = s.room.as_mut()?;
     room.enter(found);
     println!("AZMEET_ROOM {}", room.room_id);
@@ -950,7 +1200,7 @@ pub(crate) fn enter_room(
     enter_record(s);
     // Back in a meeting this side was in before: its chat and people come back.
     read_history(s, info, app.clone(), &id);
-    flush_files(s, info);
+    flush_files(s, info, app);
     // The name typed in the waiting room, should its field still have the focus.
     save_prefs(s, info);
     // The others hear this side's microphone and camera as the waiting room left them.

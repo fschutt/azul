@@ -12,14 +12,14 @@ use std::fmt;
 
 use azworkspace_core::{
     admin_model::{ServerRole, Workspace},
-    runner_rules::Rules,
+    runner_rules::{RunnerList, Rules},
     runners::RunnersCtx,
     words::Words,
 };
 
 use crate::{
     screen::{self, done, Facts},
-    ws_mesh::MeshAct,
+    ws_mesh::{Draft, MeshAct},
 };
 
 /// What lies over the page in the Runners section.
@@ -43,8 +43,8 @@ pub(crate) enum RunnersAct {
     AddRunner,
     /// "Advanced" of the runner that is open: shown or closed.
     Advanced,
-    /// A switch of the runner with this id was changed: what it would be allowed, not saved yet.
-    Draft(String, Rules),
+    /// A switch of a runner was changed: what it would be allowed, not saved yet.
+    Draft(Box<Draft>),
     /// "Save": the change goes to azci.
     SaveRules,
     SaveSecret,
@@ -104,7 +104,7 @@ pub(crate) struct RunnersUi {
     /// "Advanced" of that card is open.
     pub(crate) advanced: bool,
     /// The change of a runner that is not saved.
-    pub(crate) draft: Option<(String, Rules)>,
+    pub(crate) draft: Option<Box<Draft>>,
     pub(crate) drafts: RunnersDrafts,
 }
 
@@ -122,7 +122,27 @@ pub(crate) type Cmd = screen::Cmd<RunnerSheet, Out>;
 
 /// What the card of this runner shows: the change that is not saved, else what azci holds.
 pub(crate) fn shown_rules<'a>(st: &'a RunnersUi, id: &str, saved: &'a Rules) -> &'a Rules {
-    st.draft.as_ref().filter(|(of, _)| of == id).map_or(saved, |(_, rules)| rules)
+    st.draft.as_ref().filter(|draft| draft.id == id).map_or(saved, |draft| &draft.rules)
+}
+
+/// The change that is not saved, after azci said what it holds now; `is_saved`: this window's change was signed. A change that is what
+/// azci holds is none any more. Gives the name of the machine whose settings somebody else changed meanwhile: the change goes, and the
+/// page shows what holds.
+#[must_use]
+pub(crate) fn settle(st: &mut RunnersUi, held: &RunnerList, is_saved: bool) -> Option<String> {
+    let mut draft = st.draft.take()?;
+    let runner = match held.get(&draft.id) {
+        Some(runner) if runner.rules != held.without_gone(&draft.rules) => runner,
+        Some(_) | None => return None,
+    };
+    if is_saved {
+        draft.was = runner.rules.clone();
+    }
+    if draft.was != runner.rules {
+        return Some(runner.name.clone());
+    }
+    st.draft = Some(draft);
+    None
 }
 
 /// The name of a secret, or what stands for one that is gone.
@@ -180,17 +200,21 @@ pub(crate) fn update(st: &mut RunnersUi, model: &mut Workspace, f: &Facts<'_>, s
             cmds.push(Cmd::Out(Out::AddServer(ServerRole::Runner)));
         }
         RunnersAct::Advanced => st.advanced = !st.advanced,
-        RunnersAct::Draft(id, rules) => {
+        RunnersAct::Draft(mut draft) => {
             if f.may_manage_servers(model) {
-                st.draft = Some((id, rules));
+                // the second switch goes on from where the first one began
+                if let Some(first) = st.draft.take().filter(|first| first.id == draft.id) {
+                    draft.was = first.was;
+                }
+                st.draft = Some(draft);
             } else {
                 cmds.push(Cmd::Notice(Some(Words::new("azworkspace-runners-not-allowed"))));
             }
         }
         // the change stays until the mesh says that it is saved: a refusal loses nothing
         RunnersAct::SaveRules => {
-            if let Some((id, rules)) = st.draft.clone() {
-                cmds.push(Cmd::Out(Out::Mesh(MeshAct::SaveRules(id, rules))));
+            if let Some(draft) = st.draft.clone() {
+                cmds.push(Cmd::Out(Out::Mesh(MeshAct::SaveRules(draft))));
             }
         }
         RunnersAct::SaveSecret => save_secret(st, model, f, sheet, &mut cmds),

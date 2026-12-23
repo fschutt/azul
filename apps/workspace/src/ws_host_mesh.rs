@@ -2,6 +2,7 @@
 //! the screen asks. A call to the mesh goes to a worker; its answer comes back through [`apply`].
 
 use azul::prelude::*;
+use azworkspace_core::words::Words;
 
 use crate::{
     ws::{Sheet, Ws},
@@ -73,6 +74,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let pre = Pre::of(ws);
     let shown = on_show(ws);
     let updated = matches!(answer.what, ws_mesh::What::Updated(_)).then_some(answer.result.is_ok());
+    let is_saved = matches!(answer.what, ws_mesh::What::RulesSaved(_)) && answer.result.is_ok();
     let cmds = {
         let f = facts!(ws, pre, shown);
         let sheet = match &ws.sheet {
@@ -83,10 +85,8 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Mesh, carry_out, &mut out);
-    // a change that is what azci holds now is no change any more
-    let held = |id: &str| ws.mesh_ui.rules.as_ref().and_then(|list| list.get(id)).map(|runner| &runner.rules);
-    if ws.runners_ui.draft.as_ref().is_some_and(|(id, rules)| held(id) == Some(rules)) {
-        ws.runners_ui.draft = None;
+    if let Some(name) = ws.mesh_ui.rules.as_ref().and_then(|held| crate::ws_runners::settle(&mut ws.runners_ui, held, is_saved)) {
+        ws.notice = Some(Words::new("azworkspace-runner-overtaken").arg("name", name));
     }
     if let Some(worked) = updated {
         crate::ws_host_fleet::machine_done(ws, worked, &mut out);

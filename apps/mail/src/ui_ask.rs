@@ -282,7 +282,7 @@ extern "C" fn on_confirm(mut data: RefAny, mut info: CallbackInfo, event: Standa
             (Some(Ask::Link { href, .. }), true) => ui_fraud::open_web(&href),
             (Some(Ask::File { index, wish, .. }), true) => match wish {
                 FileWish::Open => crate::ui_share::share_attachment(s, &mut info, index, true),
-                FileWish::Save => crate::ui_share::save_attachment(s, index),
+                FileWish::Save => crate::ui_share::save_attachment(s, &app, index),
             },
             (Some(ask), true) => {
                 if let Some(action) = action_of(&ask) {

@@ -26,7 +26,7 @@ use crate::{
     ws_changes_ui::day_and_clock,
     ws_groups_ui::{advanced_toggle, gbutton, icon_in, tag, GREY},
     ws_look::{self, button, card, controls, dot, frame_page, heading, idle_button, muted, plain, pressable, primary},
-    ws_mesh::{MeshAct, MeshUi},
+    ws_mesh::{Draft, MeshAct, MeshUi},
     ws_mesh_ui::state_words,
     ws_runners::{secret_name, shown_rules, RunnerSheet, RunnersAct, RunnersPage, RunnersUi},
 };
@@ -172,7 +172,7 @@ fn with(set: &BTreeSet<String>, one: &str, on: bool) -> BTreeSet<String> {
 fn advanced(list: &RunnerList, runner: &Runner, rules: &Rules, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let why = why_not(list, model, f);
     let may = why.is_none();
-    let draft = |rules: Rules| act(RunnersAct::Draft(runner.id.clone(), rules));
+    let draft = |rules: Rules| act(RunnersAct::Draft(Box::new(Draft { id: runner.id.clone(), was: runner.rules.clone(), rules })));
     let line = |id: &str, text: &str, on: bool, then: Rules, enabled: bool| switch(app, &format!("workspace-runner-{id}"), text, on, draft(then), enabled);
     let mut rows: Vec<Dom> = why.map(|key| muted(&t(key)).with_id("workspace-runner-not-allowed")).into_iter().collect();
     rows.push(heading(&t("azworkspace-runner-may")));
@@ -186,6 +186,9 @@ fn advanced(list: &RunnerList, runner: &Runner, rules: &Rules, model: &Workspace
     };
     let heavy = rules.heavy.or(by_size).unwrap_or(false);
     rows.push(line("heavy", &t("azworkspace-runner-heavy"), heavy, Rules { heavy: Some(!heavy).filter(|on| Some(*on) != by_size), ..rules.clone() }, may));
+    if rules.heavy.is_none() && by_size.is_none() {
+        rows.push(muted(&t("azworkspace-runner-heavy-by-size")).with_id("workspace-runner-heavy-why"));
+    }
     rows.push(line("compute", &t("azworkspace-runner-compute"), rules.compute, Rules { compute: !rules.compute, compute_idle: true, ..rules.clone() }, may && (runner.compute == Hardware::Possible || rules.compute)));
     if runner.compute == Hardware::Missing {
         rows.push(muted(&t("azworkspace-runner-compute-no-hardware")).with_id("workspace-runner-compute-why"));
@@ -223,7 +226,7 @@ fn advanced(list: &RunnerList, runner: &Runner, rules: &Rules, model: &Workspace
     let reason = |fallback| why.unwrap_or(fallback);
     rows.push(controls(vec![
         gbutton(app, "azworkspace-runner-defaults", "workspace-runner-defaults", draft(Rules::default()), may && rules.changed() > 0, reason("azworkspace-runner-is-default")),
-        if may && *rules != runner.rules {
+        if may && *rules != runner.rules && list.without_gone(rules) != runner.rules {
             primary(app, "azworkspace-save", "workspace-runner-save", act(RunnersAct::SaveRules))
         } else {
             idle_button(app, "azworkspace-save", "workspace-runner-save", act(RunnersAct::SaveRules), reason("azworkspace-runner-nothing-new"))
@@ -277,6 +280,7 @@ fn agents(mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom 
     };
     let why = why_not(list, model, f);
     let mut children: Vec<Dom> = why.map(|key| muted(&t(key)).with_id("workspace-runner-not-allowed")).into_iter().collect();
+    children.extend(mesh.rules_error.as_ref().map(|words| muted(&ws_look::say(words)).with_id("workspace-runner-error")));
     for (i, runner) in list.list.iter().filter(|runner| !runner.keeper).enumerate() {
         let lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(runner.name.as_str())), muted(&follows_line(runner, list.version))];
         let agent = switch(app, &format!("workspace-agent-{i}"), &t("azworkspace-runner-is-agent"), runner.agent, Act::Mesh(MeshAct::SetAgent(runner.id.clone(), !runner.agent)), why.is_none());

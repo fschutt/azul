@@ -60,7 +60,7 @@ fn press(ws: &mut Ws, act: Act) {
             jobs.extend(crate::ws_jobs::apply(ws, one).jobs);
         }
     }
-    ws.running = 0;
+    let _none = ws.recount(&[]);
     ws.busy = None;
 }
 

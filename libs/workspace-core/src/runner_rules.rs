@@ -147,6 +147,13 @@ impl RunnerList {
         self.list.iter().find(|r| r.id == id)
     }
 
+    /// The rules as the owner's computer signs them: a sender that left the network is none.
+    #[must_use]
+    pub fn without_gone(&self, rules: &Rules) -> Rules {
+        let senders = rules.senders.as_ref().map(|all| all.iter().filter(|id| self.get(id).is_some()).cloned().collect());
+        Rules { senders, ..rules.clone() }
+    }
+
     /// The names of the runners whose settings name this secret.
     #[must_use]
     pub fn naming(&self, secret: &str) -> Vec<String> {

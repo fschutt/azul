@@ -859,58 +859,56 @@ fn every_sheet_has_a_name_for_the_state_op() {
     }
 }
 
-/// What azci holds in a test: the rule of one machine, and whether this computer is in a network.
-struct Held(Result<Option<Applied>, Refusal>, bool);
+/// What azci says of a machine in a test.
+type Said = Result<Standing, Refusal>;
 
-impl Rights for Held {
-    fn of(&self, _runner: &str) -> Result<Option<Applied>, Refusal> {
-        self.0.clone()
-    }
-
-    fn in_network(&self) -> Result<bool, Refusal> {
-        Ok(self.1)
-    }
+fn member(secrets: Option<&[&str]>) -> Said {
+    let secrets = secrets.map(|names| names.iter().map(ToString::to_string).collect());
+    Ok(Standing::Member(azci::rights::Applied { rule: azci::rights::Rule { secrets, ..azci::rights::Rule::default() }, version: 3, me: "a".to_string(), keeper: String::new(), agent: false }))
 }
 
-fn member(secrets: Option<&[&str]>) -> Held {
-    let secrets = secrets.map(|names| names.iter().map(ToString::to_string).collect());
-    Held(Ok(Some(Applied { rule: azci::rights::Rule { secrets, ..azci::rights::Rule::default() }, version: 3, me: "a".to_string(), keeper: String::new(), agent: false })), true)
+fn refused(said: &Said, dir: &std::path::Path, runner: &str, name: &str) -> Option<String> {
+    refusal(&|_| said.clone(), dir, runner, name)
 }
 
 #[test]
 fn a_machine_of_the_network_gets_what_its_settings_name() {
     let dir = azul_storage::testing::TempDir::new("secrets-member");
-    let asked = |held: &Held, name: &str| refusal(held, dir.path(), "build-server", name);
+    let asked = |said: &Said, name: &str| refused(said, dir.path(), "build-server", name);
     assert_eq!(asked(&member(None), "GH_TOKEN"), None, "azci.json and the approval on the machine decide");
     assert_eq!(asked(&member(Some(&["GH_TOKEN"])), "GH_TOKEN"), None);
-    for (held, name) in [(member(Some(&["GH_TOKEN"])), "gh_token"), (member(Some(&["GH_TOKEN"])), "OTHER"), (member(Some(&[])), "GH_TOKEN"), (Held(Err(Refusal::Unreadable(azci::refusal::Fault::Unknown)), true), "GH_TOKEN")] {
-        assert!(asked(&held, name).is_some(), "{name}");
+    for (said, name) in [(member(Some(&["GH_TOKEN"])), "gh_token"), (member(Some(&["GH_TOKEN"])), "OTHER"), (member(Some(&[])), "GH_TOKEN"), (Err(Refusal::Unreadable(azci::refusal::Fault::Unknown)), "GH_TOKEN")] {
+        assert!(asked(&said, name).is_some(), "{name}");
     }
-    assert_eq!(refusal(&member(Some(&[])), dir.path(), "local", "GH_TOKEN"), None, "azci asks for this computer itself");
+    assert_eq!(refused(&member(Some(&[])), dir.path(), "local", "GH_TOKEN"), None, "azci asks for this computer itself");
 }
 
 #[test]
-fn a_machine_outside_the_network_gets_no_secret_that_the_workspace_lists() {
+fn a_machine_outside_the_network_gets_no_secret_of_a_computer_with_a_workspace() {
     use azworkspace_core::admin_model;
     let dir = azul_storage::testing::TempDir::new("secrets-refusal");
     let (dir, limits) = (dir.path(), Limits::default());
-    let alone = Held(Ok(None), false);
-    assert_eq!(refusal(&alone, dir, "box", "PAGES_DEPLOY_KEY"), None, "no workspace yet");
-    assert!(refusal(&Held(Ok(None), true), dir, "box", "PAGES_DEPLOY_KEY").is_some_and(|why| why.contains("not in the network")));
+    let alone: Said = Ok(Standing::NoNetwork);
+    assert_eq!(refused(&alone, dir, "box", "PAGES_DEPLOY_KEY"), None, "no workspace yet");
+    assert!(refused(&Ok(Standing::Stranger), dir, "box", "PAGES_DEPLOY_KEY").is_some_and(|why| why.contains("not in the network")));
 
-    let workspace = sample_with_runners();
-    admin_model::save(dir, &workspace, &limits).expect("saved");
-    assert!(refusal(&alone, dir, "box", "pages_deploy_key").is_some_and(|why| why.contains("not in the network")));
-    assert_eq!(refusal(&alone, dir, "box", "NOT_LISTED"), None);
+    let mut workspace = sample_with_runners();
+    for names in [workspace.runners.secrets.clone(), Vec::new()] {
+        workspace.runners.secrets = names;
+        admin_model::save(dir, &workspace, &limits).expect("saved");
+        for name in ["PAGES_DEPLOY_KEY", "NOT_LISTED"] {
+            assert!(refused(&alone, dir, "box", name).is_some_and(|why| why.contains("in no network")), "a name that is taken out of the list opens nothing");
+        }
+    }
 
     // a damaged file: refused each time, and the window still finds it
     let file = admin_model::path_in(dir);
     std::fs::write(&file, "{ damaged").expect("a damaged file");
     for call in 0..3 {
-        assert!(refusal(&alone, dir, "box", "NOT_LISTED").is_some_and(|why| why.contains("cannot be read")), "call {call}");
+        assert!(refused(&alone, dir, "box", "NOT_LISTED").is_some_and(|why| why.contains("cannot be read")), "call {call}");
         assert_eq!(std::fs::read_to_string(&file).expect("still there"), "{ damaged");
     }
     // the window put it aside and nothing was saved since: still nobody knows the names
     assert!(admin_model::load(dir, &limits).expect("an empty one").notice.is_some());
-    assert!(refusal(&alone, dir, "box", "NOT_LISTED").is_some_and(|why| why.contains("cannot be read")));
+    assert!(refused(&alone, dir, "box", "NOT_LISTED").is_some_and(|why| why.contains("cannot be read")));
 }

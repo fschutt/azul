@@ -3,6 +3,10 @@
   "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "static" },
   "package": { "root": "build/client" },
   "routes": { "index": ["index.html"] },
+  "rewrites": [
+    { "from": "/*", "to": "/__spa-fallback.html", "only_if_missing": true },
+    { "from": "/*", "to": "/index.html", "only_if_missing": true }
+  ],
   "cache": [{ "match": "/assets/*", "ttl": "1y", "immutable": true }],
   "optimize": { "variants": ["br", "gzip"], "hashed_names": ["/assets/*"] }
 }

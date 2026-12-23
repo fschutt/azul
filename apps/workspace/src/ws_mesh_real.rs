@@ -528,9 +528,9 @@ impl MeshBackend for AzciMesh {
         rights_net::look(&store, &home).map(|found| found.map(runner_list)).map_err(rules_error)
     }
 
-    fn save_rules(&self, id: &str, rules: &Rules) -> Result<RunnerList, MeshError> {
+    fn save_rules(&self, id: &str, was: &Rules, rules: &Rules) -> Result<RunnerList, MeshError> {
         let (store, home) = self.store_and_quiet_home()?;
-        rights_net::save(&store, &home, id, rule_of(rules)).map(runner_list).map_err(rules_error)
+        rights_net::save(&store, &home, id, &rule_of(was), rule_of(rules)).map(runner_list).map_err(rules_error)
     }
 
     fn set_agent(&self, id: &str, on: bool) -> Result<RunnerList, MeshError> {

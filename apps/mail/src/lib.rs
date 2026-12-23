@@ -115,6 +115,7 @@ pub(crate) mod sample_fraud;
 pub(crate) mod sample_showcase;
 pub mod sending;
 pub mod sync;
+pub mod told;
 pub mod todo;
 mod l10n;
 #[cfg(test)]
@@ -398,6 +399,8 @@ pub(crate) struct MailApp {
 
     // -- Send / Receive --
     pub(crate) sync: SyncState,
+    /// What the last pass of each account left undone, by the account's id.
+    pub(crate) undone: BTreeMap<String, told::Undone>,
     /// A line for the user in the status bar (a saved setting, a refused action).
     pub(crate) notice: String,
     /// The shared search and command bar of the Home band (`ui_bar`): what it holds as typed, its
@@ -498,7 +501,15 @@ pub(crate) enum SyncState {
         status: String,
         percent: f32,
     },
+    /// All of it was done: what the last one came to.
     Done(String),
+    /// It came to its end, and a part of it did not do its work: the folders are not all up to date.
+    Partly {
+        /// What it came to, all of it.
+        text: String,
+        /// The first thing that was not done, for the line at the foot.
+        problem: String,
+    },
     /// Send / Receive waits for the system keyring (the password, the drive token, the DKIM
     /// key) before its thread starts; the status bar says what it waits for.
     Waiting(String),
@@ -605,6 +616,14 @@ fn pending_code_notice(root: &DriveFolder) -> Option<String> {
 }
 
 impl MailApp {
+    /// The Send / Receive of `account` ended as `sync` says.
+    fn pass_ended(&mut self, account: String) {
+        match told::undone(&self.sync) {
+            Some(undone) => self.undone.insert(account, undone),
+            None => self.undone.remove(&account),
+        };
+    }
+
     fn create(
         root: DriveFolder,
         kit: RefAny,
@@ -737,6 +756,7 @@ impl MailApp {
             categories: categorize::Cache::default(),
             corrections: ui_chips::Corrections::default(),
             sync: SyncState::Idle,
+            undone: BTreeMap::new(),
             notice: pending_notice.unwrap_or_default(),
             bar: azul_appkit::command_bar::BarState::default(),
             azlin_bans: HashMap::new(),
@@ -1417,17 +1437,15 @@ extern "C" fn on_keyring_answer(mut data: RefAny, mut answer: RefAny, mut info: 
                 start_sync_for(s, &mut info, app.clone(), &account);
             }
             (Some(KeyringOp::Get { account }), _) => {
-                s.sync = SyncState::Idle;
                 let key = if s.accounts.iter().any(|a| a.id == account && a.is_azlin()) {
                     "azmail-keyring-enter-token"
                 } else {
                     "azmail-keyring-enter-password"
                 };
-                ui_account::open_settings_with_error(
-                    s,
-                    &account,
-                    t_args(key, &[("outcome", Arg::from(outcome_text(outcome)))]),
-                );
+                let why = t_args(key, &[("outcome", Arg::from(outcome_text(outcome)))]);
+                s.sync = SyncState::Failed(why.clone());
+                s.pass_ended(account.clone());
+                ui_account::open_settings_with_error(s, &account, why);
             }
             (Some(KeyringOp::StoreDkim), KeyringResult::Stored) => {
                 s.notice = t("azmail-keyring-dkim-saved");
@@ -1866,6 +1884,8 @@ enum SyncEvent {
     ServerLogin(String),
     /// The drive's file names a server outside the account's domain: the account keeps sending from this computer.
     ServerElsewhere(String),
+    /// The drive names a mail server for this mailbox, and the account could not be saved with it; why.
+    ServerNotSaved(String),
 }
 
 struct SyncMessage {
@@ -1916,7 +1936,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
             Vec::new(),
         )
     });
-    let outbox = outbox_counts(&results);
+    let outbox = outbox_counts(&results, &outboxes_left(&job.azmail_root, &job.account.id));
     if job.categorize && outcome.is_ok() {
         // The chips count what the pass writes. A panic in it must not keep the window waiting for the last word.
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| categorize_inbox(&job))).is_err() {
@@ -1967,7 +1987,9 @@ fn adopt_server_settings(job: &SyncInit, file: &server_settings::ServerSettings,
                 Ok(_) => {
                     post(sender, job.thread, &job.account.id, SyncEvent::Server(Box::new(account)));
                 }
-                Err(e) => eprintln!("[azmail] the mail server of {} could not be saved: {e}", job.account.id),
+                Err(e) => {
+                    post(sender, job.thread, &job.account.id, SyncEvent::ServerNotSaved(e.to_string()));
+                }
             }
         }
     }
@@ -2658,7 +2680,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
                 }
             }
         }
-        SyncEvent::Finished(Ok(report), (sent, queued, failed)) => {
+        SyncEvent::Finished(Ok(report), counts) => {
             // new mail was sent, new marks were made
             ui_fraud::forget(s);
             println!(
@@ -2701,33 +2723,19 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
                     ai.looked_at, ai.labelled, ai.categorised, ai.suggested
                 );
             }
-            // The mail held 90 days after the drive stopped listing it is swept at the end of a
-            // Send/Receive; a sweep that could not read its list deleted nothing (X-DELTA-APPS3-3).
-            if let Some(why) = &report.sweep_failed {
-                eprintln!("[azmail] the removed mail held here could not be swept: {why}");
-            }
-            let mut text = if report.fetched() == 0 {
-                t("azmail-up-to-date")
-            } else {
-                t_args("azmail-new-messages", &[("count", Arg::from(report.fetched()))])
-            };
             // Mail the drive no longer lists that stays here (a restored drive lacks it, or the
             // token server could not be asked whether it was restored): the user is told.
             let imap = s.accounts.iter().any(|a| a.id == account && !a.is_azlin());
-            let sentences = if imap {
+            let mut sentences = if imap {
                 imap_actions::imap_sentences(&report)
             } else {
                 azlin_sync::drive_sentences(&report)
             };
-            for sentence in sentences {
-                text.push(' ');
-                text.push_str(&sentence);
-            }
-            if sent + queued + failed > 0 {
-                text.push(' ');
-                text.push_str(&outbox_text(sent, queued, failed));
-            }
-            s.sync = SyncState::Done(text);
+            sentences.extend(told::outbox(counts));
+            let first = told::received(report.fetched(), &sentences);
+            sentences.splice(0..0, first);
+            s.sync = told::ended(&sentences);
+            s.pass_ended(account.clone());
             s.reload_folders();
             s.reload_messages();
             announce::announce(s, &mut info, &handle, &account);
@@ -2750,6 +2758,9 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
         }
         SyncEvent::ServerElsewhere(host) => {
             s.notice = t_args("azmail-server-elsewhere", &[("server", Arg::from(host))]);
+        }
+        SyncEvent::ServerNotSaved(why) => {
+            s.notice = t_args("azmail-server-not-saved", &[("why", Arg::from(why))]);
         }
         SyncEvent::Ban(ban) => {
             let now = u64::try_from(now_unix()).unwrap_or(0);
@@ -2787,6 +2798,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
             } else {
                 t_args("azmail-send-receive-error", &[("why", Arg::from(sync_error_text(&e)))])
             });
+            s.pass_ended(account);
             s.reload_folders();
             s.reload_messages();
         }
@@ -2796,17 +2808,37 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
 
 // ==== Send / Receive of Local Folders: the mail written without an account ====
 
-/// How many mails of an Outbox retry went out, still wait, failed.
-fn outbox_counts(results: &[(String, send::SendStatus)]) -> (usize, usize, usize) {
+fn everyone_has(entry: &send::OutboxEntry) -> bool {
+    !entry.recipients.is_empty() && entry.recipients.iter().all(|r| r.state == send::RecipientProgress::Sent)
+}
+
+/// How many mails of an Outbox went out in a retry (`results`), and how many still wait or failed. A mail that this pass did not try is in no
+/// result: its next try is later, it failed before, or the drive sends nothing. So what waits and what failed is counted in `left`, the
+/// Outbox after the pass. A mail that everyone has, and only its copy is not in Sent, did not fail: the Outbox says what is missing.
+fn outbox_counts(results: &[(String, send::SendStatus)], left: &[send::OutboxEntry]) -> (usize, usize, usize) {
     let mut counts = (0, 0, 0);
-    for (_, status) in results {
+    for entry in left {
+        match entry.state {
+            send::OutboxState::Queued => counts.1 += 1,
+            send::OutboxState::Failed => counts.2 += usize::from(!everyone_has(entry)),
+        }
+    }
+    for (id, status) in results {
+        let is_left = left.iter().any(|entry| entry.id == *id);
         match status {
             send::SendStatus::Sent { .. } => counts.0 += 1,
-            send::SendStatus::Queued { .. } => counts.1 += 1,
-            send::SendStatus::Undelivered(_) | send::SendStatus::Failed { .. } => counts.2 += 1,
+            send::SendStatus::Queued { .. } => counts.1 += usize::from(!is_left),
+            send::SendStatus::Undelivered(_) | send::SendStatus::Failed { .. } => counts.2 += usize::from(!is_left),
         }
     }
     counts
+}
+
+/// What is in the Outbox of the account and in the one of Local Folders: a pass tries both.
+fn outboxes_left(root: &DriveFolder, account: &str) -> Vec<send::OutboxEntry> {
+    let mut left = send::outbox_entries(root, account);
+    left.extend(send::outbox_entries(root, account::LOCAL_ID));
+    left
 }
 
 /// Every mail waiting in Local Folders' Outbox tried again, from this computer (their own
@@ -2863,18 +2895,6 @@ pub(crate) fn sync_error_text(e: &SyncError) -> String {
     }
 }
 
-/// What a pass over an Outbox did, as the status bar says it.
-fn outbox_text(sent: usize, queued: usize, failed: usize) -> String {
-    t_args(
-        "azmail-outbox-counts",
-        &[
-            ("sent", Arg::from(sent)),
-            ("queued", Arg::from(queued)),
-            ("failed", Arg::from(failed)),
-        ],
-    )
-}
-
 /// What the Local Folders' Outbox thread is given.
 #[derive(Clone)]
 struct LocalOutboxJob {
@@ -2896,7 +2916,8 @@ extern "C" fn local_outbox_thread(mut init: RefAny, mut sender: ThreadSender, _r
     else {
         return;
     };
-    let counts = outbox_counts(&retry_local_outbox(&job.root, &job.tls_memory));
+    let results = retry_local_outbox(&job.root, &job.tls_memory);
+    let counts = outbox_counts(&results, &send::outbox_entries(&job.root, account::LOCAL_ID));
     sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg {
         refany: RefAny::new(LocalOutboxDone { counts }),
         callback: WriteBackCallback {
@@ -2909,17 +2930,21 @@ extern "C" fn local_outbox_thread(mut init: RefAny, mut sender: ThreadSender, _r
 /// Local Folders' Outbox was tried: the status bar says how it went, the folders show where
 /// the mail is now (Sent Items, or still the Outbox).
 extern "C" fn on_local_outbox_done(mut app: RefAny, mut payload: RefAny, _info: CallbackInfo) -> Update {
-    let Some((sent, queued, failed)) = payload
+    let Some(counts) = payload
         .downcast_ref::<LocalOutboxDone>()
         .map(|done| done.counts)
     else {
         return Update::DoNothing;
     };
+    let (sent, queued, failed) = counts;
     println!("AZMAIL_OUTBOX_DONE sent={sent} queued={queued} failed={failed}");
     with_app(&mut app, |s, _| {
-        let text = outbox_text(sent, queued, failed);
-        s.sync = SyncState::Done(text.clone());
-        s.notice = text;
+        let told = told::outbox(counts).unwrap_or_else(|| told::Told::News(t("azmail-outbox-empty-local")));
+        let text = told.to_string();
+        s.sync = told::ended(&[told]);
+        // The line of the sync has it already when mail did not go out; without an account that line says something else.
+        let has_line = !s.accounts.is_empty() && matches!(s.sync, SyncState::Partly { .. });
+        s.notice = if has_line { String::new() } else { text };
         s.reload_folders();
         s.reload_messages();
         Update::RefreshDomAllWindows

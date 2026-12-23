@@ -103,12 +103,14 @@ fn the_settings_of_a_machine_are_saved_and_get_the_next_number() {
     let mesh = FakeMesh::sample(1_000_000);
     let before = mesh.rules().expect("asked").expect("a network");
     let wanted = Rules { builds: false, ..Rules::default() };
-    let after = mesh.save_rules("build-server", &wanted).expect("saved");
+    let was = before.get("build-server").expect("there").rules.clone();
+    let after = mesh.save_rules("build-server", &was, &wanted).expect("saved");
     assert_eq!(after.version, before.version + 1);
     let runner = after.get("build-server").expect("there");
     assert_eq!(runner.rules, wanted);
     assert!(matches!(runner.follows, Follows::Version { version, .. } if version == after.version));
     assert!(mesh.set_agent("build-server", true).expect("an agent").get("build-server").is_some_and(|r| r.agent));
-    assert!(mesh.save_rules("nobody", &wanted).is_err());
-    assert!(FakeMesh::new().save_rules("build-server", &wanted).is_err(), "no network");
+    assert!(mesh.save_rules("build-server", &was, &was).is_err(), "made from settings that do not hold any more");
+    assert!(mesh.save_rules("nobody", &was, &wanted).is_err());
+    assert!(FakeMesh::new().save_rules("build-server", &was, &wanted).is_err(), "no network");
 }

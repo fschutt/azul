@@ -226,3 +226,25 @@ fn the_rules_file_is_written_read_back_and_a_damaged_one_says_why() {
     write_rules(&root, "ada@example.org", &bad.to_json()).unwrap();
     assert!(read_rules(&root, "ada@example.org").unwrap_err().contains("no condition"));
 }
+
+/// RED before: a rule whose folder was renamed or deleted filed nothing, and only the console said so.
+#[test]
+fn a_rule_that_files_in_a_folder_the_server_does_not_have_is_named_until_it_is_there_or_the_rule_is_off() {
+    let folder = |server_name: &str, display: &str| FolderReport {
+        server_name: server_name.to_string(),
+        display: display.to_string(),
+        ..FolderReport::default()
+    };
+    let files_in = |name: &str| Action::MoveTo { folder: name.to_string() };
+    let mut off = rule("c@example.org", vec![files_in("Old")]);
+    off.enabled = false;
+    let rules = set(vec![
+        rule("a@example.org", vec![Action::MarkRead, files_in("Receipts")]),
+        rule("b@example.org", vec![files_in("INBOX/Work")]),
+        rule("d@example.org", vec![files_in("Receipts")]),
+        off,
+    ]);
+    assert_eq!(folders_gone(&rules, &[folder("INBOX", "Inbox")]), ["Receipts", "INBOX/Work"], "each once, and none of a rule that is off");
+    // by the server's name, or by the name in the window in any case
+    assert_eq!(folders_gone(&rules, &[folder("INBOX/Work", "Work"), folder("INBOX/R", "receipts")]), Vec::<String>::new());
+}

@@ -28,8 +28,8 @@ use azworkspace_core::{
     accounts_here::{AccountsHere, Known},
     checks::Level,
     limits::Limits,
-    runner_publish::keys_of_text,
     secret_stores::Zeroizing,
+    signed_doc::keys_of_text,
     stalwart_plan::Secret,
     words::Words,
 };
@@ -389,6 +389,13 @@ pub(crate) struct Job {
     home: PathBuf,
     dir: PathBuf,
     stop: Stop,
+}
+
+impl Job {
+    /// Set when nobody waits for it any more.
+    pub(crate) const fn stop(&self) -> &Stop {
+        &self.stop
+    }
 }
 
 /// What the work came to.

@@ -23,7 +23,7 @@ Everything a runner may do is under Advanced on its card, which says how many se
 - Secrets its runs get: all that `azci.json` names and the machine approved, or only the names you tick. A name without a tick is neither sent to the runner nor given to a job there, and the run says which one was missing.
 - Who may send runs: every machine of the network, or only the ones you tick. A runner refuses the others before it fetches anything, and ends the runs of a machine that you take out.
 
-Save signs the change and sends it to the machines. One that does not answer takes it from the next machine it talks to. "Back to the defaults" sets all of them back. In a terminal, `azci status` says which settings a machine follows.
+Save signs the change and sends it to the machines. One that does not answer takes it from the next machine it talks to. "Back to the defaults" sets every switch back, and Save sends it. In a terminal, `azci status` says which settings a machine follows.
 
 Rename or Remove a secret name on the sub-page Secrets. The secret itself stays in its store. On the sub-page Stores, New secret keeps a value, Show asks for Touch ID or the password of the computer and shows it, Edit replaces it, New value makes a random one, and Delete removes it. [Secrets](/ci/docs/secrets) explains how a job gets one.
 
@@ -34,8 +34,8 @@ Sub-pages: Runners, Runs, Secrets, Agents, Stores.
 Terminal lines shown in the app: `azci install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azci requests`, `azci accept NAME`, `azci refuse NAME`, `azci node ask NAME`, `azci list`. An agent in a terminal: `azci network role MACHINE agent`.
 
 ## Limits
-A setting only narrows: a run needs the settings, `azci.json` and the approval on the machine.
-A machine that is only reached over SSH is not in the network and has no such settings.
+A run needs the settings, `azci.json` and the approval on the machine.
+A machine that is only reached over SSH is not in the network: it has no such settings and gets no secret of this computer.
 A member who only acts sees the switches dim with the line "Only admins and owners of the workspace may change the runners."
 
 ## Works with

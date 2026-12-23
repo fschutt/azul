@@ -30,6 +30,7 @@ use crate::{
     screen::{self, Facts},
     ws_lines::{Line, Place},
     ws_notify::Outgoing,
+    ws_sign_out::{Kind, Left},
 };
 
 /// A machine that a button means: the id is what is sent, the name what a person reads.
@@ -79,8 +80,8 @@ pub(crate) enum MeshAct {
     /// Opens the question before a machine is taken out.
     AskRemove(Named, MachineKind),
     Remove(Named, MachineKind),
-    /// Signs what the machine with this id may do, and hands it out.
-    SaveRules(String, Rules),
+    /// Signs what a machine may do, and hands it out.
+    SaveRules(Box<Draft>),
     /// Makes a member an agent, or an agent a member again.
     SetAgent(String, bool),
     /// Looks for servers on the local network, for the form that adds one.
@@ -138,6 +139,34 @@ pub(crate) struct Job {
     rules: bool,
 }
 
+/// A change of what a machine may do that is not saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Draft {
+    /// The id of the machine.
+    pub(crate) id: String,
+    /// What azci held when the first switch was pressed: a change that somebody else saved since is not written over.
+    pub(crate) was: Rules,
+    pub(crate) rules: Rules,
+}
+
+impl Job {
+    /// What is not done when it does not come to run.
+    pub(crate) const fn left(&self) -> Left {
+        match &self.call {
+            Call::Update { .. } => Left::Update,
+            Call::Look | Call::Check | Call::Find | Call::Accept { .. } | Call::Refuse { .. } | Call::Ask { .. } | Call::Trust { .. } | Call::Remove { .. } => Left::Servers,
+        }
+    }
+
+    /// What it does, as far as a sign-out goes.
+    pub(crate) const fn kind(&self) -> Kind {
+        match &self.call {
+            Call::Look | Call::Check | Call::Find => Kind::Looks,
+            Call::Accept { .. } | Call::Refuse { .. } | Call::Ask { .. } | Call::Update { .. } | Call::Trust { .. } | Call::Remove { .. } => Kind::Changes,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Call {
     Look,
@@ -149,7 +178,7 @@ enum Call {
     Update { machine: Named, host_key: Option<String> },
     Trust { machine: Named, host_key: Option<String> },
     Remove { machine: Named, kind: MachineKind },
-    SaveRules { id: String, name: String, rules: Box<Rules> },
+    SaveRules { name: String, draft: Box<Draft> },
     SetAgent { id: String, name: String, on: bool },
 }
 
@@ -244,8 +273,8 @@ pub(crate) fn run(job: Job) -> Answer {
                 Err(e) => (What::Removed(machine.name), Err(e.words())),
             }
         }
-        Call::SaveRules { id, name, rules: wanted } => {
-            let result = backend.save_rules(&id, &wanted).map(|list| rules = Some(Ok(Some(list)))).map_err(|e| e.words());
+        Call::SaveRules { name, draft } => {
+            let result = backend.save_rules(&draft.id, &draft.was, &draft.rules).map(|list| rules = Some(Ok(Some(list)))).map_err(|e| e.words());
             (What::RulesSaved(name), result)
         }
         Call::SetAgent { id, name, on } => {
@@ -465,11 +494,11 @@ pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg:
                 cmds.push(work(f, "azworkspace-busy-mesh", Call::Remove { machine, kind }));
             }
         }
-        MeshAct::SaveRules(id, rules) => {
+        MeshAct::SaveRules(draft) => {
             if allowed(model, f, &mut cmds) {
-                let name = runner_name(st, &id);
+                let name = runner_name(st, &draft.id);
                 cmds.push(Cmd::Notice(None));
-                cmds.push(work(f, "azworkspace-busy-mesh", Call::SaveRules { id, name, rules: Box::new(rules) }));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::SaveRules { name, draft }));
             }
         }
         MeshAct::SetAgent(id, on) => {

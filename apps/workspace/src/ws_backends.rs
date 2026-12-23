@@ -191,7 +191,7 @@ impl MeshBackend for Unbuilt {
         Err(MeshError::NotBuilt(MESH))
     }
 
-    fn save_rules(&self, _id: &str, _rules: &Rules) -> Result<RunnerList, MeshError> {
+    fn save_rules(&self, _id: &str, _was: &Rules, _rules: &Rules) -> Result<RunnerList, MeshError> {
         Err(MeshError::NotBuilt(MESH))
     }
 

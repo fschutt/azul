@@ -289,8 +289,7 @@ fn admin_knows(ws: &Workspace) -> Vec<Work> {
     let providers: BTreeSet<&str> = ws.domains.iter().filter_map(|d| d.provider.as_deref()).filter(|p| !p.is_empty()).collect();
     out.extend(providers.into_iter().map(|name| Work::Hand(Hand::Provider { name: name.to_string() })));
     out.extend(ws.databases.list.iter().map(|d| Work::Hand(Hand::Database { name: d.name.clone() })));
-    let is_seen = |id: &String| ws.runners.settings.iter().any(|setting| setting.secrets.contains(id));
-    out.extend(ws.runners.secrets.iter().filter(|secret| is_seen(&secret.id)).map(|secret| Work::Hand(Hand::RunnerSecret { name: secret.name.clone() })));
+    out.extend(ws.runners.secrets.iter().map(|secret| Work::Hand(Hand::RunnerSecret { name: secret.name.clone() })));
     out
 }
 

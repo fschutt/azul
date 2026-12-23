@@ -115,6 +115,17 @@ pub struct Prepared {
     engine_sha: String,
     /// The SHA-256 of each package, in the order of `files.tools`.
     tools: Vec<String>,
+    /// The share of the memory for the apps that a person chose now; the server keeps the one it has when this is `None`.
+    memory: Option<u64>,
+}
+
+impl Prepared {
+    /// The same files, with a share of the memory for the apps in percent.
+    #[must_use]
+    pub fn with_memory(mut self, percent: Option<u64>) -> Prepared {
+        self.memory = percent;
+        self
+    }
 }
 
 /// Looks for the files for the server described by `facts` and reads them once, before anything is copied to the server.
@@ -138,7 +149,7 @@ pub fn read(files: Files, arch: &str) -> Result<Prepared, Failure> {
     for file in &files.tools {
         tools.push(digest_of(file, None)?);
     }
-    Ok(Prepared { files, azrun_sha, engine_sha, tools })
+    Ok(Prepared { files, azrun_sha, engine_sha, tools, memory: None })
 }
 
 /// A line of a log of the server as one line of plain text: the control characters (a terminal escape in the journal) are taken out, and
@@ -150,7 +161,7 @@ fn plain_line(line: &str) -> String {
 /// The script that does the install on the server. `stage` holds `azrun`, `wasmer` and `tool-1`, `tool-2`, ... (the packages, in the order of
 /// `tools`, the SHA-256 of each as hexadecimal digits).
 #[must_use]
-pub fn runner_script(stage: &str, azrun_sha: &str, engine_sha: &str, tools: &[String], instance: &Instance, names: &Names) -> String {
+pub fn runner_script(stage: &str, azrun_sha: &str, engine_sha: &str, tools: &[String], memory: Option<u64>, instance: &Instance, names: &Names) -> String {
     let (user, service, home, socket) = (names.user(), names.service(), names.home(), names.socket());
     let proxy_service = instance.service();
     let instance_flag = instance.instance_flag();
@@ -162,6 +173,8 @@ pub fn runner_script(stage: &str, azrun_sha: &str, engine_sha: &str, tools: &[St
             list = tools.join(" ")
         )
     };
+    // Only root writes this file. The unit is made from it now and at each update.
+    let share = memory.map_or_else(String::new, |percent| format!("printf '%s\\n' {percent} > \"$STAGE/share\"\n$SUDO install -m 0644 \"$STAGE/share\" {}\n", names.share_file()));
     format!(
         r#"set -eu
 {privilege}STAGE={stage}
@@ -201,7 +214,7 @@ if ! $SUDO cmp -s "$STAGE/wasmer" "$ENGINE" 2>/dev/null; then
   RESTART=1
   CHANGED=1
 fi
-{tools_block}$SUDO "$BIN" print-unit{instance_flag} --engine "$ENGINE" > "$STAGE/unit"
+{tools_block}{share}$SUDO "$BIN" print-unit{instance_flag} --engine "$ENGINE" > "$STAGE/unit"
 RELOAD=0
 if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
   $SUDO install -m 0644 "$STAGE/unit" "$UNIT"
@@ -306,7 +319,7 @@ pub fn add(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: 
 /// or has no socket at the end (its log is part of the sentence).
 pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event)) -> Result<(), Failure> {
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
-    let Prepared { files, azrun_sha, engine_sha, tools } = prepared;
+    let Prepared { files, azrun_sha, engine_sha, tools, memory } = prepared;
     let stage = format!("/tmp/azlin-stage.azrun-{}", hex_token(rng, 8)?);
     // The runner is a service of the system, whatever the proxy is.
     parse_probe(&remote.run_ok(&probe_script(&stage, &Instance::default()), SCRIPT_SECONDS, "asking the server for a private folder")?, Mode::System)?;
@@ -317,7 +330,7 @@ pub fn run(remote: &Remote, instance: &Instance, prepared: &Prepared, rng: &mut 
         remote.copy(file, &format!("{stage}/tool-{}", at + 1))?;
     }
     on(&Event::Note(format!("the app runner: installing the service {}, its user and the group of the proxy", names.service())));
-    let done = remote.run_ok(&runner_script(&stage, azrun_sha, engine_sha, tools, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
+    let done = remote.run_ok(&runner_script(&stage, azrun_sha, engine_sha, tools, *memory, instance, &names), SCRIPT_SECONDS, "installing the app runner")?;
     let value = |name: &str| pick(&done, name).unwrap_or_default();
     if value("RUNNER") != "active" || value("SOCKET") != "present" || value("PROXY") != "active" {
         let log: Vec<String> = done.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).map(plain_line).collect();

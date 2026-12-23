@@ -145,10 +145,7 @@ pub(crate) fn ended(ws: &mut Ws, seq: u64, deletion: Deletion, next: &mut Next) 
             let server = server_of(ws, &intent).map(|server| server.id.clone());
             let names = server.as_ref().and_then(|id| ws.workspace.on_server(id).names_words());
             if let Some(id) = server {
-                // the work that follows is counted by the one that handles the answer
-                let running = ws.running;
                 let out: Vec<Effect> = crate::ws_actions::reduce(ws, Act::RemoveServer(id));
-                ws.running = running;
                 let follow = next_of(out);
                 next.save |= follow.save;
                 next.jobs.extend(follow.jobs);
