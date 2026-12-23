@@ -4,6 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use azlin_sdt::framework::Framework;
 use azproxy::{
     home::{Home, ProxyRecord},
     outcome::{Answer, Cause, Left, Net, Reason, Sent},
@@ -19,7 +20,7 @@ use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
-    pages_net::{DeployPlan, DeploySource, PageTrouble, SitePlan, Smaller},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, OutputFolder, PageTrouble, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -28,7 +29,7 @@ use azproxy::firstrun::Do;
 use azworkspace_core::new_site::{DomainLook, OrderEnd, OrderWait};
 
 use super::{approve_with, delivery_of, domain_look, link_of, order_end, place_of, same_parts, sites_of_listing, smaller_of, took_it, with_certificate, AzproxyPages, Place, ServerAt};
-use crate::ws_connect_real::{AzproxyConnect, Ran, LATER};
+use crate::ws_connect_real::{notes_of, AzproxyConnect, Ran, LATER};
 
 /// A port on this computer that nothing listens on: an ssh to it is refused at once.
 const CLOSED_PORT: u16 = 9;
@@ -71,7 +72,7 @@ fn sync(name: &str, members: &[&str]) -> NetworkSync {
 }
 
 fn ran(status: i32, rows: &[(&str, Answer<()>)]) -> Ran {
-    Ran { status, rows: rows.iter().map(|(name, answer)| ((*name).to_string(), answer.clone())).collect(), out: Zeroizing::new(Vec::new()), why: "what azproxy said".to_string() }
+    Ran { status, rows: rows.iter().map(|(name, answer)| ((*name).to_string(), answer.clone())).collect(), out: Zeroizing::new(Vec::new()), why: "what azproxy said".to_string(), notes: Vec::new() }
 }
 
 fn silent(sent: Sent) -> Answer<()> {
@@ -118,6 +119,74 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
         other => panic!("{other:?}"),
     }
     assert_eq!(keyring.names(), before, "no other key in the keyring");
+}
+
+#[test]
+fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_asked_for() {
+    let (dir, _home, keyring, pages) = bench("pages-real-look", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let sites = dir.path().join("sites");
+    let blog = sites.join("blog");
+    std::fs::create_dir_all(blog.join("content")).unwrap();
+    std::fs::write(blog.join("hugo.toml"), "title = 'Blog'\n").unwrap();
+    let path = blog.display().to_string();
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo".to_string(), output: OutputFolder::Named("public".to_string()), pages: SitePages::NotMade }]));
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "blog.example.org".to_string() }, version: 1, staged: false, smaller: None };
+    let before = keyring.counts();
+    match pages.deploy(&plan, &DeploySource::Project { folder: path.clone(), framework: Framework::Hugo, output: OutputFolder::Named("public".to_string()) }) {
+        Err(PagesError::Refused(words)) => assert_eq!(words.key, "azworkspace-pages-deploy-not-built"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(keyring.counts(), before);
+    std::fs::write(blog.join("azproxy.json"), "{}").unwrap();
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::HasSiteFile { workflow: None });
+    assert_eq!(pages.look_folder(&sites.display().to_string()).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo in blog".to_string(), output: OutputFolder::Named("blog/public".to_string()), pages: SitePages::NotMade }]));
+    for path in ["/nowhere/at/all", "/", &dir.path().display().to_string()] {
+        assert!(matches!(pages.look_folder(path), Err(PagesError::Failed(_))), "{path}: not there, or the home of the person lies in it");
+    }
+}
+
+#[test]
+fn the_sentences_beside_an_answer_are_kept_and_what_is_too_much_is_counted() {
+    assert_eq!(notes_of("azproxy: one\nwrote x\nazproxy: two\n"), ["one", "two"]);
+    let many = "azproxy: x\n".repeat(53);
+    let notes = notes_of(&many);
+    assert_eq!((notes.len(), notes[50].as_str()), (51, "3 more lines"));
+}
+
+#[test]
+fn the_workflow_of_a_project_is_written_into_its_repository_and_a_reason_has_its_words() {
+    let (dir, _home, _keyring, pages) = bench("pages-real-workflow", &["web1"]);
+    let docs = dir.path().join("sites/docs");
+    std::fs::create_dir_all(docs.join("docs")).unwrap();
+    std::fs::write(docs.join("mkdocs.yml"), "site_name: Docs\n").unwrap();
+    let plan = |framework: Framework, output: &str| WorkflowPlan { folder: docs.display().to_string(), host: "docs.example.org".to_string(), framework: Some(framework), output: OutputFolder::Named(output.to_string()) };
+    let refused = |plan: &WorkflowPlan| match pages.write_workflow(plan) {
+        Err(PagesError::Refused(words)) => words.key,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused(&plan(Framework::MkDocs, "site")), "azworkspace-pages-workflow-no-repository");
+    std::fs::create_dir_all(docs.join(".git")).unwrap();
+    std::fs::write(docs.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(refused(&plan(Framework::Hugo, "public")), "azworkspace-pages-workflow-no-program");
+    std::fs::write(docs.join("docs/_redirects"), "/shop /pay 302 Country=de\n").unwrap();
+    let WorkflowFile { path, notes } = pages.write_workflow(&plan(Framework::MkDocs, "site")).unwrap();
+    assert!(notes.iter().any(|note| note.starts_with("_redirects line 1 (/shop) is not used")), "{notes:?}");
+    assert!(path.ends_with(".github/workflows/pages.yml") && std::path::Path::new(&path).is_file(), "{path}");
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: None }, "it has one");
+    assert_eq!(refused(&plan(Framework::MkDocs, "site")), "azworkspace-pages-workflow-there");
+    // one that was removed is written again, and azproxy finds the framework by itself
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(pages.look_folder(&docs.display().to_string()).unwrap(), FolderLook::HasSiteFile { workflow: Some(Framework::MkDocs) });
+    let again = WorkflowPlan { framework: None, output: OutputFolder::NotSaid, ..plan(Framework::MkDocs, "site") };
+    assert_eq!(pages.write_workflow(&again).unwrap().path, path);
+    // what azproxy says of the files is there also when no workflow comes of it
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir_all(docs.join("site")).unwrap();
+    std::fs::write(docs.join("site/_redirects"), "/a /b\n").unwrap();
+    let other = WorkflowPlan { host: "other.example.org".to_string(), ..again };
+    let failed = pages.write_workflow(&other).unwrap_err();
+    assert!(failed.log_text().is_some_and(|text| text.contains("other.example.org")) && failed.notes().iter().any(|note| note.contains("site/_redirects")), "{failed:?}");
 }
 
 #[test]
@@ -300,7 +369,7 @@ fn the_file_goes_only_to_servers_that_took_the_approval() {
 
 #[test]
 fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
-    let ran = |status: i32, out: &str, why: &str| Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string() };
+    let ran = |status: i32, out: &str, why: &str| Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string(), notes: Vec::new() };
     let said = |stage: &str, said: &str| {
         let out = format!("vps1: took it\n{}\n", serde_json::json!({ "site": "shop.example.org", "do": "setup", "setup": stage, "said": said }));
         order_end(&ran(1, &out, "exit 1"), "shop.example.org", Do::Setup)

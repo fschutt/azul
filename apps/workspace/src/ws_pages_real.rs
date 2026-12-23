@@ -13,8 +13,14 @@ use std::{collections::BTreeSet, net::IpAddr, path::Path};
 
 use azproxy::{
     outcome::{Answer, Cause, Left, Sent},
+    package::{
+        project::{self, Look, Wanted},
+        recognise::{Output, Project, Recognised},
+        workflow::{self, NoWorkflow},
+    },
     service_state::{ServiceState, Services, Word},
 };
+use azlin_sdt::workflow::Cannot;
 use azworkspace_core::{
     connect::OWN_PAIR,
     networks::{NetworkKind, NetworkSync},
@@ -23,7 +29,7 @@ use azworkspace_core::{
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePlan, Smaller},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
@@ -34,7 +40,24 @@ use azproxy::{
 };
 use serde_json::Value;
 
-use crate::ws_connect_real::{said_of, AzproxyConnect, Ran, LATER};
+use crate::ws_connect_real::{notes_of, said_of, AzproxyConnect, Ran, LATER};
+
+/// The words for a project that gets no workflow.
+fn no_workflow(why: &Cannot) -> PagesError {
+    let words = match why {
+        Cannot::NoTool { program, .. } | Cannot::NoInstaller(program) => Words::new("azworkspace-pages-workflow-no-program").arg("program", *program),
+        Cannot::NoCommand(framework) => Words::new("azworkspace-pages-workflow-no-command").arg("name", framework.name()),
+        Cannot::NoList { file, .. } => Words::new("azworkspace-pages-workflow-no-list").arg("file", *file),
+        Cannot::SeveralLocks(files) => Words::new("azworkspace-pages-workflow-locks").arg("files", files.join(", ")),
+        Cannot::NoRepository => Words::new("azworkspace-pages-workflow-no-repository"),
+        Cannot::NoBranch => Words::new("azworkspace-pages-workflow-no-branch"),
+        Cannot::BranchNotRead => Words::new("azworkspace-pages-workflow-branch-not-read"),
+        Cannot::Name(name) => Words::new("azworkspace-pages-workflow-name").arg("name", name),
+        Cannot::IsThere(path) => Words::new("azworkspace-pages-workflow-there").arg("file", path.display().to_string()),
+        Cannot::Disk { .. } => return PagesError::Failed(why.text()),
+    };
+    PagesError::Refused(words)
+}
 
 /// The most networks that are read.
 const MAX_NETWORKS: usize = 64;
@@ -594,7 +617,7 @@ impl PagesBackend for AzproxyPages {
         let late = azproxy::proxylist::undelivered(&home, &sync.name);
         let (mut missed, done): (Vec<String>, Vec<String>) = known.into_iter().partition(|name| late.contains(name));
         missed.extend(unknown);
-        Ok(Delivery { done, missed, unsure: Vec::new() })
+        Ok(Delivery { done, missed, ..Delivery::default() })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
@@ -611,12 +634,68 @@ impl PagesBackend for AzproxyPages {
         self.of_the_list(network, sites_of_listing)
     }
 
+    fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
+        let site = |project: &Project| FolderSite {
+            framework: project.framework,
+            name: project.text(),
+            output: match &project.output {
+                Output::Built(folder) | Output::Usual(folder) => OutputFolder::Named(folder.clone()),
+                Output::Unsaid => OutputFolder::NotSaid,
+            },
+            pages: match &project.output {
+                Output::Built(_) => SitePages::Made,
+                Output::Usual(_) | Output::Unsaid => SitePages::NotMade,
+            },
+        };
+        // the form looks while a path is typed: `/Users/ada` stands there before `/Users/ada/site` does
+        if self.azproxy.holds_the_home(Path::new(folder)) {
+            return Err(PagesError::Failed(format!("{folder}: not the folder of a site")));
+        }
+        match project::look(Path::new(folder)) {
+            Ok(Look::HasSiteFile) => Ok(FolderLook::HasSiteFile { workflow: workflow::offered(Path::new(folder), &azproxy::limits::Limits::default().sdt) }),
+            Ok(Look::Php(name)) => Ok(FolderLook::Php(name)),
+            Ok(Look::Web(Recognised::Known(found))) => Ok(FolderLook::Sites(vec![site(&found)])),
+            Ok(Look::Web(Recognised::Several(found))) => Ok(FolderLook::Sites(found.iter().map(site).collect())),
+            Ok(Look::Web(Recognised::None(_))) => Ok(FolderLook::NoneKnown),
+            Err(failure) => Err(PagesError::Failed(failure.message)),
+        }
+    }
+
+    fn write_workflow(&self, plan: &WorkflowPlan) -> Result<WorkflowFile, PagesError> {
+        let folder = Path::new(&plan.folder);
+        if self.azproxy.holds_the_home(folder) {
+            return Err(PagesError::Failed(format!("{}: not the folder of a site", plan.folder)));
+        }
+        let output = match &plan.output {
+            OutputFolder::Named(output) => Some(output.clone()),
+            OutputFolder::NotSaid => None,
+        };
+        let wanted = Wanted { verb: "workflow write", host: Some(&plan.host), framework: plan.framework, output };
+        let mut said = Vec::new();
+        let written = workflow::write(folder, &wanted, &azproxy::limits::Limits::default().sdt, &mut azlin_sdt::rng::OsRng, &mut said);
+        // the azproxy.json can be written and the workflow not: what it does not take over is said once, now
+        let notes = notes_of(&String::from_utf8_lossy(&said));
+        match written {
+            Ok(written) => Ok(WorkflowFile { path: written.path.display().to_string(), notes }),
+            Err(NoWorkflow::Cannot(why)) => Err(no_workflow(&why).with_notes(notes)),
+            Err(NoWorkflow::Refused(failure)) => Err(PagesError::Failed(failure.message).with_notes(notes)),
+        }
+    }
+
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let keychain = match source {
-            DeploySource::Folder(_) => self.keychain_with_key()?,
+            DeploySource::Project { folder, framework, output: OutputFolder::Named(output) } if !project::is_finished(Path::new(folder), output, *framework) => {
+                return Err(PagesError::Refused(Words::new("azworkspace-pages-deploy-not-built").arg("folder", output)));
+            }
+            DeploySource::Folder(_) | DeploySource::Project { .. } => self.keychain_with_key()?,
             DeploySource::Sdt(_) => self.keychain()?,
         };
-        self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, _)| delivery)
+        let members = self.members(&plan.site.network)?;
+        let ran = self.azproxy.run(keychain, &plan.args(source), None);
+        match delivery_of(&ran, &members) {
+            Ok(delivery) => Ok(Delivery { notes: ran.notes, ..delivery }),
+            Err(why) => Err(why.with_notes(ran.notes)),
+        }
     }
 
     fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {

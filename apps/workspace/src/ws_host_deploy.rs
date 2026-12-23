@@ -6,7 +6,7 @@ use azul::prelude::*;
 
 use crate::{
     ws::{Sheet, Ws},
-    ws_actions::{work, Effect},
+    ws_actions::{work, work_quietly, Effect},
     ws_deploy::{self, Answer, DeployAct, DeploySheet, Out},
     ws_deploy_ui,
     ws_host::{carry, facts, next_of, Pre},
@@ -25,6 +25,7 @@ pub(crate) fn closed(ws: &mut Ws) {
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { busy, job } => work(ws, busy, WsJob::Pages(Box::new(job)), out),
+        Out::Quietly(job) => work_quietly(ws, WsJob::Pages(Box::new(job)), out),
         Out::Page(id) => ws.sheet = Sheet::Pages(PageSheet::Page { id }),
     }
 }
@@ -34,8 +35,15 @@ pub(crate) fn sync_job(ws: &Ws, network: &str) -> Option<WsJob> {
     ws_deploy::sync_job(&ws.workspace, &ws.services.backends, network).map(|job| WsJob::Pages(Box::new(job)))
 }
 
-/// The look that runs by itself, once a minute while the window runs.
+/// The looks that run by themselves: at the folder in the form as soon as it stands there, at the machines once a minute.
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<DeployAct> {
+    let sheet = match &ws.sheet {
+        Sheet::Deploy(sheet) => Some(sheet),
+        _ => None,
+    };
+    if let Some(look) = ws_deploy::folder_due(&ws.deploy_ui, sheet) {
+        return Some(look);
+    }
     let mut pre = Pre::of(ws);
     pre.now = now;
     let f = facts!(ws, pre, ws.view() == View::Pages);

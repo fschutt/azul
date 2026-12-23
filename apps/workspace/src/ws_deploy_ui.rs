@@ -14,11 +14,12 @@ use azul_appkit::{
     qr::QrCode,
     ui::qr_dom,
 };
+use azlin_sdt::framework::{Framework, ROWS};
 use azworkspace_core::{
     admin_model::Workspace,
     checks::Level,
     pages::{Page, PageMode, PageRow},
-    pages_net::{ProxyReport, Smaller, ROLLOUT_STEPS},
+    pages_net::{FolderLook, ProxyReport, Smaller, ROLLOUT_STEPS},
 };
 
 use crate::{
@@ -26,7 +27,7 @@ use crate::{
     ws::Field,
     ws_actions::{Act, PathKind},
     ws_cli,
-    ws_deploy::{commands, default_version, why_not, why_not_roll_back, DeployAct, DeployField, DeploySheet, DeployUi, SourceKind, MINUTE_CHOICES},
+    ws_deploy::{commands, default_version, why_not, why_not_roll_back, DeployAct, DeployField, DeploySheet, DeployUi, Made, SourceKind, MINUTE_CHOICES},
     ws_domains::ago,
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
@@ -224,24 +225,55 @@ fn deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: 
     rows.extend(said_words(f.notice));
     let pick = if st.source == SourceKind::Folder { PathKind::Folder } else { PathKind::File };
     rows.push(path_field(app, key(DeployField::Path), &st.drafts.path, label, ph, "workspace-deploy-path", pick));
+    rows.extend(made_by(st, app));
     if found.versions.is_empty() {
         rows.push(muted(&t("azworkspace-pages-deploy-first")).with_id("workspace-deploy-first"));
     } else {
         rows.push(switch(app, "workspace-deploy-staged", &t("azworkspace-pages-deploy-staged"), ui.staged, act(DeployAct::Staged(!ui.staged)), true));
         rows.push(muted(&t(if ui.staged { "azworkspace-pages-deploy-staged-note" } else { "azworkspace-pages-deploy-live-note" })));
     }
-    if st.source == SourceKind::Folder {
-        rows.extend(advanced(st, app));
+    // what is made smaller stands in the azproxy.json of the folder
+    match (st.source, st.look()) {
+        (SourceKind::Folder, None | Some(FolderLook::HasSiteFile { .. })) => rows.extend(advanced(st, app)),
+        (SourceKind::Folder, Some(FolderLook::Php(_) | FolderLook::Sites(_) | FolderLook::NoneKnown)) | (SourceKind::Sdt, _) => {}
     }
     rows.extend(command_lines(st, model, f, app, sheet));
-    rows.push(foot(app, page, vec![primary(app, "azworkspace-pages-deploy-go", "workspace-deploy-go", act(DeployAct::Deploy))]));
+    let mut buttons = Vec::new();
+    if st.can_have_a_workflow() {
+        buttons.push(button(app, "azworkspace-pages-workflow-write", "workspace-deploy-workflow", act(DeployAct::Workflow)));
+    }
+    buttons.push(primary(app, "azworkspace-pages-deploy-go", "workspace-deploy-go", act(DeployAct::Deploy)));
+    rows.push(foot(app, page, buttons));
+    rows
+}
+
+/// What makes the pages of the folder, and where they lie in it. A folder that has its `azproxy.json` says both there.
+fn made_by(st: &DeployUi, app: &RefAny) -> Vec<Dom> {
+    let sites = match st.look() {
+        None | Some(FolderLook::HasSiteFile { .. }) => return Vec::new(),
+        Some(FolderLook::Php(name)) => return vec![heading(&t("azworkspace-pages-deploy-framework")), plain(name).with_id("workspace-deploy-php")],
+        Some(FolderLook::Sites(sites)) => sites.as_slice(),
+        Some(FolderLook::NoneKnown) => &[],
+    };
+    let chosen = st.chosen_site();
+    let mut chips: Vec<Dom> = sites.iter().enumerate().map(|(at, site)| chip(app, &site.name, &format!("workspace-deploy-site-{at}"), act(DeployAct::Made(Made::Site(at))), chosen == Some(at))).collect();
+    let by = |framework: Framework| chip(app, framework.name(), &format!("workspace-deploy-framework-{}", framework.id()), act(DeployAct::Made(Made::By(framework))), st.made == Made::By(framework));
+    if st.all_frameworks || sites.is_empty() {
+        chips.extend(ROWS.iter().map(|row| row.framework).filter(|framework| framework.template().is_some()).map(by));
+    } else {
+        chips.push(button(app, "azworkspace-pages-deploy-framework-all", "workspace-deploy-framework-all", act(DeployAct::AllFrameworks)));
+    }
+    let mut rows = vec![heading(&t("azworkspace-pages-deploy-framework")), pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips)];
+    if st.framework().is_some() {
+        rows.push(field(app, key(DeployField::Output), &st.drafts.output, "azworkspace-pages-deploy-output", "azworkspace-pages-deploy-output-ph", "workspace-deploy-output", "gap: 3px;"));
+    }
     rows
 }
 
 /// What is made smaller: behind "Advanced" until the folder was read.
 fn advanced(st: &DeployUi, app: &RefAny) -> Vec<Dom> {
     let Some(on) = st.advanced.of(st.drafts.path.trim()) else {
-        return vec![button(app, &t("azworkspace-pages-advanced"), "workspace-deploy-advanced", act(DeployAct::Advanced))];
+        return vec![button(app, "azworkspace-pages-advanced", "workspace-deploy-advanced", act(DeployAct::Advanced))];
     };
     let mut rows = vec![heading(&t("azworkspace-pages-smaller"))];
     rows.extend(Smaller::ALL.iter().map(|part| {

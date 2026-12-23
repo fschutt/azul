@@ -24,7 +24,8 @@ use crate::ws_requests_work::{end_senders, hold_signing, note_live, senders, Liv
 fn off(error: &PagesError) -> Off {
     match error {
         PagesError::Unreachable | PagesError::Failed(_) => Off::unreachable(error.words()),
-        PagesError::Refused(_) | PagesError::NotBuilt(_) => Off::refused(error.words()),
+        // azproxy says nothing beside a call for the access
+        PagesError::Refused(_) | PagesError::NotBuilt(_) | PagesError::Beside { .. } => Off::refused(error.words()),
     }
 }
 
