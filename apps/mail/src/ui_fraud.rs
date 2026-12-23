@@ -4,6 +4,8 @@
 //! only, one at a time, below the one about the mail's domain ([`crate::ui_vouch`]), which goes first. A link of a mail opens
 //! in the browser at a click; it asks before only when it shows another address than it goes to, or when the mail is
 //! suspicious. Every link says where it goes: its tooltip, and at a long press on a phone the question itself.
+//!
+//! What was not compared is said at the mail too ([`NotChecked`]): a mail without a warning looks honest.
 
 use azul::{
     callbacks::ButtonOnClickCallbackType,
@@ -19,10 +21,10 @@ use std::sync::Arc;
 use crate::{
     account::Account,
     folders::Role,
-    fraud_run::{self, Answer, Answers, Marks},
-    kept::{self, Kept, Unusable},
+    fraud_run::{self, Answer, Answers, Looked, Marks, NotLooked, NotRun, Pass},
     ids,
-    phish::{self, html, iban::Memory, FileSign, Look, Question, Shown, Surroundings, Warning},
+    kept::{self, Kept, Unusable},
+    phish::{self, html, iban::Memory, FileSign, Look, Note, Question, Shown, Sign, Surroundings, Warning},
     ui_ask::Ask,
     ui_main::{action_ref, on_action, Action},
     with_app, MailApp, OpenMessage,
@@ -42,6 +44,76 @@ pub(crate) struct Eyes {
     marks: Marks,
     /// What the model on this computer said ([`crate::ai_run::suspects`]).
     suspects: std::collections::BTreeSet<String>,
+    /// The files of the look that cannot be used.
+    unusable: Vec<Unusable>,
+}
+
+/// What was not compared about the open mail, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotChecked {
+    /// A file of the look cannot be used: warnings are missing at every mail.
+    File(Unusable),
+    /// The bank account: no Send/Receive came to this mail yet.
+    NotYet,
+    /// The bank account: the last pass over the mail did not run.
+    NotRun(NotRun),
+    /// The bank account: it stands in the encrypted part, which no pass reads.
+    Encrypted,
+    /// A bank account that the window shows and the pass did not find in the mail.
+    OneOfThem,
+    /// The bank account: there is no one sender whose accounts it could be compared with.
+    NoSender,
+    /// The bank account: no pass reads this folder.
+    OtherFolder,
+    /// Some of the text, or all of it.
+    TextNotRead,
+}
+
+/// Whether the window shows a part of the open mail that came encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inside {
+    Nothing,
+    AnOpenedPart,
+}
+
+/// What stays unknown of a mail that was looked at. `None` as its look: it is the person's own.
+pub(crate) fn unchecked(s: &mut MailApp, folder: &str, uid: u32, bytes: &[u8], inside: Inside, look: Option<&Look>) -> Vec<NotChecked> {
+    let Some(look) = look else { return Vec::new() };
+    let account = s.current_account().map(|account| account.id.clone());
+    let store = s.message_store(folder);
+    let eyes = eyes(s);
+    let mut open: Vec<NotChecked> = eyes.unusable.iter().cloned().map(NotChecked::File).collect();
+    if look.signs.contains(&Sign::Unreadable) || look.extent == html::Extent::Part {
+        open.push(NotChecked::TextNotRead);
+    }
+    // the sentence about the file says it already
+    let has_no_pass = eyes.unusable.iter().any(|why| fraud_run::FILES.contains(&why.file()));
+    let looked = store.map_or(Looked::NotYet, |store| eyes.marks.looked(&store, folder, uid));
+    let is_marked = eyes.marks.new_accounts.contains(&look.mail) || eyes.marks.beside.contains(&look.mail);
+    let Some(account) = account.filter(|_| !has_no_pass && !is_marked && !look.named.is_empty()) else { return open };
+    if look.sender.is_empty() {
+        open.push(NotChecked::NoSender);
+        return open;
+    }
+    match looked {
+        Looked::Yes => {
+            let compared = phish::bank_of(bytes).named;
+            let compared = [&compared.shown, &compared.hidden, &compared.quoted];
+            let shown = [&look.named.shown, &look.named.hidden, &look.named.quoted];
+            if shown.into_iter().flatten().any(|number| !compared.iter().any(|numbers| numbers.contains(number))) {
+                open.push(match inside {
+                    Inside::AnOpenedPart => NotChecked::Encrypted,
+                    Inside::Nothing => NotChecked::OneOfThem,
+                });
+            }
+        }
+        Looked::OtherFolder => open.push(NotChecked::OtherFolder),
+        Looked::NotYet | Looked::LeftOut(NotLooked::NotHere | NotLooked::TooMany | NotLooked::History | NotLooked::NewFolder) => open.push(match s.bank_pass.get(&account) {
+            Some(Pass::NotRun(why)) => NotChecked::NotRun(why.clone()),
+            Some(Pass::Done(_)) | None => NotChecked::NotYet,
+        }),
+    }
+    open
 }
 
 /// The look at an opened mail and at what is shown of it. `None` for what the person writes or sent themself: nobody forged it.
@@ -55,6 +127,8 @@ pub(crate) fn look(s: &mut MailApp, folder: &str, bytes: &[u8], shown: Shown<'_>
     look.add_model(eyes.suspects.contains(&mail));
     if eyes.marks.new_accounts.contains(&mail) && !eyes.answers.right.contains(&mail) {
         look.add_new_account();
+    } else if eyes.marks.beside.contains(&mail) && !eyes.answers.right.contains(&mail) {
+        look.add_account_beside();
     }
     look.mail = mail;
     Some(look)
@@ -66,20 +140,17 @@ fn eyes(s: &mut MailApp) -> &Eyes {
     let account = s.current_account().cloned();
     let id = account.as_ref().map(|a| a.id.clone()).unwrap_or_default();
     if s.eyes.as_ref().is_none_or(|eyes| eyes.account_id != id) {
-        let (eyes, unusable) = open_eyes(s, account.as_ref(), id);
-        s.eyes = Some(eyes);
-        for why in &unusable {
+        let eyes = open_eyes(s, account.as_ref(), id);
+        for why in &eyes.unusable {
             eprintln!("[azmail] {why}");
         }
-        if let Some(why) = unusable.first() {
-            s.notice = without(why);
-        }
+        s.eyes = Some(eyes);
     }
-    s.eyes.get_or_insert_with(|| Eyes { account_id: String::new(), around: Arc::default(), answers: Answers::default(), marks: Marks::default(), suspects: Default::default() })
+    s.eyes.get_or_insert_with(|| Eyes { account_id: String::new(), around: Arc::default(), answers: Answers::default(), marks: Marks::default(), suspects: Default::default(), unusable: Vec::new() })
 }
 
 /// The files of the look that cannot be used are said: a look without them warns of less, or of what was answered.
-fn open_eyes(s: &MailApp, account: Option<&Account>, account_id: String) -> (Eyes, Vec<Unusable>) {
+fn open_eyes(s: &MailApp, account: Option<&Account>, account_id: String) -> Eyes {
     let mut unusable = Vec::new();
     let answers = or_none(Answers::read(&s.root, &account_id), &mut unusable);
     let marks = or_none(Marks::read(&s.root, &account_id), &mut unusable);
@@ -94,7 +165,7 @@ fn open_eyes(s: &MailApp, account: Option<&Account>, account_id: String) -> (Eye
         (Some(_), Some(store)) => fraud_run::surroundings(&store, &own, &contacts(s), &answers),
         _ => Surroundings::new(),
     };
-    (Eyes { marks, suspects, account_id, around: Arc::new(around), answers }, unusable)
+    Eyes { marks, suspects, account_id, around: Arc::new(around), answers, unusable }
 }
 
 /// What a file holds; nothing for this look when it cannot be used. It is only read here, so it stays as it is.
@@ -113,6 +184,61 @@ fn without(why: &Unusable) -> String {
     match why {
         Unusable::CannotBeRead { file, .. } => t_args("azmail-fraud-file-unreadable", &[("file", Arg::from(*file))]),
         Unusable::Newer { file, .. } => t_args("azmail-fraud-file-newer", &[("file", Arg::from(*file))]),
+    }
+}
+
+/// The sentence about what was not compared.
+fn not_checked(why: &NotChecked) -> String {
+    match why {
+        NotChecked::File(why) => without(why),
+        NotChecked::NotYet => t("azmail-fraud-account-not-yet"),
+        NotChecked::NotRun(NotRun::KeyringClosed(why)) => t_args("azmail-fraud-account-keyring", &[("why", Arg::from(why.as_str()))]),
+        NotChecked::NotRun(NotRun::KeyLost) => t("azmail-fraud-account-key-lost"),
+        NotChecked::NotRun(NotRun::Failed(why)) => t_args("azmail-fraud-account-failed", &[("why", Arg::from(why.as_str()))]),
+        NotChecked::Encrypted => t("azmail-fraud-account-encrypted"),
+        NotChecked::OneOfThem => t("azmail-fraud-account-one"),
+        NotChecked::NoSender => t("azmail-fraud-account-no-sender"),
+        NotChecked::OtherFolder => t("azmail-fraud-account-other-folder"),
+        NotChecked::TextNotRead => t("azmail-fraud-text-not-read"),
+    }
+}
+
+/// Whether a new list of the known accounts ends it: the old one is of no use to anybody.
+fn ends_with_a_new_list(why: &NotChecked) -> bool {
+    match why {
+        NotChecked::File(why) => fraud_run::FILES.contains(&why.file()) && fraud_run::is_broken(why),
+        NotChecked::NotRun(NotRun::KeyLost) => true,
+        NotChecked::NotRun(NotRun::KeyringClosed(_) | NotRun::Failed(_)) => false,
+        NotChecked::NotYet | NotChecked::Encrypted | NotChecked::OneOfThem | NotChecked::NoSender | NotChecked::OtherFolder | NotChecked::TextNotRead => false,
+    }
+}
+
+/// The bar that says what was not compared about the open mail. It stands beside a warning, never instead of one.
+pub(crate) fn unchecked_bar(open: &OpenMessage, app: &RefAny) -> Option<Dom> {
+    if open.unchecked.is_empty() {
+        return None;
+    }
+    let text: Vec<String> = open.unchecked.iter().map(not_checked).collect();
+    let mut bar = InfoBar::create(text.join(" ")).with_kind(AlertKind::Warning).with_icon("warning");
+    if open.unchecked.iter().any(ends_with_a_new_list) {
+        bar = bar.with_action(label("azmail-fraud-new-list")).with_on_action(action_ref(app, Action::FraudNewList), on_action as ButtonOnClickCallbackType);
+    }
+    Some(bar.dom().with_id(ids::UNCHECKED_BAR))
+}
+
+/// The bar about what is no warning and still to be known.
+pub(crate) fn note_bar(open: &OpenMessage, app: &RefAny) -> Option<Dom> {
+    match open.look.as_ref()?.note {
+        Note::None => None,
+        Note::AccountBeside => Some(
+            InfoBar::create(t("azmail-fraud-account-beside"))
+                .with_kind(AlertKind::Info)
+                .with_icon("info")
+                .with_action(label("azmail-fraud-account-right"))
+                .with_on_action(action_ref(app, Action::FraudAccountRight), on_action as ButtonOnClickCallbackType)
+                .dom()
+                .with_id(ids::NOTE_BAR),
+        ),
     }
 }
 
@@ -187,15 +313,17 @@ pub(crate) fn answer(s: &mut MailApp, account_right: bool) -> Option<(String, An
 
 /// Looks at the open mail once more, with what is known now: an answer, a code in a picture, what stands in an encrypted one.
 pub(crate) fn look_again(s: &mut MailApp) {
-    let Some((folder, path, codes)) = s.open.as_ref().map(|open| (open.folder.clone(), open.entry.path.clone(), open.codes.clone())) else { return };
+    let Some((folder, uid, path, codes)) = s.open.as_ref().map(|open| (open.folder.clone(), open.entry.uid, open.entry.path.clone(), open.codes.clone())) else { return };
     let Some(Ok(bytes)) = s.message_store(&folder).map(|store| store.get(&path)) else { return };
     let inside: Vec<_> = s.open.as_ref().and_then(|open| open.crypt.as_ref()).map(|shown| shown.parts.iter().map(|part| part.bytes.clone()).collect()).unwrap_or_default();
     let documents: Vec<&[u8]> = inside.iter().map(|document| document.expose()).collect();
     let pages: Vec<String> = s.open.as_ref().map(|open| pages(s, open).into_iter().map(str::to_string).collect()).unwrap_or_default();
     let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
     let look = look(s, &folder, &bytes, Shown { documents: &documents, pages: &pages, codes: &codes });
+    let inside = if documents.is_empty() { Inside::Nothing } else { Inside::AnOpenedPart };
+    let unchecked = unchecked(s, &folder, uid, &bytes, inside, look.as_ref());
     if let Some(open) = &mut s.open {
-        open.look = look;
+        (open.look, open.unchecked) = (look, unchecked);
     }
 }
 

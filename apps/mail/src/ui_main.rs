@@ -648,6 +648,8 @@ pub(crate) enum Action {
     FraudHonest,
     /// "The account is right": the new bank account of the open mail's sender.
     FraudAccountRight,
+    /// "Start a new list": of the bank accounts that senders used, when the old one is of no use.
+    FraudNewList,
     /// Into Deleted Items; there, for good (an Azlin account's: an IMAP account keeps the
     /// server's folders as they are).
     Delete,
@@ -1361,6 +1363,7 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             None => ui_share::save_attachment(s, &app, index),
         },
         Action::FraudHonest | Action::FraudAccountRight => crate::keep_fraud_answer(s, info, app, action == Action::FraudAccountRight),
+        Action::FraudNewList => crate::start_new_bank_list(s, info, app),
         Action::Junk => move_to_role(s, info, app, Role::Spam),
         Action::Move if can_change_folders(s) => {
             open_menu_below(info, move_menu(s, &app, false));

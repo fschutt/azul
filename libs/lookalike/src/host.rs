@@ -51,6 +51,13 @@ pub(crate) fn plain_letters(text: &str) -> String {
     out
 }
 
+/// The plain letter or digit that a browser turns `c` into.
+pub(crate) fn plain_letter(c: char) -> Option<char> {
+    let line = line_of(body(PLAIN), &format!("{:05x}", u32::from(c)))?;
+    let mut letters = line.split(' ').nth(1)?.chars();
+    letters.next().filter(|_| letters.next().is_none())
+}
+
 /// A host name of two labels or more.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Host {
