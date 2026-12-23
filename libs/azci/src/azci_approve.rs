@@ -109,7 +109,12 @@ pub fn base_commit(root: &Path, base: &str) -> Option<String> {
 
 /// The rules for a run in the checkout `root`. `pull` is set for the run of a pull request, with the ref when it is known.
 pub fn load(store: &Path, root: &Path, pull: Option<Option<&RunRef>>) -> Result<Loaded, String> {
-    let approvals = Approvals::of(store, root)?;
+    load_of(store, root, root, pull)
+}
+
+/// [`load`] for a checkout whose repository is the one that git finds in the folder `clone`.
+pub fn load_of(store: &Path, root: &Path, clone: &Path, pull: Option<Option<&RunRef>>) -> Result<Loaded, String> {
+    let approvals = Approvals::of(store, clone)?;
     let mut notes = Vec::new();
     if let Some(old) = [".azci/hooks", ".azci/docker-images.toml"].iter().find(|old| root.join(old).exists()) {
         notes.push(format!("{old} is not read: the settings of azci are in azci.json"));

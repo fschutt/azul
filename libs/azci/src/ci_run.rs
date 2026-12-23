@@ -1560,7 +1560,7 @@ pub static FAMILY: &str = "AZCI_CI_FAMILY";
 const MOST_STARTS: usize = 20;
 
 /// The folder of the repository itself, for a checkout that is a worktree of it.
-fn main_worktree(root: &Path) -> PathBuf {
+pub fn main_worktree(root: &Path) -> PathBuf {
     let out = Command::new("git").arg("-C").arg(root).args(["worktree", "list", "--porcelain"]).output();
     let text = out.ok().filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
     // the first one is the repository; a bare one has no files

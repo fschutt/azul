@@ -119,7 +119,7 @@ fn a_server_takes_what_the_owner_signed_for_it_when_it_is_newer() {
     assert!(!is_marked(&site));
     assert_eq!(code(&text(&one, &stranger)), "access-signature");
     let good = text(&one, &keys);
-    assert_eq!(code(&good.replace("\"serial\":2", "\"serial\":9")), "access-signature");
+    assert_eq!(code(&good.replace("\"serial\":", "\"serial\":9")), "access-signature");
     assert_eq!(code(good.split_once("\nsig ").unwrap().0), "access-malformed");
     assert_eq!(code(&text(&first(&users()), &keys)), "access-not-here", "a file for other servers");
     assert!(take(&good).unwrap().new && is_marked(&site));
