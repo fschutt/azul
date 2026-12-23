@@ -127,6 +127,9 @@ install)
   cp -R "$D$PRE/bin" "$AZCI_STAGE/bin"; cp -R "$S" "$AZCI_STAGE/share"
   rm -rf "${AZCI_STAGE:?}/share/man" "${AZCI_STAGE:?}/share/doc"
   modules | while IFS=: read -r l _; do echo "linked into bin/postgres" > "$AZCI_STAGE/lib/$l.so"; done
+  # These programs have no asyncify, so the engine copies their stack at a fork. It does that for programs with this mark: a custom section without content
+  for f in postgres pg_ctl pg_dump pg_restore pg_basebackup; do printf '\000\022\021wasix.engine_fork' >> "$AZCI_STAGE/bin/$f"; done
+  for f in "$AZCI_STAGE"/bin/*; do ! grep -qa proc_fork "$f" || grep -qa 'wasix[.]engine_fork' "$f" || { echo "postgresql: $f forks and has no mark" >&2; exit 5; }; done
   chmod 0755 "$AZCI_STAGE"/bin/*
   cp COPYRIGHT "$AZCI_STAGE/COPYRIGHT"; cp "$ZLIB/LICENSE" "$AZCI_STAGE/LICENSE.zlib"; cp "$SSL/LICENSE.txt" "$AZCI_STAGE/LICENSE.openssl"
   echo "postgresql-wasix/build.sh: $(ls "$AZCI_STAGE/bin" | tr '\n' ' ')in $AZCI_STAGE/bin"

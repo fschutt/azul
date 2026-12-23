@@ -75,6 +75,10 @@ def guest(test, line, sysroots, exceptions, memory, engine=None):
     (d / "compile.txt").write_text(c.stdout + c.stderr)
     if c.returncode:
         return False, c.stdout + c.stderr
+    if exceptions and forks(test):
+        # no asyncify: the engine copies the stack at a fork, for programs with this custom section
+        with open(d / "prog.wasm", "ab") as f:
+            f.write(b"\x00\x12\x11wasix.engine_fork")
     w = folder(test, d.name, "work")
     net = ["--net"] if "with the network" in line_of(test) else []
     shutil.copy(d / "prog.wasm", w / "prog")
@@ -85,6 +89,11 @@ def guest(test, line, sysroots, exceptions, memory, engine=None):
     if code:
         text += f"the program ended with {code}: {errors.strip()[-300:]}\n"
     return True, text
+
+
+def forks(test):
+    text = (here / f"{test}.c").read_text()
+    return "fork(" in text or "CHILD(" in text
 
 
 def line_of(test):
@@ -102,14 +111,13 @@ def difference(want, got):
 bad = 0
 # the others belong to a script of their own (apart.sh, synced.sh)
 for test in a.tests or sorted(f.stem for f in here.glob("*.c") if "red: " in line_of(f.stem)):
-    text = (here / f"{test}.c").read_text()
-    first = text.splitlines()[0]
+    first = line_of(test)
     red = re.search(r"red: (\w+)", first).group(1)
     want = native(test)
     ways = [(False, False)]
     if "in memory too" in first:
         ways.append((False, True))
-    if a.fork_with_exceptions or ("fork(" not in text and "CHILD(" not in text):
+    if a.fork_with_exceptions or not forks(test):
         ways.append((True, False))
     for exceptions, memory in ways:
         name = test + (", exceptions" if exceptions else "") + (", in memory" if memory else "")
