@@ -52,11 +52,11 @@ fn only_the_voices_that_agreed_are_on_the_tape_from_a_moment_after_the_yes() {
     };
     play(&mut tape, 5);
     assert!(!tape.has_sound(), "nobody agreed yet");
-    tape.set_voices(&BTreeSet::from([BEN]));
+    tape.set_voices(&BTreeSet::from([BEN]), LeftOut::Nobody);
     // 50 turns are a second after the yes, and 49 the rest of the hush after his own last word before it
     play(&mut tape, 105);
     assert!(tape.has_sound());
-    tape.set_voices(&BTreeSet::new());
+    tape.set_voices(&BTreeSet::new(), LeftOut::Somebody);
     play(&mut tape, 5);
     drop(tape);
     let place = Place::new("voices");
@@ -68,12 +68,33 @@ fn only_the_voices_that_agreed_are_on_the_tape_from_a_moment_after_the_yes() {
     assert!(heard[TURN * 110..].iter().all(|v| *v == 0), "taken back: at once");
 }
 
+/// A loudspeaker that opens slowly blocks the call for two seconds: what it still had to play comes after them.
+#[test]
+fn a_wait_goes_on_after_a_gap_of_the_call() {
+    let ben = vec![1_000i16; TURN];
+    let first_sound = |others: LeftOut, agreed_before: usize| {
+        let (mut tape, _turns) = Tape::new();
+        tape.set_voices(&BTreeSet::from([BEN]), others);
+        for _ in 0..agreed_before {
+            assert!(tape.turn([]));
+        }
+        tape.skip(100);
+        (0..200).find(|_| {
+            assert!(tape.turn([(BEN, RATE, ben.as_slice())]));
+            tape.has_sound()
+        })
+    };
+    assert_eq!(first_sound(LeftOut::Nobody, 10), Some(40), "the rest of the second after his yes");
+    assert_eq!(first_sound(LeftOut::Nobody, 60), Some(0), "everybody agreed long ago");
+    assert_eq!(first_sound(LeftOut::Somebody, 60), Some(HUSH as usize), "Cleo can have spoken in the gap, and is in his microphone");
+}
+
 #[test]
 fn nobody_is_on_the_tape_while_one_that_did_not_agree_sounds() {
     let (mut tape, turns) = Tape::new();
     let mine = vec![0.25; TURN];
     let (ben, cleo) = (vec![1_000i16; TURN], vec![9_000i16; TURN]);
-    tape.set_voices(&BTreeSet::from([BEN]));
+    tape.set_voices(&BTreeSet::from([BEN]), LeftOut::Somebody);
     // the second after Ben's yes
     for _ in 0..50 {
         assert!(tape.turn([]));
@@ -102,7 +123,7 @@ fn nobody_is_on_the_tape_while_one_that_did_not_agree_sounds() {
 #[test]
 fn a_disk_that_is_too_slow_costs_turns_and_moves_nothing() {
     let (mut tape, turns) = Tape::new();
-    tape.set_voices(&BTreeSet::from([BEN]));
+    tape.set_voices(&BTreeSet::from([BEN]), LeftOut::Somebody);
     let loud = vec![5_000i16; TURN];
     for _ in 0..WAITING + 3 {
         assert!(tape.turn([(BEN, RATE, loud.as_slice())]), "it never waits");
