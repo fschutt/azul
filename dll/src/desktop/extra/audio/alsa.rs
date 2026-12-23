@@ -150,29 +150,33 @@ fn open_pcm(rate: u32, channels: u32, stream: c_int, name: &str) -> Result<*mut 
     let f = alsa().ok_or_else(|| {
         String::from("ALSA (libasound.so.2) is not installed, so there is no audio device")
     })?;
-    let chosen = if name.is_empty() { None } else { open_named(f, name, stream) };
-    if chosen.is_none() && !name.is_empty() {
+    // FLOAT_LE interleaved, allow resample, ~100 ms latency.
+    let shape = |pcm: *mut c_void| unsafe {
+        // SAFETY: `pcm` was opened just now and is closed below when this fails.
+        (f.set_params)(pcm, SND_PCM_FORMAT_FLOAT_LE, SND_PCM_ACCESS_RW_INTERLEAVED, channels, rate, 1, 100_000)
+    };
+    if let Some(pcm) = (!name.is_empty()).then(|| open_named(f, name, stream)).flatten() {
+        // PulseAudio's plugin opens any name and says only here that there is no such device.
+        if shape(pcm) >= 0 {
+            return Ok(pcm);
+        }
+        unsafe {
+            (f.close)(pcm);
+        }
+    }
+    if !name.is_empty() {
         super::say_gone(if stream == SND_PCM_STREAM_PLAYBACK { "speaker" } else { "microphone" }, name);
     }
     unsafe {
-        let mut pcm: *mut c_void = chosen.unwrap_or(core::ptr::null_mut());
-        let rc = if pcm.is_null() { (f.open)(&mut pcm, b"default\0".as_ptr() as *const c_char, stream, 0) } else { 0 };
+        let mut pcm: *mut c_void = core::ptr::null_mut();
+        let rc = (f.open)(&mut pcm, b"default\0".as_ptr() as *const c_char, stream, 0);
         if rc < 0 || pcm.is_null() {
             return Err(format!(
                 "no ALSA audio {} device (snd_pcm_open(\"default\") failed, rc={})",
                 what, rc
             ));
         }
-        // FLOAT_LE interleaved, allow resample, ~100 ms latency.
-        let rc = (f.set_params)(
-            pcm,
-            SND_PCM_FORMAT_FLOAT_LE,
-            SND_PCM_ACCESS_RW_INTERLEAVED,
-            channels,
-            rate,
-            1,
-            100_000,
-        );
+        let rc = shape(pcm);
         if rc < 0 {
             (f.close)(pcm);
             return Err(format!(

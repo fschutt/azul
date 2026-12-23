@@ -732,7 +732,8 @@ fn pactl_device_names(kind: &str) -> StringVec {
     let names: Vec<AzString> = text
         .lines()
         .filter_map(|l| l.split('\t').nth(1))
-        .filter(|n| !n.is_empty())
+        // the sound of a speaker is no microphone
+        .filter(|n| !n.is_empty() && !n.ends_with(".monitor"))
         .map(AzString::from)
         .collect();
     StringVec::from_vec(names)
