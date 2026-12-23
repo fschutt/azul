@@ -1,10 +1,16 @@
 //! AVIF: the AV1 encoder and the file around what it makes.
 
+use std::{
+    io,
+    sync::{mpsc::channel, Arc},
+};
+
 use avif_serialize::{
     constants::{ColorPrimaries as FilePrimaries, MatrixCoefficients as FileMatrix, TransferCharacteristics as FileTransfer},
     Aviffy,
 };
 use rav1e::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder};
 
 /// The bits of a sample: ten hold smooth skies without steps, and all browsers read them.
 const BITS: usize = 10;
@@ -91,8 +97,24 @@ fn rgba_of(planes: &Planes, width: usize, height: usize, halved: bool) -> Vec<u8
     out
 }
 
+/// The threads of the encoder. They belong to the piece of work of azlin-contain that asks for them, so one that panics costs that picture
+/// and not the program. `None`: this computer has no thread left.
+pub fn threads(many: usize) -> Option<Arc<ThreadPool>> {
+    let builder = ThreadPoolBuilder::new().num_threads(many.max(1)).spawn_handler(|thread| {
+        let (begun, begins) = channel();
+        azlin_contain::spawn(Box::new(move || {
+            if begun.send(()).is_ok() {
+                thread.run();
+            }
+        }));
+        // The work is dropped, and this end closes, where no thread could be started.
+        begins.recv().map_err(io::Error::other)
+    });
+    builder.build().ok().map(Arc::new)
+}
+
 /// One still picture through the encoder: the AV1 data and the planes a decoder gets out of it.
-fn encode(planes: &Planes, sampling: ChromaSampling, how: How) -> Option<(Vec<u8>, Planes)> {
+fn encode(planes: &Planes, sampling: ChromaSampling, how: How, pool: &Arc<ThreadPool>) -> Option<(Vec<u8>, Planes)> {
     let &(width, height, _) = planes.planes.first()?;
     let color = (sampling != ChromaSampling::Cs400).then_some(ColorDescription {
         color_primaries: if how.display_p3 { ColorPrimaries::SMPTE432 } else { ColorPrimaries::BT709 },
@@ -113,7 +135,7 @@ fn encode(planes: &Planes, sampling: ChromaSampling, how: How) -> Option<(Vec<u8
         tiles: (width * height / (512 * 512)).clamp(1, how.threads.max(1)),
         ..EncoderConfig::with_speed_preset(how.speed)
     };
-    let mut context: Context<u16> = Config::new().with_encoder_config(config).with_threads(how.threads).new_context().ok()?;
+    let mut context: Context<u16> = Config::new().with_encoder_config(config).with_thread_pool(Arc::clone(pool)).new_context().ok()?;
     let mut frame = context.new_frame();
     for (plane, (w, _, data)) in frame.planes.iter_mut().zip(&planes.planes) {
         let bytes: Vec<u8> = data.iter().flat_map(|sample| sample.to_le_bytes()).collect();
@@ -152,15 +174,15 @@ fn encode(planes: &Planes, sampling: ChromaSampling, how: How) -> Option<(Vec<u8
 }
 
 /// The picture as an AVIF file. `None`: the encoder refuses it.
-pub fn write(rgba: &[u8], width: usize, height: usize, alpha: bool, how: How) -> Option<Made> {
+pub fn write(rgba: &[u8], width: usize, height: usize, alpha: bool, how: How, pool: &Arc<ThreadPool>) -> Option<Made> {
     let planes = planes_of(rgba, width, height, how.halved);
     let sampling = if how.halved { ChromaSampling::Cs420 } else { ChromaSampling::Cs444 };
-    let (colour, back) = encode(&planes, sampling, how)?;
+    let (colour, back) = encode(&planes, sampling, how, pool)?;
     let mut shown = rgba_of(&back, width, height, how.halved);
     let solid = if alpha {
         // The edges of a shape show an error sooner than its inside does.
         let mask = Planes { planes: vec![(width, height, rgba.chunks_exact(4).map(|p| (f32::from(p[3]) / 255.0 * TOP + 0.5) as u16).collect())] };
-        let (data, back) = encode(&mask, ChromaSampling::Cs400, How { quantizer: how.quantizer.min(40), ..how })?;
+        let (data, back) = encode(&mask, ChromaSampling::Cs400, How { quantizer: how.quantizer.min(40), ..how }, pool)?;
         for (p, &value) in shown.chunks_exact_mut(4).zip(&back.planes.first()?.2) {
             p[3] = (f32::from(value) / TOP * 255.0 + 0.5) as u8;
         }

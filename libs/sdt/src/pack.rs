@@ -212,7 +212,7 @@ pub struct Optimized {
 pub fn step_of(path: &str) -> Option<Step> {
     let lower = path.to_ascii_lowercase();
     let ends = |list: &[&str]| list.iter().any(|end| lower.ends_with(end));
-    if ends(&[".jpg", ".jpeg", ".png", ".webp", ".avif", ".jxl", ".gif", ".bmp", ".ico"]) {
+    if ends(&[".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".webp", ".avif", ".heic", ".heif", ".tif", ".tiff", ".jxl", ".gif", ".bmp", ".ico"]) {
         Some(Step::Pictures)
     } else if ends(&[".css", ".js", ".mjs", ".svg"]) {
         Some(Step::Texts)

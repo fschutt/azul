@@ -103,6 +103,45 @@ fn a_text_that_somebody_looks_at_stays_as_it_is() {
 }
 
 #[test]
+fn a_page_that_says_a_hash_apart_from_its_tag_keeps_the_files_it_names() {
+    let dir = TempDir::new("smaller");
+    let map = r#"<script type="importmap">{"integrity":{"/app.js":"sha384-x"}}</script>"#;
+    let files = walked(&dir, &[("/index.html", map), ("/app.js", "let a  =  1;\n\n\n// a word\n"), ("/other.css", "a  {  }")]);
+    let mut out = Optimized::default();
+    texts(&files, &Named::of(&files).unwrap(), &mut out).unwrap();
+    assert_eq!((out.fates.of_file("/app.js").as_str(), out.changed.len()), ("styles, scripts, SVG: hash in a page", 1));
+}
+
+#[test]
+fn pictures_wait_for_each_other_when_they_are_large() {
+    let (at_once, now, most) = (AtOnce::new(), AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for pixels in [PIXELS_AT_ONCE * 9, PIXELS_AT_ONCE / 2, PIXELS_AT_ONCE / 2, PIXELS_AT_ONCE / 2, usize::MAX] {
+            let (at_once, now, most) = (&at_once, &now, &most);
+            scope.spawn(move || {
+                at_once.with(pixels, || {
+                    let part = pixels.min(PIXELS_AT_ONCE);
+                    most.fetch_max(now.fetch_add(part, Ordering::SeqCst) + part, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(5));
+                    now.fetch_sub(part, Ordering::SeqCst);
+                });
+            });
+        }
+    });
+    assert_eq!((most.into_inner(), now.into_inner()), (PIXELS_AT_ONCE, 0));
+}
+
+#[test]
+fn a_kept_form_whose_bytes_are_others_is_made_again() {
+    let dir = TempDir::new("smaller");
+    let forms = Ok(Forms { avif: Form::Made(b"the form".to_vec()), webp: Form::NotSmaller });
+    keep(dir.path(), "x", &forms).unwrap();
+    assert_eq!(kept(dir.path(), "x").unwrap(), Some(forms));
+    fs::write(dir.path().join("x.avif"), "THE FORM").unwrap();
+    assert_eq!(kept(dir.path(), "x").unwrap(), None);
+}
+
+#[test]
 fn a_script_that_knows_hashes_keeps_every_text() {
     let dir = TempDir::new("smaller");
     let files = walked(&dir, &[("/load.js", "tag.integrity  =  'sha384-x'"), ("/a.css", "a  {  }")]);
@@ -123,7 +162,10 @@ fn each_picture_has_one_fate_also_one_that_is_no_picture() {
     let dir = TempDir::new("smaller");
     let long = "x".repeat(5000);
     let files = walked(&dir, &[("/a.jpg", &long), ("/b.gif", &long), ("/c.png", "tiny"), ("/secret/d.png", &long), ("/index.html", "<img src=a.jpg>")]);
-    let out = Smaller::new(None).optimize(&site("[routes]\ndeny = [\"/secret/**\"]\n"), &files).unwrap();
+    // A static site has no routes to close; the rule is the one of the server.
+    let mut meta = site("");
+    meta.routes.deny.push("/secret/*".to_string());
+    let out = Smaller::new(None).optimize(&meta, &files).unwrap();
     let count = |fate| out.fates.count(Step::Pictures, fate);
     assert_eq!((count(Fate::NotUnderstood), count(Fate::Left(Why::Kind)), count(Fate::Left(Why::TooSmall)), count(Fate::Left(Why::Closed))), (1, 1, 1, 1));
     assert_eq!(out.fates.all(Step::Pictures), 4);

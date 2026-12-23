@@ -35,7 +35,7 @@ pub mod meta;
 pub mod network;
 pub mod pack;
 pub mod pack_checks;
-mod pack_room;
+pub mod pack_room;
 pub mod pack_walk;
 pub mod package;
 pub mod pageroutes;

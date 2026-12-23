@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The part of the work that a change of the code changes: who keeps forms between two runs keeps them under this number.
-pub const MAKER: u32 = 1;
+pub const MAKER: u32 = 2;
 /// A form is kept when it is at least this many percent smaller than the file.
 pub const GAIN_PERCENT: usize = 10;
 /// The least that a form with loss scores against the picture (SSIMULACRA 2: 90 is "nobody finds it when switching between the two", 80 is
@@ -187,9 +187,10 @@ fn strongest(low: usize, high: usize, least: f64, mut score: impl FnMut(usize) -
 fn avif(picture: &Pixels, threads: usize, most: usize) -> Form {
     let speed = if picture.width * picture.height > LARGE { SPEED_LARGE } else { SPEED };
     let how = |quantizer: usize| How { quantizer, speed, halved: picture.halved, display_p3: matches!(picture.profile, Profile::DisplayP3(_)), threads };
+    let Some(pool) = avif::threads(threads) else { return Form::Refused };
     let part = sample(picture);
     let quantizer = match strongest(WEAKEST, STRONGEST, LOOKS_THE_SAME + 0.5, |quantizer| {
-        let made = avif::write(&part.rgba, part.width, part.height, part.alpha, how(quantizer))?;
+        let made = avif::write(&part.rgba, part.width, part.height, part.alpha, how(quantizer), &pool)?;
         alike(&part.rgba, &made.rgba, part.width, part.height, part.alpha).map(|(mean, _)| mean)
     }) {
         Strongest::At(quantizer) => quantizer,
@@ -198,7 +199,7 @@ fn avif(picture: &Pixels, threads: usize, most: usize) -> Form {
     };
     // The sample says it for most pictures; one whose rest is harder gets a second try.
     for quantizer in [quantizer, quantizer * 3 / 4, quantizer / 2] {
-        let Some(made) = avif::write(&picture.rgba, picture.width, picture.height, picture.alpha, how(quantizer)) else { return Form::Refused };
+        let Some(made) = avif::write(&picture.rgba, picture.width, picture.height, picture.alpha, how(quantizer), &pool) else { return Form::Refused };
         if made.file.len() > most {
             return Form::NotSmaller;
         }
