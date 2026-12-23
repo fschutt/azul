@@ -222,6 +222,30 @@ test('a file is known after loading only when the page saves all of it again', (
     assert.strictEqual(known['tests/login.json'], read['tests/login.json']);
 });
 
+test('loading and saving again and again makes no copies, whatever the files are called', () => {
+    let disk = {
+        'tests/01_smoke.json': JSON.stringify({ name: 'Login', setup: { width: 1 }, steps: [] }),
+        'tests/Login.json': JSON.stringify({ name: 'Other', steps: [{ op: 'click', x: 1 }] }),
+        'tests/sub/deep.json': JSON.stringify({ name: 'Login', steps: [{ op: 'wait' }] }),
+    };
+    const names = Object.keys(disk).sort();
+    let tests = [{ id: 1, name: 'Login', more: { setup: { width: 1 } }, steps: [] }];
+    let known = {};
+    for (let round = 0; round < 3; round++) {
+        const loaded = Object.keys(disk).sort().map((path) => Object.assign(L.testFromFile(JSON.parse(disk[path]), path), { path: path }));
+        assert.deepStrictEqual(L.lostByLoading(tests, loaded, null, []), []);
+        tests = L.mergeTests(tests, loaded);
+        known = L.knownAfterLoad(known, disk, L.pageFiles(tests, null, {}));
+        assert.deepStrictEqual(Object.keys(known).sort(), names, 'round ' + round);
+        const files = L.pageFiles(tests, null, known);
+        files.forEach((f) => { disk[f.path] = f.content; });
+        known = L.knownAfterSave(known, files, 0);
+        assert.deepStrictEqual(Object.keys(disk).sort(), names, 'round ' + round);
+    }
+    assert.deepStrictEqual(L.testPaths(tests.concat([{ name: 'login' }, { name: 'New', path: 'tests/01_smoke.json' }])).slice(3),
+        ['tests/login-2.json', 'tests/new.json'], 'a new test takes no file of another one');
+});
+
 test('two tests of one name are both kept, and an equal test keeps its breakpoints', () => {
     const at = (x) => [{ op: 'click', params: { x: x }, breakpoint: false }];
     const cur = [{ id: 1, name: 'T', steps: at(1) }, { id: 2, name: 'T', steps: [{ op: 'click', params: { x: 2 }, breakpoint: true }] }];

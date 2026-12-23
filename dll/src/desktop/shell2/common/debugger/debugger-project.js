@@ -296,16 +296,20 @@
         };
     }
 
-    /** One unique file per test: tests/<slug>.json. */
+    /** One file per test: the one it was read from, else tests/<slug>.json with a number when that one is taken. */
     function testPaths(tests) {
         var used = {};
-        return (tests || []).map(function (t) {
-            var base = slug(t && t.name, 'test');
-            var name = base;
-            var n = 2;
-            while (used[name]) name = base + '-' + (n++);
-            used[name] = true;
-            return 'tests/' + name + '.json';
+        function take(path) {
+            var key = path.toLowerCase();
+            if (used[key]) return null;
+            used[key] = true;
+            return path;
+        }
+        var own = (tests || []).map(function (t) { return t && t.path ? take(t.path) : null; });
+        return own.map(function (path, i) {
+            var base = 'tests/' + slug(tests[i] && tests[i].name, 'test');
+            for (var n = 1; !path; n++) path = take(base + (n > 1 ? '-' + n : '') + '.json');
+            return path;
         });
     }
 
@@ -331,6 +335,7 @@
             var t = loaded[i];
             if (at < 0) out.push(Object.assign({}, t, { id: Date.now() + i + Math.random() }));
             else if (!sameTest(out[at], t)) out[at] = Object.assign({}, t, { id: out[at].id });
+            else if (t.path) out[at] = Object.assign({}, out[at], { path: t.path });
         });
         return out;
     }
@@ -911,7 +916,7 @@
                     var f = await call({ op: 'project_read_file', path: files[i].path });
                     var json = JSON.parse(f.content);
                     if (role === 'test') {
-                        tests.push(testFromFile(json, files[i].path));
+                        tests.push(Object.assign(testFromFile(json, files[i].path), { path: files[i].path }));
                     } else {
                         snapshots.push(snapshotFromFile(json, files[i].path));
                     }
@@ -941,8 +946,10 @@
                 + (res.stylesheets || []).length + ' stylesheet(s), '
                 + (res.document ? 'the document, ' : 'no document.json, ')
                 + tests.length + ' test(s), ' + snapshots.length + ' snapshot(s)';
-            app.log(msg, (res.errors || []).length ? 'warning' : 'info');
-            setStatus(msg, (res.errors || []).length ? 'error' : 'ok');
+            var notLoaded = (res.errors || []).concat(unread).length;
+            app.log(msg, notLoaded ? 'warning' : 'info');
+            if (notLoaded) setStatus(msg + '; ' + notLoaded + ' not loaded, see the log', 'error');
+            else setStatus(msg, 'ok');
         } catch (err) { report('Load project', err); }
     }
 
@@ -1018,11 +1025,14 @@
             app.log('Load the app state first (the refresh icon), then take a snapshot of it', 'warning');
             return;
         }
-        var n = Object.keys(app.state.snapshots || {}).length + 1;
+        var there = function (name) { return Object.prototype.hasOwnProperty.call(app.state.snapshots || {}, name); };
+        var n = 1;
+        while (there('snapshot-' + n)) n++;
         var alias = prompt('Snapshot name:', 'snapshot-' + n);
         if (alias === null) return;
         alias = alias.trim();
         if (!alias) return;
+        if (there(alias) && !confirm('Replace the snapshot "' + alias + '"?')) return;
         app._saveSnapshot(alias);
         writeSnapshot(alias);
     }

@@ -1668,6 +1668,8 @@ const app = {
                     if (project.tests) app.state.tests = project.tests;
                     if (project.cssOverrides) app.state.cssOverrides = project.cssOverrides;
                     if (project.snapshots) app.state.snapshots = project.snapshots;
+                    // (these are not the ones that the open project folder has)
+                    if (window.azProject) window.azProject.state.known = {};
                     if (project.resolvedSymbols) app.state.resolvedSymbols = project.resolvedSymbols;
                     app.handlers.save();
                     app.ui.renderTestList();
@@ -1711,7 +1713,7 @@ const app = {
         exportProject: function() {
             var cleanTests = app.state.tests.map(function(t) {
                 return {
-                    id: t.id, name: t.name,
+                    id: t.id, name: t.name, more: t.more, path: t.path,
                     steps: t.steps.map(function(s) {
                         return { op: s.op, params: s.params || {}, breakpoint: s.breakpoint || false };
                     }),
