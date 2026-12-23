@@ -128,9 +128,9 @@ struct AAudioMic {
 /// reads return `0` immediately and stop the worker.
 const NOT_OPENED: u64 = 1;
 
-/// Requests microphone permission (prompted once on mount) and opens the AAudio input stream.
+/// Requests microphone permission (prompted once on mount) and opens the AAudio input stream of the device the system chose.
 /// Returns [`NOT_OPENED`] (not `0`) on refusal or failure; check `get_permission_status(Microphone)` for the reason.
-pub fn mic_open(rate: u32, channels: u16) -> u64 {
+pub fn mic_open(rate: u32, channels: u16, _device: &str) -> u64 {
     let state = crate::desktop::extra::permission::android::ensure(
         Capability::Microphone,
         crate::desktop::extra::permission::android::DIALOG_PATIENCE,

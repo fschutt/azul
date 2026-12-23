@@ -103369,6 +103369,12 @@
                                         "Requested capture config (sample rate, channels)."
                                     ]
                                 },
+                                "device": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Which microphone, by its name in `AudioDeviceList.inputs`; empty: the system's own. Read when the node is mounted."
+                                    ]
+                                },
                                 "on_frame": {
                                     "type": "OptionOnAudioFrame",
                                     "doc": [
@@ -103402,6 +103408,52 @@
                             }
                         },
                         "functions": {
+                            "set_device": {
+                                "doc": [
+                                    "Sets which microphone is captured. One that is not there any more: the system's own is captured. A phone always uses the system's.",
+                                    "",
+                                    "The name is read when the node is mounted. To change the microphone of a node that is shown, give the node another key."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "device": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "device": [
+                                        "A name out of `AudioDeviceList.inputs`; empty for the system's own microphone."
+                                    ]
+                                },
+                                "fn_body": "object.set_device(device)"
+                            },
+                            "with_device": {
+                                "doc": [
+                                    "Builder form of `set_device`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "device": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "device": [
+                                        "A name out of `AudioDeviceList.inputs`; empty for the system's own microphone."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "MicrophoneWidget",
+                                    "doc": [
+                                        "Updated `MicrophoneWidget` with `device` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_device(device)"
+                            },
                             "with_on_frame": {
                                 "doc": [
                                     "Builder form of `set_on_frame`."
@@ -279805,6 +279857,34 @@
                                     ]
                                 },
                                 "fn_body": "azul_dll::unified::audio::AudioSink::open(config)"
+                            },
+                            "open_on_device": {
+                                "doc": [
+                                    "Opens an audio output stream for `config` on the speaker called `device`. One that is not there any more: the system's own is opened. A phone always uses the system's."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "config": "AudioConfig"
+                                    },
+                                    {
+                                        "device": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "config": [
+                                        "Config parameter (`AudioConfig`, passed as `AudioConfig`)."
+                                    ],
+                                    "device": [
+                                        "A name out of `AudioDeviceList.outputs`; empty for the system's own speaker."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "AudioSink",
+                                    "doc": [
+                                        "A new `AudioSink` instance initialized via `open_on_device` (for example `AudioSink::open_on_device(...)`)."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::audio::AudioSink::open_on_device(config, device)"
                             }
                         },
                         "functions": {

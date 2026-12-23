@@ -31,11 +31,19 @@ fn err_cb(e: cpal::StreamError) {
     );
 }
 
-/// Open the default input device (cpal uses its default config; `rate`/`channels`
+/// Open the input device called `name` (empty, or gone: the default one; cpal uses its default config, `rate`/`channels`
 /// are advisory). Returns a boxed handle, or `0` on failure (test-tone fallback).
-pub fn mic_open(_rate: u32, _channels: u16) -> u64 {
+pub fn mic_open(_rate: u32, _channels: u16, name: &str) -> u64 {
     let host = cpal::default_host();
-    let device = match host.default_input_device() {
+    let chosen = if name.is_empty() {
+        None
+    } else {
+        host.input_devices().ok().and_then(|mut list| list.find(|d| d.name().is_ok_and(|n| n == name)))
+    };
+    if chosen.is_none() && !name.is_empty() {
+        super::say_gone("microphone", name);
+    }
+    let device = match chosen.or_else(|| host.default_input_device()) {
         Some(d) => d,
         None => return 0,
     };
