@@ -140,6 +140,36 @@ fn a_file_has_an_etag_and_a_visitor_that_has_it_gets_a_304() {
 }
 
 #[test]
+fn a_picture_goes_out_in_the_form_that_the_browser_names_unless_the_picture_is_newer() {
+    let rig = rig(test_limits());
+    let runner = live_with_files(&rig);
+    let folder = files_folder(&rig);
+    for (name, bytes) in [("2026/a.jpg", "the jpeg"), (".azl-pic/webp/2026/a.jpg", "webp"), ("b.png", "png"), (".azl-pic/webp/b.png", "larger"), ("c.jpg", "a new picture"), (".azl-pic/webp/c.jpg", "old"), ("d.pdf", "pages of text"), (".azl-pic/webp/d.pdf", "pdf")] {
+        std::fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
+        std::fs::write(folder.join(name), bytes).unwrap();
+    }
+    std::fs::File::options().write(true).open(folder.join(".azl-pic/webp/c.jpg")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    let known = "image/avif,image/webp,*/*;q=0.8";
+    let ask = |target: &str, accept: &str| visit(&runner, &request("GET", target, &[("Accept", accept)]), b"");
+    for (target, accept, kind, wanted, vary) in [
+        ("/files/2026/a.jpg", known, "image/webp", "webp", Some("Accept")),
+        ("/files/2026/a.jpg", "image/*,*/*", "image/jpeg", "the jpeg", Some("Accept")),
+        ("/files/b.png", known, "image/png", "png", Some("Accept")),
+        ("/files/c.jpg", known, "image/jpeg", "a new picture", Some("Accept")),
+        ("/files/d.pdf", known, "application/pdf", "pages of text", None),
+    ] {
+        let (head, body, _) = ask(target, accept);
+        assert!(status_of(&head) == 200 && body == wanted.as_bytes(), "{target} for {accept}: {head} {}", String::from_utf8_lossy(&body));
+        assert_eq!((header_of(&head, "Content-Type"), header_of(&head, "Vary")), (Some(kind), vary), "{target}: {head}");
+    }
+    let tag = |accept: &str| header_of(&ask("/files/2026/a.jpg", accept).0, "ETag").unwrap_or_default().to_string();
+    assert_ne!(tag(known), tag("*/*"), "each form has a tag of its own");
+    let (head, body, _) = ask("/files/.azl-pic/webp/2026/a.jpg", known);
+    assert!(status_of(&head) == 404 && body == b"no such path", "the folder of the forms has no address: {head}");
+    runner.shutdown();
+}
+
+#[test]
 fn what_the_runner_will_not_serve_goes_to_the_app_as_it_came() {
     let rig = rig(test_limits());
     let runner = live_with_files(&rig);
