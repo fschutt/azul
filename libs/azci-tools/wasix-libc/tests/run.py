@@ -3,7 +3,7 @@
 
 The proofs of the libc patches from 0035 on. Each <test>.c is built with cc and run on this machine, built with wasixcc against the sysroots (a folder
 with sysroot/ and sysroot-eh/, WASIXCC_SYSROOT_PREFIX) and run by the engine, and both texts must be the same. A program that does not fork is also built
-with exceptions. "in memory too" in its first line: once more in /tmp of the guest, which is a memory file system. "with the network" there: with --net.
+with exceptions, and with --fork-with-exceptions (the lines from azlin10 on) one that forks too. "in memory too" in its first line: once more in /tmp of the guest, which is a memory file system. "with the network" there: with --net.
 --control: the sysroots of the line before; there each test must fail in the way its first line names ("red: differs": it runs and the text is another
 one; "red: compile": a call is not there), or it proves nothing. "fix: engine" there: the engine before (--control-wasmer) with
 the new sysroots instead. --expect: a folder with <test>.txt in place of a native run (--write-expected makes it
@@ -17,6 +17,7 @@ p.add_argument("--wasmer", required=True)
 p.add_argument("--out", required=True)
 p.add_argument("--control")
 p.add_argument("--control-wasmer")
+p.add_argument("--fork-with-exceptions", action="store_true")
 p.add_argument("--wrap", default="")
 p.add_argument("--expect")
 p.add_argument("--write-expected", action="store_true")
@@ -99,7 +100,8 @@ def difference(want, got):
 
 
 bad = 0
-for test in a.tests or sorted(f.stem for f in here.glob("*.c")):
+# the others belong to a script of their own (apart.sh, synced.sh)
+for test in a.tests or sorted(f.stem for f in here.glob("*.c") if "red: " in line_of(f.stem)):
     text = (here / f"{test}.c").read_text()
     first = text.splitlines()[0]
     red = re.search(r"red: (\w+)", first).group(1)
@@ -107,7 +109,7 @@ for test in a.tests or sorted(f.stem for f in here.glob("*.c")):
     ways = [(False, False)]
     if "in memory too" in first:
         ways.append((False, True))
-    if "fork(" not in text and "CHILD(" not in text:
+    if a.fork_with_exceptions or ("fork(" not in text and "CHILD(" not in text):
         ways.append((True, False))
     for exceptions, memory in ways:
         name = test + (", exceptions" if exceptions else "") + (", in memory" if memory else "")

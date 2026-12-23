@@ -1,4 +1,4 @@
-/* fix: 0062 | red: compile
+/* fix: 0064 | red: compile
  * System V shared memory: keys, children, the count of who is attached, and the end of a segment. */
 #include <sys/ipc.h>
 #include <sys/mman.h>

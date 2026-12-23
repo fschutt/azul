@@ -4,7 +4,8 @@
 #define PG_WASIX_BINDIR "/postgresql/bin"
 #ifndef __ASSEMBLER__
 #include <setjmp.h>
-/* setjmp of wasm exceptions saves no signal mask; PostgreSQL sets its mask itself where it catches an error */
+/* setjmp of wasm exceptions saves no signal mask. The server relies on the saved one in its main loops, where the mask is the open one
+ * anyway: it throws no error while it holds signals back. */
 #undef sigsetjmp
 #undef siglongjmp
 #define sigsetjmp(env, savemask) setjmp(env)

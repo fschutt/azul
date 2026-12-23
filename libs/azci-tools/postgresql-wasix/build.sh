@@ -3,11 +3,11 @@
 # (row kind "tree"; one build line per step; the releases of zlib, OpenSSL, m4, bison and flex are unpacked next to it). The tree is mounted at /postgresql.
 #   server   postgres and initdb. The postmaster forks a server process per connection; they share memory by mmap, shmget and shm_open of the engine.
 #            The modules that the server loads (plpgsql, the encodings, contrib) are linked in (modules.c). PG_MORE_MODULES="regress:src/test/regress"
-#            links more of them, for the tests.
+#            links more of them, for the tests; PG_CONFIGURE="--enable-cassert" adds options of configure.
 #   clients  psql, pg_dump, pg_dumpall, pg_restore, pg_isready, createdb, dropdb, createuser, dropuser, vacuumdb, reindexdb, clusterdb, pgbench, pg_ctl,
 #            pg_controldata, pg_resetwal, pg_checksums, pg_basebackup, pg_waldump
 # Exceptions are on: setjmp and longjmp, which PostgreSQL uses for every error, are then those of wasm, and the engine unwinds the stack for fork. zlib and
-# OpenSSL are in; no ICU or readline.
+# OpenSSL are in; no ICU, readline or libxml, so xml values, contrib/xml2, and ICU collations are missing. auth_delay, basebackup_to_shell, sepgsql and the modules for Perl and Python are left out.
 # Needs: wasixcc on PATH with its pinned toolchain (libc line azlin10), a host gcc, make, perl and zic (tzdata).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

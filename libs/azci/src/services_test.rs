@@ -55,6 +55,8 @@ fn another_version_than_the_one_that_was_asked_for_is_said() {
     };
     assert_eq!(said("redis:7-alpine"), "Valkey 9.2 for redis:7-alpine, another version than the workflow names");
     assert_eq!((said("valkey/valkey:9.1").as_str(), said("redis").as_str()), ("Valkey 9.2 for valkey/valkey:9.1", "Valkey 9.2 for redis"));
+    let postgres = said("postgres:16");
+    assert!(postgres.contains(" for postgres:16, another version than the workflow names; it sorts text by code point"), "{postgres}");
 }
 
 #[cfg(unix)]
@@ -112,12 +114,12 @@ fn the_start_of_postgres_is_the_one_of_its_image() {
     assert!(of(&[]).unwrap_err().contains("POSTGRES_PASSWORD") && of(&[("POSTGRES_PASSWORD", "")]).is_err());
     let plain = of(&[("POSTGRES_PASSWORD", "it's $HOME")]).unwrap();
     assert!(plain.contains("printf %s 'it'\\''s $HOME' > /tmp/pw") && plain.contains("initdb -U 'postgres' ") && !plain.contains("CREATE DATABASE"), "{plain}");
-    assert!(plain.contains("scram-sha-256") && plain.ends_with("-c fsync=off"));
+    assert!(plain.contains("host all all all md5") && plain.contains("--builtin-locale=C.UTF-8") && plain.ends_with("-c fsync=off"));
     let own = of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x"), ("POSTGRES_DB", "a\"b"), ("POSTGRES_INITDB_ARGS", "--data-checksums")]).unwrap();
     assert!(own.contains("initdb -U 'app' ") && own.contains(" --data-checksums ") && own.contains("CREATE DATABASE \"a\"\"b\";"), "{own}");
     assert!(of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x")]).unwrap().contains("CREATE DATABASE \"app\";"));
     let open = of(&[("POSTGRES_HOST_AUTH_METHOD", "trust")]).unwrap();
-    assert!(open.contains("host all all all trust") && !open.contains("scram"));
+    assert!(open.contains("host all all all trust") && !open.contains("md5"));
     assert!(of(&[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "; rm x")]).is_err());
 }
 
@@ -138,6 +140,6 @@ fn postgres_is_ready_when_it_takes_a_session() {
         assert_eq!((heard.len(), &heard[..8]), (heard[3] as usize, &[0, 0, 0, heard[3], 0, 3, 0, 0][..]));
         ready
     };
-    assert!(asked(b"R\0\0\0\x17\0\0\0\x0aSCRAM-SHA-256\0\0") && asked(b"E\0\0\0\x20SFATAL\0C28000\0\0"));
-    assert!(!asked(b"E\0\0\0\x20SFATAL\0C57P03\0Mstarting up\0\0") && !asked(b""));
+    assert!(asked(b"R\0\0\0\x17\0\0\0\x0aSCRAM-SHA-256\0\0") && asked(b"R\0\0\0\x08\0\0\0\0"));
+    assert!(!asked(b"E\0\0\0\x20SFATAL\0C57P03\0Mstarting up\0\0") && !asked(b"E\0\0\0\x20SFATAL\0C53300\0\0") && !asked(b""));
 }

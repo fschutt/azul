@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # synced.sh <wasmer> <sysroots> <sqlite3.webc> <new folder>: which files of a guest the host is asked to put on its disk, and how often. Needs strace.
-# synced.c first, where the list must be the one of the native program, then SQLite with a journal and with WAL, five transactions each.
+# synced.c first, where the list must be the one of the native program but for the files of O_SYNC and O_DSYNC, then SQLite with a journal and with WAL, five transactions each.
 set -euo pipefail
 [ "$(uname)" = Linux ] || { echo "synced.sh: needs Linux" >&2; exit 1; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; e="$(realpath "$1")"; roots="$(realpath "$2")"; sqlite="$(realpath "$3")"; mkdir "$4"; cd "$4"; top="$PWD"
@@ -18,7 +18,8 @@ for mode in journal wal; do
   { echo "$first; pragma synchronous=full; create table t(i integer);"; for i in 1 2 3 4 5; do echo "insert into t values($i);"; done; } > $mode.sql
   (cd $mode && look ../$mode "$e" run --volume "$PWD:/work" --cwd /work "$sqlite" -- t.db < ../$mode.sql > ../$mode.txt); echo "sqlite $mode:"; calls $mode.trace
 done
-bad=0; grep -qx wal wal.txt || { echo "SQLite did not take the WAL"; bad=1; }; cmp native.txt guest.txt || bad=1
+bad=0; diff <(calls native.trace | grep -v " o_d\?sync") <(calls guest.trace | grep -v " o_d\?sync") || { echo "the guest asks for other files than the native program"; bad=1; }
+grep -qx wal wal.txt || { echo "SQLite did not take the WAL"; bad=1; }; cmp native.txt guest.txt || bad=1
 for line in 'fsync fsync' 'fdatasync fdatasync' 'fsync o_sync' 'fdatasync o_dsync' 'fdatasync o_dsync_setfl' 'fsync folder'; do calls guest.trace | grep -q "^  $line x" || { echo "missing: $line"; bad=1; }; done
 calls guest.trace | grep -q nothing && { echo "a file nobody asked for was synced"; bad=1; }
 for mode in journal wal; do [ "$(grep -cE 'f(data)?sync' $mode.trace)" -ge 5 ] || { echo "sqlite $mode: fewer than one sync for a transaction"; bad=1; }; done

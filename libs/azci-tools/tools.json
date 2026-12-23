@@ -6741,7 +6741,7 @@
           "COPYRIGHT": "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd"
         }
       },
-      "needed_by": "a database service of a job (services: postgres), and psql, pg_dump, pg_isready and pgbench steps against one: PostgreSQL 18.7 built by libs/azci-tools/postgresql-wasix/build.sh into a tree that the package mounts at /postgresql. The server has its postmaster, one process for each connection and shared memory, with ordinary settings, zlib and OpenSSL; plpgsql, the encodings and contrib are linked in, and it loads no other library. No ICU, no readline. initdb starts postgres through /bin/sh, so the job adds a shell",
+      "needed_by": "a database service of a job (services: postgres), and psql, pg_dump, pg_isready and pgbench steps against one: PostgreSQL 18.7 built by libs/azci-tools/postgresql-wasix/build.sh into a tree that the package mounts at /postgresql. The server has its postmaster, one process for each connection and shared memory, with ordinary settings, zlib and OpenSSL; plpgsql, the encodings and 47 modules of contrib are linked in, and it loads no other library. No ICU, no readline and no libxml: ICU collations, xml values and contrib/xml2 are missing, and so are auth_delay, basebackup_to_shell, sepgsql and the modules for Perl and Python. initdb starts postgres through /bin/sh, so the job adds a shell",
       "get": "build",
       "source": {
         "url": "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2",
@@ -6772,9 +6772,9 @@
       "patches": [
         {
           "file": "libs/azci-tools/postgresql-wasix/patches/0001-wasix.patch",
-          "sha384": "f63307d99d9a33e53b0585a65110e14e24aaa4c10705211f234ca7e78dd57c2473fb7cfa7ee8e523d4d206efaf253836",
+          "sha384": "01a9fe1a3e5d29effad6f2586633277af17c7816b5d5eb01487ffef6cd7ac3d7c49845566e356d7e90e89c94ebbc8b39",
           "upstream": null,
-          "why": "WASIX has no user database; the programs find their files from /bin; the call stack belongs to the engine, and a deep recursion asks it how much is left; a query that only computes looks for signals"
+          "why": "WASIX has no user database; the programs find their files from /bin and /usr/bin; the call stack belongs to the engine, and a deep recursion asks it how much is left; a query that only computes looks for signals"
         }
       ],
       "build": [

@@ -1,4 +1,4 @@
-/* fix: 0062 | red: differs | in memory too
+/* fix: 0064 | red: differs | in memory too
  * MAP_SHARED is shared: between a process and the children it forks (without a file, with a file, with a shm_open object), and between processes
  * that open the same object apart. Semaphores and mutexes in such memory work between processes; private memory stays private. */
 #include <pthread.h>

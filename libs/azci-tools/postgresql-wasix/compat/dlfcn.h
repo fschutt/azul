@@ -1,4 +1,4 @@
-/* dlopen and friends of postgresql-wasix/shim.c: the libraries that initdb asks for are linked into the server */
+/* dlopen and friends of postgresql-wasix/modules.c: the libraries that the server asks for are linked into it */
 #ifndef PG_WASIX_DLFCN_H
 #define PG_WASIX_DLFCN_H
 #define RTLD_LAZY 1

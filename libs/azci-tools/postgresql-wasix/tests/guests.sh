@@ -4,14 +4,14 @@
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; e="$(realpath "$1")"; pg="$(realpath "$2")"; tools="$(realpath "$3")"; mkdir "$4" && cd "$4" || exit 1
 mkdir -m 700 net; mkdir work; cp "$here"/client.* work/; bad=0
-base=(--use "$tools/azci-bash.webc" --use "$tools/wasix-coreutils.webc" --env PATH=/bin:/usr/bin --env HOME=/tmp --volume "$PWD/work:/work" --cwd /work)
+base=(--use "$tools/azci-bash.webc" --use "$tools/wasix-coreutils.webc" --env PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin --env HOME=/tmp --volume "$PWD/work:/work" --cwd /work)
 run=("$e" run --cranelift --stack-size 33554432 --net-via=127.0.0.1:9 --net-loopback="$PWD/net")
 guest() { "${run[@]}" "$@"; }
 cat > work/serve.sh <<'S'
 set -e
 export PGDATA=/tmp/pgdata; printf %s 'the secret' > /tmp/pw
-initdb -U ci --pwfile=/tmp/pw -A trust --no-sync --locale=C -E UTF8 -D "$PGDATA"
-printf 'local all all trust\nhost all all all scram-sha-256\n' > "$PGDATA/pg_hba.conf"
+initdb -U ci --pwfile=/tmp/pw -A trust --no-sync --locale=C --locale-provider=builtin --builtin-locale=C.UTF-8 -E UTF8 -D "$PGDATA"
+printf 'local all all trust\nhost all all all md5\n' > "$PGDATA/pg_hba.conf"
 printf 'CREATE DATABASE "app";\n' | postgres --single -j -D "$PGDATA" postgres
 exec postgres -D "$PGDATA" -h 0.0.0.0 -p 5432 -k '' -c fsync=off
 S
@@ -29,6 +29,10 @@ SELECT 1 [['still here']]"
 is() { if [ "$2" = "$3" ]; then echo "green $1"; else echo "RED   $1"; diff <(echo "$3") <(echo "$2") | head -8; bad=1; fi; }
 is "psql" "$(guest "$pg" --entrypoint psql "${base[@]}" --env PGPASSWORD='the secret' -- -X -At -h 127.0.0.1 -U ci -d app -c "select 6 * 7" 2>&1)" 42
 is "psql by the name localhost" "$(guest "$pg" --entrypoint psql "${base[@]}" --env PGPASSWORD='the secret' -- -X -At -h localhost -U ci -d app -c "select 6 * 7" 2>&1)" 42
+ask() { guest "$pg" --entrypoint psql "${base[@]}" --env PGPASSWORD='the secret' -- -X -At -h 127.0.0.1 -U ci -d app -c "$1" 2>&1; }
+is "letters beyond ASCII" "$(ask "select upper('ä') || lower('É') || ('Ä' ilike 'ä')")" Äétrue
+start=$(date +%s)
+is "a query that only computes is ended in time" "$(ask "set statement_timeout = '1s'; do 'declare i int := 0; begin loop i := i + 1; end loop; end'" | grep -c 'canceling statement due to statement timeout')$([ $(($(date +%s) - start)) -le 20 ] || echo ', late')" 1
 is "a wrong password" "$(guest "$pg" --entrypoint psql "${base[@]}" --env PGPASSWORD=wrong -- -X -At -h 127.0.0.1 -U ci -d app -c "select 1" 2>&1 | grep -c 'password authentication failed')" 1
 is "Python" "$(guest "$tools/python.webc" --entrypoint python "${base[@]}" -- /work/client.py 127.0.0.1 5432 ci 'the secret' app 2>&1)" "$want"
 is "Node" "$(guest --experimental-napi "$tools/node.webc" --entrypoint node "${base[@]}" -- /work/client.js 127.0.0.1 5432 ci 'the secret' app 2>&1)" "$want"
