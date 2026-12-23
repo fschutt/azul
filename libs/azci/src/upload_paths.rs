@@ -17,8 +17,9 @@ use crate::step_place;
 const MOST_HOPS: usize = 40;
 /// The most names that are looked at: folders that link to each other have more ways through them than anybody waits for.
 const MOST_NAMES: usize = 2_000_000;
-/// Folders of a system: in a guest and in a box they hold programs, and nothing that a step made.
-static SYSTEM: [&str; 11] = ["/bin", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/sbin", "/sys", "/usr", "/var/lib"];
+/// Folders of a system: in a guest and in a box they hold what came with it. What a step puts into a system goes to `/opt` and [`LOCAL`].
+static SYSTEM: [&str; 9] = ["/bin", "/dev", "/etc", "/lib", "/lib64", "/proc", "/sbin", "/sys", "/usr"];
+const LOCAL: &str = "/usr/local";
 
 /// How the steps of a job see its folder: a link that one of them made can begin with that name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub struct Chosen {
     pub broken: usize,
     /// Links to a folder out of the job's folder, where a line could take something. GitHub goes into them; here nobody does.
     pub outside: Vec<PathBuf>,
+    /// Links on the way of a line to what came with the system of a guest or a box: nobody looks there either.
+    pub system: usize,
 }
 
 /// Where a path leads, with every link on its way followed as a step of the job would.
@@ -63,8 +66,10 @@ enum Leads {
 enum Outside {
     /// To a folder, or to a place that is not one of this machine: nobody looks at it.
     Folder,
-    /// To a file, or to a program of the system.
-    Other,
+    /// To what came with the system of a guest or a box: a program, or a folder of it.
+    System,
+    /// To a file of this machine: nothing is behind it.
+    File,
 }
 
 /// Why nothing is taken.
@@ -294,11 +299,13 @@ impl Search<'_> {
 
     /// What stands at the end of a path that leads out. `target`: the full path that a link on its way names; `None` when it climbs out.
     fn outside(&self, path: &[String], target: Option<&Path>) -> Outside {
-        let folder = match &self.seen {
-            Seen::Here => self.at(path).is_dir(),
-            Seen::At(_) => !target.is_some_and(|target| SYSTEM.iter().any(|folder| target.starts_with(folder))),
-        };
-        if folder { Outside::Folder } else { Outside::Other }
+        let of_system = |target: &Path| SYSTEM.iter().any(|folder| target.starts_with(folder)) && !target.starts_with(LOCAL);
+        match &self.seen {
+            Seen::Here if self.at(path).is_dir() => Outside::Folder,
+            Seen::Here => Outside::File,
+            Seen::At(_) if target.is_some_and(of_system) => Outside::System,
+            Seen::At(_) => Outside::Folder,
+        }
     }
 
     /// Follows the path from the folder of the job.
@@ -389,7 +396,11 @@ impl Search<'_> {
                     self.chosen.outside.push(self.at(path));
                     return Ok(());
                 }
-                (Leads::Out(Outside::Other), None) => return Ok(()),
+                (Leads::Out(Outside::System), None) => {
+                    self.chosen.system += 1;
+                    return Ok(());
+                }
+                (Leads::Out(Outside::File), None) => return Ok(()),
             }
         }
         if meta.is_dir() {

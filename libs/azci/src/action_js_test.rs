@@ -1,7 +1,12 @@
 use serde_json::Value as Json;
 
 use super::*;
-use crate::{action_bed::scratch, runner::wasmer_args};
+use crate::{
+    action_bed::scratch,
+    job_run::Ran,
+    runner::wasmer_args,
+    said::{Heard, Said},
+};
 
 fn spec(command: &str, packages: &[&str]) -> Spec {
     Spec { command: command.to_string(), packages: packages.iter().map(|package| package.to_string()).collect(), ..Spec::default() }
@@ -52,6 +57,39 @@ fn the_host_of_the_api_is_taken_from_its_address() {
     for none in [None, Some(""), Some("http://git.example.test"), Some("https://"), Some("https://a,b.c/x"), Some("https://*.x/")] {
         assert!(api_hosts(none).is_empty(), "{none:?}");
     }
+}
+
+/// A guest that ends with 0 and has this output.
+struct Ends(PathBuf, Heard);
+
+impl Exec for Ends {
+    fn place(&self) -> Place {
+        Place::Guest
+    }
+
+    fn work(&self) -> PathBuf {
+        self.0.clone()
+    }
+
+    fn run(&mut self, _: &str, _: u64) -> Result<Ran, String> {
+        Ok(Ran { exit: Some(0), stopped: None, ms: 1, tail: Vec::new(), log: None, said: self.1.clone() })
+    }
+}
+
+#[test]
+fn exit_0_of_an_action_is_no_result_when_nobody_read_its_output() {
+    let work = scratch("action-unread");
+    fs::create_dir_all(work.join("mine")).unwrap();
+    fs::write(work.join("mine/main.js"), "").unwrap();
+    let call = Call { title: "./mine".to_string(), home: Home::Local("mine".to_string()), main: "mine/main.js".to_string(), env: Vec::new(), notes: Vec::new(), hosts: Vec::new() };
+    let end = |said: Heard| {
+        let mut report = StepReport::new(1, "it", StepEnd::NotReached, "");
+        run(&mut Ends(work.to_path_buf(), said), &call, 1, &mut report, 60);
+        (report.end, report.reason)
+    };
+    assert_eq!(end(Heard::Whole(Said::default())).0, StepEnd::Passed);
+    let (state, why) = end(Heard::Unread("the output cannot be read: gone".to_string()));
+    assert!(state == StepEnd::NoResult && why.contains("the output cannot be read"), "{why}");
 }
 
 #[test]

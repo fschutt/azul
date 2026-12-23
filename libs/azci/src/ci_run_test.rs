@@ -393,7 +393,7 @@ fn a_job_behind_the_deploy_of_the_pages_does_not_look_at_the_old_ones() {
     let mut fake = Deploys(Fake { name: "here", log: log.clone(), ticks: 1, fail: Vec::new() });
     let mut nodes = [Node { name: "here".to_string(), slots: 4, launcher: &mut fake }];
     let mut done = drive(&entries, &mut nodes, &|_, _| 0, &Memo::default(), true, &mut || {});
-    let waits = |of: &str| Final::LeftOut(Cause::NeedsLeftOut, format!("it needs {of}, and azci deploys the pages after all jobs"));
+    let waits = |of: &str| Final::LeftOut(Cause::NeedsLeftOut, format!("it needs {of}, whose pages are not deployed while jobs run"));
     assert_eq!(log.borrow().started, ["build", "deploy", "agreed"]);
     assert_eq!((&done[2].end, &done[4].end, &done[6].end), (&waits("deploy"), &waits("deploy"), &waits("agreed")));
     assert_eq!(done[3].end, Final::LeftOut(Cause::NeedsLeftOut, "it needs smoke, which was left out".to_string()));

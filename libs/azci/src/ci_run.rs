@@ -533,7 +533,7 @@ fn wait_of(entries: &[Entry], state: &[State], at: usize) -> Wait {
         };
         match &state[index] {
             // on GitHub the pages are there by now, so also a job that always runs would look at the old ones and call them good
-            State::Done(done) if done.has_pages_ahead() => return Wait::Never(Final::LeftOut(Cause::NeedsLeftOut, format!("it needs {need}, and azci deploys the pages after all jobs"))),
+            State::Done(done) if done.has_pages_ahead() => return Wait::Never(Final::LeftOut(Cause::NeedsLeftOut, format!("it needs {need}, whose pages are not deployed while jobs run"))),
             State::Done(done) if entry.always || done.end.starts_the_next() => {}
             State::Done(done) => return Wait::Never(done.end.of_the_next(format!("it needs {need}, which {}", done.end.past()))),
             State::Waiting | State::Running(..) => pending = true,

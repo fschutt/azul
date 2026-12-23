@@ -24,6 +24,7 @@ use crate::{
     end::StepEnd,
     job_run::{reason_of_failure, Exec, Place, StepReport},
     runner::{self, Base},
+    said::Heard,
     secrets, step_place,
 };
 
@@ -167,7 +168,11 @@ pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepRep
     let _ = files::take(&work, &file);
     let missing = files::take(&work, files::MISSING).unwrap_or_default();
     let missing = missing.lines().map(str::trim).find(|line| !line.is_empty()).map(|line| crate::textfmt::cut(line, 80));
-    let missing = missing.or_else(|| ran.as_ref().ok().and_then(|ran| ran.said.missing.clone()));
+    let (missing, unread) = match ran.as_ref().map(|ran| &ran.said) {
+        Ok(Heard::Whole(said)) => (missing.or_else(|| said.missing.clone()), None),
+        Ok(Heard::Unread(why)) => (missing, Some(why.clone())),
+        Err(_) => (missing, None),
+    };
     match ran {
         Ok(mut ran) => {
             report.ms = ran.ms;
@@ -177,6 +182,9 @@ pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepRep
             if let (Some(0), Some(program)) = (ran.exit, &missing) {
                 report.end = StepEnd::NoResult;
                 report.reason = format!("the program {program} is not in the guest, and the action ended with exit 0 without it: that is no result");
+            } else if let (Some(0), Some(why)) = (ran.exit, unread) {
+                report.end = StepEnd::NoResult;
+                report.reason = format!("exit 0, but {why}: whether it says that something failed is not known, and that is no result");
             } else if ran.exit == Some(0) && !says_nothing {
                 report.end = StepEnd::Passed;
                 report.reason = call.title.clone();

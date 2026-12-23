@@ -1259,8 +1259,9 @@ fn missing_program(work: &Path, number: usize, said: &said::Said) -> Option<Stri
     noted.or_else(|| said.missing.clone())
 }
 
-/// How a step with exit status 0 ended by what its output says, and the text for its report: empty when it says nothing of a failure. In a guest the status can be a lie, so a failure that neither the script nor `continue-on-error` lets pass fails the step; on
-/// a machine of its own the status stands, and the line is a note.
+/// How a step with exit status 0 ended by what its output says, and the text for its report: empty when it says nothing of a failure. In a guest
+/// the status can be a lie, so a failure that neither the script nor `continue-on-error` lets pass fails the step; on a machine of its own the
+/// status stands, and the line is a note.
 fn judge_output(said: &said::Said, planned: &Planned, script: &str, interpreter: &str, place: Place, read: &dyn Fn(&str) -> Option<String>) -> (StepEnd, String) {
     let may_fail = matches!(&planned.act, Act::Run { keep_going: true, .. });
     let told = |failure: &said::Failure| format!("the output says that {} failed: \"{}\"", failure.runner, failure.line);
@@ -1443,6 +1444,9 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidde
     }
     if chosen.broken > 0 {
         said.push_str(&format!("; {} stayed out, as on GitHub", count(chosen.broken, "link to nothing", "links to nothing")));
+    }
+    if chosen.system > 0 {
+        said.push_str(&format!("; nobody looked behind {} into the system", count(chosen.system, "link", "links")));
     }
     if let Some(link) = chosen.outside.first() {
         let more = if chosen.outside.len() > 1 { format!(" and {} more", chosen.outside.len() - 1) } else { String::new() };

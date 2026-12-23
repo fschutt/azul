@@ -157,8 +157,11 @@ fn links_in_a_circle_end_and_what_a_link_leaves_behind_is_told() {
     let inside = job("circle-guest", &["venv/a.js"]);
     symlink("/usr/bin/python3", inside.join("venv/python")).unwrap();
     let guest = |line: &str| choose(&inside, &lines(line), Hidden::LeftOut, Seen::At(PathBuf::from("/work")));
-    assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len())), Ok((1, 0)));
+    assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, 0, 1)));
     assert!(matches!(guest("venv"), Err(Refused::Link { .. })));
-    symlink("/tmp/build", inside.join("venv/build")).unwrap();
-    assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len())), Ok((1, 1)));
+    // what a step can have put there itself is told
+    for (count, place) in ["/tmp/build", "/opt/sdk", "/usr/local/include", "/home/runner/cache"].iter().enumerate() {
+        symlink(place, inside.join(format!("venv/link{count}"))).unwrap();
+        assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len(), chosen.system)), Ok((1, count + 1, 1)), "{place}");
+    }
 }
