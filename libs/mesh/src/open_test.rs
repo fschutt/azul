@@ -8,7 +8,9 @@ use std::{
 use super::*;
 use crate::{
     files::{ask_sheet, sheet_in, Shelf, MOST_SHEET, PIECE as FILE_PIECE},
-    help::{id, me, me_with, Folder},
+    help::{id, me, me_with, member_if, Folder},
+    me::Member,
+    proof::NoProof,
 };
 
 fn soon() -> Instant {
@@ -83,12 +85,14 @@ fn a_proof_on_a_stream_holds_for_the_connection_below_it() {
             let answers = async { answer_on(&b, two, &there, soon()).await };
             let (one, two) = both(call_on(&a, one, &here, "main", b.id(), soon()), answers).await;
             assert_eq!((one.is_ok(), two.is_ok()), (is_same, is_same));
-            let Ok(one) = one else {
-                assert_eq!(two.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            if !is_same {
+                assert!(matches!(two, Err(Fault::NoProof(NoProof::NotSigned))));
+                assert!(matches!(one, Err(Fault::TurnedAway)));
                 continue;
-            };
+            }
+            let (one, two) = (one.unwrap(), two.unwrap());
             let (more, other) = tokio::io::duplex(4096);
-            let (mut more, mut other) = (one.on(more), two.unwrap().on(other));
+            let (mut more, mut other) = (one.on(more), two.on(other));
             let (sent, asked) = both(more.send(Kind::Ask, b"on another stream", soon()), other.question(soon())).await;
             sent.unwrap();
             assert_eq!(asked.unwrap(), b"on another stream");
@@ -100,22 +104,22 @@ fn a_proof_on_a_stream_holds_for_the_connection_below_it() {
 fn a_stranger_and_one_that_was_taken_out_get_nothing() {
     static IN: AtomicBool = AtomicBool::new(false);
     run(async {
-        let (a, b) = (me(), me_with(Arc::new(|_, _| IN.load(Ordering::SeqCst))));
+        let (a, b) = (me(), me_with(Arc::new(|_, _| member_if(IN.load(Ordering::SeqCst)))));
         for is_in in [false, true] {
             IN.store(is_in, Ordering::SeqCst);
             let (one, two) = tokio::io::duplex(4096);
             let answers = async { answer(&b, two, soon()).await };
             let (one, two) = both(call(&a, one, "main", b.id(), soon()), answers).await;
             if !is_in {
-                assert_eq!(two.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-                assert!(one.is_err());
+                assert!(matches!(two, Err(Fault::NotMember)));
+                assert!(matches!(one, Err(Fault::TurnedAway)));
                 continue;
             }
             let (mut one, mut two) = (one.unwrap(), two.unwrap());
             one.send(Kind::Ask, b"x", soon()).await.unwrap();
             IN.store(false, Ordering::SeqCst);
-            assert_eq!(two.question(soon()).await.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-            assert!(!b.is_member("main", a.id()) && !a.is_member("main", a.id()) && a.is_member("main", &id(9)));
+            assert!(matches!(two.question(soon()).await, Err(Fault::NotMember)));
+            assert_eq!([b.member("main", a.id()), a.member("main", a.id()), a.member("main", &id(9))], [Member::No, Member::No, Member::Yes]);
         }
     });
 }
@@ -131,7 +135,7 @@ fn a_link_that_was_left_in_the_middle_is_broken() {
         assert!(!one.is_due());
         assert!(tokio::time::timeout(Duration::from_millis(20), one.receive(soon())).await.is_err());
         assert!(one.is_due());
-        assert_eq!(one.send(Kind::Ask, b"x", soon()).await.unwrap_err().kind(), io::ErrorKind::NotConnected);
+        assert!(matches!(one.send(Kind::Ask, b"x", soon()).await, Err(Fault::Broken)));
     });
 }
 

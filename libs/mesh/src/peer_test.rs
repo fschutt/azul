@@ -6,7 +6,8 @@ use std::{
 
 use super::*;
 use crate::{
-    help::{id, me, me_with},
+    fault::Odd,
+    help::{id, me, me_with, member_if},
     link::answer,
 };
 
@@ -23,7 +24,7 @@ impl There {
     fn new() -> There {
         let member = Arc::new(AtomicBool::new(true));
         let is_in = Arc::clone(&member);
-        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(Arc::new(move |_, _| is_in.load(Ordering::SeqCst))));
+        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(Arc::new(move |_, _| member_if(is_in.load(Ordering::SeqCst)))));
         let server = Server { name: "there".to_string(), id: *me.id(), addresses: vec![listener.local_addr().unwrap()], note: String::new() };
         let there = There { server, asked: Arc::default(), mood: Arc::default(), member };
         let (asked, mood, member) = (Arc::clone(&there.asked), Arc::clone(&there.mood), Arc::clone(&there.member));
@@ -32,21 +33,21 @@ impl There {
                 let (me, asked, mood, member) = (Arc::clone(&me), Arc::clone(&asked), Arc::clone(&mood), Arc::clone(&member));
                 thread::spawn(move || {
                     let Ok(mut link) = answer(&me, stream.unwrap(), Vec::new(), Instant::now() + HANDSHAKE_TIME) else { return };
-                    link.serve(ANSWERER_WAITS, &mut |link, question| {
+                    drop(link.serve(ANSWERER_WAITS, &mut |link, question| {
                         asked.fetch_add(1, Ordering::SeqCst);
                         match mood.load(Ordering::SeqCst) {
                             0 => link.reply(b"ok", &question, b"load 1", Instant::now() + HANDSHAKE_TIME),
-                            1 => Err(io::ErrorKind::ConnectionAborted.into()),
+                            1 => Err(Fault::Closed),
                             3 => {
                                 member.store(false, Ordering::SeqCst);
-                                Err(io::ErrorKind::ConnectionAborted.into())
+                                Err(Fault::Closed)
                             }
                             _ => {
                                 thread::sleep(Duration::from_secs(5));
-                                Err(io::ErrorKind::TimedOut.into())
+                                Err(Fault::Late)
                             }
                         }
-                    });
+                    }));
                 });
             }
         });
@@ -75,12 +76,12 @@ fn questions_go_over_the_link_that_waits() {
         assert_eq!(peer.ask(&me, &question(words)).unwrap(), Reply { first: b"ok".to_vec(), body: words.to_vec(), end: b"load 1".to_vec() });
     }
     assert_eq!(peer.link_counts(), (1, 1, 1));
-    assert!(matches!(peer.ask(&me, &Question { most: 10, ..question(b"more than ten bytes") }), Err(Failed::NoAnswer(_))));
+    assert!(matches!(peer.ask(&me, &Question { most: 10, ..question(b"more than ten bytes") }), Err(Failed::NoAnswer(Fault::Odd(Odd::LongAnswer)))));
     assert_eq!(peer.link_counts(), (0, 0, 1), "a link with half an answer in it is not used again");
     assert_eq!(peer.ask_health(&me, &question(b"health")).unwrap().body, b"health");
     assert_eq!(peer.link_counts(), (1, 0, 2), "the link for health is no link for other questions");
     // A record holds a whole question.
-    assert!(peer.ask(&me, &question(&long)).unwrap_err().was_not_asked());
+    assert!(matches!(peer.ask(&me, &question(&long)), Err(Failed::LongQuestion)));
 }
 
 #[test]
@@ -109,7 +110,8 @@ fn a_question_that_may_have_been_heard_is_put_again_only_when_that_does_no_harm(
     peer.ask(&me, &question(b"first")).unwrap();
     there.mood.store(1, Ordering::SeqCst);
     let failed = peer.ask(&me, &question(b"write")).unwrap_err();
-    assert!(!failed.was_not_asked());
+    assert!(matches!(failed, Failed::NoAnswer(Fault::Closed)), "{failed}");
+    assert_eq!(failed.sent(), Sent::Maybe);
     assert_eq!(there.asked(), 2);
     there.mood.store(0, Ordering::SeqCst);
     peer.ask(&me, &question(b"again")).unwrap();
@@ -133,10 +135,12 @@ fn a_question_that_went_out_once_is_never_called_unsent() {
         // The link that had waited breaks under the question, and the server takes no new one.
         let failed = ask(&peer, health).unwrap_err();
         assert_eq!(there.asked(), 2);
-        assert!(!failed.was_not_asked(), "{failed}");
-        assert!(matches!(Answer::<()>::from(failed), Answer::NoAnswer { sent: Sent::Maybe, .. }));
+        assert!(matches!(&failed, Failed::Cut { first: Fault::Closed, then } if matches!(**then, Failed::NoLink(Fault::TurnedAway))), "{failed:?}");
+        assert!(matches!(Answer::<()>::from(failed), Answer::NoAnswer { sent: Sent::Maybe, reason: Reason { why: Net::LinkLost, .. } }));
         // Now it is not asked at all.
-        assert!(matches!(Answer::<()>::from(ask(&peer, health).unwrap_err()), Answer::NoAnswer { sent: Sent::No, .. }));
+        let failed = ask(&peer, health).unwrap_err();
+        assert!(matches!(failed, Failed::NoLink(Fault::TurnedAway)), "{failed:?}");
+        assert!(matches!(Answer::<()>::from(failed), Answer::NoAnswer { sent: Sent::No, reason: Reason { why: Net::NoLink, .. } }));
         assert_eq!(there.asked(), 2);
     }
 }
@@ -148,15 +152,17 @@ fn a_server_that_is_not_there_was_not_asked_and_a_silent_one_ends_in_time() {
     let nobody = Arc::new(Peer::new("main", &Server { addresses: vec![port], ..there.server.clone() }));
     assert!(matches!(nobody.ask(&me, &question(b"x")), Err(Failed::Unreachable(_))));
     assert_eq!(nobody.link_counts().0, 0);
+    let nowhere = Arc::new(Peer::new("main", &Server { addresses: Vec::new(), ..there.server.clone() }));
+    assert!(matches!(nowhere.ask(&me, &question(b"x")), Err(Failed::NoAddress)));
     // The second address is tried after the first.
     let second = Arc::new(Peer::new("main", &Server { addresses: vec![port, there.server.addresses[0]], ..there.server.clone() }));
     assert!(second.ask(&me, &question(b"x")).is_ok());
     // Another server than the list names is there.
     let other = Arc::new(Peer::new("main", &Server { id: id(9), ..there.server.clone() }));
-    assert!(matches!(other.ask(&me, &question(b"x")), Err(Failed::NoLink(_))));
+    assert!(matches!(other.ask(&me, &question(b"x")), Err(Failed::NoLink(Fault::TurnedAway))), "the other one sees that the proof is not for it");
     there.mood.store(2, Ordering::SeqCst);
     let start = Instant::now();
-    assert!(matches!(second.ask(&me, &Question { wait: Duration::from_millis(200), ..question(b"x") }), Err(Failed::NoAnswer(error)) if error.kind() == io::ErrorKind::TimedOut));
+    assert!(matches!(second.ask(&me, &Question { wait: Duration::from_millis(200), ..question(b"x") }), Err(Failed::NoAnswer(Fault::Late))));
     assert!(start.elapsed() < Duration::from_secs(3));
 }
 
@@ -166,17 +172,19 @@ fn a_server_that_was_taken_out_or_went_down_has_no_links_left() {
     let peer = there.peer();
     peer.ask(&me, &question(b"x")).unwrap();
     peer.ask_health(&me, &question(b"x")).unwrap();
-    assert_eq!(peer.note(Ok(()), 0), Some(true));
+    assert!(matches!(peer.standing(), Standing::NotAsked));
+    assert_eq!(peer.note(Ok(()), 0), Change::Up);
     assert_eq!(peer.link_counts().0, 2);
-    assert_eq!([1, 2, 3].map(|at| peer.note(Err("no".to_string()), at)), [None, None, Some(false)]);
+    assert_eq!([1, 2, 3].map(|at| peer.note(Err(Failed::NoAnswer(Fault::Late)), at)), [Change::Same, Change::Same, Change::Down]);
+    assert!(matches!(peer.standing(), Standing::Down { since: 1, .. }));
     assert_eq!(peer.link_counts(), (0, 0, 2));
     // It is asked again, over new links.
     assert!(peer.ask_health(&me, &question(b"x")).is_ok());
     peer.dismiss();
-    assert!(peer.is_gone());
+    assert!(matches!(peer.standing(), Standing::Removed));
     assert_eq!(peer.link_counts().0, 0);
-    assert!(peer.ask(&me, &question(b"x")).unwrap_err().was_not_asked());
-    assert!(peer.ask_health(&me, &question(b"x")).unwrap_err().was_not_asked());
+    assert!(matches!(peer.ask(&me, &question(b"x")), Err(Failed::Removed)));
+    assert!(matches!(peer.ask_health(&me, &question(b"x")), Err(Failed::Removed)));
     assert_eq!(Arc::strong_count(&peer), 1, "no kept link holds it");
 
     // The other way round: the other server has a list without this one.

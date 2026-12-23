@@ -8,9 +8,9 @@ use rustls::{crypto::CryptoProvider, ClientConfig, HandshakeKind};
 
 use super::*;
 use crate::{
-    help::{id, keys, me, me_with},
-    me::AnyKey,
-    proof::{Claim, Part},
+    help::{id, keys, me, me_with, member_if},
+    me::{AnyKey, Member, NoMe},
+    proof::{Claim, NoProof, Part},
 };
 
 fn soon() -> Instant {
@@ -25,7 +25,7 @@ fn wire() -> (TcpStream, TcpStream) {
 }
 
 /// `caller` calls `wanted`, and `answerer` is there.
-fn meet(caller: &Me, wanted: &Id, answerer: &Me) -> (io::Result<Link>, io::Result<Link>) {
+fn meet(caller: &Me, wanted: &Id, answerer: &Me) -> (Result<Link, Fault>, Result<Link, Fault>) {
     let (one, two) = wire();
     thread::scope(|threads| {
         let answered = threads.spawn(|| answer(answerer, two, Vec::new(), soon()));
@@ -39,7 +39,7 @@ fn linked() -> (Link, Link) {
     (one.unwrap(), two.unwrap())
 }
 
-fn error<T: std::fmt::Debug>(result: io::Result<T>) -> io::Error {
+fn fault<T: std::fmt::Debug>(result: Result<T, Fault>) -> Fault {
     result.unwrap_err()
 }
 
@@ -95,8 +95,8 @@ fn what_was_read_before_the_link_began_counts() {
 /// A proof with a wrong signature: a stranger is refused before it is checked, a member after.
 #[test]
 fn a_stranger_is_refused_before_his_signature_is_looked_at() {
-    for is_member in [false, true] {
-        let (a, b) = (me(), me_with(Arc::new(move |_, _| is_member)));
+    for is_in in [Member::No, Member::NotKnown, Member::Yes] {
+        let (a, b) = (me(), me_with(Arc::new(move |_, _| is_in)));
         let (one, two) = wire();
         thread::scope(|threads| {
             let answered = threads.spawn(|| answer(&b, two, Vec::new(), soon()));
@@ -105,15 +105,17 @@ fn a_stranger_is_refused_before_his_signature_is_looked_at() {
             let mut proof = a.call("main", b.id(), &open.exporter().unwrap()).unwrap();
             *proof.last_mut().unwrap() ^= 1;
             open.send(PROOF, &proof).unwrap();
-            let refusal = error(answered.join().unwrap());
-            assert_eq!(refusal.kind(), io::ErrorKind::PermissionDenied);
-            let word = if is_member { "does not hold" } else { "no other server" };
-            assert!(refusal.to_string().contains(word), "{refusal}");
+            match fault(answered.join().unwrap()) {
+                Fault::NoProof(NoProof::NotSigned) => assert_eq!(is_in, Member::Yes),
+                Fault::NotMember => assert_eq!(is_in, Member::No),
+                Fault::MemberNotKnown => assert_eq!(is_in, Member::NotKnown),
+                other => panic!("{other}"),
+            }
         });
     }
     // Nobody is called that is no member either.
-    let (a, b) = (me_with(Arc::new(|_, _| false)), me());
-    assert_eq!(error(call(&a, wire().0, "main", b.id(), soon())).kind(), io::ErrorKind::PermissionDenied);
+    let (a, b) = (me_with(Arc::new(|_, _| Member::No)), me());
+    assert!(matches!(call(&a, wire().0, "main", b.id(), soon()), Err(Fault::NotMember)));
 }
 
 /// The one that is there is a member, and it answers a proof that was not meant for it.
@@ -128,13 +130,13 @@ fn another_server_at_the_address_is_refused_before_a_question() {
         assert_eq!(Claim::read(&open.proof().unwrap()).unwrap().id, *a.id());
         let proof = other.prove(Part::Answerer, "main", a.id(), &open.exporter().unwrap()).unwrap();
         open.send(PROOF, &proof).unwrap();
-        assert_eq!(error(called.join().unwrap()).kind(), io::ErrorKind::PermissionDenied);
+        assert!(matches!(called.join().unwrap(), Err(Fault::OtherServer)));
     });
     // An honest one does not even answer: the proof is for somebody else.
     let (one, two) = meet(&a, &id(9), &other);
-    assert_eq!(error(two).kind(), io::ErrorKind::PermissionDenied);
-    assert!(one.is_err());
-    assert_eq!(error(call(&a, wire().0, "main", a.id(), soon())).kind(), io::ErrorKind::PermissionDenied);
+    assert!(matches!(two, Err(Fault::NoProof(NoProof::NotSigned))));
+    assert!(matches!(one, Err(Fault::TurnedAway)), "{one:?}");
+    assert!(matches!(call(&a, wire().0, "main", a.id(), soon()), Err(Fault::NotMember)));
 }
 
 /// Somebody in the middle who ends the TLS on both sides and passes both proofs on.
@@ -152,11 +154,11 @@ fn a_proof_that_is_passed_on_opens_nothing() {
         let proof = near.proof().unwrap();
         assert_eq!(Claim::read(&proof).unwrap().id, *a.id());
         far.send(PROOF, &proof).unwrap();
-        assert_eq!(error(answered.join().unwrap()).kind(), io::ErrorKind::PermissionDenied);
+        assert!(matches!(answered.join().unwrap(), Err(Fault::NoProof(NoProof::NotSigned))));
         // B says nothing now; the middle tries a proof of B that was made for the other connection.
         let theirs = b.prove(Part::Answerer, "main", a.id(), &far.exporter().unwrap()).unwrap();
         near.send(PROOF, &theirs).unwrap();
-        assert_eq!(error(called.join().unwrap()).kind(), io::ErrorKind::PermissionDenied);
+        assert!(matches!(called.join().unwrap(), Err(Fault::NoProof(NoProof::NotSigned))));
     });
 }
 
@@ -164,7 +166,7 @@ fn a_proof_that_is_passed_on_opens_nothing() {
 #[test]
 fn a_server_that_was_taken_out_is_silent_and_deaf_on_the_link_it_has_open() {
     static IN: AtomicBool = AtomicBool::new(true);
-    let (a, b) = (me(), me_with(Arc::new(|_, _| IN.load(Ordering::SeqCst))));
+    let (a, b) = (me(), me_with(Arc::new(|_, _| member_if(IN.load(Ordering::SeqCst)))));
     let open = || {
         IN.store(true, Ordering::SeqCst);
         let (one, two) = meet(&a, b.id(), &b);
@@ -175,19 +177,19 @@ fn a_server_that_was_taken_out_is_silent_and_deaf_on_the_link_it_has_open() {
     assert_eq!(two.question(soon()).unwrap(), b"first");
     two.send(Kind::Reply, b"half of", soon()).unwrap();
     IN.store(false, Ordering::SeqCst);
-    assert_eq!(error(two.send(Kind::Data, b"an answer", soon())).kind(), io::ErrorKind::PermissionDenied);
+    assert!(matches!(two.send(Kind::Data, b"an answer", soon()), Err(Fault::NotMember)));
 
     let (mut one, mut two) = open();
     one.send(Kind::Ask, b"second", soon()).unwrap();
     IN.store(false, Ordering::SeqCst);
-    assert_eq!(error(two.question(soon())).kind(), io::ErrorKind::PermissionDenied);
+    assert!(matches!(two.question(soon()), Err(Fault::NotMember)));
 
     // And the other way round: B calls, and A was taken out of B's list.
     IN.store(true, Ordering::SeqCst);
     let (from_b, to_a) = meet(&b, a.id(), &a);
     let (mut from_b, mut to_a) = (from_b.unwrap(), to_a.unwrap());
     IN.store(false, Ordering::SeqCst);
-    assert_eq!(error(from_b.send(Kind::Ask, b"a secret", soon())).kind(), io::ErrorKind::PermissionDenied);
+    assert!(matches!(from_b.send(Kind::Ask, b"a secret", soon()), Err(Fault::NotMember)));
     assert!(to_a.question(Instant::now() + Duration::from_millis(200)).is_err());
 }
 
@@ -205,9 +207,9 @@ fn an_old_link_takes_no_question_and_ends_the_one_that_runs() {
     two.reply(b"ok", b"", b"", soon()).unwrap();
     assert_eq!(one.receive(soon()).unwrap().0, Kind::Reply);
     one.send(Kind::Ask, b"late", soon()).unwrap();
-    assert_eq!(error(two.question(soon())).kind(), io::ErrorKind::TimedOut);
+    assert!(matches!(two.question(soon()), Err(Fault::TooOld)));
     one.grow_old(LIFE);
-    assert_eq!(error(one.send(Kind::Ask, b"late", soon())).kind(), io::ErrorKind::TimedOut);
+    assert!(matches!(one.send(Kind::Ask, b"late", soon()), Err(Fault::TooOld)));
 }
 
 #[test]
@@ -231,11 +233,11 @@ fn a_link_that_the_other_side_left_or_spoke_on_is_stale() {
 #[test]
 fn a_link_with_a_late_answer_is_not_used_again() {
     let (mut one, mut two) = linked();
-    assert_eq!(error(one.ask(b"first", 10, Instant::now() + Duration::from_millis(100))).kind(), io::ErrorKind::TimedOut);
+    assert!(matches!(one.ask(b"first", 10, Instant::now() + Duration::from_millis(100)), Err(Fault::Late)));
     assert!(one.is_stale(), "at once, not only when the answer comes");
     two.question(soon()).unwrap();
     two.reply(b"the first answer", b"", b"", soon()).unwrap();
-    assert_eq!(error(one.ask(b"second", 10, soon())).kind(), io::ErrorKind::NotConnected);
+    assert!(matches!(one.ask(b"second", 10, soon()), Err(Fault::Broken)));
 }
 
 #[test]
@@ -255,12 +257,12 @@ fn a_silent_or_slow_other_side_ends_at_the_deadline() {
             });
             let start = Instant::now();
             let ended = answer(&b, two, Vec::new(), start + Duration::from_millis(300));
-            assert_eq!(error(ended).kind(), io::ErrorKind::TimedOut);
+            assert!(matches!(ended, Err(Fault::Late)), "{ended:?}");
             assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
         });
     }
     let (mut one, _two) = linked();
-    assert_eq!(error(one.receive(Instant::now() + Duration::from_millis(50))).kind(), io::ErrorKind::TimedOut);
+    assert!(matches!(one.receive(Instant::now() + Duration::from_millis(50)), Err(Fault::Late)));
     // One that takes nothing.
     let (mut one, _two) = linked();
     let (piece, end) = (vec![0u8; MOST_RECORD], Instant::now() + Duration::from_secs(1));
@@ -269,22 +271,22 @@ fn a_silent_or_slow_other_side_ends_at_the_deadline() {
         assert!(Instant::now() < end + Duration::from_secs(5), "it takes more than any buffer has");
         sent = one.send(Kind::Data, &piece, end);
     }
-    assert_eq!(error(sent).kind(), io::ErrorKind::TimedOut);
+    assert!(matches!(sent, Err(Fault::Late)), "{sent:?}");
 }
 
 #[test]
 fn a_record_that_is_too_long_or_of_no_kind_is_refused() {
     let (mut one, _two) = linked();
-    assert_eq!(error(one.send(Kind::Data, &vec![0; MOST_RECORD + 1], soon())).kind(), io::ErrorKind::InvalidData);
+    assert!(matches!(one.send(Kind::Data, &vec![0; MOST_RECORD + 1], soon()), Err(Fault::Odd(Odd::LongRecord))));
     let sent_by_hand = |bytes: &[u8]| {
         let (mut one, mut two) = linked();
         one.open.wire.deadline = soon();
-        one.open.inside(|tls| tls.write_all(bytes).and_then(|()| tls.flush())).unwrap();
-        error(two.receive(soon())).kind()
+        one.open.inside(|tls| Ok(tls.write_all(bytes).and_then(|()| tls.flush())?)).unwrap();
+        fault(two.receive(soon()))
     };
-    assert_eq!(sent_by_hand(&[3, 0xff, 0xff, 0xff, 0xff]), io::ErrorKind::InvalidData);
-    assert_eq!(sent_by_hand(&[PROOF, 0, 0, 0, 1, 7]), io::ErrorKind::InvalidData, "a proof once more");
-    assert_eq!(sent_by_hand(&[9, 0, 0, 0, 0]), io::ErrorKind::InvalidData);
+    assert!(matches!(sent_by_hand(&[3, 0xff, 0xff, 0xff, 0xff]), Fault::Odd(Odd::LongRecord)));
+    assert!(matches!(sent_by_hand(&[PROOF, 0, 0, 0, 1, 7]), Fault::Odd(Odd::Kind)), "a proof once more");
+    assert!(matches!(sent_by_hand(&[9, 0, 0, 0, 0]), Fault::Odd(Odd::Kind)));
 }
 
 /// A caller without hybrid key exchange, and one that speaks another protocol: neither gets as far as a proof.
@@ -307,12 +309,12 @@ fn tls_without_hybrid_keys_or_for_something_else_is_no_link() {
                     assert!(open.receive(1).is_err());
                 }
             });
-            // `UnexpectedEof` would say that the handshake was good and the caller went away.
-            error(answer(&b, two, Vec::new(), Instant::now() + Duration::from_secs(5))).kind()
+            // `Fault::Closed` would say that the handshake was good and the caller went away.
+            fault(answer(&b, two, Vec::new(), Instant::now() + Duration::from_secs(5)))
         })
     };
-    assert_eq!(opens(config(rustls_rustcrypto::provider(), PROTOCOL)), io::ErrorKind::InvalidData);
-    assert_eq!(opens(config(azlin_tls::strict_provider(), b"h2")), io::ErrorKind::InvalidData);
-    assert_eq!(opens(config(azlin_tls::strict_provider(), b"")), io::ErrorKind::InvalidData);
-    assert!(Me::new(keys().1, Arc::new(rustls_rustcrypto::provider()), Arc::new(|_, _| true)).is_err());
+    assert!(matches!(opens(config(rustls_rustcrypto::provider(), PROTOCOL)), Fault::Tls(_)));
+    assert!(matches!(opens(config(azlin_tls::strict_provider(), b"h2")), Fault::OtherVersion));
+    assert!(matches!(opens(config(azlin_tls::strict_provider(), b"")), Fault::OtherVersion));
+    assert!(Me::new(keys().1, Arc::new(rustls_rustcrypto::provider()), Arc::new(|_, _| Member::Yes)).is_err_and(|why| why == NoMe::NotHybrid));
 }

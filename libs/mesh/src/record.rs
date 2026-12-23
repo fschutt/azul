@@ -1,6 +1,6 @@
 //! The records of a link: one byte that says what it is, four bytes of length, and the bytes. The same over TCP, over TLS and in a stream of QUIC.
 
-use std::{fmt, io};
+use crate::fault::{Fault, Odd};
 
 /// The most bytes of one record.
 pub const MOST_RECORD: usize = 160 * 1024;
@@ -47,17 +47,17 @@ impl Kind {
 }
 
 /// What stands before a record of `length` bytes.
-pub(crate) fn head(kind: u8, length: usize) -> io::Result<[u8; HEAD]> {
-    let length = u32::try_from(length).ok().filter(|_| length <= MOST_RECORD).ok_or_else(|| bad("a record is too long"))?;
+pub(crate) fn head(kind: u8, length: usize) -> Result<[u8; HEAD], Fault> {
+    let length = u32::try_from(length).ok().filter(|_| length <= MOST_RECORD).ok_or(Fault::Odd(Odd::LongRecord))?;
     let mut head = [kind, 0, 0, 0, 0];
     head[1..].copy_from_slice(&length.to_be_bytes());
     Ok(head)
 }
 
 /// What a record is, and its length, which is at most `most`.
-pub(crate) fn read_head(head: [u8; HEAD], most: usize) -> io::Result<(u8, usize)> {
+pub(crate) fn read_head(head: [u8; HEAD], most: usize) -> Result<(u8, usize), Fault> {
     let [kind, length @ ..] = head;
-    usize::try_from(u32::from_be_bytes(length)).ok().filter(|length| *length <= most).map(|length| (kind, length)).ok_or_else(|| bad("a record is too long"))
+    usize::try_from(u32::from_be_bytes(length)).ok().filter(|length| *length <= most).map(|length| (kind, length)).ok_or(Fault::Odd(Odd::LongRecord))
 }
 
 /// A whole answer: its first record, the body, and its last record.
@@ -81,29 +81,17 @@ impl Gathered {
     }
 
     /// Takes the next record. The answer, when it was the last one.
-    pub(crate) fn take(&mut self, kind: Kind, bytes: Vec<u8>) -> io::Result<Option<Reply>> {
+    pub(crate) fn take(&mut self, kind: Kind, bytes: Vec<u8>) -> Result<Option<Reply>, Fault> {
         match (kind, self.has_begun) {
             (Kind::Reply, false) => (self.answer.first, self.has_begun) = (bytes, true),
             (Kind::Data, true) if self.answer.body.len() + bytes.len() <= self.most => self.answer.body.extend_from_slice(&bytes),
-            (Kind::Data, true) => return Err(bad("the answer is too long")),
+            (Kind::Data, true) => return Err(Fault::Odd(Odd::LongAnswer)),
             (Kind::End, true) => {
                 self.answer.end = bytes;
                 return Ok(Some(std::mem::take(&mut self.answer)));
             }
-            _ => return Err(bad("the answer is not written as one")),
+            (Kind::Ask, _) | (Kind::Reply, true) | (Kind::Data | Kind::End, false) => return Err(Fault::Odd(Odd::NoAnswer)),
         }
         Ok(None)
     }
-}
-
-pub(crate) fn bad(why: impl fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, why.to_string())
-}
-
-pub(crate) fn denied(why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, why)
-}
-
-pub(crate) fn late() -> io::Error {
-    io::Error::new(io::ErrorKind::TimedOut, "the other server did not answer in time")
 }

@@ -13,7 +13,7 @@ use azul_crypto::{
 
 use crate::{
     list::{List, Server, Signed},
-    Id, Me, Members, SUITE,
+    Id, Me, Member, Members, SUITE,
 };
 
 /// The time of the tests, in seconds since 1970.
@@ -25,11 +25,15 @@ pub fn keys() -> (VerifyKeys, SigningKeys) {
 
 /// A server that knows everybody as a member, or whom `members` names.
 pub fn me() -> Arc<Me> {
-    me_with(Arc::new(|_, _| true))
+    me_with(Arc::new(|_, _| Member::Yes))
 }
 
 pub fn me_with(members: Members) -> Arc<Me> {
     Arc::new(Me::new(keys().1, Arc::new(azlin_tls::strict_provider()), members).unwrap())
+}
+
+pub const fn member_if(is_in: bool) -> Member {
+    if is_in { Member::Yes } else { Member::No }
 }
 
 /// An id that belongs to no keys.
