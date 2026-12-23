@@ -56,6 +56,17 @@ fn a_file_of_another_format_or_a_newer_version_is_still_refused() {
 }
 
 #[test]
+fn the_showcase_deck_in_german_has_no_english_text_left() {
+    let german = showcase_deck_in("showcase-1", "de-DE");
+    assert_eq!((german.title.as_str(), german.slides.len()), ("Hafenlichterfest", showcase_deck("showcase-1").slides.len()));
+    let (said, english) = (serde_json::to_string(&german).expect("JSON"), SHOWCASE);
+    for (text, _) in crate::sample_de::GERMAN {
+        assert!(english.contains(&format!("\"{text}\"")), "{text} is in the sample");
+        assert!(!said.contains(&format!("\"{text}\"")), "{text} is said in German");
+    }
+}
+
+#[test]
 fn the_showcase_deck_reads_as_a_show_file_and_is_the_festival_plan_of_four_slides() {
     let deck = showcase_deck("showcase-1");
     assert_eq!(deck.id, "showcase-1", "it is a deck of its own, not the id of the file");

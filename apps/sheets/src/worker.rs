@@ -60,8 +60,8 @@ pub enum Command {
         peek: Option<Arc<Peek>>,
         token: Option<Token>,
     },
-    /// A new workbook with the "Budget 2027" sample (`crate::sample`).
-    Sample,
+    /// A new workbook with the "Budget 2027" sample (`crate::sample`), in `language` (a tag): the worker has no words of its own.
+    Sample { language: String },
     /// `Reply::saved` = the workbook as `.xlsx`.
     Save,
     /// `Reply::csv` = the sheet's used range as CSV.
@@ -523,9 +523,9 @@ fn run(
         Command::Fetch => Ok(()),
         Command::New { name } => engine.new_workbook(name),
         Command::Load { bytes, name, .. } => engine.load_xlsx(bytes, name),
-        Command::Sample => {
-            engine.new_workbook("Budget 2027")?;
-            crate::sample::budget(engine)
+        Command::Sample { language } => {
+            engine.new_workbook(&crate::sample::name(language))?;
+            crate::sample::budget_in(engine, language)
         }
         Command::Save => {
             let saved = origin.save(engine)?;
@@ -695,7 +695,7 @@ pub fn handle_with(engine: &mut dyn SheetEngine, msg: &EngineMsg, origin: &mut O
     if result.is_ok() {
         match &msg.command {
             Command::Load { bytes, .. } => *origin = Origin::loaded(bytes),
-            Command::New { .. } | Command::Sample => *origin = Origin::default(),
+            Command::New { .. } | Command::Sample { .. } => *origin = Origin::default(),
             _ => {}
         }
     }

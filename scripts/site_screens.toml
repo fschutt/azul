@@ -155,7 +155,7 @@ name = "Sidebar"
 key = "sidebar"
 alt = "Two documents in the sidebar, with the outline of the shown document below them."
 steps = [
-  { op = "click", text = "Itinerary" },
+  { op = "click", text = "Itinerary", text_de = "Ablauf" },
 ]
 
 [[app.scene]]
@@ -331,13 +331,13 @@ steps = [
   { op = "click", selector = "#__azsheets_name-box" },
   { op = "key_down", key = "a", modifiers = { ctrl = true } },
   { op = "key_up", key = "a" },
-  { op = "text_input", text = "Rent" },
+  { op = "text_input", text = "Rent", text_de = "Miete" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "click", text = "New or open", text_de = "Neu oder öffnen" },
   { op = "click", selector = "#__azsheets_backstage-new-row" },
   { op = "click", selector = "#__azsheets_new-blank" },
-  { op = "click", text = "Budget 2027" },
+  { op = "click", text = "Budget 2027", text_de = "Haushalt 2027" },
 ]
 
 [[app.scene]]
@@ -427,7 +427,7 @@ key = "slide"
 alt = "A slide with bullets and a bar chart, with the slide list at the left."
 args = ["--screen", "slides"]
 steps = [
-  { op = "click", text = "Three days on the waterfront" },
+  { op = "click", text = "Three days on the waterfront", text_de = "Drei Tage am Wasser" },
 ]
 
 [[app.scene]]
@@ -437,7 +437,7 @@ key = "notes"
 alt = "The speaker notes beside a slide, with the slide list at the left."
 args = ["--screen", "slides"]
 steps = [
-  { op = "click", text = "Three days on the waterfront" },
+  { op = "click", text = "Three days on the waterfront", text_de = "Drei Tage am Wasser" },
   # the notes tool of the sidebar: the second of its tools
   { op = "click", selector = ".__azul-native-sidebar-tool-button:nth-child(2)" },
 ]
@@ -458,7 +458,7 @@ args = ["--screen", "slides"]
 open = "scripts/site_screens/samples/show-insert.show"
 steps = [
   { op = "wait", ms = 2000, real = true },
-  { op = "click", text = "Harbor pavilion" },
+  { op = "click", text = "Harbor pavilion", text_de = "Pavillon am Hafen" },
   { op = "click", text = "INSERT", text_de = "EINFÜGEN" },
 ]
 
@@ -502,7 +502,7 @@ key = "folders"
 strip = false
 alt = "The notes window with the notebooks and tags at the left, the pages of the chosen notebook under them and the open page."
 steps = [
-  { op = "click", text = "Meetings" },
+  { op = "click", text = "Meetings", text_de = "Besprechungen" },
 ]
 
 [[app.scene]]
@@ -528,7 +528,7 @@ strip = false
 alt = "The pages narrowed by a word typed in the search line, listed at the left as results for the word."
 steps = [
   { op = "click", selector = "#__azbar_input" },
-  { op = "text_input", text = "ideas" },
+  { op = "text_input", text = "ideas", text_de = "ideen" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -666,7 +666,7 @@ name = "Attachment"
 key = "attachment"
 alt = "A message with an attached invoice, open under the list."
 steps = [
-  { op = "click", text = "Invoice 2026-11" },
+  { op = "click", text = "Invoice 2026-11", text_de = "Rechnung 2026-11" },
 ]
 
 [[app.scene]]
@@ -675,7 +675,7 @@ name = "Inbox"
 key = "inbox"
 alt = "The mail window: folders at the left, the search line above the list, the first message at the right."
 steps = [
-  { op = "click", text = "Offer for Q4" },
+  { op = "click", text = "Offer for Q4", text_de = "Angebot für Q4" },
 ]
 
 [[app.scene]]
@@ -684,7 +684,7 @@ name = "Attachment"
 key = "attachment"
 alt = "A message with an attached invoice, open in the reading pane."
 steps = [
-  { op = "click", text = "Invoice 2026-11" },
+  { op = "click", text = "Invoice 2026-11", text_de = "Rechnung 2026-11" },
 ]
 
 [[app.scene]]
@@ -694,7 +694,7 @@ key = "thread"
 alt = "A reply with its quote, in dark mode."
 mode = "dark"
 steps = [
-  { op = "click", text = "Re: Spring catalogue: proof and paper" },
+  { op = "click", text = "Re: Spring catalogue: proof and paper", text_de = "Re: Frühjahrskatalog: Probedruck und Papier" },
 ]
 
 [[app.scene]]
@@ -703,7 +703,7 @@ name = "Mail with pictures"
 key = "html-mail"
 alt = "A mail with pictures that wait, and the bar above it that says how many are held back."
 steps = [
-  { op = "click", text = "bulbs, frost and a sale" },
+  { op = "click", text = "bulbs, frost and a sale", text_de = "Zwiebeln, Frost und Rabatt" },
 ]
 
 [[app.scene]]
@@ -714,7 +714,7 @@ alt = "The Outbox folder with a waiting mail and the reason and time of the next
 data = "scripts/site_screens/samples/mail-outbox"
 steps = [
   { op = "click", text = "Outbox", text_de = "Postausgang" },
-  { op = "click", text = "Invoice 2026-118" },
+  { op = "click", text = "Invoice 2026-118", text_de = "Rechnung 2026-118" },
 ]
 
 [[app.scene]]
@@ -725,21 +725,21 @@ alt = "The mail window with the To-Do bar at the right, holding three tasks."
 steps = [
   # the To-Do bar stands where the list keeps 360 px beside a 480 px reading pane: the sidebar folds to its rail first
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
-  { op = "click", text = "Offer for Q4" },
+  { op = "click", text = "Offer for Q4", text_de = "Angebot für Q4" },
   { op = "click", selector = ".__azul-native-todo-bar-task-input .__azul-native-text-input-container" },
   { op = "key_down", key = "a", modifiers = { ctrl = true } },
   { op = "key_up", key = "a" },
-  { op = "text_input", text = "Book the train" },
+  { op = "text_input", text = "Book the train", text_de = "Zugfahrt buchen" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "key_down", key = "a", modifiers = { ctrl = true } },
   { op = "key_up", key = "a" },
-  { op = "text_input", text = "Call the dentist" },
+  { op = "text_input", text = "Call the dentist", text_de = "Zahnarzt anrufen" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "key_down", key = "a", modifiers = { ctrl = true } },
   { op = "key_up", key = "a" },
-  { op = "text_input", text = "Send the invoice" },
+  { op = "text_input", text = "Send the invoice", text_de = "Rechnung schicken" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
 ]
@@ -1071,7 +1071,7 @@ alt = "A task list as a one-column board under a three-part switch on a phone."
 env = { AZTASKS_FORM = "phone" }
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
-  { op = "click", text = "Work" },
+  { op = "click", text = "Work", text_de = "Arbeit" },
   { op = "key_down", key = "f", modifiers = { ctrl = true } },
   { op = "key_up", key = "f" },
   { op = "text_input", text = "/layout board" },
@@ -1092,7 +1092,7 @@ key = "board"
 strip = false
 alt = "A list as a board with three columns and cards in them."
 steps = [
-  { op = "click", text = "Work" },
+  { op = "click", text = "Work", text_de = "Arbeit" },
   { op = "click", text = "View", text_de = "Ansicht" },
   { op = "click", text = "Board" },
 ]
@@ -1104,7 +1104,7 @@ key = "details"
 strip = false
 alt = "A task selected: its title, due day, list and tag in the pane at the right, with small buttons for its schedule, steps, notes and files."
 steps = [
-  { op = "click", text = "Prepare offsite slides" },
+  { op = "click", text = "Prepare offsite slides", text_de = "Folien für die Klausur" },
 ]
 
 [[app.scene]]
@@ -1115,7 +1115,7 @@ strip = false
 alt = "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
 steps = [
   { op = "click", selector = "#__aztasks_quick-add" },
-  { op = "text_input", text = "Pay rent tomorrow 9am #home !high" },
+  { op = "text_input", text = "Pay rent tomorrow 9am #home !high", text_de = "Miete zahlen morgen 9 Uhr #zuhause !h" },
 ]
 
 # ---------------------------------------------------------------------------------------------------

@@ -5,7 +5,7 @@
 
 use crate::{
     markdown::{self, Meta},
-    model,
+    model, sample_de,
 };
 
 const HOUR: u64 = 3_600;
@@ -148,17 +148,21 @@ const SAMPLES: &[Sample] = &[
     },
 ];
 
-/// The sample library as `(key, file text)` pairs, dated relative to `now`,
+/// The sample library in `language` as `(key, file text)` pairs, dated relative to `now`,
 /// with an empty `Archive` notebook.
 #[must_use]
-pub fn sample_files(now: u64) -> Vec<(String, String)> {
+pub fn sample_files(now: u64, language: &str) -> Vec<(String, String)> {
+    let german = azul_appkit::sample::is_german(language);
     let mut files: Vec<(String, String)> = SAMPLES
         .iter()
-        .map(|s| {
+        .zip(&sample_de::NOTES)
+        .map(|(s, de)| {
+            let (notebook, title, tags, body) =
+                if german { (de.notebook, de.title, de.tags, de.body) } else { (s.notebook, s.title, s.tags, s.body) };
             let modified = now.saturating_sub(s.age);
             let meta = Meta {
-                title: s.title.to_string(),
-                tags: s.tags.iter().map(|t| (*t).to_string()).collect(),
+                title: title.to_string(),
+                tags: tags.iter().map(|t| (*t).to_string()).collect(),
                 pinned: s.pinned,
                 created: modified.saturating_sub(DAY),
                 modified,
@@ -166,13 +170,13 @@ pub fn sample_files(now: u64) -> Vec<(String, String)> {
             };
             // The title is the first line and the tags are written into the
             // text, as AzNotes keeps every note.
-            let tags: Vec<String> = s.tags.iter().map(|t| format!("#{t}")).collect();
-            let body = format!("# {}\n\n{}\n\n{}\n", s.title, s.body.trim_end(), tags.join(" "));
+            let tags: Vec<String> = tags.iter().map(|t| format!("#{t}")).collect();
+            let body = format!("# {title}\n\n{}\n\n{}\n", body.trim_end(), tags.join(" "));
             let doc = azul::widgets::RichTextDoc::create_from_markdown(body.as_str());
-            (model::note_key(s.notebook, &sample_id(s.n)), markdown::note_to_file(&meta, &doc))
+            (model::note_key(notebook, &sample_id(s.n)), markdown::note_to_file(&meta, &doc))
         })
         .collect();
-    files.push((model::marker_key("Archive"), String::new()));
+    files.push((model::marker_key(if german { sample_de::ARCHIVE } else { "Archive" }), String::new()));
     files
 }
 
@@ -350,10 +354,23 @@ mod tests {
     }
 
     #[test]
+    fn the_library_in_german_reads_back_as_the_same_notes() {
+        let now = 1_790_769_600;
+        for ((key, text), (german_key, german)) in sample_files(now, "en").into_iter().zip(sample_files(now, "de-DE")) {
+            assert_ne!((&key, &text), (&german_key, &german));
+            let Some(note) = Note::from_file(&german_key, &german, 0) else {
+                assert_eq!(model::parse_marker_key(&german_key).as_deref(), Some(sample_de::ARCHIVE), "{german_key}");
+                continue;
+            };
+            assert_eq!(note.to_file(), german, "{german_key}: the file is canonical");
+        }
+    }
+
+    #[test]
     fn every_sample_file_reads_back_as_a_note_and_the_library_is_filled() {
         let now = 1_790_769_600;
         let mut lib = Library::default();
-        for (key, text) in sample_files(now) {
+        for (key, text) in sample_files(now, "en") {
             if let Some(notebook) = model::parse_marker_key(&key) {
                 lib.notebooks.insert(notebook);
                 continue;

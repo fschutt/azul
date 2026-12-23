@@ -59,6 +59,7 @@ pub use azul_pim::repeat as recur;
 pub mod reminders;
 pub mod repeat_form;
 pub mod sample;
+mod sample_de;
 pub mod schedule;
 pub mod share;
 pub mod state;

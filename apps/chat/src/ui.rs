@@ -923,7 +923,18 @@ impl ChatApp {
 /// the scenes.
 pub(crate) fn load_sample(s: &mut ChatApp) {
     let now = SAMPLE_NOW_MS;
-    let Sample { me, people, index, records } = sample::sample(now);
+    let Sample { me, people, mut index, mut records } = sample::sample(now);
+    let language = azul_appkit::l10n::locale();
+    let say = |text: &mut String| azul_appkit::sample::say(&language, text, crate::sample_de::GERMAN);
+    for space in &mut index.spaces {
+        say(&mut space.title);
+        say(&mut space.topic);
+    }
+    for record in records.values_mut().flatten() {
+        say(&mut record.entry.text);
+        say(&mut record.entry.title);
+        record.entry.files.iter_mut().for_each(|file| say(&mut file.name));
+    }
     s.me = me.device;
     if s.name.is_empty() {
         s.name = me.name;

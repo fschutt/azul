@@ -574,14 +574,40 @@ def spoken(step, lang=None):
     return out
 
 
+FOLDER_OF_SAMPLES = "scripts/site_screens/"
+# The apps that write their sample before the window tells them the language of the system: they get it on the command line.
+TOLD_THEIR_LANGUAGE = {"AzMail", "AzCalendar"}
+
+
+def said_file(name, lang):
+    """The sample `name` (a path from the root of the repository) in the language `lang`: scripts/site_screens/<lang>/X in the place of
+    scripts/site_screens/X where there is one, else the English sample."""
+    if not name.startswith(FOLDER_OF_SAMPLES):
+        return name
+    own = "%s%s/%s" % (FOLDER_OF_SAMPLES, lang, name[len(FOLDER_OF_SAMPLES):])
+    return own if (ROOT / own).exists() else name
+
+
 def in_language(m, lang):
-    """The scene data for a run in another language: the apps start in it, and each picture has the code in its file name."""
+    """The scene data for a run in another language: the apps start in it, their sample files are the ones in it, and each picture has
+    the code in its file name."""
     if lang not in LOCALES:
         raise DataError("--lang takes one of: " + ", ".join(LOCALES))
 
     def told(scene):
         stem, _, ending = scene["file"].rpartition(".")
-        return dict(scene, file="%s.%s.%s" % (stem, lang, ending), env=dict(LOCALES[lang], **scene.get("env", {})))
+        out = dict(scene, file="%s.%s.%s" % (stem, lang, ending), env=dict(LOCALES[lang], **scene.get("env", {})))
+        for key in ("open", "data"):
+            if key in scene:
+                out[key] = said_file(scene[key], lang)
+        out["args"] = [said_file(a, lang) for a in scene.get("args", [])]
+        if "app_state_file" in scene:
+            own = said_file(scene["app_state_file"], lang)
+            state, why = read_app_state(own)
+            if why:
+                raise DataError(why)
+            out.update(app_state_file=own, app_state=state)
+        return out
     apps = [dict(a, scene=[told(s) for s in a["scene"]], hero_scene=[told(s) for s in a.get("hero_scene", [])]) for a in m["app"]]
     return dict(m, app=apps, lang=lang)
 
@@ -737,7 +763,7 @@ def app_args(m, app, scene):
     return (["--sample"] if app.get("sample", True) else []) + window_args(
         app["package"], scene["window_width"], scene["window_height"],
         scene.get("theme", look["theme"]), scene.get("mode", look["mode"]),
-    ) + list(scene.get("args", []))
+    ) + (["--language", m["lang"]] if "lang" in m and app["package"] in TOLD_THEIR_LANGUAGE else []) + list(scene.get("args", []))
 
 
 def cmd_scenarios(m, out, only=None, dump=None):
