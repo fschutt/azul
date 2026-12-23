@@ -928,15 +928,24 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: O
 
 /// The answer of a site to a request, and the version it was taken from. The version is the one the rollout picks for this
 /// visitor ([`crate::rollout`]); a request keeps the one it was given to its end.
-/// The answer of an older version for a file of a hashed name that the version in use does not have. The name carries the hash of the
+/// The answer of an older version for a file of a hashed name that the version in use does not have ([`crate::kept::fixed::outlives`]). The name carries the hash of the
 /// file, so a file of that name is the same file in any version, and a page that names it was made by a version that had it: a visitor
 /// who got the page from a proxy that was behind is not sent a 404 for its files by one that has moved on. `None` for a request that
 /// is no such miss, or when no older version has the file.
 fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, response: &http::Response, now: u64) -> Option<(http::Response, Arc<Site>)> {
-    if response.status != 404 || !matches!(request.method, http::Method::Get | http::Method::Head) || !azlin_sdt::hashed::is_hashed_name(&request.path) {
+    let gone = |site: &Site| crate::kept::fixed::outlives(site, &request.path);
+    // The page of an app that takes every address is answered in the place of a script that is gone.
+    let missing = match response.status {
+        206 | 304 | 404 => true,
+        200 => response.headers.iter().any(|(name, value)| *name == "Content-Type" && value.starts_with("text/html")),
+        _ => false,
+    };
+    if !missing || !matches!(request.method, http::Method::Get | http::Method::Head) || !site.is_some_and(gone) {
         return None;
     }
-    shared.older(site).into_iter().find_map(|older| {
+    // Only the file of that very name: where the rules of the older version lead to may be closed today.
+    let has = |older: &Site| matches!(older.route(&request.path, None), crate::site::Route::File { file, status: 200 } if request.path.strip_prefix('/') == Some(file.path.as_str()));
+    shared.older(site).into_iter().filter(|older| has(older)).find_map(|older| {
         let answer = http::respond(Some(&older), request, now);
         matches!(answer.status, 200 | 206 | 304).then_some((answer, older))
     })

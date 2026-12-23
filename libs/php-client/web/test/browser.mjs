@@ -244,8 +244,8 @@ export class Server {
     this.rendered = 0;
   }
 
-  /** Makes a version: `site` are its files, `framework` the ones below /_azl/rt/ or /az/fw/. */
-  deploy(site, { framework = "engine one", start = [], routes = [], pages = [["/wp-admin/*", "server"]], never = [], headers = [["/*", { "X-Site": "yes" }]], live = true } = {}) {
+  /** Makes a version: `site` are its files, `framework` the ones below /_azl/rt/ or /az/fw/, `forms` the other forms of a picture: [[kind, text]]. */
+  deploy(site, { framework = "engine one", start = [], routes = [], pages = [["/wp-admin/*", "server"]], never = [], headers = [["/*", { "X-Site": "yes" }]], forms = {}, live = true } = {}) {
     const files = new Map();
     const engine = Buffer.from(framework);
     const dir = this.kind === "php" ? `/_azl/rt/${sha(engine).slice(0, 16)}` : "/az/fw";
@@ -253,10 +253,11 @@ export class Server {
     files.set(wasm, engine);
     for (const [path, text] of Object.entries(site)) files.set(path, Buffer.from(text));
     const list = { azl: 1, kind: this.kind, files: Object.fromEntries([...files].sort().map(([path, bytes]) => [path, [sha(bytes), bytes.length]])), start: [wasm, ...start], pages, routes, headers, never };
+    if (Object.keys(forms).length) list.forms = Object.fromEntries(Object.entries(forms).map(([path, all]) => [path, all.map(([kind, text]) => [sha(text), text.length, kind])]));
     if (this.kind === "php") list.php = { runs: "browser", host: `${dir}/host.js`, wasm };
     const text = JSON.stringify(list);
     const version = sha(text).slice(0, 32);
-    this.versions.set(version, { files, text, site });
+    this.versions.set(version, { files, forms, text, site });
     if (live) this.current = version;
     return version;
   }
@@ -277,6 +278,8 @@ export class Server {
     const list = /^\/_azl\/m\/([0-9a-f]{32})\.json$/.exec(pathname);
     if (list) return this.versions.has(list[1]) ? new Response(this.versions.get(list[1]).text) : new Response("", { status: 404 });
     const version = this.versions.get(request.headers.get("Azl-Version")) || this.versions.get(this.current);
+    const form = version?.forms[pathname]?.find(([kind]) => (request.headers.get("Accept") || "").includes(kind));
+    if (form) return new Response(form[1], { headers: { "Content-Type": form[0] } });
     const file = version?.files.get(pathname);
     if (file && (request.headers.has("Azl-Version") || !pathname.endsWith(".html"))) return new Response(file, { headers: { "Content-Type": pathname.endsWith(".css") ? "text/css" : "application/wasm" } });
     this.rendered += 1;

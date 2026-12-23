@@ -28,7 +28,7 @@ use azworkspace_core::{
     networks::{NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
     pages::{PageMode, PagesCtx},
     pages_backend::{Delivery, NetworkRead, PagesBackend},
-    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, WorkflowPlan, PREVIEW_MINUTES},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -106,6 +106,33 @@ impl FolderState {
     }
 }
 
+/// The part "Advanced" of a new version from a folder: what is made smaller.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Advanced {
+    #[default]
+    Closed,
+    /// What the `azproxy.json` of the folder said, and what is chosen now.
+    Open { folder: String, was: Vec<Smaller>, on: Vec<Smaller> },
+}
+
+impl Advanced {
+    /// What is chosen for `folder`: open, and about this folder.
+    pub(crate) fn of(&self, folder: &str) -> Option<&[Smaller]> {
+        match self {
+            Advanced::Open { folder: read, on, .. } => (read == folder).then_some(on.as_slice()),
+            Advanced::Closed => None,
+        }
+    }
+
+    /// What the deploy has to write: nothing when the choice is what the file says.
+    fn changed(&self, path: &str) -> Option<Vec<Smaller>> {
+        match self {
+            Advanced::Open { folder, was, on } if folder == path && was != on => Some(on.clone()),
+            Advanced::Open { .. } | Advanced::Closed => None,
+        }
+    }
+}
+
 /// What the buttons of the calls to the machines do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DeployAct {
@@ -124,6 +151,10 @@ pub(crate) enum DeployAct {
     Workflow,
     /// Whether a new version waits until it is rolled out.
     Staged(bool),
+    /// Opens what is made smaller: the `azproxy.json` of the folder is read.
+    Advanced,
+    /// Turns a part of it on or off.
+    Smaller(Smaller, bool),
     /// The version a rollout or a preview is about.
     Version(String),
     Percent(u8),
@@ -220,6 +251,7 @@ pub(crate) struct DeployUi {
     pub(crate) all_frameworks: bool,
     /// A new version waits until it is rolled out.
     pub(crate) staged: bool,
+    pub(crate) advanced: Advanced,
     /// The version a rollout or a preview is about (none: the newest that waits, else the newest).
     pub(crate) version: Option<String>,
     pub(crate) percent: u8,
@@ -318,6 +350,7 @@ impl Default for DeployUi {
             made: Made::Unsaid,
             all_frameworks: false,
             staged: true,
+            advanced: Advanced::Closed,
             version: None,
             percent: 25,
             minutes: DEFAULT_MINUTES,
@@ -359,7 +392,7 @@ impl Job {
     /// What it does, as far as a sign-out goes.
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
-            Call::Look | Call::Folder { .. } => Kind::Looks,
+            Call::Look | Call::Folder { .. } | Call::Smaller { .. } => Kind::Looks,
             Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Sync { .. } | Call::Pin { .. } | Call::Memory { .. } | Call::Workflow { .. } => Kind::Changes,
         }
     }
@@ -368,7 +401,7 @@ impl Job {
     pub(crate) const fn left(&self) -> Left {
         match &self.call {
             Call::Sync { .. } => Left::Servers,
-            Call::Look | Call::Folder { .. } | Call::Workflow { .. } | Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Pin { .. } | Call::Memory { .. } => Left::Page,
+            Call::Look | Call::Folder { .. } | Call::Smaller { .. } | Call::Workflow { .. } | Call::Deploy { .. } | Call::Rollout { .. } | Call::Preview { .. } | Call::Revoke { .. } | Call::Remove { .. } | Call::Pause { .. } | Call::Resend { .. } | Call::Pin { .. } | Call::Memory { .. } => Left::Page,
         }
     }
 }
@@ -385,6 +418,8 @@ enum Call {
     Sync { syncs: Vec<NetworkSync> },
     Pin { page: Id, plans: Vec<PinPlan>, pinned: bool },
     Memory { plan: MemoryPlan },
+    /// Reads what the `azproxy.json` of a folder has made smaller.
+    Smaller { folder: String },
     Look,
     /// What a folder of this computer holds. It asks no machine.
     Folder { path: String },
@@ -407,6 +442,7 @@ pub(crate) enum What {
     Sync,
     Pin,
     Memory,
+    Smaller,
     Look,
     Folder,
     Workflow,
@@ -439,6 +475,8 @@ pub(crate) struct Answer {
     pub(crate) memory: Option<(u64, u64)>,
     /// What a folder holds, after a look at one.
     pub(crate) folder: Option<FolderState>,
+    /// The folder that was read, and what it has made smaller.
+    pub(crate) smaller: Option<(String, Vec<Smaller>)>,
     pub(crate) links: Vec<ShownLink>,
     /// What the machines held when they were looked at after the call.
     pub(crate) reads: Vec<NetworkRead>,
@@ -449,7 +487,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, smaller: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -621,6 +659,14 @@ pub(crate) fn run(job: Job) -> Answer {
             }
             answer
         }
+        Call::Smaller { folder } => {
+            let mut answer = Answer::new(What::Smaller, None, at);
+            match backend.smaller(&folder) {
+                Ok(on) => answer.smaller = Some((folder, on)),
+                Err(error) => got.refuse(&error),
+            }
+            answer
+        }
         Call::Look => Answer::new(What::Look, None, at),
         Call::Folder { path } => {
             let mut answer = Answer::new(What::Folder, None, at);
@@ -788,6 +834,7 @@ fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: Deploy
             st.source = SourceKind::Folder;
             st.forget_folder();
             st.staged = true;
+            st.advanced = Advanced::Closed;
             st.drafts.path = st.paths.get(&page).cloned().unwrap_or_default();
         }
         DeploySheet::Rollout { .. } | DeploySheet::Preview { .. } => {
@@ -819,6 +866,14 @@ fn source_of(st: &DeployUi, path: &str) -> DeploySource {
     }
 }
 
+/// What "Advanced" has changed for the folder that is deployed. It stands in the `azproxy.json`, which a project gets with the deploy.
+fn smaller_in(st: &DeployUi, source: &DeploySource) -> Option<Vec<Smaller>> {
+    match source {
+        DeploySource::Folder(folder) => st.advanced.changed(folder),
+        DeploySource::Project { .. } | DeploySource::Sdt(_) => None,
+    }
+}
+
 /// Why the folder of the form cannot be deployed as it stands there.
 fn folder_not_ready(st: &DeployUi) -> Option<Words> {
     match (st.look()?, st.framework()) {
@@ -839,13 +894,14 @@ fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> P
         return Err(words);
     }
     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
-    let deploys = model.plan_page_deploy(&c, page)?;
+    let mut deploys = model.plan_page_deploy(&c, page)?;
     let found = model.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
     // the first version goes live at once, so the mode that holds the next ones back is set after it; later ones wait from the start
     let first = found.versions.is_empty();
     let waiting_now = !found.follow_newest;
     let modes = if st.staged == waiting_now { Vec::new() } else { model.plan_page_mode(&c, page, st.staged)? };
     let source = source_of(st, path);
+    deploys.iter_mut().for_each(|plan| plan.smaller = smaller_in(st, &source));
     let (before, after) = if first { (Vec::new(), modes) } else { (modes, Vec::new()) };
     Ok((Call::Deploy { page: page.to_string(), source, before, deploys, after }, page_networks(model, page)))
 }
@@ -866,6 +922,13 @@ fn plan_workflow(st: &DeployUi, model: &Workspace, page: &str) -> Planned {
     let found = model.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
     let plan = WorkflowPlan { folder: path.to_string(), host: found.address.clone(), framework, output: OutputFolder::typed(&st.drafts.output) };
     Ok((Call::Workflow { page: page.to_string(), plan }, Vec::new()))
+}
+
+fn plan_smaller(st: &DeployUi) -> Planned {
+    match st.drafts.path.trim() {
+        "" => Err(Words::new("azworkspace-pages-deploy-path-empty")),
+        folder => Ok((Call::Smaller { folder: folder.to_string() }, Vec::new())),
+    }
 }
 
 fn plan_rollout(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
@@ -978,7 +1041,7 @@ pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &
                 SourceKind::Sdt => "FILE",
             };
             let source = source_of(st, if typed.is_empty() { empty } else { typed });
-            model.plan_page_deploy(&c, page).map(|plans| plans.iter().map(|p| p.command(&source)).collect()).unwrap_or_default()
+            model.plan_page_deploy(&c, page).map(|plans| plans.into_iter().map(|p| DeployPlan { smaller: smaller_in(st, &source), ..p }.command(&source)).collect()).unwrap_or_default()
         }
         DeploySheet::Rollout { .. } => version()
             .and_then(|label| model.plan_page_rollout(&c, page, &label, st.percent).ok())
@@ -1042,6 +1105,14 @@ pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sh
             }
         }
         DeployAct::Staged(on) => st.staged = on,
+        DeployAct::Advanced => {
+            start(f, plan_smaller(st), "azworkspace-busy-pages-folder", &mut cmds);
+        }
+        DeployAct::Smaller(part, wanted) => match &mut st.advanced {
+            // in the order of the list, so that a choice that is taken back is no change
+            Advanced::Open { on, .. } => *on = Smaller::ALL.into_iter().filter(|one| if *one == part { wanted } else { on.contains(one) }).collect(),
+            Advanced::Closed => {}
+        },
         DeployAct::Version(label) => st.version = Some(label),
         DeployAct::Percent(percent) => st.percent = percent.clamp(1, 100),
         DeployAct::Minutes(minutes) => st.minutes = minutes.clamp(PREVIEW_MINUTES.0, PREVIEW_MINUTES.1),
@@ -1156,7 +1227,7 @@ fn done_words(answer: &Answer) -> Option<Words> {
         What::Pin => Some(Words::new(if answer.pinned == Some(true) { "azworkspace-pages-done-pin" } else { "azworkspace-pages-done-unpin" })),
         What::Memory => Some(Words::new("azworkspace-pages-done-memory")),
         What::Workflow => Some(Words::new("azworkspace-pages-done-workflow").arg("file", answer.label.clone()?)),
-        What::Preview | What::Sync | What::Look | What::Folder => None,
+        What::Preview | What::Sync | What::Smaller | What::Look | What::Folder => None,
     }
 }
 
@@ -1196,6 +1267,20 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
         if found.path() == Some(st.drafts.path.trim()) {
             st.folder = found.clone();
             st.choose(Made::Unsaid);
+        }
+        return cmds;
+    }
+    if answer.what == What::Smaller {
+        // nothing of the machines: neither a look nor a sentence when it worked
+        match (&answer.result, &answer.smaller) {
+            (Ok(_), Some((folder, on))) => st.advanced = Advanced::Open { folder: folder.clone(), was: on.clone(), on: on.clone() },
+            (Ok(_), None) => {}
+            (Err(words), _) => {
+                if let Some(why) = &answer.why {
+                    cmds.push(Cmd::Log(answer.at, Words::new("azworkspace-log-why").arg("why", why)));
+                }
+                cmds.push(Cmd::Notice(Some(words.clone())));
+            }
         }
         return cmds;
     }

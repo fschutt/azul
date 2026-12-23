@@ -144,6 +144,7 @@ tested: azlin-srcgate        # "Run azlin-srcgate tests (the source gates)" (the
 tested: azlin-azci           # azci_tests, the steps "Run azlin-azci tests (the command line build)" and "(the window build)" (the CI tool: the job and step readers, the planner, the nodes over ssh, the cache, the tool store records; the window build links azul statically)
 tested: azlin-azproxy        # azci_tests, the step "Run azlin-azproxy tests (with install, and the server side alone)" (the mini PageProxy: the verified serve, the sync, the install over a scripted ssh, the link simulator, the limits)
 tested: azlin-sdt            # azci_tests, the step "Run azlin-sdt tests" (the .sdt container: writer and reader, keys, limits, refusals; no libazul)
+tested: azlin-optimize       # azci_tests, the step "Run azlin-sdt tests" (smaller pictures, styles and scripts of a site that is packed; what looks at bytes leaves them; no libazul)
 
 # ── the Azlin engine's crates (no libazul): the step "Run the Azlin engine crates' tests" of dll_tests
 tested: azlin-cbor           # dll_tests (strict deterministic CBOR, the one codec of the wire and signed formats)

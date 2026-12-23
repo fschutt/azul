@@ -130,3 +130,25 @@ fn the_site_file_of_a_project_is_its_template_with_the_host_the_folder_and_the_r
     assert!(!plain.contains("redirects") && !plain.contains("exclude") && !plain.contains("headers"), "{plain}");
     assert!(of_project(templates::find("hugo").unwrap(), &ProjectFacts { name: "a", host: "no host", root: "public", ..ProjectFacts::default() }, NOW).is_err());
 }
+
+#[test]
+fn a_part_that_is_turned_off_is_written_and_what_else_stands_there_stays() {
+    let of = |more: &str| format!("{{ \"format\": 3, \"site\": {{ \"name\": \"A\", \"hosts\": [\"a.test\"], \"kind\": \"static\" }}{more} }}");
+    let set = |more: &str, on: &[Part]| {
+        let text = optimize(&of(more), on, NOW).unwrap();
+        assert_eq!(optimized(&text, NOW).unwrap(), on, "{text}");
+        text
+    };
+    assert_eq!(optimized(&of(""), NOW).unwrap(), Part::ALL);
+    assert_eq!(set("", &Part::ALL), of(""), "everything is on without a word, and the file stays as it is");
+    assert!(set("", &[]).contains("\"optimize\": false"));
+    assert!(set("", &[Part::Texts, Part::Copies]).contains("\"optimize\": { \"pictures\": false }"));
+    assert!(set(", \"optimize\": false", &[Part::Pictures, Part::Texts]).contains("\"optimize\": { \"variants\": [] }"));
+    assert!(!set(", \"optimize\": { \"texts\": false }", &Part::ALL).contains("optimize"));
+    let named = ", \"optimize\": { \"variants\": [\"gzip\"], \"hashed_names\": [\"/assets/*\"], \"texts\": false }";
+    let off = set(named, &[]);
+    assert!(off.contains("\"hashed_names\": [\"/assets/*\"]") && off.contains("\"variants\": []"), "{off}");
+    let on = set(named, &Part::ALL);
+    assert!(on.contains("[\"gzip\"]") && !on.contains("texts"), "a list of copies that the person wrote stays: {on}");
+    assert!(optimize("{ \"format\": 3,\n  \"page\": [] }", &[], NOW).unwrap_err().detail.starts_with("azproxy.json line 2"));
+}

@@ -1,0 +1,42 @@
+[package]
+name = "azlin-optimize"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Makes the files of a website smaller, once, when it is packed: the pictures as AVIF and WebP where nobody sees a
+    difference. The decoders read files of strangers, so they run behind azlin-contain.
+"""
+publish = false
+
+[dependencies]
+# A decoder that stops costs that picture and not the program.
+azlin-contain = { path = "../contain" }
+# The AV1 encoder, without its assembler (that needs nasm to build), and the file around what it makes. `unstable` adds one thing that is used
+# here and no crate: the encoder takes the threads that it is given.
+rav1e = { version = "0.8.1", default-features = false, features = ["threading", "unstable"] }
+# The threads that rav1e works on. It makes plain ones when it gets none; ours belong to the piece of work of azlin-contain.
+rayon = { version = "1.12", default-features = false }
+avif-serialize = "0.8.9"
+# How different two pictures look to a person.
+ssimulacra2 = { version = "0.5.1", default-features = false }
+# WebP, read, and written without loss; JPEG and PNG, read: the decoders of azul.
+image-webp = "0.2.4"
+zune-jpeg = { version = "0.5.8", default-features = false, features = ["std"] }
+png = { version = "0.18", default-features = false }
+
+# What the feature `site` works for: the packager, and the digest that names a kept result.
+azlin-sdt = { path = "../sdt", optional = true }
+azlin-crypto = { path = "../crypto", default-features = false, optional = true }
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }
+
+[features]
+# The optimizer of the packager (`site::Smaller`): it reads the files of a site and keeps the results in a folder.
+site = ["dep:azlin-sdt", "dep:azlin-crypto"]
+
+[lib]
+name = "azlin_optimize"
+path = "src/lib.rs"

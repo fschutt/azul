@@ -177,6 +177,10 @@ pub enum Hashed {
 pub struct Optimize {
     pub variants: Vec<Variant>,
     pub hashed_names: Hashed,
+    /// Pictures get smaller forms (`pictures`, on unless it is `false`). Read by the packager and not written into the text it signs.
+    pub pictures: bool,
+    /// Styles, scripts and SVG pictures lose comments and spaces (`texts`), as `pictures`.
+    pub texts: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,7 +321,7 @@ static CACHE_KEYS: [(&str, &str); 6] = [
     ("stale_while_revalidate", "stale_while_revalidate = \"1d\""),
     ("stale_if_error", "stale_if_error = \"1d\""),
 ];
-static OPTIMIZE_KEYS: [(&str, &str); 2] = [("variants", "variants = [\"br\", \"gzip\"]"), ("hashed_names", "hashed_names = \"detect\"")];
+static OPTIMIZE_KEYS: [(&str, &str); 4] = [("pictures", "pictures = false"), ("texts", "texts = false"), ("variants", "variants = [\"br\", \"gzip\"]"), ("hashed_names", "hashed_names = \"detect\"")];
 /// The first azproxy that reads the keys `go_back...`.
 const GO_BACK_SINCE: (u32, u32, u32) = (0, 3, 0);
 static DEPLOY_KEYS: [(&str, &str); 6] = [("percent", "percent = 100"), ("preview", "preview = false"), ("first", "first = \"staged\""), ("go_back", "go_back = true"), ("go_back_requests", "go_back_requests = 50"), ("go_back_percent", "go_back_percent = 2")];
@@ -617,9 +621,10 @@ fn parse_caches(root: &Rd<'_>) -> Result<Vec<CacheRule>> {
 }
 
 fn parse_optimize(root: &Rd<'_>) -> Result<Optimize> {
-    let Some(rd) = root.table_opt("optimize", &OPTIMIZE_KEYS)? else { return Ok(Optimize { variants: Vec::new(), hashed_names: Hashed::Detect }) };
+    let Some(rd) = root.table_opt("optimize", &OPTIMIZE_KEYS)? else { return Ok(Optimize { variants: vec![Variant::Br, Variant::Gzip], hashed_names: Hashed::Detect, pictures: true, texts: true }) };
     let mut variants = Vec::new();
-    for word in rd.strs_opt("variants", 3, 8)?.unwrap_or_default() {
+    // Each file gets its copies unless the site says otherwise: `variants = []` makes none.
+    for word in rd.strs_opt("variants", 3, 8)?.unwrap_or_else(|| vec!["br".to_string(), "gzip".to_string()]) {
         let variant = Variant::from_dir(&word).ok_or_else(|| rd.fail("sdt-toml-value", "variants", format!("the variant {word:?} is br, gzip or zstd")))?;
         if variants.contains(&variant) {
             return Err(rd.fail("sdt-toml-value", "variants", format!("the variant {word} is listed twice")));
@@ -639,7 +644,9 @@ fn parse_optimize(root: &Rd<'_>) -> Result<Optimize> {
         }
         Some(_) => return Err(rd.fail("sdt-toml-value", "hashed_names", "hashed_names is \"detect\", \"off\" or a list of patterns (example: hashed_names = [\"/static/*\"])")),
     };
-    Ok(Optimize { variants, hashed_names })
+    let pictures = rd.bool_opt("pictures")?.unwrap_or(true);
+    let texts = rd.bool_opt("texts")?.unwrap_or(true);
+    Ok(Optimize { variants, hashed_names, pictures, texts })
 }
 
 fn parse_types(root: &Rd<'_>) -> Result<Vec<(String, String)>> {

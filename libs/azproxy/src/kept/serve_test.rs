@@ -206,7 +206,7 @@ fn a_request_for_a_page_is_told_from_one_for_the_app() {
 fn a_file_of_the_version_before_is_given_only_when_its_name_says_what_is_in_it() {
     use super::super::{bed::{text, version}, fixed};
     let dir = TempDir::new("kept");
-    let hashed = "app.0123456789abcdef.js";
+    let hashed = "app.01ab456789abcdef.js";
     let grown = "<p>grown</p>".repeat(2_000);
     let one = version(&dir, 1, &text("static", ""), &[("index.html", b"one"), ("404.html", b"none"), ("secret.pdf", b"secret"), ("moved.html", b"moved"), (hashed, b"old script")]);
     let rules = "[[redirect]]\nfrom = \"/moved.html\"\nto = \"/\"\nstatus = 301\n";
