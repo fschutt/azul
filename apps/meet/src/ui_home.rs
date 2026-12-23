@@ -639,7 +639,7 @@ fn room_side(page: &RoomPage, data: &RefAny, actions: &Actions, phone: bool, lea
         .with_id(ids::ROOM_FACTS)
         .with_css(format!("display: flex; flex-direction: column; overflow-y: auto; box-sizing: border-box; {place}").as_str());
     let mut side = side.with_child(ui::room_facts(page, data, actions, phone, leaving));
-    if let Some(shelf) = crate::ui_record::shelf(page, data) {
+    if let Some(shelf) = crate::ui_record::shelf(&page.recordings, data) {
         side.add_child(shelf);
     }
     side.with_child(Dom::create_div().with_css(pad).with_child(ui::participants(page, data, actions)))
