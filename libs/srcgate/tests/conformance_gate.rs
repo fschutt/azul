@@ -20,6 +20,9 @@
 //! so the ledger is exactly the shipped bindings that have no runner in the script, and a program
 //! is a renderer in the generator AND a runner in the script, never one of the two.
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
 use std::fs;
 
 use azul_srcgate::workspace;
@@ -262,7 +265,10 @@ mod script {
 
 #[cfg(unix)]
 mod cases {
-    use super::script::{said, Tree};
+    use super::{
+        leave_out::{leave_out, Needs},
+        script::{said, Tree},
+    };
 
     const PENDING: &str = "PENDING (no generated conformance program yet)";
 
@@ -363,7 +369,7 @@ mod cases {
         let tree = Tree::new("failing", &["c", "cpp"], &["cpp"], &["c"]);
         let source = "#include <stdio.h>\nint main(void) { fprintf(stderr, \"FAIL planted\\n\"); return 1; }\n";
         if !tree.with_c_program(source) {
-            eprintln!("no C compiler: the case is not run");
+            leave_out(Needs::CCompiler, "cc makes no program");
             return;
         }
         let out = tree.run(&["c", "cpp"]);
@@ -378,7 +384,7 @@ mod cases {
     fn a_passing_program_passes_next_to_the_pending_bindings() {
         let tree = Tree::new("passing", &["c", "cpp"], &["cpp"], &["c"]);
         if !tree.with_c_program("int main(void) { return 0; }\n") {
-            eprintln!("no C compiler: the case is not run");
+            leave_out(Needs::CCompiler, "cc makes no program");
             return;
         }
         let out = tree.run(&["c", "cpp"]);

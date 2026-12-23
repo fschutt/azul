@@ -1,3 +1,7 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{fs, path::Path, process::Command, time::Duration};
 
 use super::*;
@@ -31,6 +35,7 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
         assert!(said.contains(wanted), "{wanted}: {said}");
     }
     if version == 0 {
+        leave_out(Needs::Landlock, "the kernel has none: what the walls keep is not looked at");
         return;
     }
     for never in ["stolen", "spoiled", "changed", "environment", "started"] {
@@ -44,7 +49,12 @@ fn a_process_reaches_its_own_folders_and_nothing_of_another_site() {
 
 #[test]
 fn a_process_uses_the_ports_that_are_its_own() {
-    if sys::landlock_version() < 4 || !Path::new("/usr/bin/python3").exists() {
+    if sys::landlock_version() < 4 {
+        leave_out(Needs::Landlock, "the ports need its version 4");
+        return;
+    }
+    if !Path::new("/usr/bin/python3").exists() {
+        leave_out(Needs::Python, "/usr/bin/python3");
         return;
     }
     let dir = Scratch::new("walls-port");
@@ -66,6 +76,7 @@ fn a_process_uses_the_ports_that_are_its_own() {
 #[test]
 fn a_process_opens_no_unix_socket_and_may_have_a_pair() {
     if !Path::new("/usr/bin/python3").exists() {
+        leave_out(Needs::Python, "/usr/bin/python3");
         return;
     }
     let dir = Scratch::new("walls-unix");

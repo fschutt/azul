@@ -49,6 +49,7 @@ use azul_room_core::{
     crypto::Identity,
     entry::Entry,
     identity::Source,
+    posting::Standing,
 };
 
 use crate::{
@@ -814,6 +815,15 @@ impl ChatApp {
     /// Whether this device's record `id` of the open conversation has not left it yet.
     pub(crate) fn is_unsent(&self, id: &str) -> bool {
         self.current.as_ref().and_then(|room| self.unsent.get(room)).is_some_and(|records| records.iter().any(|r| r.id == id))
+    }
+
+    /// What a message that has not left this device says.
+    pub(crate) fn unsent_word(&self, id: &str) -> &'static str {
+        let room = self.current.as_deref().unwrap_or_default();
+        match self.net.standing(room, id) {
+            Standing::NotSent(_) => "azmeet-not-sent",
+            Standing::OnItsWay | Standing::Sent => "azchat-sending",
+        }
     }
 
     pub(crate) fn name_for_records(&self) -> String {

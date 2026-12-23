@@ -5,7 +5,7 @@
 #   bash bed.sh build SHA [azproxy|azci|all]   the programs, on the build host (build.sh)
 #   bash bed.sh up SHA10                       folders, keys, the wire (link.py) and an sshd of the bed on each server; the programs on n3
 #   bash bed.sh run SUITE [TEST...]            SUITE is proxy, app or azci: mesh_SUITE.py on n3, detached; results in ~/mesh-bed/results
-#   bash bed.sh wait [N]                       up to N times 10 seconds, until the suite has ended
+#   bash bed.sh wait [N]                       up to N times 10 seconds, until the suite has ended; ends with 0 green, 1 red, 2 partly, 3 it still runs
 #   bash bed.sh announce MESH.md "WHAT"        before a test with load: the line in MESH.md, and the permission for an hour
 #   bash bed.sh table FILE                     the result rows of all suites, fetched, as a table in FILE
 #   bash bed.sh heal                           starts the wire and the sshd of the bed again
@@ -99,7 +99,7 @@ down() {
 }
 
 case ${1:-} in
-  build) scp -q "$HERE/build.sh" "$CTL:warm/mesh/build.sh"; on "$CTL" "bash ~/warm/mesh/build.sh ${2:?SHA} ${3:-all} > ~/warm/mesh/build.out 2>&1; tail -n 12 ~/warm/mesh/build.out" ;;
+  build) scp -q "$HERE/build.sh" "$CTL:warm/mesh/build.sh"; on "$CTL" "bash ~/warm/mesh/build.sh ${2:?SHA} ${3:-all} > ~/warm/mesh/build.out 2>&1; c=\$?; tail -n 12 ~/warm/mesh/build.out; exit \$c" ;;
   up) up "${2:-}" ;;
   heal) # link.py again (after a change), and the units on every server (after its user manager was started again)
     for h in "${HOSTS[@]}"; do scp -q "$HERE/link.py" "$h:$B/link.py"; on "$h" bash -s < "$HERE/units.sh"; done ;;
@@ -108,7 +108,8 @@ case ${1:-} in
     scp -q "$HERE"/*.py "$HERE"/*.c "$HERE/units.sh" "$CTL:$B/"
     for h in "${HOSTS[@]}"; do scp -q "$HERE/wipe.sh" "$h:$B/wipe.sh"; scp -q "$HERE/systemctl.shim" "$h:$B/shim/systemctl"; done
     on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemd-run --user --quiet --collect --unit=mesh-bed-suite -p RuntimeMaxSec=3h -p WorkingDirectory=/home/azbuild/$B -p StandardOutput=append:/home/azbuild/$B/results/${2:?suite}.log -p StandardError=append:/home/azbuild/$B/results/$2.log /usr/bin/python3 -B mesh_$2.py ${*:3}" ;;
-  wait) on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); for i in \$(seq ${2:-10}); do systemctl --user is-active -q mesh-bed-suite || { echo ended; break; }; sleep 10; done" ;;
+  wait) on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); for i in \$(seq ${2:-10}); do systemctl --user is-active -q mesh-bed-suite || {
+      l=\$(ls -t ~/$B/results/*.log | head -n 1); v=\$(tail -n 1 \"\$l\"); echo \"ended \${l##*/}: \$v\"; case \$v in 'VERDICT green '*) exit 0 ;; 'VERDICT partly '*) exit 2 ;; *) exit 1 ;; esac; }; sleep 10; done; echo 'it still runs'; exit 3" ;;
   announce) # a load test says so before it starts: a line in MESH.md, and the permission for one hour
     printf '%s load test announced: %s\n' "$(date '+%F %H:%M')" "${3:?what}" >> "${2:?MESH.md}"; on "$CTL" "date +%s > ~/$B/announced" ;;
   table) on "$CTL" "cd ~/$B && python3 -B rows.py results" > "${2:?file}" ;;

@@ -95,7 +95,7 @@ fn a_network_is_asked_server_by_server_and_the_one_that_is_down_is_named() {
     let asked = std::fs::read_to_string(dir.path().join("web1/args")).unwrap();
     assert!(asked.starts_with("numbers\n--site\npages.example.org\n--days\n30\n--json\n--root\n"), "{asked}");
     // A site that is not there is no reason to update the server.
-    let refusal = view(dir.path(), "other.example.org", 30, NOW).unwrap_err();
+    let refusal = super::view(dir.path(), "other.example.org", 30, NOW).unwrap_err();
     assert_eq!((refusal.exit, refusal.code.as_str()), (2, "no-site"));
     let not_here = outcome::failure_to_value(&refusal).to_string();
     let homes = vec![server(&dir, "web1", &of(1), 0), server(&dir, "web2", &not_here, 2)];

@@ -10,7 +10,7 @@
                              runs COMMAND in bash, unless it passed before with the same files below each PATH, and below the packages of this
                              repository that the workspace of each Cargo.toml FILE takes
   options: --all (also what passed before), --jobs N (cargo -j), --at-once N (commands side by side), --only-with libazul|no-libazul, --minutes N (starts no command after N minutes:
-  what is left is named, and the next run begins with it), --part K/N (the commands K, K+N, K+2N ...)
+  what is left is named, and the next run begins with it), --without WORD.. (not the commands that contain one of them), --part K/N (the commands K, K+N, K+2N ...)
 
 A test command is left out when nothing it reads has changed since it passed: the folders of its packages and of all packages of this repository
 below them (from the resolver of cargo), the versions of the crates it takes, the compiler, the generator of the bindings, and the files
@@ -82,11 +82,33 @@ def known_red(text):
     return names
 
 
-def commands_of(workflow, left=None):
-    """The `cargo test` commands of a workflow file, once each, as lists of words without `cargo test`. The others go into `left` with the reason."""
+def environment_of(lines, at):
+    """The `env:` of the step that line `at` of a workflow file belongs to: its plain values. A step begins at its `- `."""
+    first = next((n for n in range(at, -1, -1) if re.match(r"\s*- (name|uses|run|if|id|env|shell):", lines[n])), None)
+    if first is None:
+        return {}
+    dent = lines[first].index("-")
+    last = next((n for n in range(first + 1, len(lines)) if lines[n].strip() and len(lines[n]) - len(lines[n].lstrip()) <= dent), len(lines))
+    found, inside = {}, None
+    for line in lines[first:last]:
+        depth = len(line) - len(line.lstrip(" -"))
+        if inside is not None and line.strip() and depth <= inside:
+            inside = None
+        if inside is None:
+            inside = depth if line.strip(" -") == "env:" else None
+            continue
+        pair = re.match(r"\s+([A-Za-z_]\w*):\s*(.*?)\s*$", line)
+        if pair and pair[2] and "${{" not in pair[2]:
+            found[pair[1]] = pair[2].strip("'\"")
+    return found
+
+
+def commands_of(workflow, left=None, environments=None):
+    """The `cargo test` commands of a workflow file, once each, as lists of words without `cargo test`. The others go into `left` with the reason.
+    `environments` gets the `env:` of the step of each command, by its words: a step says there that a test may not leave itself out."""
     found, left = [], [] if left is None else left
-    text = re.sub(r"\\\n\s*", " ", workflow)
-    for line in text.splitlines():
+    lines = re.sub(r"\\\n\s*", " ", workflow).splitlines()
+    for number, line in enumerate(lines):
         line = line.split(" 2>&1")[0].strip()
         at = re.search(r"(^|&& |\s)cargo test\b(.*)$", line)
         if line.startswith("#") or not at:
@@ -103,6 +125,8 @@ def commands_of(workflow, left=None):
             continue
         if words not in found:
             found.append(words)
+        if environments is not None:
+            environments.setdefault(" ".join(words), {}).update(environment_of(lines, number))
     return found
 
 
@@ -112,8 +136,8 @@ def counted(text):
 
 
 class Unit:
-    def __init__(self, words, least=0):
-        self.words, self.least = words, least
+    def __init__(self, words, least=0, environment=None):
+        self.words, self.least, self.environment = words, least, environment or {}
         self.name = " ".join(words)
         self.packages = [words[at + 1] for at, word in enumerate(words) if word in ("-p", "--package")]
 
@@ -121,10 +145,13 @@ class Unit:
 def units(left=None):
     """The commands. Those that are not run here go into `left`, with the reason."""
     left = [] if left is None else left
-    rows = [Unit(words, least) for words, least in counted(COUNTED.read_text())]
+    environments = {}
+    commands = commands_of(WORKFLOW.read_text(), left, environments)
+    # a command that counted_tests.txt has too runs with what the workflow gives it
+    rows = [Unit(words, least, environments.get(" ".join(words))) for words, least in counted(COUNTED.read_text())]
     names = {frozenset(unit.packages) for unit in rows}
     # a package that is counted is not tested a second time with fewer features
-    for unit in map(Unit, commands_of(WORKFLOW.read_text(), left)):
+    for unit in (Unit(words, environment=environments[" ".join(words)]) for words in commands):
         reason = next((why for word, why in NOT_HERE.items() if word in unit.name), "")
         if frozenset(unit.packages) in names:
             reason = "counted_tests.txt has the package"
@@ -428,6 +455,11 @@ def gates(options):
         return table(list(pool.map(lambda gate: one(*gate), chosen)), known, "gates")
 
 
+def wanted(name, words, without):
+    """Whether a command is one of this run: it has one of `words` (none: any), and none of `without`."""
+    return (not words or any(word in name for word in words)) and not any(word in name for word in without)
+
+
 def tests(options):
     began = time.monotonic()
     metadata = json.loads(subprocess.run(["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"], cwd=ROOT, check=True, capture_output=True, text=True).stdout)
@@ -442,7 +474,7 @@ def tests(options):
     head, chosen, rows = git("rev-parse", "HEAD").strip(), [], []
     left = []
     for unit in units(left) + forgotten(crates):
-        if options.words and not any(word in unit.name for word in options.words):
+        if not wanted(unit.name, options.words, options.without):
             continue
         lost = [name for name in unit.packages if name not in crates.by_name]
         if lost:
@@ -457,7 +489,7 @@ def tests(options):
             rows.append((unit.name, "unchanged", f"passed at {before['commit'][:10]}"))
         else:
             chosen.append((bool(before), unit, mark, library))
-    rows.extend((name, "not here", why) for name, why in left if not options.words)
+    rows.extend((name, "not here", why) for name, why in left if not options.words and not options.without)
     if options.part:
         part, parts = map(int, options.part.split("/"))
         chosen = chosen[part - 1::parts]
@@ -487,18 +519,25 @@ def tests(options):
             print(f"-- {at} of {len(chosen)} begins: cargo test {unit.name}", flush=True)
             memory.pop(unit.name, None)
         start, said = time.monotonic(), []
-        code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words], env=environment, show=said.append,
+        # a test that leaves itself out writes `what TAB why` here (leave_out of azlin-leave-out); without a name in AZ_MAY_LEAVE_OUT it is red as well
+        out_file = folder / f"left-out-{os.getpid()}-{at}.txt"
+        out_file.unlink(missing_ok=True)
+        code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words],
+                           env={**unit.environment, **environment, "AZ_LEFT_OUT": str(out_file)}, show=said.append,
                            quiet={name.partition("::")[2] for name in known if name.partition("::")[0] in unit.packages})
         why, old = judge(unit, code, output, known)
-        spent = f"{sum(int(one) for one, _, _ in RESULT.findall(output))} passed, {time.monotonic() - start:.0f} s"
+        lines = sorted(set(out_file.read_text().splitlines())) if out_file.is_file() else []
+        out_file.unlink(missing_ok=True)
+        spent = f"{sum(int(one) for one, _, _ in RESULT.findall(output))} passed, {time.monotonic() - start:.0f} s" + (f", {len(lines)} left out: {'; '.join(lines)}" if lines else "")
         with turn:
             print(f"\n== {at} of {len(chosen)}: cargo test {unit.name}: {'RED' if why else 'ok'}, {spent}\n{''.join(said)}", flush=True)
             if why:
                 rows.append((unit.name, "RED", f"{why} ({spent})"))
             else:
                 rows.append((unit.name, "ok", spent + (f", {len(old)} known red" if old else "")))
-                # one with a known red test runs again: the line of that test may be gone from the list by then
-                if not old:
+                # one with a known red test runs again: the line of that test may be gone from the list by then. So does one with a test that was
+                # left out: the tool that it needs may be there by then
+                if not old and not lines:
                     memory[unit.name] = {"print": mark, "commit": head}
             # after each one: a run that is stopped keeps what it has found out
             fresh = memory_file.with_suffix(".new")
@@ -568,6 +607,7 @@ def main():
     parser.add_argument("--only-with", choices=["libazul", "no-libazul"])
     parser.add_argument("--minutes", type=int)
     parser.add_argument("--part", type=lambda text: text if re.fullmatch(r"([1-9])/([1-9])", text) and text[0] <= text[2] else parser.error("--part is K/N"))
+    parser.add_argument("--without", nargs="+", default=[])
     parser.add_argument("--library", help="the folder of a finished libazul.so")
     parser.add_argument("--reads", nargs="+", default=[])
     parser.add_argument("--manifest", action="append", default=[])
