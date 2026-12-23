@@ -1145,7 +1145,7 @@ impl ListTrust {
         ListTrust { own: own.map(|keys| (keys.bundle_id().to_hex(), keys)), listed }
     }
 
-    /// The verify keys of the members of the current list of the network (`mesh::net::devices::member_verify_keys`) and the key
+    /// The verify keys of the members of the current list of the network (`mesh::net::members::member_verify_keys`) and the key
     /// of this node.
     pub fn from_keys(own: Option<VerifyKeys>, members: Vec<VerifyKeys>) -> ListTrust {
         let listed = Ok(members.into_iter().map(|keys| (keys.bundle_id().to_hex(), keys)).collect());

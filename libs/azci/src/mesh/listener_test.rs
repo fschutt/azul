@@ -22,7 +22,7 @@ fn env<'a>(manager: Manager, dir: &'a Path, store: &'a Store, home: &'a Home) ->
 
 fn found_network(home: &Home) {
     let (owner, identity) = (Owner::generate().unwrap(), Identity::generate().unwrap());
-    devices::found(home, &owner, &identity, "pc").unwrap();
+    let _ = members::found(home, &owner, &identity, "pc", "home").unwrap();
 }
 
 #[test]
@@ -60,8 +60,12 @@ fn the_line_names_what_the_port_and_how_to_remove_it() {
 
 #[test]
 fn the_file_of_the_listener_says_the_port_and_goes_stale() {
-    let beat = Beat { port: 7477, pid: 42, at: 1000 };
+    let beat = Beat { port: 7477, pid: 42, at: 1000, lets_in: LetsIn::Members };
     assert_eq!(Beat::parse(&beat.to_text()), Some(beat.clone()));
+    let closed = Beat { lets_in: LetsIn::Nobody("this is the list of another network".to_string()), ..beat.clone() };
+    assert_eq!(Beat::parse(&closed.to_text()), Some(closed.clone()));
+    let long = Beat { lets_in: LetsIn::Nobody(format!("one\ntwo {}", "x".repeat(5000))), ..beat.clone() }.to_text();
+    assert!(long.len() < MOST_BEAT_BYTES && long.lines().count() == 4, "{long}");
     assert!(beat.fresh(1000) && beat.fresh(1000 + FRESH_S) && !beat.fresh(1000 + FRESH_S + 1));
     assert!(beat.fresh(1000 - FRESH_S) && !beat.fresh(1000 - FRESH_S - 1), "a clock that went back is not trusted far");
     for bad in ["", "port=1\npid=2\n", "port=x\npid=1\nat=2\n", "garbage", "port=70000\npid=1\nat=1\n"] {
@@ -74,7 +78,7 @@ fn running_is_read_from_the_file_of_the_mesh_folder() {
     let keep1 = scratch("listener-beat");
     let home = Home::at(keep1.to_path_buf());
     assert_eq!(running_port(&home, now_s()), None);
-    write_beat(&home, 7480).unwrap();
+    write_beat(&home, 7480, &LetsIn::Members).unwrap();
     assert_eq!(running_port(&home, now_s()), Some(7480));
     assert_eq!(running_port(&home, now_s() + 10 * FRESH_S), None, "a listener that stopped renewing is not running");
     clear_beat(&home);
@@ -166,7 +170,7 @@ fn remove_takes_the_unit_and_the_file_of_the_listener_away() {
     let mut run = |_: &[String]| Ok(());
     let mut ask = |_: &[String]| Err("none".to_string());
     let done = install(&env(Manager::Systemd, &dir, &store, &home), &unit, &mut run, &mut ask).unwrap();
-    write_beat(&home, 7477).unwrap();
+    write_beat(&home, 7477, &LetsIn::Members).unwrap();
     let line = remove(&env(Manager::Systemd, &dir, &store, &home), &unit, &mut run, &mut ask).unwrap();
     assert!(line.starts_with("removed the systemd user unit azci-listener;"), "{line}");
     assert!(!done.file.unwrap().exists() && !home.listening_file().exists());
@@ -221,7 +225,7 @@ fn the_status_line_says_installed_running_waiting_or_not_installed() {
     let e = env(Manager::Systemd, &dir, &store, &home);
 
     let before = state(&e, &unit, &mut ask, now_s());
-    assert_eq!(before, State { installed: false, running: None, waiting: false, port: 7477 });
+    assert_eq!(before, State { installed: false, running: None, lets_in: LetsIn::Members, waiting: false, port: 7477 });
     assert_eq!(status_line(Manager::Systemd, &unit, &before), "listener: not installed; `azci network create NAME` or `azci join NAME` makes this machine take the jobs of its network");
 
     install(&e, &unit, &mut run, &mut ask).unwrap();
@@ -237,7 +241,7 @@ fn the_status_line_says_installed_running_waiting_or_not_installed() {
     assert!(down.installed && !down.waiting && down.running.is_none());
     assert!(status_line(Manager::Systemd, &unit, &down).contains("but not running"), "{}", status_line(Manager::Systemd, &unit, &down));
 
-    write_beat(&home, 7477).unwrap();
+    write_beat(&home, 7477, &LetsIn::Members).unwrap();
     let up = state(&e, &unit, &mut ask, now_s());
     assert_eq!(up.running, Some(7477));
     assert_eq!(

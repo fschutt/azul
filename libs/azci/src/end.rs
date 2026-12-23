@@ -830,6 +830,63 @@ pub fn of_job(exit: Option<i32>, report: &Value) -> Judged {
     Judged { end, without, basis }
 }
 
+/// Whether a job had begun on a machine that says nothing any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HadBegun {
+    Yes,
+    /// It was sent whole, and no answer came.
+    NotKnown,
+}
+
+impl HadBegun {
+    pub fn word(self) -> &'static str {
+        match self {
+            HadBegun::Yes => "yes",
+            HadBegun::NotKnown => "not-known",
+        }
+    }
+
+    /// Every other word is "not known".
+    pub fn of_word(word: &str) -> HadBegun {
+        if word == HadBegun::Yes.word() { HadBegun::Yes } else { HadBegun::NotKnown }
+    }
+}
+
+/// A machine that stopped answering while it had a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Silent {
+    pub machine: String,
+    /// The last time that it answered, in milliseconds since 1970; `None` when nobody noted it.
+    pub last_ms: Option<u64>,
+    pub began: HadBegun,
+    /// What went wrong last; empty when it only was silent.
+    pub why: String,
+}
+
+impl Silent {
+    pub fn text(&self) -> String {
+        let last = self.last_ms.map_or("nobody noted its last contact".to_string(), |ms| format!("its last contact was at {}", crate::clock::iso_time(ms)));
+        let why = if self.why.is_empty() { String::new() } else { format!(" ({})", self.why) };
+        let began = match self.began {
+            HadBegun::Yes => "The job had begun there and is not started again by itself",
+            HadBegun::NotKnown => "It is not known whether the job began there, so it is not started again by itself",
+        };
+        format!("{} stopped answering, {last}{why}. {began}", self.machine)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({"machine": self.machine, "last_ms": self.last_ms, "began": self.began.word(), "why": self.why})
+    }
+
+    fn of_json(value: &Value) -> Result<Option<Silent>, String> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let machine = plain(value["machine"].as_str().ok_or("a job went to a machine that stopped answering, and the machine is not named")?);
+        Ok(Some(Silent { machine, last_ms: value["last_ms"].as_u64(), began: HadBegun::of_word(value["began"].as_str().unwrap_or("")), why: plain(value["why"].as_str().unwrap_or("")) }))
+    }
+}
+
 /// How a job of a run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Final {
@@ -839,8 +896,10 @@ pub enum Final {
     Failed(String),
     TimedOut(String),
     Cancelled,
-    /// The machine that ran it is gone, and no other one took it.
+    /// It began on a machine that lost it, stopped it or gave an answer that does not hold.
     Lost(String),
+    /// The machine that ran it, or was to run it, stopped answering: nobody knows here how it ended.
+    StoppedAnswering(Silent),
     /// The workflow leaves it out: its `if:`, or a job that it needs.
     Skipped(String),
     /// azci leaves all of it out.
@@ -873,7 +932,7 @@ impl Final {
             Final::Failed(_) => Standing::Failed,
             Final::TimedOut(_) => Standing::TimedOut,
             Final::Cancelled => Standing::Cancelled,
-            Final::Lost(_) => Standing::Lost,
+            Final::Lost(_) | Final::StoppedAnswering(_) => Standing::Lost,
             Final::Skipped(_) => Standing::Skipped,
             Final::LeftOut(..) => Standing::LeftOut,
             Final::Blocked(_) => Standing::Blocked,
@@ -894,6 +953,7 @@ impl Final {
             Final::TimedOut(_) => "ran out of time",
             Final::Cancelled => "was cancelled",
             Final::Lost(_) => "was lost",
+            Final::StoppedAnswering(_) => "went to a machine that stopped answering",
             Final::Skipped(_) => "was skipped",
             Final::LeftOut(..) => "was left out",
             Final::Blocked(_) => "could not run",
@@ -907,6 +967,7 @@ impl Final {
             Final::Passed | Final::Unchanged(_) | Final::Cancelled => String::new(),
             Final::Partly(left) => format!("left out: {}", told(left)),
             Final::Failed(why) | Final::TimedOut(why) | Final::Lost(why) | Final::Skipped(why) | Final::LeftOut(_, why) | Final::Blocked(why) => why.clone(),
+            Final::StoppedAnswering(silent) => silent.text(),
         }
     }
 
@@ -915,7 +976,7 @@ impl Final {
         match self {
             Final::Partly(left) => left,
             Final::Passed => without,
-            Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_) => &[],
+            Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::StoppedAnswering(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_) => &[],
         }
     }
 
@@ -924,7 +985,7 @@ impl Final {
         match self {
             // the files of a job that ran in part are there; what it says of `needs.X.result` is not known
             Final::Passed | Final::Unchanged(_) | Final::Partly(_) => true,
-            Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) => false,
+            Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::StoppedAnswering(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) => false,
         }
     }
 
@@ -932,7 +993,7 @@ impl Final {
     pub fn of_the_next(&self, why: String) -> Final {
         match self {
             // GitHub skips it too
-            Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::Skipped(_) => Final::Skipped(why),
+            Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::StoppedAnswering(_) | Final::Skipped(_) => Final::Skipped(why),
             Final::LeftOut(..) => Final::LeftOut(Cause::NeedsLeftOut, why),
             // on GitHub it would run
             Final::Blocked(_) => Final::Blocked(why),
@@ -949,6 +1010,7 @@ impl Final {
             | Final::TimedOut(_)
             | Final::Cancelled
             | Final::Lost(_)
+            | Final::StoppedAnswering(_)
             | Final::Skipped(_)
             | Final::LeftOut(..)
             | Final::Blocked(_)
@@ -959,7 +1021,7 @@ impl Final {
     /// Whether its log has to be there: a program of it ran.
     pub fn has_a_log(&self) -> bool {
         match self {
-            Final::Passed | Final::Partly(_) | Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) => true,
+            Final::Passed | Final::Partly(_) | Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::StoppedAnswering(_) => true,
             Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_) => false,
         }
     }
@@ -973,7 +1035,7 @@ impl Final {
             Final::Failed(_) => vec![Part::Failed],
             Final::TimedOut(_) => vec![Part::TimedOut],
             Final::Cancelled => vec![Part::Cancelled],
-            Final::Lost(_) => vec![Part::Lost],
+            Final::Lost(_) | Final::StoppedAnswering(_) => vec![Part::Lost],
             Final::Skipped(_) => vec![Part::Skipped],
             Final::LeftOut(cause, why) => vec![Part::LeftOut(Left { number: None, step: id.to_string(), cause: *cause, what: why.clone(), agreed: Agreed::No })],
             Final::Blocked(_) => vec![Part::NotRun],
@@ -986,7 +1048,7 @@ impl Final {
         let mut left = match self {
             Final::Partly(left) => left,
             Final::Passed => without,
-            other @ (Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_)) => return (other, without),
+            other @ (Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::StoppedAnswering(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_)) => return (other, without),
         };
         change(&mut left);
         // the job ran and nothing in it failed: what it left out decides
@@ -1004,7 +1066,7 @@ impl Final {
             Some(Standing::Failed) => Final::Failed(why()),
             Some(Standing::TimedOut) => Final::TimedOut(why()),
             Some(Standing::Cancelled) => Final::Cancelled,
-            Some(Standing::Lost) => Final::Lost(why()),
+            Some(Standing::Lost) => Silent::of_json(&row["stopped_answering"])?.map_or_else(|| Final::Lost(why()), Final::StoppedAnswering),
             Some(Standing::Skipped) => Final::Skipped(why()),
             Some(Standing::LeftOut) => Final::LeftOut(row["cause"].as_str().and_then(Cause::named).ok_or("a job was left out, and the cause is not known here")?, why()),
             Some(Standing::Blocked) => Final::Blocked(why()),
@@ -1021,6 +1083,7 @@ impl Final {
         row["left_out"] = left_to_json(if let Final::Partly(left) = self { left } else { without });
         row["cause"] = if let Final::LeftOut(cause, _) = self { json!(cause.word()) } else { Value::Null };
         row["unchanged_since"] = if let Final::Unchanged(since) = self { json!(since.to_string()) } else { Value::Null };
+        row["stopped_answering"] = if let Final::StoppedAnswering(silent) = self { silent.to_json() } else { Value::Null };
     }
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use crate::mesh::net::{
-    devices::{Device, ROLE_AGENT, ROLE_MEMBER},
     keys::Identity,
+    members::{self, Member, Network, Role, RoleChange},
     network,
     scratch,
 };
@@ -9,6 +9,8 @@ use crate::mesh::net::{
 /// The machine with the owner key and a member of its network, each with a folder of its own.
 struct Net {
     owner: Owner,
+    /// As the machine with the owner key has it.
+    network: Network,
     pc: Home,
     box_: Home,
     box_id: String,
@@ -20,12 +22,11 @@ fn net(name: &str) -> Net {
     let (pc, box_) = (Home::at(keep[0].to_path_buf()), Home::at(keep[1].to_path_buf()));
     let me = keys::load_or_create(&pc).unwrap();
     let owner = keys::create_owner(&pc).unwrap();
-    let mut list = devices::found(&pc, &owner, &me, "pc").unwrap().list;
+    let (network, _) = members::found(&pc, &owner, &me, "pc", "home").unwrap();
     let member = keys::load_or_create(&box_).unwrap();
-    list.add(Device::of(&member, "box", ROLE_MEMBER)).unwrap();
-    let signed = devices::commit(&pc, &owner, &list).unwrap();
-    devices::accept(&box_, &signed.envelope).unwrap();
-    Net { owner, pc, box_, box_id: member.id_hex(), _keep: keep }
+    let (_, view) = network.add(&owner, &Member::of(&member, "box", Role::Member)).unwrap();
+    let _ = members::accept_first(&box_, &view.name, &view.owner, &network.text().unwrap()).unwrap();
+    Net { owner, network, pc, box_, box_id: member.id_text(), _keep: keep }
 }
 
 fn no_tests() -> Rule {
@@ -78,7 +79,7 @@ fn older_foreign_and_altered_settings_change_nothing_and_are_told() {
 
     // the owner of another network, with a record for this one and with one of its own
     let other = super::tests::net("rights-refuse-other");
-    let foreign = Record { network: devices::load(&net.pc).unwrap().unwrap().list.id(), epoch: 9, issued: 1, runners: Vec::new() };
+    let foreign = Record { network: net.network.now().unwrap().id(), epoch: 9, issued: 1, runners: Vec::new() };
     assert!(foreign.sign(&other.owner).is_err(), "it does not even sign for a network that is not its own");
     let body = foreign.body();
     let forged = json!({"v": 1, "body": hex(&body), "sig": hex(&other.owner.sign(DOMAIN_RIGHTS, &body).unwrap())});
@@ -89,7 +90,7 @@ fn older_foreign_and_altered_settings_change_nothing_and_are_told() {
     let elsewhere = Record { network: "0".repeat(64), ..foreign.clone() }.body();
     let signed = |body: &[u8], domain: &str| json!({"v": 1, "body": hex(body), "sig": hex(&net.owner.sign(domain, body).unwrap())});
     still(offer(&net.box_, &signed(&elsewhere, DOMAIN_RIGHTS), "mallory"), &|why| *why == Fault::OtherNetwork);
-    still(offer(&net.box_, &signed(&body, super::super::keys::DOMAIN_LIST), "mallory"), &unsigned);
+    still(offer(&net.box_, &signed(&body, super::super::keys::DOMAIN_RELEASE), "mallory"), &unsigned);
     let mut altered = second.envelope.clone();
     altered["body"] = json!(hex(&Record { epoch: 3, runners: Vec::new(), ..second.record.clone() }.body()));
     still(offer(&net.box_, &altered, "mallory"), &unsigned);
@@ -131,7 +132,7 @@ fn settings_that_cannot_be_read_any_more_stop_every_job_until_they_come_again() 
 #[test]
 fn an_unknown_key_or_a_wrong_form_is_refused() {
     let net = net("rights-form");
-    let list = devices::load(&net.pc).unwrap().unwrap().list;
+    let list = net.network.now().unwrap();
     let good = Runner { id: net.box_id.clone(), rule: no_tests() }.json();
     let try_one = |change: &dyn Fn(&mut Value)| {
         let mut body = json!({"v": 1, "network": list.id(), "epoch": 1, "issued": 1, "runners": [good.clone()]});
@@ -163,21 +164,18 @@ fn an_unknown_key_or_a_wrong_form_is_refused() {
 fn a_change_names_only_members_and_raises_the_number() {
     let net = net("rights-commit");
     let agent = Identity::generate().unwrap();
-    let mut list = devices::load(&net.pc).unwrap().unwrap().list;
-    list.add(Device::of(&agent, "helper", ROLE_MEMBER)).unwrap();
-    assert_eq!(list.set_role("helper", ROLE_AGENT), Ok(true));
-    assert_eq!(list.set_role("helper", ROLE_AGENT), Ok(false));
-    assert!(list.set_role("pc", ROLE_AGENT).is_err(), "the owner stays the owner");
-    assert!(list.set_role("helper", "founder").is_err());
-    let signed = devices::commit(&net.pc, &net.owner, &list).unwrap();
-    assert_eq!(devices::List::open(&signed.envelope, None).unwrap().find(&agent.id_hex()).unwrap().role, ROLE_AGENT);
+    let _ = net.network.add(&net.owner, &Member::of(&agent, "helper", Role::Member)).unwrap();
+    let set = |name: &str, role: Role| net.network.set_role(&net.owner, name, role).map(|(_, _, change)| change);
+    assert_eq!(set("helper", Role::Agent), Ok(RoleChange::Changed));
+    assert_eq!(set("helper", Role::Agent), Ok(RoleChange::WasSo));
+    assert!(set("pc", Role::Agent).is_err(), "the owner stays the owner");
+    assert!(set("helper", Role::Founder).is_err());
+    assert_eq!(net.network.now().unwrap().find(&agent.id()).unwrap().role, Role::Agent);
 
-    let rule = Rule { senders: Some([agent.id_hex(), "f".repeat(64)].into()), ..Rule::default() };
+    let rule = Rule { senders: Some([agent.id_text(), "f".repeat(96)].into()), ..Rule::default() };
     let signed = net.save(rule);
-    assert_eq!(signed.record.rule_of(&net.box_id).senders, Some([agent.id_hex()].into()), "an id that is no member goes out");
-    let mut list = devices::load(&net.pc).unwrap().unwrap().list;
-    list.remove("helper").unwrap();
-    devices::commit(&net.pc, &net.owner, &list).unwrap();
+    assert_eq!(signed.record.rule_of(&net.box_id).senders, Some([agent.id_text()].into()), "an id that is no member goes out");
+    let _ = net.network.remove(&net.owner, "helper").unwrap();
     let signed = commit(&net.pc, &net.owner, |_| Ok(())).unwrap();
     assert_eq!((signed.record.epoch, signed.record.rule_of(&net.box_id).senders), (2, Some(BTreeSet::new())), "nobody is left, and that is not everybody");
     let signed = net.save(Rule::default());
@@ -207,12 +205,11 @@ fn a_machine_that_joins_has_to_have_the_settings_that_the_list_names() {
     let net = net("rights-joins");
     let first = net.save(Rule::default());
     let second = net.save(no_tests());
-    let mut list = devices::load(&net.pc).unwrap().unwrap().list;
-    list.add(Device::of(&Identity::generate().unwrap(), "new", ROLE_MEMBER)).unwrap();
-    let signed = devices::commit(&net.pc, &net.owner, &list).unwrap();
-    assert_eq!(signed.list.settings, 2);
+    let (_, view) = net.network.add(&net.owner, &Member::of(&Identity::generate().unwrap(), "new", Role::Member)).unwrap();
+    assert_eq!(view.settings, 2);
     // the box was never offered settings, or lost all it had of them
-    assert_eq!(devices::offer(&net.box_, &signed.envelope).unwrap().1, true);
+    let (box_network, _) = members::load(&net.box_).unwrap().unwrap();
+    assert_eq!(box_network.offer(&net.network.text().unwrap()).unwrap().view.settings, 2);
     assert_eq!(applied(&net.box_, &net.box_id), Err(Refusal::Unreadable(Fault::Gone { seen: 2 })), "it does not start on the defaults");
     assert_eq!(offer(&net.box_, &first.envelope, "mallory"), Err(Fault::Older { version: 1, seen: 2 }));
     assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
@@ -229,9 +226,9 @@ fn settings_that_were_saved_raise_the_floor_of_the_list() {
     let net = net("rights-floor");
     let first = net.save(Rule::default());
     let second = net.save(no_tests());
-    let list = devices::load(&net.pc).unwrap().unwrap();
-    assert_eq!(list.list.settings, 2);
-    devices::offer(&net.box_, &list.envelope).unwrap();
+    assert_eq!(net.network.now().unwrap().settings, 2);
+    let (box_network, _) = members::load(&net.box_).unwrap().unwrap();
+    let _ = box_network.offer(&net.network.text().unwrap()).unwrap();
     assert_eq!(offer(&net.box_, &second.envelope, "pc"), Ok(Offered::Taken(2)));
     for gone in [net.box_.rights_file(), net.box_.rights_state_file()] {
         std::fs::remove_file(gone).unwrap();
@@ -245,7 +242,7 @@ fn settings_that_were_saved_raise_the_floor_of_the_list() {
 fn a_machine_whose_key_is_not_in_the_list_has_no_defaults() {
     let net = net("rights-key");
     net.save(no_tests());
-    let other = Identity::generate().unwrap().id_hex();
+    let other = Identity::generate().unwrap().id_text();
     assert_eq!(applied(&net.pc, &other), Err(Refusal::Outside));
     assert_eq!(applied(&net.pc, ""), Err(Refusal::Outside));
 }
@@ -267,11 +264,14 @@ fn a_network_that_lost_its_list_is_not_no_network() {
     let net = net("rights-no-list");
     net.save(no_tests());
     std::fs::remove_file(net.pc.members_file()).unwrap();
+    assert!(matches!(of_named_in(&net.pc, "stranger"), Err(Refusal::Unreadable(Fault::System(_)))), "the list is gone");
+    std::fs::remove_file(net.pc.network_file()).unwrap();
     assert!(matches!(of_named_in(&net.pc, "stranger"), Err(Refusal::Unreadable(Fault::Damaged(_)))));
     assert!(matches!(applied(&net.pc, &net.box_id), Err(Refusal::Unreadable(Fault::Damaged(_)))));
     std::fs::remove_file(net.pc.rights_file()).unwrap();
     std::fs::remove_file(net.pc.rights_state_file()).unwrap();
-    assert!(applied(&net.pc, &net.box_id).is_err(), "the name file is there still");
+    std::fs::write(net.pc.members_file(), "a list").unwrap();
+    assert!(applied(&net.pc, &net.box_id).is_err(), "a list is there still");
     // azci leave takes the rest away
     network::forget_rest(&net.pc).unwrap();
     assert_eq!(applied(&net.pc, &net.box_id), Ok(None));

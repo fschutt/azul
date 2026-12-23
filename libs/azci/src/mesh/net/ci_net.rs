@@ -22,9 +22,10 @@ use crate::{
 
 use super::{
     blobs::{self, Entry, Manifest},
-    client::{self, Target},
+    client::{self, Caller, Target},
     endpoint::{self, Lan},
-    keys,
+    keys, members,
+    members::Role,
     util::Home,
 };
 
@@ -103,12 +104,12 @@ impl Fleet {
         let stop = Arc::new(AtomicBool::new(false));
         // the watcher starts runs without a person: no keyring asks then
         let home = if std::io::IsTerminal::is_terminal(&std::io::stdin()) { Home::open()? } else { Home::open_quietly()? };
-        if super::devices::load(&home)?.is_none() {
+        if members::load(&home)?.is_none() {
             return Ok(Fleet { members: Vec::new(), stop, thread: None });
         }
         let identity = keys::load_or_create(&home)?;
-        let mut targets = client::targets(&home, &identity.id_hex())?;
-        targets.retain(|target| target.role != super::devices::ROLE_AGENT);
+        let mut targets = client::targets(&home, &identity.id())?;
+        targets.retain(|target| matches!(target.role, Role::Founder | Role::Member));
         let members: Vec<Member> = targets.iter().map(|t| Member::new(&t.name)).collect();
         if members.is_empty() {
             return Ok(Fleet { members, stop, thread: None });
@@ -122,10 +123,14 @@ impl Fleet {
                 let Ok(runtime) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else { return };
                 runtime.block_on(async {
                     let bound = match endpoint::bind(&identity, relay.as_deref(), Lan::Look).await {
-                        Ok(bound) => Arc::new(bound),
+                        Ok(bound) => bound,
                         Err(why) => return pairs.iter().for_each(|(_, member)| member.silent(why.clone())),
                     };
-                    let asking: Vec<_> = pairs.into_iter().map(|(target, member)| tokio::spawn(ask_always(bound.clone(), home.clone(), target, member))).collect();
+                    let caller = match Caller::new(&bound.endpoint, &home, &identity) {
+                        Ok(caller) => caller,
+                        Err(why) => return pairs.iter().for_each(|(_, member)| member.silent(why.clone())),
+                    };
+                    let asking: Vec<_> = pairs.into_iter().map(|(target, member)| tokio::spawn(ask_always(caller.clone(), target, member))).collect();
                     while !ending.load(Ordering::Relaxed) {
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
@@ -152,25 +157,21 @@ impl Drop for Fleet {
 }
 
 /// Asks one member every few seconds, over one connection for as long as it holds.
-async fn ask_always(bound: Arc<endpoint::Bound>, home: Home, target: Target, member: Member) {
+async fn ask_always(caller: Caller, target: Target, member: Member) {
     loop {
-        let conn = match target.endpoint_id() {
-            Ok(id) => endpoint::connect(&bound.endpoint, id, &target.hints).await,
-            Err(why) => Err(why),
-        };
-        match conn {
-            Err(why) => member.silent(why),
-            Ok(conn) => loop {
-                match client::ping(&conn).await {
+        match caller.call(&target).await {
+            Err(none) => member.silent(none.to_string()),
+            Ok(link) => while !link.is_due() {
+                match caller.ping(&link).await {
                     Ok(pong) => {
                         // which secrets it may see stands in the settings that this machine holds: the newest ones, before a job goes there
                         // drop: only a line to print; settings that did not come leave the ones that are here
-                        let _ = client::sync_list(&conn, &home, &pong).await;
-                        member.set(facts_of(&pong));
+                        let _ = caller.sync(&link, &pong).await;
+                        member.set(facts_of(&pong.about));
                     }
                     Err(why) => {
                         member.silent(why);
-                        conn.close(0u32.into(), b"again");
+                        link.close();
                         break;
                     }
                 }

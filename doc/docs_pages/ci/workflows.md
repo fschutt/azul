@@ -12,7 +12,7 @@ Every job whose `needs` are done starts at the same time, up to the free slots. 
 
 A job that passed on the node with the same workflow, the same files, tools and engine starts once. The line says `unchanged since run CODE`. A job that publishes or deploys always runs.
 
-A job goes to the node that holds a directory cache for it, else to the node that ran it last, else to the node with the most room. The job with the longest chain of jobs behind it starts first. A job whose machine goes away runs once more on another machine. A job that is lost twice has failed, and so has the run.
+A job goes to the node that holds a directory cache for it, else to the node that ran it last, else to the node with the most room. The job with the longest chain of jobs behind it starts first. A job that a machine turned away goes to another one. A job that had begun on a machine that stops answering for three minutes has failed, and so has the run: it does not start again by itself. When the machine comes back, `azci status CODE` shows what it says of the job as late, and the end of the job stays as it is.
 
 A step that sends something out (a release, a package, a signature) is left out, and the other steps of its job run. The job ends as `partly`, the run names what it left out, and the exit code is 3. A step that belongs to GitHub alone gets a line in [azci.json](/ci/docs/azci-json) (`pass_without`), and the job passes without it.
 

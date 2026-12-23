@@ -13,10 +13,11 @@ use crate::{
 
 use super::{
     cli::runtime,
-    client::{self, Target},
-    devices,
-    endpoint::{self, Bound, Lan},
-    keys, network, rights,
+    client::{self, Caller, Target},
+    endpoint::{self, Lan},
+    keys,
+    members::{self, Role},
+    network, rights,
     util::Home,
 };
 
@@ -86,22 +87,23 @@ pub struct Overview {
 /// Asks every machine at once what it follows. The settings and the list go to the ones that have older ones, and come from the ones that
 /// have newer ones. `None` for a machine in no network.
 pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
-    if devices::load(home)?.is_none() {
+    if members::load(home)?.is_none() {
         return Ok(None);
     }
     let identity = keys::load_or_create(home)?;
-    let me = identity.id_hex();
-    let targets = client::targets(home, &me)?;
+    let (own, me) = (identity.id(), identity.id_text());
+    let targets = client::targets(home, &own)?;
     let relay = crate::mesh::settings::load(store).relay;
     let mut said: Vec<(String, Result<Value, String>)> = Vec::new();
     if !targets.is_empty() {
         said = runtime()?.block_on(async {
-            let bound = std::sync::Arc::new(endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?);
+            let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+            let caller = Caller::new(&bound.endpoint, home, &identity)?;
             let asking: Vec<_> = targets
                 .into_iter()
                 .map(|target| {
-                    let (id, bound, home) = (target.id.clone(), bound.clone(), home.clone());
-                    (id, tokio::spawn(async move { tokio::time::timeout(ANSWER_TIME, ask(&bound, &home, &target)).await.unwrap_or_else(|_| Err("no answer".to_string())) }))
+                    let (id, caller) = (target.id.clone(), caller.clone());
+                    (id, tokio::spawn(async move { tokio::time::timeout(ANSWER_TIME, ask(&caller, &target)).await.unwrap_or_else(|_| Err("no answer".to_string())) }))
                 })
                 .collect();
             let mut said = Vec::new();
@@ -114,22 +116,23 @@ pub fn look(store: &Store, home: &Home) -> Result<Option<Overview>, String> {
     }
     said.push((me.clone(), Ok(json!({"rights": rights::pong_part(home, &me)}))));
     // both may have come with the answers
-    let Some(signed) = devices::load(home)? else { return Ok(None) };
+    let Some((_, view)) = members::load(home)? else { return Ok(None) };
     let held = rights::load(home).map_err(unread)?;
-    let rows = signed.list.devices.iter().map(|device| {
-        let answer = said.iter().find(|(id, _)| *id == device.id).map_or_else(|| Err("no answer".to_string()), |(_, answer)| answer.clone());
+    let rows = view.members.iter().map(|member| {
+        let id = member.id_text();
+        let answer = said.iter().find(|(asked, _)| *asked == id).map_or_else(|| Err("no answer".to_string()), |(_, answer)| answer.clone());
         let part = answer.as_ref().ok().map(|pong| pong["rights"].clone());
         Row {
-            id: device.id.clone(),
-            name: device.name.clone(),
-            this: device.id == me,
-            keeper: device.role == devices::ROLE_FOUNDER,
-            agent: device.role == devices::ROLE_AGENT,
-            rule: held.as_ref().map(|held| held.record.rule_of(&device.id)).unwrap_or_default(),
+            name: member.name.clone(),
+            this: member.id == own,
+            keeper: member.role == Role::Founder,
+            agent: member.role == Role::Agent,
+            rule: held.as_ref().map(|held| held.record.rule_of(&id)).unwrap_or_default(),
             follows: follows_of(&answer),
             heavy: part.as_ref().and_then(|part| HeavyRuns::of_tag(part["heavy"].as_str()?)),
             compute: part.as_ref().and_then(|part| Compute::of_tag(part["compute"].as_str()?)),
             jobs: answer.as_ref().ok().and_then(|pong| pong["jobs"].as_u64()),
+            id,
         }
     });
     Ok(Some(Overview { epoch: held.as_ref().map_or(0, |held| held.record.epoch), owner_here: home.owner_key_file().is_file(), rows: rows.collect() }))
@@ -151,14 +154,14 @@ fn follows_of(answer: &Result<Value, String>) -> Follows {
 }
 
 /// How a machine is after it got what is newer.
-async fn ask(bound: &Bound, home: &Home, target: &Target) -> Result<Value, String> {
-    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
-    let mut pong = client::ping(&conn).await?;
-    if client::sync_list(&conn, home, &pong).await.is_some() {
-        pong = client::ping(&conn).await?;
+async fn ask(caller: &Caller, target: &Target) -> Result<Value, String> {
+    let link = caller.call(target).await?;
+    let mut pong = caller.ping(&link).await?;
+    if caller.sync(&link, &pong).await.is_some() {
+        pong = caller.ping(&link).await?;
     }
-    conn.close(0u32.into(), b"looked");
-    Ok(pong)
+    link.close();
+    Ok(pong.about)
 }
 
 /// Signs `rule` for the machine `id` and hands the settings out. `was`: the rule that the change was made from; when another one holds by
@@ -189,7 +192,8 @@ pub fn start_anew(store: &Store, home: &Home) -> Result<Overview, String> {
 
 /// Makes the machine `id` an agent of the network, or a member again.
 pub fn set_agent(store: &Store, home: &Home, id: &str, on: bool) -> Result<Overview, String> {
-    network::change_role(store, home, id, if on { devices::ROLE_AGENT } else { devices::ROLE_MEMBER })?;
+    // drop: who has the new list; `look` asks every machine again, gives it the list, and each row says how that machine is
+    drop(network::change_role(store, home, id, if on { Role::Agent } else { Role::Member })?);
     look(store, home)?.ok_or_else(|| "this machine is in no network".to_string())
 }
 

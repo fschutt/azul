@@ -136,14 +136,19 @@ impl Home {
         self.dir.join("node.key")
     }
 
-    /// The signed list of the members of the mesh, as the owner signed it.
+    /// The signed list of the members of the network, as the owner signed it (`members.rs`).
     pub fn members_file(&self) -> PathBuf {
-        self.dir.join("members.json")
+        self.dir.join("members.list")
     }
 
-    /// The name and the short id of the network, as the last list that this machine kept names them.
+    /// The name of the network and the public keys of its owner: whose signature counts. A machine is in a network when this file is there.
     pub fn network_file(&self) -> PathBuf {
         self.dir.join("network.json")
+    }
+
+    /// The public keys of the members that this machine has talked to.
+    pub fn member_keys_file(&self) -> PathBuf {
+        self.dir.join("member-keys.json")
     }
 
     /// What each machine of the network may do as a runner, as the owner signed it (`rights.rs`).
