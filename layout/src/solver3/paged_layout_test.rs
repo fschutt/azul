@@ -1064,3 +1064,49 @@ fn the_pagination_without_pages_is_capped_too() {
     .expect("the pagination");
     assert_eq!(info.page_count, 10_000);
 }
+
+// ---------------------------------------------------------------------------
+// A repeated table head comes with the markers that hold only it.
+// ---------------------------------------------------------------------------
+
+/// The head of a long table at half opacity, one of its cells turned: every page shows it
+/// so, and closes what it opens. (The transform came to the next pages without its end, and
+/// the rows of the page were turned with the head.)
+#[test]
+fn a_repeated_table_head_brings_its_opacity_and_its_transform_whole() {
+    let mut rows = String::new();
+    for i in 0..120 {
+        rows.push_str(&format!("<tr><td>Row {i}</td><td>x</td></tr>"));
+    }
+    let mut config = FakePageConfig::new();
+    config.break_policy.repeat_table_headers = true;
+    let (result, _) = lay_out_a4(
+        &format!(
+            "<html><body><table><thead style=\"opacity: 0.5\"><tr>\
+             <th style=\"background: red; transform: rotate(10deg)\">Name</th>\
+             <th style=\"background: red\">Sign</th></tr></thead>\
+             <tbody>{rows}</tbody></table></body></html>"
+        ),
+        config,
+    );
+    assert!(result.pages.len() > 1, "{} pages", result.pages.len());
+    for (number, page) in result.pages.iter().enumerate() {
+        let mut open = 0_usize;
+        let (mut faded, mut turned) = (0, 0);
+        for item in &page.items {
+            match item {
+                DisplayListItem::PushOpacity { opacity, .. } if (*opacity - 0.5).abs() < 0.01 => faded += 1,
+                DisplayListItem::PushReferenceFrame { .. } => turned += 1,
+                _ => {}
+            }
+            if item.is_push_marker() {
+                open += 1;
+            } else if item.is_pop_marker() {
+                assert!(open > 0, "page {number}: a marker is closed that was not opened");
+                open -= 1;
+            }
+        }
+        assert_eq!(open, 0, "page {number}: a marker stays open");
+        assert_eq!((faded, turned), (1, 1), "page {number}: the head as it is on the first page");
+    }
+}

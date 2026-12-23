@@ -1094,6 +1094,29 @@ pub fn collect_table_headers(
 
     use azul_core::dom::{NodeId, NodeType};
 
+    /// What stands under a marker of the display list. A marker that holds nothing but
+    /// the head of one table is repeated with it (`opacity` on the head, a `transform`
+    /// on one of its cells).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum UnderMarker {
+        /// No item yet.
+        Nothing,
+        /// Items of the head of this table, and no others.
+        HeadOf(NodeId),
+        /// Other items too.
+        More,
+    }
+
+    impl UnderMarker {
+        fn and(self, other: Self) -> Self {
+            match (self, other) {
+                (Self::Nothing, one) | (one, Self::Nothing) => one,
+                (Self::HeadOf(a), Self::HeadOf(b)) if a == b => self,
+                (Self::HeadOf(_) | Self::More, Self::HeadOf(_) | Self::More) => Self::More,
+            }
+        }
+    }
+
     // Per table: bounds union; per (table with thead): thead item indices +
     // thead bounds union.
     struct Acc {
@@ -1138,9 +1161,29 @@ pub fn collect_table_headers(
         result
     };
 
+    // The markers open around the item the loop is at (clips, opacity, transforms ...),
+    // and what stands under each of them so far.
+    let mut open: Vec<(usize, UnderMarker)> = Vec::new();
     let mut per_table: BTreeMap<NodeId, Acc> = BTreeMap::new();
 
     for (idx, item) in display_list.items.iter().enumerate() {
+        if item.is_push_marker() {
+            open.push((idx, UnderMarker::Nothing));
+        }
+        if item.is_pop_marker() {
+            let Some((push, under)) = open.pop() else {
+                continue;
+            };
+            if let UnderMarker::HeadOf(table) = under {
+                if let Some(acc) = per_table.get_mut(&table) {
+                    acc.thead_items.extend([push, idx]);
+                }
+            }
+            if let Some((_, around)) = open.last_mut() {
+                *around = around.and(under);
+            }
+            continue;
+        }
         let Some(node) = display_list.node_mapping.get(idx).copied().flatten() else {
             continue;
         };
@@ -1148,6 +1191,14 @@ pub fn collect_table_headers(
             continue;
         };
         let (table, thead) = classify(node);
+        if !item.is_push_marker() {
+            if let Some((_, under)) = open.last_mut() {
+                *under = under.and(match (table, thead) {
+                    (Some(table), Some(_)) => UnderMarker::HeadOf(table),
+                    (Some(_) | None, None) | (None, Some(_)) => UnderMarker::More,
+                });
+            }
+        }
         let Some(table) = table else { continue };
         let acc = per_table.entry(table).or_insert(Acc {
             table_top: f32::MAX,
@@ -1163,12 +1214,16 @@ pub fn collect_table_headers(
         if thead.is_some() {
             acc.thead_top = acc.thead_top.min(top);
             acc.thead_bottom = acc.thead_bottom.max(bottom);
-            acc.thead_items.push(idx);
+            // A marker comes with its end, when everything under it is known.
+            if !item.is_push_marker() {
+                acc.thead_items.push(idx);
+            }
         }
     }
 
     let mut tracker = TableHeaderTracker::default();
-    for (table_node, acc) in per_table {
+    for (table_node, mut acc) in per_table {
+        acc.thead_items.sort_unstable();
         if acc.thead_items.is_empty() || acc.table_bottom <= acc.table_top {
             continue;
         }
