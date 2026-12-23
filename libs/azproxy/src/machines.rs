@@ -334,7 +334,7 @@ mod remote_part {
     }
 
     /// The parts that the script found when everything was deleted. A word that this program does not know is one too.
-    fn stays(output: &str, instance: &Instance) -> Vec<String> {
+    pub(super) fn stays(output: &str, instance: &Instance) -> Vec<String> {
         let words = output.lines().filter_map(|line| line.trim().strip_prefix("STAYS="));
         words.map(|word| Part::ALL.into_iter().find(|part| part.word() == word).map_or_else(|| word.to_string(), |part| part.named(instance))).collect()
     }
@@ -391,7 +391,7 @@ mod remote_part {
             let mut never = |_: &HostKey| false;
             crate::remote::trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
             let output = remote.run_ok(&remove_script(&instance, how == How::Uninstall), SCRIPT_SECONDS, "stopping the service")?;
-            let stays = stays(&output, &instance);
+            let stays = stays(&output.stdout, &instance);
             if !stays.is_empty() {
                 return Err(Failure::new(
                     exit::FAILED,

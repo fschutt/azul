@@ -183,7 +183,7 @@ mod remote {
             let ran = Command::new("sh").arg("-c").arg(remove_script(&instance, true)).env("HOME", &home).env("PATH", path).output().unwrap();
             let said = String::from_utf8(ran.stdout).unwrap();
             assert!(ran.status.success() && said.contains("PROGRAM=removed"), "{said}{}", String::from_utf8_lossy(&ran.stderr));
-            assert_eq!((stays(&said, &instance), home.join(".local/share/azproxy").exists()), (left.clone(), !left.is_empty()), "{said}");
+            assert_eq!((crate::machines::remote_part::stays(&said, &instance), home.join(".local/share/azproxy").exists()), (left.clone(), !left.is_empty()), "{said}");
         }
     }
 
