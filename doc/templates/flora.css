@@ -1294,6 +1294,18 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     margin-bottom: 20px;
 }
 
+/* A phone: a long word of the title ("Rechenzentrum") is hyphenated, it would push the whole band over the right edge.
+   Short words stay whole. */
+@media (max-width: 480px) {
+    .hero .container > * { min-width: 0; }
+    .hero h1,
+    .ui-hero h1 {
+        hyphens: auto;
+        hyphenate-limit-chars: 13 6 6;
+        overflow-wrap: break-word;
+    }
+}
+
 .hero-subtitle {
     font-size: var(--fl-sub);
     margin-bottom: 32px;

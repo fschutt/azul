@@ -15,8 +15,13 @@ use crate::{
     cli::{home_of, say, Env},
     home::Home,
     machines, networks,
+    outcome::End,
     store::Store,
 };
+#[cfg(feature = "install")]
+use crate::outcome::{self, Answer};
+#[cfg(feature = "install")]
+use azlin_mesh::answer::Cause as _;
 
 /// The first line of what `azproxy access raw` prints; a word follows it: `no-site`, `none`, `damaged`, or `held` with the signed text after it.
 pub const RAW_HEADER: &str = "azproxy-access-raw 1";
@@ -81,10 +86,12 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
             let folder = store.site(site)?;
             let held = access::held(&folder, env.now)?.ok_or_else(|| Failure::new(exit::REFUSED, "access-none", format!("{site} has no access settings")))?;
             let found = owner::check(&folder, &held, env.now);
-            for (name, result) in &found {
-                say(out, &format!("{name}: {}\n", result.as_ref().map_or_else(String::as_str, |()| "ok")))?;
+            for (part, found) in &found {
+                let line = if parsed.has("quiet") { owner::check_line(*part, found) } else { found_words(*part, found) };
+                say(out, &format!("{line}\n"))?;
             }
-            return Ok(if parsed.has("quiet") || found.iter().all(|(_, result)| result.is_ok()) { exit::OK } else { exit::REFUSED });
+            // The owner's computer reads what was found from the lines: the status says that all of it was looked at.
+            return Ok(if parsed.has("quiet") { exit::OK } else { found_end(&found).code() });
         }
         "set" => {
             let most = access::MAX_BYTES;
@@ -107,14 +114,14 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         given => given,
     };
     let mut rng = azul_crypto::rng::OsRng;
-    let (held, mut servers) = match (&here, &change) {
+    let (held, servers, end) = match (&here, &change) {
         (Some(store), Some(change)) => {
             let keys = home.control_keys(false)?;
             let taken = owner::change_here(store, site, change, &keys.keys, env.now, &mut rng)?;
             say(out, &format!("{}\n", taken.line()))?;
             return Ok(exit::OK);
         }
-        (Some(store), None) => (access::held(&store.site(site)?, env.now)?, Vec::<serde_json::Value>::new()),
+        (Some(store), None) => (access::held(&store.site(site)?, env.now)?, Vec::new(), End::Done),
         (None, _) => {
             let names = access_servers(parsed, &home)?;
             if let Some(change) = &change {
@@ -127,16 +134,39 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         let held = held.ok_or_else(|| Failure::new(exit::REFUSED, "access-none", format!("{site} has no access settings: every visitor sees it")))?;
         let days = parsed.value("days").map_or(Ok(owner::INVITE_DAYS), |text| text.parse::<u64>().map_err(|_| Failure::usage("access invite: --days is a number")))?;
         say(out, &format!("{}\n", *owner::invite(&held, parsed.value("member"), days, env.now)?))?;
-        return Ok(exit::OK);
+        // A server that did not answer may hold newer settings, whose keys do not know this invitation.
+        for row in servers.iter().filter(|row| row.get("error").is_some()) {
+            // drop: a reader that went away ends no command that is under way, and the status says it too
+            let _ = writeln!(err, "azproxy: {}: {}", row["proxy"].as_str().unwrap_or_default(), row["error"].as_str().unwrap_or_default());
+        }
+        return Ok(end.code());
     }
     let mut shown = owner::shown(site, held.as_ref(), env.now);
-    shown["servers"] = serde_json::Value::Array(servers.drain(..).collect());
+    shown["servers"] = serde_json::Value::Array(servers);
     say(out, &format!("{}\n", serde_json::to_string_pretty(&shown).unwrap_or_default()))?;
-    Ok(exit::OK)
+    Ok(end.code())
 }
 
-/// The newest settings of the servers, and what each of them said.
-type AccessRead = (Option<access::Access>, Vec<serde_json::Value>);
+/// How it stands with a part of the settings, for a person.
+fn found_words(part: owner::Part, found: &owner::Found) -> String {
+    match found {
+        owner::Found::Works => format!("{}: ok", part.word()),
+        owner::Found::Fails(why) => format!("{}: {why}", part.word()),
+    }
+}
+
+/// A part that does not work is not done, and all of them were looked at.
+fn found_end(found: &[(owner::Part, owner::Found)]) -> End {
+    found.iter().fold(End::Done, |end, (_, found)| {
+        end.and(match found {
+            owner::Found::Works => End::Done,
+            owner::Found::Fails(_) => End::NotDone,
+        })
+    })
+}
+
+/// The newest settings of the servers, what each of them said, and whether all of them said it.
+type AccessRead = (Option<access::Access>, Vec<serde_json::Value>, End);
 
 /// `--adopt` and `--replace`.
 #[cfg(feature = "install")]
@@ -151,16 +181,22 @@ fn trust_of((adopt, replace): (bool, bool)) -> owner::Trust {
 #[cfg(feature = "install")]
 fn access_read(home: &Home, env: &Env, names: &[String], site: &str, trust: (bool, bool)) -> Result<AccessRead, Failure> {
     let read = owner::read(&CliSsh::of(env), home, names, site, trust_of(trust), env.now)?;
-    let servers = read
+    let mut servers: Vec<serde_json::Value> = read
         .servers
-        .into_iter()
-        .map(|(name, holding)| match holding {
-            Ok(holding) if !holding.site => serde_json::json!({"proxy": name, "site": false}),
-            Ok(holding) => serde_json::json!({"proxy": name, "serial": holding.serial, "digest": holding.digest}),
-            Err(why) => serde_json::json!({"proxy": name, "error": why}),
+        .rows()
+        .iter()
+        .map(|(name, answer)| match answer {
+            Answer::Done(holding) | Answer::Partly { did: holding, .. } if !holding.site => serde_json::json!({"proxy": name, "state": answer.word(), "site": false}),
+            Answer::Done(holding) | Answer::Partly { did: holding, .. } => serde_json::json!({"proxy": name, "state": answer.word(), "serial": holding.serial, "digest": holding.digest}),
+            Answer::Refused(reason) | Answer::Failed(reason) | Answer::NoAnswer { reason, .. } | Answer::NotKnown(reason) | Answer::NotAsked(reason) => serde_json::json!({"proxy": name, "state": answer.word(), "why": reason.why.word(), "error": reason.text}),
         })
         .collect();
-    Ok((read.held, servers))
+    servers.extend(read.unknown.iter().map(|id| {
+        use azlin_mesh::answer::Cause as _;
+        serde_json::json!({"proxy": id.get(..12).unwrap_or(id), "state": "not-known", "why": outcome::Cause::Stranger.word(), "error": "the settings name this server and this computer does not know it"})
+    }));
+    let end = if read.unknown.is_empty() { read.servers.end() } else { read.servers.end().and(End::NotKnown) };
+    Ok((read.held, servers, end))
 }
 
 #[cfg(not(feature = "install"))]
@@ -172,14 +208,19 @@ fn access_read(_home: &Home, _env: &Env, _names: &[String], _site: &str, _trust:
 #[allow(clippy::too_many_arguments)]
 fn access_change(home: &Home, env: &Env, names: &[String], site: &str, change: &owner::Change, trust: (bool, bool), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let report = owner::change(&CliSsh::of(env), home, names, site, change, trust_of(trust), env.now, &mut azul_crypto::rng::OsRng, err)?;
-    say(out, &format!("access of {site}: mode {}, serial {}, on {}\n", report.access.settings.mode.word(), report.access.serial, report.given.join(", ")))?;
-    for (name, why) in &report.failed {
-        let _ = writeln!(err, "azproxy: {name} did not take it: {why}");
-    }
+    env.heard.note(&report.answers);
+    outcome::say_troubles(&report.answers, err);
+    say(out, &format!("access of {site}: mode {}, serial {}: {}\n", report.access.settings.mode.word(), report.access.serial, outcome::summary(&report.answers, "servers took it")))?;
     if !report.left.is_empty() {
-        let _ = writeln!(err, "azproxy: {} server{} had the settings before and knows the keys still: run azproxy access sign-out, and change the client secret of the identity provider and the password of the mail server", report.left.len(), if report.left.len() == 1 { "" } else { "s" });
+        // A sign-out makes the keys new, so what is left to change is not in the file.
+        let first = match change {
+            owner::Change::SignOutAll => "",
+            owner::Change::Settings(_) | owner::Change::Rotate => "run azproxy access sign-out, and ",
+        };
+        // drop: a reader that went away ends no command that is under way
+        let _ = writeln!(err, "azproxy: {} server{} had the settings before and gets no new ones: {first}change the client secret of the identity provider and the password of the mail server", report.left.len(), if report.left.len() == 1 { "" } else { "s" });
     }
-    Ok(if report.failed.is_empty() { exit::OK } else { exit::TRY_LATER })
+    Ok(report.answers.end().code())
 }
 
 #[cfg(not(feature = "install"))]
@@ -191,15 +232,23 @@ fn access_change(_home: &Home, _env: &Env, _names: &[String], _site: &str, _chan
 /// `check` on each server.
 #[cfg(feature = "install")]
 fn check_on(home: &Home, env: &Env, names: &[String], site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
-    let mut good = true;
-    for (name, said) in owner::check_on(&CliSsh::of(env), home, names, site)? {
-        let lines = said.unwrap_or_else(|why| vec![format!("no answer: {why}")]);
-        good &= lines.iter().all(|line| line.ends_with(": ok"));
-        for line in lines {
-            say(out, &format!("{name}: {line}\n"))?;
+    let answers = owner::check_on(&CliSsh::of(env), home, names, site)?;
+    let mut end = answers.end();
+    for (name, answer) in answers.rows() {
+        match answer {
+            Answer::Done(found) | Answer::Partly { did: found, .. } => {
+                for (part, found) in found {
+                    say(out, &format!("{name}: {}\n", found_words(*part, found)))?;
+                }
+                end = end.and(found_end(found));
+            }
+            Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => {}
+        }
+        if let Some(trouble) = answer.trouble() {
+            say(out, &format!("{name}: {trouble}\n"))?;
         }
     }
-    Ok(if good { exit::OK } else { exit::REFUSED })
+    Ok(end.code())
 }
 
 #[cfg(not(feature = "install"))]

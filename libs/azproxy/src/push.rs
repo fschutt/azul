@@ -307,6 +307,11 @@ pub(crate) mod remote_push {
         say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
         remote.copy(file, &format!("{stage}/push.sdt"))?;
         say(err, "[3/3] the proxy checks the file and switches to it".to_string());
+        // Before the answer: it may be there although nobody hears it. Only the site that it goes to: the other hosts of the file are at no
+        // server yet, and a deploy brings them one by one.
+        for host in hosts.iter().filter(|host| site.is_none_or(|site| site == host.as_str())) {
+            crate::visitor::known::went_out(home, host)?;
+        }
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "push")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let note = pick(&output, "AZ-NOTE").unwrap_or_default();

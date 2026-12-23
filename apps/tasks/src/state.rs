@@ -1492,7 +1492,7 @@ impl Tasks {
     /// Adds the sample lists and tasks (the empty state's "Add the sample tasks").
     pub fn add_sample(&mut self, now: NaiveDateTime) {
         let mut mint = new_id;
-        let (lists, tasks) = crate::sample::sample(now, &mut mint);
+        let (lists, tasks) = crate::sample::sample_in(&azul_appkit::l10n::locale(), now, &mut mint);
         let first_list = self.lists.len();
         let first_task = self.tasks.len();
         let base = self.lists.iter().map(|l| l.order).max().unwrap_or(0);

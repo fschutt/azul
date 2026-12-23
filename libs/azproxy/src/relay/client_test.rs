@@ -1,3 +1,7 @@
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{path::PathBuf, process::Command};
 
 use azul_storage::testing::TempDir;
@@ -46,7 +50,7 @@ fn the_client_and_the_sign_in_share_one_object_in_either_order() {
         let done = match Command::new(&node).arg(source.join("relay/client_page_test.js")).args(&scripts).output() {
             Ok(done) => done,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("NOT RUN: there is no node on this machine (AZL_TEST_NODE names one)");
+                leave_out(Needs::Node, "it does not start; AZL_TEST_NODE names another one");
                 return;
             }
             Err(error) => panic!("{error}"),

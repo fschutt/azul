@@ -12,6 +12,8 @@
 
 use chrono::{Duration, NaiveDate, TimeZone};
 
+use crate::sample_de::{self, German};
+
 /// One message of the showcase.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Mail {
@@ -177,18 +179,30 @@ static INBOX: [Spec; 12] = [
     },
 ];
 
-/// The inbox of the showcase as of `today` in the zone `tz`, the newest message first.
+/// The inbox of the showcase in `language`, as of `today` in the zone `tz`, the newest message first.
 #[must_use]
-pub(crate) fn mails<Tz: TimeZone>(today: NaiveDate, tz: &Tz) -> Vec<Mail> {
+pub(crate) fn mails<Tz: TimeZone>(today: NaiveDate, tz: &Tz, language: &str) -> Vec<Mail> {
+    let german = azul_appkit::sample::is_german(language);
     INBOX
         .iter()
+        .zip(&sample_de::INBOX)
         .enumerate()
-        .map(|(n, spec)| render(n + 1, spec, today, tz))
+        .map(|(n, (spec, words))| render(n + 1, spec, german.then_some(words), today, tz))
         .collect()
 }
 
+/// `text` as a header takes it: ASCII as it is, anything else as an encoded word (RFC 2047).
+fn header_text(text: &str) -> String {
+    use base64::Engine;
+
+    if text.is_ascii() {
+        return text.to_string();
+    }
+    format!("=?utf-8?B?{}?=", base64::engine::general_purpose::STANDARD.encode(text))
+}
+
 /// One message as RFC 5322 text.
-fn render<Tz: TimeZone>(n: usize, spec: &Spec, today: NaiveDate, tz: &Tz) -> Mail {
+fn render<Tz: TimeZone>(n: usize, spec: &Spec, german: Option<&German>, today: NaiveDate, tz: &Tz) -> Mail {
     let day = today - Duration::days(spec.days_ago);
     let (hour, minute) = spec.clock;
     let date = day
@@ -196,17 +210,24 @@ fn render<Tz: TimeZone>(n: usize, spec: &Spec, today: NaiveDate, tz: &Tz) -> Mai
         .and_then(|naive| tz.from_local_datetime(&naive).earliest())
         .map(|local| local.to_rfc2822())
         .unwrap_or_default();
+    let (from, subject, body) = match german {
+        Some(words) => {
+            let address = spec.from.find('<').map_or("", |at| &spec.from[at..]);
+            (format!("{} {address}", header_text(words.from)), header_text(words.subject), words.body)
+        }
+        None => (spec.from.to_string(), spec.subject.to_string(), spec.body),
+    };
     let mut head = format!(
-        "Message-ID: <showcase-{n:02}@example.org>\r\nDate: {date}\r\nFrom: {}\r\nTo: {TO}\r\nSubject: {}\r\n\
-         MIME-Version: 1.0\r\n",
-        spec.from, spec.subject
+        "Message-ID: <showcase-{n:02}@example.org>\r\nDate: {date}\r\nFrom: {from}\r\nTo: {TO}\r\nSubject: {subject}\r\n\
+         MIME-Version: 1.0\r\n"
     );
-    let text = spec.body.replace('\n', "\r\n");
+    let text = body.replace('\n', "\r\n");
     let bytes = match spec.attachment {
         None => format!(
             "{head}Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{text}\r\n"
         ),
         Some((name, mime)) => {
+            let name = german.map(|words| words.attachment).filter(|name| !name.is_empty()).unwrap_or(name);
             let boundary = format!("showcase-{n:02}");
             head.push_str(&format!("Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n"));
             let content = base64_lines(attachment_text(name).as_bytes());

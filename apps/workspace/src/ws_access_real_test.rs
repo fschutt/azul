@@ -51,11 +51,15 @@ impl Azproxy for Proxy {
             *self.settings.lock().unwrap() = value;
             serials.iter_mut().for_each(|(_, s)| *s = s.map(|_| newest + 1));
             self.digest.lock().unwrap().clear();
-            return ran(if serials.iter().any(|(_, s)| s.is_none()) { 75 } else { 0 }, String::new(), "");
+            let answers = azproxy::outcome::Answers::ask(&serials.iter().map(|(n, _)| *n).collect::<Vec<_>>(), |name| match serials.iter().find(|(n, _)| *n == name) {
+                Some((_, Some(_))) => azproxy::outcome::Answer::Done(()),
+                Some((_, None)) | None => azproxy::outcome::Answer::NoAnswer { sent: azproxy::outcome::Sent::No, reason: azproxy::outcome::Reason::new(azproxy::outcome::Cause::Net(azproxy::outcome::Net::Unreachable), "off") },
+            });
+            return Ok(Ran { status: answers.end().code(), rows: answers.rows().to_vec(), out: Zeroizing::new(Vec::new()), why: String::new() });
         }
         let mut servers: Vec<Value> = serials.iter().map(|(n, s)| s.map_or_else(|| json!({"proxy": n, "error": "off"}), |s| json!({"proxy": n, "serial": s, "digest": self.digest.lock().unwrap().get(n).copied().unwrap_or("same")}))).collect();
         servers.push(json!({"proxy": "cache", "site": false}));
-        ran(0, json!({"serial": newest, "settings": *self.settings.lock().unwrap(), "servers": servers}).to_string(), "")
+        ran(if serials.iter().any(|(_, s)| s.is_none()) { 75 } else { 0 }, json!({"serial": newest, "settings": *self.settings.lock().unwrap(), "servers": servers}).to_string(), "")
     }
 }
 

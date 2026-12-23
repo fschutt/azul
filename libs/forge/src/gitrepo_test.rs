@@ -1,3 +1,7 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 
 use std::path::PathBuf;
@@ -704,7 +708,11 @@ fn git(dir: &std::path::Path, args: &[&str]) -> Option<CliOutput> {
         max_stdout: MAX_SMALL_STDOUT,
         max_stderr: MAX_STDERR,
     };
-    ProcessSpawner::default().run(&job).ok()
+    let done = ProcessSpawner::default().run(&job);
+    if let Err(why) = &done {
+        leave_out(Needs::Git, &format!("{why:?}"));
+    }
+    done.ok()
 }
 
 fn bare(name: &str) -> Option<(PathBuf, GitRepo)> {

@@ -121,7 +121,7 @@ pub extern "C" fn on_startup(mut data: RefAny, mut info: CallbackInfo) -> Update
     info.set_open_handler(app.clone(), on_open);
     let job = if state.args.app.sample {
         Job::Seed {
-            files: crate::sample::sample_files(azul_storage::time::now_unix()),
+            files: crate::sample::sample_files(azul_storage::time::now_unix(), &azul_appkit::l10n::locale()),
         }
     } else {
         Job::Load

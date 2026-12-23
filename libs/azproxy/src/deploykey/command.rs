@@ -32,6 +32,7 @@ use crate::{
     home::Home,
     http::http_date,
     limits::Limits,
+    outcome::{self, Answer, Answers},
     store::Store,
 };
 
@@ -107,14 +108,22 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         }
         "revoke" => {
             let name = need("the name or the id of the key")?;
-            let sent = change(&home, env, &place, site, &Change::Stop(name.to_string()), out, err)?;
+            let sent = change(&home, env, &place, site, &Change::Stop(name.to_string()), err)?;
+            let end = sent.answers.end().code();
             if parsed.has("json") {
-                say(out, &format!("{}\n", json!({"site": site, "stopped": name, "given": sent.given, "failed": sent.failed_json()})))?;
-                return Ok(exit::OK);
+                let mut shown = outcome::to_value(&sent.answers);
+                shown["site"] = json!(site);
+                shown["key"] = json!(name);
+                say(out, &format!("{shown}\n"))?;
+                return Ok(end);
             }
-            sent.said(out, err, &format!("the deploy key {name} of {site} is stopped"))?;
-            say(out, &format!("Its previews are closed. A version of it that is live stays live: azproxy site show {site} names it, azproxy rollback goes back.\n"))?;
-            Ok(exit::OK)
+            sent.said(out, err, &format!("the deploy key {name} of {site} is stopped"), "whoever has it can still put versions there, and its previews are open there. That ends when the server hears of it from another one")?;
+            let previews = match sent.answers.all_done() {
+                Some(_proof) => "Its previews are closed. ",
+                None => "",
+            };
+            say(out, &format!("{previews}A version of it that is live stays live: azproxy site show {site} names it, azproxy rollback goes back.\n"))?;
+            Ok(end)
         }
         "approve" => approve(parsed, env, &home, &place, site, need("the number of the version that waits")?, out, err),
         other => Err(Failure::usage(format!("deploy-key: there is no {other:?}: create, list, rotate, revoke or approve"))),
@@ -144,7 +153,11 @@ fn read(home: &Home, env: &Env, place: &Where, site: &str) -> Result<Seen, Failu
 #[cfg(feature = "install")]
 fn read_servers(home: &Home, env: &Env, names: &[String], site: &str) -> Result<Seen, Failure> {
     let read = owner::read(&CliSsh::of(env), home, names, site, env.now)?;
-    let servers = read.servers.into_iter().map(|(name, holding)| (name, holding.map(|holding| if holding.site { holding.state } else { Value::Null }))).collect();
+    let state = |holding: &Answer<owner::Holding>| match holding {
+        Answer::Done(holding) | Answer::Partly { did: holding, .. } => Ok(if holding.site { holding.state.clone() } else { Value::Null }),
+        Answer::Refused(reason) | Answer::Failed(reason) | Answer::NoAnswer { reason, .. } | Answer::NotKnown(reason) | Answer::NotAsked(reason) => Err(reason.text.clone()),
+    };
+    let servers = read.servers.rows().iter().map(|(name, holding)| (name.clone(), state(holding))).collect();
     Ok(Seen { held: read.held, servers, over: read.over, unknown: read.unknown })
 }
 
@@ -153,34 +166,35 @@ fn read_servers(_home: &Home, _env: &Env, _names: &[String], _site: &str) -> Res
     Err(no_ssh())
 }
 
-/// The servers that took a change and the ones that did not.
+/// A change that was sent.
 struct Sent {
     /// The list as it is now.
     keys: Keys,
-    given: Vec<String>,
-    failed: Vec<(String, String)>,
+    /// Which servers have it.
+    answers: Answers<()>,
 }
 
 impl Sent {
-    fn failed_json(&self) -> Vec<Value> {
-        self.failed.iter().map(|(name, why)| json!({"proxy": name, "error": why})).collect()
-    }
-
-    fn said(&self, out: &mut dyn Write, err: &mut dyn Write, what: &str) -> Result<(), Failure> {
-        say(out, &format!("{what}, on {}\n", self.given.join(", ")))?;
-        for (name, why) in &self.failed {
-            let _ = writeln!(err, "azproxy: {name} did not take it, and goes on with the keys it has until it hears from another server of the site: {why}");
-        }
-        Ok(())
+    /// Says that `what` is so on the servers that have the list, and names the others, with `else_there`: what goes on there.
+    fn said(&self, out: &mut dyn Write, err: &mut dyn Write, what: &str, else_there: &str) -> Result<(), Failure> {
+        outcome::say_troubles(&self.answers, err);
+        say(out, &format!("{}\n", outcome::sentence(&self.answers, what, else_there)))
     }
 }
 
-fn change(home: &Home, env: &Env, place: &Where, site: &str, change: &Change, _out: &mut dyn Write, err: &mut dyn Write) -> Result<Sent, Failure> {
+/// Makes the next list and gives it to the servers. The rows are noted for a program that calls this one.
+fn change(home: &Home, env: &Env, place: &Where, site: &str, change: &Change, err: &mut dyn Write) -> Result<Sent, Failure> {
+    let sent = send(home, env, place, site, change, err)?;
+    env.heard.note(&sent.answers);
+    Ok(sent)
+}
+
+fn send(home: &Home, env: &Env, place: &Where, site: &str, change: &Change, err: &mut dyn Write) -> Result<Sent, Failure> {
     match place {
         Where::Here(store) => {
             let keys = home.control_keys(false)?;
             let keys = owner::change_here(store, site, change, &keys.keys, &Limits::default(), env.now, &mut azul_crypto::rng::OsRng)?;
-            Ok(Sent { keys, given: vec!["this computer".to_string()], failed: Vec::new() })
+            Ok(Sent { keys, answers: Answers::ask(&["this computer"], |_| Answer::Done(())) })
         }
         Where::Servers(names) => change_servers(home, env, names, site, change, err),
     }
@@ -189,7 +203,7 @@ fn change(home: &Home, env: &Env, place: &Where, site: &str, change: &Change, _o
 #[cfg(feature = "install")]
 fn change_servers(home: &Home, env: &Env, names: &[String], site: &str, change: &Change, err: &mut dyn Write) -> Result<Sent, Failure> {
     let report = owner::change(&CliSsh::of(env), home, names, site, change, env.now, &mut azul_crypto::rng::OsRng, err)?;
-    Ok(Sent { keys: report.keys, given: report.given, failed: report.failed })
+    Ok(Sent { keys: report.keys, answers: report.answers })
 }
 
 #[cfg(not(feature = "install"))]
@@ -275,7 +289,7 @@ fn hand_over(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str,
     if let Some(file) = file {
         perm::write_file(file, format!("{}\n", *secret.to_text()).as_bytes(), 0o600, true)?;
     }
-    let sent = match change(home, env, place, site, &add, out, err) {
+    let sent = match change(home, env, place, site, &add, err) {
         Ok(sent) => sent,
         Err(failure) => {
             if let Some(file) = file {
@@ -289,16 +303,24 @@ fn hand_over(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str,
     let (name, may, until) = (key.name.as_str(), key.may, key.until);
     if parsed.has("json") {
         let key = if file.is_some() { Value::Null } else { Value::String(secret.to_text().to_string()) };
-        say(out, &zeroize::Zeroizing::new(format!("{}\n", json!({"site": site, "name": name, "id": hex(&id), "may": may.word(), "until": until, "key": key, "given": sent.given, "failed": sent.failed_json()}))))?;
-        return Ok(exit::OK);
+        let mut shown = outcome::to_value(&sent.answers);
+        for (field, value) in [("site", json!(site)), ("name", json!(name)), ("id", json!(hex(&id))), ("may", json!(may.word())), ("until", json!(until)), ("key", key)] {
+            shown[field] = value;
+        }
+        say(out, &zeroize::Zeroizing::new(format!("{shown}\n")))?;
+        return Ok(sent.answers.end().code());
     }
-    sent.said(out, err, &format!("the deploy key {name} of {site} may {} until {}", may.word(), http_date(until)))?;
+    let else_there = match add {
+        Change::Rotate { .. } => "the old key works there and the new one does not. That ends when the server hears of it from another one",
+        Change::Add { .. } | Change::Stop(_) | Change::Yes(_) | Change::Servers => "it does not work there. That ends when the server hears of it from another one",
+    };
+    sent.said(out, err, &format!("the deploy key {name} of {site} may {} until {}", may.word(), http_date(until)), else_there)?;
     match file {
         Some(file) => say(out, &format!("It is in {}, which only you can read.\n", file.display()))?,
         None => say(out, &zeroize::Zeroizing::new(format!("The key, shown this once:\n{}\n", *secret.to_text())))?,
     }
     say(out, &format!("Next: put it into the secrets of the job as AZPAGES_KEY, and run: azproxy deploy FOLDER --site {site} --key-env AZPAGES_KEY\n"))?;
-    Ok(exit::OK)
+    Ok(sent.answers.end().code())
 }
 
 /// The most new asks of one group that are written out.
@@ -425,8 +447,30 @@ fn approve(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, w
         say(out, &text)?;
         return Err(Failure::new(exit::REFUSED, "deploy-asks-new", format!("to let it live with that: azproxy deploy-key approve {word} --site {site} --yes, with the same servers")));
     }
-    change(home, env, place, site, &Change::Yes(Yes { build: one.signed.ticket.build, asks: *asks }), out, err)?.said(out, err, &format!("version {version} of {site} goes live"))?;
-    Ok(exit::OK)
+    let sent = send(home, env, place, site, &Change::Yes(Yes { build: one.signed.ticket.build, asks: *asks }), err)?;
+    // A server that has the yes may still find that the version asks for something else, or not have it yet: visitors are asked for, not the list.
+    let answers = match place {
+        Where::Here(_) => sent.answers,
+        Where::Servers(_) => seen_live(env, home, sent.answers, site, version, one.signed.ticket.build),
+    };
+    env.heard.note(&answers);
+    match answers.all_done() {
+        Some(_proof) => say(out, &format!("{}\n", outcome::sentence(&answers, &format!("version {version} of {site} is live"), "")))?,
+        None => say(out, &crate::shows::words_of(site, &answers))?,
+    }
+    Ok(answers.end().code())
+}
+
+/// Looks until each server that has the yes gives the version to its visitors.
+#[cfg(feature = "install")]
+fn seen_live(env: &Env, home: &Home, answers: Answers<()>, site: &str, version: u64, build: [u8; 32]) -> Answers<()> {
+    let want = crate::shows::Want { host: site, everybody: Some(build), numbers: &[(version, build)], ..crate::shows::Want::default() };
+    crate::shows::settle(answers, &want, &env.patience, &mut |names| Ok(crate::sitelist::listing_of(&CliSsh::of(env), home, names, Some(site))))
+}
+
+#[cfg(not(feature = "install"))]
+fn seen_live(_env: &Env, _home: &Home, answers: Answers<()>, _site: &str, _version: u64, _build: [u8; 32]) -> Answers<()> {
+    answers
 }
 
 /// The servers that said nothing about the versions that wait: the ones that did not answer, and the ones that this computer cannot ask.

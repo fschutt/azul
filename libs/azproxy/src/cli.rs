@@ -35,7 +35,7 @@ use crate::{
     lan,
     limits::Limits,
     machines, networks,
-    outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason, Sent},
+    outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason},
     packager,
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
@@ -1432,6 +1432,12 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         let forget = if how == machines::How::Forget { " --forget" } else { "" };
         return Err(Failure::new(first.exit, NO_DNS, format!("the servers that stay know that {name} is out, and the DNS host did not take the new records ({}). The name still leads visitors to {name}, so it was not stopped. Next: azproxy remove {name}{forget}{words}   (the same command again, until it ends with 0)", which.join("; "))));
     }
+    // What only this server knows of who may see a site is noted before nobody can ask it any more.
+    let asks = match how {
+        machines::How::Stop | machines::How::Uninstall => crate::visitor::owner::Asks::Sites,
+        machines::How::Forget => crate::visitor::owner::Asks::Nothing,
+    };
+    crate::visitor::owner::leaves(&ssh, &home, name, asks)?;
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
     note_leaving(&home, name, &[])?;
     if json {
@@ -1806,15 +1812,18 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 whole = whole.and(why.end());
                 Ok(format!("{host}: not brought to {new}: {}", why.words(host, network)))
             }
-            (Step::Follow { host, link, from }, Ok(()), Ok(())) => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err)
-                .and_then(|_| connect::link_bundle(link))
+            (Step::Follow { host, link, from }, Ok(()), Ok(())) => bring_settings(home, ssh, env, network, from, new, host, err)
+                .and_then(|end| {
+                    whole = whole.and(end);
+                    connect::link_bundle(link)
+                })
                 .and_then(|bundle| follow_proxy(new, Some(host), &bundle, env, &mut quiet, err))
                 .map(|()| format!("{host}: {new} follows the link that {from} follows")),
             (Step::Push { host, file, version, from, staged, shares, put, .. }, Ok(()), Ok(())) => {
-                let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
+                let given = bring_settings(home, ssh, env, network, from, new, host, err).map(|end| whole = whole.and(end));
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
                 // A control key that cannot be read is said before the file goes over, not after it.
-                let keys = given.and_then(|_| if *staged { control_keys(home, err).map(Some) } else { Ok(None) });
+                let keys = given.and_then(|()| if *staged { control_keys(home, err).map(Some) } else { Ok(None) });
                 let pushed = keys.and_then(|keys| {
                     push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], *put, env, &mut quiet, err)?;
                     let Some(keys) = keys else { return Ok(false) };
@@ -1825,9 +1834,17 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                     Ok(answers.all_done().is_some())
                 });
                 if pushed.is_ok() {
-                    if let Err(failure) = crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
-                        let _ = writeln!(err, "azproxy: {host}: {new} did not get the deploy keys: {}", failure.message);
-                    }
+                    whole = whole.and(match crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+                        Ok(crate::deploykey::owner::Given::NoKeys) => End::Done,
+                        Ok(crate::deploykey::owner::Given::Told(answers)) => {
+                            outcome::say_troubles(&answers, err);
+                            answers.end()
+                        }
+                        Err(failure) => {
+                            say(out, &format!("{host}: {new} did not get the deploy keys, so no version comes to it by one: {}\n", failure.message))?;
+                            outcome::failed::<()>(&failure).end()
+                        }
+                    });
                 }
                 let keeps_back = crate::app_database::keeps_back(&String::from_utf8_lossy(&quiet));
                 pushed.and_then(|held_back| {
@@ -1875,6 +1892,21 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     }
     let ordered = bring_certificates(&orders, new, &|host, from, quiet, err| bring_certificate(home, env, network, host, from, quiet, err), out, err)?;
     Ok(whole.and(ordered).code())
+}
+
+/// The sign-in settings of the site go to `new` before anything of it does; the end says whether `from` knows of the new one.
+#[cfg(feature = "install")]
+#[allow(clippy::too_many_arguments)]
+fn bring_settings(home: &Home, ssh: &CliSsh, env: &Env, network: &str, from: &str, new: &str, host: &str, err: &mut dyn Write) -> Result<End, Failure> {
+    match crate::visitor::owner::give(ssh, home, &[from.to_string()], new, host, env.now, &mut azul_crypto::rng::OsRng, err)? {
+        crate::visitor::owner::Given::NoSettings { silent } if silent.is_empty() => Ok(End::Done),
+        // It had the site a moment ago, and may have settings for it.
+        crate::visitor::owner::Given::NoSettings { silent } => Err(Failure { exit: exit::TRY_LATER, ..crate::visitor::known::unsure(host, &silent, &[], &format!("--network {network}")) }),
+        crate::visitor::owner::Given::Has { others, .. } => {
+            outcome::say_troubles(&others, err);
+            Ok(others.end())
+        }
+    }
 }
 
 /// The first row that is not done, as the failure of a command that has one server.
@@ -2228,7 +2260,8 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     if bundle.starts_with(crate::deploykey::list::HEADER) {
         let taken = crate::deploykey::list::accept(&store, &bundle, env.now)?;
         say(out, &format!("{}\n", taken.line()))?;
-        for line in crate::deploykey::take::settle(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now) {
+        let settled = crate::deploykey::take::settle_now(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now);
+        for line in settled.map_err(|failure| Failure { message: format!("the list of the deploy keys is taken, and the previews are not in line with it yet: {}", failure.message), ..failure })? {
             say(out, &format!("{line}\n"))?;
         }
         return Ok(exit::OK);
@@ -2380,14 +2413,6 @@ fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodie
         next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?;
     }
     Ok(answers)
-}
-
-/// Whether the server of a row has the record, or may have it.
-fn may_have(answer: &Answer<()>) -> bool {
-    match answer {
-        Answer::Done(()) | Answer::Partly { .. } | Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => true,
-        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => false,
-    }
 }
 
 /// A server of the network holds the release, so that one that was not reached hears of it from there.
@@ -2713,10 +2738,14 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     #[cfg(feature = "install")]
     if parsed.value("out").is_none() && aims.iter().all(|aim| aim.root.is_none()) {
         let from: Vec<String> = aims.iter().map(|aim| aim.fingerprint.clone()).collect();
-        if let Err(failure) = crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
-            let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
-            whole = whole.and(outcome::failed::<()>(&failure).end());
-        }
+        whole = whole.and(match crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+            Ok(end) => end,
+            Err(failure) => {
+                // drop: a reader that went away ends no command that is under way, and the status says it too
+                let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
+                outcome::failed::<()>(&failure).end()
+            }
+        });
     }
     Ok(whole.code())
 }
@@ -3176,7 +3205,7 @@ fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, 
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Approval { host: host.to_string(), build: build.clone() }], false, out, err)?;
     // A server that joins the network gets it before it gets a file, and AzWorkspace sees who the site was given to last. An approval that no
     // server took, and none can have taken, is not remembered.
-    if answers.rows().iter().any(|(_, answer)| may_have(answer)) {
+    if answers.rows().iter().any(|(_, answer)| outcome::may_have(answer)) {
         crate::approval::remember(&home, host, build.as_ref())?;
     }
     Ok(answers.end().code())
@@ -3643,8 +3672,14 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "line" => crate::line::command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
         "refresh" => crate::refresh::run(&parsed, env, out),
-        "numbers" => crate::numbers::command::run(&parsed, env, out),
-        "changes" => changes::run(&parsed, env, out),
+        "numbers" => {
+            let done = crate::numbers::command::run(&parsed, env, out);
+            crate::relay::command::said(&parsed, out, done)
+        }
+        "changes" => {
+            let done = changes::run(&parsed, env, out);
+            crate::relay::command::said(&parsed, out, done)
+        }
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),

@@ -1,3 +1,7 @@
+#[path = "../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::{
     io::{BufRead, BufReader, Read},
     net::{TcpListener, UdpSocket},
@@ -70,7 +74,7 @@ fn script(running: &Running, case: &str, token: &str, opened: impl FnOnce()) -> 
     let mut child = match command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(child) => child,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("NOT RUN: there is no node on this machine (AZL_TEST_NODE names one)");
+            leave_out(Needs::Node, "it does not start; AZL_TEST_NODE names another one");
             return None;
         }
         Err(error) => panic!("{error}"),

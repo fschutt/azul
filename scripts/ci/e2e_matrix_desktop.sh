@@ -35,6 +35,7 @@ else
   echo "no desktop QA build given: the files that assert an app's DOM stay 'no desktop host'"
 fi
 python3 scripts/ci/e2e_matrix.py desktop --repo . --out demo-out/e2e-matrix-desktop ${doc:+--azul-doc "$doc"} ${bins[@]+"${bins[@]}"}
+code=$?
 
 # AZ_MATRIX_DIAG=1: the numbers behind a red scenario of the matrix (the rects of a list of inline list items, the computed padding after a Tab):
 # every assertion of this file is meant to FAIL and its message carries the value it found. Not part of the verdicts.
@@ -88,4 +89,4 @@ DIAGEND
     "$doc" e2e demo-out/e2e-matrix-desktop/diag.json --keep-going --jobs "$jobs" 2>&1 | tail -90
   done
 fi
-exit 0      # the diagnostic scenarios fail on purpose: the job is not red for them
+exit "$code"      # of the matrix: the diagnostic scenarios fail on purpose, and the job is not red for them

@@ -20,6 +20,7 @@ use azproxy::{
     cli::{self, Env, Input, OwnSsh, Vars},
     home::{home_dir, Home},
     keychain::Keychain,
+    outcome::{Answer, Cause, Net, Reason},
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
@@ -240,11 +241,28 @@ pub(crate) struct Ran {
     /// The exit status: 0 when it worked.
     pub(crate) status: i32,
     /// What came of it on each server it was for; none when it ended before it asked one.
-    pub(crate) rows: Vec<(String, azproxy::outcome::Answer<()>)>,
+    pub(crate) rows: Vec<(String, Answer<()>)>,
     /// The standard output, wiped when it is dropped.
     pub(crate) out: Zeroizing<Vec<u8>>,
     /// The last line of the error output, without the token, or `exit N`.
     pub(crate) why: String,
+}
+
+impl Ran {
+    /// The rows with what each server said it did, for a command with `--json`. A server whose answer is not in the output is one of which nothing
+    /// is known.
+    pub(crate) fn said(&self) -> Vec<(String, Answer<serde_json::Value>)> {
+        let shown = serde_json::from_slice::<serde_json::Value>(&self.out).ok();
+        let did = |server: &str| {
+            let rows = shown.as_ref()?.get("servers")?.as_array()?;
+            rows.iter().find(|row| row["server"] == server)?.get("did").filter(|did| !did.is_null()).cloned()
+        };
+        let row = |(server, answer): &(String, Answer<()>)| {
+            let unread = || Answer::NotKnown(Reason::new(Cause::Net(Net::Unreadable), "what the server said is not in the answer"));
+            (server.clone(), answer.clone().then(|()| did(server).map_or_else(unread, Answer::Done)))
+        };
+        self.rows.iter().map(row).collect()
+    }
 }
 
 /// Whether every server of the JSON of `azproxy site list --json` serves `host`. The list of a network has a row for each server

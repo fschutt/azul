@@ -20,7 +20,7 @@ fn every_setting_survives_the_file_at_both_ends_of_its_range() {
 fn one_wrong_value_changes_nothing() {
     let dir = TempDir::new("relay-settings");
     let relay = dir.path().join("relay");
-    assert!(run(&[], &relay, false).unwrap_err().contains("bind"));
+    assert!(run(&[], &relay, false).unwrap_err().message.contains("bind"));
     store::save_config(&relay, &RelayConfig::default()).unwrap();
     let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
     for wrong in ["max_running=4 max_running=0", "max_running=4 nothing=1", "max_running=4 row_cap", "max_running=4 secret_columns=a;b", "max_running=4 only_our_writes=1"] {

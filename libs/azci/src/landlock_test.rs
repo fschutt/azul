@@ -1,3 +1,7 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use super::*;
 
 fn folder(name: &str) -> PathBuf {
@@ -34,7 +38,7 @@ fn a_key_folder_of_another_user_is_a_mode_of_its_own() {
 #[test]
 fn a_job_under_the_jail_reads_its_work_folder_and_not_the_key_folder() {
     if abi_version().is_none() {
-        eprintln!("skipped: this kernel has no Landlock");
+        leave_out(Needs::Landlock, "the kernel has none");
         return;
     }
     let base = folder("jail");

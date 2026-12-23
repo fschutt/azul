@@ -107,6 +107,7 @@ pub mod vouch_run;
 mod ui_bar;
 pub mod pictures;
 pub mod sample;
+mod sample_de;
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) mod sample_crypt;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -3878,7 +3879,7 @@ pub fn start() {
     // folder of it); an AZMAIL_DATA outside the tree is a drive of its own.
     let root = DriveFolder::of(&root_path, &data_root);
     if args.kit.sample {
-        match sample::install(&root) {
+        match sample::install(&root, args.kit.language.unwrap_or_default().tag()) {
             Ok(path) => eprintln!("[azmail] sample account in {}", path.display()),
             Err(e) => eprintln!("[azmail] could not add the sample account: {e}"),
         }

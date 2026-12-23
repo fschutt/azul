@@ -265,6 +265,9 @@ mv -f "$TMP/place.home" "$TMP/place"
         let instance = record.server()?;
         let script = connect_script(bundle, site, &instance, rng)?;
         say(err, "[3/3] waiting for the first look at the place".to_string());
+        if let Some(site) = site {
+            crate::visitor::known::went_out(home, site)?;
+        }
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "connect")?;
         let status = pick(&output, "AZ-STATUS").unwrap_or_default();
         let note = pick(&output, "AZ-NOTE").unwrap_or_default();

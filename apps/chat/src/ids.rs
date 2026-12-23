@@ -85,6 +85,12 @@ names! {
     ALONE = "alone";
     ALONE_INVITE = "alone-invite";
     BLOCKED_BAR = "blocked-bar";
+    /// What the conversation says over the message field, and its buttons.
+    ROOM_LINES = "room-lines";
+    SEND_AGAIN = "send-again";
+    REGISTER_AGAIN = "register-again";
+    /// The devices the conversation lists and this app does not accept.
+    NOT_ACCEPTED = "not-accepted";
     UNBLOCK_NOW = "unblock-now";
     HEAD_INVITE = "head-invite";
     /// The start of the rows that are built (the room for the ones over them ends here).

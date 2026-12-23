@@ -15,7 +15,9 @@
 # This script makes membership a decision: every member must appear in exactly
 # one of the two lists in scripts/workspace_test_members.txt — `tested:` (some
 # CI job runs its tests) or `no-tests:` (it genuinely has none, and the script
-# VERIFIES that claim by counting `#[test]` in its sources). A new member in
+# VERIFIES that claim by counting `#[test]` in its sources). The claim `tested:` is verified too: a command
+# that scripts/ci/own_ci.py runs has to name the package (four crates with 411 tests stood there until
+# 2026-12-23, and no command had them). A new member in
 # neither list fails the build.
 #
 # USAGE: scripts/workspace_test_coverage.sh
@@ -32,6 +34,9 @@ members="$(cargo metadata --no-deps --format-version 1 \
 
 tested="$(sed -n 's/^tested:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$LIST" | sort -u)"
 notests="$(sed -n 's/^no-tests:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$LIST" | sort -u)"
+
+named="$(PYTHONPATH=scripts/ci python3 -c 'import own_ci; print(*sorted({name for unit in own_ci.units() for name in unit.packages}), sep="\n")')"
+[ "$(wc -l <<< "$named")" -ge 100 ] || { echo "workspace-test-coverage: own_ci.py names fewer than 100 packages: this script cannot judge" >&2; exit 1; }
 
 fail=0
 
@@ -52,6 +57,12 @@ while read -r name manifest; do
     echo "  It is in no CI test job and in neither list of $LIST." >&2
     fail=1
     continue
+  fi
+
+  if [ "$in_tested" -eq 1 ] && ! grep -qx -- "$name" <<< "$named"; then
+    echo "workspace-test-coverage: '$name' is listed 'tested:' and no command names it" >&2
+    echo "  Give it one in .github/workflows/rust.yml or scripts/ci/counted_tests.txt (scripts/ci/own_ci.py list)." >&2
+    fail=1
   fi
 
   if [ "$in_notests" -eq 1 ]; then
@@ -80,7 +91,7 @@ if [ "$fail" -ne 0 ]; then
 workspace-test-coverage: FAIL.
 
 Every workspace member must be accounted for in $LIST:
-  tested:   <name>   # <which CI job runs it>
+  tested:   <name>   # <which CI job runs it> — the script looks for its command
   no-tests: <name>   # <why it has none> — the script verifies the claim
 EOF
   exit 1

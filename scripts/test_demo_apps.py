@@ -1415,7 +1415,7 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn(steps[0], crate["features"])
         step = rust[rust.index("Run azlin-review-link transport tests"):]
         step = step[:step.index("\n      - name:")]
-        self.assertIn("AZ_REQUIRE_IROH_ENGINE: \"1\"", step)               # a libazul without the engine fails the tests, it does not skip them
+        self.assertNotIn("AZ_MAY_LEAVE_OUT", step)                          # a libazul without the engine fails the tests, nothing lets them out
         self.assertIn("AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi", step)   # the libazul the job builds for the other link-dynamic tests
         self.assertIn("zero_test_guard.sh --strict", step)
 

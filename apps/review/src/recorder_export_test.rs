@@ -2,6 +2,10 @@
 //! what ffmpeg is called with, how the pieces are put together and the chapters written. No ffmpeg is
 //! run here (the end-to-end test at the bottom runs a real one when it finds one).
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::path::PathBuf;
 
 use super::*;
@@ -706,12 +710,9 @@ mod e2e {
         recorder_settings::RecorderSettings,
     };
 
-    /// The end-to-end test needs a real ffmpeg. Where there is none it says so and goes (a test that passed
-    /// without testing anything is no test), and a run that sets `AZ_REQUIRE_FFMPEG=1` (the gate's does,
-    /// after it installed ffmpeg) fails instead of going.
+    /// The end-to-end test needs a real ffmpeg. Where there is none it is red, unless the run lets such tests out by name.
     fn skipped(why: &str) {
-        assert!(std::env::var("AZ_REQUIRE_FFMPEG").as_deref() != Ok("1"), "AZ_REQUIRE_FFMPEG=1, and {why}");
-        eprintln!("SKIPPED the end-to-end export: {why}");
+        leave_out(Needs::Ffmpeg, why);
     }
 
     /// A tool of the ffmpeg family, where it is usually installed.
@@ -785,7 +786,6 @@ mod e2e {
         let found = probe(&ffmpeg).unwrap_or_else(|e| panic!("{e}"));
         eprintln!("probe: {:?} {:?}", found.caps, found.notes);
         if !found.caps.rounding {
-            // (Under AZ_REQUIRE_FFMPEG=1 this fails: the gate's ffmpeg is the one the route has to work on.)
             skipped(&format!("this ffmpeg did not round the made-up camera: {:?}", found.notes));
         }
     }
@@ -937,7 +937,7 @@ mod e2e {
         tmp: Tmp,
     }
 
-    /// The rig, or `None` (said, and a failure under `AZ_REQUIRE_FFMPEG=1`) where ffmpeg cannot do it.
+    /// The rig, or `None` (said by [`skipped`]) where ffmpeg cannot do it.
     fn rig(name: &str) -> Option<Rig> {
         rig_sized(name, (640, 360), (320, 240))
     }

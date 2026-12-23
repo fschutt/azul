@@ -175,7 +175,7 @@ pub(crate) fn flush_files(s: &mut MeetState, info: &mut CallbackInfo) {
     }
     for id in &unsaved.chats {
         if let (Some(key), Some(chat)) = (store::chat_key(id), s.chats.get(id)) {
-            let text = store::chat_file(chat.messages(), |m| chat.is_sending(m));
+            let text = store::chat_file(chat.messages(), |m| chat.is_waiting(&m.id));
             let written = s.watch.kept(id).write(chat.given());
             files.push(store::File { key, bytes: text.into_bytes(), written: Some(written) });
         }

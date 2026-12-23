@@ -15,6 +15,10 @@
 //! Implements planning/architecture.md section 1.4 (engineering rules: no panics on input, I/O is a
 //! parameter, every public item has a caller).
 
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+use leave_out::{leave_out, Needs};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -458,12 +462,13 @@ fn plan_text() -> Option<String> {
     match fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(error) => {
-            // Absent: skipped when the variable is unset, a failure when it is set.
+            // Absent: left out when the variable is unset, a failure when it is set.
             assert!(
                 from_env.is_none(),
                 "AZLIN_PLAN_MD is set but {} cannot be read: {error}",
                 path.display()
             );
+            leave_out(Needs::Plan, "azul-apps is not beside this checkout");
             None
         }
     }
@@ -477,7 +482,6 @@ fn every_cited_plan_section_exists_in_the_plan() {
         "the scan found only {cited:?}: has the comment style changed?"
     );
     let Some(plan) = plan_text() else {
-        eprintln!("SKIPPED: plan not present");
         return;
     };
     let headings: Vec<&str> = plan
