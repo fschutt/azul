@@ -360,6 +360,8 @@ pub enum Final {
     /// Left out because only GitHub runs it, or because a job it needs was left out for that reason.
     Lane(String),
     Blocked(String),
+    /// It had begun on a machine that stopped answering: nobody knows how it ended.
+    StoppedAnswering(Silent),
     /// The same job passed on this node in the run with this code: it was not started again.
     Unchanged(Code),
 }
@@ -369,7 +371,7 @@ impl Final {
         match self {
             Final::Passed => "passed",
             Final::Unchanged(_) => "unchanged",
-            Final::Failed(_) => "failed",
+            Final::Failed(_) | Final::StoppedAnswering(_) => "failed",
             Final::Skipped(_) | Final::Lane(_) => "skipped",
             Final::Blocked(_) => "blocked",
         }
@@ -383,6 +385,7 @@ impl Final {
             Final::Failed(_) => "failed",
             Final::Skipped(_) | Final::Lane(_) => "was left out",
             Final::Blocked(_) => "could not run",
+            Final::StoppedAnswering(_) => "ran on a machine that stopped answering",
         }
     }
 
@@ -390,6 +393,7 @@ impl Final {
         match self {
             Final::Passed | Final::Unchanged(_) => "",
             Final::Failed(why) | Final::Skipped(why) | Final::Lane(why) | Final::Blocked(why) => why,
+            Final::StoppedAnswering(silent) => silent.text(),
         }
     }
 }
@@ -415,15 +419,48 @@ impl Done {
     }
 }
 
-/// What the node had to do with the end of a job that has no result of its own.
+/// A machine that stopped answering while it ran a job.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Silent {
+    pub machine: String,
+    /// The last time that it answered, in milliseconds since 1970.
+    pub last_ms: u64,
+    text: String,
+}
+
+impl Silent {
+    pub fn new(machine: &str, last_ms: u64) -> Silent {
+        let text = format!("{machine} stopped answering, its last contact was at {}. The job had begun there and is not started again by itself", crate::clock::iso_time(last_ms));
+        Silent { machine: machine.to_string(), last_ms, text }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+/// What the node had to do with the end of a job that has no result of its own. Only a job that never began goes to a machine again: every other one waits for
+/// a person who starts it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
 pub enum Fault {
     /// The job never began there (the node is full, its disk is low): it goes to a node again, and that does not count as a try.
     TurnedAway(String),
-    /// The node went away with the job, or its answer cannot be used: the job runs once more, on another node.
+    /// The job began there, and its end cannot be used: the node lost it, stopped it, or gave an answer that does not hold.
     Lost(String),
+    /// The job began there, and the node has not answered for a while.
+    StoppedAnswering(Silent),
     /// The job was sent whole and no answer came, so nobody knows whether it began: it is not started a second time by itself.
     MaybeBegun(String),
+}
+
+impl Fault {
+    pub fn text(&self) -> &str {
+        match self {
+            Fault::TurnedAway(why) | Fault::Lost(why) | Fault::MaybeBegun(why) => why,
+            Fault::StoppedAnswering(silent) => silent.text(),
+        }
+    }
 }
 
 /// A job that has been started.
@@ -618,10 +655,7 @@ pub fn chains(entries: &[Entry]) -> Vec<usize> {
 /// What happened to a job before the try that counts.
 #[derive(Default)]
 struct Tries {
-    /// The nodes that lost it: it does not go there again.
-    avoid: Vec<usize>,
-    /// How it was lost the first time. A job is lost once at most: the second time it has failed.
-    lost: Option<String>,
+    /// How often a node turned it away.
     turns: u32,
     /// The memory was asked for it.
     asked: bool,
@@ -632,8 +666,8 @@ struct Tries {
 /// [`drive_with`] with its limits named: the wait for a node that opens, the wait before a node that turned a job away is asked again,
 /// and the jobs at one time.
 ///
-/// Every job ends in exactly one [`Done`], and the only way to `Passed` is a `Running` that says so without a fault. A job whose node
-/// was lost starts once more on another node; the first try is given up before the second starts, and nothing it says later is heard.
+/// Every job ends in exactly one [`Done`], and the only way to `Passed` is a `Running` that says so without a fault. A job that a node turned
+/// away goes to a node again. A job that began, or may have begun, never starts a second time by itself: a person starts it again.
 pub fn drive_patient(
     entries: &[Entry],
     nodes: &mut [Node],
@@ -672,9 +706,6 @@ pub fn drive_patient(
             done.node = name.clone();
             state[at] = match fault {
                 None => {
-                    if let Some(first) = &tries[at].lost {
-                        done.note = [done.note.as_str(), &format!("(second try: {first})")].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ");
-                    }
                     // a job with a step that nobody can say of whether it had to run is not remembered: `unchanged` would lose that word
                     if use_memory && done.end == Final::Passed && !done.note.contains(STEP_LEFT_OUT) && !done.note.contains(ASKED) {
                         memory.remember(&name, &entries[at], &done);
@@ -696,18 +727,12 @@ pub fn drive_patient(
                     State::Done(done)
                 }
                 Some(Fault::Lost(why)) => {
-                    let said = format!("{name}: {why}");
-                    match tries[at].lost.take() {
-                        Some(first) => {
-                            done.end = Final::Failed(format!("lost twice: {first}; {said}"));
-                            State::Done(done)
-                        }
-                        None => {
-                            tries[at].lost = Some(said);
-                            tries[at].avoid.push(node);
-                            State::Waiting
-                        }
-                    }
+                    done.end = Final::Failed(format!("lost: {name}: {why}. The job had begun there and is not started again by itself"));
+                    State::Done(done)
+                }
+                Some(Fault::StoppedAnswering(silent)) => {
+                    done.end = Final::StoppedAnswering(silent);
+                    State::Done(done)
                 }
             };
         }
@@ -750,19 +775,14 @@ pub fn drive_patient(
                 }
             }
             let (mut able, mut refused) = (Vec::new(), Vec::new());
-            for k in (0..nodes.len()).filter(|k| !tries[at].avoid.contains(k)) {
-                match nodes[k].launcher.takes(&entries[at]) {
+            for (k, node) in nodes.iter().enumerate() {
+                match node.launcher.takes(&entries[at]) {
                     Ok(()) => able.push(k),
-                    Err(why) => refused.push(format!("{}: {why}", nodes[k].name)),
+                    Err(why) => refused.push(format!("{}: {why}", node.name)),
                 }
             }
             if able.is_empty() {
-                let end = match &tries[at].lost {
-                    Some(why) if refused.is_empty() => Final::Failed(format!("lost: {why}; no other machine takes it")),
-                    Some(why) => Final::Failed(format!("lost: {why}; no other machine takes it: {}", refused.join("; "))),
-                    None => Final::Blocked(format!("no machine takes it: {}", refused.join("; "))),
-                };
-                state[at] = State::Done(Done::without_running(end));
+                state[at] = State::Done(Done::without_running(Final::Blocked(format!("no machine takes it: {}", refused.join("; ")))));
                 moved = true;
                 continue;
             }
@@ -792,11 +812,7 @@ pub fn drive_patient(
                     continue;
                 }
                 let why = format!("no machine took a job for {}: {}", clock(patience.as_secs()), shut.join("; "));
-                let end = match &tries[at].lost {
-                    Some(first) => Final::Failed(format!("lost: {first}; {why}")),
-                    None => Final::Blocked(why),
-                };
-                state[at] = State::Done(Done::without_running(end));
+                state[at] = State::Done(Done::without_running(Final::Blocked(why)));
                 moved = true;
                 continue;
             }
@@ -872,10 +888,10 @@ pub fn summary(run: Code, event: &str, entries: &[Entry], done: &[Done], slots: 
                 let node = if done.node.is_empty() { String::new() } else { format!(" on {}", done.node) };
                 format!("unchanged since run {since}{node}")
             }
-            Final::Failed(why) => {
+            Final::Failed(_) | Final::StoppedAnswering(_) => {
                 let log = done.job.map_or(String::new(), |n| format!("  (azci logs {n})"));
                 let cache = if done.cache.is_empty() { String::new() } else { format!("  [{}]", done.cache) };
-                format!("{why}{log}{cache}")
+                format!("{}{log}{cache}", done.end.reason())
             }
             Final::Skipped(why) | Final::Lane(why) | Final::Blocked(why) => why.clone(),
         };
@@ -907,6 +923,7 @@ pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], wa
             "left_out": left_out(entries, e, &d.end),
             "seconds": d.seconds, "job": d.job.map(|c| c.to_string()), "node": d.node, "note": d.note, "cache": d.cache,
             "unchanged_since": match &d.end { Final::Unchanged(since) => Some(since.to_string()), _ => None },
+            "stopped_answering": match &d.end { Final::StoppedAnswering(silent) => json!({"machine": silent.machine, "last_ms": silent.last_ms}), _ => Value::Null },
         })).collect::<Vec<_>>(),
     })
 }
@@ -917,7 +934,7 @@ pub fn exit_code(done: &[Done]) -> u8 {
     if done.is_empty() {
         return 3;
     }
-    if done.iter().any(|d| matches!(d.end, Final::Failed(_))) {
+    if done.iter().any(|d| matches!(d.end, Final::Failed(_) | Final::StoppedAnswering(_))) {
         1
     } else if done.iter().any(|d| matches!(d.end, Final::Blocked(_) | Final::Lane(_))) {
         3

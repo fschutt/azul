@@ -94,8 +94,10 @@ pub const MAX_CANDIDATES: usize = 8;
 pub const LOG_POLL: Duration = Duration::from_millis(150);
 /// How often the log of a job goes to a machine that asked for it compressed.
 pub const PACK_EVERY: Duration = Duration::from_secs(1);
-/// How long the machine with a job of a workflow run may stay silent before the run counts it as lost.
+/// How long the machine with a job of a workflow run may stay silent before the run ends the job without it.
 pub const CI_GIVE_UP: Duration = Duration::from_secs(180);
+/// How long such a machine is asked after that. It ends the job by itself when nobody has asked for 15 minutes (`ci_box::LEASE`).
+pub const CI_LATE: Duration = Duration::from_secs(20 * 60);
 /// The most bytes of a job's log that the machine that sent it takes. A workflow job is stopped by its own machine a little earlier.
 pub const MAX_LOG_BYTES: u64 = (1 << 30) + (64 << 20);
 /// How long the machine that sent a job waits for its end, in seconds: longer than a job may run there. After that the job is lost,

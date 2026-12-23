@@ -25,7 +25,7 @@ use azlin_mesh::{
     open,
     peer::Failed,
     record::Reply,
-    Id, Me,
+    Id, Me, Member as Membership,
 };
 use azul_crypto::sig::VerifyKeys;
 use iroh::{endpoint::Connection, Endpoint, EndpointId};
@@ -51,7 +51,7 @@ use super::{
 
 /// How long a machine has for the answer to a short question.
 const ANSWER_TIME: Duration = Duration::from_secs(10);
-/// How long a job with secrets waits for the machine with the owner key.
+/// How long a job waits for the machine with the owner key, before it goes out and before its result counts.
 const KEEPER_TIME: Duration = Duration::from_secs(4);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -552,6 +552,43 @@ pub struct Caller {
     keys: String,
 }
 
+/// What came of asking the machine with the owner key for its list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Keeper {
+    /// It is this machine or the one that the question is about: nobody else has a newer list for sure.
+    NobodyElse,
+    /// It answered, and this machine knows what it knows.
+    Asked,
+    /// It did not answer: the list of this machine holds, in this version.
+    Silent { name: String, version: u64, why: String },
+    /// This machine cannot read its own list, so it sends nothing to anybody.
+    NoList(String),
+}
+
+impl Keeper {
+    /// What a person has to know about the machine `node` that got a job: empty when the newest list has it.
+    pub fn note(&self, node: &str) -> String {
+        match self {
+            Keeper::NobodyElse | Keeper::Asked => String::new(),
+            Keeper::Silent { name, version, why } => {
+                format!("{name}, which holds the owner key, did not say whether {node} is still in the network ({why}): the list of this machine has it, version {version}")
+            }
+            Keeper::NoList(why) => why.clone(),
+        }
+    }
+}
+
+/// How a machine that leaves got out of the list of the machine with the owner key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Out {
+    /// That machine took it out now.
+    Now,
+    /// It was out already.
+    Before,
+}
+
 /// How a member is.
 #[derive(Clone, Debug)]
 pub struct Pong {
@@ -707,24 +744,48 @@ impl Caller {
         Ok(Answers::ask(&names, |name| rows.remove(name).unwrap_or_else(|| Answer::NotAsked(Reason::new(Net::AskingEnded.into(), "it was not asked")))))
     }
 
-    /// Asks the machine with the owner key for the newest settings, unless it is `target` or this machine. It may not answer: the settings that
-    /// are here go on then.
-    pub async fn ask_keeper(&self, target: &Id) {
-        let Some(keeper) = self.network.now().ok().and_then(|view| view.founder().cloned()).filter(|keeper| keeper.id != *self.me.id() && keeper.id != *target) else { return };
-        let asking = async {
-            let link = self.call(&Target::of(&self.home, &keeper)).await?;
-            let pong = self.ping(&link).await?;
-            // drop: only a line to print; settings that did not come leave the ones that are here
-            let _ = self.sync(&link, &pong).await;
-            link.close();
-            Ok::<_, String>(())
+    /// Asks the machine with the owner key for the newest list of members and the newest settings, before something goes to `target` or comes from it.
+    pub async fn ask_keeper(&self, target: &Id) -> Keeper {
+        let view = match self.network.now() {
+            Ok(view) => view,
+            Err(why) => return Keeper::NoList(why),
         };
-        // drop: a keeper that does not answer leaves the settings that are here
-        let _ = tokio::time::timeout(KEEPER_TIME, asking).await;
+        let Some(keeper) = view.founder().filter(|keeper| keeper.id != *self.me.id() && keeper.id != *target) else { return Keeper::NobodyElse };
+        let asking = async {
+            let link = self.call(&Target::of(&self.home, keeper)).await?;
+            let learnt = self.learn_from(&link).await;
+            link.close();
+            learnt
+        };
+        let why = match tokio::time::timeout(KEEPER_TIME, asking).await {
+            Ok(Ok(())) => return Keeper::Asked,
+            Ok(Err(why)) => why,
+            Err(_) => format!("no answer within {} s", KEEPER_TIME.as_secs()),
+        };
+        Keeper::Silent { name: keeper.name.clone(), version: view.serial, why }
+    }
+
+    /// Takes over what a member knows of the list and the settings. It is done when the lists were compared; settings that did not come leave the ones here.
+    async fn learn_from(&self, link: &Link) -> Result<(), String> {
+        let compared = open::compare(self.network.kept(), link.peer(), |words| {
+            let link = link.clone();
+            async move { link.ask_mesh(&words, MOST_ANSWER, ANSWER_TIME).await }
+        });
+        // drop: what is new holds from now on, and there is nobody here to tell it to
+        let _ = compared.await.map_err(|why| why.to_string())?;
+        let pong = self.ping(link).await?;
+        // drop: only a line to print
+        let _ = self.sync(link, &pong).await;
+        Ok(())
+    }
+
+    /// Whether `target` is in the list of members as this machine has it now.
+    pub fn member(&self, target: &Target) -> Membership {
+        self.network.member(&self.network.name, &target.member)
     }
 
     /// Tells the machine that holds the owner key that this machine leaves the network: that machine takes it out of the list.
-    pub async fn send_leave(&self, identity: &Identity) -> Row<()> {
+    pub async fn send_leave(&self, identity: &Identity) -> Row<Out> {
         let not_asked = |why: Why, text: String| Answer::NotAsked(Reason::new(why, text));
         let view = match self.network.now() {
             Ok(view) => view,
@@ -744,7 +805,7 @@ impl Caller {
         };
         let link = match self.call(&Target::of(&self.home, founder)).await {
             Ok(link) => link,
-            Err(none) if none.reason.why == Why::NotAMember => return Answer::Done(()),
+            Err(none) if none.reason.why == Why::NotAMember => return Answer::Done(Out::Before),
             Err(none) => return none.into(),
         };
         let answer = link.ask(&Ask::Leave { leave, keys: self.keys.clone() }, &[], 0, ANSWER_TIME).await;
@@ -753,9 +814,9 @@ impl Caller {
         link.close();
         match answer {
             Ok((other, _)) => not_done(&other, "a receipt for the leaving"),
-            Err(_) if left => Answer::Done(()),
+            Err(_) if left => Answer::Done(Out::Now),
             // it is out already
-            Err(none) if none.reason.why == Why::NotAMember => Answer::Done(()),
+            Err(none) if none.reason.why == Why::NotAMember => Answer::Done(Out::Before),
             Err(none) => none.into(),
         }
     }

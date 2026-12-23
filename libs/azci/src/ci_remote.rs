@@ -27,7 +27,7 @@ use crate::{
     ci_ask::{self, Answer, Ask, Need},
     ci_cache,
     ci_ref::{self, RunRef},
-    ci_run::{art_of, not_cancelled, outcome_of, read_log, slug, Done, Entry, Fault, Final, Launcher, NotHere, Running},
+    ci_run::{art_of, not_cancelled, outcome_of, read_log, slug, Done, Entry, Fault, Final, Launcher, NotHere, Running, Silent},
     ci_secrets,
     fsio::io_error,
     job::{Job, Spec, State, Status, Store},
@@ -229,6 +229,7 @@ pub fn note_fault(job: &Job, fault: &Fault) {
         Fault::TurnedAway(why) => format!("turned-away {why}"),
         Fault::Lost(why) => format!("lost {why}"),
         Fault::MaybeBegun(why) => format!("maybe-begun {why}"),
+        Fault::StoppedAnswering(silent) => format!("stopped-answering {} {}", silent.last_ms, silent.machine),
     };
     let _ = crate::fsio::write_whole(&job.dir.join("fault"), text);
 }
@@ -244,6 +245,11 @@ fn fault_of(job: &Job) -> Option<Fault> {
     let text = fs::read_to_string(job.dir.join("fault")).ok()?;
     let (kind, why) = text.split_once(' ').unwrap_or((text.as_str(), ""));
     let why = crate::textfmt::one_line(why, 400);
+    if kind == "stopped-answering" {
+        if let Some((Ok(last_ms), machine)) = why.split_once(' ').map(|(ms, machine)| (ms.parse(), machine)) {
+            return Some(Fault::StoppedAnswering(Silent::new(machine, last_ms)));
+        }
+    }
     Some(match kind {
         "turned-away" => Fault::TurnedAway(why),
         "lost" => Fault::Lost(why),
@@ -449,7 +455,7 @@ impl AwayRun {
 
     fn lost(&mut self, state: &State, why: String) -> Option<Done> {
         self.fault = Some(Fault::Lost(format!("{why} (job {})", self.job.code)));
-        // the machine stops the job when it hears of this, and after its lease when it does not
+        // a follower that still talks to the machine stops the job there, and without one the machine stops it after its lease
         let _ = self.job.request_cancel();
         // nor does a job without a usable result read as passed for `azci wait CODE`
         if state.status == Status::Passed {
@@ -472,6 +478,12 @@ impl Running for AwayRun {
                 Fault::Lost(why) => self.lost(&state, why),
                 Fault::MaybeBegun(why) => {
                     self.fault = Some(Fault::MaybeBegun(format!("{why} (job {})", self.job.code)));
+                    crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
+                    Some(self.blank(&state))
+                }
+                // its follower goes on asking: what the machine says later stands in the record as late
+                silent @ Fault::StoppedAnswering(_) => {
+                    self.fault = Some(silent);
                     crate::ci_outputs::keep_log(&self.dir, &self.id, None, Some(&self.job), true);
                     Some(self.blank(&state))
                 }

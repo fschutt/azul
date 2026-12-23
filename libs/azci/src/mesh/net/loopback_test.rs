@@ -30,7 +30,7 @@ use crate::{
     clock::now_s,
     job::{Job, Spec, Status, Store},
     mesh::listener::LetsIn,
-    remote::{self, Record},
+    remote::{self, Late, Record},
 };
 
 use super::{
@@ -44,7 +44,7 @@ use super::{
     network,
     pair::{self, About, Asking},
     release,
-    remote::{follow_in, Setup},
+    remote::{follow_in, late_word, Setup},
     scratch, signed,
     serve::{Config, Server},
     stranger,
@@ -733,7 +733,7 @@ fn local_job(name: &str, node: &str, command: &str, text: &str) -> (Store, Job, 
 }
 
 fn setup_of(home: Home, identity: Identity, give_up: Duration) -> Setup {
-    Setup { home, identity, relay: None, lan: Lan::Off, give_up, alone_wait: crate::fsio::LOCK_GRACE, secrets: azlin_secrets::Zeroizing::new(Vec::new()) }
+    Setup { home, identity, relay: None, lan: Lan::Off, give_up, late: Duration::ZERO, alone_wait: crate::fsio::LOCK_GRACE, secrets: azlin_secrets::Zeroizing::new(Vec::new()) }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -953,14 +953,14 @@ async fn a_member_that_leaves_is_taken_out_by_the_machine_with_the_owner_key_and
 
     // the message of one machine takes that machine out: epoch 3 is the join of the third, epoch 4 the leaving
     let told = caller_of(&mac).await.send_leave(&mac_id).await;
-    assert!(matches!(told, Row::Done(())), "{told:?}");
+    assert!(matches!(told, Row::Done(client::Out::Now)), "{told:?}");
     assert_eq!(names_of(&node.home), ["net2-lead", "net2-third"]);
     assert_eq!(view(&node.home).serial, 4);
     assert!(node.server.said().iter().any(|l| l.contains("net2-mac left the network")), "{:?}", node.server.said());
 
     // a machine that never heard the answer asks again: it is out, which is what it wanted, and no new list is signed for it
     let told = caller_of(&mac).await.send_leave(&mac_id).await;
-    assert!(matches!(told, Row::Done(())), "{told:?}");
+    assert!(matches!(told, Row::Done(client::Out::Before)), "{told:?}");
     assert_eq!((names_of(&node.home).len(), view(&node.home).serial), (2, 4));
 }
 
@@ -1007,8 +1007,8 @@ async fn a_machine_that_joins_another_network_is_taken_out_of_its_own_and_both_l
 
     // the old network is told, its files and its keys go, the ones of the new network take their place
     let told = caller_of(&mover).await.send_leave(&old_id).await;
-    assert!(matches!(told, Row::Done(())), "{told:?}");
-    assert_eq!(network::forget_files(&mover, &before), Ok(keys::Gone::All));
+    assert!(matches!(told, Row::Done(client::Out::Now)), "{told:?}");
+    assert_eq!(network::forget_files(&mover, &before.name, &before.id), Ok(keys::Gone::All));
     assert!(network::summary(&mover).unwrap().is_none(), "between the two networks the machine is in none");
     assert!(!mover.key_file().exists(), "nobody uses the keys of a machine that is out");
     keys::keep(&mover, &mover_id).unwrap();
@@ -1272,7 +1272,7 @@ async fn a_machine_that_was_taken_out_gets_in_with_new_keys_and_never_with_the_o
 
     // the person moves on with new keys
     let have = network::summary(&home).unwrap().unwrap();
-    assert_eq!(network::forget_files(&home, &have), Ok(keys::Gone::All));
+    assert_eq!(network::forget_files(&home, &have.name, &have.id), Ok(keys::Gone::All));
     let (_, new, _, _kept) = join_and_accept(&lead, "again-mac").await;
     assert_ne!(new.id(), old.id());
     assert_eq!(names_of(&lead.home), ["again-lead", "again-mac"]);
@@ -1567,7 +1567,102 @@ async fn a_workflow_job_gets_the_files_of_the_run_and_a_box_that_is_gone_is_told
     let (ended, ()) = tokio::time::timeout(Duration::from_secs(120), async { tokio::join!(follower, unplug) }).await.expect("the follower gives up");
     ended.unwrap();
     assert_eq!(orphan.state().status, Status::Lost);
-    assert!(fault_file(&orphan).starts_with("lost no answer for"), "{}", fault_file(&orphan));
+    let fault = fault_file(&orphan);
+    let words: Vec<&str> = fault.splitn(3, ' ').collect();
+    assert_eq!((words[0], words[2]), ("stopped-answering", name_of(&box_node).as_str()), "{fault}");
+    let last: u64 = words[1].parse().unwrap();
+    assert!(crate::clock::now_ms().saturating_sub(last) < 120_000, "its last contact was during this test: {fault}");
+}
+
+/// The box was away for too long and is there again: its word about the job is told, and a job that nobody waits for does not go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_box_says_too_late_is_told_and_a_job_that_still_runs_there_is_stopped() {
+    let kept = founder_home("late-box");
+    let box_node = serve(kept.clone(), "box", ShellExecutor::new("late-exec"), Duration::from_secs(60)).await;
+    let (home, lap, _, _kept) = join_and_accept(&box_node, "late-mac").await;
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+    let setup = setup_of(home.clone(), keys::load_or_create(&home).unwrap(), Duration::from_secs(1));
+    let (caller, conn) = dial(&home, &box_node).await;
+    let keep = scratch("late-tree");
+    let passed = client::start_detached(&conn, &lap, &store, tree_with(&keep, "x"), &job("true"), now_s()).await.unwrap();
+    let runs = client::start_detached(&conn, &lap, &store, tree_with(&keep, "x"), &job("sleep 30"), now_s()).await.unwrap();
+    let target = target_of(&box_node);
+    for _ in 0..200 {
+        if client::job_state(&conn, &lap, &passed, now_s()).await.unwrap().status != JobStatus::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let word = |code: String| {
+        let (setup, caller, target) = (&setup, &caller, &target);
+        async move { late_word(setup, caller, target, &code).await.unwrap() }
+    };
+    assert!(matches!(word(passed).await, Late::Ended { status: Status::Passed, exit: Some(0), .. }));
+    assert!(matches!(word(runs.clone()).await, Late::Stopped { .. }));
+    assert_eq!(client::job_state(&conn, &lap, &runs, now_s()).await.unwrap().status, JobStatus::Cancelled);
+    assert!(matches!(word("job-77".to_string()).await, Late::NotKnown { .. }));
+    conn.close();
+}
+
+/// This machine did not hear that a box was taken out. It asks the machine with the owner key before a file goes there, and again before a result counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_box_that_was_taken_out_gets_no_files_and_its_result_does_not_count() {
+    let kept = founder_home("out-lead");
+    let lead = serve(kept.clone(), "lead", ShellExecutor::new("out-exec"), Duration::from_secs(60)).await;
+    let (before, _keep_before) = join_serving(&lead, "out-before").await;
+    let (during, _keep_during) = join_serving(&lead, "out-during").await;
+    let (mac, _lap, _, _keep_mac) = join_and_accept(&lead, "out-mac").await;
+    for node in [&lead, &before, &during] {
+        client::remember(&mac, &node.id.to_string(), &[node.addr]).unwrap();
+    }
+    until("the boxes to have the list", || (view(&before.home).serial == view(&lead.home).serial && view(&during.home).serial == view(&lead.home).serial).then_some(())).await;
+    let take_out = |id: String| lead.server.edit_list(move |network, owner| network.remove(owner, &id));
+    let setup = || setup_of(mac.clone(), keys::load_or_create(&mac).unwrap(), Duration::from_secs(60));
+
+    // out before the job goes: nobody told this machine, nor the box
+    take_out(before.id.to_string()).await.unwrap();
+    assert!(view(&mac).find(&before.id).is_some() && view(&before.home).find(&before.id).is_some());
+    let (store, never, _kept) = local_job("out-a", "out-before", "echo no", "x");
+    follow_in(&setup(), &store, &never).await.unwrap();
+    assert_eq!((never.state().status, never.state().exit), (Status::Failed, Some(127)));
+    assert_eq!(remote::read(&never).unwrap().job, None, "it was not started");
+    let log = fs::read_to_string(never.log_path()).unwrap();
+    assert!(log.contains("not in the list of members"), "{log}");
+
+    // out while the job runs: it says "passed", and that does not count
+    let (store, job, _kept) = local_job("out-b", "out-during", "sleep 2; echo done", "x");
+    let during_setup = setup();
+    let follower = follow_in(&during_setup, &store, &job);
+    let person = async {
+        until("the box to have started the job", || remote::read(&job).and_then(|record| record.job)).await;
+        take_out(during.id.to_string()).await.unwrap();
+    };
+    let (ended, ()) = tokio::join!(follower, person);
+    ended.unwrap();
+    assert_eq!(job.state().status, Status::Lost);
+    let log = fs::read_to_string(job.log_path()).unwrap();
+    assert!(log.contains("done") && log.contains("was taken out of the network while it ran the job"), "{log}");
+}
+
+/// A machine that slept has its list from before: somebody who was taken out since then must not find it believing the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_that_slept_asks_the_others_before_it_lets_anybody_in_again() {
+    let kept = founder_home("slept-lead");
+    let lead = serve(kept.clone(), "lead", ShellExecutor::new("slept-exec"), Duration::from_secs(60)).await;
+    let (sleeper, _keep_sleeper) = join_serving(&lead, "slept-box").await;
+    let (gone_home, gone, _, _keep_gone) = join_and_accept(&lead, "slept-gone").await;
+    until("both lists to be the same", || (view(&sleeper.home).serial == view(&lead.home).serial).then_some(())).await;
+    let (caller, link) = dial(&gone_home, &sleeper).await;
+    caller.ping(&link).await.unwrap();
+
+    let out = gone.id_text();
+    lead.server.edit_list(move |network, owner| network.remove(owner, &out)).await.unwrap();
+    caller.ping(&link).await.expect("nobody has told the box yet");
+    sleeper.server.sleep_a_minute();
+    assert!(caller.ping(&link).await.is_err(), "a link from before the sleep ends");
+    let why = refused_by(&gone_home, &sleeper).await;
+    assert!(why.contains("list of members"), "{why}");
+    assert!(view(&sleeper.home).find(&gone.id()).is_none());
 }
 
 /// A serving machine with a store: its jobs are counted there.

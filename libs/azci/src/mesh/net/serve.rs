@@ -39,9 +39,9 @@ use iroh::{
     Endpoint,
 };
 use serde_json::{json, Value};
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{oneshot, watch, Semaphore};
 
-use crate::clock::now_s;
+use crate::clock::{now_ms, now_s};
 use crate::job::{Spec, Store};
 use crate::mesh::listener::LetsIn;
 use crate::refusal::{Fault, Refusal};
@@ -75,6 +75,33 @@ const STEP_EVERY: Duration = Duration::from_secs(20);
 const STEP_TIME: Duration = Duration::from_secs(15);
 /// How long a member may take to fetch the files that its job wrote.
 const FETCH_TIME: Duration = Duration::from_secs(1800);
+
+/// The clock is looked at this often, and a machine whose last look is older than `SLEPT` was asleep: the clock goes on then, and its programs do not.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+const SLEPT_MS: u64 = 20_000;
+
+/// Whether this machine slept. Its list is from before then, so it asks the others before it lets anybody in again, as at its start.
+struct Awake {
+    seen_ms: Mutex<u64>,
+    /// How often it slept.
+    sleeps: watch::Sender<u64>,
+}
+
+impl Awake {
+    fn new() -> Awake {
+        Awake { seen_ms: Mutex::new(now_ms()), sleeps: watch::Sender::new(0) }
+    }
+
+    /// One look at the clock: how often this machine slept until now.
+    fn look(&self, now_ms: u64) -> u64 {
+        let mut seen = locked(&self.seen_ms);
+        if now_ms.saturating_sub(*seen) > SLEPT_MS {
+            self.sleeps.send_modify(|sleeps| *sleeps += 1);
+        }
+        *seen = now_ms;
+        *self.sleeps.borrow()
+    }
+}
 
 /// The answer to a request to join: the signed list, or why not.
 type Answer = Result<String, String>;
@@ -160,6 +187,7 @@ pub struct Server {
     said: Mutex<Vec<String>>,
     /// What the last look at the list gave.
     lets_in: Mutex<LetsIn>,
+    awake: Awake,
     pub quiet: bool,
 }
 
@@ -240,6 +268,7 @@ impl Server {
             stranger_idle: Mutex::new(Duration::from_secs(STRANGER_IDLE_S)),
             said: Mutex::new(Vec::new()),
             lets_in: Mutex::new(LetsIn::Members),
+            awake: Awake::new(),
             quiet,
         };
         Ok(Arc::new(server))
@@ -255,6 +284,12 @@ impl Server {
             said.remove(0);
         }
         said.push(line.to_string());
+    }
+
+    /// As if the machine had slept for a minute until now.
+    #[cfg(test)]
+    pub fn sleep_a_minute(&self) {
+        *locked(&self.awake.seen_ms) = now_ms() - 60_000;
     }
 
     #[cfg(test)]
@@ -700,9 +735,19 @@ impl Server {
         *locked(&self.endpoint) = Some(endpoint.clone());
         self.take_up_again();
         let _senders = Ending(tokio::spawn(self.clone().watch_senders()));
+        let _awake = Ending(tokio::spawn(self.clone().watch_sleep()));
+        let mut asked = self.awake.look(now_ms());
         // a machine that was off may have missed that another one was taken out, so it asks before it answers anybody
         let door = Door::new(vec![self.ask_first(&endpoint).await]);
         while let Some(incoming) = endpoint.accept().await {
+            // and so may one that slept
+            let sleeps = self.awake.look(now_ms());
+            if sleeps != asked {
+                self.say("this machine slept: it asks the other machines for a newer list of members before it lets anybody in");
+                door.add(self.ask_first(&endpoint).await);
+                asked = sleeps;
+            }
+            let slept = self.awake.sleeps.subscribe();
             let at = match incoming.remote_addr() {
                 IncomingAddr::Ip(address) => Some(address.ip()),
                 _ => None,
@@ -739,7 +784,7 @@ impl Server {
                     return me.strangers_connection(conn, from).await;
                 }
                 match Link::answer(conn, &me.me, place).await {
-                    Ok(link) => me.member_link(link, from).await,
+                    Ok(link) => me.member_link(link, from, slept).await,
                     Err(why) => me.say(&format!("refused a connection from {from}: {why}")),
                 }
             });
@@ -796,8 +841,17 @@ impl Server {
         }
     }
 
-    /// The questions of a member, until its link ends.
-    async fn member_link(self: Arc<Self>, link: Link, from: String) {
+    /// Looks at the clock again and again, so that a sleep of the machine is seen, and the links from before it end.
+    async fn watch_sleep(self: Arc<Self>) {
+        loop {
+            self.awake.look(now_ms());
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    }
+
+    /// The questions of a member, until its link ends. A sleep of this machine since the member called (`slept`) ends it: the member may be out by now, and
+    /// one that is still in calls again.
+    async fn member_link(self: Arc<Self>, link: Link, from: String, mut slept: watch::Receiver<u64>) {
         let id = link.peer().to_string();
         let Ok(_place) = self.connections.clone().try_acquire_owned() else {
             link.conn.close(VarInt::from_u32(BUSY), b"busy");
@@ -810,7 +864,17 @@ impl Server {
         }
         let session = Arc::new(Session { giving: Giving::new(link.network(), &self.blobs), link });
         let streams = Arc::new(Semaphore::new(MAX_STREAMS));
-        while let Ok(talk) = session.link.next().await {
+        loop {
+            let talk = tokio::select! {
+                // an error says that the server is gone, and its links with it
+                _ = slept.changed() => break session.link.close(),
+                talk = session.link.next() => talk,
+            };
+            let Ok(talk) = talk else { break };
+            self.awake.look(now_ms());
+            if slept.has_changed().unwrap_or(true) {
+                break session.link.close();
+            }
             let Ok(permit) = streams.clone().try_acquire_owned() else { continue };
             let (me, session) = (self.clone(), session.clone());
             tokio::spawn(async move {

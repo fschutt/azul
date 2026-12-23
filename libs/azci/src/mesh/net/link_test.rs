@@ -33,7 +33,8 @@ fn a_question_that_never_left_is_never_told_as_one_that_may_have_come() {
 fn a_reason_says_who_does_not_know_whom() {
     for (fault, why) in [
         (Fault::NotMember, Why::NotInList),
-        (Fault::TurnedAway, Why::NotAMember),
+        // a connection that only ends is no word about the list: a machine that leaves would take it for "you are out"
+        (Fault::TurnedAway, Why::Net(Net::LinkLost)),
         (Fault::MemberNotKnown, Why::NoList),
         (Fault::OtherServer, Why::NotProven),
         (Fault::OtherVersion, Why::OtherVersion),

@@ -170,12 +170,13 @@ fn why_of(fault: &Fault) -> Why {
         Fault::NotMember => Why::NotInList,
         Fault::MemberNotKnown => Why::NoList,
         Fault::OtherServer | Fault::NoProof(_) => Why::NotProven,
-        Fault::TurnedAway => Why::NotAMember,
         Fault::OtherVersion => Why::OtherVersion,
         Fault::Tls(_) | Fault::Own(_) => Why::Net(Net::NoLink),
         Fault::Late => Why::Net(Net::TimedOut),
         Fault::Odd(_) => Why::Net(Net::Unreadable),
-        Fault::OtherNetwork | Fault::TooOld | Fault::Broken | Fault::Closed | Fault::Io(_) => Why::Net(Net::LinkLost),
+        // A machine that says "you are not in my list" says it with the code of its close (`NOT_A_MEMBER`). A connection that only ends says nothing about the
+        // list: the other machine may have restarted at that moment.
+        Fault::TurnedAway | Fault::OtherNetwork | Fault::TooOld | Fault::Broken | Fault::Closed | Fault::Io(_) => Why::Net(Net::LinkLost),
     }
 }
 
@@ -334,6 +335,8 @@ fn broke_off(conn: &Connection, sent: Sent, fault: &Fault) -> NoAnswer {
         Some(NO_PROOF) => Reason::new(Why::NotProven, "the proof who this machine is did not get there in time, or not as it was sent"),
         // a machine without a free place reads no question
         Some(BUSY) => return NoAnswer::never(Why::Busy, "all its places are taken now"),
+        Some(_) | None if matches!(fault, Fault::TurnedAway) => Reason::new(why_of(fault), "the connection ended while the two machines proved who they are"),
+        Some(_) | None if matches!(fault, Fault::NotMember) => Reason::new(why_of(fault), "it is not in the list of members of this network"),
         Some(_) | None => Reason::new(why_of(fault), fault.to_string()),
     };
     NoAnswer { sent, reason }

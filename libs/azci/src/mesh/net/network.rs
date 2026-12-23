@@ -26,7 +26,7 @@ use azlin_mesh::{
 
 use super::{
     cli::{runtime, take_value},
-    client::{self, Announced, Caller, Direct, JoinWant},
+    client::{self, Announced, Caller, Direct, JoinWant, Out},
     endpoint::{self, Lan},
     keys::{self, Gone, Identity},
     link::Why,
@@ -53,6 +53,39 @@ pub struct Summary {
     pub this_id: String,
     /// Where iroh dials this machine: the ID of `--at ID@IP:PORT`.
     pub this_dial: String,
+}
+
+/// The network that this machine is in, as far as its files say it.
+pub enum Current {
+    Listed(Summary),
+    /// Its list of members is gone or cannot be read. The file of the network still has the name, and the key that makes the short id.
+    NoList { name: String, id: String, why: String },
+}
+
+impl Current {
+    pub fn name(&self) -> &str {
+        match self {
+            Current::Listed(have) => &have.name,
+            Current::NoList { name, .. } => name,
+        }
+    }
+
+    /// The short id.
+    pub fn id(&self) -> &str {
+        match self {
+            Current::Listed(have) => &have.id,
+            Current::NoList { id, .. } => id,
+        }
+    }
+}
+
+/// The network that this machine is in, also when its list of members cannot be read: such a machine can still leave and join.
+pub fn current(home: &Home) -> Result<Option<Current>, String> {
+    let Some(network) = members::Network::open(home)? else { return Ok(None) };
+    match network.now() {
+        Ok(_) => Ok(summary(home)?.map(Current::Listed)),
+        Err(why) => Ok(Some(Current::NoList { name: network.name.clone(), id: network.short_id(), why })),
+    }
 }
 
 impl Summary {
@@ -479,7 +512,7 @@ pub fn defaults_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 
 /// Takes the files of the network away from this machine's folder: the keys that this machine had in it, the list, the name file and the settings of its
 /// machines; an owner key is kept under the name of its network.
-pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<Gone, String> {
+pub(super) fn forget_files(home: &Home, name: &str, id: &str) -> Result<Gone, String> {
     // the keys go first: a machine that stops here is not in its own list, and leaves once more
     let gone = keys::forget(home)?;
     // then the file of the network: without it this machine is in none, whatever stays of the others
@@ -490,14 +523,44 @@ pub(super) fn forget_files(home: &Home, have: &Summary) -> Result<Gone, String> 
     }
     let owner = home.owner_key_file();
     if owner.is_file() {
-        let kept = home.dir.join(format!("owner-{}-{}.key", have.name, have.id));
+        let kept = home.dir.join(format!("owner-{name}-{id}.key"));
         std::fs::rename(&owner, &kept).map_err(|e| format!("{}: {e}", owner.display()))?;
     }
     Ok(gone)
 }
 
+/// Who knows that this machine left its network.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Told {
+    /// This machine holds the owner key itself.
+    NobodyToTell,
+    /// The machine with the owner key has it out of its list.
+    Out { keeper: String, out: Out },
+    /// That machine has not said so: this one may be in its list until a person takes it out there.
+    NotTold { why: String, end: End },
+}
+
+impl Told {
+    pub fn end(&self) -> End {
+        match self {
+            Told::NobodyToTell | Told::Out { .. } => End::Done,
+            Told::NotTold { end, .. } => *end,
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            Told::NobodyToTell => json!({"end": "nobody-to-tell"}),
+            Told::Out { keeper, out: Out::Now } => json!({"end": "taken-out", "machine": keeper}),
+            Told::Out { keeper, out: Out::Before } => json!({"end": "was-out", "machine": keeper}),
+            Told::NotTold { why, .. } => json!({"end": "not-told", "why": why}),
+        }
+    }
+}
+
 /// Asks the machine with the owner key to take this one out of the list.
-fn tell_keeper(relay: Option<&str>, home: &Home) -> Result<Answer<(), Why>, String> {
+fn tell_keeper(relay: Option<&str>, home: &Home) -> Result<Answer<Out, Why>, String> {
     let identity = keys::load_or_create(home)?;
     runtime()?.block_on(async {
         let bound = endpoint::bind(&identity, relay, Lan::Look).await?;
@@ -511,33 +574,55 @@ fn tell_keeper(relay: Option<&str>, home: &Home) -> Result<Answer<(), Why>, Stri
     })
 }
 
-/// Takes this machine out of its network. A machine without the owner key tells the machine that holds it first: the lines to say, and
-/// [`End::Done`] when that machine took it out of the list. The last machine ends the network.
-fn leave_here(relay: Option<&str>, home: &Home, have: &Summary) -> Result<(Vec<String>, End), String> {
-    let (mut lines, mut end) = (Vec::new(), End::Done);
-    if have.owner_here {
-        let kept = home.dir.join(format!("owner-{}-{}.key", have.name, have.id));
-        if have.machines == 1 {
-            lines.push(format!("{} ends with its last machine; the owner key is kept in {}", have.name, kept.display()));
-        } else {
-            lines.push(format!("the owner key of {} is kept in {}; the other machines keep their list", have.name, kept.display()));
-        }
+/// Takes this machine out of its network. A machine without the owner key tells the machine that holds it first; one that cannot tell it leaves all the
+/// same, and the lines to say name who has to take it out. The last machine ends the network.
+fn leave_here(relay: Option<&str>, home: &Home, have: &Current) -> Result<(Vec<String>, Told), String> {
+    let (name, id) = (have.name(), have.id());
+    let (told, line) = if home.owner_key_file().is_file() {
+        let kept = home.dir.join(format!("owner-{name}-{id}.key"));
+        let is_last = matches!(have, Current::Listed(have) if have.machines == 1);
+        (
+            Told::NobodyToTell,
+            if is_last {
+                format!("{name} ends with its last machine; the owner key is kept in {}", kept.display())
+            } else {
+                format!("the owner key of {name} is kept in {}; the other machines keep their list", kept.display())
+            },
+        )
     } else {
-        // a machine that cannot ask leaves all the same, and the line says who has to take it out
-        let told = tell_keeper(relay, home).unwrap_or_else(|why| Answer::NotAsked(Reason::new(Why::NotMade, why)));
-        end = told.end();
-        lines.push(match told.trouble() {
-            None => format!("{} was told and took this machine out of {}", have.keeper_name, have.name),
-            Some(why) => format!(
-                "{} has not taken this machine out ({why}); on the machine that holds the owner key, azci network remove {} takes it out of {}",
-                have.keeper_name, have.this_name, have.name
+        match have {
+            Current::Listed(have) => {
+                let keeper = have.keeper_name.clone();
+                match tell_keeper(relay, home).unwrap_or_else(|why| Answer::NotAsked(Reason::new(Why::NotMade, why))) {
+                    Answer::Done(out) => {
+                        let line = match out {
+                            Out::Now => format!("{keeper} was told and took this machine out of {name}"),
+                            Out::Before => format!("{keeper} was told: this machine was out of {name} already"),
+                        };
+                        (Told::Out { keeper, out }, line)
+                    }
+                    other @ (Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_)) => {
+                        let why = other.trouble().unwrap_or_else(|| other.word().to_string());
+                        let line = format!(
+                            "{keeper} has not taken this machine out ({why}); on the machine that holds the owner key, azci network remove {} takes it out of {name}",
+                            have.this_name
+                        );
+                        (Told::NotTold { why, end: other.end() }, line)
+                    }
+                }
+            }
+            // without the list nobody knows here which machine holds the owner key
+            Current::NoList { why, .. } => (
+                Told::NotTold { why: why.clone(), end: End::NotDone },
+                format!("nobody was told that this machine left ({why}); on the machine that holds the owner key, azci network shows it, and azci network remove takes it out of {name}"),
             ),
-        });
-    }
-    if let Gone::EntryStays { item, why } = forget_files(home, have)? {
+        }
+    };
+    let mut lines = vec![line];
+    if let Gone::EntryStays { item, why } = forget_files(home, name, id)? {
         lines.push(format!("the entry {item} of the keyring is of no use any more, and it could not be taken away: {why}"));
     }
-    Ok((lines, end))
+    Ok((lines, told))
 }
 
 /// `azci leave [--json]`.
@@ -548,7 +633,7 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("usage: azci leave [--json]; not {extra:?}"));
     }
     let home = Home::open()?;
-    let Some(have) = summary(&home)? else {
+    let Some(have) = current(&home)? else {
         if json_out {
             json_line(&json!({"v": 1, "ok": true, "left": Value::Null}));
         } else {
@@ -556,17 +641,18 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         }
         return Ok(0);
     };
-    let (lines, end) = leave_here(settings::load(store).relay.as_deref(), &home, &have)?;
+    let (lines, told) = leave_here(settings::load(store).relay.as_deref(), &home, &have)?;
+    let end = told.end();
     let restarted = listener::restart_if_installed(store, None);
     if json_out {
         let error = (end != End::Done).then(|| lines.join("; "));
-        json_line(&json!({"v": 1, "ok": error.is_none(), "error": error, "left": have.name, "id": have.id, "lines": lines, "listener": restarted}));
+        json_line(&json!({"v": 1, "ok": error.is_none(), "error": error, "left": have.name(), "id": have.id(), "told": told.json(), "lines": lines, "listener": restarted}));
         return Ok(code(end));
     }
     for line in &lines {
         crate::say(line);
     }
-    crate::say(&format!("This machine left {} (id {}).", have.name, have.id));
+    crate::say(&format!("This machine left {} (id {}).", have.name(), have.id()));
     if let Some(line) = restarted {
         crate::say(&line);
     }
@@ -587,6 +673,23 @@ enum Where {
 fn default_key() -> Result<std::path::PathBuf, String> {
     let home = crate::nodehome::home_folder().ok_or("the folder of the person is unknown; name the key with --key FILE")?;
     crate::node::usual_key(&home)
+}
+
+/// `azci join NAME` on a machine of NAME: there is nothing to join, and a listener that had stopped, or that lets nobody in, starts again.
+fn already_in(store: &Store, mode: firewall::Mode, have: &Summary, json_out: bool) -> Result<u8, String> {
+    let installed = listener::install_here(store, mode);
+    if json_out {
+        let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
+        json_line(&json!({
+            "v": 1, "ok": installed.is_ok(), "already": true, "name": have.this_name, "network": have.name, "id": have.id, "epoch": have.epoch,
+            "owner_fingerprint": have.fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err(),
+            "error": installed.as_ref().err().map(|why| not_installed(why)),
+        }));
+        return Ok(code_of(&installed));
+    }
+    crate::say(&format!("This machine is in {} (id {}) already.", have.name, have.id));
+    say_installed(&installed);
+    Ok(code_of(&installed))
 }
 
 /// A machine that ssh reached joins the network of this machine in one step: the machine asks (`azci join NAME --at ...` runs there),
@@ -785,11 +888,11 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         _ => Where::Lan,
     };
     let home = Home::open()?;
-    let current = summary(&home)?;
-    if let Some(have) = &current {
-        if have.name == network && typed_id.as_deref().is_none_or(|id| id == have.id) {
-            return Err(format!("This machine is in {} (id {}) already", have.name, have.id));
-        }
+    let current = current(&home)?;
+    match &current {
+        Some(Current::Listed(have)) if have.name == network && typed_id.as_deref().is_none_or(|id| id == have.id) => return already_in(store, mode, have, json_out),
+        // one that has no list any more joins its own network like another one: it gets a new list and new keys
+        Some(Current::Listed(_) | Current::NoList { .. }) | None => {}
     }
     // a machine that moves gets new keys: the network that it leaves names the ones of now as taken out for ever, and so may the other one
     let identity = match &current {
@@ -812,7 +915,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         }
     };
     let want = JoinWant { network: Some(&network), id: typed_id.as_deref(), listen: Some(conf.listener_port()) };
-    let mut confirm = confirmation(typed_id.as_deref(), current.as_ref().map(|have| (have.name.clone(), have.id.clone())), json_out);
+    let mut confirm = confirmation(typed_id.as_deref(), current.as_ref().map(|have| (have.name().to_string(), have.id().to_string())), json_out);
     let rt = runtime()?;
     let accepted = rt.block_on(client::join_with(&home, &identity, &want, machine.as_deref(), direct, conf.relay.as_deref(), wait, &mut confirm, &mut say))?;
     // a machine that is in a network leaves it, and the files of the new network take their place
@@ -824,7 +927,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             // whether the network before took it out is told below, and does not decide whether this machine joins
             (left_lines, _) = leave_here(conf.relay.as_deref(), &home, have)?;
             let kept = keys::keep(&home, &identity).and_then(|()| accepted.keep(&home));
-            kept.map_err(|why| format!("{why}. This machine left {} and is in no network now; {} has it in its list as \"{me}\": azci network remove {me} there, then join once more", have.name, accepted.view.name))?
+            kept.map_err(|why| format!("{why}. This machine left {} and is in no network now; {} has it in its list as \"{me}\": azci network remove {me} there, then join once more", have.name(), accepted.view.name))?
         }
     };
     // the machine that joined takes jobs, too: its listener service is installed (or started again) in the same step
@@ -834,7 +937,7 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         json_line(&json!({
             "v": 1, "ok": installed.is_ok(), "name": me, "network": view.name, "id": view.short_id(), "epoch": view.serial,
-            "owner_fingerprint": pair::owner_fingerprint(&view.owner), "members": members, "left": current.as_ref().map(|have| have.name.clone()),
+            "owner_fingerprint": pair::owner_fingerprint(&view.owner), "members": members, "left": current.as_ref().map(|have| have.name().to_string()),
             "left_lines": left_lines, "listener": listener_json, "listener_error": installed.as_ref().err(),
             "error": installed.as_ref().err().map(|why| not_installed(why)),
         }));

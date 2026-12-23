@@ -363,6 +363,11 @@ impl Network {
         }
     }
 
+    /// The first twelve digits of the id of the network, as [`View::short_id`] has them, for a machine whose list is gone.
+    pub fn short_id(&self) -> String {
+        network_id(&self.owner).chars().take(SHORT_ID).collect()
+    }
+
     /// Whether `id` is a member of this network now: what a link asks for every record on it.
     pub fn member(&self, network: &str, id: &Id) -> Membership {
         self.kept.member(network, id)

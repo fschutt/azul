@@ -94,13 +94,13 @@ fn the_block_names_the_network_and_the_move_and_the_short_id_answers_without_a_t
 #[test]
 fn the_last_machine_that_leaves_ends_the_network_and_keeps_its_owner_key_under_the_name() {
     let home = home_in("network-leave-last", "home");
-    let have = summary(&home).unwrap().unwrap();
-    let (lines, end) = leave_here(None, &home, &have).unwrap();
-    assert_eq!(end, End::Done);
+    let have = current(&home).unwrap().unwrap();
+    let (lines, told) = leave_here(None, &home, &have).unwrap();
+    assert_eq!(told, Told::NobodyToTell);
     assert!(lines[0].contains("ends with its last machine"), "{lines:?}");
     assert!(members::load(&home).unwrap().is_none());
     assert!(![home.network_file(), home.members_file(), home.member_keys_file(), home.owner_key_file(), home.key_file()].iter().any(|file| file.exists()));
-    let kept = home.dir.join(format!("owner-home-{}.key", have.id));
+    let kept = home.dir.join(format!("owner-home-{}.key", have.id()));
     assert!(kept.is_file(), "{}", kept.display());
     assert!(Owner::parse(&std::fs::read_to_string(kept).unwrap()).is_ok(), "the key kept is a key");
     // the machine can create another network
@@ -113,11 +113,33 @@ fn the_last_machine_that_leaves_ends_the_network_and_keeps_its_owner_key_under_t
 fn the_machine_with_the_owner_key_may_leave_while_others_stay() {
     let home = home_in("network-leave-key", "home");
     grown(&home, &["mac"]);
-    let have = summary(&home).unwrap().unwrap();
-    let (lines, end) = leave_here(None, &home, &have).unwrap();
-    assert_eq!(end, End::Done);
+    let have = current(&home).unwrap().unwrap();
+    let (lines, told) = leave_here(None, &home, &have).unwrap();
+    assert_eq!(told, Told::NobodyToTell);
     assert!(lines[0].contains("the other machines keep their list"), "{lines:?}");
     assert!(members::load(&home).unwrap().is_none());
+}
+
+/// Such a machine can do nothing else: every other word needs the list. It cannot know who holds the owner key, and it says that nobody was told.
+#[test]
+fn a_machine_whose_list_is_gone_or_damaged_still_leaves_and_says_that_nobody_was_told() {
+    for (name, damage) in [("gone", None), ("damaged", Some("not a list"))] {
+        let home = home_in(&format!("network-leave-{name}"), "home");
+        std::fs::remove_file(home.owner_key_file()).unwrap();
+        let id = summary(&home).unwrap().unwrap().id;
+        match damage {
+            None => std::fs::remove_file(home.members_file()).unwrap(),
+            Some(text) => std::fs::write(home.members_file(), text).unwrap(),
+        }
+        assert!(summary(&home).is_err(), "{name}");
+        let have = current(&home).unwrap().unwrap();
+        assert!(matches!(have, Current::NoList { .. }) && (have.name(), have.id()) == ("home", id.as_str()), "{name}");
+        let (lines, told) = leave_here(None, &home, &have).unwrap();
+        assert!(matches!(&told, Told::NotTold { end: End::NotDone, .. }), "{name}: {told:?}");
+        assert!(lines[0].contains("nobody was told") && lines[0].contains("azci network remove"), "{name}: {lines:?}");
+        assert!(current(&home).unwrap().is_none(), "{name}: it is in no network now");
+        assert!(![home.network_file(), home.members_file(), home.key_file()].iter().any(|file| file.exists()), "{name}");
+    }
 }
 
 #[test]

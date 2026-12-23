@@ -218,3 +218,12 @@ fn a_decision_file_carries_who_wrote_it_and_the_digits_of_the_code() {
     assert_eq!(text, "cli\n123456");
     assert!(write_decision(&server.home, "laptop", "dance", "cli", "1").is_err());
 }
+
+#[test]
+fn a_gap_between_two_looks_at_the_clock_is_a_sleep_and_a_clock_that_was_set_back_is_none() {
+    let (awake, now) = (Awake::new(), now_ms());
+    assert_eq!(awake.look(now + 1_000), 0);
+    assert_eq!(awake.look(now + 1_000 + SLEPT_MS), 0, "a machine under load is late, too");
+    assert_eq!(awake.look(now + 1_001 + 2 * SLEPT_MS), 1);
+    assert_eq!((awake.look(now), awake.look(now + 1_000)), (1, 1));
+}

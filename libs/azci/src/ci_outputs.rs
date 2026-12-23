@@ -127,7 +127,7 @@ pub fn write_list(dir: &Path, run: Code, event: &str, entries: &[Entry], done: &
     let mut jobs = Vec::new();
     for (entry, done) in entries.iter().zip(done) {
         let log = log_file(dir, &entry.id);
-        let ran = matches!(done.end, crate::ci_run::Final::Passed) || (matches!(done.end, crate::ci_run::Final::Failed(_)) && done.job.is_some());
+        let ran = matches!(done.end, crate::ci_run::Final::Passed) || (matches!(done.end, crate::ci_run::Final::Failed(_) | crate::ci_run::Final::StoppedAnswering(_)) && done.job.is_some());
         let log_row = if log.is_file() {
             if !hidden.is_empty() {
                 let part = log.with_extension("masked");
