@@ -29,6 +29,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use azlin_optimize::site::Smaller;
@@ -246,6 +247,8 @@ pub(crate) fn plan(ask: &Ask) -> Result<Plan, Phrase> {
     Ok(Plan { home: ask.home.clone(), folder: ask.folder.clone(), out, target, delivery })
 }
 
+/// What the pictures of a page may take while its owner waits at the window; the next deploy makes the rest.
+const PICTURE_TIME: Duration = Duration::from_secs(60);
 /// The most warnings of the packager that a message repeats.
 const WARNINGS_SHOWN: usize = 3;
 
@@ -407,7 +410,7 @@ pub(crate) fn package_folder(home: &Path, folder: &Path, out: &Path, owner: &dyn
     }
     let generator = format!("azdrive {}", env!("CARGO_PKG_VERSION"));
     let request = pack::Request { folder, out, version: None, allow: &[], now, until: None, generator: &generator, program_version: AZPROXY_VERSION, browser: None };
-    let packaged = pack::pack_smaller(&request, &[], Some(&Smaller::new(Some(home))), &mut LocalLedger { home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
+    let packaged = pack::pack_smaller(&request, &[], Some(&Smaller::new(Some(home)).within(PICTURE_TIME)), &mut LocalLedger { home }, &keys, &Limits::default(), rng).map_err(|error| error_words(&error))?;
     let mut notes = Vec::new();
     for host in &packaged.hosts {
         let build = Build { version: packaged.version, root: packaged.build_id, time: now };
