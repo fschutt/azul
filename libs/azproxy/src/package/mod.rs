@@ -19,12 +19,16 @@ pub mod facts;
 pub mod frameworks;
 pub mod functions;
 pub mod history;
+pub mod hostfiles;
 pub mod htaccess;
+pub mod installs;
 pub mod legacy;
 pub mod outline;
 pub mod phpscan;
 pub mod places;
+pub mod project;
 pub mod propose;
+pub mod recognise;
 pub mod report;
 pub mod review;
 pub mod rewrite;
@@ -37,6 +41,7 @@ pub mod skeleton;
 pub mod split;
 pub mod values;
 pub mod walk;
+pub mod workflow;
 
 use std::{
     fs,
@@ -474,8 +479,8 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     } else if detection.framework != Framework::Packaged {
         refusals.push(Refusal {
             code: "pkg-not-php",
-            text: format!("the repository is {}: the detection of azproxy package is for PHP sites", detection.framework.name()),
-            fix: "start from a template (azproxy template list), and package that folder".to_string(),
+            text: format!("this is no PHP site ({})", detection.framework.name()),
+            fix: "azproxy package FOLDER FILE.sdt --site HOST packages finished pages".to_string(),
         });
     }
     let mut old_php = OldPhp::default();

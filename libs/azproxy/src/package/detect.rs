@@ -1,7 +1,7 @@
 //! What a repository is (DESIGN 2.2): the detector chain, first match wins, and the facts that every PHP site is checked for.
 //!
 //! The chain: already packaged (`azproxy.json`, or an older `sdt.toml`), WordPress, the frameworks that are known by their files (Drupal, Joomla, phpBB, see
-//! `frameworks.rs`), Laravel, Symfony, another composer app, raw PHP, static files, a JS project. A detector
+//! `frameworks.rs`), Laravel, Symfony, another composer app, raw PHP, and what `recognise.rs` says of a site without PHP. A detector
 //! says where the app is (`app_root`) and the folder the web server served (`docroot`).
 //!
 //! The facts of PHP code: short open tags, functions that PHP 8 removed or deprecated, the extensions the code calls (and whether
@@ -13,6 +13,7 @@ use serde_json::Value as Json;
 use super::{
     frameworks::{self, under},
     phpscan::{self, Base},
+    recognise::{recognise, Recognised, Why},
     walk::{self, Tree},
 };
 
@@ -29,9 +30,8 @@ pub enum Framework {
     PhpBb { version: Option<String> },
     ComposerApp,
     RawPhp,
-    Static,
-    Js { tool: &'static str },
-    Unknown,
+    /// No PHP site: which tool makes its pages, or why that is not known.
+    Web(Recognised),
 }
 
 impl Framework {
@@ -48,15 +48,13 @@ impl Framework {
             Framework::PhpBb { version } => with("phpBB", version),
             Framework::ComposerApp => "a composer app".to_string(),
             Framework::RawPhp => "PHP files without a framework".to_string(),
-            Framework::Static => "static files".to_string(),
-            Framework::Js { tool } => format!("a JavaScript project ({tool})"),
-            Framework::Unknown => "nothing that azproxy knows".to_string(),
+            Framework::Web(found) => found.text(),
         }
     }
 
     #[must_use]
     pub fn is_php(&self) -> bool {
-        !matches!(self, Framework::Packaged | Framework::Static | Framework::Js { .. } | Framework::Unknown)
+        !matches!(self, Framework::Packaged | Framework::Web(_))
     }
 }
 
@@ -264,11 +262,23 @@ pub fn is_for_php_8(tree: &Tree, found: &Detection) -> bool {
 /// The PHP version of the app runner, for the platform check.
 pub const RUNNER_PHP: (u64, u64, u64) = (8, 3, 0);
 
-/// Runs the detector chain on the files of a repository; `overlay` lists the files that `--overlay` lays over it (from the root).
+/// Runs the detector chain on the files of a repository and reads its PHP code for the facts; `overlay` lists the files that `--overlay` lays
+/// over it (from the root).
 #[must_use]
 pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
+    let mut found = kind(tree);
+    if found.framework.is_php() {
+        php_facts(tree, overlay, &mut found);
+        composer_facts(tree, &mut found);
+    }
+    found
+}
+
+/// Runs the detector chain alone: what the site is and where it lies. No PHP file is read.
+#[must_use]
+pub fn kind(tree: &Tree) -> Detection {
     let mut found = Detection {
-        framework: Framework::Unknown,
+        framework: Framework::Web(Recognised::None(Why::NoSign)),
         app_root: String::new(),
         docroot: String::new(),
         php_files: Vec::new(),
@@ -316,34 +326,29 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         found.docroot = if tree.has(&under(&dir, "public/index.php")) { "public".to_string() } else { String::new() };
         found.framework = Framework::ComposerApp;
         found.app_root = dir;
-    } else if tree.ending(".php", &["vendor/"]).next().is_some() {
-        found.framework = Framework::RawPhp;
-        // Rules in the top folder: that is what the old server served, whatever its start page is called (`DirectoryIndex start.php`).
-        let ruled = || (tree.has(".htaccess") && is_page_folder(tree, "")).then(String::new);
-        let started = || ["index.php", "index.html", "index.htm"].iter().filter_map(|page| shallowest(tree, page)).min_by_key(|dir| (dir.matches('/').count(), dir.len()));
-        found.app_root = above.or_else(ruled).or_else(started).unwrap_or_default();
-        let served = under(&found.app_root, "");
-        let mut outside = tree.files.iter().filter(|file| !file.path.starts_with(&served) && is_page(&file.path) && !file.path.contains("vendor/") && !file.path.contains("node_modules/")).map(|file| file.path.as_str());
-        if let Some(first) = outside.next() {
-            let text = format!("{} pages lie outside {served} and are not in the build: {first}", outside.count() + 1);
-            found.facts.push(Fact { code: "php-pages-outside", text });
+    } else {
+        let web = recognise(tree);
+        // A PHP file among the sources of another tool (a form in the `static/` of a Hugo site) does not make it a PHP site; a PHP start page does.
+        let of_a_tool = matches!(&web, Recognised::Known(project) if project.framework != azlin_sdt::framework::Framework::StaticHtml);
+        let scripts = tree.ending(".php", &["vendor/"]).any(|file| !file.path.contains("node_modules/"));
+        if scripts && (!of_a_tool || shallowest(tree, "index.php").is_some()) {
+            found.framework = Framework::RawPhp;
+            // Rules in the top folder: that is what the old server served, whatever its start page is called (`DirectoryIndex start.php`).
+            let ruled = || (tree.has(".htaccess") && is_page_folder(tree, "")).then(String::new);
+            let started = || ["index.php", "index.html", "index.htm"].iter().filter_map(|page| shallowest(tree, page)).min_by_key(|dir| (dir.matches('/').count(), dir.len()));
+            found.app_root = above.or_else(ruled).or_else(started).unwrap_or_default();
+            let served = under(&found.app_root, "");
+            let mut outside = tree.files.iter().filter(|file| !file.path.starts_with(&served) && is_page(&file.path) && !file.path.contains("vendor/") && !file.path.contains("node_modules/")).map(|file| file.path.as_str());
+            if let Some(first) = outside.next() {
+                let text = format!("{} pages lie outside {served} and are not in the build: {first}", outside.count() + 1);
+                found.facts.push(Fact { code: "php-pages-outside", text });
+            }
+        } else {
+            if let Recognised::Known(project) = &web {
+                found.app_root.clone_from(&project.folder);
+            }
+            found.framework = Framework::Web(web);
         }
-    } else if let Some(dir) = shallowest(tree, "package.json") {
-        let tool = json_of(tree, &under(&dir, "package.json")).map_or("npm", |package| {
-            ["astro", "next", "@sveltejs/kit", "gatsby", "@remix-run/react", "@angular/core", "vite"]
-                .into_iter()
-                .find(|name| ["dependencies", "devDependencies"].iter().any(|key| package.get(key).and_then(|table| table.get(name)).is_some()))
-                .unwrap_or("npm")
-        });
-        found.framework = Framework::Js { tool };
-        found.app_root = dir;
-    } else if tree.files.iter().any(|file| file.path.ends_with(".html")) {
-        found.framework = Framework::Static;
-        found.app_root = shallowest(tree, "index.html").unwrap_or_default();
-    }
-    if found.framework.is_php() {
-        php_facts(tree, overlay, &mut found);
-        composer_facts(tree, &mut found);
     }
     found
 }
