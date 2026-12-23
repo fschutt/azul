@@ -3,7 +3,7 @@
 
 use azul::{dom::AccessibilityRole, prelude::*};
 use azul_appkit::{
-    l10n::{t, t_args, Arg},
+    l10n::{t, t_args, t_text, Arg},
     pieces::clickable_as,
 };
 use azul_chat_core::{log::Message, space::Person};
@@ -22,6 +22,8 @@ use crate::{
 
 /// The most people the pane lists.
 const MAX_PEOPLE: usize = 400;
+/// The most devices listed one by one that are not accepted: anybody with the link can add more.
+const MAX_NOT_ACCEPTED: usize = 5;
 /// The most people that are asked for one by one whether they are here before the pane says the rest as a number.
 const MAX_HITS: usize = 60;
 
@@ -77,7 +79,22 @@ fn people(s: &ChatApp, app: &RefAny) -> Dom {
     if space.people.len() > MAX_PEOPLE {
         rows.push(words("c-group", t_args("azchat-people-more", &[("count", Arg::from(space.people.len() - MAX_PEOPLE))])));
     }
+    rows.extend(not_accepted(s, &space.id));
     div("c-panelist", rows).with_id(ids::PEOPLE)
+}
+
+/// The devices conversation `room` lists as members and this app does not accept, each with its reason.
+fn not_accepted(s: &ChatApp, room: &str) -> Option<Dom> {
+    let devices = s.net.not_accepted(room);
+    if devices.is_empty() {
+        return None;
+    }
+    let mut rows = vec![words("c-group", format!("{} — {}", t("azmeet-not-accepted"), devices.len()))];
+    for refusal in devices.iter().take(MAX_NOT_ACCEPTED) {
+        let name = if refusal.name.is_empty() { t("azchat-someone") } else { refusal.name.clone() };
+        rows.push(words("c-person away", format!("{name}: {}", t_text(&refusal.why.text()))));
+    }
+    Some(div("", rows).with_id(ids::NOT_ACCEPTED))
 }
 
 /// What a desktop's header holds and a phone's has no room for.
