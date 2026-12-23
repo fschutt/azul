@@ -155,6 +155,10 @@ pub fn files_of(site: &Site, loads: &BTreeSet<String>, pins: &Pins) -> Files {
     let (mut bytes, mut loaded) = (0usize, 0usize);
     let mut add = |file: &SiteFile, from_disk: bool, shared: bool| -> usize {
         let mut size = 0;
+        // Which form of a picture goes out is said by the `Accept` of each browser: `http::respond` looks at it.
+        if site.has_forms(file) {
+            return size;
+        }
         for address in addresses(site, file) {
             let Some(copy) = copy_of(site, file, &address, from_disk, shared.then_some(pins)) else { continue };
             size = copy.bytes();

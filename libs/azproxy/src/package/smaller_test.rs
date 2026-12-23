@@ -1,0 +1,143 @@
+use azul_storage::testing::TempDir;
+
+use super::*;
+
+#[test]
+fn the_names_of_pictures_are_found_in_pages_styles_and_scripts() {
+    let mut names = HashSet::new();
+    names_in(br#"<img src="/img/A-b.PNG" srcset='x/c.jpeg 2x,d.webp?v=2'> url(e.jpg)} "\u002ff.png" .png .pngx g.gif a.map"#, &mut names);
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_unstable();
+    assert_eq!(names, [".png", "a-b.png", "c.jpeg", "d.webp", "e.jpg", "u002ff.png"]);
+}
+
+#[test]
+fn a_picture_loses_pixels_only_when_a_page_shows_it_and_no_script_names_it() {
+    let dir = TempDir::new("smaller");
+    let files: Vec<Walked> = [("/index.html", "<img src=shown.png><img src=both.png>"), ("/app.js", "load('both.png'); load('script.png')"), ("/game.html", "<img src=read.png><script>c.getImageData(0,0,1,1)</script>")]
+        .iter()
+        .map(|(path, text)| {
+            let disk = dir.path().join(&path[1..]);
+            fs::write(&disk, text).unwrap();
+            Walked { path: (*path).to_string(), disk, len: text.len() as u64 }
+        })
+        .collect();
+    let named = Named::of(&files).unwrap();
+    assert!(named.only_shown("/img/Shown.png"));
+    for path in ["/both.png", "/script.png", "/read.png", "/nobody.png"] {
+        assert!(!named.only_shown(path), "{path}");
+    }
+}
+
+#[test]
+fn forms_are_kept_by_content_and_made_again_when_a_file_is_not_whole() {
+    let dir = TempDir::new("smaller");
+    let forms = Ok(Forms { avif: Form::Made(vec![1; 30]), webp: Form::NotTried(NotTried::HasLoss) });
+    keep(dir.path(), "a-1l", &forms).unwrap();
+    assert_eq!(kept(dir.path(), "a-1l").unwrap(), Some(forms));
+    let none = Ok(Forms { avif: Form::LooksDifferent, webp: Form::NotSmaller });
+    keep(dir.path(), "b-1", &none).unwrap();
+    assert_eq!(kept(dir.path(), "b-1").unwrap(), Some(none), "that a picture has no smaller form is kept, too");
+    keep(dir.path(), "d-1", &Err(Left::Moves)).unwrap();
+    assert_eq!(kept(dir.path(), "d-1").unwrap(), Some(Err(Left::Moves)));
+    assert_eq!(kept(dir.path(), "c-1").unwrap(), None);
+    fs::write(dir.path().join("e-1.seen"), "made:3 a-word-of-later").unwrap();
+    assert_eq!(kept(dir.path(), "e-1").unwrap(), None, "a word that nobody knows is no answer");
+    fs::remove_file(dir.path().join("e-1.seen")).unwrap();
+    fs::write(dir.path().join("a-1l.avif"), [1; 29]).unwrap();
+    assert_eq!(kept(dir.path(), "a-1l").unwrap(), None);
+    fs::File::options().write(true).open(dir.path().join("a-1l.seen")).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    trim(dir.path(), 60).unwrap();
+    assert!(!dir.path().join("a-1l.avif").exists() && dir.path().join("b-1.seen").exists());
+}
+
+#[test]
+fn work_side_by_side_comes_back_in_order() {
+    let items: Vec<usize> = (0..100).collect();
+    assert_eq!(side_by_side(&items, 7, |n| n * 2), items.iter().map(|n| n * 2).collect::<Vec<_>>());
+    assert!(side_by_side(&[] as &[usize], 4, |n| *n).is_empty());
+}
+
+fn walked(dir: &TempDir, files: &[(&str, &str)]) -> Vec<Walked> {
+    files
+        .iter()
+        .map(|(path, text)| {
+            let disk = dir.path().join(path[1..].replace('/', "-"));
+            fs::write(&disk, text).unwrap();
+            Walked { path: (*path).to_string(), disk, len: text.len() as u64 }
+        })
+        .collect()
+}
+
+#[test]
+fn a_text_that_somebody_looks_at_stays_as_it_is() {
+    let dir = TempDir::new("smaller");
+    let page = "<link rel=stylesheet href='/run.css'><script src=run.js></script><script src=sum.js integrity='sha384-x'></script><a class=x href=/open.js>open</a><img src=run.svg>";
+    let wide = "a   =   1\n";
+    let files = walked(
+        &dir,
+        &[
+            ("/index.html", page),
+            ("/run.css", "a  {  }"),
+            ("/run.js", "fetch('/read.svg')   "),
+            ("/run.svg", "<svg>  <g/>  </svg>"),
+            ("/read.svg", "<svg>  <g/>  </svg>"),
+            ("/sum.js", wide),
+            ("/open.js", wide),
+            ("/app.3f9a1c2b7d.js", wide),
+            ("/mapped.js", wide),
+            ("/mapped.js.map", "{}"),
+            ("/wp-includes/js/a.js", wide),
+        ],
+    );
+    let mut out = Optimized::default();
+    texts(&files, &Named::of(&files).unwrap(), &mut out).unwrap();
+    let mut paths: Vec<&str> = out.changed.iter().map(|(path, _)| path.as_str()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["/run.css", "/run.js", "/run.svg"]);
+    assert_eq!(out.fates.count(Step::Texts, Fate::Smaller), 3);
+    for why in [Why::ReadByScript, Why::Integrity, Why::Opened, Why::HashedName, Why::SourceMap, Why::WordPress] {
+        assert_eq!(out.fates.count(Step::Texts, Fate::Left(why)), 1, "{why:?}");
+    }
+    assert_eq!(out.fates.all(Step::Texts), 9, "each style, script and SVG picture has one fate");
+}
+
+#[test]
+fn a_script_that_knows_hashes_keeps_every_text() {
+    let dir = TempDir::new("smaller");
+    let files = walked(&dir, &[("/load.js", "tag.integrity  =  'sha384-x'"), ("/a.css", "a  {  }")]);
+    let mut out = Optimized::default();
+    texts(&files, &Named::of(&files).unwrap(), &mut out).unwrap();
+    assert!(out.changed.is_empty());
+    assert_eq!(out.fates.count(Step::Texts, Fate::Left(Why::Integrity)), 2);
+}
+
+/// A site with these files, all steps on.
+fn site(more: &str) -> SiteMeta {
+    let text = format!("format = 2\n[site]\nname = \"T\"\nhosts = [\"a.test\"]\nkind = \"static\"\n{more}");
+    azlin_sdt::sitemeta::parse(&text, &azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap()
+}
+
+#[test]
+fn each_picture_has_one_fate_also_one_that_is_no_picture() {
+    let dir = TempDir::new("smaller");
+    let long = "x".repeat(5000);
+    let files = walked(&dir, &[("/a.jpg", &long), ("/b.gif", &long), ("/c.png", "tiny"), ("/secret/d.png", &long), ("/index.html", "<img src=a.jpg>")]);
+    let out = Smaller::new(None).optimize(&site("[routes]\ndeny = [\"/secret/**\"]\n"), &files).unwrap();
+    let count = |fate| out.fates.count(Step::Pictures, fate);
+    assert_eq!((count(Fate::NotUnderstood), count(Fate::Left(Why::Kind)), count(Fate::Left(Why::TooSmall)), count(Fate::Left(Why::Closed))), (1, 1, 1, 1));
+    assert_eq!(out.fates.all(Step::Pictures), 4);
+    assert!(out.fates.report().contains("not understood or failed: /a.jpg"));
+    assert!(out.files.is_empty() && out.unkept.is_empty());
+}
+
+#[test]
+fn a_store_that_cannot_be_used_is_said_and_does_not_stop_the_packager() {
+    let dir = TempDir::new("smaller");
+    let files = walked(&dir, &[("/a.jpg", &"x".repeat(5000))]);
+    // A file stands where the folder of the store would be.
+    fs::write(dir.path().join(KEPT_DIR), "x").unwrap();
+    let out = Smaller::new(Some(dir.path())).optimize(&site(""), &files).unwrap();
+    assert_eq!(out.fates.count(Step::Pictures, Fate::NotUnderstood), 1);
+    assert!(!out.unkept.is_empty());
+}

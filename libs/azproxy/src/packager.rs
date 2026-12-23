@@ -15,9 +15,11 @@ use azlin_sdt::{
     builds::LocalLedger,
     keys::OwnerKeys,
     convert::{self, Conversion},
+    fate::Fates,
     limits::{bytes_text, Limits as SdtLimits},
     pack, pack_checks, parts,
     partfile::PartFile,
+    sent::{Bytes, Sent},
     sitefile, sitefill, siteschema,
     templates::{self, Template},
     text::hex,
@@ -78,6 +80,21 @@ struct Made<'a> {
     version: u64,
     root: &'a [u8],
     publisher: &'a [u8],
+    /// What became of each file; nothing for a file that was only written in the new form.
+    fates: &'a Fates,
+    /// How many photos do not say any more where they were taken.
+    places: usize,
+    sent: Sent,
+}
+
+/// What a visitor gets, in one line; nothing for a site where nothing became smaller.
+fn sent_line(sent: &Sent) -> String {
+    let of = |bytes: &Bytes| format!("{} to {}", bytes_text(bytes.before), bytes_text(bytes.after));
+    if sent.all.after >= sent.all.before {
+        return String::new();
+    }
+    let page = sent.page.as_ref().map_or_else(String::new, |page| format!(", first page {}", of(page)));
+    format!("sent to a visitor: {}{page}\n", of(&sent.all))
 }
 
 /// The lines that say what was made; the last one says what to type next when `next` is set.
@@ -92,6 +109,11 @@ fn made_lines(made: &Made<'_>, next: bool) -> String {
         made.version,
         &hex(made.root)[..16],
     );
+    text.push_str(&sent_line(&made.sent));
+    text.push_str(&made.fates.report());
+    if made.places > 0 {
+        text.push_str(&format!("the place where it was taken is out of {}\n", count_text(made.places, "photo")));
+    }
     if next {
         text.push_str(&format!("Next: azproxy deploy {}\n", made.to));
     }
@@ -100,7 +122,7 @@ fn made_lines(made: &Made<'_>, next: bool) -> String {
 
 /// The lines that say what [`package_folder`] made.
 pub(crate) fn made_text(from: &str, to: &str, made: &pack::Packaged, next: bool) -> String {
-    made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher }, next)
+    made_lines(&Made { from, to, files: made.files, variants: made.variants, size: made.size, version: made.version, root: &made.build_id, publisher: &made.publisher, fates: &made.fates, places: made.places, sent: made.sent }, next)
 }
 
 /// What to package.
@@ -235,7 +257,13 @@ fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys
         }
     };
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: browser.as_ref().map(|browser| browser as &dyn pack::ForBrowser) };
-    let made = pack::pack_with(&asked, &halves.own, ledger, keys, limits, rng).map_err(|error| failure(&error))?;
+    #[cfg(feature = "smaller")]
+    let smaller = crate::package::smaller::Smaller::new(Some(home.dir()));
+    #[cfg(feature = "smaller")]
+    let optimizer: Option<&dyn pack::Optimizer> = Some(&smaller);
+    #[cfg(not(feature = "smaller"))]
+    let optimizer: Option<&dyn pack::Optimizer> = None;
+    let made = pack::pack_smaller(&asked, &halves.own, optimizer, ledger, keys, limits, rng).map_err(|error| failure(&error))?;
     notes.extend(halves.notes);
     notes.extend(made.made.as_deref().map(sitefile::made_text));
     Ok(Built { made, notes })
@@ -367,7 +395,7 @@ fn migrate(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to):
     part.commit().map_err(|error| failure_of(to, &error))?;
     record_builds(home, &hosts, version, written.build_id, env.now, err);
     let files = container.manifest().files.len();
-    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher }, true))?;
+    say(out, &made_lines(&Made { from, to, files, variants: written.entries.saturating_sub(files), size: written.size, version, root: &written.build_id, publisher: &written.publisher, fates: &Fates::default(), places: 0, sent: Sent::default() }, true))?;
     Ok(exit::OK)
 }
 

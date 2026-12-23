@@ -59,6 +59,8 @@ pub struct Request {
     pub query: Option<String>,
     /// The `Accept-Encoding` header (more than one line is one list).
     pub accept_encoding: Option<String>,
+    /// The `Accept` header (more than one line is one list): which kinds of pictures the browser knows.
+    pub accept: Option<String>,
     /// The `Range` header.
     pub range: Option<String>,
     /// Whether the request has an `If-Range` header: a range is then not answered, the whole file is.
@@ -172,6 +174,7 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
     let mut host = None;
     let mut seen_host = false;
     let mut accept_encoding: Option<String> = None;
+    let mut accept: Option<String> = None;
     let mut range = None;
     let mut if_range = false;
     let mut keep_alive = *version == "HTTP/1.1";
@@ -199,6 +202,12 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
                 None => value.trim().to_string(),
             };
             accept_encoding = Some(joined.chars().take(MAX_ENCODING_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("accept") {
+            let joined = match accept.take() {
+                Some(before) => format!("{before}, {}", value.trim()),
+                None => value.trim().to_string(),
+            };
+            accept = Some(joined.chars().take(MAX_ACCEPT_CHARS).collect());
         } else if name.eq_ignore_ascii_case("range") && range.is_none() {
             range = Some(value.trim().chars().take(MAX_RANGE_CHARS).collect());
         } else if name.eq_ignore_ascii_case("if-range") {
@@ -215,7 +224,7 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
             keep_alive = false;
         }
     }
-    Ok(Request { method, path, sent, if_none_match, host, query, accept_encoding, range, if_range, keep_alive })
+    Ok(Request { method, path, sent, if_none_match, host, query, accept_encoding, accept, range, if_range, keep_alive })
 }
 
 /// The most characters of a `Cookie` header that are kept.
@@ -284,6 +293,8 @@ pub fn extras(head: &[u8]) -> Extras {
 pub const MAX_QUERY: usize = 2048;
 /// The most characters of an `Accept-Encoding` header that are kept.
 pub const MAX_ENCODING_CHARS: usize = 256;
+/// The characters of an `Accept` header that are looked at.
+const MAX_ACCEPT_CHARS: usize = 1024;
 /// The most characters of a `Range` header that are kept.
 pub const MAX_RANGE_CHARS: usize = 128;
 
@@ -744,9 +755,12 @@ pub fn copy_for(header: Option<&str>, file: &SiteFile) -> Option<Encoding> {
 }
 
 /// The answer with a file of the version: the status of the route, the copy and the span that were asked for, the tag, the
-/// `Cache-Control` and the other headers of the rules of the site.
+/// `Cache-Control` and the other headers of the rules of the site. A picture goes out in the smallest form that the browser names in `Accept`,
+/// at the address and with the headers of the picture and under a tag of its own.
 fn file_answer(site: &Site, request: &Request, file: &SiteFile, status: u16, now: u64) -> Response {
     let dress = site.dress(file, &request.path);
+    let has_forms = site.has_forms(file);
+    let file = site.form_for(file, request.accept.as_deref()).unwrap_or(file);
     let complete = status == 200;
     let span = if complete && !request.if_range { span_of(request.range.as_deref(), file.size) } else { Span::Whole };
     let copy = if span == Span::Whole { copy_for(request.accept_encoding.as_deref(), file) } else { None };
@@ -755,15 +769,20 @@ fn file_answer(site: &Site, request: &Request, file: &SiteFile, status: u16, now
         Some(Encoding::Gzip) => (format!("{}-gzip", file.etag), file.gzip.unwrap_or(file.size)),
         None => (file.etag.clone(), file.size),
     };
-    let varies = file.br.is_some() || file.gzip.is_some();
+    let varies = match (has_forms, file.br.is_some() || file.gzip.is_some()) {
+        (true, true) => Some("Accept, Accept-Encoding"),
+        (true, false) => Some("Accept"),
+        (false, true) => Some("Accept-Encoding"),
+        (false, false) => None,
+    };
     let mut response = base(status, now);
     let stamp = |response: &mut Response| {
         if complete {
             response.headers.push(("ETag", format!("\"{tag}\"")));
         }
         response.headers.push(("Cache-Control", if complete { dress.cache_control.clone() } else { crate::edge::REVALIDATE.to_string() }));
-        if varies {
-            response.headers.push(("Vary", "Accept-Encoding".to_string()));
+        if let Some(varies) = varies {
+            response.headers.push(("Vary", varies.to_string()));
         }
         response.extra.extend(dress.extra.iter().cloned());
     };

@@ -34,6 +34,8 @@ pub mod serverside;
 pub mod serverside_sets;
 pub mod sitejson;
 pub mod skeleton;
+#[cfg(feature = "smaller")]
+pub mod smaller;
 pub mod split;
 pub mod values;
 pub mod walk;
