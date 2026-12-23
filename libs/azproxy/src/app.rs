@@ -56,6 +56,7 @@ use crate::{
         seat::Place,
         secrets::Missing,
     },
+    rates::{self, At, May},
     relay::{
         backend::BackendKind,
         service::AppWay,
@@ -1080,6 +1081,12 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         let _ = http::write_response(wire, &response, None);
         true
     };
+    let too_often = |wait: u64| rates::refusal(wait, claim.request.header("Accept-Language"), claim.request.method == "HEAD", now);
+    let ask_limits = |at: At| rates::ask(&claim.shared, &site, at, &claim.request.method, &claim.probe.path, address, now);
+    match ask_limits(At::Door) {
+        May::Pass(_) => {}
+        May::Wait(wait) => return refuse(too_often(wait), wire),
+    }
     if claim.shared.kept.is_down() || is_away(&claim.shared) {
         let cell = RefCell::new(&mut *wire);
         let sent = Sent::unasked(&claim.request, secure, &mut Cursor::new(rest).chain(WireReader { wire: &cell, seconds: read_seconds }));
@@ -1087,6 +1094,8 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
+    // Counted before the app is asked, so that many requests at once do not slip through.
+    let may = ask_limits(At::App);
     // A page for everybody: from memory, or by the one render that all who ask for it wait for. What a visitor sees because he has signed in is
     // neither: he asks the app himself, and nothing of it is kept.
     let kept = &claim.shared.kept;
@@ -1096,8 +1105,16 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     if let Some((ask, id)) = page {
         let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
         let before = missed(&claim.shared);
-        match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
+        let found = match &may {
+            May::Pass(_) => kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)),
+            // What is there he gets all the same: it costs the app nothing.
+            May::Wait(_) => kept.copy_of(&id, &ask).map_or(Found::Ask, |copy| Found::Copy { copy, made: false }),
+        };
+        match found {
             Found::Copy { copy, made } => {
+                if let (May::Pass(counted), false) = (&may, made) {
+                    claim.shared.rates().give_back(counted);
+                }
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
                 let took = started.elapsed();
                 let mut out = Vec::new();
@@ -1125,6 +1142,9 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             _ if missed(&claim.shared) != before => return refuse(outage::refusal(claim.request.header("Accept-Language"), &Sent::Nothing, ask.head_only, now), wire),
             Found::Bytes(_) | Found::Ask => {}
         }
+    }
+    if let May::Wait(wait) = may {
+        return refuse(too_often(wait), wire);
     }
     let mut added: Vec<(String, String)> = site.always().to_vec();
     added.extend(crate::webclient::head_lines(&site).into_iter().map(|(name, value)| (name.to_string(), value)));

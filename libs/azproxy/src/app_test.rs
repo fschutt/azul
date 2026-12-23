@@ -1320,3 +1320,66 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
     assert!(Walls::NoAnswer("timed out".to_string()).line().is_some_and(|line| line.contains("not known") && line.contains("timed out")));
     assert_eq!(Walls::ask(TempDir::new("walls-no-runner").path()), Walls::NoRunner);
 }
+
+/// A request of a visitor, as the limits see it.
+fn plain(method: &str, path: &str) -> String {
+    let length = if method == "POST" { "Content-Length: 0\r\n" } else { "" };
+    format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nAccept-Language: de-DE\r\n{length}Connection: close\r\n\r\n")
+}
+
+/// The login of the WordPress template: until 2026-12-23 nothing read the limit, and a password could be tried without an end.
+#[test]
+fn the_sixth_login_in_a_minute_is_a_429_and_the_app_never_hears_of_it() {
+    let dir = TempDir::new("app-limit");
+    let text = format!("{}\n[[limit]]\nmatch = \"/wp-login.php\"\nmethod = \"POST\"\nper_address = \"5/min\"\n", wasix_text());
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, fake| {
+        for number in 1..=5 {
+            assert!(ask(&plain("POST", "/wp-login.php")).ends_with("app says hi"), "try {number}");
+        }
+        let asked = fake.seen().len();
+        for path in ["/wp-login.php", "/wp-login.php?x=1", "//wp-login.php", "/%77p-login.php", "/wp-login.php/x", "/a/../wp-login.php"] {
+            let answer = ask(&plain("POST", path));
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("\r\nRetry-After: 60\r\n") && answer.contains("no-store") && answer.contains("in 60 Sekunden"), "{path}: {answer}");
+        }
+        assert_eq!(fake.seen().len(), asked, "{:?}", fake.seen());
+        assert!(ask(&plain("GET", "/wp-login.php")).starts_with("HTTP/1.1 200"), "the page with the form is no try");
+        assert!(ask(&plain("POST", "/wp-comments-post.php")).ends_with("app says hi"));
+    });
+}
+
+/// A page from memory costs the app nothing: it is not counted, and one who is over the limit still gets it.
+#[test]
+fn a_limit_of_the_app_leaves_the_kept_pages_alone() {
+    let dir = TempDir::new("app-limit-kept");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/*\"\nscope = \"app\"\nper_address = \"2/min\"\n", wasix_text());
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, fake| {
+        for _ in 0..6 {
+            assert!(ask(&plain("GET", "/page/a")).ends_with("page 1"), "made once, and that is one request");
+        }
+        assert!(ask(&plain("GET", "/page/b")).ends_with("page 2"));
+        for (method, path) in [("GET", "/page/c"), ("POST", "/page/a"), ("GET", "/other")] {
+            let answer = ask(&plain(method, path));
+            assert!(answer.starts_with("HTTP/1.1 429") && answer.contains("\r\nRetry-After: 60\r\n"), "{method} {path}: {answer}");
+        }
+        assert!(ask(&plain("GET", "/page/a")).ends_with("page 1") && ask(&plain("GET", "/static/a.css")).ends_with("body{}"));
+        assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
+    });
+}
+
+/// A limit without a scope counts what comes from memory too: such a path does not take the fast way.
+#[test]
+fn a_limit_at_the_door_counts_files_and_kept_pages() {
+    let dir = TempDir::new("app-limit-door");
+    let text = format!(
+        "{}\n[app_cache]\nttl = \"60s\"\n\n[[limit]]\nmatch = \"/static/*\"\nper_address = \"3/min\"\n\n[[limit]]\nmatch = \"/page/*\"\nper_address = \"4/min\"\n",
+        wasix_text()
+    );
+    with_server(&dir, Shared::new(Some(version_of(&dir, 1, &text))), |ask, _| {
+        for (path, most) in [("/static/a.css", 3), ("/page/a", 4)] {
+            let states: Vec<bool> = (0..most + 2).map(|_| ask(&plain("GET", path)).starts_with("HTTP/1.1 200")).collect();
+            assert_eq!(states, (0..most + 2).map(|number| number < most).collect::<Vec<_>>(), "{path}");
+            assert!(ask(&plain("HEAD", path)).starts_with("HTTP/1.1 429"), "{path}");
+        }
+        assert!(ask(&plain("GET", "/other")).starts_with("HTTP/1.1 200"));
+    });
+}

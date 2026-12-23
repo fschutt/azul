@@ -639,6 +639,12 @@ impl Site {
         self.rules.as_ref().map_or(&[], |rules| rules.always())
     }
 
+    /// The rules of the version, for its limits; `None` for a version that has none.
+    #[must_use]
+    pub fn rules(&self) -> Option<&Arc<Rules>> {
+        self.rules.as_ref()
+    }
+
     /// Whether `request_path` is one of `[routes] preview_only`: denied unless the visitor holds a preview link.
     #[must_use]
     pub fn preview_only(&self, request_path: &str) -> bool {
