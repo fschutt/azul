@@ -50,6 +50,7 @@ use super::{
 };
 use crate::{
     adopt::{lock_adoption, Adopter, Already},
+    app_database::Holds,
     catchup::{live_of, SIGNED_FILE},
     limits::Limits,
     plan::{Grant, Plan, MAX_GRANTS},
@@ -579,6 +580,10 @@ fn let_live(site: &Store, keys: &Keys, signed: &Signed, limits: &Limits, now: u6
     let live = site.current()?.and_then(|dir| Live::read(&dir).ok());
     if live.is_some_and(|live| live.version >= ticket.version) || site.floor()? >= ticket.version {
         return Ok(None);
+    }
+    match crate::app_database::holds_version(site, &dir)? {
+        Holds::Nothing => {}
+        holds @ Holds::NoAddress { .. } => return Err(failure(crate::app_database::NEEDS_ONE, holds.to_string())),
     }
     // Only once, before it goes live: this reads the package.
     if asks_of(site, signed).is_none_or(|asks| asks_digest(&asks) != yes.asks) {

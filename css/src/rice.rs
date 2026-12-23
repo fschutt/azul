@@ -1560,6 +1560,37 @@ fn with_process<R>(f: impl FnOnce(&mut Option<ProcessRice>) -> R) -> R {
     f(&mut guard)
 }
 
+/// The style files this process has loaded, each as its theme and version or, without a theme, as the name of its file: what a crash
+/// dump says of the look. It does not wait: the crash can be in the loader itself, which holds the lock then.
+#[must_use]
+pub fn loaded_file_names() -> Vec<String> {
+    use std::sync::TryLockError;
+    let process = match PROCESS.try_lock() {
+        Ok(process) => process,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return Vec::new(),
+    };
+    let Some((_, loaded)) = process.as_ref().and_then(|p| p.loaded.as_ref()) else {
+        return Vec::new();
+    };
+    names_of_applied(loaded.status.files.as_ref())
+}
+
+fn names_of_applied(files: &[RiceFileStatus]) -> Vec<String> {
+    let mut names = Vec::new();
+    for file in files.iter().filter(|f| f.state == RiceFileState::Applied) {
+        let name = if file.theme.as_str().is_empty() {
+            file.path.as_str().rsplit(['/', '\\']).next().unwrap_or_default().to_string()
+        } else {
+            format!("{} {}", file.theme.as_str(), file.version.as_str()).trim_end().to_string()
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// Initializes process-wide rice configuration without reading disk until requested
 /// by [`rice_for_theme`].
 pub fn install(env: RiceEnv, mode: RicingMode) {
@@ -1813,3 +1844,7 @@ impl SystemStyle {
         rice_status(Some(&ctx))
     }
 }
+
+#[cfg(test)]
+#[path = "rice_names_test.rs"]
+mod names_test;

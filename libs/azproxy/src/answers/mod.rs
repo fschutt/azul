@@ -51,6 +51,8 @@ const SEEN: usize = 16 * 1024;
 /// written every second, and nearly every answer is the same after it: without an end the background would ask more than the pages do.
 /// The second one is soon too, for a write is told before and after it, and the first asking may fall in between.
 static PAUSES: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(10), Duration::from_secs(60)];
+/// How often one answer is compared with the database where only the apps of the network write by the word of the owner.
+const PROOF_EVERY: Duration = Duration::from_secs(60);
 /// How soon an answer that got none is asked for in its turn again.
 const TURN_PAUSE: Duration = Duration::from_secs(60);
 /// A wait for an answer that is asked again right now.
@@ -168,8 +170,17 @@ pub enum Watched {
     InTurn,
     /// That too, and the database says when a table was written ([`crate::relay::watch`]): most writes are seen within half a minute.
     Told,
-    /// There are none: the owner says that only the apps of the network write.
-    Ours,
+}
+
+/// What the owner says about who writes to the database.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwnersWord {
+    #[default]
+    Nothing,
+    /// Only the apps of the network do. One answer a minute is compared with the database all the same.
+    OnlyOurs,
+    /// He said that, and an answer changed that none of them wrote. Somebody else is looked for again, as if he had said nothing.
+    Disproved,
 }
 
 impl Watched {
@@ -178,7 +189,6 @@ impl Watched {
         match self {
             Watched::NotYet => LONGEST,
             Watched::InTurn | Watched::Told => LONGEST_IN_TURN,
-            Watched::Ours => LONGEST_OURS,
         }
     }
 
@@ -186,7 +196,7 @@ impl Watched {
     fn is_in_turn(self) -> bool {
         match self {
             Watched::InTurn | Watched::Told => true,
-            Watched::NotYet | Watched::Ours => false,
+            Watched::NotYet => false,
         }
     }
 }
@@ -234,6 +244,9 @@ struct Inner {
     untold: Option<BTreeSet<String>>,
     /// Answers that changed by themselves: the tick of the one before, and when it was seen.
     doubts: Vec<(Key, u64, Instant)>,
+    word: OwnersWord,
+    /// When an answer was compared last because of [`OwnersWord::OnlyOurs`].
+    proved: Option<Instant>,
 }
 
 /// What the answers of a site did.
@@ -245,6 +258,7 @@ pub struct Counts {
     pub asked: u64,
     pub again: u64,
     pub same: u64,
+    pub word: OwnersWord,
 }
 
 impl Counts {
@@ -254,7 +268,11 @@ impl Counts {
         let of_100 = |part: u64, all: u64| part * 100 / all.max(1);
         let kept = (self.entries > 0).then(|| format!("{} answers kept for the pages ({} KB), {} of 100 questions answered from them; {} asked again, {} of 100 were the same", self.entries, self.bytes / 1024, of_100(self.given, self.asked), self.again, of_100(self.same, self.again)));
         let ahead = (ahead > 0).then(|| format!("{ahead} questions asked ahead for signed-in people, {} of 100 used", of_100(used, ahead)));
-        let words: Vec<String> = kept.into_iter().chain(ahead).collect();
+        let disproved = match self.word {
+            OwnersWord::Disproved => Some("only_our_writes is on, but somebody else wrote to the database: the answers are compared with it in turn again".to_string()),
+            OwnersWord::Nothing | OwnersWord::OnlyOurs => None,
+        };
+        let words: Vec<String> = disproved.into_iter().chain(kept).chain(ahead).collect();
         (!words.is_empty()).then(|| words.join("; "))
     }
 }
@@ -350,8 +368,16 @@ impl Answers {
         self.written.is_newer(&entry.tables, tick, entry.rows.as_ref())
     }
 
-    fn longest(&self, entry: &Entry) -> Duration {
-        if entry.is_odd { LONGEST } else { self.watched().longest() }
+    fn longest(&self, entry: &Entry, word: OwnersWord) -> Duration {
+        if entry.is_odd { LONGEST } else { self.oldest(word) }
+    }
+
+    /// How old an answer may be that does not change by itself.
+    fn oldest(&self, word: OwnersWord) -> Duration {
+        match word {
+            OwnersWord::OnlyOurs => LONGEST_OURS,
+            OwnersWord::Nothing | OwnersWord::Disproved => self.watched().longest(),
+        }
     }
 
     fn watched(&self) -> Watched {
@@ -360,7 +386,11 @@ impl Answers {
 
     #[must_use]
     pub fn is_only_ours(&self) -> bool {
-        self.watched() == Watched::Ours
+        self.lock().word == OwnersWord::OnlyOurs
+    }
+
+    pub fn set_word(&self, word: OwnersWord) {
+        self.lock().word = word;
     }
 
     pub fn set_watched(&self, watched: Watched) {
@@ -421,6 +451,9 @@ impl Answers {
                 }
             }
         }
+        if found && inner.word == OwnersWord::OnlyOurs {
+            inner.word = OwnersWord::Disproved;
+        }
         found
     }
 
@@ -430,14 +463,14 @@ impl Answers {
         let mut inner = self.lock();
         let mut until: Option<Instant> = None;
         loop {
-            let now = Instant::now();
+            let (now, word) = (Instant::now(), inner.word);
             let Some(entry) = inner.entries.get_mut(key) else { return Found::Missing };
             if until.is_none() {
                 (entry.asked, entry.rounds) = (entry.asked.saturating_add(1), 0);
             }
             let bad = if self.is_written(entry, entry.tick) {
                 Found::Written
-            } else if now.duration_since(entry.at) >= self.longest(entry) {
+            } else if now.duration_since(entry.at) >= self.longest(entry, word) {
                 Found::TooOld
             } else {
                 let said = entry.said.clone();
@@ -755,12 +788,16 @@ impl Answers {
         let now = Instant::now();
         let tick = self.written.now();
         let is_visited = self.is_visited();
-        let in_turn = self.watched().is_in_turn();
+        let word = inner.word;
+        let in_turn = match word {
+            OwnersWord::OnlyOurs => false,
+            OwnersWord::Nothing | OwnersWord::Disproved => self.watched().is_in_turn(),
+        };
         let mut old: Vec<(f64, Key)> = inner
             .entries
             .iter()
             .filter(|(_, entry)| {
-                let is_late = is_visited && now.duration_since(entry.at) > self.longest(entry) * 4 / 5;
+                let is_late = is_visited && now.duration_since(entry.at) > self.longest(entry, word) * 4 / 5;
                 let is_rested = entry.last_round.is_none_or(|at| now.duration_since(at) >= TURN_PAUSE);
                 if in_turn && is_late && is_rested && !entry.is_odd && entry.asking.is_none() && !self.is_written(entry, entry.tick) {
                     return true;
@@ -772,6 +809,14 @@ impl Answers {
             .collect();
         old.sort_by(|a, b| b.0.total_cmp(&a.0));
         old.truncate(most);
+        if word == OwnersWord::OnlyOurs && is_visited && inner.proved.is_none_or(|at| now.duration_since(at) >= PROOF_EVERY) {
+            let may_be_proof = |entry: &Entry| !entry.is_odd && !entry.tables.is_empty() && entry.asking.is_none() && now.duration_since(entry.at) >= PROOF_EVERY && !self.is_written(entry, entry.tick);
+            let next = inner.entries.iter().filter(|(_, entry)| may_be_proof(entry)).min_by_key(|(_, entry)| entry.at).map(|(key, _)| *key);
+            if let Some(key) = next.filter(|key| !old.iter().any(|(_, have)| have == key)) {
+                inner.proved = Some(now);
+                old.push((0.0, key));
+            }
+        }
         old.into_iter()
             .filter_map(|(_, key)| {
                 let entry = inner.entries.get_mut(&key)?;
@@ -824,7 +869,7 @@ impl Answers {
     pub fn counts(&self) -> Counts {
         let inner = self.lock();
         let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
-        Counts { entries: inner.entries.len(), bytes: inner.bytes, given: of(&self.given), asked: of(&self.asked), again: of(&self.again), same: of(&self.same) }
+        Counts { entries: inner.entries.len(), bytes: inner.bytes, given: of(&self.given), asked: of(&self.asked), again: of(&self.again), same: of(&self.same), word: inner.word }
     }
 }
 
