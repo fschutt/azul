@@ -783,14 +783,11 @@ mod owner {
     pub fn last_change(home: &Home, network: &str) -> Result<Change, Failure> {
         let (out, missed) = (leaving(home, network)?, undelivered(home, network));
         let stay: Vec<String> = members(home, network).into_iter().filter(|server| !out.contains(server)).collect();
-        let nobody_has_it = if missed.is_empty() {
-            // A list that every server took ends the notes, and one that a server missed names it as undelivered. So none was signed, and it matters when
-            // somebody is there to hear of it.
-            !out.is_empty() && (!stay.is_empty() || out.iter().any(|server| home.record(server).is_ok()))
-        } else {
-            stay.iter().all(|server| missed.contains(server))
-        };
-        Ok(if nobody_has_it { Change::HereOnly } else { Change::OnServers })
+        // It matters when somebody is there to hear of it.
+        let somebody = !stay.is_empty() || out.iter().any(|server| home.record(server).is_ok());
+        // A list that every server took ends the notes, and one that a server missed names it as undelivered: with notes and no such name none was signed.
+        let nobody_has_it = if missed.is_empty() { !out.is_empty() } else { stay.iter().all(|server| missed.contains(server)) };
+        Ok(if somebody && nobody_has_it { Change::HereOnly } else { Change::OnServers })
     }
 
     fn save_leaving(home: &Home, network: &str, mut names: Vec<String>) -> Result<(), Failure> {

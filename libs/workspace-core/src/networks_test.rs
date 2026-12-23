@@ -289,6 +289,13 @@ fn a_server_that_is_gone_leaves_the_networks_and_the_pages() {
     assert!(ws.remove_server(&ids[0]));
     assert_eq!(ws.network(&net).map(|n| n.members.clone()), Some(vec![ids[1].clone()]));
     assert_eq!(ws.page(&page).map(|p| p.vms.clone()), Some(vec![ids[1].clone()]));
+    // A change that waits is said while a server is there that it can be sent to.
+    let waits = Sent::NotYet(NotYet::Silent);
+    for (server, left) in [(&ids[2], waits), (&ids[1], Sent::NotKnown)] {
+        ws.note_sent(NetworkKind::Pages, "main", waits);
+        assert!(ws.remove_server(server));
+        assert_eq!(ws.network(&net).map(|n| n.sent), Some(left));
+    }
 }
 
 #[test]

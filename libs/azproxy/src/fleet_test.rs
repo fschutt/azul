@@ -303,4 +303,14 @@ fn a_removal_that_nobody_had_is_sent_again_to_the_server_that_left_too() {
     servers.silence("one", false);
     assert!(proxylist::publish_now(&servers, &home, "main").unwrap().list.members.is_empty());
     assert_eq!((servers.held("one"), proxylist::last_change(&home, "main").unwrap()), (Some((2, Vec::new())), proxylist::Change::OnServers));
+    // It is taken out while it is silent, and nobody else is there. Once this computer has no login for it, nobody is left to hear of it.
+    for undelivered in ["", "one\n"] {
+        proxylist::will_leave(&home, "main", &["one"]).unwrap();
+        std::fs::write(home.dir().join("lists/main.undelivered"), undelivered).unwrap();
+        assert_eq!(proxylist::last_change(&home, "main").unwrap(), proxylist::Change::HereOnly, "{undelivered:?}");
+        let login = home.dir().join("proxies/one");
+        std::fs::rename(&login, home.dir().join("one")).unwrap();
+        assert_eq!(proxylist::last_change(&home, "main").unwrap(), proxylist::Change::OnServers, "{undelivered:?}");
+        std::fs::rename(home.dir().join("one"), &login).unwrap();
+    }
 }
