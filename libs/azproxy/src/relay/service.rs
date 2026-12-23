@@ -589,7 +589,7 @@ fn rests(shared: &Shared, now: u64) -> Rests {
     let Some(answers) = relay.answers() else { return Rests::No };
     let hears = match shared.hub() {
         // While a server is silent, nobody here knows what it writes.
-        Some(hub) if hub.network_pages() == NetworkPages::Shared => hub.hears(&shared.app_name().unwrap_or_else(|| shared.kept.host())),
+        Some(hub) if hub.network_pages() == NetworkPages::Shared => hub.hears(&shared.app_name().unwrap_or_else(|| shared.kept.host().to_string())),
         // Whatever it missed is told by the count of the writes when the other one answers again.
         Some(_) | None => Hears::All,
     };

@@ -18,7 +18,7 @@ use azlin_sdt::network::{Network, MAX_MEMBERS};
 use crate::{
     args::Parsed,
     home::{proxy_failure, Home},
-    outcome::{self, Answer, Answers},
+    outcome::{Answer, Answers},
 };
 
 fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
@@ -199,7 +199,7 @@ pub fn members_of(home: &Home, name: &str) -> Result<Network, Failure> {
 }
 
 /// Does `action` for each of `servers`, one after the other. One that fails does not stop the others: its row says what
-/// came of it, and the caller prints the rows ([`outcome::say_troubles`], [`outcome::summary`]).
+/// came of it, and the caller prints the rows ([`crate::outcome::say_troubles`], [`crate::outcome::summary`]).
 pub fn for_each<T>(servers: &[String], out: &mut dyn Write, err: &mut dyn Write, action: &mut dyn FnMut(&str, &mut dyn Write, &mut dyn Write) -> Answer<T>) -> Answers<T> {
     Answers::ask(servers, |server| action(server, out, err))
 }

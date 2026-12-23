@@ -11,6 +11,7 @@ fn report() -> Report {
         seats: BTreeMap::from([("blog.example.org".to_string(), Seat { number: 3, server: "ab".repeat(16), said: Said::Alone })]),
         odd_seats: std::collections::BTreeSet::new(),
         cut: false,
+        tells: Tells::Counts,
         sites: vec![
             SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, need: Need::Files, writes: 6, secrets: vec![Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }], odd_secrets: Vec::new() },
             SiteLine { host: "www.example.org".to_string(), version: 1, ..SiteLine::default() },
