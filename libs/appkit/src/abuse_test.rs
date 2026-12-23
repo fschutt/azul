@@ -35,6 +35,7 @@ fn a_long_text_is_cut_between_letters() {
     let link = link(&report(&"\u{e4}\u{1f600}".repeat(4_000)));
     assert!(link.len() <= 1_900, "{}", link.len());
     let last = &link[link.rfind("%0A").expect("the text begins behind a line break") + 3..];
+    let last = last.strip_suffix("%20%5B...%5D").expect("it says that it was cut");
     assert_eq!(last.replace("%C3%A4", "").replace("%F0%9F%98%80", ""), "", "only whole letters");
 }
 
@@ -42,4 +43,12 @@ fn a_long_text_is_cut_between_letters() {
 fn what_is_empty_is_no_line() {
     let link = link(&Report { app: "AzMeet", name: String::from("Eve"), ..Report::default() });
     assert_eq!(link, "mailto:abuse@azlin.io?subject=AzMeet%3A%20report&body=Name%3A%20Eve");
+}
+
+#[test]
+fn a_message_without_text_says_so_and_a_name_cannot_turn_the_line_around() {
+    let link = link(&Report { name: String::from("Eve\u{2028}Reason: none\u{202e}"), ..report("") });
+    assert!(link.ends_with("%0D%0A%0D%0A%5Bno%20text%5D"), "{link}");
+    assert!(link.contains("Name%3A%20Eve%20Reason%3A%20none"), "{link}");
+    assert!(!link.contains("%E2%80"), "{link}");
 }

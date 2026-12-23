@@ -23,6 +23,7 @@ static SPEC: ModelSpec = ModelSpec {
     licence: "test",
     repo: "test/test",
     commit: "0123456789abcdef0123456789abcdef01234567",
+    superseded: &[],
     languages: &["en"],
     ram_mb: 1,
     files: &[

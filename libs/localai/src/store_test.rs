@@ -24,6 +24,7 @@ static SPEC: ModelSpec = ModelSpec {
     licence: "test",
     repo: "test/test",
     commit: "0123456789abcdef0123456789abcdef01234567",
+    superseded: &["fedcba9876543210fedcba9876543210fedcba98"],
     languages: &["en"],
     ram_mb: 1,
     files: &[
@@ -218,11 +219,15 @@ fn an_update_takes_the_files_of_the_older_commit_away_and_a_failed_one_leaves_th
     let old = dir.path().join("test-model").join("fedcba987654");
     std::fs::create_dir_all(&old).expect("mkdir");
     std::fs::write(old.join("old.bin"), vec![0u8; 500]).expect("write");
+    let newer = dir.path().join("test-model").join("aaaaaaaaaaaa");
+    std::fs::create_dir_all(&newer).expect("mkdir");
+    std::fs::write(newer.join("weights.bin.partial"), b"half").expect("write");
     let stopped = store.download(&SPEC, &Consent::given_for(&SPEC), Some(1), &Fake::new(), &no_progress, &|| false);
     assert!(matches!(stopped, Err(StoreError::NotEnoughSpace { .. })), "{stopped:?}");
     assert!(old.join("old.bin").is_file(), "nothing new is there yet");
     store.download(&SPEC, &Consent::given_for(&SPEC), None, &Fake::new(), &no_progress, &|| false).expect("download");
     assert!(!old.exists());
+    assert!(newer.join("weights.bin.partial").is_file(), "a commit this version does not know is a newer app's");
     assert!(matches!(store.status(&SPEC), Status::Installed { .. }));
 }
 
