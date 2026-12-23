@@ -1,0 +1,4 @@
+title = "@NAME@"
+baseURL = "https://@HOST@/"
+locale = "en"
+disableKinds = ["taxonomy", "term"]

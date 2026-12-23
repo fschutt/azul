@@ -1,0 +1,3 @@
+title = "@NAME@"
+base_url = "https://@HOST@"
+default_language = "en"

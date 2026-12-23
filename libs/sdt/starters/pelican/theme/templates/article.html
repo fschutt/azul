@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}{{ article.title }}{% endblock %}
+{% block main %}
+<h1>{{ article.title }}</h1>
+{{ article.content }}
+<p><a href="/">{{ SITENAME }}</a></p>
+{% endblock %}

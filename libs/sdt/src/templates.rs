@@ -276,10 +276,11 @@ pub fn list_line(template: &Template) -> String {
     format!("{:<10} {:<11} {}{more}", template.name, template.kind, template.about)
 }
 
-/// The title of a site made from the name of its folder: the name without a quote, a backslash or a control character.
+/// The title of a site made from the name of its folder: the name without a quote, a backslash, an angle bracket or a control character. It is
+/// written into settings files and into pages.
 #[must_use]
 pub fn title_of(dir_name: &str) -> String {
-    let title: String = dir_name.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').take(64).collect();
+    let title: String = dir_name.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '<' | '>')).take(64).collect();
     let title = title.trim().to_string();
     if title.is_empty() {
         "My site".to_string()

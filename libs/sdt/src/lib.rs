@@ -61,6 +61,7 @@ pub mod sitemeta_run;
 pub mod sitemeta_web;
 pub mod siteschema;
 pub mod source;
+pub mod starters;
 pub mod statements;
 pub mod suite;
 pub mod templates;
