@@ -62,7 +62,7 @@ pub(crate) extern "C" fn on_server_blur(
         }
         if let Some(address) = shown {
             let field = info.get_hit_node();
-            TextInput::set_text_in(&mut info, field, AzString::from(address.as_str()));
+            TextInput::set_text_in(info, field, AzString::from(address.as_str()));
         }
         return Update::RefreshDom;
     }
