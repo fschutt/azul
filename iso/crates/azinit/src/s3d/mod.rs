@@ -1502,7 +1502,17 @@ impl Node {
             }
             ("POST", "/raft/vote") => {
                 let req: openraft::raft::VoteRequest<u64> = rpc::decode(&body).map_err(bad)?;
-                self.speaks_for_itself(peer, "raft vote", req.vote.leader_id.voted_for())?;
+                let candidate = req.vote.leader_id.voted_for();
+                self.speaks_for_itself(peer, "raft vote", candidate)?;
+                let map = self.control.map().and_then(|map| map.current());
+                let map = map.as_ref().map(|current| &current.map);
+                let known = self.raft.knows_voters();
+                if candidate.is_some_and(|c| !placed::may_vote_for(map, known, c)) {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "this node knows no voters and gives a removed server no vote".into(),
+                    ));
+                }
                 // through the node: a node that lost its vote waits before it grants one (R37)
                 let r = self.raft.vote(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
@@ -2408,8 +2418,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the node's own certificate: its key, its request, the chain the token server orders
     tokio::spawn(tls_node::run(node.clone()));
 
-    // read once, and before the bootstrap marks the disks: a new node that restarts before a leader has sent it the voters counts as one that
-    // lost its log
+    // read before the bootstrap marks the disks
     let earlier = raft::earlier_group(&dirs, node.node_id);
     // membership: every node of the block is a voter; a node with an empty log forms a new
     // block only when every member answers without a log, else the running block's leader adds
@@ -2418,7 +2427,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // background work
     tokio::spawn(membership_loop(node.clone()));
-    tokio::spawn(roster_loop(node.clone(), roster, earlier));
+    tokio::spawn(roster_loop(node.clone(), roster, dirs.clone(), earlier));
     // own DNS zones, forget requests, the firewall's peers, init's network status
     tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
@@ -2824,6 +2833,12 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
             earlier = raft::earlier_group(&data_dirs, node.node_id);
         }
         match node.raft.is_initialized().await {
+            // a vote alone makes no member: a new node is one once a leader has sent it the voters. Marked before that, it would count
+            // as one that lost its log when it starts again, and refuse the leader that still has to send them
+            Ok(true) if !node.raft.knows_voters() => {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
             Ok(true) => {
                 raft::mark_group(&data_dirs, node.node_id);
                 return;
@@ -3112,8 +3127,18 @@ async fn membership_loop(node: Arc<Node>) {
 
 /// Which servers this node lets in and calls: looked up as soon as another copy of the rows or of the
 /// map was taken in, and once in a poll's time whatever happens, as when the Raft voters were changed.
-async fn roster_loop(node: Arc<Node>, mut roster: cluster::roster::Roster, earlier: raft::Earlier) {
+async fn roster_loop(
+    node: Arc<Node>,
+    mut roster: cluster::roster::Roster,
+    data_dirs: Vec<PathBuf>,
+    mut earlier: raft::Earlier,
+) {
     loop {
+        // a disk that could not be looked at is looked at again, as in bootstrap_loop. That one marks the disks only when the voters are
+        // known, so a mark that is found here is from an earlier run
+        if matches!(earlier, raft::Earlier::Unknown(_)) && !node.raft.knows_voters() {
+            earlier = raft::earlier_group(&data_dirs, node.node_id);
+        }
         let voters = node.raft.voters(&earlier);
         roster.refresh(&node.control, &voters, &node.net);
         // as long as the core has not said who votes, a removed server may be let in, or be missed: that is looked at again soon

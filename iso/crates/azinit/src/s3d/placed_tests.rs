@@ -481,6 +481,18 @@ fn a_removed_map_server_is_not_trusted_any_more() {
     );
 }
 
+/// A server without a log has nothing to hold against the old log of a removed one, whatever its disks say of an earlier group.
+#[test]
+fn a_node_that_knows_no_voters_gives_a_removed_server_no_vote() {
+    let mut m = map(3);
+    m.servers[0].state = ServerState::Removed;
+    assert!(!may_vote_for(Some(&m), false, 1), "it was removed");
+    assert!(may_vote_for(Some(&m), true, 1), "its log decides");
+    assert!(may_vote_for(Some(&m), false, 2), "a member");
+    assert!(may_vote_for(Some(&m), false, 9), "the rows speak for it");
+    assert!(may_vote_for(None, false, 1), "a block store has no map");
+}
+
 /// The map gives a server disks after its placed storage opened (the free bays filled, a
 /// replacement): they are opened then, matched to the local data disks by their tag, so they
 /// take shards. Before, the store opened its disks once and a new disk stayed out until a

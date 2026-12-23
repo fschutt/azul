@@ -1020,6 +1020,14 @@ impl RaftNode {
         }
     }
 
+    /// Whether this node's core knows who votes, whatever its disks said at the start.
+    pub fn knows_voters(&self) -> bool {
+        match self.voters(&Earlier::Never) {
+            Voters::Are(_) => true,
+            Voters::Newcomer | Voters::NotSaid | Voters::NoCore => false,
+        }
+    }
+
     /// Whether a core runs here: a node whose start failed has none until it starts again.
     pub fn has_core(&self) -> bool {
         self.handle().is_some()

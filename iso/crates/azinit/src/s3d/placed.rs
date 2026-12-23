@@ -195,6 +195,13 @@ pub fn map_removed(map: &ClusterMap, node: u64) -> bool {
     }
 }
 
+/// Whether a node that knows its voters or not may vote for `candidate`. One that knows none has no log to hold against the
+/// candidate's: it would make a server that was removed the leader, and take over what the group decided before the removal. A
+/// removed leader that sends a new server the log needs no vote of it.
+pub fn may_vote_for(map: Option<&ClusterMap>, knows_voters: bool, candidate: u64) -> bool {
+    knows_voters || !map.is_some_and(|map| map_removed(map, candidate))
+}
+
 /// The signing keys of the map's servers, by server: the map is signed with the operator's map key, so
 /// it vouches for them as the node rows do. One whose key does not parse is left out.
 pub fn map_keys(map: &ClusterMap) -> Vec<(u64, [u8; 32])> {

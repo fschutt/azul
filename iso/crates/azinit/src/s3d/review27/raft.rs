@@ -178,6 +178,7 @@ async fn a_node_that_lost_its_log_is_no_newcomer() {
     let disks = [disk.path().to_path_buf()];
     let node = start(1, log.path()).await;
     let new = node.voters(&earlier_group(&disks, 1));
+    assert!(!node.knows_voters());
     mark_group(&disks, 1);
     let lost = node.voters(&earlier_group(&disks, 1));
     let alone = BTreeMap::from([(1, BasicNode::default())]);
@@ -189,6 +190,7 @@ async fn a_node_that_lost_its_log_is_no_newcomer() {
         .unwrap()
         .unwrap();
     let are = node.voters(&earlier_group(&disks, 1));
+    assert!(node.knows_voters());
     node.shutdown().await;
     assert_eq!(new, Voters::Newcomer);
     assert_eq!(lost, Voters::NotSaid);

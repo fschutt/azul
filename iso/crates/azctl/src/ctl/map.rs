@@ -633,7 +633,7 @@ fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
             (None, ServerState::Member) => out.push(format!("server {} ({}) joins", s.name, s.id)),
             (Some(ServerState::Member), ServerState::Removed) => {
                 let then = if still_votes(old, new, s.id) {
-                    "if it still runs, leave it on until the Raft voters are changed, the servers that stay are no majority without it"
+                    "if it still runs and was not replaced, leave it on until the Raft voters are changed, the servers that stay are no majority without it"
                 } else {
                     "the others let it in no more"
                 };
