@@ -8,7 +8,7 @@
 //! The first rule that matches in each list wins. The name of a file that is not there (`/app.js`) gets no page of such a rewrite: it is a 404.
 
 use azlin_sdt::{
-    hashed::is_hashed,
+    hashed::{is_page, keep, may_hold_hash},
     pattern::{expand, Captures, Pattern},
     sitemeta::{CacheRule, Hashed, SiteMeta},
     sitemeta_run::LimitRule,
@@ -114,12 +114,21 @@ pub struct Rules {
     redirects: Vec<Redirecting>,
     rewrites: Vec<Rewriting>,
     headers: Vec<(Pattern, Vec<(String, String)>)>,
-    caches: Vec<(Pattern, String)>,
+    caches: Vec<(Pattern, Policy)>,
     limits: Vec<Limit>,
     hashed: Option<Hashed>,
     always: Vec<(String, String)>,
     /// The page of a denied path, without its leading `/`.
     pub error_403: Option<String>,
+}
+
+/// What a cache rule of the site says of the files it hits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Policy {
+    /// The value of `Cache-Control`, for whatever is answered there.
+    Always(String),
+    /// The same for `immutable`: only for a file that is asked for by its own name and is no page.
+    OwnName(String),
 }
 
 fn clean_value(value: &str) -> bool {
@@ -214,7 +223,7 @@ impl Rules {
                 .iter()
                 .filter_map(|rule| Some((Pattern::parse(&rule.pattern).ok()?, rule.set.iter().filter(|(name, value)| clean_value(name) && clean_value(value)).cloned().collect())))
                 .collect(),
-            caches: meta.caches.iter().filter_map(|rule| Some((Pattern::parse(&rule.pattern).ok()?, render_cache(rule)))).collect(),
+            caches: meta.caches.iter().filter_map(|rule| Some((Pattern::parse(&rule.pattern).ok()?, if rule.immutable { Policy::OwnName(render_cache(rule)) } else { Policy::Always(render_cache(rule)) }))).collect(),
             limits: limits(&meta.limits),
             hashed: Some(meta.optimize.hashed_names.clone()),
             always,
@@ -321,11 +330,19 @@ impl Rules {
     /// header rules that match, in order, a later one replacing an earlier one of the same name; then the headers of the
     /// version. A header rule that names `Cache-Control` replaces the cache rule.
     ///
+    /// `immutable` is for a file that is asked for by its own name. A page is never sent with it, and neither is what a rewrite puts in the place
+    /// of a missing file: the page of an app at the address of a script would stay there for a year. Only a header rule can say so.
+    ///
     /// The framework and the runtime have their hash in their address: they are kept for good, whatever the site says about its own files. The
     /// Content-Security-Policy of the site is one for its pages; on the script of a worker it would be the policy of the worker, and forbid WebAssembly.
     #[must_use]
     pub fn dress(&self, request_path: &str, file: &str) -> Dress {
-        let mut cache_control = self.caches.iter().find(|(pattern, _)| pattern.matches(request_path).is_some()).map(|(_, text)| text.clone());
+        let own_name = request_path.strip_prefix('/') == Some(file) && !is_page(file);
+        let mut cache_control = self.caches.iter().find(|(pattern, _)| pattern.matches(request_path).is_some()).map(|(_, policy)| match policy {
+            Policy::Always(text) => text.clone(),
+            Policy::OwnName(text) if own_name => text.clone(),
+            Policy::OwnName(_) => REVALIDATE.to_string(),
+        });
         let mut extra: Vec<(String, String)> = Vec::new();
         let own = crate::webclient::is_file(request_path);
         for (pattern, set) in &self.headers {
@@ -335,7 +352,7 @@ impl Rules {
             for (name, value) in set {
                 if name.eq_ignore_ascii_case("cache-control") {
                     cache_control = Some(value.clone());
-                } else if own && name.to_ascii_lowercase().starts_with("content-security-policy") {
+                } else if own_name && own && name.to_ascii_lowercase().starts_with("content-security-policy") {
                     continue;
                 } else if let Some(at) = extra.iter().position(|(known, _)| known.eq_ignore_ascii_case(name)) {
                     extra[at] = (name.clone(), value.clone());
@@ -349,11 +366,17 @@ impl Rules {
                 extra.push((name.clone(), value.clone()));
             }
         }
-        if own || is_framework(request_path) {
+        if own_name && (own || is_framework(request_path)) {
             return Dress { cache_control: IMMUTABLE.to_string(), extra };
         }
-        let cache_control = cache_control.unwrap_or_else(|| if self.hashed.as_ref().is_some_and(|rule| is_hashed(&format!("/{file}"), rule)) { IMMUTABLE.to_string() } else { REVALIDATE.to_string() });
+        let cache_control = cache_control.unwrap_or_else(|| if own_name && self.hashed.as_ref().is_some_and(|rule| keep(&format!("/{file}"), rule).for_a_year()) { IMMUTABLE.to_string() } else { REVALIDATE.to_string() });
         Dress { cache_control, extra }
+    }
+
+    /// Whether the name at `path` may hold a hash, by the list of the site or by its look ([`may_hold_hash`]).
+    #[must_use]
+    pub fn names_content(&self, path: &str) -> bool {
+        may_hold_hash(path, self.hashed.as_ref().unwrap_or(&Hashed::Detect))
     }
 
     /// The headers that every answer of the version carries, also an answer that is no file (a redirect, a missing page).
