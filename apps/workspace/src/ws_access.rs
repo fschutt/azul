@@ -16,7 +16,7 @@ use azworkspace_core::{
         model::{Place, Ref, Seen},
         plan::{is_nobodys, places, plan_change, plan_hours, plan_lost, plan_removal, strangers, wanted, Choice, Looks, Plan, Sites},
         seam::{AccessSystems, Off},
-        work::{Came, Removal, Start, StartWhat},
+        work::{Came, DayStep, Removal, Start, StartWhat},
     },
     admin_model::Workspace,
     checks::Level,
@@ -690,11 +690,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 return;
             }
             let places = all_places(ws);
-            match ws.workspace.jumped(&ws.access_ui.looks, &places, today) {
-                0 => follow_the_day(ws, &places, today, now, out),
-                people => {
+            match ws.workspace.day_step(&ws.access_ui.looks, &places, today) {
+                DayStep::Follow => follow_the_day(ws, &places, today, now, out),
+                DayStep::Ask { before, people } => {
                     // the open steps were decided before: they go on
-                    ws.access_ui.jump = Some(Jump { before: ws.workspace.access.day, today, people });
+                    ws.access_ui.jump = Some(Jump { before, today, people });
                     start(ws, out);
                 }
             }

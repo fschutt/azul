@@ -26,13 +26,31 @@ use crate::{ws_look, Manager};
 /// How long the work waits for the person. The dialog of the system closes by itself before that.
 const PATIENCE: Duration = Duration::from_secs(120);
 
+/// The question the window has open, or had last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Question {
+    /// None, or its answer was used.
+    #[default]
+    None,
+    /// The dialog is open, and work waits for it.
+    Open,
+    Answered(Result<(), CheckError>),
+}
+
+/// Whether the system has a way to ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    /// It was not asked yet.
+    #[default]
+    NotKnown,
+    Yes,
+    No,
+}
+
 #[derive(Debug, Default)]
 struct Slot {
-    /// The window has opened the dialog for work that waits.
-    asked: bool,
-    answer: Option<Result<(), CheckError>>,
-    /// The system said that it has no way to ask.
-    cannot: bool,
+    question: Question,
+    way: Way,
 }
 
 /// The dialog of the system.
@@ -48,28 +66,28 @@ fn meaning(result: BiometricResult) -> Result<(), CheckError> {
         BiometricResult::Authenticated | BiometricResult::FellBackToPasscode => Ok(()),
         BiometricResult::Unavailable | BiometricResult::NotEnrolled => Err(CheckError::Unavailable),
         BiometricResult::Cancelled => Err(CheckError::Cancelled),
-        _ => Err(CheckError::Denied),
+        BiometricResult::Failed | BiometricResult::LockedOut | BiometricResult::Error => Err(CheckError::Denied),
     }
 }
 
 impl SystemCheck {
     /// The button was pressed: an answer to an older question no longer counts.
     pub(crate) fn begin(&self) {
-        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.asked = true;
-        slot.answer = None;
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner).question = Question::Open;
     }
 
     /// The system answered. Without a question of this window the answer is nobody's.
     pub(crate) fn answered(&self, result: BiometricResult) {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if !slot.asked {
+        if slot.question != Question::Open {
             return;
         }
         let answer = meaning(result);
-        slot.asked = false;
-        slot.cannot = answer == Err(CheckError::Unavailable);
-        slot.answer = Some(answer);
+        slot.way = match answer {
+            Ok(()) | Err(CheckError::Denied | CheckError::Cancelled) => Way::Yes,
+            Err(CheckError::Unavailable) => Way::No,
+        };
+        slot.question = Question::Answered(answer);
         drop(slot);
         self.said.notify_all();
     }
@@ -79,13 +97,17 @@ impl SystemCheck {
         let end = Instant::now() + patience;
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(answer) = slot.answer.take() {
-                return answer;
-            }
             let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() || !slot.asked {
-                slot.asked = false;
-                return Err(CheckError::Cancelled);
+            match slot.question {
+                Question::Answered(answer) => {
+                    slot.question = Question::None;
+                    return answer;
+                }
+                Question::Open if !left.is_zero() => {}
+                Question::Open | Question::None => {
+                    slot.question = Question::None;
+                    return Err(CheckError::Cancelled);
+                }
             }
             slot = self.said.wait_timeout(slot, left).unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -98,7 +120,7 @@ impl UserCheck for SystemCheck {
     }
 
     fn can_ask(&self) -> bool {
-        !self.slot.lock().unwrap_or_else(PoisonError::into_inner).cannot
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner).way != Way::No
     }
 }
 

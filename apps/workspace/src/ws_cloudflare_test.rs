@@ -193,7 +193,7 @@ fn a_zone_that_is_not_active_yet_is_a_calm_line_and_not_a_green_one() {
         account_id: String::new(),
         account_name: "Acme".to_string(),
     };
-    assert!(matches!(checked(Ok(pending)), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
+    assert!(matches!(checked(Ok(Works::Cloudflare(pending))), Cf::Problem(words) if words.key == "azworkspace-cf-zone-pending"));
 }
 
 /// The window with a domain whose names are kept at the company `name`, with the lines of the mail server to add.
@@ -272,7 +272,7 @@ fn the_lines_of_a_domain_at_gandi_are_written_with_the_key_of_gandi() {
     assert!(matches!(&ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Problem(words) if words.get("provider") == Some("Gandi")), "the wrong key");
     ws.drafts.cf_token = GANDI_KEY.to_string();
     press(&mut ws, Act::CfCheck(CASE_NO_TEMPLATE.to_string()));
-    assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Ready { zone: CASE_NO_TEMPLATE.to_string(), account: String::new() });
+    assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::ReadyAt { company: ProviderId::Gandi });
     press(&mut ws, Act::CfWrite { domain: CASE_NO_TEMPLATE.to_string(), replace: false });
     let Cf::Done(first) = ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf.clone() else {
         panic!("the lines should be written, not {:?}", ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf);

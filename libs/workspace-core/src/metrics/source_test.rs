@@ -11,7 +11,7 @@ use super::{
     source_domains::{days_until, role_code, samples_of, DomainsSource, Expiry, NoExpiry, RdapExpiry},
     source_drive::{self, DriveSource},
     source_mail::{self, MailSource},
-    source_other::{page_readings, runner_readings, NoPages, NoRunners, NoStorage, PageReading, PagesApi, PagesSource, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WorkspaceSource},
+    source_other::{page_readings, runner_readings, NoPages, NoRunners, NoStorage, PageReading, PagesApi, PagesSource, Reach, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WorkspaceSource},
     source_server::{self, Sampler, ServerSource},
     testkit::{ok, target, FakeSsh, Ports, NOW},
 };
@@ -335,7 +335,7 @@ struct SomeRunners;
 
 impl RunnersApi for SomeRunners {
     fn read(&self) -> Outcome<Vec<RunnerReading>> {
-        Ok(vec![RunnerReading { name: "r1".to_string(), online: Some(true), queue: 3, job_seconds: Some(61.0), failed_day: 2 }])
+        Ok(vec![RunnerReading { name: "r1".to_string(), reach: Reach::Answers, queue: 3, job_seconds: Some(61.0), failed_day: 2 }])
     }
 }
 
@@ -549,14 +549,14 @@ fn the_numbers_of_the_runners_come_from_the_machines_and_the_runs() {
         run(now - 600, vec![job("box", RunState::Failed, 80), job("box", RunState::Unchanged, 0), job("gone", RunState::Failed, 3)]),
         run(now - 90_000, vec![job("box", RunState::Failed, 90)]),
     ];
-    let one = |name: &str, online: Option<bool>, queue: u64, job_seconds: Option<f64>, failed_day: u64| RunnerReading { name: name.to_string(), online, queue, job_seconds, failed_day };
-    assert_eq!(runner_readings(&machines, &runs, "desk", now), [one("box", Some(true), 1, Some(80.0), 1), one("lap", Some(false), 0, None, 0), one("far", None, 0, None, 0), one("desk", Some(true), 0, Some(7.0), 1)]);
+    let one = |name: &str, reach: Reach, queue: u64, job_seconds: Option<f64>, failed_day: u64| RunnerReading { name: name.to_string(), reach, queue, job_seconds, failed_day };
+    assert_eq!(runner_readings(&machines, &runs, "desk", now), [one("box", Reach::Answers, 1, Some(80.0), 1), one("lap", Reach::Silent, 0, None, 0), one("far", Reach::NotAsked, 0, None, 0), one("desk", Reach::Answers, 0, Some(7.0), 1)]);
     assert!(runner_readings(&[], &[], "desk", now).is_empty(), "a computer that never ran a job is no runner");
     let ctx = Context::at(now);
     struct Unasked;
     impl RunnersApi for Unasked {
         fn read(&self) -> Outcome<Vec<RunnerReading>> {
-            Ok(vec![RunnerReading { name: "far".to_string(), online: None, queue: 0, job_seconds: None, failed_day: 0 }])
+            Ok(vec![RunnerReading { name: "far".to_string(), reach: Reach::NotAsked, queue: 0, job_seconds: None, failed_day: 0 }])
         }
     }
     assert!(value(&RunnersSource(Arc::new(Unasked)).collect(&ctx).samples, "runner.offline", None).is_none(), "nobody asked it: not offline");

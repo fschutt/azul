@@ -714,10 +714,10 @@ fn a_day_far_ahead_is_a_question_when_somebody_would_lose_access_and_none_when_n
     ws.access.bindings.push(crate::access::model::Binding { place: place.clone(), group: release });
     let places = [place];
     ws.access.day = end - 1;
-    assert_eq!(ws.jumped(&Looks::new(), &places, end), 0, "the next day is no jump");
-    assert_eq!(ws.jumped(&Looks::new(), &places, end - 1 + DAYS_UNASKED), 0, "a month away is none either");
-    assert!(ws.jumped(&Looks::new(), &places, end + DAYS_UNASKED) > 0, "emil at least would lose the site");
-    assert_eq!(ws.jumped(&Looks::new(), &[], end + DAYS_UNASKED), 0, "nobody loses anything");
+    assert_eq!(ws.day_step(&Looks::new(), &places, end), DayStep::Follow, "the next day is no jump");
+    assert_eq!(ws.day_step(&Looks::new(), &places, end - 1 + DAYS_UNASKED), DayStep::Follow, "a month away is none either");
+    assert!(matches!(ws.day_step(&Looks::new(), &places, end + DAYS_UNASKED), DayStep::Ask { before, .. } if before == end - 1), "emil at least would lose the site");
+    assert_eq!(ws.day_step(&Looks::new(), &[], end + DAYS_UNASKED), DayStep::Follow, "nobody loses anything");
     ws.access.day = 0;
-    assert_eq!(ws.jumped(&Looks::new(), &places, end + DAYS_UNASKED), 0, "the first comparison ever");
+    assert_eq!(ws.day_step(&Looks::new(), &places, end + DAYS_UNASKED), DayStep::Follow, "the first comparison ever");
 }

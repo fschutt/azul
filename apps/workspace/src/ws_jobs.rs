@@ -21,7 +21,7 @@ use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
-    cloudflare::{Endpoints, Zone},
+    cloudflare::Endpoints,
     dns_path::{self, Applied, PathInput},
     dns_records::{self, Expected, MailSpec, State},
     dns_writer::{Wanted, WriteReport},
@@ -277,7 +277,7 @@ pub(crate) enum WsResult {
     /// One look at a name that was bought.
     Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
     /// What the check of the key at Cloudflare found.
-    CfChecked { domain: String, result: Result<Zone, Words> },
+    CfChecked { domain: String, result: Result<crate::ws_cloudflare::Works, Words> },
     /// What was written at Cloudflare.
     CfWritten { domain: String, result: Result<WriteReport, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },

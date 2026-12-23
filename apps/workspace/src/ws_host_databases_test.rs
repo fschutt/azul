@@ -16,7 +16,7 @@ use crate::{
     has_id,
     ws::{Field, Services},
     ws_actions::{self, Act},
-    ws_databases::DatabaseField,
+    ws_databases::{DatabaseField, LogOf, LogSince},
     ws_guide::Step,
     ws_nav::Section,
 };
@@ -419,11 +419,11 @@ fn the_audit_log_is_filtered_by_word_result_and_time_the_newest_first() {
     let seen = |ws: &Ws| ws.databases_ui.audit_shown(host, now).iter().map(|entry| entry.seq).collect::<Vec<_>>();
     let mut out = Vec::new();
     assert_eq!(seen(&m.ws), [3, 2, 1]);
-    reduce(&mut m.ws, DatabasesAct::AuditSince(Some(86_400)), &mut out);
+    reduce(&mut m.ws, DatabasesAct::AuditSince(LogSince::Day), &mut out);
     assert_eq!(seen(&m.ws), [3, 2]);
-    reduce(&mut m.ws, DatabasesAct::AuditResult(Some(false)), &mut out);
+    reduce(&mut m.ws, DatabasesAct::AuditResult(LogOf::Stopped), &mut out);
     assert_eq!(seen(&m.ws), [2]);
-    reduce(&mut m.ws, DatabasesAct::AuditResult(None), &mut out);
+    reduce(&mut m.ws, DatabasesAct::AuditResult(LogOf::All), &mut out);
     m.ws.keep_draft(&Field::Databases(DatabaseField::AuditFilter), "APPROVED");
     assert_eq!(seen(&m.ws), [2]);
     let audit = DatabaseSheet::Audit { id, host: host.to_string() };
