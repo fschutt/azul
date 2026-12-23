@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{digest, hex, peer::Failed, record::Reply, unhex, Digest, Id};
+use crate::{digest, fault::Fault, hex, peer::Failed, record::Reply, unhex, Digest, Id};
 
 /// The bytes of a piece.
 pub const PIECE: usize = 1024 * 1024;
@@ -188,6 +188,10 @@ impl Getting {
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        // A link that lies there would be followed.
+        if fs::symlink_metadata(&part).is_ok_and(|about| !about.is_file()) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "something that is no file lies in its place"));
+        }
         let mut file = options.open(&part)?;
         // What is there from before counts when it is right.
         let mut pieces = Vec::with_capacity(sheet.pieces.len());
@@ -492,13 +496,15 @@ pub struct Source {
     has: Has,
     asked: Asked,
     failures: u32,
+    /// Why the last question failed. When its link is broken by that, every other one on it fails too, and this is the reason to say.
+    why: Option<NoSource>,
 }
 
 impl Source {
     #[must_use]
     pub fn new(getting: Arc<Getting>) -> Source {
         let id = getting.sheet.id();
-        Source { getting, id, has: Has::NotKnown, asked: Asked::Nothing, failures: 0 }
+        Source { getting, id, has: Has::NotKnown, asked: Asked::Nothing, failures: 0, why: None }
     }
 
     /// What next, after `came`?
@@ -557,9 +563,16 @@ impl Source {
             }
         };
         if let Some(why) = failure {
+            if matches!(why, NoSource::Failed(Failed::NoAnswer(Fault::Broken))) {
+                return Ok(Step::Leave(self.why.take().unwrap_or(why)));
+            }
             self.failures += 1;
             self.has = Has::NotKnown;
-            return Ok(if self.failures >= MOST_FAILURES { Step::Leave(why) } else { Step::Wait(REST) });
+            if self.failures >= MOST_FAILURES {
+                return Ok(Step::Leave(why));
+            }
+            self.why = Some(why);
+            return Ok(Step::Wait(REST));
         }
         if self.getting.is_whole() {
             return Ok(Step::Whole);

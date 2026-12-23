@@ -7,7 +7,7 @@ use azul_crypto::sig::{SigningKeys, VerifyKeys};
 
 use crate::{
     help::{id, keys, list, server, signed},
-    list::{judge, tell, Known, List, News, Refused, Removed, Signed, Stand, TakenOut, Told},
+    list::{judge, tell, Known, List, News, Removed, Signed, Stand, TakenOut, Told},
     Digest, Id,
 };
 
@@ -143,6 +143,10 @@ impl World<'_> {
                 let before = self.held[to].clone();
                 match judge(Some(&before), &text, "main", &self.signings.owner) {
                     Ok(taken) if taken.news == News::Same => assert_eq!(taken.held, before),
+                    Ok(taken) if matches!(taken.news, News::Conflict { .. }) => {
+                        assert_eq!(taken.held, before);
+                        self.conflicts += 1;
+                    }
                     Ok(taken) => {
                         let newest = taken.held.newest();
                         assert_eq!(taken.news == News::Removal, newest == before.newest());
@@ -155,7 +159,6 @@ impl World<'_> {
                         self.lost += usize::from(taken.news == News::LostChange);
                         self.held[to] = taken.held;
                     }
-                    Err(Refused::Conflict { .. }) => self.conflicts += 1,
                     Err(_) => {}
                 }
             }

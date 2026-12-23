@@ -41,6 +41,7 @@ fn no_change_is_lost_when_many_change_the_list_at_once() {
     let folder = Folder::new("many");
     let (public, secret) = keys();
     let path = folder.path().join("servers");
+    Kept::new(&path, "main", public.clone()).found(&secret, NOW, &mut OsRng, nothing).unwrap();
     std::thread::scope(|threads| {
         for thread in 0..4u8 {
             let (path, public, secret) = (&path, public.clone(), &secret);
@@ -55,7 +56,7 @@ fn no_change_is_lost_when_many_change_the_list_at_once() {
         }
     });
     let last = Kept::new(&path, "main", public).read().unwrap().unwrap();
-    assert_eq!((last.list().serial, last.list().servers.len(), last.list().before.len()), (20, 20, MOST_BEFORE));
+    assert_eq!((last.list().serial, last.list().servers.len(), last.list().before.len()), (21, 20, MOST_BEFORE));
 }
 
 #[test]
@@ -73,7 +74,7 @@ fn an_offered_list_is_kept_only_when_it_is_newer() {
     }
     assert_eq!(kept.offer(&one.text()).unwrap_err(), Refused::Older { serial: 1, held: 2 });
     let other = signed(list(2, &[server("a", id(1))]), &secret);
-    assert_eq!(kept.offer(other.text()).unwrap_err(), Refused::Conflict { serial: 2 });
+    assert_eq!(kept.offer(other.text()).unwrap().taken.news, News::Conflict { serial: 2 });
     assert_eq!(kept.read().unwrap(), Some(two));
 }
 
@@ -83,9 +84,9 @@ fn a_running_service_sees_the_change_of_a_command_at_the_next_question() {
     let folder = Folder::new("command");
     let (public, secret) = keys();
     let path = folder.path().join("servers");
-    let (service, command) = (Kept::new(&path, "main", public.clone()), Kept::new(&path, "main", public));
+    let (service, command) = (Arc::new(Kept::new(&path, "main", public.clone())), Kept::new(&path, "main", public));
     assert!(matches!(service.held(), Held::NoFile));
-    command.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap();
+    command.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap();
     let first = service.held();
     assert_eq!(first.member(&id(1)), Member::Yes);
     assert!(Arc::ptr_eq(first.known().unwrap(), service.held().known().unwrap()), "an unchanged file is not read again");
@@ -142,7 +143,7 @@ fn a_removal_counts_at_once_also_when_it_cannot_be_stored() {
     fs::create_dir(&others).unwrap();
     rights(&others, 0o700);
     let owner = Kept::new(&others.join("servers"), "main", public.clone());
-    let one = owner.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap().known;
+    let one = owner.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap().known;
     kept.offer(&one.text()).unwrap();
     let two = owner.change(&secret, NOW, &mut OsRng, take_out("a")).unwrap().known;
     rights(folder.path(), 0o500);
@@ -174,7 +175,7 @@ fn a_backup_of_the_file_brings_nobody_back() {
     let (public, secret) = keys();
     let path = folder.path().join("servers");
     let kept = Kept::new(&path, "main", public);
-    kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap();
+    kept.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2))])).unwrap();
     let backup = fs::read(&path).unwrap();
     let two = kept.change(&secret, NOW, &mut OsRng, take_out("a")).unwrap().known;
     fs::write(&path, &backup).unwrap();
@@ -194,13 +195,65 @@ fn a_backup_of_the_file_brings_nobody_back() {
     assert_eq!([1, 2, 3].map(|number| kept.held().member(&id(number))), [Member::No, Member::Yes, Member::Yes]);
 }
 
+/// An old network of the same owner and name has higher numbers.
+#[test]
+fn a_network_that_is_founded_again_knows_nothing_of_the_one_before() {
+    let folder = Folder::new("again");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let (service, owner) = (Kept::new(&path, "main", public.clone()), Kept::new(&path, "main", public));
+    owner.found(&secret, NOW, &mut OsRng, put(&[server("thief", id(6)), server("b", id(2))])).unwrap();
+    let old = owner.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap().known;
+    assert_eq!(service.held().member(&id(6)), Member::Yes);
+    fs::remove_file(&path).unwrap();
+    assert!(matches!(service.held(), Held::NoFile));
+    let new = owner.found(&secret, NOW, &mut OsRng, put(&[server("b", id(2))])).unwrap().known;
+    assert_ne!(new.list().origin, old.list().origin);
+    assert!(matches!(service.held(), Held::List(known) if *known == *new), "a service that runs goes with it");
+    assert_eq!(service.offer(&old.text()).unwrap_err(), Refused::OtherOrigin);
+    assert_eq!([service.held().member(&id(6)), service.held().member(&id(2))], [Member::No, Member::Yes]);
+    // Another file with other servers, and nobody said that the network is gone: the service stays with its own.
+    fs::write(&path, old.text()).unwrap();
+    assert!(matches!(service.held(), Held::Before(known, why) if *known == *new && matches!(*why, Trouble::Refused(Refused::OtherOrigin))));
+}
+
+/// A command of the owner signs number 3 while the service knows of another number 3 that it could not store.
+#[cfg(unix)]
+#[test]
+fn a_file_with_another_list_of_the_same_number_is_said_and_not_written_over() {
+    let folder = Folder::new("beside");
+    let (public, secret) = keys();
+    let path = folder.path().join("servers");
+    let (service, command) = (Kept::new(&path, "main", public.clone()), Kept::new(&path, "main", public));
+    let one = command.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1)), server("b", id(2)), server("c", id(3))])).unwrap().known;
+    assert_eq!(service.held().member(&id(1)), Member::Yes);
+    let mut wanted = one.list().clone();
+    drop(wanted.take_out("a"));
+    let other = signed(List::follow(Some(&one), wanted, NOW).unwrap(), &secret);
+    rights(folder.path(), 0o500);
+    if File::create(folder.path().join("probe")).is_ok() {
+        rights(folder.path(), 0o700);
+        return; // root writes everywhere
+    }
+    drop(service.offer(other.text()).unwrap());
+    rights(folder.path(), 0o700);
+    let two = command.change(&secret, NOW, &mut OsRng, take_out("b")).unwrap().known;
+    assert!(matches!(service.held(), Held::NotStored(..)));
+    assert_eq!([1, 2, 3].map(|number| service.held().member(&id(number))), [Member::No, Member::No, Member::Yes], "both removals count");
+    drop(service.question());
+    assert_eq!(command.read().unwrap().as_ref(), Some(&*two), "the change of the command is still there");
+    let three = service.change(&secret, NOW, &mut OsRng, nothing).unwrap().known;
+    assert_eq!((three.list().serial, three.list().servers.len(), three.list().removed.len()), (3, 1, 2));
+    assert_eq!(command.read().unwrap().as_ref(), Some(&*three));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_others_can_open_or_write_to_is_said_and_not_used() {
     let folder = Folder::new("folder");
     let (public, secret) = keys();
     let kept = Kept::new(&folder.path().join("servers"), "main", public);
-    let one = kept.change(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap().known;
+    let one = kept.found(&secret, NOW, &mut OsRng, put(&[server("a", id(1))])).unwrap().known;
     for mode in [0o770, 0o777, 0o704, 0o720] {
         rights(folder.path(), mode);
         assert!(matches!(kept.change(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::Trouble(Trouble::OpenFolder(_)))), "{mode:o}");
@@ -240,12 +293,14 @@ fn a_change_that_is_stopped_or_not_by_the_owner_leaves_the_list() {
     let folder = Folder::new("stopped");
     let (public, secret) = keys();
     let kept = Kept::new(&folder.path().join("servers"), "main", public);
-    let first = kept.change(&secret, NOW, &mut OsRng, |list| {
+    assert!(matches!(kept.change(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::NoList)), "a network does not begin by mistake");
+    let first = kept.found(&secret, NOW, &mut OsRng, |list| {
         // None of these is the change's to say.
         (list.serial, list.issued, list.network, list.before) = (77, 1, "other".to_string(), vec![[1; 48]]);
         Ok::<(), Infallible>(())
     });
     let first = first.unwrap().known;
+    assert!(matches!(kept.found(&secret, NOW, &mut OsRng, nothing), Err(NotChanged::IsThere)));
     assert_eq!((first.list().serial, first.list().issued, first.list().network.as_str(), first.list().before.len()), (1, NOW, "main", 0));
     assert!(matches!(kept.change(&secret, NOW, &mut OsRng, |_| Err("no")), Err(NotChanged::Stopped("no"))));
     assert!(matches!(kept.change(&keys().1, NOW, &mut OsRng, nothing), Err(NotChanged::NotTheOwner)));
@@ -261,13 +316,14 @@ fn a_server_asks_for_a_newer_list_and_gives_its_own_to_one_that_is_behind() {
     let ask = |asks: &(Kept, Id), has: &(Kept, Id)| {
         let first = asks.0.take(&has.1, reply(has.0.answer(&asks.1, &asks.0.question()).unwrap()))?;
         if let Next::Ask(more) = &first.next {
-            assert_eq!(asks.0.take(&has.1, reply(has.0.answer(&asks.1, more).unwrap()))?.next, Next::Nothing);
+            let second = asks.0.take(&has.1, reply(has.0.answer(&asks.1, more).unwrap()))?;
+            assert!(second.next == Next::Nothing || matches!(second.news, News::Conflict { .. }));
         }
         Ok::<News, Arc<NotCompared>>(first.news)
     };
     let row = |of: &(Kept, Id), other: &(Kept, Id)| of.0.rows(&of.1).into_iter().find(|row| row.id == other.1).unwrap().theirs;
     assert_eq!(ask(&one, &two).unwrap(), News::Same, "neither has one");
-    two.0.change(&secret, NOW, &mut OsRng, put(&both)).unwrap();
+    two.0.found(&secret, NOW, &mut OsRng, put(&both)).unwrap();
     assert_eq!(two.0.agreement(&two.1), Agreement::NotConfirmed);
     assert!(matches!(row(&two, &one), Theirs::NotAsked), "who had no list was no member then");
     assert_eq!(ask(&one, &two).unwrap(), News::Newer);
@@ -278,7 +334,7 @@ fn a_server_asks_for_a_newer_list_and_gives_its_own_to_one_that_is_behind() {
     // Both sign number 2, and each hears of it from the other.
     one.0.change(&secret, NOW, &mut OsRng, put(&[server("a", id(4))])).unwrap();
     two.0.change(&secret, NOW, &mut OsRng, put(&[server("b", id(5))])).unwrap();
-    assert!(matches!(ask(&one, &two), Err(why) if matches!(*why, NotCompared::Refused(Refused::Conflict { serial: 2 }))));
+    assert_eq!(ask(&one, &two).unwrap(), News::Conflict { serial: 2 });
     assert!(matches!((row(&one, &two), row(&two, &one)), (Theirs::Other { serial: 2 }, Theirs::Other { serial: 2 })));
     two.0.change(&secret, NOW, &mut OsRng, take_out("three")).unwrap();
     assert!(matches!(row(&two, &one), Theirs::Older { serial: 2 }), "it still lets the third one in");
@@ -306,7 +362,7 @@ fn an_answer_that_nobody_knows_is_never_taken_for_the_same() {
     let folder = Folder::new("odd");
     let (public, secret) = keys();
     let kept = Kept::new(&folder.path().join("servers"), "main", public);
-    kept.change(&secret, NOW, &mut OsRng, put(&[server("me", id(1)), server("other", id(2))])).unwrap();
+    kept.found(&secret, NOW, &mut OsRng, put(&[server("me", id(1)), server("other", id(2))])).unwrap();
     assert!(kept.answer(&id(2), b"health").is_none());
     assert!(kept.answer(&id(2), b"mesh-lists x").is_none());
     assert_eq!(kept.answer(&id(2), b"mesh-list zz").unwrap().0, "odd");
@@ -332,7 +388,7 @@ fn the_list_is_readable_for_its_program_alone_and_no_link_is_followed() {
     fs::write(&foreign, "keep me").unwrap();
     // Somebody who may write to the folder waits for a command of root.
     symlink(&foreign, folder.path().join("servers.part")).unwrap();
-    Kept::new(&path, "main", public).change(&secret, NOW, &mut OsRng, nothing).unwrap();
+    Kept::new(&path, "main", public).found(&secret, NOW, &mut OsRng, nothing).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(fs::read_to_string(&foreign).unwrap(), "keep me");
     let names: Vec<_> = fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();

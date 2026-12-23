@@ -49,7 +49,7 @@ pub fn server(name: &str, id: Id) -> Server {
 
 /// The list of the network "main" with these servers.
 pub fn list(serial: u64, servers: &[Server]) -> List {
-    let mut list = List { serial, issued: NOW, ..List::new("main") };
+    let mut list = List { serial, issued: NOW, origin: [7; 16], ..List::new("main") };
     for server in servers {
         list.put(server.clone());
     }

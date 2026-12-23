@@ -12,15 +12,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{kept::Kept, peer::lock};
+use crate::{
+    kept::Kept,
+    me::{Member, Members},
+    peer::lock,
+    Id,
+};
 
 /// The links before their proof, in all.
 pub const MOST: usize = 64;
-/// The ones of them from addresses that no list names. The rest is left for the servers.
+/// The ones of them from strangers. The rest is left for the servers, and a server that has no place yet gets one also when all are taken.
 pub const MOST_STRANGERS: usize = 24;
-/// The ones from one address that no list names, and from one that a list names.
+/// The ones from one address of a stranger, and the ones of one server from all its addresses.
 pub const MOST_FROM_STRANGER: usize = 4;
 pub const MOST_FROM_SERVER: usize = 16;
+/// The addresses that are remembered for a server after it has proved itself from there, and for how long: one behind a router is a stranger only once.
+const MOST_REMEMBERED: usize = 4;
+const REMEMBERED: Duration = Duration::from_secs(12 * 3600);
 /// How long somebody has to prove which server he is; ten times as long in the tests of the crate, whose arithmetic is not optimized.
 pub const PROOF_TIME: Duration = Duration::from_millis(if cfg!(test) { 30_000 } else { 3_000 });
 /// How long a server that starts waits for the others before it answers anybody.
@@ -31,28 +39,29 @@ pub const BEGIN_TIME: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Begun {
     network: String,
-    is_server: IsServer,
+    members: Members,
+    server_at: ServerAt,
     /// How many servers were asked, and how many said which list they have in time. When none did, the program goes on with its own list, and
     /// [`Kept::agreement`] says that nobody confirmed it.
     pub asked: usize,
     pub answered: usize,
 }
 
-/// Whether an address is the one of a server of the network now.
-pub type IsServer = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+/// The server of the network that has this address now.
+pub type ServerAt = Arc<dyn Fn(IpAddr) -> Option<Id> + Send + Sync>;
 
 impl Begun {
     pub(crate) fn with(kept: &Arc<Kept>, asked: usize, answered: usize) -> Begun {
         let looks = Arc::clone(kept);
-        let is_server = move |address| looks.held().known().is_some_and(|known| known.list().has_address(address));
-        Begun { network: kept.network().to_string(), is_server: Arc::new(is_server), asked, answered }
+        let server_at = move |address| looks.held().known()?.list().server_at(address).map(|server| server.id);
+        Begun { network: kept.network().to_string(), members: kept.members(), server_at: Arc::new(server_at), asked, answered }
     }
 
     /// For a program that knows its servers from somewhere else, as the storage servers do, which vote about them: it says with this that it has made sure of the
     /// newest state, or that nobody could be reached.
     #[must_use]
-    pub fn by_itself(network: &str, is_server: IsServer, asked: usize, answered: usize) -> Begun {
-        Begun { network: network.to_string(), is_server, asked, answered }
+    pub fn by_itself(network: &str, members: Members, server_at: ServerAt, asked: usize, answered: usize) -> Begun {
+        Begun { network: network.to_string(), members, server_at, asked, answered }
     }
 }
 
@@ -65,6 +74,8 @@ impl fmt::Debug for Begun {
 /// Where somebody comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Caller {
+    /// The address is certain: the one of a TCP connection, or one of QUIC after its owner has answered there. Before that anybody can write the address of another
+    /// one into a packet, and take the places of a server.
     At(IpAddr),
     /// Over a relay, which does not say it. All of them count as one address.
     NotKnown,
@@ -80,7 +91,7 @@ impl From<SocketAddr> for Caller {
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Full {
-    /// Too many come from this address.
+    /// Too many come from this address, or from this server.
     ThisAddress,
     /// Too many come from addresses that no list names.
     Strangers,
@@ -101,7 +112,7 @@ impl std::error::Error for Full {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
-    Server(IpAddr),
+    Server(Id),
     /// Of an address of IPv6 the first half: whoever has one has all with that half.
     Stranger(IpAddr),
     NotKnown,
@@ -111,6 +122,8 @@ enum Source {
 struct Inside {
     networks: Mutex<Vec<Begun>>,
     places: Mutex<BTreeMap<Source, usize>>,
+    /// The strange addresses from which a server has proved itself: of which network, which one, and when.
+    proved: Mutex<BTreeMap<IpAddr, (String, Id, Instant)>>,
 }
 
 /// The door of a program. A clone is the same one.
@@ -130,6 +143,19 @@ impl Place {
     #[must_use]
     pub const fn deadline(&self) -> Instant {
         self.deadline
+    }
+
+    /// The server `id` has proved itself here.
+    pub(crate) fn proved(self, network: &str, id: &Id) {
+        let Source::Stranger(address) = self.from else { return };
+        let mut proved = lock(&self.door.proved);
+        proved.retain(|_, (_, _, since)| since.elapsed() < REMEMBERED);
+        let mut own: Vec<(Instant, IpAddr)> = proved.iter().filter(|(have, (_, of, _))| of == id && **have != address).map(|(have, (_, _, since))| (*since, *have)).collect();
+        own.sort_unstable();
+        while own.len() >= MOST_REMEMBERED {
+            proved.remove(&own.remove(0).1);
+        }
+        proved.insert(address, (network.to_string(), *id, Instant::now()));
     }
 
     /// The same place until another time.
@@ -172,17 +198,22 @@ impl Door {
         let Caller::At(address) = caller else { return Source::NotKnown };
         let address = address.to_canonical();
         let networks = lock(&self.0.networks).clone();
-        if networks.iter().any(|network| (network.is_server)(address)) {
-            return Source::Server(address);
+        if let Some(id) = networks.iter().find_map(|network| (network.server_at)(address)) {
+            return Source::Server(id);
         }
-        Source::Stranger(match address {
+        let address = match address {
             IpAddr::V4(_) => address,
             IpAddr::V6(address) => {
                 let mut parts = address.segments();
                 parts[4..].fill(0);
                 IpAddr::from(parts)
             }
-        })
+        };
+        let proved = lock(&self.0.proved).get(&address).filter(|(_, _, since)| since.elapsed() < REMEMBERED).cloned();
+        match proved {
+            Some((of, id, _)) if networks.iter().any(|network| network.network == of && (network.members)(&of, &id) == Member::Yes) => Source::Server(id),
+            Some(_) | None => Source::Stranger(address),
+        }
     }
 
     /// A place for somebody who has just connected, before anything is read from him.
@@ -193,21 +224,19 @@ impl Door {
     pub fn enter(&self, caller: impl Into<Caller>) -> Result<Place, Full> {
         let from = self.from(caller.into());
         let mut places = lock(&self.0.places);
-        let count = |which: &dyn Fn(&Source) -> bool| places.iter().filter(|(from, _)| which(from)).map(|(_, count)| count).sum::<usize>();
-        let is_stranger = |from: &Source| !matches!(from, Source::Server(_));
-        let most = match from {
-            Source::Server(_) => MOST_FROM_SERVER,
-            Source::Stranger(_) => MOST_FROM_STRANGER,
-            Source::NotKnown => MOST_STRANGERS,
+        let own = places.get(&from).copied().unwrap_or(0);
+        let all: usize = places.values().sum();
+        let strangers: usize = places.iter().filter(|(from, _)| !matches!(from, Source::Server(_))).map(|(_, count)| count).sum();
+        let full = match from {
+            Source::Server(_) if own == 0 => None,
+            Source::Server(_) if own >= MOST_FROM_SERVER => Some(Full::ThisAddress),
+            Source::Stranger(_) if own >= MOST_FROM_STRANGER => Some(Full::ThisAddress),
+            Source::Stranger(_) | Source::NotKnown if strangers >= MOST_STRANGERS => Some(Full::Strangers),
+            _ if all >= MOST => Some(Full::All),
+            Source::Server(_) | Source::Stranger(_) | Source::NotKnown => None,
         };
-        if count(&|_| true) >= MOST {
-            return Err(Full::All);
-        }
-        if is_stranger(&from) && count(&is_stranger) >= MOST_STRANGERS {
-            return Err(Full::Strangers);
-        }
-        if count(&|other| *other == from) >= most {
-            return Err(Full::ThisAddress);
+        if let Some(full) = full {
+            return Err(full);
         }
         *places.entry(from).or_insert(0) += 1;
         Ok(Place { door: Arc::clone(&self.0), from, deadline: Instant::now() + PROOF_TIME })

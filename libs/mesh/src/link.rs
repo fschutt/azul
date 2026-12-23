@@ -182,7 +182,7 @@ pub fn answer(me: &Me, place: Place, stream: TcpStream, held: Vec<u8>) -> Result
     let (who, own) = me.admit(&proof, &open.exporter()?)?;
     open.send(PROOF, &own)?;
     // From here on it is a server of the network.
-    drop(place);
+    place.proved(&who.network, &who.peer);
     Ok(Link { open, who })
 }
 
