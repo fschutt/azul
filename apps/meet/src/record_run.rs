@@ -211,7 +211,7 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
         return Update::DoNothing;
     };
     if ui_frame::touch_platform() && info.can_share() {
-        let request = ShareRequest::file(path.display().to_string().into()).with_open_with(true);
+        let request = ShareRequest::file(AzString::from(path.display().to_string())).with_open_with(true);
         if matches!(info.share(request), ShareStatus::Shown) {
             return Update::DoNothing;
         }
