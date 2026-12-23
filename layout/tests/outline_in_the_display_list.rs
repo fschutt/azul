@@ -32,7 +32,7 @@ const RED: ColorU = ColorU { r: 255, g: 0, b: 0, a: 255 };
 const BLUE: ColorU = ColorU { r: 0, g: 0, b: 255, a: 255 };
 
 /// Helper function to run layout and return display list items
-fn run_layout(html: &str) -> Vec<DisplayListItem> {
+pub(crate) fn run_layout(html: &str) -> Vec<DisplayListItem> {
     let styled_dom = Dom::from_xml_string(html);
 
     let fc_cache = build_font_cache();

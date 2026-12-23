@@ -10471,6 +10471,105 @@ where
         result
     }
 
+    /// The lines between the columns of a multi-column container (CSS Multicol 1 §4): one in the middle of the gap
+    /// between two columns that both hold something, as tall as the content box, over the background of the container
+    /// and under its content.
+    fn paint_column_rules(
+        &self,
+        builder: &mut DisplayListBuilder,
+        node_index: usize,
+        dom_id: NodeId,
+        paint_rect: LogicalRect,
+        border: &crate::solver3::geometry::EdgeSizes,
+        padding: &crate::solver3::geometry::EdgeSizes,
+    ) {
+        use super::multicol::{column_rule, column_style};
+        let state = self.get_styled_node_state(dom_id);
+        let viewport = self.ctx.viewport_size;
+        let Some(rule) = column_rule(self.ctx.styled_dom, dom_id, &state, viewport) else {
+            return;
+        };
+        let Some(columns) = column_style(self.ctx.styled_dom, dom_id, &state, viewport) else {
+            return;
+        };
+        let content = inset_rect(inset_rect(paint_rect, border), padding);
+        let geometry = columns.geometry(content.size.width);
+        if geometry.count < 2 || content.size.height <= 0.0 {
+            return;
+        }
+        let rtl = matches!(
+            super::getters::get_direction_property(self.ctx.styled_dom, dom_id, &state),
+            super::getters::MultiValue::Exact(azul_css::props::style::StyleDirection::Rtl)
+        );
+        let last = self.last_column_with_content(node_index, content, &geometry, rtl);
+        let inner = PixelValue::px(rule.width);
+        let zero = PixelValue::zero();
+        let square = StyleBorderRadius { top_left: zero, top_right: zero, bottom_left: zero, bottom_right: zero };
+        for k in 1..=last {
+            let x = content.origin.x + geometry.rule_x(k, content.size.width, rtl) - rule.width / 2.0;
+            builder.push_border(
+                LogicalRect::new(
+                    LogicalPosition::new(x, content.origin.y),
+                    LogicalSize::new(rule.width, content.size.height),
+                ),
+                StyleBorderWidths {
+                    left: Some(CssPropertyValue::Exact(LayoutBorderLeftWidth { inner })),
+                    top: None,
+                    right: None,
+                    bottom: None,
+                },
+                StyleBorderColors {
+                    left: Some(CssPropertyValue::Exact(StyleBorderLeftColor { inner: rule.color })),
+                    top: None,
+                    right: None,
+                    bottom: None,
+                },
+                StyleBorderStyles {
+                    left: Some(CssPropertyValue::Exact(StyleBorderLeftStyle { inner: rule.style })),
+                    top: None,
+                    right: None,
+                    bottom: None,
+                },
+                square,
+            );
+        }
+    }
+
+    /// The last of the container's own columns that something stands in. Text directly in the container fills them all.
+    fn last_column_with_content(
+        &self,
+        node_index: usize,
+        content: LogicalRect,
+        geometry: &super::multicol::ColumnGeometry,
+        rtl: bool,
+    ) -> usize {
+        let of_the_box = geometry.count as usize - 1;
+        let tree = &self.positioned_tree.tree;
+        if self.inline_layout_to_paint(node_index).is_some() {
+            return of_the_box;
+        }
+        tree.children(node_index)
+            .iter()
+            .filter_map(|&child| {
+                let node = tree.get(LayoutNodeId::new(child))?;
+                let is_out_of_flow = node.dom_node_id.is_some_and(|dom_id| {
+                    crate::solver3::layout_tree::is_out_of_flow_positioned(self.ctx.styled_dom, dom_id)
+                });
+                let rect = self.get_paint_rect(child).filter(|_| !is_out_of_flow)?;
+                if rtl {
+                    // Columns run to the left: a paragraph that goes on in further ones says so by its place only.
+                    return Some(geometry.column_reached(content.origin.x + content.size.width - rect.origin.x));
+                }
+                // A paragraph that was cut goes on in the next columns: its lines reach beyond its box.
+                let warm = tree.warm(LayoutNodeId::new(child));
+                let reach = get_scroll_content_size(node, warm, false).width.max(rect.size.width);
+                Some(geometry.column_reached(rect.origin.x + reach - content.origin.x))
+            })
+            .max()
+            .unwrap_or(0)
+            .min(of_the_box)
+    }
+
     fn paint_node_background_and_border_inner(
         &mut self,
         builder: &mut DisplayListBuilder,
@@ -10749,6 +10848,8 @@ where
                 simple_border_radius,
                 style_border_radius,
             );
+
+            self.paint_column_rules(builder, node_index, dom_id, paint_rect, &bp.border, &bp.padding);
 
             // The stroke is NOT painted here: it must land OUTSIDE this
             // node's own clip mask. See `paint_svg_stroke`.
