@@ -12,7 +12,8 @@
 #
 # Step 1. `azci tool list-text` reads the index of the master store (read-only) and writes OUT_DIR/tools-list. It prints the number of
 #         tool lines, the number of module lines and the SHA-384 of the text. Read these before step 2.
-#         Then store_held.py refuses a list with a tool that neither the last signed list nor a build in store-held.json accounts for.
+#         Then store_held.py takes the lines of tools-gone.json out, and refuses a list with a tool that neither the last signed list nor a build in
+#         store-held.json accounts for, and a list that lost a tool of the last signed one that tools-gone.json does not name.
 # Step 2. With `sign`, RELEASE_SIGN (tools/release_sign.sh of the machine that holds the release key) signs OUT_DIR/tools-list into
 #         OUT_DIR/tools-list.sig (suite 3, the domain of the install manifests, the same key as the install manifests). The script prints
 #         both files and writes OUT_DIR/rows.json.
@@ -47,6 +48,8 @@ LIST="$OUT_DIR/tools-list"
 
 "$AZCI" tool list-text --serial "$SERIAL" --out "$LIST" --withdrawn "$(dirname "${BASH_SOURCE[0]}")/tools-withdrawn.json"
 [ -f "$LIST" ] || die "azci wrote no list"
+# The tools of tools-gone.json stay in the store and are left off the list: this digest is the one of the text that is signed.
+python3 "$(dirname "${BASH_SOURCE[0]}")/store_held.py" leave-out "$LIST" || die "the list is not to be signed"
 # The list comes from the index of the store. A new tool counts only with its build in store-held.json.
 python3 "$(dirname "${BASH_SOURCE[0]}")/store_held.py" prove "$LIST" || die "the list is not to be signed"
 if [ -z "$MODE" ]; then

@@ -5,12 +5,16 @@
       Puts the objects of LIST (upload.py --dry-run --list, made from the built files) into STORE_HELD. Each tool gets "build": the job, its host, the
       commit it was built from, the sha256 of its ingest.json and the sha256 that ingest.json gives the file. A tool that INGEST_JSON does not name
       as passed is refused.
+  store_held.py leave-out LIST_TEXT
+      Takes the lines of the tools of tools-gone.json out of LIST_TEXT, and no others, and says the count and the digest of the text that is left.
+      A line with another digest than the one named there is refused.
   store_held.py prove LIST_TEXT [--previous LIST_TEXT] [--held STORE_HELD] [--key FILE]
       Refuses the text of a tools list that names a tool nobody can trace. A tool or module of the previous list with the same digest is good (the
       newest file of tools-list/ by default; the release key has to have signed it, FILE.sig beside it). Any other needs a row in STORE_HELD with that
       digest, and a tool also needs its build. The index of the store proves nothing here: it says what is there, not where it came from. The
       variables of a tool, which azci fills with secrets, have to be the ones of tools.json. A digest of tools-withdrawn.json is refused in every
-      case, unless its line is the one that says it is withdrawn.
+      case, unless its line is the one that says it is withdrawn. A tool of the previous list may be missing only when tools-gone.json names it with this
+      digest or tools-withdrawn.json does, and the line that tools-gone.json gives in its place has to be there.
 Exit codes: 0 good, 1 refused, 2 usage or an unreadable file.
 """
 import argparse
@@ -103,6 +107,36 @@ def untraced(text, previous, held, denied=None, declared=None):
     return problems
 
 
+def leave_out(text, gone):
+    """The text without the lines of the tools in gone, or a ValueError."""
+    kept = []
+    for line in text.splitlines(keepends=True):
+        entry = gone.get(tuple(line.split()[1:4])) if line.startswith("tool ") else None
+        if entry is None:
+            kept.append(line)
+        elif entry["digest"] != line.split()[4]:
+            raise ValueError(f"{' '.join(line.split()[1:4])}: the list has {line.split()[4][:23]}..., tools-gone.json names {entry['digest'][:23]}...")
+    return "".join(kept)
+
+
+def lost(text, previous, gone, denied):
+    """One line for each tool of the previous list that this text does not have and that no record names, for each tool that is said to be gone and
+    is still there, and for each whose place nothing takes."""
+    _, tools, _ = lists.parse_tools_list(text)
+    _, before, _ = lists.parse_tools_list(previous)
+    problems = []
+    for key, digest in sorted(before.items()):
+        if key in tools or key[2].startswith(lists.WITHDRAWN) or digest in denied or (key in gone and gone[key]["digest"] == digest):
+            continue
+        problems.append(f"{' '.join(key)}: the last signed list has it, this one does not, and tools-gone.json does not name it with this digest")
+    for key, entry in sorted(gone.items()):
+        if key in tools:
+            problems.append(f"{' '.join(key)}: tools-gone.json says it is gone, and it is on the list")
+        if tuple(entry["instead"].split()) not in tools:
+            problems.append(f"{' '.join(key)}: it is gone, and {entry['instead']}, which takes its place, is not on the list")
+    return problems
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="The record of the uploaded tools and their builds.")
     verbs = parser.add_subparsers(dest="verb", required=True)
@@ -117,8 +151,17 @@ def main(argv=None):
     two.add_argument("--previous", type=pathlib.Path, default=None)
     two.add_argument("--held", type=pathlib.Path, default=HERE / "store-held.json")
     two.add_argument("--key", default=None, help="file with the release public key (default: the one of the live install script; its id is checked either way)")
+    three = verbs.add_parser("leave-out")
+    three.add_argument("text", type=pathlib.Path)
     args = parser.parse_args(argv)
     try:
+        if args.verb == "leave-out":
+            text = args.text.read_text()
+            left = leave_out(text, lists.left_off())
+            args.text.write_text(left)
+            count = [sum(line.startswith("tool ") for line in t.splitlines()) for t in (text, left)]
+            print(f"{args.text}: {count[0] - count[1]} lines of tools-gone.json left out, {count[1]} tool lines; sha384:{hashlib.sha384(left.encode()).hexdigest()}")
+            return 0
         held = json.loads(args.held.read_text())
         if args.verb == "add":
             now = add(held, json.loads(args.list.read_text()), args.ingest.read_bytes(), args.job, args.host, args.commit)
@@ -128,16 +171,17 @@ def main(argv=None):
         previous = args.previous or lists.latest_local_list(HERE / "tools-list")
         release_check.verify(release_check.release_key(args.key), previous.read_bytes(), pathlib.Path(f"{previous}.sig").read_bytes())
         problems = untraced(args.text.read_text(), previous.read_text(), held, withdrawn_digests(), declared_variables())
+        problems += lost(args.text.read_text(), previous.read_text(), lists.left_off(), withdrawn_digests())
     except release_check.Refused as why:
         print(f"store_held: {previous} is not the last signed list: {why}", file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, TypeError) as why:
         print(f"store_held: {type(why).__name__}: {why}", file=sys.stderr)
-        return 1 if args.verb == "add" and isinstance(why, ValueError) and not isinstance(why, json.JSONDecodeError) else 2
+        return 1 if args.verb in ("add", "leave-out") and isinstance(why, ValueError) and not isinstance(why, json.JSONDecodeError) else 2
     if problems:
-        print(f"store_held: {len(problems)} of the list cannot be traced to a build, so it is not to be signed:", *problems, sep="\n  ", file=sys.stderr)
+        print(f"store_held: {len(problems)} of the list cannot be traced to a build or are lost, so it is not to be signed:", *problems, sep="\n  ", file=sys.stderr)
         return 1
-    print(f"every new tool and module of {args.text} is traced to a build (against {previous.name})")
+    print(f"every new tool and module of {args.text} is traced to a build, and no line is lost without a reason (against {previous.name})")
     return 0
 
 

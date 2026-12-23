@@ -74,6 +74,7 @@ import scripts from "./install-scripts.json" with { type: "json" };
 import pins from "../install/check-tools.json" with { type: "json" };
 import hosts from "../install/hosts.json" with { type: "json" };
 import record from "../tools-withdrawn.json" with { type: "json" };
+import leftOff from "../tools-gone.json" with { type: "json" };
 import checkScript from "./check-script.json" with { type: "json" };
 import { checkPage } from "./check-page.mjs";
 import { rowTarget } from "./install-names.mjs";
@@ -218,12 +219,14 @@ function front(request, host, entry) {
 // The list of the store as the page and tools.txt show it: the rows of /v1/index.json, sorted.
 // The tools that are withdrawn (tools-withdrawn.json): the index keeps their rows, the page and tools.txt do not offer them.
 const withdrawn = new Map(record.withdrawn.map((entry) => [entry.digest, entry.reason]));
+// The tools that a newer build has replaced (tools-gone.json): the signed list does not name them, so the page and tools.txt do not offer them either.
+const replaced = new Set(leftOff.gone.map((entry) => entry.digest));
 
 function summary({ tools, tables }) {
   const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const gone = tools.filter((row) => withdrawn.has(row.digest)).map((row) => ({ name: row.name, version: row.version, reason: withdrawn.get(row.digest) }));
   const rows = tools
-    .filter((row) => !withdrawn.has(row.digest))
+    .filter((row) => !withdrawn.has(row.digest) && !replaced.has(row.digest))
     .map((row) => ({ name: row.name, version: row.version, target: row.target || "-", size: row.size, digest: row.digest }))
     .sort((a, b) => order(a.name, b.name) || order(a.version, b.version) || order(a.target, b.target));
   // The bytes of the whole store as it keeps them: every digest once, rows of tools and of artifacts.

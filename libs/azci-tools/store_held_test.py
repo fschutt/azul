@@ -76,7 +76,7 @@ class StoreHeldTest(unittest.TestCase):
             previous.write_text(HEAD)
             pathlib.Path(f"{previous}.sig").write_text("s")
             def prove(verify):
-                with mock.patch.object(mod.release_check, "release_key", return_value="ab"), mock.patch.object(mod.release_check, "verify", verify), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                with mock.patch.object(mod.release_check, "release_key", return_value="ab"), mock.patch.object(mod.release_check, "verify", verify), mock.patch.object(mod.lists, "left_off", return_value={}), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
                     return mod.main(["prove", str(text), "--previous", str(previous)])
             self.assertEqual(prove(lambda *a: None), 0)
             def refuse(*a):
@@ -84,6 +84,45 @@ class StoreHeldTest(unittest.TestCase):
             self.assertEqual(prove(refuse), 1)
             pathlib.Path(f"{previous}.sig").unlink()
             self.assertEqual(prove(lambda *a: None), 2)
+
+    def test_a_line_of_the_last_list_goes_only_with_a_reason(self):
+        gone = {("awk", "1", "wasm32-wasix"): {"digest": "sha384:aaa", "instead": "awk 2 wasm32-wasix-e83", "reason": "older"}}
+        now = HEAD + "tool awk 2 wasm32-wasix-e83 sha384:bbb -\n"
+        self.assertEqual(mod.lost(now, OLD, gone, {}), [])
+        self.assertIn("does not name it", mod.lost(now, OLD, {}, {})[0])
+        self.assertEqual(mod.lost(now, OLD, {}, {"sha384:aaa": "withdrawn"}), [])
+        # the record is of another file of that name and version
+        self.assertIn("does not name it", mod.lost(now, OLD.replace("aaa", "eee"), gone, {})[0])
+        # it is still there, or nothing takes its place
+        self.assertEqual([p.split(": ")[1].split(",")[0] for p in mod.lost(OLD, OLD, gone, {})], ["tools-gone.json says it is gone", "it is gone"])
+        self.assertIn("is not on the list", mod.lost(HEAD, OLD, gone, {})[0])
+
+    def test_leave_out_takes_the_named_lines_and_no_others(self):
+        gone = {("awk", "1", "wasm32-wasix"): {"digest": "sha384:aaa"}}
+        self.assertEqual(mod.leave_out(NEW + "module a b c d e f g sha384:1\n", gone), HEAD + "tool dash 2 wasm32-wasix sha384:bbb -\nmodule a b c d e f g sha384:1\n")
+        with self.assertRaises(ValueError):
+            mod.leave_out(NEW.replace("aaa", "eee"), gone)
+
+    def test_the_program_leaves_out_and_then_proves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            text, previous = pathlib.Path(folder) / "new", pathlib.Path(folder) / "old"
+            previous.write_text(OLD)
+            pathlib.Path(f"{previous}.sig").write_text("s")
+            gone = {("awk", "1", "wasm32-wasix"): {"digest": "sha384:aaa", "instead": "dash 2 wasm32-wasix", "reason": "older"}}
+            held = pathlib.Path(folder) / "held"
+            held.write_text(json.dumps(added()))
+            def run(*args):
+                with mock.patch.object(mod.release_check, "release_key", return_value="ab"), mock.patch.object(mod.release_check, "verify"), mock.patch.object(mod.lists, "left_off", return_value=gone), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    return mod.main(list(args))
+            prove = ("prove", str(text), "--previous", str(previous), "--held", str(held))
+            text.write_text(NEW)
+            self.assertEqual(run(*prove), 1)
+            self.assertEqual((run("leave-out", str(text)), run(*prove)), (0, 0))
+            self.assertNotIn("awk", text.read_text())
+            text.write_text(NEW.replace("aaa", "eee"))
+            self.assertEqual(run("leave-out", str(text)), 1)
+            text.write_text(HEAD)
+            self.assertEqual(run(*prove), 1)
 
     def test_a_signed_tool_whose_digest_changed_needs_a_build_too(self):
         self.assertEqual(len(mod.untraced(OLD.replace("aaa", "eee"), OLD, {"objects": []})), 1)
