@@ -5,7 +5,7 @@
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use azul_core::keyring::{
-    KeyringNamespace, KeyringNeed, KeyringProtection, KeyringResult, KeyringSupport,
+    KeyringNamespace, KeyringNeed, KeyringPrompt, KeyringProtection, KeyringResult, KeyringSupport,
 };
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 use azul_css::AzString;
@@ -70,6 +70,32 @@ impl Keyring {
     /// `delete_blocking_in` without ever showing a prompt (`Denied`
     /// where the system would have to ask).
     pub fn delete_quietly_in(_namespace: KeyringNamespace, _key: AzString) -> KeyringResult {
+        KeyringResult::Unavailable
+    }
+    /// No keyring on wasm.
+    #[must_use]
+    pub fn store_protected_blocking_in(
+        _namespace: KeyringNamespace,
+        _key: AzString,
+        _secret: AzString,
+        _protection: KeyringProtection,
+        _prompt: KeyringPrompt,
+    ) -> KeyringResult {
+        KeyringResult::Unavailable
+    }
+    /// No keyring on wasm.
+    #[must_use]
+    pub fn unlock_blocking_in(_namespace: KeyringNamespace, _key: AzString, _prompt: KeyringPrompt) -> KeyringResult {
+        KeyringResult::Unavailable
+    }
+    /// No keyring on wasm.
+    #[must_use]
+    pub fn store_named_quietly_in(
+        _namespace: KeyringNamespace,
+        _key: AzString,
+        _secret: AzString,
+        _prompt: KeyringPrompt,
+    ) -> KeyringResult {
         KeyringResult::Unavailable
     }
     /// No keyring on wasm.
