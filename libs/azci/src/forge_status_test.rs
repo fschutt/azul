@@ -149,7 +149,8 @@ fn a_run_is_told_as_pending_and_then_with_its_verdict_for_each_workflow() {
 
 #[test]
 fn a_run_that_nobody_can_answer_for_is_an_error_and_never_stays_pending() {
-    for (seen, says) in [(Seen::Lost, "lost"), (Seen::Cancelled, "cancelled"), (Seen::Gone, "gone"), (Seen::Done(Value::Null), "cannot be read")] {
+    let away = WentAway::Job { id: "b".to_string(), machine: "build-1".to_string() };
+    for (seen, says) in [(Seen::Lost(WentAway::NoJob), "lost"), (Seen::Lost(away), "job b may have begun on build-1"), (Seen::Cancelled, "cancelled"), (Seen::Gone, "gone"), (Seen::Done(Value::Null), "cannot be read")] {
         let bed = Bed::start();
         let world = World::new(&bed, "one");
         let mut book = Book::default();
@@ -412,17 +413,22 @@ fn a_run_is_seen_by_its_files() {
     std::fs::create_dir_all(&*root).unwrap();
     let old = |file: &str| std::fs::OpenOptions::new().append(true).open(root.join(file)).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
     assert_eq!(seen_in(&root.join("none"), true), Seen::Gone);
-    assert_eq!((seen_in(&root, true), seen_in(&root, false)), (Seen::Going, Seen::Lost));
+    assert_eq!((seen_in(&root, true), seen_in(&root, false)), (Seen::Going, Seen::Lost(WentAway::NoJob)));
     // half a summary is one that is being written, until nobody writes it any more
     std::fs::write(root.join("run.json"), "{\"jobs\": [").unwrap();
     assert_eq!(seen_in(&root, false), Seen::Going);
     old("run.json");
-    assert_eq!(seen_in(&root, false), Seen::Lost);
+    assert_eq!(seen_in(&root, false), Seen::Lost(WentAway::NoJob));
     let whole = run(&[("ci.yml", "a", Final::Passed)]);
     std::fs::write(root.join("run.json"), whole.to_string()).unwrap();
     assert_eq!(seen_in(&root, false), Seen::Done(whole));
     std::fs::write(root.join("cancelled"), "").unwrap();
     assert_eq!(seen_in(&root, true), Seen::Cancelled);
+    // the watcher found its process gone: that is no cancel
+    std::fs::remove_file(root.join("run.json")).unwrap();
+    std::fs::write(root.join(DIED), "").unwrap();
+    crate::ci_run::note_place(&root, "b", "build-1").unwrap();
+    assert_eq!(seen_in(&root, true), Seen::Lost(WentAway::Job { id: "b".to_string(), machine: "build-1".to_string() }));
 }
 
 #[test]
