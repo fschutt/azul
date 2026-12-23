@@ -1078,7 +1078,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         // a button that is drawn before the field changed may still be pressed
-        Act::CfWrite { domain, .. } if !ws_cloudflare::may_write(ws, &domain) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
+        Act::CfWrite { domain, .. } if !ws.domain_view_of(&domain).is_some_and(ws_cloudflare::may_write) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
         Act::CfWrite { domain, replace } => {
             let records = ws.workspace.lines_to_have(&domain);
             match ws_cloudflare::token(ws, &domain) {
@@ -1093,7 +1093,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::CfForget(domain) => {
             ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
-            ws.domain_view(&domain).cf = Cf::Idle;
+            let view = ws.domain_view(&domain);
+            view.cf = Cf::Idle;
+            view.cf_key = ws_cloudflare::KeyCheck::Open;
         }
         Act::QuickAddress => {
             let typed = ws.drafts.domain.trim().to_ascii_lowercase();
