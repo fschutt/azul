@@ -41,9 +41,10 @@ use crate::{
     limits::Limits,
 };
 use azlin_sdt::{
+    hashed::may_hold_hash,
     limits::Limits as SdtLimits,
     sdtfile::{digest_of, SdtFile, BUILD_ID_LABEL},
-    sitemeta::{self, Mode, Options, SiteMeta, Source},
+    sitemeta::{self, Hashed, Mode, Options, SiteMeta, Source},
     source::ReadAt,
     text::{base64url, hex, unhex},
     zip::{Part, Variant},
@@ -637,6 +638,12 @@ impl Site {
     #[must_use]
     pub fn always(&self) -> &[(String, String)] {
         self.rules.as_ref().map_or(&[], |rules| rules.always())
+    }
+
+    /// Whether the name at `path` may hold a hash of the content, by the list of the site or by its look.
+    #[must_use]
+    pub fn names_content(&self, path: &str) -> bool {
+        self.rules.as_ref().map_or_else(|| may_hold_hash(path, &Hashed::Detect), |rules| rules.names_content(path))
     }
 
     /// Whether `request_path` is one of `[routes] preview_only`: denied unless the visitor holds a preview link.
