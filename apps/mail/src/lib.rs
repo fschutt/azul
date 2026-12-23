@@ -115,6 +115,7 @@ pub(crate) mod sample_fraud;
 pub(crate) mod sample_showcase;
 pub mod sending;
 pub mod sync;
+pub mod told;
 pub mod todo;
 mod l10n;
 #[cfg(test)]
@@ -498,7 +499,15 @@ pub(crate) enum SyncState {
         status: String,
         percent: f32,
     },
+    /// All of it was done: what the last one came to.
     Done(String),
+    /// It came to its end, and a part of it did not do its work: the folders are not all up to date.
+    Partly {
+        /// What it came to, all of it.
+        text: String,
+        /// The first thing that was not done, for the line at the foot.
+        problem: String,
+    },
     /// Send / Receive waits for the system keyring (the password, the drive token, the DKIM
     /// key) before its thread starts; the status bar says what it waits for.
     Waiting(String),
@@ -2658,7 +2667,7 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
                 }
             }
         }
-        SyncEvent::Finished(Ok(report), (sent, queued, failed)) => {
+        SyncEvent::Finished(Ok(report), counts) => {
             // new mail was sent, new marks were made
             ui_fraud::forget(s);
             println!(
@@ -2701,33 +2710,18 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
                     ai.looked_at, ai.labelled, ai.categorised, ai.suggested
                 );
             }
-            // The mail held 90 days after the drive stopped listing it is swept at the end of a
-            // Send/Receive; a sweep that could not read its list deleted nothing (X-DELTA-APPS3-3).
-            if let Some(why) = &report.sweep_failed {
-                eprintln!("[azmail] the removed mail held here could not be swept: {why}");
-            }
-            let mut text = if report.fetched() == 0 {
-                t("azmail-up-to-date")
-            } else {
-                t_args("azmail-new-messages", &[("count", Arg::from(report.fetched()))])
-            };
             // Mail the drive no longer lists that stays here (a restored drive lacks it, or the
             // token server could not be asked whether it was restored): the user is told.
             let imap = s.accounts.iter().any(|a| a.id == account && !a.is_azlin());
-            let sentences = if imap {
+            let mut sentences = if imap {
                 imap_actions::imap_sentences(&report)
             } else {
                 azlin_sync::drive_sentences(&report)
             };
-            for sentence in sentences {
-                text.push(' ');
-                text.push_str(&sentence);
-            }
-            if sent + queued + failed > 0 {
-                text.push(' ');
-                text.push_str(&outbox_text(sent, queued, failed));
-            }
-            s.sync = SyncState::Done(text);
+            sentences.extend(told::outbox(counts));
+            let first = told::received(report.fetched(), &sentences);
+            sentences.splice(0..0, first);
+            s.sync = told::ended(&sentences);
             s.reload_folders();
             s.reload_messages();
             announce::announce(s, &mut info, &handle, &account);
@@ -2863,18 +2857,6 @@ pub(crate) fn sync_error_text(e: &SyncError) -> String {
     }
 }
 
-/// What a pass over an Outbox did, as the status bar says it.
-fn outbox_text(sent: usize, queued: usize, failed: usize) -> String {
-    t_args(
-        "azmail-outbox-counts",
-        &[
-            ("sent", Arg::from(sent)),
-            ("queued", Arg::from(queued)),
-            ("failed", Arg::from(failed)),
-        ],
-    )
-}
-
 /// What the Local Folders' Outbox thread is given.
 #[derive(Clone)]
 struct LocalOutboxJob {
@@ -2909,17 +2891,21 @@ extern "C" fn local_outbox_thread(mut init: RefAny, mut sender: ThreadSender, _r
 /// Local Folders' Outbox was tried: the status bar says how it went, the folders show where
 /// the mail is now (Sent Items, or still the Outbox).
 extern "C" fn on_local_outbox_done(mut app: RefAny, mut payload: RefAny, _info: CallbackInfo) -> Update {
-    let Some((sent, queued, failed)) = payload
+    let Some(counts) = payload
         .downcast_ref::<LocalOutboxDone>()
         .map(|done| done.counts)
     else {
         return Update::DoNothing;
     };
+    let (sent, queued, failed) = counts;
     println!("AZMAIL_OUTBOX_DONE sent={sent} queued={queued} failed={failed}");
     with_app(&mut app, |s, _| {
-        let text = outbox_text(sent, queued, failed);
-        s.sync = SyncState::Done(text.clone());
-        s.notice = text;
+        let told = told::outbox(counts).unwrap_or_else(|| told::Told::News(t("azmail-outbox-empty-local")));
+        let text = told.to_string();
+        s.sync = told::ended(&[told]);
+        // The line of the sync has it already when mail did not go out; without an account that line says something else.
+        let has_line = !s.accounts.is_empty() && matches!(s.sync, SyncState::Partly { .. });
+        s.notice = if has_line { String::new() } else { text };
         s.reload_folders();
         s.reload_messages();
         Update::RefreshDomAllWindows

@@ -621,6 +621,11 @@ azmail-sync-auth = der Server hat die Anmeldung abgelehnt: { $detail }
 azmail-sync-protocol = unerwartete Serverantwort: { $detail }
 azmail-sync-storage = der E-Mail-Ordner konnte nicht geschrieben werden: { $detail }
 azmail-sync-stopped = angehalten
+azmail-sync-drafts-not-filed = Die Entwürfe sind nicht auf dem Server: { $why }
+azmail-sync-old-drafts-stay = Alte Fassungen der Entwürfe sind noch auf dem Server: { $why }
+azmail-sync-sent-not-filed = Gesendete E-Mails fehlen im Ordner für Gesendetes auf dem Server: { $why }
+azmail-sync-sent-twice = Einige gesendete E-Mails sind doppelt aufgeführt: { $why }
+azmail-sync-no-folders = Die Ordner auf diesem Computer konnten nicht angelegt werden: { $why }
 azmail-sent-notice = Gesendet: { $subject }
 
 ## Eigene Ablehnungen von AzMail: ein Ordnerbefehl, den es nicht ausführt, und ein Befehl, der abgebrochen wurde (SyncError::Refused)
@@ -658,6 +663,7 @@ azmail-mailto-cut = Der Link enthielt mehr Inhalt, als eine Nachricht zulässt; 
 azmail-more-attachments = ({ $count } weitere Anhänge)
 azmail-sidebar-up-to-date = Aktuell
 azmail-sidebar-failed = Fehlgeschlagen
+azmail-sidebar-partly = Unvollständig
 
 azmail-notice-sync-running = Senden/Empfangen läuft gerade. Nach Abschluss noch einmal versuchen.
 azmail-notice-no-such-folder = Der Server hat diesen Ordner nicht.
@@ -671,6 +677,7 @@ azmail-imap-hold-refused = { $count ->
    *[other] Der Server hat { $count } Nachrichten nicht mehr, die hier vorhanden sind; sie blieben in ihren Ordnern, weil { $why }. Ein späteres Senden/Empfangen, das sie datieren kann, entfernt sie aus den Ordnern.
  }
 azmail-imap-problem = Der Server hat eine Änderung in { $folder } nicht angenommen: { $why }
+azmail-imap-sweep-failed = Alte entfernte E-Mails ließen sich auf diesem Computer nicht aufräumen: { $why }
 azmail-cmd-save-attachment = Speichern unter...
 azmail-option-recent-only = Zuerst nur neuere Post laden (ein Jahr, 5000 Nachrichten je Ordner)
 azmail-option-notify = Benachrichtigungen bei neuer Post
@@ -846,6 +853,7 @@ azmail-rules-then-forward = an { $address } weiterleiten
 azmail-rules-summary = Wenn die Nachricht { $when }: { $then }.
 azmail-rules-done = Regeln: { $moved } abgelegt, { $marked } markiert, { $deleted } gelöscht.
 azmail-rules-problem = Die Regeln liefen nicht: { $why }
+azmail-rules-folder-gone = Eine Regel verschiebt nach „{ $folder }“, aber den Ordner gibt es nicht. Die E-Mails bleiben im Posteingang.
 azmail-ai-done = Sortierung auf diesem Gerät: { $labelled } beschriftet, { $categorised } in eine Kategorie sortiert, { $suggested } vorgeschlagen.
 azmail-ai-problem = Die Sortierung auf diesem Gerät lief nicht: { $why }
 azmail-ai-remote-problem = Die Sortierung mit { $provider } lief nicht: { $why }

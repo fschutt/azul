@@ -67,7 +67,8 @@ use crate::{
     listing::{self, LocalFlags},
     message,
     store::{self, ClockRefusal, Clocks, FolderState, HoldAt, IndexEntry, MailStore},
-    sync::{FolderReport, Progress, SyncError, SyncReport},
+    sync::{FolderReport, Problem, Progress, SyncError, SyncReport},
+    told::{self, Told},
 };
 
 /// The UIDVALIDITY an Azlin folder's state carries: its UIDs are AzMail's own and never
@@ -999,11 +1000,9 @@ pub fn sync_session(
         gone: crate::azlin_gone::waiting(store).map_err(io)?,
         ..AzlinOptions::for_session(session, now)
     };
-    let report = sync_account(drive, store, &options, ask, progress)?;
+    let mut report = sync_account(drive, store, &options, ask, progress)?;
     // After the push: the draft that was saved anew is in the drive before its old version goes.
-    if let Err(e) = crate::azlin_gone::settle(store, drive) {
-        eprintln!("[azmail] a draft that was sent or saved anew is still in the drive: {e}");
-    }
+    report.problems.extend(crate::azlin_gone::settle(store, drive).err().map(Problem::OldDraftsStay));
     Ok(report)
 }
 
@@ -1703,28 +1702,50 @@ fn held_in(key: &str) -> String {
 /// What the window says after a Send/Receive about mail the drive no longer lists, one sentence
 /// each, none when nothing was kept: a restored drive that lacks mail this computer has (it stays
 /// and goes back into the drive), and mail that stays because the token server could not be asked
-/// whether the drive was restored.
+/// whether the drive was restored. Then the steps that did not do their work.
 #[must_use]
-pub fn drive_sentences(report: &SyncReport) -> Vec<String> {
+pub fn drive_sentences(report: &SyncReport) -> Vec<Told> {
     use azul_appkit::l10n::{t_args, Arg};
-    let mut sentences = Vec::new();
+    let SyncReport {
+        folders,
+        problems: _, // `told::steps`
+        restore_unknown,
+        drops_waiting,
+        sweep_failed,
+        hold_refused,
+        server_problem,
+        // the app IDs have a notice of their own, and the server's address goes to the settings
+        server: _,
+        apps_read: _,
+        apps_shared: _,
+        // the rules and the sorting are of the accounts with a mail server
+        rules: _,
+        rules_problem: _,
+        sieve: _,
+        sieve_problem: _,
+        ai: _,
+        ai_problem: _,
+        ai_problem_said: _,
+        ai_remote: _,
+    } = report;
+    let mut sentences = told::steps(report);
     if report.kept_after_restore() > 0 {
-        sentences.push(t_args(
+        sentences.push(Told::News(t_args(
             "azmail-restore-kept",
             &[("count", Arg::from(report.kept_after_restore()))],
-        ));
+        )));
     }
     if report.header_only_after_restore() > 0 {
-        sentences.push(t_args(
+        sentences.push(Told::Problem(t_args(
             "azmail-restore-header-only",
             &[("count", Arg::from(report.header_only_after_restore()))],
-        ));
+        )));
     }
     // One sentence for each folder that lost mail, naming the folder and where the held files are
     // (X-DELTA-APPS4-5): a user told that 8000 messages "were removed from the drive" must be able to
     // find them.
-    for folder in report.folders.iter().filter(|folder| folder.removed > 0) {
-        sentences.push(t_args(
+    for folder in folders.iter().filter(|folder| folder.removed > 0) {
+        sentences.push(Told::News(t_args(
             "azmail-removed-held",
             &[
                 ("count", Arg::from(folder.removed)),
@@ -1732,56 +1753,51 @@ pub fn drive_sentences(report: &SyncReport) -> Vec<String> {
                 ("where", Arg::from(held_in(&folder.key))),
                 ("days", Arg::from(HOLD_DAYS)),
             ],
-        ));
+        )));
     }
     // The clock could not date a hold (X-DELTA-APPS5-1): the lines stay in their folders and nothing was removed.
     if report.kept_undated() > 0 {
-        sentences.push(t_args(
+        sentences.push(Told::Problem(t_args(
             "azmail-hold-refused",
             &[
                 ("count", Arg::from(report.kept_undated())),
                 (
                     "why",
-                    Arg::from(report.hold_refused.as_deref().unwrap_or_default()),
+                    Arg::from(hold_refused.as_deref().unwrap_or_default()),
                 ),
                 ("days", Arg::from(HOLD_DAYS)),
             ],
-        ));
+        )));
     }
     // The drive's file about its mail server cannot be used: the account sends as before.
-    if let Some(why) = &report.server_problem {
-        sentences.push(t_args("azmail-server-file-problem", &[("why", Arg::from(why.as_str()))]));
+    if let Some(why) = server_problem {
+        sentences.push(Told::Problem(t_args("azmail-server-file-problem", &[("why", Arg::from(why.as_str()))])));
     }
     // The holding area could not be cleaned up this time: nothing was deleted, and it grows until it can.
-    if let Some(why) = &report.sweep_failed {
-        sentences.push(t_args(
+    if let Some(why) = sweep_failed {
+        sentences.push(Told::Problem(t_args(
             "azmail-removed-sweep-failed",
             &[("why", Arg::from(why.as_str()))],
-        ));
+        )));
     }
     if report.kept_unasked() > 0 {
-        sentences.push(t_args(
+        sentences.push(Told::Problem(t_args(
             "azmail-restore-unknown",
             &[
                 ("count", Arg::from(report.kept_unasked())),
                 (
                     "why",
-                    Arg::from(report.restore_unknown.as_deref().unwrap_or_default()),
+                    Arg::from(restore_unknown.as_deref().unwrap_or_default()),
                 ),
             ],
-        ));
+        )));
     }
     // Incoming mail the drive keeps in its drops that this computer's key could not open this time.
-    match report.drops_waiting {
-        Some(crate::mail_drive::DropsWait::OtherKey) => {
-            sentences.push(azul_appkit::l10n::t("azmail-drops-wait-other-key"));
-        }
-        Some(crate::mail_drive::DropsWait::KeyChangeUnfinished) => {
-            sentences.push(azul_appkit::l10n::t("azmail-drops-wait-key-change"));
-        }
-        Some(crate::mail_drive::DropsWait::Damaged) => {
-            sentences.push(azul_appkit::l10n::t("azmail-drops-wait-damaged"));
-        }
+    let waits = |key: &str| Told::Problem(azul_appkit::l10n::t(key));
+    match drops_waiting {
+        Some(crate::mail_drive::DropsWait::OtherKey) => sentences.push(waits("azmail-drops-wait-other-key")),
+        Some(crate::mail_drive::DropsWait::KeyChangeUnfinished) => sentences.push(waits("azmail-drops-wait-key-change")),
+        Some(crate::mail_drive::DropsWait::Damaged) => sentences.push(waits("azmail-drops-wait-damaged")),
         None => {}
     }
     sentences
