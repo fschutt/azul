@@ -3106,6 +3106,14 @@ const app = {
         _syncTreeToServer: async function(component) {
             // D6: Send tree structure change to server
             try {
+                // The tree becomes the template of the component, in the place of Rust code that is in no file.
+                var key = app.state.selectedLibrary + ':' + component.tag;
+                var project = window.azProject;
+                if (project && project.state.rustNotSaved.indexOf(key) >= 0
+                    && !await window.azExport.askToReplace('The tree replaces the Rust code of this component. Go on?', [key], 'Replace code')) {
+                    app.handlers._loadMiniTree(component);
+                    return;
+                }
                 var res = await app.api.post({
                     op: 'update_component',
                     library: app.state.selectedLibrary,
@@ -3114,6 +3122,7 @@ const app = {
                     render_tree: app.handlers._miniTreeNodes
                 });
                 if (res.status === 'ok') {
+                    if (project && project.state.rustNotSaved.length) project.lookForRust();
                     // Re-render preview
                     var previewEl = document.getElementById('component-preview-widget');
                     app.handlers._loadComponentPreview(component, previewEl);
@@ -3149,6 +3158,7 @@ const app = {
                 { code: code },
                 {
                     onSave: async function(newCode) {
+                        if (newCode === code) { app.widgets.SourceEditor.close(); return; }
                         try {
                             var res = await app.api.post({
                                 op: 'update_component_render_fn',
@@ -3157,7 +3167,8 @@ const app = {
                                 source: newCode,
                             });
                             if (res.status === 'ok') {
-                                app.log('render_fn saved for ' + component.tag, 'info');
+                                app.log('render_fn of ' + component.tag + ' changed in the window', 'info');
+                                if (window.azProject) window.azProject.lookForRust();
                                 app.widgets.SourceEditor.close();
                                 // Refresh preview
                                 var previewEl = document.getElementById('component-preview-widget');

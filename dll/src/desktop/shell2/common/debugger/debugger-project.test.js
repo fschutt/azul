@@ -222,6 +222,13 @@ test('a file is known after loading only when the page saves all of it again', (
     assert.strictEqual(known['tests/login.json'], read['tests/login.json']);
 });
 
+test('components with Rust code that is in no file are named in one sentence', () => {
+    assert.strictEqual(L.rustNotSaved([]), '');
+    assert.strictEqual(L.rustNotSaved(undefined), '');
+    const said = L.rustNotSaved(['user:card', 'user:box']);
+    assert.ok(said.startsWith('user:card, user:box: not fully saved') && said.includes('Edit render_fn'), said);
+});
+
 test('loading and saving again and again makes no copies, whatever the files are called', () => {
     let disk = {
         'tests/01_smoke.json': JSON.stringify({ name: 'Login', setup: { width: 1 }, steps: [] }),
