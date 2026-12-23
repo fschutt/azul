@@ -34,7 +34,8 @@ difference: SSIMULACRA 2 of 85 or more) and in WebP without loss, each only when
 form with loss. Styles, scripts and SVG pictures lose their comments and spaces; names stay, and so do licences and every file whose hash is
 written somewhere. The place where a photo was taken is taken out of it. What was made is kept by content in `smaller/` in the folder of azproxy (at most
 1 GiB), so the next package is quick. The answer has one line for each step with the number of files that got smaller, that were small already, that were
-left as they are (and why), that were not understood and that failed. `"optimize": false` in `azproxy.json` turns all of it off,
+left as they are (and why), that were not understood and that failed. `--files` prints a line for each file: its bytes in the folder, the bytes
+that a visitor gets, what became of it, and why a browser keeps it for a year. `"optimize": false` in `azproxy.json` turns all of it off,
 `"optimize": {"pictures": false}`, `{"texts": false}` and `{"variants": []}` one part.
 
 The owner key signs the file and the id of the first host of the site is made once and kept (`sites/@HOST` in the folder of
