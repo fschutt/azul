@@ -186,27 +186,6 @@ fn a_file_swapped_for_a_link_after_the_walk_is_not_read() {
 }
 
 #[test]
-fn secret_names_are_refused_unless_the_owner_names_them() {
-    let dir = TempDir::new("sdt-walk");
-    put(dir.path(), "index.html", b"x");
-    put(dir.path(), ".env", b"K=V");
-    put(dir.path(), ".env.example", b"K=");
-    put(dir.path(), "keys/server.pem", b"p");
-    let walked = walk(dir.path(), &none(), &[], &Limits::default()).unwrap();
-    let label = |path: &str| path[1..].to_string();
-    let error = check_secret_names(&walked.files, &[], &label).unwrap_err();
-    assert_eq!(error.code, "sdt-secret-name");
-    assert!(error.detail.contains(".env looks like a secret") || error.detail.contains("keys/server.pem looks like a secret"), "{error}");
-    assert!(error.detail.contains("1 more files"), "{error}");
-    assert!(error.detail.contains("allow = [\"/"), "{error}");
-    let allow = vec!["/.env".to_string(), "/keys/".to_string()];
-    check_secret_names(&walked.files, &allow, &label).unwrap();
-    let only_env = vec!["/.env".to_string()];
-    let error = check_secret_names(&walked.files, &only_env, &label).unwrap_err();
-    assert!(error.detail.contains("keys/server.pem looks like a secret (it matches *.pem)"), "{error}");
-}
-
-#[test]
 fn a_declaration_file_of_the_old_form_names_where_it_went() {
     let dir = TempDir::new("sdt-walk");
     put(dir.path(), ".sdt-app.json", b"{}");

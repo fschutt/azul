@@ -62,6 +62,8 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         // a window that turned into a phone's (or a desktop's again) gets the sidebar of that form
         let s = &mut *s;
         azul_appkit::shell::follow_form_factor(&mut s.form_seen, &mut s.sidebar, s.phone);
+        s.around = Some(ui_sidebar::around(s));
+        s.behind_since = None;
     }
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();

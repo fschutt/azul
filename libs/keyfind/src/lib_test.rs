@@ -15,10 +15,10 @@ fn hits(text: &str) -> Vec<Hit> {
 
 #[test]
 fn openssh_keys_say_whether_they_have_a_passphrase() {
-    assert_eq!(hits(&openssh(PLAIN_OPENSSH)), vec![Hit { kind: Kind::OpenSsh, line: 1, encrypted: Some(false) }]);
-    assert_eq!(hits(&openssh(ENCRYPTED_OPENSSH)), vec![Hit { kind: Kind::OpenSsh, line: 1, encrypted: Some(true) }]);
+    assert_eq!(hits(&openssh(PLAIN_OPENSSH)), vec![Hit { kind: Kind::OpenSsh, line: 1, encrypted: Some(false), has_body: true }]);
+    assert_eq!(hits(&openssh(ENCRYPTED_OPENSSH)), vec![Hit { kind: Kind::OpenSsh, line: 1, encrypted: Some(true), has_body: true }]);
     // a body cut off before the cipher: found, but the scan cannot tell
-    assert_eq!(hits("x\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n")[0], Hit { kind: Kind::OpenSsh, line: 2, encrypted: None });
+    assert_eq!(hits("x\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n")[0], Hit { kind: Kind::OpenSsh, line: 2, encrypted: None, has_body: false });
 }
 
 #[test]
@@ -48,9 +48,50 @@ fn pem_pkcs8_putty_and_pgp_are_found() {
 #[test]
 fn a_key_inside_a_json_string_is_found() {
     let text = format!("{{\"deploy_key\": \"-----BEGIN OPENSSH PRIVATE KEY-----\\n{PLAIN_OPENSSH}\\nAAAA\\n-----END OPENSSH PRIVATE KEY-----\\n\"}}");
-    assert_eq!(hits(&text), vec![Hit { kind: Kind::OpenSsh, line: 1, encrypted: Some(false) }]);
+    assert_eq!(hits(&text), vec![Hit { kind: Kind::OpenSsh, line: 1, encrypted: Some(false), has_body: true }]);
     let rsa = "key: \"-----BEGIN RSA PRIVATE KEY-----\\nProc-Type: 4,ENCRYPTED\\nMII\"";
     assert_eq!(hits(rsa)[0].encrypted, Some(true));
+}
+
+/// The lines of phpseclib and of the scripts that check an answer: they name the marker and hold no key.
+#[test]
+fn a_marker_in_a_comment_or_in_code_has_no_key_behind_it() {
+    let body = "Ab3+".repeat(16);
+    let has = |text: &str| hits(text).iter().map(|hit| hit.has_body).collect::<Vec<_>>();
+    for code in [
+        " * -----BEGIN ENCRYPTED PRIVATE KEY-----\n * -----BEGIN PRIVATE KEY-----\n * -----BEGIN PUBLIC KEY-----\n *\n * Analogous to ssh-keygen's pkcs8 format (as specified by -m), https://github.com/phpseclib/phpseclib/blob/master/README\n",
+        "return \"-----BEGIN OPENSSH PRIVATE KEY-----\\n\" . chunk_split(Strings::base64_encode($key), 70, \"\\n\") . \"-----END OPENSSH PRIVATE KEY-----\\n\";\n",
+        "if (text.includes('-----BEGIN RSA PRIVATE KEY-----')) { throw new Error('getEncryptedPrivateKeyInformationFromTheServer') }\n",
+        "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n",
+    ] {
+        assert!(has(code).iter().all(|has| !has) && !has(code).is_empty(), "{code}");
+    }
+    let lines = body.as_bytes().chunks(20).map(|line| String::from_utf8_lossy(line).into_owned()).collect::<Vec<_>>();
+    for key in [
+        format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n"),
+        format!("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n{body}\n"),
+        format!("$key = '-----BEGIN EC PRIVATE KEY-----' . \"\\n\" .\n  '{body}' . \"\\n\" .\n"),
+        format!("{{\"key\": \"-----BEGIN PRIVATE KEY-----\\n{body}\\n-----END PRIVATE KEY-----\\n\"}}"),
+        format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", lines.join("\n")),
+        "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n".to_string(),
+    ] {
+        assert_eq!(has(&key), [true], "{key}");
+    }
+}
+
+/// Each marker of a line counts for itself: what stands before it hides no key.
+#[test]
+fn a_key_after_another_marker_of_the_same_line_is_found() {
+    let body = "Ab3+".repeat(16);
+    let found = |text: &str| hits(text).iter().any(|hit| hit.has_body);
+    for label in ["", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED COSIGN "] {
+        let key = format!("-----BEGIN {label}PRIVATE KEY-----\\n{body}\\n-----END {label}PRIVATE KEY-----");
+        assert!(found(&format!("{{\"cert\":\"-----BEGIN CERTIFICATE-----\\nMIIB\\n-----END CERTIFICATE-----\",\"key\":\"{key}\"}}")), "{label}");
+        let code = format!("k.startsWith(\"-----BEGIN {label}PRIVATE KEY-----\")&&k.endsWith(\"-----END {label}PRIVATE KEY-----\")");
+        assert!(!found(&code) && found(&format!("{code};var d=\"{key}\";")), "{label}");
+    }
+    let slashes = "Ab3\\/".repeat(16);
+    assert!(found(&format!("{{\"key\":\"-----BEGIN PRIVATE KEY-----\\n{slashes}\\n-----END PRIVATE KEY-----\"}}")), "json_encode of PHP");
 }
 
 #[test]

@@ -544,6 +544,7 @@ fn a_mysql_dump_of_several_databases_restores_the_named_one_or_says_it_is_not_th
 fn a_user_that_reaches_other_databases_is_refused_before_anything_is_made() {
     for (engine, dumper, client, enough) in [
         ("postgres", "pg_dump", "psql", "CREATE ROLE restorer LOGIN CREATEDB"),
+        ("postgres", "pg_dump", "psql", "REASSIGN OWNED BY restorer TO another_role"),
         ("mysql", "mysqldump", "mysql", "GRANT ALL ON `my\\_copy`.* alone"),
         ("mariadb", "mariadb-dump", "mariadb", "GRANT ALL ON `my\\_copy`.* alone"),
     ] {

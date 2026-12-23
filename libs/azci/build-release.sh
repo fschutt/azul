@@ -116,9 +116,7 @@ build() { # NAME ARCH LEVEL
   else
     # the atomics of the C code are made inline: the helper functions for them are in no library of a static program
     more="-mno-outline-atomics"
-    flags="-C linker-flavor=ld.lld -C link-self-contained=yes "
     want=183
-    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
   fi
   wrapper="$WORK/cc-$arch"
   printf '#!/bin/sh\nexec %s clang --target=%s-linux-musl -nostdinc -isystem %s/zig/lib/include -isystem %s %s -ffile-prefix-map=%s=/cargo -ffile-prefix-map=%s=/build "$@"\n' "$CLANG" "$arch" "$WORK" "$include" "$more" "$CARGO_FILES" "$WORK" > "$wrapper"
@@ -126,7 +124,10 @@ build() { # NAME ARCH LEVEL
   export "CC_${arch}_unknown_linux_musl=$wrapper" "AR_${arch}_unknown_linux_musl=$WORK/ar"
   # The paths of sources stand in the programs (the place of a panic). The last one that fits counts.
   flags="$flags-L native=$WORK/libdl-$arch --remap-path-prefix=$CARGO_FILES=/cargo --remap-path-prefix=$WORK=/build --remap-path-prefix=$TARGETS=/build/target"
+  # the linker of rustc, not that of the host: GNU ld 2.38 and 2.42 put the texts of a program in another order
+  flags="$flags -C linker-flavor=ld.lld -C link-self-contained=yes"
   upper="$(printf %s "$arch" | tr '[:lower:]' '[:upper:]')"
+  export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_LINKER=rust-lld"
   export "CARGO_TARGET_${upper}_UNKNOWN_LINUX_MUSL_RUSTFLAGS=$flags"
   CARGO_TARGET_DIR="$TARGETS" nice -n 19 cargo build --locked --profile azci-embedded -j "$JOBS" --target "$arch-unknown-linux-musl" \
     -p azlin-azci --no-default-features --features metrics-db,mesh,embedded --bin azci < /dev/null

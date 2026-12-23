@@ -2039,6 +2039,59 @@ impl StyledDom {
         cache.composed_since_recompute = false;
     }
 
+    /// [`Self::recompute_inheritance_and_compact_cache`] after the values of `changed` moved and nothing
+    /// else did: the rows of these nodes and of everything inside them, which inherits from them, are
+    /// built again and every other row stays. (A pointer that comes onto a button starts its fade with
+    /// an override of one node: the rows of a page of 2,700 nodes were built again for it.)
+    ///
+    /// The whole table where there is none for this tree, or where one is owed.
+    fn recompute_compact_rows_inside(&mut self, changed: &[NodeId]) {
+        if self.build_rows_inside(changed) {
+            let cache = self.css_property_cache.downcast_mut();
+            cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+        }
+    }
+
+    /// The style rows of `nodes`, which a fade wrote its steps into, are what the cascade says again. (Nothing else
+    /// moves: a node shows the value of its state, and that is where its fade ended.)
+    pub fn hand_rows_back_to_the_cascade(&mut self, nodes: &[NodeId]) {
+        if !nodes.is_empty() {
+            let _in_part = self.build_rows_inside(nodes);
+        }
+    }
+
+    /// Builds the rows of `changed` and of everything inside them again. `false`: it had to be the whole table, and
+    /// the epoch of the cascade is moved already.
+    fn build_rows_inside(&mut self, changed: &[NodeId]) -> bool {
+        let count = self.node_data.as_ref().len();
+        let cache = self.get_css_property_cache();
+        let Some(kept) = cache
+            .compact_cache
+            .as_ref()
+            .filter(|kept| kept.node_count() == count && !cache.composed_since_recompute)
+        else {
+            self.recompute_inheritance_and_compact_cache();
+            return false;
+        };
+        let prev_font_hashes = kept.prev_font_hashes.clone();
+        let hierarchy = self.node_hierarchy.as_container();
+        let mut inside = vec![false; count];
+        for node in changed.iter().filter(|node| node.index() < count) {
+            let end = (node.index() + hierarchy.subtree_len(*node)).min(count - 1);
+            inside[node.index()..=end].fill(true);
+        }
+        let states = self.node_states();
+        let compact = self.get_css_property_cache().rebuild_compact_rows(
+            self.node_data.as_container().internal,
+            self.node_hierarchy.as_container().internal,
+            &states,
+            &prev_font_hashes,
+            &inside,
+        );
+        self.css_property_cache.downcast_mut().compact_cache = Some(compact);
+        true
+    }
+
     /// Returns `true` if `append_child` merged subtrees since the last inheritance and compact-cache recompute.
     #[must_use]
     pub fn needs_recompute_after_append(&self) -> bool {
@@ -2718,6 +2771,8 @@ impl StyledDom {
         // Keep the stylesheet for later structural restyles (inserted nodes).
         self.css_property_cache.downcast_mut().retained_author_css = css;
 
+        // (Before the rows, which are built for the states of the nodes.)
+        self.sync_backdrop_state();
         self.recascade_ua_inheritance_and_compact();
         // `content` and the counters may have moved with the cascade.
         self.refill_generated_text();
@@ -2745,8 +2800,8 @@ impl StyledDom {
     }
 
     /// Synchronizes per-node `:backdrop` flags from `DynamicSelectorContext::window_focused` on
-    /// nodes that declare or inherit `:backdrop` styles.
-    pub fn sync_backdrop_state(&mut self) {
+    /// nodes that declare or inherit `:backdrop` styles. Whether a flag changed.
+    pub fn sync_backdrop_state(&mut self) -> bool {
         use azul_css::dynamic_selector::{DynamicSelector, PseudoStateType};
 
         let flags: Vec<bool> = {
@@ -2784,11 +2839,14 @@ impl StyledDom {
                 })
                 .collect()
         };
+        let mut changed = false;
         for (i, backdrop) in flags.into_iter().enumerate() {
             if let Some(styled) = self.styled_nodes.as_container_mut().get_mut(NodeId::new(i)) {
+                changed |= styled.styled_node_state.backdrop != backdrop;
                 styled.styled_node_state.backdrop = backdrop;
             }
         }
+        changed
     }
 
     /// Re-runs the context-dependent cascade tail (UA defaults, inheritance, compact cache,
@@ -3101,6 +3159,20 @@ impl StyledDom {
         )
     }
 
+    /// Cascades the subtrees of the nodes whose state change (`result`) moved a value that is inherited: the icon in a
+    /// button that takes another colour.
+    fn hand_down(&mut self, result: &RestyleResult) {
+        let handed_down: Vec<NodeId> = result
+            .changed_nodes
+            .iter()
+            .filter(|(_, changes)| changes.iter().any(|c| c.current_prop.get_type().is_inheritable()))
+            .map(|(node, _)| *node)
+            .collect();
+        if !handed_down.is_empty() {
+            self.recascade_subtrees(&handed_down);
+        }
+    }
+
     /// Updates `:focus-visible` on `node` after a focus change and returns the resulting property changes.
     #[must_use]
     pub fn restyle_on_focus_visibility(&mut self, node: NodeId, visible: bool) -> RestyleResult {
@@ -3130,6 +3202,7 @@ impl StyledDom {
                 .or_default()
                 .extend(props);
         }
+        self.hand_down(&result);
         result
     }
 
@@ -3186,6 +3259,7 @@ impl StyledDom {
             let changes = self.restyle_nodes_seat_focus(&[new], true);
             process(changes, &mut result);
         }
+        self.hand_down(&result);
         result
     }
 
@@ -3661,20 +3735,7 @@ impl StyledDom {
             result.gpu_only_changes = false;
         }
 
-        // Re-cascade subtrees of nodes whose state change modifies an inherited property.
-        let handed_down: Vec<NodeId> = result
-            .changed_nodes
-            .iter()
-            .filter(|(_, changes)| {
-                changes
-                    .iter()
-                    .any(|c| c.current_prop.get_type().is_inheritable())
-            })
-            .map(|(node, _)| *node)
-            .collect();
-        if !handed_down.is_empty() {
-            self.recascade_subtrees(&handed_down);
-        }
+        self.hand_down(&result);
 
         result
     }
@@ -3756,11 +3817,12 @@ impl StyledDom {
             self.set_user_property_override_fast(node_id, core::slice::from_ref(new_prop));
         }
 
-        // Unconditionally rebuild the compact cache and inheritance tables after overrides:
-        // layout getters and display-list presence bits (e.g. `has_background`, `opacity`,
+        // Bring the compact cache and inheritance tables up to date after overrides, whatever they
+        // set: layout getters and display-list presence bits (e.g. `has_background`, `opacity`,
         // border radii) read the compact cache before `user_overridden_properties`, and font
         // resolution plus inherited paint properties (such as `color`) rely on the rebuilt tables.
-        self.recompute_inheritance_and_compact_cache();
+        let changed: Vec<NodeId> = overrides.iter().map(|(node_id, _)| *node_id).collect();
+        self.recompute_compact_rows_inside(&changed);
         // The font phase is the one consumer that is genuinely about
         // inheritance and geometry, so it keeps its narrower gate.
         if overrides
@@ -3857,7 +3919,11 @@ impl StyledDom {
             self.restyle(css);
             return;
         }
-        let needs_recascade = theme_changed
+        // Sync `:backdrop` from `dynamic_context.window_focused` without re-running earlier stages. FIRST: the rows are
+        // built for the states of the nodes. The ink of a title that came back to the front was built for the window
+        // behind, and stayed grey until the next build of all rows.
+        let needs_recascade = self.sync_backdrop_state()
+            || theme_changed
             || self
                 .get_css_property_cache()
                 .compact_cache
@@ -3865,9 +3931,9 @@ impl StyledDom {
                 .is_none_or(|cc| cc.has_dynamic_conditions);
         if needs_recascade {
             self.recascade_ua_inheritance_and_compact();
+            // (The cascade may hand a `:backdrop` value to more nodes.)
+            self.sync_backdrop_state();
         }
-        // Sync `:backdrop` from `dynamic_context.window_focused` without re-running earlier stages.
-        self.sync_backdrop_state();
     }
 
     /// Returns `true` if applying `context` could alter cascade selection.

@@ -247,7 +247,8 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
     // cascade", `getters::compact_border_width_needs_cascade`). Decoded as 0
     // here, a cell's `border-top: 1in` was no collapsed edge at all (WPT
     // collapsing-border-model-003: the table 48px short).
-    let compact = cache.compact_cache.as_ref().filter(|cc| {
+    // (A cell under the pointer has the border of its state, not the row's.)
+    let compact = cache.compact_cache.as_ref().filter(|_| node_state.is_normal()).filter(|cc| {
         let idx = dom_id.index();
         [
             cc.get_border_top_width_raw(idx),
@@ -257,6 +258,15 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
         ]
         .into_iter()
         .all(|raw| !crate::solver3::getters::compact_border_width_needs_cascade(raw))
+            // (A side without a colour: the row does not say whether it is transparent or has none of its own.)
+            && [
+                (cc.get_border_top_style(idx), cc.get_border_top_color_raw(idx)),
+                (cc.get_border_right_style(idx), cc.get_border_right_color_raw(idx)),
+                (cc.get_border_bottom_style(idx), cc.get_border_bottom_color_raw(idx)),
+                (cc.get_border_left_style(idx), cc.get_border_left_color_raw(idx)),
+            ]
+            .into_iter()
+            .all(|(style, colour)| style == BorderStyle::None || colour != 0)
     });
     if let Some(cc) = compact {
         let idx = dom_id.index();
@@ -346,6 +356,9 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
         viewport_size: PhysicalSize::new(ctx.viewport_size.width, ctx.viewport_size.height),
     };
 
+    // A side without a colour of its own has the one of the text.
+    let ink = crate::solver3::getters::get_used_text_color(ctx.styled_dom, dom_id, &node_state);
+
     // Top border
     let top = cache
         .get_border_top_style(node_data, &dom_id, &node_state)
@@ -363,15 +376,7 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
                 let color = cache
                     .get_border_top_color(node_data, &dom_id, &node_state)
                     .and_then(|c| c.get_property())
-                    .map_or(
-                        ColorU {
-                            r: 0,
-                            g: 0,
-                            b: 0,
-                            a: 255,
-                        },
-                        |c| c.inner,
-                    );
+                    .map_or(ink, |c| c.inner);
                 BorderInfo::new(width, style_val.inner, color, source)
             },
         );
@@ -393,15 +398,7 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
                 let color = cache
                     .get_border_right_color(node_data, &dom_id, &node_state)
                     .and_then(|c| c.get_property())
-                    .map_or(
-                        ColorU {
-                            r: 0,
-                            g: 0,
-                            b: 0,
-                            a: 255,
-                        },
-                        |c| c.inner,
-                    );
+                    .map_or(ink, |c| c.inner);
                 BorderInfo::new(width, style_val.inner, color, source)
             },
         );
@@ -423,15 +420,7 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
                 let color = cache
                     .get_border_bottom_color(node_data, &dom_id, &node_state)
                     .and_then(|c| c.get_property())
-                    .map_or(
-                        ColorU {
-                            r: 0,
-                            g: 0,
-                            b: 0,
-                            a: 255,
-                        },
-                        |c| c.inner,
-                    );
+                    .map_or(ink, |c| c.inner);
                 BorderInfo::new(width, style_val.inner, color, source)
             },
         );
@@ -453,15 +442,7 @@ pub(crate) fn get_border_info<T: ParsedFontTrait>(
                 let color = cache
                     .get_border_left_color(node_data, &dom_id, &node_state)
                     .and_then(|c| c.get_property())
-                    .map_or(
-                        ColorU {
-                            r: 0,
-                            g: 0,
-                            b: 0,
-                            a: 255,
-                        },
-                        |c| c.inner,
-                    );
+                    .map_or(ink, |c| c.inner);
                 BorderInfo::new(width, style_val.inner, color, source)
             },
         );

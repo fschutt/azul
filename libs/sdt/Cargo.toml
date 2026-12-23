@@ -19,6 +19,8 @@ publish = false
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # The NFC check of a path (section 2.14, rule 9): already in the tree through azlin-storage's name policy.
 unicode-normalization = "0.1"
+# Tells a private key from the heading of one, for the check of what goes into a package. No dependencies of its own.
+azlin-keyfind = { path = "../keyfind" }
 # The deflate of the zip form (pure Rust, the backend that the rest of the tree uses): the entries of a .sdt file are stored or deflated, and the
 # reader and the writer around it are our own (src/zip.rs).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

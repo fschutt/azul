@@ -4365,3 +4365,121 @@ mod runtime_insert_tests {
         );
     }
 }
+
+/// The rows of the compact cache an override builds again, against a build of the whole table.
+#[cfg(test)]
+mod override_row_tests {
+    use azul_css::{
+        css::Css,
+        props::{
+            basic::{color::ColorU, font::StyleFontSize},
+            property::CssProperty,
+            style::{StyleBackgroundContent, StyleBackgroundContentVec, StyleTextColor},
+        },
+    };
+
+    use super::*;
+
+    const SHEET: &str = "body { font-size: 14px; color: #111111; } .card { font-size: 1.5em; \
+                         line-height: 1.4; } .card p { padding: 1em; } .card:hover { background: #ff0000; }";
+
+    /// `body(0) > 30 x div.card > [p > div, div]`: 121 nodes, the inside of a card reads its font size.
+    fn page() -> StyledDom {
+        let cards: Vec<Dom> = (0..30)
+            .map(|_| {
+                Dom::create_div()
+                    .with_class("card".to_string().into())
+                    .with_child(Dom::create_p().with_child(Dom::create_div()))
+                    .with_child(Dom::create_div())
+            })
+            .collect();
+        let mut dom = Dom::create_body().with_children(cards.into());
+        let sheet: Css = azul_css::parser2::new_from_str(SHEET).0;
+        StyledDom::create(&mut dom, sheet)
+    }
+
+    fn table(dom: &StyledDom) -> azul_css::compact_cache::CompactLayoutCache {
+        dom.get_css_property_cache().compact_cache.clone().expect("a compact cache")
+    }
+
+    /// What the override of one node leaves is what a build of every row leaves - for a value that is
+    /// inherited, one that is not, and an override taken back - and it built no whole table.
+    #[test]
+    fn an_override_builds_the_rows_of_its_node_and_what_is_inside_it() {
+        let mut dom = page();
+        let card = |index: usize| NodeId::new(1 + index * 4);
+        let red = StyleBackgroundContent::Color(ColorU::rgb(200, 20, 20));
+        let steps: Vec<(NodeId, CssProperty)> = vec![
+            (card(3), CssProperty::const_font_size(StyleFontSize::const_px(40))),
+            (card(5), CssProperty::const_text_color(StyleTextColor { inner: ColorU::rgb(1, 2, 3) })),
+            (
+                card(7),
+                CssProperty::const_background_content(StyleBackgroundContentVec::from_vec(vec![red])),
+            ),
+            (NodeId::new(0), CssProperty::const_font_size(StyleFontSize::const_px(20))),
+            (card(29), CssProperty::const_font_size(StyleFontSize::const_px(9))),
+            (card(3), CssProperty::initial(CssPropertyType::FontSize)),
+        ];
+        for (node, property) in steps {
+            let what = format!("{property:?} on {node:?}");
+            let epoch = dom.get_css_property_cache().cascade_epoch;
+            let whole_tables = compact_cache_rebuilds_on_this_thread();
+            let changed = dom.restyle_user_property(&node, &[property]);
+            assert!(!changed.is_empty(), "harness: {what} changes nothing");
+            assert_eq!(
+                compact_cache_rebuilds_on_this_thread(),
+                whole_tables,
+                "{what}: the rows of the whole page were built"
+            );
+            assert_ne!(dom.get_css_property_cache().cascade_epoch, epoch, "{what}: the style moved");
+            let rows = table(&dom);
+            let mut whole = dom.clone();
+            whole.recompute_inheritance_and_compact_cache();
+            let whole = table(&whole);
+            assert_eq!(rows.tier1_enums, whole.tier1_enums, "{what}");
+            assert_eq!(rows.tier2_dims, whole.tier2_dims, "{what}");
+            assert_eq!(rows.tier2_cold, whole.tier2_cold, "{what}");
+            assert_eq!(rows.tier2b_text, whole.tier2b_text, "{what}");
+            assert_eq!(rows.px_overflow, whole.px_overflow, "{what}");
+            assert_eq!(
+                rows.dom_declared_flags & whole.dom_declared_flags,
+                whole.dom_declared_flags,
+                "{what}: a property that is declared is said to be"
+            );
+        }
+    }
+
+    /// The keyboard's focus colours a button whose icon has no colour of its own: the icon takes the colour with the
+    /// focus and drops it, for the first keyboard and for a second one. (It was left to the next build of all rows.)
+    #[test]
+    fn an_icon_takes_the_colour_of_the_button_that_has_the_keyboard() {
+        use azul_css::dynamic_selector::PseudoStateType;
+        let page = |selector: &str| {
+            let button = || Dom::create_div().with_class("button".to_string().into()).with_child(Dom::create_div());
+            let mut dom = Dom::create_body().with_children(vec![button(), button()].into());
+            let sheet = format!("body {{ color: #111111; }} .button:{selector} {{ color: #0066ff; }}");
+            StyledDom::create(&mut dom, azul_css::parser2::new_from_str(&sheet).0)
+        };
+        let accent = azul_css::compact_cache::encode_color_u32(&ColorU::rgb(0, 0x66, 0xff));
+        let (first, second) = (NodeId::new(1), NodeId::new(3));
+        for state in [PseudoStateType::FocusVisible, PseudoStateType::SeatFocus] {
+            let mut dom = page(if state == PseudoStateType::FocusVisible { "focus-visible" } else { "seat-focus" });
+            let icon = |dom: &StyledDom, button: NodeId| {
+                table(dom).tier2b_text[button.index() + 1].text_color == accent
+            };
+            assert!(!icon(&dom, first) && !icon(&dom, second), "harness: {state:?}: at rest");
+            if state == PseudoStateType::FocusVisible {
+                let _ = dom.restyle_on_focus_visibility(first, true);
+                assert!(icon(&dom, first), "{state:?}: the icon has the colour of the focus");
+                let _ = dom.restyle_on_focus_visibility(first, false);
+                let _ = dom.restyle_on_focus_visibility(second, true);
+            } else {
+                let _ = dom.restyle_on_seat_focus_change(None, Some(first));
+                assert!(icon(&dom, first), "{state:?}: the icon has the colour of the focus");
+                let _ = dom.restyle_on_seat_focus_change(Some(first), Some(second));
+            }
+            assert!(!icon(&dom, first), "{state:?}: the icon drops the colour with the focus");
+            assert!(icon(&dom, second), "{state:?}: the next icon has it");
+        }
+    }
+}

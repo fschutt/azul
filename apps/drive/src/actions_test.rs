@@ -45,6 +45,7 @@ fn a_picker_changes_no_file_but_makes_a_new_folder_to_save_into() {
     for action in [
         Action::HideSelected,
         Action::RestoreFromTrash,
+        Action::Versions,
         Action::Rename,
         Action::Delete,
         Action::Undo,

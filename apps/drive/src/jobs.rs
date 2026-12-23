@@ -582,6 +582,9 @@ pub(crate) enum Job {
     /// A link of an encrypted drive: made, listed, stopped.
     #[cfg(feature = "encryption")]
     Links(crate::links::LinkJob),
+    /// The versions of a file of an encrypted drive, or one of them back (`versions.rs`).
+    #[cfg(feature = "encryption")]
+    Versions(crate::versions::VersionJob),
     /// The folder sync: a pass, a file opened through it, pins, "Free up space", an answer.
     Sync(crate::sync_jobs::SyncJob),
     /// A round of drives' keyring entries, read one after the other (`unlock.rs`): quietly for
@@ -685,6 +688,8 @@ impl Job {
             Job::Hosts(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Links(job) => job.cuts_data(),
+            #[cfg(feature = "encryption")]
+            Job::Versions(job) => job.cuts_data(),
             Job::Page(job) => job.cuts_data(),
             #[cfg(feature = "encryption")]
             Job::Encryption(_) => false,
@@ -739,6 +744,8 @@ impl Job {
             Job::Hosts(_) => KeyringUse::None,
             #[cfg(feature = "encryption")]
             Job::Links(_) => KeyringUse::Person("share by link"),
+            #[cfg(feature = "encryption")]
+            Job::Versions(_) => KeyringUse::Person("read the versions of a file"),
             Job::Scan { .. }
             | Job::Stat { .. }
             | Job::Count { .. }
@@ -1107,6 +1114,8 @@ pub(crate) enum Outcome {
     Hosts(crate::backup_host::HostOutcome),
     #[cfg(feature = "encryption")]
     Links(crate::links::LinkOutcome),
+    #[cfg(feature = "encryption")]
+    Versions(crate::versions::VersionOutcome),
     /// What a sync job did (a pass's progress while it runs).
     Sync(crate::sync_jobs::SyncOutcome),
     /// What a [`Job::ReadKeys`] round read, drive by drive.
@@ -4748,6 +4757,8 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
         Job::Hosts(job) => Outcome::Hosts(crate::backup_host::run(job)),
         #[cfg(feature = "encryption")]
         Job::Links(job) => Outcome::Links(crate::links::run(job)),
+        #[cfg(feature = "encryption")]
+        Job::Versions(job) => Outcome::Versions(crate::versions::run(job)),
         Job::Sync(job) => {
             let mut emit = |outcome: Outcome| send(sender, outcome);
             crate::sync_jobs::run(job, &mut emit)

@@ -322,6 +322,11 @@ pub struct AppState {
     pub saving: BTreeSet<String>,
     /// When the last edit happened (the autosave waits for a pause).
     pub last_edit: Option<Instant>,
+    /// What the window showed around the text when it was built last ([`ui_sidebar::Around`]): a save builds it again only when that is
+    /// something else now.
+    pub(crate) around: Option<ui_sidebar::Around>,
+    /// Since when the window waits for a rest to say the small things of a saved page (its words, when it was edited).
+    pub behind_since: Option<Instant>,
     /// When each note's last version was kept.
     pub last_version: BTreeMap<String, u64>,
     /// The window waits for its saves to close.
@@ -383,6 +388,7 @@ impl AppState {
             note.adopt_text();
         }
         self.last_edit = Some(Instant::now());
+        self.behind_since = None;
         self.status = Status::Editing;
         // what the status line said about something else (an export, a file changed on disk) is old now
         self.notice.clear();
@@ -466,6 +472,8 @@ pub fn start(args: Args) {
         about_open: false,
         saving: BTreeSet::new(),
         last_edit: None,
+        around: None,
+        behind_since: None,
         last_version: BTreeMap::new(),
         closing: false,
         close_refused: false,

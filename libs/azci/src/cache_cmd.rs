@@ -470,6 +470,7 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             let mut files: Vec<(String, Option<String>)> = Vec::new();
             let mut host: Option<String> = None;
             let mut lane_required = false;
+            let mut quorum = None;
             let mut at = 0;
             while at < rest.len() {
                 match rest[at].as_str() {
@@ -478,6 +479,10 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
                         host = Some(rest.get(at).cloned().ok_or("--host needs a name")?);
                     }
                     "--lane-required" => lane_required = true,
+                    "--quorum" => {
+                        at += 1;
+                        quorum = Some(rest.get(at).and_then(|v| v.parse::<usize>().ok()).ok_or("--quorum needs a number")?);
+                    }
                     "--serial" => {
                         at += 1;
                         serial = Some(rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--serial needs a number")?);
@@ -492,7 +497,7 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             }
             let serial = serial.ok_or("--serial N is needed: the number of this list (a higher one replaces a lower)")?;
             let keys: Vec<_> = files.iter().map(|(f, host)| public_keys_of(f).map(|k| (k, host.clone()))).collect::<Result<_, _>>()?;
-            let text = cache_trust::pool_list_text_full(serial, issued, &keys, lane_required)?;
+            let text = cache_trust::pool_list_text_full(serial, issued, &keys, lane_required, quorum)?;
             io::stdout().write_all(text.as_bytes()).map_err(|e| format!("stdout: {e}"))?;
             Ok(0)
         }
@@ -502,11 +507,13 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             let signature = fs::read(&rest[1]).map_err(|e| format!("{}: {e}", rest[1]))?;
             let pool = cache_trust::verify_pool_list(&text, &signature, &release, 0)?;
             say(&format!(
-                "pool list verified: serial {}, issued {}, {} signers ({}), signed by the release key {}",
+                "pool list verified: serial {}, issued {}, {} signers ({}), hosts {}, {}, signed by the release key {}",
                 pool.epoch,
                 pool.issued_s,
                 pool.ids().len(),
                 pool.ids().join(" "),
+                Some(pool.host_names().join(" ")).filter(|names| !names.is_empty()).unwrap_or_else(|| "not named".to_string()),
+                pool.quorum.map_or_else(|| format!("no quorum line ({} must agree)", if pool.groups() >= 2 { 2 } else { 1 }), |n| format!("quorum {n}")),
                 release.bundle_id().to_hex()
             ));
             Ok(0)

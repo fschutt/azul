@@ -44,7 +44,7 @@ impl Hub {
         let answers = self.answers_of(app).into_iter().next().filter(|answers| !answers.is_down())?;
         let id = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 10).ok()?;
         let (page, path) = page(request);
-        Ahead::begin(&answers, id, who, page, path)
+        Ahead::begin(&answers, id, who, page, path, !matches!(request.method.as_str(), "GET" | "HEAD"))
     }
 }
 

@@ -21,7 +21,10 @@
 //! document order, one `'\n'` between two of them. That is the text a screen
 //! reader reads as the host's value and sets its selection in.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use azul_core::{
     dom::{DomNodeId, NodeId},
@@ -33,10 +36,20 @@ use azul_core::{
 
 use crate::{
     solver3::layout_tree::LayoutNodeId,
-    text3::cache::InlineContent,
+    text3::cache::{InlineContent, StyleProperties},
     text_block::{enclosing_block, BlockFilter},
     window::LayoutWindow,
 };
+
+/// Whose style the runs of a collected text carry.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RunStyles<'a> {
+    /// Each its own: the text is edited, shaped or measured.
+    TheirOwn,
+    /// All of them this one: the text is only read. The styles are nearly all of what reading a long document costs,
+    /// and it is read for every letter that is typed.
+    One(&'a Arc<StyleProperties>),
+}
 
 /// A byte offset into a FLAT text: a block's ([`BlockContent::flat_text`]) or
 /// a node's that holds several blocks. What the app, the IME and a screen
@@ -547,8 +560,13 @@ impl LayoutWindow {
     /// collection, which is what its carets were minted from.
     #[must_use]
     pub fn block_content(&self, block: TextBlock) -> BlockContent {
+        self.block_content_in(block, RunStyles::TheirOwn)
+    }
+
+    /// [`Self::block_content`], the runs in `styles`.
+    fn block_content_in(&self, block: TextBlock, styles: RunStyles<'_>) -> BlockContent {
         if let Some(element) = block.element() {
-            return self.element_content(block.dom(), element);
+            return self.element_content_in(block.dom(), element, styles);
         }
         let items = self
             .layout_results
@@ -575,6 +593,9 @@ impl LayoutWindow {
     #[must_use]
     pub fn scope_text(&self, node: DomNodeId) -> ScopeText {
         let mut scope = ScopeText::default();
+        // The text is read and carets are counted in it: no run is shown.
+        let one = Arc::default();
+        let styles = RunStyles::One(&one);
         let Some(node_id) = node.node.into_crate_internal() else {
             return scope;
         };
@@ -607,7 +628,7 @@ impl LayoutWindow {
         // (layout node, entry) of every block placed so far.
         let mut placed: Vec<(usize, usize)> = Vec::new();
         for (block, index) in read {
-            let content = self.block_content(block);
+            let content = self.block_content_in(block, styles);
             let (lo, hi) = if own.is_some() && block.element() != Some(node_id) {
                 // An inline host's own text; none laid out: an empty value.
                 content
@@ -623,13 +644,14 @@ impl LayoutWindow {
         }
         // Blocks nested in those, where their text stands in the outer one's
         // content; one whose text is not in it is read after the rest.
+        let mut has: BTreeSet<TextBlock> = scope.blocks.iter().map(|entry| entry.block).collect();
         for (block, idx) in &within {
-            if scope.blocks.iter().any(|entry| entry.block == *block) {
+            if !has.insert(*block) {
                 continue;
             }
             let outer = enclosing_block(tree, idx.index(), |p| placed.iter().any(|&(i, _)| i == p))
                 .and_then(|p| placed.iter().find(|&&(i, _)| i == p).map(|&(_, e)| e));
-            let content = self.block_content(*block);
+            let content = self.block_content_in(*block, styles);
             let len = content.flat_len();
             let start = match (outer, block.element()) {
                 (Some(e), Some(element)) => scope.blocks.get(e).and_then(|outer| {

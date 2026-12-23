@@ -493,6 +493,9 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let words = |flag: &str| parsed.values(flag).iter().map(|word| (*word).to_string()).collect::<Vec<_>>();
+    if parsed.has("allow-found") {
+        return Err(Failure::usage("deploy: a job with a deploy key names no secrets by itself: run azproxy package FOLDER FILE.sdt --allow-found once on your computer, and put the azproxy.json into the repository"));
+    }
     let (allow, secret_ok) = (words("allow"), words("secret-ok"));
     let commit = commit_of(parsed, env)?;
     let servers = match parsed.values("at").as_slice() {

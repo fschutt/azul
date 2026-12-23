@@ -10,7 +10,7 @@
 //! step to get wrong, because the preedit is never applied to the document in
 //! the first place:
 //!
-//! - the composition lives in `TextEditManager::preedit_text` and in
+//! - the composition lives in `TextEditManager::compositions` and in
 //!   `LayoutWindow::preedit_shaped_node`, and reaches the screen only through `reshape_text_node`,
 //!   which touches the layout and not the store;
 //! - `ContentOverlay::set_text` — the ONE writer of the optimistic text store — has exactly one
@@ -175,15 +175,17 @@ fn the_preedit_path_never_touches_the_text_store() {
 #[test]
 fn the_document_reader_knows_nothing_about_compositions() {
     let window = window_rs();
-    let body = fn_body(&window, "get_text_before_textinput");
+    // (`get_text_before_textinput` asks `text_items`, as the readers of the letters alone do.)
+    assert!(fn_body(&window, "get_text_before_textinput").contains("self.text_items("));
+    let body = fn_body(&window, "text_items");
     assert!(
         body.len() > 500,
-        "`get_text_before_textinput`'s body extracted as {} bytes — the extraction broke",
+        "`text_items`'s body extracted as {} bytes — the extraction broke",
         body.len()
     );
     assert!(
         !body.to_lowercase().contains("preedit"),
-        "`get_text_before_textinput` mentions the preedit. It is THE document reader — the \
+        "`text_items` mentions the preedit. It is THE document reader — the \
          changeset path, the a11y tree and every export read through it — so folding a \
          composition in makes the in-flight composition part of the document for all of \
          them.\n{body}"

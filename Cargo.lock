@@ -2268,6 +2268,7 @@ name = "azlin-sdt"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
+ "azlin-keyfind",
  "azlin-storage",
  "brotli",
  "flate2",
