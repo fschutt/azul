@@ -8,7 +8,7 @@
 SITE is the folder that is published (`doc/target/deploy` after `azul-doc deploy`, `website` in the deploy job).
 
 WHAT COUNTS AS A LINK
-  - href, src, srcset, poster, action, data-src, data-href, data-lang-href of every page, and the pictures of a style (`url(...)`)
+  - href, src, srcset, poster, action, data-src, data-src-<language>, data-href, data-lang-href of every page, and the pictures of a style (`url(...)`)
   - the address of a page for search engines and chats (canonical, og:url, og:image, twitter:image) and the target of a forward
   - the addresses in sitemap.xml, robots.txt, the feed of the blog and the lists of the search
   - an address of the site that stands as text in a page (a command to copy)
@@ -80,7 +80,7 @@ class Page(HTMLParser):
         if tag == "link" and "preconnect" in named.get("rel", "") or tag == "link" and "dns-prefetch" in named.get("rel", ""):
             return
         for name, value in named.items():
-            if name in LINK_ATTRS or (tag, name) == ("object", "data"):
+            if name in LINK_ATTRS or name.startswith("data-src-") or (tag, name) == ("object", "data"):
                 self.add(f"{tag} {name}", value)
             elif name in ("srcset", "imagesrcset"):
                 for part in value.split(","):

@@ -11,6 +11,9 @@
 # and be built for linux, where the pictures are taken. `python3 scripts/site_screens.py check-data`
 # says what is missing. The library of the job has the engine's E2E scripting. The app needs no scripted build.
 #
+# The scenes run a second time in German (`--lang de`). A step that names a word of the app has the German word in `text_de`.
+# The sample content is the same in both.
+#
 # `name` and `alt` are the only words this file adds to the site. Keep them plain and short.
 # The sample content is fake. It has no real names, addresses, keys or prices.
 
@@ -131,7 +134,7 @@ name = "Home"
 key = "home"
 alt = "The Home tab of the ribbon above the trip plan."
 steps = [
-  { op = "click", text = "HOME" },
+  { op = "click", text = "HOME", text_de = "START" },
 ]
 
 [[app.scene]]
@@ -160,9 +163,9 @@ name = "Export"
 key = "export"
 alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
 steps = [
-  { op = "click", text = "FILE" },
+  { op = "click", text = "FILE", text_de = "DATEI" },
   # FILE shows its pages inside the frame: the Export row of the list
-  { op = "click", text = "Export" },
+  { op = "click", text = "Export", text_de = "Exportieren" },
 ]
 
 # The table of the sample (block 4) with its handles: its first column border dragged 40 px to the right (R-092), then the pointer
@@ -260,7 +263,7 @@ name = "Home"
 key = "home"
 alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
 steps = [
-  { op = "click", text = "HOME" },
+  { op = "click", text = "HOME", text_de = "START" },
 ]
 
 [[app.scene]]
@@ -288,7 +291,7 @@ steps = [
   { op = "key_down", key = "Right", modifiers = { shift = true } },
   { op = "key_up", key = "Right" },
   { op = "click", selector = "#__azbar_input" },
-  { op = "text_input", text = "/chart" },
+  { op = "text_input", text = "/chart", text_de = "/Diagramm" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
 ]
@@ -299,7 +302,7 @@ name = "Styles"
 key = "styles"
 alt = "The Home tab with the cell styles as chips, and every style in the drawer at the right."
 steps = [
-  { op = "click", text = "HOME" },
+  { op = "click", text = "HOME", text_de = "START" },
   # "All styles": the last place of the chips, under the fourth column
   { op = "click", selector = "#__azsheets_style-chips > div:nth-child(4) > button:nth-child(2)" },
 ]
@@ -325,7 +328,7 @@ steps = [
   { op = "text_input", text = "Rent" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
-  { op = "click", text = "New or open" },
+  { op = "click", text = "New or open", text_de = "Neu oder öffnen" },
   { op = "click", selector = "#__azsheets_backstage-new-row" },
   { op = "click", selector = "#__azsheets_new-blank" },
   { op = "click", text = "Budget 2027" },
@@ -365,11 +368,11 @@ steps = [
   { op = "key_down", key = "Down", modifiers = { shift = true } },
   { op = "key_up", key = "Down" },
   { op = "click", selector = "#__azbar_input" },
-  { op = "text_input", text = "/conditional formatting" },
+  { op = "text_input", text = "/conditional formatting", text_de = "/Bedingte Formatierung" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "assert_exists", selector = "#__azsheets_rule-code" },
-  { op = "click", text = "Apply" },
+  { op = "click", text = "Apply", text_de = "Anwenden" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -450,7 +453,7 @@ open = "scripts/site_screens/samples/show-insert.show"
 steps = [
   { op = "wait", ms = 2000, real = true },
   { op = "click", text = "Harbor pavilion" },
-  { op = "click", text = "INSERT" },
+  { op = "click", text = "INSERT", text_de = "EINFÜGEN" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -505,7 +508,7 @@ data = "scripts/site_screens/samples/notes-history"
 steps = [
   { op = "key_down", key = "f", modifiers = { ctrl = true } },
   { op = "key_up", key = "f" },
-  { op = "text_input", text = "/history" },
+  { op = "text_input", text = "/history", text_de = "/Verlauf" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "click", selector = "#__aznotes_version-1" },
@@ -704,7 +707,7 @@ key = "outbox"
 alt = "The Outbox folder with a waiting mail and the reason and time of the next try."
 data = "scripts/site_screens/samples/mail-outbox"
 steps = [
-  { op = "click", text = "Outbox" },
+  { op = "click", text = "Outbox", text_de = "Postausgang" },
   { op = "click", text = "Invoice 2026-118" },
 ]
 
@@ -1084,7 +1087,7 @@ strip = false
 alt = "A list as a board with three columns and cards in them."
 steps = [
   { op = "click", text = "Work" },
-  { op = "click", text = "View" },
+  { op = "click", text = "View", text_de = "Ansicht" },
   { op = "click", text = "Board" },
 ]
 

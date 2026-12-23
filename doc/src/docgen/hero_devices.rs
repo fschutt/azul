@@ -174,11 +174,15 @@ pub(crate) fn check_against(text: &str, dir: &Path) -> Result<Vec<Hero>, Vec<Str
     if total > sizes.total_bytes {
         problems.push(format!("the hero pictures are {total} bytes together, the budget is {}", sizes.total_bytes));
     }
+    let english: Vec<_> = manifest.heroes.iter().map(|h| (h.file.clone(), (h.width, h.height))).collect();
+    let codes = site_pictures::released_languages().map_err(|e| vec![e.to_string()])?;
+    let (in_languages, wrong) = site_pictures::language_files(dir, &english, &codes, |_| sizes.max_bytes);
+    problems.extend(wrong.into_iter().map(|p| format!("{DIR}/{p}")));
     if let Ok(rd) = fs::read_dir(dir) {
         let mut names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         for name in names {
-            if name != MANIFEST && !manifest.heroes.iter().any(|h| h.file == name) {
+            if name != MANIFEST && !manifest.heroes.iter().any(|h| h.file == name) && !in_languages.contains(&name) {
                 problems.push(format!("{DIR}/{name} is in the folder but not in {MANIFEST}"));
             }
         }
@@ -215,9 +219,16 @@ pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow:
         return Ok(0);
     }
     let to = site_root.join(DIR);
+    let codes = site_pictures::released_languages()?;
     fs::create_dir_all(&to)?;
     for hero in &heroes {
         fs::copy(input_dir(project_root).join(&hero.file), to.join(&hero.file))?;
+        for file in codes.iter().filter_map(|code| site_pictures::language_file(&hero.file, code)) {
+            let from = input_dir(project_root).join(&file);
+            if from.is_file() {
+                fs::copy(from, to.join(&file))?;
+            }
+        }
     }
     println!("  [OK] {} hero pictures copied to /{DIR}/", heroes.len());
     Ok(heroes.len())

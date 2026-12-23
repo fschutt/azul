@@ -1774,6 +1774,27 @@ class HeroPictures(unittest.TestCase):
             self.assertEqual(got.size, raw.size)
 
 
+class German(unittest.TestCase):
+    """The second run: the same scenes with the apps in German, the pictures beside the English ones."""
+
+    def test_a_german_run_starts_the_apps_in_german_and_names_the_files(self):
+        data = small()
+        m = ss.in_language(data, "de")
+        for _, scene in ss.scenes_of(m, heroes=True):
+            self.assertEqual(scene["env"]["LC_ALL"], "de_DE.UTF-8")
+            self.assertTrue(scene["file"].endswith(".de.webp"), scene["file"])
+        self.assertFalse(any(s["file"].endswith(".de.webp") for _, s in ss.scenes_of(data)), "the English data stays")
+        with self.assertRaises(ss.DataError):
+            ss.in_language(data, "xx")
+
+    def test_a_word_of_the_app_has_its_german_and_the_sample_content_has_not(self):
+        step = {"op": "click", "text": "HOME", "text_de": "START"}
+        self.assertEqual(ss.spoken(step), {"op": "click", "text": "HOME"})
+        self.assertEqual(ss.spoken(step, "de"), {"op": "click", "text": "START"})
+        self.assertEqual(ss.spoken({"op": "click", "text": "Rent"}, "de"), {"op": "click", "text": "Rent"})
+        self.assertEqual(ss.lint_step({"op": "click", "text_de": "START"}, ({"click": {}}, set())), ["a text in another language needs the English `text` beside it"])
+
+
 class HeroJob(unittest.TestCase):
     def test_the_job_makes_the_heroes_after_the_pictures_into_the_folder_of_the_artifact(self):
         text = (ss.ROOT / "scripts" / "ci" / "site_screens_job.sh").read_text()
