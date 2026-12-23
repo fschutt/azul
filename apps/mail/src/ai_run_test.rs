@@ -192,6 +192,25 @@ fn a_model_that_fails_keeps_what_was_decided_before_it_and_stops_the_pass_there(
     assert_eq!(State::read(&store).map(|s| s.seen), Some(bill), "the next pass starts at the mail that failed");
 }
 
+/// The mails that were marked before are in it: a new list over it would lose them.
+#[test]
+fn a_list_of_suspects_that_cannot_be_used_ends_the_pass_before_the_model_is_asked() {
+    let dir = TempDir::new("ai-suspects");
+    let store = store(&dir);
+    watch_from_now(&store).unwrap();
+    file(&dir, "Bank <a@bank.example>", "Account", "", "Send us your password today or your account is closed.");
+    let rules = rules_on(&["fraud"]);
+    let mut model = Fake { chance: 0.9, asked: 0, fail: false };
+    for text in ["[\"one\"", "{\"version\":2,\"mails\":[\"one\"]}"] {
+        store.put(SUSPECTS_FILE, text.as_bytes()).unwrap();
+        assert!(after_sync(&store, &rules, Some(&mut model), &Limits::DEFAULT, &never).is_err(), "{text}");
+        assert_eq!((model.asked, store.get(SUSPECTS_FILE).unwrap()), (0, text.as_bytes().to_vec()));
+    }
+    store.delete(SUSPECTS_FILE).unwrap();
+    after_sync(&store, &rules, Some(&mut model), &Limits::DEFAULT, &never).unwrap();
+    assert_eq!(suspects(&store).or_empty().unwrap().mails.len(), 1, "the mail waited for a list that can be read");
+}
+
 #[test]
 fn a_folder_rule_is_a_suggestion_and_changes_no_file() {
     let dir = TempDir::new("ai-suggest");
