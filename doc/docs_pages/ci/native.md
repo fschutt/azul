@@ -6,13 +6,11 @@ The jobs of your workflows run in WASM. `azci run ci:push --native` runs them as
 
 ## What needs it
 
-| Work | Why |
-|---|---|
-| Programs for x86-64 that your build made and your tests start | A guest runs WASM |
-| Tests with a window, a GPU or a graphics library | The guest has no screen and no graphics driver |
-| Browsers, and tests that drive one | A browser is a program of the system with a sandbox of its own |
-| Crates whose compile takes more than 4 GiB of memory | A wasm32 guest ends there |
-| Tests of the kernel: Landlock, seccomp, KVM | They ask the kernel of the machine itself |
+- Programs for x86-64 that your build made and your tests start: a guest runs WASM.
+- Tests with a window, a GPU or a graphics library: the guest has no screen and no graphics driver.
+- Browsers, and tests that drive one: a browser is a program of the system with a sandbox of its own.
+- Crates whose compile takes more than 4 GiB of memory: a wasm32 guest ends there.
+- Tests of the kernel (Landlock, seccomp, KVM): they ask the kernel of the machine itself.
 
 Everything else belongs into WASM. `azci check` names the reason for every job that cannot go there.
 
