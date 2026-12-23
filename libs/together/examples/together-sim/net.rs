@@ -71,8 +71,14 @@ pub fn runtime() -> Arc<Runtime> {
     Arc::new(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime"))
 }
 
-/// An endpoint with a kept key, reachable through the public relays.
-pub fn bind(rt: &Runtime, key: [u8; 32], alpn: &[u8]) -> (Endpoint, Place) {
+/// Where `endpoint` can be reached now.
+pub fn place(endpoint: &Endpoint) -> Place {
+    let relay = endpoint.addr().relay_urls().next().map(|url| url.to_string());
+    Place { node: endpoint.id().to_string(), relay }
+}
+
+/// An endpoint with a kept key, reachable through the public relays; `waits` until it is.
+pub fn bind(rt: &Runtime, key: [u8; 32], alpn: &[u8], waits: bool) -> (Endpoint, Place) {
     rt.block_on(async {
         let endpoint = Endpoint::builder(presets::Minimal)
             .alpns(vec![alpn.to_vec()])
@@ -82,9 +88,10 @@ pub fn bind(rt: &Runtime, key: [u8; 32], alpn: &[u8]) -> (Endpoint, Place) {
             .bind()
             .await
             .expect("an endpoint");
-        let _ = tokio::time::timeout(Duration::from_secs(20), endpoint.online()).await;
-        let relay = endpoint.addr().relay_urls().next().map(|url| url.to_string());
-        let place = Place { node: endpoint.id().to_string(), relay };
+        if waits {
+            let _ = tokio::time::timeout(Duration::from_secs(20), endpoint.online()).await;
+        }
+        let place = place(&endpoint);
         (endpoint, place)
     })
 }

@@ -1229,7 +1229,8 @@ impl Document {
                 }
                 break;
             }
-            at_once = (at_once * 2).min(TOGETHER).min((most - out.len().min(most)) as u64);
+            let many = if matches!(self.me, Me::Guest { .. }) { TOGETHER * 3 } else { TOGETHER };
+            at_once = (at_once * 2).min(many).min((most - out.len().min(most)) as u64);
         }
         Ok(out)
     }

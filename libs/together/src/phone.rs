@@ -106,6 +106,11 @@ impl Phone {
         self.0 .1.notify_all();
     }
 
+    /// Waits until somebody is at the other end, or the document is closed.
+    pub(crate) fn wait(&self, most: Duration) {
+        let _ = self.0 .1.wait_timeout_while(self.lock(), most, |l| !l.up && !l.closed);
+    }
+
     pub(crate) fn close(&self) {
         self.lock().closed = true;
         self.0 .1.notify_all();

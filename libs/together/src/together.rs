@@ -39,8 +39,12 @@ const MOMENT_IDLE_MS: u64 = 4_000;
 const HELLO_EVERY_MS: u64 = 3_000;
 /// A connection that ends because of who is there stays up for so long, so that they hear it (ms).
 const OVER_MS: u64 = 1_500;
+/// The longest question that is kept until it is known who asks.
+const EARLY_BYTES: usize = 128;
 /// The name goes with so many momentary messages.
 const NAME_EVERY: u64 = 20;
+/// How long the thread of the folder waits for the connection to the device the document lies on, before it says that it is not there.
+const HOST_WAIT: Duration = Duration::from_secs(6);
 /// So long a tick waits for the answers to what guests asked.
 const ANSWER_WAIT: Duration = Duration::from_millis(4);
 /// Somebody who did not type for so long is not typing.
@@ -125,6 +129,8 @@ struct Peer {
     asked: bool,
     /// Its questions that wait for an answer.
     questions: BTreeSet<u32>,
+    /// Those that came while the thread of the folder looks who it is.
+    early: Vec<(u32, Vec<u8>)>,
     /// Frames under a key that is not known here, since the last good one.
     unknown: u32,
     /// The first word of this device, until the other end shows that it was heard.
@@ -579,6 +585,7 @@ impl Together {
                 let prove: Prove = Box::new(move |from, to| Document::prove_link(&proof_secret, guest, from, to));
                 let open: Open = Box::new(move || {
                     let line = line.clone();
+                    line.wait(HOST_WAIT);
                     let far = FarFolder::of_link(&secret, Arc::new(move |q: &_, from| line.ask(q, from)))?;
                     Document::open_link(Arc::new(far), &secret, guest)
                 });
@@ -736,6 +743,12 @@ impl Together {
         self.peers.iter().filter_map(|p| Some((p.handle, p.who?.1))).collect()
     }
 
+    /// Whether somebody sent this device a link to the document, which lies on theirs.
+    #[must_use]
+    pub fn is_guest(&self) -> bool {
+        self.host.is_some()
+    }
+
     #[must_use]
     pub fn me(&self) -> Option<Person> {
         self.person
@@ -792,6 +805,7 @@ impl Together {
             who: None,
             asked: false,
             questions: BTreeSet::new(),
+            early: Vec::new(),
             unknown: 0,
             hello: None,
             hello_at: 0,
@@ -916,8 +930,15 @@ impl Together {
                 let job = Job::Question { handle, by, device: peer.node, id, bytes: question.to_vec(), now };
                 let _ = self.jobs.send(job);
             }
-            // The question came with the first word, which is still looked at: it is asked again.
-            (Frame::Question(..), None) => self.counts.dropped += 1,
+            // The question came with the first word, which is still looked at. (A line that is to be added is asked again.)
+            (Frame::Question(id, question), None) => {
+                let few = peer.asked && question.len() <= EARLY_BYTES && peer.early.len() < limits::QUESTIONS_MAX;
+                if few && self.host.is_none() {
+                    peer.early.push((id, question.to_vec()));
+                } else {
+                    self.counts.dropped += 1;
+                }
+            }
             // Only the device the document lies on says that for all.
             (Frame::Over, _) if from_host => {
                 let _ = self.jobs.send(Job::Over);
@@ -1088,7 +1109,7 @@ impl Together {
     fn hear_worker(&mut self, now: u64) -> bool {
         let mut changed = false;
         // What a guest asked just now is answered with this tick, if the disk is quick.
-        let asked = self.peers.iter().any(|p| !p.questions.is_empty());
+        let asked = self.peers.iter().any(|p| !p.questions.is_empty() || (p.asked && p.who.is_none()));
         let until = Instant::now() + if asked { ANSWER_WAIT } else { Duration::ZERO };
         while let Ok(news) = self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
             match news {
@@ -1147,6 +1168,10 @@ impl Together {
                     Some((by, person, right)) => {
                         if let Some(peer) = self.peers.iter_mut().find(|p| p.handle == handle) {
                             peer.who = Some((by, Person(person), right));
+                            for (id, bytes) in std::mem::take(&mut peer.early) {
+                                peer.questions.insert(id);
+                                let _ = self.jobs.send(Job::Question { handle, by, device: peer.node, id, bytes, now });
+                            }
                             self.dialed.remove(&hex(&peer.node));
                             // The newcomer hears at once who is here.
                             self.said = None;

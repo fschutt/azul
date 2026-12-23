@@ -9,7 +9,11 @@
 //!
 //! [`FarFolder`] is the guest's side: a drive that has this folder and nothing else.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use azul_storage::{ops::list_all, ByteRange, Drive, DriveError, ListPage, ListRequest, ObjectInfo, Precondition};
 
@@ -348,11 +352,22 @@ fn plain_file(drive: &dyn Drive, key: &str) -> bool {
 /// How a guest's program asks: it sends the question and waits for the answer.
 pub type Ask = std::sync::Arc<dyn Fn(&Question, u64) -> Result<Answer> + Send + Sync>;
 
+/// So many things of each kind are asked for at once when a document is opened.
+const EARLY: u64 = 6;
+/// How long an answer that came early counts.
+const EARLY_FOR: Duration = Duration::from_secs(2);
+
+/// Answers that came before they were needed: `None` for a thing that is not there.
+type Early = Vec<(Question, Option<Vec<u8>>)>;
+
 /// The folder of a document on somebody else's device, as a drive.
 pub struct FarFolder {
     space: [u8; 16],
     folder: [u8; 16],
     ask: Ask,
+    /// A document is opened by reading one small file after the other, and each would be a way to the other device
+    /// and back: the first question takes the next ones along. Each answer is used once.
+    early: Mutex<Option<(Instant, Early)>>,
 }
 
 impl std::fmt::Debug for FarFolder {
@@ -369,7 +384,34 @@ impl FarFolder {
     /// It is no such link.
     pub fn of_link(secret: &str, ask: Ask) -> Result<FarFolder> {
         let ticket = crate::documents::Ticket::read(secret)?;
-        Ok(FarFolder { space: ticket.space, folder: ticket.folder, ask })
+        Ok(FarFolder { space: ticket.space, folder: ticket.folder, ask, early: Mutex::new(None) })
+    }
+
+    /// The answer to `question` that came early.
+    fn early(&self, question: &Question) -> Option<Option<Vec<u8>>> {
+        if !matches!(question, Question::People(_) | Question::Chain(_) | Question::Key(_) | Question::LinkKey(_) | Question::Line(_)) {
+            return None;
+        }
+        let mut early = self.early.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, there) = early.get_or_insert_with(|| {
+            let few = |from: u64| from..from + EARLY;
+            let mut all: Vec<Question> = few(0).map(Question::People).chain(few(0).map(Question::Chain)).collect();
+            all.extend((1..=3).flat_map(|n| [Question::Key(n), Question::LinkKey(n)]));
+            all.extend(few(1).map(Question::Line));
+            let answers = std::thread::scope(|scope| {
+                let all: Vec<_> = all.iter().map(|q| scope.spawn(|| self.all("early", q, crate::documents::SNAPSHOT_MAX))).collect();
+                all.into_iter().map(|t| t.join().ok()).collect::<Vec<_>>()
+            });
+            let there = all.into_iter().zip(answers).filter_map(|(question, answer)| match answer {
+                Some(Ok(bytes)) => Some((question, Some(bytes))),
+                Some(Err(DriveError::NotFound { .. })) => Some((question, None)),
+                _ => None,
+            });
+            (Instant::now(), there.collect())
+        });
+        let at = there.iter().position(|(q, _)| q == question)?;
+        let answer = there.swap_remove(at).1;
+        early.as_ref().is_some_and(|(at, _)| at.elapsed() < EARLY_FOR).then_some(answer)
     }
 
     /// The question for the object `key`; `None`: this folder has no such name.
@@ -472,7 +514,11 @@ impl Drive for FarFolder {
 
     fn get_limited(&self, key: &str, limit: azul_storage::Limit) -> Result<Vec<u8>> {
         let question = self.question(key).ok_or_else(|| Self::missing(key))?;
-        self.all(key, &question, limit.max)
+        match self.early(&question) {
+            Some(Some(bytes)) if bytes.len() as u64 <= limit.max => Ok(bytes),
+            Some(None) => Err(Self::missing(key)),
+            _ => self.all(key, &question, limit.max),
+        }
     }
 
     fn get_range(&self, key: &str, _range: ByteRange) -> Result<Vec<u8>> {

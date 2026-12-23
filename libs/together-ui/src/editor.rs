@@ -73,7 +73,12 @@ impl LiveDoc {
     /// shows (another one goes on, too, and has no caret).
     pub fn look(&mut self, editor: &mut RichTextEditorState, info: &mut CallbackInfo, is_shown: bool, now: u64) -> Looked {
         let said = self.says();
+        // Letters the window has not handed out yet. They are in its own copy, too, with the next one.
+        let before = (is_shown && !info.get_unsynced_text_edits().is_empty()).then(|| editor.doc.clone());
         let typed = is_shown && editor.sync(*info);
+        if let (true, Some(before)) = (typed, &before) {
+            self.typed_behind(before, &editor.doc);
+        }
         let mut looked = Looked { update: Update::DoNothing, changed: typed, people: false };
         let is_mine = editor.revision != self.revision || self.unsaid;
         // What this person wrote goes in first, so that the others' document that comes back has it.

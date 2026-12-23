@@ -146,7 +146,9 @@ impl Live {
         }
         self.asked_at = now;
         let Some(found) = place(endpoint.ticket().as_str()) else { return };
-        if self.place.as_ref() != Some(&found) && (found.relay.is_some() || now.saturating_sub(up_at) > NO_RELAY_MS) {
+        // (A guest calls the others: that goes without a relay of its own.)
+        let enough = found.relay.is_some() || self.together.is_guest() || now.saturating_sub(up_at) > NO_RELAY_MS;
+        if self.place.as_ref() != Some(&found) && enough {
             self.place = Some(found.clone());
             self.together.ready(found);
         }

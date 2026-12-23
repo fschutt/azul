@@ -247,7 +247,8 @@ pub fn run(args: &Args) {
     std::fs::create_dir_all(&dir).expect("a folder");
     let begun = wall_ms();
     let rt = net::runtime();
-    let (endpoint, place) = net::bind(&rt, endpoint_key(&dir), net::ALPN);
+    // (Whoever has a link calls, and needs no relay of their own for it.)
+    let (endpoint, mut place) = net::bind(&rt, endpoint_key(&dir), net::ALPN, get(args, "as") != "invited");
     let seed = num(args, "seed", 1);
     let index = num(args, "index", 0) as u32;
     let mut net = Net::new(rt, endpoint, noise(args), seed ^ u64::from(index));
@@ -301,6 +302,14 @@ pub fn run(args: &Args) {
                 it.pointer = Some(((now % 700) as i32, (now % 900) as i32));
             }
             busy = true;
+        }
+        if place.relay.is_none() {
+            let found = net::place(&net.endpoint);
+            if found.relay.is_some() {
+                std::fs::write(dir.join("place"), found.word()).expect("written");
+                it.ready(found.clone());
+                place = found;
+            }
         }
         let report = it.tick(now);
         hands.saved();

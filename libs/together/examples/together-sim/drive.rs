@@ -82,7 +82,7 @@ fn answer(drive: &ServiceFolder, question: &[u8]) -> Result<Vec<u8>, DriveError>
 /// Serves `folder` until the program is ended.
 pub fn serve(folder: PathBuf, key: [u8; 32], tell: &std::path::Path) {
     let rt = net::runtime();
-    let (endpoint, place) = net::bind(&rt, key, ALPN);
+    let (endpoint, place) = net::bind(&rt, key, ALPN, true);
     std::fs::write(tell, place.word()).expect("the place is written");
     let drive = Arc::new(ServiceFolder::new(folder));
     rt.block_on(async move {

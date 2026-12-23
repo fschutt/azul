@@ -459,3 +459,40 @@ fn a_line_whose_answer_was_lost_does_not_turn_up_later() {
     anna.add(4, b"fifth").unwrap();
     assert_eq!(read(&mut ben).len(), 5);
 }
+
+/// Each question goes to the other device and back: one after the other they are what a person waits for who opens a link.
+#[test]
+fn a_document_opens_with_few_ways_to_the_device_it_lies_on() {
+    use std::sync::Mutex;
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    anna.refresh().unwrap();
+    anna.add(0, b"one").unwrap();
+    anna.add(1, b"two").unwrap();
+    let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
+    let desk = Mutex::new(Desk::new(w.doc(&w.anna)));
+    // Those on their way now, and how often the first one went.
+    let ways = Arc::new(Mutex::new((0u32, 0u32)));
+    let count = Arc::clone(&ways);
+    let ask: crate::desk::Ask = Arc::new(move |q: &Question, from| {
+        {
+            let mut ways = count.lock().unwrap();
+            ways.1 += u32::from(ways.0 == 0);
+            ways.0 += 1;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        let answer = desk.lock().unwrap().answer(&by, &[9; 32], q, from, now() * 1000);
+        count.lock().unwrap().0 -= 1;
+        Ok(answer)
+    });
+    let far = FarFolder::of_link(&link.secret, ask).unwrap();
+    let mut guest = Document::open_link(Arc::new(far), &link.secret, [3; 16]).unwrap();
+    assert_eq!(guest.read(1, 100).unwrap().len(), 2);
+    let ways = ways.lock().unwrap().1;
+    assert!(ways <= 4, "{ways} ways");
+    // A line that is added after the first look is seen all the same.
+    anna.add(2, b"three").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(guest.read(1, 100).unwrap().len(), 3);
+}

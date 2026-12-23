@@ -130,7 +130,7 @@ pub fn run(args: &Args) {
     let dir = PathBuf::from(get(args, "dir"));
     std::fs::create_dir_all(&dir).expect("a folder");
     let rt = net::runtime();
-    let (endpoint, place) = net::bind(&rt, endpoint_key(&dir), net::ALPN);
+    let (endpoint, place) = net::bind(&rt, endpoint_key(&dir), net::ALPN, true);
     let me = *endpoint.id().as_bytes();
     let mut net = Net::new(rt, endpoint, noise(args), num(args, "seed", 1));
     let kind = get(args, "rogue").to_string();

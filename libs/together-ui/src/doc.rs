@@ -226,6 +226,14 @@ impl LiveDoc {
         self.behind.borrow_mut().get_or_insert_with(|| before.clone());
     }
 
+    /// What the person typed made `after` of the document `before`; the window's copy gets the same letters by itself.
+    pub(crate) fn typed_behind(&self, before: &RichTextDoc, after: &RichTextDoc) {
+        let base = self.behind.borrow().as_ref().and_then(|base| Self::merged(before, after, base));
+        if base.is_some() {
+            self.behind.replace(base);
+        }
+    }
+
     /// The window's copy was changed by the person and is `mine` now; the document here is `ours`. When the window's
     /// copy was behind: both changes as one document.
     pub(crate) fn both(&self, mine: &RichTextDoc, ours: &RichTextDoc) -> Option<RichTextDoc> {
