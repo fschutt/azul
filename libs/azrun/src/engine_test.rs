@@ -77,10 +77,15 @@ fn an_app_knows_the_folders_that_stay_between_its_versions() {
     };
     assert_eq!(folders(&plan), ["/data/db"], "the folder of the version is none");
     let mut more = plan.run.mounts.iter().find(|mount| mount.guest == "/data/db").unwrap().clone();
-    more.guest = "/app/plugins".to_string();
-    plan.run.mounts.push(more);
-    plan.run.env.push((KEPT_FOLDERS_ENV.to_string(), "/etc".to_string()));
-    assert_eq!(folders(&plan), ["/data/db:/app/plugins"], "and no version says it itself");
+    more.guest = "/data/plugins".to_string();
+    let mut own = more.clone();
+    own.guest = "/data/build".to_string();
+    if let MountSource::Persist { version_scope, .. } = &mut own.source {
+        *version_scope = true;
+    }
+    plan.run.mounts.extend([more, own]);
+    plan.run.env.extend(["/etc", "${secret:APP_SECRET}"].map(|value| (KEPT_FOLDERS_ENV.to_string(), value.to_string())));
+    assert_eq!(folders(&plan), ["/data/db:/data/plugins"], "a folder of one version does not stay, and no version says it itself");
     plan.run.mounts.retain(|mount| mount.guest == "/app");
     assert!(folders(&plan).is_empty());
 }

@@ -381,7 +381,7 @@ pub static SYMFONY: Platform = Platform {
     login: &["/login"],
     deny: &["/app_dev.php", "/config.php"],
     writable: &[Writable { path: "var", in_app: true, name: "var", quota_mb: 1024, moved: true }],
-    env: &[("APP_ENV", "prod"), ("APP_DEBUG", "0"), ("APP_SECRET", "${secret:APP_SECRET}"), ("APP_CACHE_DIR", "/data/var/cache"), ("APP_LOG_DIR", "/data/var/log"), ("MAILER_DSN", "smtp://127.0.0.1:25")],
+    env: &[("APP_ENV", "prod"), ("APP_DEBUG", "0"), ("APP_SECRET", "${secret:APP_SECRET}"), ("APP_CACHE_DIR", "/data/var/cache"), ("APP_LOG_DIR", "/data/var/log"), ("MAILER_DSN", "smtp://127.0.0.1:25"), ("MAILER_URL", "smtp://127.0.0.1:25")],
     database: &[("DATABASE_URL", "mysql://site:${secret:DB_PASSWORD}@127.0.0.1:3306/site")],
     server_vars: &["APP_ENV", "APP_DEBUG", "APP_CACHE_DIR", "APP_LOG_DIR"],
     // The file .env is not in the package: its values come from [run.env].
@@ -436,7 +436,9 @@ pub struct OfTemplate {
 fn template_of(framework: &Framework) -> Option<&'static Template> {
     match framework {
         Framework::WordPress => templates::find("wordpress"),
-        _ => None,
+        Framework::Laravel { .. } => templates::find("laravel"),
+        Framework::Symfony | Framework::Drupal { .. } | Framework::Joomla { .. } | Framework::PhpBb { .. } | Framework::ComposerApp | Framework::RawPhp => None,
+        Framework::Packaged | Framework::Static | Framework::Js { .. } | Framework::Unknown => None,
     }
 }
 

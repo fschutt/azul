@@ -837,6 +837,9 @@ impl Instance {
             if let Ok(line) = &line {
                 self.room_for_the_first();
                 self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
+                if let Some(left_out) = phpwire::left_out(&self.plan).filter(|_| phpwire::has_guest_folder(&self.ctx.engine)) {
+                    self.note(left_out);
+                }
             }
             let started = Instant::now();
             let spawned = line.and_then(|line| {

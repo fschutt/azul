@@ -51,16 +51,16 @@ fn an_app_of_php_reads_the_file_of_the_runner_and_then_its_own_first_file() {
     let scratch = Scratch::new("php");
     let plan = plan_in(scratch.path(), Processes::Several, "; settings\nopen_basedir = /app:/data\nauto_prepend_file = /app/old prepend.php\n");
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
-    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets/azl-prepend.php -c /app/azrun.ini -S 127.0.0.1:20001"), "the one file, and not the folder of the secrets: {words}");
+    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -c /app/azrun.ini -S 127.0.0.1:20001 -d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/old prepend.php\" -d open_basedir=/app:/data:/run/secrets/azl-prepend.php /app/router.php"), "the one file, and not the folder of the secrets: {words}");
     assert!(words.contains("--env AZL_DB_HOST=127.0.0.1:20009") && words.contains("--env AZL_DB_NAME=wp") && words.contains("--env AZL_DB_USER=azl") && words.contains("--env AZL_CLIENT_JS=/_azl/client.js"), "{words}");
     assert!(!words.contains("the-password-of-the-app") && !words.contains("disable_functions"), "the password is no word of the line, and mail stays as it is without a door: {words}");
     assert!(env.lines().any(|line| line == "AZL_DB_PASSWORD=\"the-password-of-the-app\""), "{env}");
     let text = fs::read_to_string(scratch.path().join("run/secrets").join(PREPEND_FILE)).unwrap();
-    assert!(text.ends_with("require '/app/old prepend.php';\n") && !text.contains("the-password") && !text.contains("function mail("), "{text}");
+    assert!(text.ends_with(THEN) && !text.contains("the-password") && !text.contains("function mail("), "{text}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/AZL_DB_PASSWORD")).unwrap(), "the-password-of-the-app");
-    // A job of the version is PHP too; another program is not.
-    let (job, _) = argv(&plan, scratch.path(), &["php".to_string(), "/app/job.php".to_string()]);
-    assert!(job.contains(" -d auto_prepend_file="), "{job}");
+    // A job of the version is PHP too, and has the first file of its own settings; another program is not.
+    let (job, _) = argv(&plan, scratch.path(), &["php", "/app/job.php", "-c", "x"].map(str::to_string));
+    assert!(job.contains(" -d auto_prepend_file=/run/secrets/azl-prepend.php /app/job.php -c x") && !job.contains("azl.first"), "the words after the script are for the script: {job}");
     let (other, _) = argv(&plan, scratch.path(), &["tool".to_string(), "x".to_string()]);
     assert!(!other.contains("auto_prepend_file") && other.contains("AZL_DB_HOST"), "{other}");
     // A site without a database and without a way out is as it was.
@@ -127,7 +127,8 @@ fn what_the_runner_cannot_read_stays_as_php_reads_it() {
     let known = "php -d open_basedir= -d session.save_path=/run/sessions -d opcache.max_accelerated_files=20000 -c ";
     assert_eq!(with(&["php", "-c", "/app/azrun.ini"]), format!("{known}/app/azrun.ini"));
     assert_eq!(with(&["php", "-c", "azrun.ini"]), format!("{known}azrun.ini"), "a path from the working folder on");
-    for unknown in [&["php", "-c", "/app", "x.php"][..], &["php", "-c", "/etc/php.ini"], &["php", "-c", "/app/../x.ini"], &["php", "-c/app/azrun.ini"], &["php", "-c"]] {
+    assert_eq!(with(&["php", "-c/app/azrun.ini"]), format!("{}/app/azrun.ini", known.trim_end()));
+    for unknown in [&["php", "-c", "/app", "x.php"][..], &["php", "-c", "/etc/php.ini"], &["php", "-c", "/app/../x.ini"], &["php", "-Z", "-c", "/app/azrun.ini"], &["php", "-c"]] {
         assert_eq!(with(unknown), unknown.join(" "));
     }
     fs::write(plan.tree.join("own.ini"), "session.save_path = /data/sessions\n").unwrap();
@@ -190,7 +191,8 @@ fn every_php_app_sends_its_mail_through_the_door() {
     let plan = with_mail(scratch.path(), "");
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(words.contains("--env SMTP_HOST=127.0.0.1") && words.contains("--env SMTP_PORT=20010") && words.contains("--env SMTP_USER=v1"), "{words}");
-    assert!(words.contains("-d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=mail -d azl.mail=1 -c "), "{words}");
+    assert!(words.contains("-c /app/azrun.ini -S 127.0.0.1:20001 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=mail -d azl.mail=1 /app/router.php"), "{words}");
+    assert_eq!(left_out(&plan), None);
     assert!(!words.contains("password-of-the-door") && env.contains("SMTP_PASSWORD=\"password-of-the-door\""), "{words}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/secrets/SMTP_PASSWORD")).unwrap(), "password-of-the-door");
     let text = prepend_for(&plan).unwrap();
@@ -212,32 +214,57 @@ fn the_functions_that_a_version_takes_out_stay_out() {
     };
     let run = ["php", "-c", "/app/azrun.ini", "x.php"];
     let list = words("disable_functions = exec,system\n", &run);
-    assert!(list.contains("-d disable_functions=exec,system,mail -d azl.mail=1 -c "), "{list}");
+    assert!(list.contains("-d disable_functions=exec,system,mail -d azl.mail=1 x.php"), "{list}");
     for own in ["disable_functions = exec, mail\n", "disable_functions = Mail\n", "disable_functions = \"exec ${MORE}\"\n"] {
         let kept = words(own, &run);
         assert!(!kept.contains("disable_functions") && !kept.contains("azl.mail"), "{own}: {kept}");
     }
-    // PHP takes the last word for a setting, so the one of the command gets the name.
+    // PHP takes the last word for a setting, so the list is the one of the command.
     let own = words("disable_functions = exec\n", &["php", "-c", "/app/azrun.ini", "-d", "disable_functions=system", "x.php"]);
-    assert!(own.contains("-d azl.mail=1 -c /app/azrun.ini -d disable_functions=system,mail x.php"), "{own}");
+    assert!(own.contains("-d disable_functions=system -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=system,mail -d azl.mail=1 x.php"), "{own}");
     let own = words("", &["php", "-ddisable_functions=mail", "x.php"]);
-    assert!(own.contains("-ddisable_functions=mail x.php") && !own.contains("azl.mail"), "{own}");
+    let said = |ini: &str| left_out(&with_mail(scratch.path(), ini)).unwrap_or("nothing");
+    assert!(said("disable_functions = mail\n").contains("has mail") && said("disable_functions = \"${MORE}\"\n").contains("cannot be read here"), "the log says why there is no mail()");
+    assert!(own.contains("-ddisable_functions=mail -d auto_prepend_file=/run/secrets/azl-prepend.php x.php") && !own.contains("azl.mail"), "{own}");
 }
 
-/// PHP takes the last word for a setting: with the list of the command it could not read the file of the runner, and no page would come.
+/// PHP takes the last word for a setting, so the ones of the runner stand after the ones of the command and hold what those say.
 #[test]
-fn a_command_that_names_its_own_folders_or_file_runs_without_ours() {
+fn a_command_keeps_its_own_folders_and_its_own_first_file() {
     let scratch = Scratch::new("php-own");
-    let plan = with_mail(scratch.path(), "");
-    for own in ["open_basedir=/app:/data", "auto_prepend_file=/app/first.php"] {
-        let command = ["php", "-d", own, "-S", "127.0.0.1:1"].map(str::to_string);
-        let (words, _) = argv(&plan, scratch.path(), &command);
-        assert!(words.contains(&format!("-d {own}")) && !words.contains("azl-prepend.php") && !words.contains("disable_functions"), "{words}");
-        let (words, _) = argv(&plan, scratch.path(), &["php".to_string(), format!("-d{own}"), "x.php".to_string()]);
-        assert!(!words.contains("azl-prepend.php"), "{words}");
+    let mut plan = with_mail(scratch.path(), "auto_prepend_file = /app/of the file.php\n");
+    let words = |plan: &Plan, command: &[&str]| argv(plan, scratch.path(), &command.iter().map(|word| (*word).to_string()).collect::<Vec<_>>()).0;
+    for own in [&["-d", "open_basedir=/app:/data"][..], &["-dopen_basedir = /app:/data"], &["--define", "open_basedir=/app:/data"], &["--define=open_basedir=/app:/data"], &["-qd", "open_basedir=/app:/data"]] {
+        let command: Vec<&str> = ["php"].iter().chain(own).chain(&["-S", "127.0.0.1:1", "x.php"]).copied().collect();
+        let words = words(&plan, &command);
+        assert!(words.contains(" -S 127.0.0.1:1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=mail -d azl.mail=1 -d open_basedir=/app:/data:/run/secrets/azl-prepend.php x.php"), "{own:?}: {words}");
     }
-    let (words, _) = argv(&plan, scratch.path(), &["php", "-c", "/etc/php.ini", "x.php"].map(str::to_string));
-    assert!(!words.contains("azl-prepend.php"), "nobody knows what that file says: {words}");
+    // The pages that also run in the browser have such a word from the packager, beside the settings file of the version.
+    let both = words(&plan, &["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-c", "/app/azrun.ini", "x.php"]);
+    assert!(both.contains("-d azl.first=\"/app/_azl/prepend.php\"") && both.contains("-d azl.mail=1") && !both.contains("of the file"), "{both}");
+    let one = words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]);
+    assert!(one.contains("-d azl.first=\"/app/of the file.php\""), "{one}");
+    // Nobody knows what PHP reads here: the pages are there, and nothing is laid over what the version says.
+    for unknown in [&["php", "-c", "/etc/php.ini", "x.php"][..], &["php", "--what", "x.php"], &["php", "-d", "disable_functions=get_cfg_var", "x.php"], &["php", "-d", "auto_prepend_file=/app/a\"b.php", "x.php"]] {
+        assert!(!words(&plan, unknown).contains("azl-prepend.php"), "{unknown:?}");
+        plan.run.command = unknown.iter().map(|word| (*word).to_string()).collect();
+        assert!(left_out(&plan).unwrap().starts_with("the settings of PHP cannot be read here"));
+    }
+    plan.run.env.push(("PHPRC".to_string(), "/app/conf".to_string()));
+    assert!(!words(&plan, &["php", "x.php"]).contains("azl-prepend.php") && words(&plan, &["php", "-n", "x.php"]).contains("azl-prepend.php"));
+}
+
+#[test]
+fn the_words_of_a_command_are_read_as_php_reads_them() {
+    let read = |words: &[&str]| options(&words.iter().map(|word| (*word).to_string()).collect::<Vec<_>>());
+    let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+    let all = read(&["php", "-qn", "-c", "a.ini", "-t", "-d", "-da=1", "-d=b=2", "-d", "c", "script.php", "-d", "e=5"]).unwrap();
+    assert_eq!(all, Options { file: File::Ignored, settings: vec![pair("a", "1"), pair("b", "2"), pair("c", "1")], end: 10 }, "-d is the folder of -t here, and what follows the script is for the script");
+    assert_eq!(read(&["php", "--php-ini=/app/x.ini", "--", "-d", "a=1"]).unwrap(), Options { file: File::At("/app/x.ini".to_string()), settings: Vec::new(), end: 2 });
+    assert_eq!(read(&["php"]).unwrap(), Options { end: 1, ..Options::default() });
+    for unknown in [&["php", "-x"][..], &["php", "-d"], &["php", "--server"], &["php", "--rf", "mail"]] {
+        assert_eq!(read(unknown), None, "{unknown:?}");
+    }
 }
 
 /// What a WordPress needs besides is a file of its template. It takes the values from the names that every app has, and knows the folders that stay.
@@ -252,9 +279,9 @@ fn the_file_of_a_template_reads_the_names_that_the_runner_gives() {
     }
     let scratch = Scratch::new("template");
     let plan = with_mail(scratch.path(), text("app/azrun.ini"));
-    assert!(prepend_for(&plan).unwrap().ends_with("require '/app/azrun-wordpress.php';\n"));
+    assert!(prepend_for(&plan).unwrap().ends_with(THEN));
     let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
-    assert!(words.contains("--env AZL_KEPT_FOLDERS=") && words.contains(",dl,mail -d azl.mail=1 -c "), "{words}");
+    assert!(words.contains("--env AZL_KEPT_FOLDERS=") && words.contains("-d azl.first=\"/app/azrun-wordpress.php\"") && words.contains(",dl,mail -d azl.mail=1 "), "{words}");
 }
 
 /// The hosts that a version names: PHP asks the proxy for them, and it knows the authorities that sign for them.
@@ -303,7 +330,8 @@ fn only_an_app_that_says_so_and_is_on_the_database_of_the_relay_may_have_workers
     // PHP cannot reach the folder that all processes share, and the version names none of its own.
     let may = |ini: &str| may_have_workers(&plan_in(&scratch.path().join("sessions"), Processes::Several, ini));
     assert!(!may("open_basedir = /app:/data\n"));
-    assert!(may("open_basedir = /app:/data\nsession.save_path = /data/sessions\n"));
+    assert!(may("open_basedir = /app:/data\nsession.save_path = /data/db/sessions\n"));
+    assert!(!may("session.save_path = /tmp\n") && !may("session.save_path = /data/dbs\n"), "a folder that each process has for itself");
     let files = "session.save_handler = files\n";
     assert!(!may(&format!("open_basedir = /app:/data\n{files}")), "files, and nobody says where");
     assert!(may(files) && may("open_basedir = /app:/data\nsession.save_handler = redis\n"));
@@ -315,23 +343,14 @@ fn an_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     let scratch = Scratch::new("app-named");
     let mut plan = plan_in(scratch.path(), Processes::One, "open_basedir = /app:/run/secrets\nauto_prepend_file = /app/first.php\n");
     let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
-    assert!(words.contains("-d auto_prepend_file=/run/secrets/azl-prepend.php -c /app/azrun.ini") && !words.contains("-d open_basedir="), "{words}");
+    assert!(words.contains("-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/first.php\" /app/router.php") && !words.contains("-d open_basedir="), "{words}");
     let text = prepend_for(&plan).unwrap();
     assert!(text.contains("foreach (['AZL_DB_USER', 'DB_USER', 'DB_USERNAME', 'DATABASE_URL'] as $name)") && text.contains("~^((?:mysql://)?azl)(?:"), "{text}");
-    assert!(text.contains("$end = ($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e'") && text.ends_with("require '/app/first.php';\n"), "{text}");
+    assert!(text.contains("$end = ($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e'") && text.ends_with(THEN), "{text}");
     for part in ["DB_ENGINE", "wp-config", "phpmailer", "set_error_handler", "define(", "THE_", "NAMES_WITH"] {
         assert!(!text.contains(part), "{part} is for another app, or was not filled in: {text}");
     }
-    // A command of its own: its first file, its list of folders and settings that nobody can read here stay as they are.
-    let run = plan.run.command.clone();
-    for own in ["open_basedir=/app", "auto_prepend_file=/app/other.php"] {
-        plan.run.command = ["php", "-d", own, "-S", "127.0.0.1:1"].map(str::to_string).to_vec();
-        assert!(!argv(&plan, scratch.path(), &plan.run.command.clone()).0.contains("azl-prepend.php"), "{own}");
-    }
-    plan.run.command = ["php", "-c", "/etc/php.ini", "-S", "127.0.0.1:1"].map(str::to_string).to_vec();
-    assert_eq!(prepend_for(&plan), None, "that file may name a first one");
-    assert!(!argv(&plan, scratch.path(), &plan.run.command.clone()).0.contains("azl-prepend.php"));
-    plan.run.command = run;
+    assert_eq!(left_out(&plan), None);
     plan.relay = None;
     assert_eq!(prepend_for(&plan), None, "no database behind a relay, and no way out");
     plan.run.command[0] = "node".to_string();

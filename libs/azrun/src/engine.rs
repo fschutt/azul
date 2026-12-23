@@ -134,8 +134,9 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
         let port = relay.port.ok_or("the port to the database is not open")?;
         database_names(&mut plain, &mut hidden, relay, port);
     }
-    let kept: Vec<&str> = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Persist { .. })).map(|mount| mount.guest.as_str()).collect();
+    let kept: Vec<&str> = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Persist { version_scope: false, .. })).map(|mount| mount.guest.as_str()).collect();
     plain.retain(|(name, _)| name != KEPT_FOLDERS_ENV);
+    hidden.retain(|(name, _)| name != KEPT_FOLDERS_ENV);
     if !kept.is_empty() {
         plain.push((KEPT_FOLDERS_ENV.to_string(), kept.join(":")));
     }

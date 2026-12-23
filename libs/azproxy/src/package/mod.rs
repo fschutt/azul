@@ -749,7 +749,10 @@ fn old_settings(out_dir: &Path, generated: &str, clean: &[String]) -> Result<(Ve
     }
     let missing = |what: &str, items: Vec<String>| (!items.is_empty()).then(|| format!(".azproxy/azproxy.json was changed by hand and is kept; the {what} do not have: {}", items.join(", ")));
     let closed = |pattern: &&String| !kept.routes.deny.contains(*pattern) && !kept.routes.preview_only.contains(*pattern);
+    let runs = new.run.as_ref().zip(kept.run.as_ref());
     let notes = [
+        missing("variables in run.env", runs.iter().flat_map(|(new, kept)| new.env.iter().filter(|(name, _)| !kept.env.iter().any(|(have, _)| have == name))).map(|(name, _)| name.clone()).collect()),
+        missing("settings in run", runs.iter().flat_map(|(new, kept)| [("processes", new.processes != kept.processes), ("cookies", new.cookies != kept.cookies)]).filter(|(_, differs)| *differs).map(|(name, _)| name.to_string()).collect()),
         missing("denied paths", new.routes.deny.iter().filter(closed).cloned().collect()),
         missing("paths for a preview only", new.routes.preview_only.iter().filter(closed).cloned().collect()),
         missing("redirects", new.redirects.iter().filter(|rule| !kept.redirects.iter().any(|other| other.from == rule.from)).map(|rule| rule.from.clone()).collect()),
@@ -827,6 +830,9 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
         };
         let text = settings.tail.map_or_else(|| text.clone(), |tail| frameworks::with_tail(&text, tail));
         write(&path, &text)?;
+    }
+    if platform.env.iter().any(|(name, _)| ["MAIL_HOST", "MAILER_DSN"].contains(name)) {
+        warnings.push("the app sends its mails through the mail server that you name with azproxy mail set; until then each mail is an error in the app".to_string());
     }
     if let Some(text) = tree.read(&frameworks::place(detection, ".env", true)).or_else(|| tree.read(&frameworks::place(detection, ".env.example", true))) {
         let has = |name: &str| platform.env.iter().chain(platform.database).any(|(known, _)| *known == name) || platform.secrets.contains(&name);

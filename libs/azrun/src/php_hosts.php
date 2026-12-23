@@ -2,6 +2,10 @@
 // The hosts that this version may reach stand behind a proxy of the app runner. The curl of PHP finds it in its environment. This tells
 // file_get_contents() and what else opens an address of https, as long as the app hands over no context of its own.
 (static function (): void {
+    // A version may have taken one of these out of PHP. Its pages go on without the proxy then.
+    if (!function_exists('parse_url') || !function_exists('stream_context_set_default')) {
+        return;
+    }
     $proxy = parse_url((string) getenv('HTTPS_PROXY'));
     if (!isset($proxy['host'], $proxy['port'], $proxy['user'], $proxy['pass'])) {
         return;

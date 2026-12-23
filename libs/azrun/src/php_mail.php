@@ -15,11 +15,11 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
         };
         // One line, or one that goes on in the next with a space before it, as PHP takes them.
         $line = static fn (string $text): string => preg_replace_callback('/(\r\n[ \t])|[\x00-\x1f\x7f]/', static fn (array $at): string => $at[1] ?? ' ', rtrim($text));
-        // The addresses of a list such as `Ada <ada@example.org>, "Bob, B." <bob@example.org>`.
+        // The addresses of a list such as `Ada <ada@example.org>, "Bob, B." <bob@example.org>`, without quoted names, comments and the names of groups.
         $addresses = static function (string $list): array {
-            $parts = preg_split('/[,;]/', (string) preg_replace('/"(?:[^"\\\\]|\\\\.)*"|\([^()]*\)/s', '', $list));
-            $found = array_map(static fn (string $part): string => (string) preg_replace('/[\x00-\x20\x7f]+/', '', preg_match('/<([^<>]*)>/', $part, $in) === 1 ? $in[1] : $part), $parts);
-            return array_filter($found, static fn (string $address): bool => strpos($address, '@') !== false);
+            $plain = preg_replace(['/"(?:[^"\\\\]|\\\\.)*"|(\((?:[^()\\\\]|\\\\.|(?1))*\))/s', '/(^|[,;])[^<>@,;:]*:/'], ['', '$1'], $list);
+            $parts = array_map(static fn (string $part): string => trim(preg_match('/<([^<>]*)>/', $part, $in) === 1 ? $in[1] : $part), preg_split('/[,;]/', (string) $plain));
+            return array_filter($parts, static fn (string $address): bool => $address !== '');
         };
 
         if (is_array($additional_headers)) {
@@ -32,10 +32,11 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
             $additional_headers = implode("\r\n", $lines);
         }
         $head = rtrim((string) $additional_headers);
-        if (preg_match('/^[^!-9;-~]|\r\r|\n\r?\n/', $head) === 1) {
+        // A line ends with \n or \r\n. A \r alone would begin a header for whoever reads it so, and an empty line ends the head.
+        if (preg_match('/^[^!-9;-~]|\r(?!\n)|\n[\r\n]/', $head) === 1) {
             return $failed('Multiple or malformed newlines found in additional_header');
         }
-        $fields = $head === '' ? [] : preg_split('/\r\n?(?![ \t\n])|(?<!\r)\n(?![ \t])/', $head);
+        $fields = $head === '' ? [] : preg_split('/\r?\n(?![ \t])/', $head);
         $named = [];
         $recipients = $addresses((string) $to);
         foreach ($fields as $at => $field) {
@@ -52,6 +53,13 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
         $recipients = array_unique($recipients);
         if ($recipients === []) {
             return $failed('No recipient has an address');
+        }
+        // All of them or nobody: an app hears one answer for the whole mail.
+        if (preg_grep('/^[^\x00-\x20\x7f@]+@[^\x00-\x20\x7f@]+$/D', $recipients, PREG_GREP_INVERT) !== []) {
+            return $failed('One of the recipients is no address');
+        }
+        if (!function_exists('stream_socket_client')) {
+            return $failed('disable_functions has stream_socket_client, and this function needs it');
         }
         $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
         $own = [
@@ -89,22 +97,15 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
         if (!$hears('2') || !$hears('2', 'EHLO localhost') || !$hears('2', "AUTH PLAIN $login") || !$hears('2', 'MAIL FROM:<>')) {
             return $failed($answer);
         }
-        $taken = 0;
         foreach ($recipients as $address) {
-            if ($hears('2', "RCPT TO:<$address>")) {
-                $taken++;
-            } else {
-                trigger_error("mail(): $answer", E_USER_WARNING);
+            if (!$hears('2', "RCPT TO:<$address>")) {
+                return $failed($answer);
             }
-        }
-        if ($taken === 0) {
-            return $failed('No recipient was taken');
         }
         // The answer to the text is the last word: nothing is sent a second time.
         if (!$hears('3', 'DATA') || !$hears('2', (substr($text, -2) === "\r\n" ? $text : "$text\r\n") . '.')) {
             return $failed($answer);
         }
-        $hears('2', 'QUIT');
         fclose($door);
         return true;
     }
