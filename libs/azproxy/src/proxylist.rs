@@ -287,6 +287,9 @@ pub fn split_signed(text: &str) -> Result<(&str, &str), Refusal> {
     Ok((&text[..at], signature))
 }
 
+/// What [`open`] calls a list that the owner signed and that is dated ahead of the clock here.
+pub static LIST_FUTURE: &str = "list-future";
+
 /// Checks the signature of a list against the owner key, then reads it.
 ///
 /// # Errors
@@ -303,7 +306,7 @@ pub fn open(owner: &VerifyKeys, text: &str, now: u64) -> Result<ProxyList, Refus
     }
     let list = ProxyList::parse_body(body)?;
     if list.issued > now.saturating_add(MAX_SKEW_SECONDS) {
-        return Err(Refusal::new("list-future", format!("the list is dated {} seconds ahead of the clock of this server (the most is {MAX_SKEW_SECONDS})", list.issued - now)));
+        return Err(Refusal::new(LIST_FUTURE, format!("the list is dated {} seconds ahead of the clock here (the most is {MAX_SKEW_SECONDS})", list.issued - now)));
     }
     Ok(list)
 }

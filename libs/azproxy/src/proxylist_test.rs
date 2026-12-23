@@ -425,6 +425,33 @@ fn a_list_that_no_server_takes_any_more_is_signed_anew() {
     assert_eq!(at(NOW, turns), (4, 2, 0));
 }
 
+/// A computer whose clock is behind cannot take the list of a server, and does not take that for no list: it signs nothing over it.
+#[cfg(feature = "install")]
+#[test]
+fn a_computer_whose_clock_is_behind_signs_nothing_over_the_list_of_the_servers() {
+    use azlin_sdt::network::Network;
+
+    use crate::scripted::Servers;
+    let (servers, first) = Servers::new(&["one", "two"], NOW);
+    let second = servers.computer("second", &first, &["one", "two"]);
+    let numbers = |_: &str| -> Vec<IpAddr> { panic!("the logins name addresses") };
+    for home in [&first, &second] {
+        home.save_network(&Network { name: "main".to_string(), epoch: 1, members: vec!["one".to_string(), "two".to_string()] }).unwrap();
+    }
+    let at = |home: &crate::home::Home, now: u64, err: &mut Vec<u8>| renew(&servers, home, "main", "two", numbers, now, &mut OsRng, &mut Vec::new(), err);
+    assert!(matches!(at(&first, NOW, &mut Vec::new()), Renewed::Signed(done) if done.given.len() == 2));
+    let mut err = Vec::new();
+    match at(&second, NOW - 2 * crate::records::MAX_SKEW_SECONDS, &mut err) {
+        Renewed::NotSigned(failure) => assert_eq!(failure.code, "nobody-says"),
+        done => panic!("{done:?}"),
+    }
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("the clock of this computer is behind"), "{err}");
+    assert_eq!(servers.held("one"), Some((1, vec!["one".to_string(), "two".to_string()])));
+    // The clock is set right.
+    assert!(matches!(at(&second, NOW, &mut Vec::new()), Renewed::Same));
+}
+
 /// What [`catch_up`] says when every server was asked and none knew anything new.
 #[cfg(feature = "install")]
 fn asked() -> CaughtUp {

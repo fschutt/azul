@@ -438,7 +438,7 @@ pub enum Holding {
 ///
 /// # Errors
 ///
-/// A server that this computer does not know (2) or that does not answer, and one where no azproxy is.
+/// A server that this computer does not know (2) or that does not answer, one where no azproxy is, and one whose list is dated ahead of `now`.
 pub fn read_list(ssh: &dyn SshTransport, home: &Home, name: &str, network: &str, owner: &VerifyKeys, now: u64) -> Result<Holding, Failure> {
     let record = home.record(name)?;
     let (user, host) = split_login(&record.login)?;
@@ -450,8 +450,20 @@ pub fn read_list(ssh: &dyn SshTransport, home: &Home, name: &str, network: &str,
     if pick(&output, "LIST_READ").is_none() {
         return Err(Failure::new(exit::FAILED, "list-raw", "its answer was cut short"));
     }
-    let listed = texts_in(&output).into_iter().find_map(|text| proxylist::open(owner, &text, now).ok().map(|list| (text, list)));
-    Ok(listed.filter(|(_, list)| list.network == network).map_or(Holding::NoList, |(text, list)| Holding::List { text, list }))
+    let mut ahead = None;
+    for text in texts_in(&output) {
+        match proxylist::open(owner, &text, now) {
+            Ok(list) if list.network == network => return Ok(Holding::List { text, list }),
+            // The owner signed it, so the server holds a list. A computer whose clock is behind would sign its own old one over it.
+            Err(refusal) if refusal.code == proxylist::LIST_FUTURE => ahead = Some(refusal),
+            // drop: a list of another network, or one that the owner did not sign, is none of this network
+            Ok(_) | Err(_) => {}
+        }
+    }
+    match ahead {
+        Some(refusal) => Err(Failure::new(exit::FAILED, proxylist::LIST_FUTURE, format!("{}: the clock of this computer is behind, or the one that signed the list was ahead", refusal.text))),
+        None => Ok(Holding::NoList),
+    }
 }
 
 /// The lists in the answer of [`adopt_script`] that `owner` signed. A list says who is in a network and gets its pages, its records in
