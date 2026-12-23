@@ -299,7 +299,7 @@ struct Header {
 /// What the owner wrote about the version in `dir`, without a look at its files; `None` for one that does not load.
 #[must_use]
 pub fn meta_of(dir: &Path) -> Option<SiteMeta> {
-    read_header(dir).ok().map(|header| header.meta)
+    meta_in(dir).ok()
 }
 
 /// Reads `sdt.toml` and the marker of the version in `dir`.
@@ -333,6 +333,15 @@ fn read_header(dir: &Path) -> Result<Header, Failure> {
 /// A config failure (78) for a folder that holds no whole version, and (74) for a file that cannot be read.
 pub(crate) fn meta_in(dir: &Path) -> Result<SiteMeta, Failure> {
     read_header(dir).map(|header| header.meta)
+}
+
+/// As [`meta_in`]; `None` for a version of the first form, which has files and no such settings.
+///
+/// # Errors
+///
+/// As [`meta_in`].
+pub(crate) fn meta_if_any(dir: &Path) -> Result<Option<SiteMeta>, Failure> {
+    if dir.join(COMPLETE_FILE).exists() { meta_in(dir).map(Some) } else { Ok(None) }
 }
 
 /// What tells one version from another, read without reading its files: the number, the root, the site id and the signed end.
