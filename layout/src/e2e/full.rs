@@ -8779,8 +8779,8 @@ impl AssertionResult {
 /// | `assert_damage_sound`| `vs`, `which?`, `max_overpaint_ratio?`, `forbid_full?`, `pixel_identity?` |
 /// | `assert_notification`| `id?`, `title?`, `body?`, `action?`, `payload?`, `withdrawn?`, `count?`, `scheduled?`, `deliver_at?` |
 /// | `assert_shared`      | `count?`, `title?`, `file?`, `files?`, `mime?`, `text?`, `open_with?` |
-/// | `assert_sound`       | `sound?`, `class?`, `route?`, `suppressed_by?`, `played?`, `since?`, `count?` |
-/// | `assert_no_sound`    | `sound?`, `class?`, `route?`, `suppressed_by?`, `played?`, `since?` |
+/// | `assert_sound`       | `sound?`, `class?`, `asked_by?`, `route?`, `suppressed_by?`, `played?`, `since?`, `count?` |
+/// | `assert_no_sound`    | `sound?`, `class?`, `asked_by?`, `route?`, `suppressed_by?`, `played?`, `since?` |
 /// | `assert_global_hotkeys` | `expect` (`[{accelerator, status?, owner?}]`), `count?` |
 /// | `assert_memory_growth` | `vs` (a `snapshot_resources` name), `max_bytes` |
 #[cfg(feature = "std")]
@@ -10964,14 +10964,15 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       the latest match; `action` a button id on it; `payload` its exact payload; `withdrawn` \
       and `scheduled` bools; `deliver_at` ms since 1970; `count` the exact number of posts \
       with that `id`"),
-    ("assert_sound", "sound?, class?, route?, suppressed_by?, played?, since?, count?",
-     "the app requested a system sound matching every filter (with `count`, exactly that \
+    ("assert_sound", "sound?, class?, asked_by?, route?, suppressed_by?, played?, since?, count?",
+     "a system sound matching every filter was asked for (with `count`, exactly that \
       many): `sound` a system sound name (`TabChange`, `Error`, ...), `class` `input` or \
-      `event`, `route` the exact route text, `suppressed_by` the reason it did not play \
-      (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `no-system-route`), \
+      `event`, `asked_by` `app` (`play_system_sound`) or `control` (the click of a button, a menu \
+      that opens, a message that appears), `route` the exact route text, `suppressed_by` the reason it did not play \
+      (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `controls-silent`, `no-system-route`), \
       `played` bool, `since` a sequence number (the first request is 1). Headless runs play \
       nothing but record every request"),
-    ("assert_no_sound", "sound?, class?, route?, suppressed_by?, played?, since?",
+    ("assert_no_sound", "sound?, class?, asked_by?, route?, suppressed_by?, played?, since?",
      "no requested sound matches the filters of `assert_sound` (none at all, without filters)"),
     ("assert_above_keyboard", "selector?, tolerance?",
      "a node is drawn above the on-screen keyboard: the bottom edge of the first node matching \
@@ -12185,7 +12186,7 @@ fn eval_assert_shared(
 
 /// The parameters `assert_sound` and `assert_no_sound` filter the recording with.
 #[cfg(feature = "std")]
-static SOUND_FILTERS: &[&str] = &["sound", "class", "route", "suppressed_by", "played", "since"];
+static SOUND_FILTERS: &[&str] = &["sound", "class", "asked_by", "route", "suppressed_by", "played", "since"];
 
 /// What the filters of `assert_sound` / `assert_no_sound` matched in the window's recording of
 /// system-sound requests: how many records match, and the last few lines of the recording for the
@@ -12199,9 +12200,9 @@ struct SoundMatches {
 /// Read the filters of `op` and count the records of the sound recording that pass all of them.
 ///
 /// `sound` is a variant name (`TabChange`, case-insensitive), `class` is `input` or `event`,
-/// `route` is the exact text of the route (`system:android:FX_KEY_CLICK`, `haptic:Selection`,
+/// `asked_by` is `app` (`play_system_sound`) or `control` (a control, a menu, a message by itself), `route` is the exact text of the route (`system:android:FX_KEY_CLICK`, `haptic:Selection`,
 /// `none:no-system-route`), `suppressed_by` is the exact reason a request did not play
-/// (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `no-system-route`, ...), `played`
+/// (`coalesced`, `min-interval`, `repeat-limit`, `app-muted`, `controls-silent`, `no-system-route`, ...), `played`
 /// is whether the route was handed to the platform, and `since` keeps only the records after
 /// that sequence number (the first request of a window is 1).
 #[cfg(feature = "std")]
@@ -12211,6 +12212,8 @@ fn match_sound_records(
     callback_info: &azul_layout::callbacks::CallbackInfo,
     extra_params: &[&str],
 ) -> Result<SoundMatches, AssertionResult> {
+    use azul_core::sound::SoundAskedBy;
+
     let mut allowed: Vec<&str> = SOUND_FILTERS.to_vec();
     allowed.extend_from_slice(extra_params);
     if let Some(bad) = reject_unknown_params(op, params, &allowed) {
@@ -12240,6 +12243,14 @@ fn match_sound_records(
             )));
         }
     }
+    let asked_by = params.get("asked_by").and_then(serde_json::Value::as_str);
+    if let Some(asked_by) = asked_by {
+        if ![SoundAskedBy::App, SoundAskedBy::Control].iter().any(|known| known.name() == asked_by) {
+            return Err(AssertionResult::fail(format!(
+                "{op}: `asked_by` is {asked_by:?}; it is `app` or `control`"
+            )));
+        }
+    }
     let route = params.get("route").and_then(serde_json::Value::as_str);
     let suppressed_by = params
         .get("suppressed_by")
@@ -12257,6 +12268,7 @@ fn match_sound_records(
             record.sequence > since
                 && sound.is_none_or(|wanted| record.sound == wanted)
                 && class.is_none_or(|wanted| record.sound.class().name() == wanted)
+                && asked_by.is_none_or(|wanted| record.asked_by.name() == wanted)
                 && route.is_none_or(|wanted| record.route.label() == wanted)
                 && suppressed_by.is_none_or(|wanted| record.suppressed_by == Some(wanted))
                 && played.is_none_or(|wanted| record.was_admitted() == wanted)
@@ -12268,12 +12280,12 @@ fn match_sound_records(
     })
 }
 
-/// `assert_sound`: the system sounds the app asked for with `play_system_sound`, as the window's
+/// `assert_sound`: the system sounds the app asked for with `play_system_sound` and the controls by themselves, as the window's
 /// `SoundManager` recorded them (every request is recorded, played or not, with the reason it
 /// was not; a headless run plays nothing and records everything).
 ///
 /// With `count` the number of records matching the filters is exactly that; without it at least
-/// one record matches. The filters are `sound`, `class`, `route`, `suppressed_by`, `played` and
+/// one record matches. The filters are `sound`, `class`, `asked_by`, `route`, `suppressed_by`, `played` and
 /// `since` (see `match_sound_records`). A scenario that must run unchanged on every platform
 /// asserts `sound` and `count` (the requests); one that is about a platform asserts `route` too.
 ///
@@ -12313,7 +12325,7 @@ fn eval_assert_sound(
 }
 
 /// `assert_no_sound`: no request of the recording matches the filters of `assert_sound` (all of
-/// them: with no filter, the app asked for no sound at all since `since`).
+/// them: with no filter, nobody asked for a sound since `since`; a click on a control asks for one).
 ///
 /// ```json
 /// { "op": "assert_no_sound" }

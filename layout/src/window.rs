@@ -4769,6 +4769,8 @@ impl LayoutWindow {
         // Its own queues until `join_app` hands it its app's; the window is a member of
         // its own hotkey manager (no backend: every declaration reads `Unsupported`).
         let app_services = crate::managers::app_services::AppServices::new();
+        let mut sound_manager = azul_core::sound::SoundManager::new();
+        sound_manager.use_config(&app_services.sounds);
         let material_renderer = crate::texture::MaterialRenderer::new();
         Self {
             pending_css_dirty: None,
@@ -4934,7 +4936,7 @@ impl LayoutWindow {
             device_event_manager: crate::managers::device_events::DeviceEventManager::new(),
             hid_manager: azul_core::hid::HidManager::new(),
             haptic_manager: azul_core::haptics::HapticManager::new(),
-            sound_manager: azul_core::sound::SoundManager::new(),
+            sound_manager,
             media_session_manager: azul_core::media_session::MediaSessionManager::new(),
             form_validation_manager: azul_core::form::FormValidationManager::new(),
             safe_area_insets: azul_css::system::SafeAreaInsets::default(),
@@ -9081,15 +9083,17 @@ impl LayoutWindow {
         &mut self,
         source_node: NodeId,
     ) -> Option<crate::transient::OpenTransientWindow> {
+        let menus_before = self.open_menus();
         let closed = self.transient_windows.dismiss(source_node)?;
         // A popup that showed a menu: the menu is over.
         self.forget_menu_overlay_at(source_node);
         self.layout_results.remove(&closed.content_dom);
-        self.pending_transient_diff
-            .merge(crate::transient::TransientDiff {
-                closed: vec![closed.content_dom],
-                ..Default::default()
-            });
+        let diff = crate::transient::TransientDiff {
+            closed: vec![closed.content_dom],
+            ..Default::default()
+        };
+        self.sound_the_menus(&menus_before, &diff);
+        self.pending_transient_diff.merge(diff);
         let now = {
             #[cfg(feature = "std")]
             {

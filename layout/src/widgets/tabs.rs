@@ -3494,7 +3494,7 @@ fn show_flip_pull(
 /// the momentum's too (a timer callback may ask: the shell plays at the end of the timer turn); the
 /// engine drops the same sound asked for twice within 40 ms and the OS's own switches stay in charge.
 fn flip_tick(info: &mut CallbackInfo) {
-    info.play_system_sound(azul_core::sound::SystemSound::TabChange);
+    info.play_control_sound(azul_core::sound::SystemSound::TabChange);
 }
 
 /// Tell the app of a flip to `to`, as a tap on its pill would, and tick.
