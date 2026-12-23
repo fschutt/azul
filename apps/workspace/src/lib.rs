@@ -189,6 +189,7 @@ mod ws_secret_sheets;
 mod ws_runs;
 mod ws_runs_real;
 mod ws_runs_ui;
+mod ws_person;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
@@ -586,7 +587,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     }
     let root = ws_frame::window(m, &app, &info)
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
-        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app.clone(), ws_host_openfile::on_dropped);
+        .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app.clone(), ws_host_openfile::on_dropped)
+        .with_callback(EventFilter::Window(WindowEventFilter::BiometricResult), app.clone(), ws_person::on_answer);
     azul_appkit::suspend::after(root, away, app, on_away)
 }
 

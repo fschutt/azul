@@ -27,7 +27,7 @@ fn manager(looked: bool) -> (Manager, Arc<FakeStores>) {
     let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
     let fake = Arc::new(FakeStores::sample());
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: fake.clone(), check: Arc::new(FakeCheck::allow()), keeper: None };
+    ws.services.secrets = SecretServices { stores: fake.clone(), check: Arc::new(FakeCheck::allow()), system: None, keeper: None };
     if looked {
         press(&mut ws, Act::Secrets(SecretsAct::Reload));
     }
