@@ -75,8 +75,7 @@ fn one_page(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::Fi
 fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
     rows.push(field(app, key(PageField::File), st.drafts.get(PageField::File), "azworkspace-pages-file", "azworkspace-pages-file-placeholder", "workspace-page-file", "gap: 3px;"));
-    rows.push(field(app, key(PageField::Name), st.drafts.get(PageField::Name), "azworkspace-pages-name", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
-    rows.push(muted(&t("azworkspace-pages-name-note")));
+    rows.push(field(app, key(PageField::Name), st.drafts.get(PageField::Name), "azworkspace-pages-name-opt", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
     let chips: Vec<Dom> = PageMode::OFFERED
         .iter()
         .map(|mode| {
@@ -91,12 +90,10 @@ fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom>
     }
     match st.mode {
         PageMode::Link => {
-            rows.push(muted(&t("azworkspace-pages-mode-note-link")));
             rows.push(field(app, key(PageField::Link), st.drafts.get(PageField::Link), "azworkspace-pages-link-field", "azworkspace-pages-link-placeholder", "workspace-page-link", "gap: 3px;"));
             rows.push(muted(&t("azworkspace-pages-link-note")));
         }
         PageMode::Proxy => {
-            rows.push(muted(&t("azworkspace-pages-mode-note-proxy")));
             rows.push(field(app, key(PageField::Address), st.drafts.get(PageField::Address), "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-page-address-field", "gap: 3px;"));
             let networks = model.networks_of_kind(NetworkKind::Pages);
             if networks.len() >= 2 {
@@ -141,7 +138,7 @@ fn rename(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<D
 }
 
 fn address(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&page_name(model, id)), muted(&t("azworkspace-pages-address-note"))];
+    let mut rows = vec![heading(&page_name(model, id))];
     rows.extend(said_words(f.notice));
     rows.push(field(app, key(PageField::Address), st.drafts.get(PageField::Address), "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-page-address-field", "gap: 3px;"));
     let go = primary(app, "azworkspace-pages-address-go", "workspace-page-address-go", act(PagesAct::SaveAddress));

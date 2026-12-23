@@ -278,7 +278,7 @@ fn line(id: &str, level: Level, text: &str) -> Dom {
 fn key_part(ws: &Ws, app: &RefAny, owner: &KeyFor) -> Vec<Dom> {
     let field = |label: &str| secret_field(app, Field::CfToken(owner.clone()), ws.drafts.cf_token.text_for(owner), label, "azworkspace-cf-key-placeholder", "workspace-cf-token", "gap: 3px; max-width: 420px;");
     let Company::Other(id) = owner.company else {
-        return vec![plain(&t("azworkspace-cf-lead")), muted(&t("azworkspace-cf-where")), field("azworkspace-cf-key")];
+        return vec![muted(&t("azworkspace-cf-where")), field("azworkspace-cf-key")];
     };
     let mut out = vec![plain(&ws_look::say(&id.help()))];
     if id.key_fields().len() > 1 {

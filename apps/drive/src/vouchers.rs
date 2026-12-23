@@ -1,7 +1,7 @@
-//! Vouchers on an Azlin drive (Options > Drives' "Redeem a voucher"): the code typed in a
+//! Vouchers on an Azlin drive (Options > Drives' "Redeem voucher"): the code typed in a
 //! dialog, redeemed at the drive's token server under the drive's keyring lock with its newest
 //! drive token ([`Job::RedeemVoucher`]); the days it added and the period's new end are said.
-//! A voucher that buys a new drive is Add drive > Buy storage's "I have a voucher".
+//! A voucher that buys a new drive is Add drive > Buy storage's "Redeem voucher".
 //!
 //! On stdout: `AZDRIVE_VOUCHER <drive id> <days added>`.
 

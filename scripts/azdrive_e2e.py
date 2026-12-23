@@ -108,6 +108,10 @@ def I(name):
     return name
 
 
+# What AzDrive calls the computer it runs on (libs/appkit/src/this_computer.rs), in English.
+THIS_COMPUTER = {"darwin": "This Mac", "win32": "This PC"}.get(sys.platform, "This computer")
+
+
 def log(line):
     print("[azdrive-e2e] %s" % line, flush=True)
 
@@ -650,7 +654,7 @@ def run(args, logs):
                 if app.ribbon_node("Home") is not None or app.ribbon_node("Share") is not None:
                     raise Failure("This PC shows Home / Share: Windows 8 shows Computer and View there")
                 app.until("the window title is the path",
-                          lambda: app.printed("AZDRIVE_TITLE", re.escape("This PC - AzDrive")))
+                          lambda: app.printed("AZDRIVE_TITLE", re.escape(THIS_COMPUTER + " - AzDrive")))
                 # The location: This PC has no parent, so its name stands alone; there is no address row.
                 app.until("the location", lambda: app.has(".__azul-native-location"))
                 app.until("the location's name", lambda: app.has(".__azul-native-location-name"))
@@ -676,7 +680,7 @@ def run(args, logs):
                 app.until("the source list", lambda: app.has(".__azul-native-sidebar-expanded"))
                 for title in ("Favorites", "Locations", "Cloud"):
                     app.until("the section title %s" % title, lambda: app.exact(title) is not None)
-                for row in ("Quick access", "This PC", "Home", "Azlin", "Add drive\u2026", "Documents",
+                for row in ("Quick access", THIS_COMPUTER, "Home", "Azlin", "Add drive\u2026", "Documents",
                             "Pictures", "Music"):
                     app.until("the source list's %s" % row, lambda: app.exact(row) is not None)
                 if not app.nodes_with_class("__azul-native-sidebar-selected"):
@@ -730,7 +734,7 @@ def run(args, logs):
                 app.until("the location names Documents",
                           lambda: app.exact("Documents") is not None and app.has(".__azul-native-location-name"))
                 app.after("This PC from the source list", "AZDRIVE_PLACE", r"this-pc",
-                          lambda: app.click(text="This PC"))
+                          lambda: app.click(text=THIS_COMPUTER))
                 if app.printed("AZDRIVE_SELECTED", r"[1-9].*"):
                     raise Failure("a click in the source list selected items of the content")
                 app.click(selector=".__azul-native-sidebar-toggle")
@@ -1166,7 +1170,7 @@ def run(args, logs):
                         app.frame(4)
                         look = "%s-%s" % (theme, mode)
                         app.after("This PC (%s)" % look, "AZDRIVE_PLACE", r"this-pc",
-                                  lambda: side_row(app, "This PC"))
+                                  lambda: side_row(app, THIS_COMPUTER))
                         app.until("the drive tiles (%s)" % look, lambda: app.nodes_with_class(C("drive")))
                         app.screenshot(os.path.join(out, "17-%s-this-pc.png" % look))
                         app.after("Documents (%s)" % look, "AZDRIVE_LISTED", r"home Documents/ \d+",

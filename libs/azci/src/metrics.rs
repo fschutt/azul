@@ -537,8 +537,13 @@ impl Config {
     /// repository (`work` is a copy of it), the file `ci.toml` of the machine's AzCI folder.
     pub fn load(root: &Path, work: Option<&Path>, flag: Option<&str>) -> Config {
         let mut config = Config::default();
-        if let Ok(text) = fs::read_to_string(root.join("ci.toml")) {
-            config.apply(&text, "ci.toml");
+        match crate::mesh::settings::text_in(root) {
+            Ok(None) => {}
+            Ok(Some(text)) => config.apply(&text, "ci.toml"),
+            Err(why) => {
+                eprintln!("AzCI: {why}: nothing is measured until this file can be read");
+                config.off = true;
+            }
         }
         if let Some(work) = work {
             let text = if crate::step_place::link_on_the_way(work, ".azlin/ci.toml").is_none() { fs::read_to_string(work.join(".azlin/ci.toml")).ok() } else { None };

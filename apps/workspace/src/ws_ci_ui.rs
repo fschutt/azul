@@ -105,12 +105,12 @@ fn why_text(why: &Why) -> String {
 fn place_line(place: &Place) -> (Dom, String) {
     match place {
         Place::Here => (dot(Level::Ok), t("azworkspace-ci-here-label")),
+        Place::Part(steps) => (dot(Level::Ok), t_args("azworkspace-ci-part-label", &[("steps", Arg::from(steps.join(", ")))])),
         Place::OwnMachine(why) => (dot(Level::Warn), t_args("azworkspace-ci-own-machine-label", &[("why", Arg::from(why_text(why)))])),
         Place::NoEngine => (grey_dot(), t("azworkspace-ci-no-engine-label")),
         Place::NotKnown(why) => (grey_dot(), t_args("azworkspace-ci-not-known-label", &[("why", Arg::from(why_text(why)))])),
         Place::Nowhere(why) => (dot(Level::Fail), t_args("azworkspace-ci-nowhere-label", &[("why", Arg::from(why_text(why)))])),
         Place::LeftOut(Left::Condition) => (grey_dot(), t("azworkspace-ci-left-condition-label")),
-        Place::LeftOut(Left::Publishes) => (grey_dot(), t("azworkspace-ci-left-publishes-label")),
         Place::LeftOut(Left::Needs(job)) => (grey_dot(), t_args("azworkspace-ci-left-needs-label", &[("job", Arg::from(job.as_str()))])),
     }
 }

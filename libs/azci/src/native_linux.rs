@@ -29,6 +29,7 @@ use azul_crypto::hash::HashRole;
 
 use crate::{
     clock::now_ms,
+    end::Full,
     job::{Job, Status, Store},
     native::Allowed,
     cgroup, private, secrets,
@@ -555,6 +556,8 @@ pub struct Done {
     pub status: Status,
     pub exit: Option<i32>,
     pub signal: Option<i32>,
+    /// What of this machine was used up, when that ended the step.
+    pub full: Option<Full>,
     /// One sentence that says why the step ended as it did, for the log.
     pub why: String,
 }
@@ -570,7 +573,7 @@ enum Ended {
 
 impl Place {
     pub fn of(store: &Store) -> Place {
-        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), cgroup: Some(cgroup::Source::here()) }
+        Place { root: store.root.clone(), folders: FOLDERS.iter().map(PathBuf::from).collect(), me: current_uid(), cgroup: cgroup::Source::of_linux() }
     }
 
     /// The entry of the list for the step, or the sentence that says what to do.
@@ -704,7 +707,7 @@ impl Place {
             }
             (Err(e), Some(group)) => {
                 let _ = writeln!(log, "azci: {}: the step could not start inside {}: {e}; it runs on the node's own limits", cgroup::DIAGNOSTIC, group.dir.display());
-                for note in group.end() {
+                for note in group.end().notes {
                     let _ = writeln!(log, "{note}");
                 }
                 let child = command_in(None).and_then(|mut command| command.spawn()).map_err(|e| format!("{}: {e}", entry.name))?;
@@ -745,17 +748,16 @@ impl Place {
         while pumps.iter().any(|p| !p.is_finished()) && drained.elapsed() < DRAIN {
             thread::sleep(POLL);
         }
-        if let Some(group) = group {
-            for note in group.end() {
-                let _ = writeln!(log, "{note}");
-            }
+        let group = group.map(cgroup::Group::end);
+        for note in group.iter().flat_map(|end| &end.notes) {
+            let _ = writeln!(log, "{note}");
         }
         let ms = began.elapsed().as_millis() as u64;
         let seen = matched.load(Ordering::Relaxed);
         if cut.load(Ordering::Relaxed) {
             let _ = writeln!(log, "azci: a line of the output was over {MOST_LINE} bytes and was matched in pieces");
         }
-        let done = judge(step, ended, seen, limit, ms);
+        let done = judge(step, ended, group.and_then(|end| end.full), seen, limit, ms);
         let _ = writeln!(log, "azci: native step ended: {}", done.why);
         let end = format!("ts_ms={} job={} event=done program={} exit={} ms={ms}", now_ms(), run.code, entry.name, done.exit.map_or("none".to_string(), |c| c.to_string()));
         let mut late = Vec::new();
@@ -770,8 +772,12 @@ impl Place {
 }
 
 /// What the end of the watch means for the job.
-fn judge(step: &Step, ended: Ended, seen: bool, limit: Duration, ms: u64) -> Done {
-    let done = |status, exit, signal, why: String| Done { status, exit, signal, why };
+fn judge(step: &Step, ended: Ended, full: Option<Full>, seen: bool, limit: Duration, ms: u64) -> Done {
+    let done = |status, exit, signal, why: String| Done { status, exit, signal, full: None, why };
+    // what is left of a step after the kernel ended a process of it says nothing, whatever its exit code is
+    if let (Some(full), Ended::Exited(_) | Ended::Matched | Ended::Limit | Ended::Failed(_)) = (full, &ended) {
+        return Done { full: Some(full), ..done(Status::Failed, None, None, full.text()) };
+    }
     let wants = step.until_line.as_deref();
     match ended {
         Ended::Cancelled => done(Status::Cancelled, None, None, "a request to cancel ended it".to_string()),
@@ -857,8 +863,8 @@ fn pump(from: Pipe, mut log: fs::File, hidden: Vec<String>, finder: Option<Arc<F
 // ---------------------------------------------------------------------------------------------
 // the job
 
-/// The part of the supervisor of a job whose command is a native step. Returns how the job ended: its status, exit code and signal.
-pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> (Status, Option<i32>, Option<i32>) {
+/// The part of the supervisor of a job whose command is a native step. Returns how the job ended.
+pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> Done {
     let started = (|| -> Result<Done, String> {
         let spec = job.spec();
         let step = Step::parse(&spec.command)?;
@@ -877,12 +883,12 @@ pub fn supervise(store: &Store, job: &Job, hidden: &[String]) -> (Status, Option
         place.run(&step, &entry, &run, &|| job.cancel_requested())
     })();
     match started {
-        Ok(done) => (done.status, done.exit, done.signal),
+        Ok(done) => done,
         Err(why) => {
             if let Ok(mut log) = fs::OpenOptions::new().append(true).open(job.log_path()) {
                 let _ = writeln!(log, "AzCI: {why}");
             }
-            (Status::Failed, Some(127), None)
+            Done { status: Status::Failed, exit: Some(127), signal: None, full: None, why }
         }
     }
 }

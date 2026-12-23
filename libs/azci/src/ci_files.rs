@@ -2,7 +2,8 @@
 //!
 //! Every file of `.github/workflows` is read for its `on:`. A file is started by the event when it lists it and the ref of the run passes
 //! its filters: a push to a branch `branches` / `branches-ignore`, a push of a tag `tags` / `tags-ignore`, and a pull request `branches` for the
-//! branch it goes into. A file that filters by the branch is not started when the branch is not known. The filters that
+//! branch it goes into. When the branch is not known, nobody knows whether a file that filters by it is started: it is not, and the run says that
+//! it left it out. The filters that
 //! need the changed files (`paths`, `paths-ignore`) are not known without a diff: the file is kept and the answer says so. A
 //! file with a bad `on:` is an error that names it, not a file that is left out.
 
@@ -32,6 +33,8 @@ pub struct Selection {
     pub notes: Vec<String>,
     /// The files that name the event and that a filter keeps out, with the line that says why.
     pub kept_out: Vec<(PathBuf, String)>,
+    /// The files that name the event, and nobody knows here whether their filter keeps them out, and why.
+    pub open: Vec<(PathBuf, String)>,
 }
 
 /// `ci:pr` is `pull_request`, `ci:dispatch` is `workflow_dispatch`; any other name is the name of the event.
@@ -69,6 +72,10 @@ pub fn select(root: &Path, event: &str, at: Option<&RunRef>) -> Result<Selection
                 selection.notes.push(line.clone());
                 selection.kept_out.push((file, line));
             }
+            Start::Unknown(why) => {
+                selection.notes.push(format!("{shown}: whether {event} starts it is not known ({why})"));
+                selection.open.push((file, why));
+            }
             Start::Yes(notes) => {
                 selection.notes.extend(notes.into_iter().map(|note| format!("{shown}: {note}")));
                 selection.files.push(file);
@@ -92,6 +99,16 @@ enum Start {
     No(String),
     /// It names the event, and a filter keeps it out.
     Out(String),
+    /// It names the event, and whether a filter keeps it out is not known.
+    Unknown(String),
+}
+
+/// Why a filter does not let a ref pass.
+#[derive(Debug, PartialEq, Eq)]
+enum Shut {
+    Out(String),
+    /// What it asks for is not known, or it cannot be read.
+    Unknown(String),
 }
 
 /// A name in a list may look like a number (`branches: [2024]`).
@@ -132,20 +149,21 @@ fn names(on: &Yaml) -> Vec<String> {
 }
 
 /// Whether `name` passes a filter and its `-ignore`; the reason when it does not. A file has one of the two.
-fn filtered(detail: &Yaml, event: &str, filter: &str, what: &str, name: Option<&str>, says: &str) -> Result<(), String> {
-    let (wanted, ignored) = (patterns(detail, event, filter)?, patterns(detail, event, &format!("{filter}-ignore"))?);
+fn filtered(detail: &Yaml, event: &str, filter: &str, what: &str, name: Option<&str>, says: &str) -> Result<(), Shut> {
+    let read = |filter: &str| patterns(detail, event, filter).map_err(Shut::Unknown);
+    let (wanted, ignored) = (read(filter)?, read(&format!("{filter}-ignore"))?);
     if wanted.is_none() && ignored.is_none() {
         return Ok(());
     }
     let (wanted, ignored) = (wanted.unwrap_or_default(), ignored.unwrap_or_default());
     let Some(name) = name else {
-        return Err(format!("on.{event} filters by {filter}, and {what} is not known here ({says} says it)"));
+        return Err(Shut::Unknown(format!("on.{event} filters by {filter}, and {what} is not known here ({says} says it)")));
     };
     if !wanted.is_empty() && !passes(&wanted, name) {
-        return Err(format!("{what} {name} is not in on.{event}.{filter}: {}", wanted.join(", ")));
+        return Err(Shut::Out(format!("{what} {name} is not in on.{event}.{filter}: {}", wanted.join(", "))));
     }
     if passes(&ignored, name) {
-        return Err(format!("{what} {name} is in on.{event}.{filter}-ignore: {}", ignored.join(", ")));
+        return Err(Shut::Out(format!("{what} {name} is in on.{event}.{filter}-ignore: {}", ignored.join(", "))));
     }
     Ok(())
 }
@@ -167,11 +185,11 @@ fn starts(yaml: &Yaml, event: &str, at: Option<&RunRef>) -> Start {
     let named = |filter: &str| detail.get(filter).is_some() || detail.get(format!("{filter}-ignore")).is_some();
     let judged = match (event, at.map(RunRef::what)) {
         // a file that filters branches only is not started by a tag, and the other way round
-        ("push", Some(Kind::Tag(_))) if named("branches") && !named("tags") => Err("on.push names only branches, and this is a tag".to_string()),
+        ("push", Some(Kind::Tag(_))) if named("branches") && !named("tags") => Err(Shut::Out("on.push names only branches, and this is a tag".to_string())),
         ("push", Some(Kind::Tag(tag))) => filtered(detail, event, "tags", "the tag", Some(tag), as_branch),
-        ("push", Some(Kind::Branch(_))) if named("tags") && !named("branches") => Err(format!("on.push names only tags: {}", texts(detail.get("tags")).join(", "))),
+        ("push", Some(Kind::Branch(_))) if named("tags") && !named("branches") => Err(Shut::Out(format!("on.push names only tags: {}", texts(detail.get("tags")).join(", ")))),
         ("push", Some(Kind::Branch(branch))) => filtered(detail, event, "branches", "the branch", Some(branch), as_branch),
-        ("push", _) if named("tags") && !named("branches") => Err("on.push names only tags, and what this commit is pushed as is not known here".to_string()),
+        ("push", _) if named("tags") && !named("branches") => Err(Shut::Unknown("on.push names only tags, and what this commit is pushed as is not known here".to_string())),
         ("push", _) => filtered(detail, event, "branches", "the branch", None, as_branch),
         ("pull_request" | "pull_request_target", _) => {
             let types = texts(detail.get("types"));
@@ -180,7 +198,7 @@ fn starts(yaml: &Yaml, event: &str, at: Option<&RunRef>) -> Start {
             if types.is_empty() || types.iter().any(fits) {
                 filtered(detail, event, "branches", "the branch of the pull request's base", at.and_then(RunRef::base), as_pull)
             } else {
-                Err(format!("on.{event}.types names only {}, and this is {}", types.join(", "), action.unwrap_or("a new commit")))
+                Err(Shut::Out(format!("on.{event}.types names only {}, and this is {}", types.join(", "), action.unwrap_or("a new commit"))))
             }
         }
         ("workflow_run" | "merge_group", at) => {
@@ -192,8 +210,10 @@ fn starts(yaml: &Yaml, event: &str, at: Option<&RunRef>) -> Start {
         }
         _ => Ok(()),
     };
-    if let Err(why) = judged {
-        return Start::Out(why);
+    match judged {
+        Ok(()) => {}
+        Err(Shut::Out(why)) => return Start::Out(why),
+        Err(Shut::Unknown(why)) => return Start::Unknown(why),
     }
     // a push of a tag has no changed files: GitHub does not look at the paths for it
     let tag = matches!(at.map(RunRef::what), Some(Kind::Tag(_)));

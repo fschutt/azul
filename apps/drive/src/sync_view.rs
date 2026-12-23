@@ -160,7 +160,7 @@ pub(crate) enum SyncAction {
     Stop,
     /// The synced folder opens in the window.
     OpenFolder,
-    /// "Send them again": the files the drive deleted before this pairing knew them, kept
+    /// "Send again": the files the drive deleted before this pairing knew them, kept
     /// here and listed (`deleted-elsewhere-kept`), go up with the next pass.
     SendKept,
     /// "Trash": the files the passes moved into the folder's trash, each with Restore.
@@ -962,8 +962,8 @@ pub(crate) enum SyncDialog {
     Burst { drive_id: String },
     /// "I was hacked...": lock the drive down, restore it as of a time.
     Hacked { drive_id: String },
-    /// A pass would delete most of the folder here or there: "Delete them on the drive too" (or
-    /// here) or "Keep them".
+    /// A pass would delete most of the folder here or there: "Delete on drive too" (or
+    /// here) or "Keep files".
     MassDelete { drive_id: String },
     /// The folder's trash: what the passes moved there (the drive deleted it), each file with
     /// Restore, and what the last Restore brought back.
@@ -1755,7 +1755,7 @@ fn under_mb(setup: &SyncSetup) -> u64 {
 const PROBLEMS_SHOWN: usize = 20;
 
 /// The files the drive deleted before this pairing knew them and that are kept here
-/// (`deleted-elsewhere-kept`): what "Send them again" sends - every one of them, read from the pairing's
+/// (`deleted-elsewhere-kept`): what "Send again" sends - every one of them, read from the pairing's
 /// base. The problem list shows at most a thousand rows per kind, and a click that took its keys from
 /// there left the rest on this device with no action to send them (X-DELTA-SYNC4-31).
 ///
@@ -1782,7 +1782,7 @@ pub(crate) fn kept_keys_in(
     azcloud_kit::sync::session::kept_files(state_dir).map_err(|e| crate::l10n::cloud_error_text(&e))
 }
 
-/// Whether "Send them again" is offered for the pairing: its last pass listed a file the drive deleted before this
+/// Whether "Send again" is offered for the pairing: its last pass listed a file the drive deleted before this
 /// pairing knew it and that is kept here (`deleted-elsewhere-kept`). Read from the pairing's problem list - a
 /// bounded file (at most a thousand rows per kind, the true count in its "more" row), loaded for this very view
 /// anyway - and never from the base: the view is built again on every refresh of the page, and the base is a file

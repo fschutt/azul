@@ -78,6 +78,12 @@ pub fn is_safe(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
+/// Whether a request that an app may have begun is asked of another server: only one that looks at a page. WordPress and its plugins put things into a
+/// cart, vote and confirm with a `GET` too, and then the address has a query.
+fn may_run_again(request: &Request) -> bool {
+    is_safe(&request.method) && !request.target.contains('?')
+}
+
 /// A reader that knows whether anything was taken from it.
 struct Once<'a, R> {
     inner: &'a mut R,
@@ -134,13 +140,13 @@ impl<'a> Outlet<'a> {
 
     /// What the runner refused with, when it did.
     #[must_use]
-    pub fn refused(&self, relayed: &Relayed, method: &str, body_used: bool) -> Option<Refused> {
+    pub fn refused(&self, relayed: &Relayed, request: &Request, body_used: bool) -> Option<Refused> {
         let held = self.held.as_ref()?;
         let text = String::from_utf8_lossy(held);
         let (head, words) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
         let retry_after = head.lines().filter_map(|line| line.split_once(':')).find(|(name, _)| name.eq_ignore_ascii_case("retry-after")).and_then(|(_, value)| value.trim().parse().ok());
         // 503 and 404: the app was not asked. 502: it was, and it broke off.
-        let again = !body_used && (matches!(relayed.status, 404 | 503) || (relayed.status == 502 && is_safe(method)));
+        let again = !body_used && (matches!(relayed.status, 404 | 503) || (relayed.status == 502 && may_run_again(request)));
         Some(Refused { status: relayed.status, text: words.trim().to_string(), retry_after, again, app: refusal_in(held).unwrap_or(Stands::NotKnown) })
     }
 }
@@ -188,7 +194,7 @@ pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader
     let whose = hub.whose(app, request);
     let visit = Visit { ahead: whose.name(), ..*visit };
     let relayed = bridge::relay_marked(&Link::new(hub.runner().to_path_buf()), request, &mut reader, &mut outlet, &visit);
-    match outlet.refused(&relayed, &request.method, reader.used) {
+    match outlet.refused(&relayed, request, reader.used) {
         Some(refused) => Err((refused, relayed.body_read)),
         None => Ok(relayed),
     }
@@ -489,7 +495,7 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
                     broke.push(peer);
                     last_whole = false;
                     last = Refused { status: 502, text: "the server that ran the app broke off: try again in a moment".to_string(), retry_after: Some(5), again: false, app: Stands::NotKnown };
-                    !reader.used && (!ran || is_safe(&request.method))
+                    !reader.used && (!ran || may_run_again(request))
                 }
             },
         };

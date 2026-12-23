@@ -179,7 +179,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Add a person to Docs team"
+        "text": "Add person to Docs team"
       },
       {
         "op": "assert_response",

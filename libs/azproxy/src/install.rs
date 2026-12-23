@@ -74,6 +74,8 @@ pub struct InstallArgs {
     pub runner: bool,
     /// The folder with the programs and packages of the runner (`--runner-files`); the folder of this program when not given.
     pub runner_files: Option<PathBuf>,
+    /// The share of the memory of the server for the apps, in percent (`--runner-memory`); what the server has when not given.
+    pub runner_memory: Option<u64>,
     /// A service of the system or of the user (`--mode`); when not given, what the record of the proxy says, else the system.
     pub mode: Option<Mode>,
     /// Where the program for the server is fetched from when none is named and none is beside this program (see
@@ -806,6 +808,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     if mode == Mode::User && args.runner {
         return Err(Failure::usage("install --mode user --runner: the app runner is a service of the system; install it with root or sudo, and leave --mode user out"));
     }
+    if args.runner_memory.is_some() && !args.runner {
+        return Err(Failure::usage("install --runner-memory goes with --runner: it is the share of the memory for the app runner"));
+    }
     // The folder of the runner files is looked at before the server is asked anything.
     let runner_folder = args.runner_files.as_deref().or(beside);
     if args.runner {
@@ -834,7 +839,7 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
         }
     }
     // The files of the runner are found and read as soon as the CPU is known: a missing one stops the install before the proxy is copied.
-    let runner_files = if args.runner { Some(crate::app_install::prepare(runner_folder, &facts)?) } else { None };
+    let runner_files = if args.runner { Some(crate::app_install::prepare(runner_folder, &facts)?.with_memory(args.runner_memory)) } else { None };
 
     let binary = find_binary(args.binary.as_deref(), beside, args.server_source.as_ref(), facts.triple)?;
     let bytes = perm::read_capped(&binary, BINARY_MAX)?;

@@ -428,7 +428,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The purchase of fresh-start.com is not finished"
+        "text": "Purchase of fresh-start.com not finished"
       },
       {
         "op": "assert_response",
@@ -835,7 +835,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Did the purchase of fresh-start.com go through?"
+        "text": "Was fresh-start.com bought?"
       },
       {
         "op": "assert_response",

@@ -27,8 +27,9 @@ use crate::{
     dircache::Listing,
     door_guest,
     door_reach::Reach,
-    expr::Tri,
+    export::Unknown,
     job::Store,
+    job_run,
     replicate::Setup,
     terminal::plain,
     verdict::{self, JobVerdict, Lane},
@@ -152,6 +153,8 @@ pub enum NotOpened {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {
     Here,
+    /// Here, without these steps: they publish something, and a run here does not.
+    Part(Vec<String>),
     /// It could run on a computer like this one, but there is no engine for this system.
     NoEngine,
     /// On a machine that runs the programs of the job itself, and why.
@@ -176,8 +179,6 @@ pub enum Why {
 pub enum Left {
     /// Its `if:` is false, or the one of a job that it needs.
     Condition,
-    /// It publishes something, and a run here does not.
-    Publishes,
     /// It waits for this job, which does not run here.
     Needs(String),
 }
@@ -379,7 +380,7 @@ fn flow_of(workflow: &Workflow, name: String) -> Flow {
         *times.entry(job.key.as_str()).or_default() += 1;
     }
     let jobs = in_order(workflow);
-    let named: BTreeMap<&str, String> = jobs.iter().map(|job| (job.key.as_str(), name_of_job(job, times[job.key.as_str()]))).collect();
+    let named: BTreeMap<&str, String> = jobs.iter().map(|job| (job.key.as_str(), name_of_job(workflow, job))).collect();
     let row = |job: &&Job| {
         let needed: BTreeSet<&str> = job.needs.iter().filter_map(|id| keys.get(id.as_str()).copied()).collect();
         let after = jobs.iter().filter(|other| needed.contains(other.key.as_str())).take(MOST_NAMES).filter_map(|other| named.get(other.key.as_str()).cloned()).collect();
@@ -390,9 +391,10 @@ fn flow_of(workflow: &Workflow, name: String) -> Flow {
     Flow { name, starts: starts.into_iter().take(MOST_NAMES).collect(), jobs: rows, more_jobs: jobs.len().saturating_sub(MOST_ROWS) }
 }
 
-/// The name that the file gives a job. One that runs `times` times has a name for each time: then it is the key.
-fn name_of_job(job: &Job, times: usize) -> String {
-    if times == 1 { short(&job.name) } else { short(&job.key) }
+/// The name that the file gives a job. When each cell of its matrix has a name of its own it is the key.
+fn name_of_job(workflow: &Workflow, job: &Job) -> String {
+    let has_one = workflow.jobs.iter().filter(|cell| cell.key == job.key).all(|cell| cell.name == job.name);
+    short(if has_one { &job.name } else { &job.key })
 }
 
 /// The names of the steps, and how many there are beside these.
@@ -457,7 +459,11 @@ pub fn judge(path: &Path, sources: Sources, stop: &Stop) -> Judged {
         Ok(found) => found,
         Err(why) => return Judged { row: row_of(path, &Err(why)), jobs: Jobs::Broken },
     };
-    let reach = root.as_deref().map_or_else(|| Ok(Reach::none()), |root| reach_of(path, root));
+    let reach = match (sources, root.as_deref()) {
+        (Sources::Asked, Some(root)) => reach_of(path, root),
+        // what is kept says the same on every computer
+        (Sources::Kept, _) | (_, None) => Ok(Reach::none()),
+    };
     let source: &dyn Source = match sources {
         Sources::Asked => &Patient::new(stop),
         Sources::Kept => &Nobody,
@@ -470,10 +476,13 @@ pub fn judge(path: &Path, sources: Sources, stop: &Stop) -> Judged {
 }
 
 fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach: Reach, source: &dyn Source) -> BTreeMap<String, Place> {
-    let report = check::check_from(source, workflow, tools, root, reach);
+    // azci answers for GitHub where the jobs have a door: a step that writes there runs then
+    let has_gh = tools.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built);
+    let listing = root.map_or_else(Listing::none, Listing::new).answering(reach.has_a_door(), has_gh);
+    let mut report = check::check_from(source, workflow, tools, root, reach);
+    ci_run::without_what_stays_out(workflow, &mut report, &listing);
     // the indexes of the packages are not fetched for a look: the table judges them, as it does for a run
     let verdicts = verdict::judge(workflow, &report, &apt::Table::builtin(), tools, None);
-    let listing = root.map_or_else(Listing::none, Listing::new);
     let of_key: BTreeMap<&str, &JobVerdict> = verdicts.jobs.iter().map(|verdict| (verdict.job.as_str(), verdict)).collect();
     let verdict = |job: &Job| of_key.get(job.key.as_str()).copied();
     let alone: Vec<Fate> = workflow.jobs.iter().map(|job| ci_run::fate_of(workflow, job, verdict(job), &listing)).collect();
@@ -486,10 +495,10 @@ fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach:
     for ((job, alone), together) in workflow.jobs.iter().zip(alone).zip(&together) {
         let place = match (alone, together) {
             (Fate::Run, Fate::Run) => match engine {
-                Engine::Any => Place::Here,
+                Engine::Any => here(workflow, job, &listing),
                 Engine::NoneForThisSystem => Place::NoEngine,
             },
-            (Fate::Run, Fate::Skip(_) | Fate::Lane(_) | Fate::Block(_)) => {
+            (Fate::Run, Fate::Skip(_) | Fate::LeaveOut(..) | Fate::Block(_)) => {
                 let need = job.needs.iter().find_map(|need| left_out.get(need.as_str()));
                 Place::LeftOut(Left::Needs(need.map_or_else(String::new, |job| short(&job.name))))
             }
@@ -502,6 +511,13 @@ fn places_of(workflow: &Workflow, root: Option<&Path>, tools: &Catalogue, reach:
         }
     }
     places
+}
+
+/// The place of a job that runs: here, with the steps that stay out.
+fn here(workflow: &Workflow, job: &Job, listing: &Listing) -> Place {
+    let plan = job_run::plan_with(workflow, job, Unknown::Skip, listing);
+    let out: Vec<String> = plan.iter().flat_map(|plan| &plan.steps).filter(|step| ci_run::stays_out(&step.act, listing)).take(MOST_NAMES).map(|step| short(&step.label)).collect();
+    if out.is_empty() { Place::Here } else { Place::Part(out) }
 }
 
 /// Whether there is an engine for the jobs on this system.
@@ -520,9 +536,9 @@ fn engine_here() -> Engine {
 fn weight(place: &Place) -> usize {
     match place {
         Place::LeftOut(Left::Condition) => 0,
-        Place::LeftOut(Left::Publishes) => 1,
-        Place::LeftOut(Left::Needs(_)) => 2,
-        Place::Here => 3,
+        Place::LeftOut(Left::Needs(_)) => 1,
+        Place::Here => 2,
+        Place::Part(_) => 3,
         Place::NoEngine => 4,
         Place::OwnMachine(_) => 5,
         Place::NotKnown(_) => 6,
@@ -534,9 +550,8 @@ fn weight(place: &Place) -> usize {
 fn place_of(job: &Job, verdict: Option<&JobVerdict>, fate: Fate) -> Place {
     match fate {
         Fate::Run => Place::Here,
-        Fate::Skip(_) if job.condition == Tri::False => Place::LeftOut(Left::Condition),
-        Fate::Skip(_) => Place::LeftOut(Left::Publishes),
-        Fate::Lane(said) => by_lane(why_of(verdict, &said), Place::Nowhere),
+        Fate::Skip(_) => Place::LeftOut(Left::Condition),
+        Fate::LeaveOut(_, said) => by_lane(why_of(verdict, &said), Place::Nowhere),
         Fate::Block(_) if matches!(job.platform.os, Os::Mac | Os::Windows) && job.reusable.is_none() => Place::OwnMachine(Why::Needs(Cause::System(job.platform.os))),
         Fate::Block(said) => match verdict.map(|verdict| verdict.lane) {
             Some(Lane::Native) => by_lane(why_of(verdict, &said), Place::OwnMachine),

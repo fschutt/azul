@@ -3,6 +3,7 @@ use std::{fs, path::Path};
 use super::*;
 use crate::{
     ci_run,
+    end::{self, Final},
     job::{Job, Spec, State, Status},
     scratch::{Held, Scratch},
 };
@@ -32,14 +33,14 @@ fn the_runs_come_to_the_other_machine_as_this_one_sees_them() {
     fs::write(dir.join("run.pid"), "1").unwrap();
     runs_view::note_run(&dir, "ci:push", Path::new("/src/shop"), Some("main"), &["gates", "tests"], json!({"sha": "a".repeat(40), "subject": "fix: one thing"}));
     let failed = job(&store, Status::Failed, "test a::b ... FAILED\n");
-    let summary = json!({"v": 1, "event": "ci:push", "seconds": 7, "jobs": [
-        {"id": "gates", "state": "passed", "seconds": 2, "job": null, "node": "here", "reason": ""},
-        {"id": "tests", "state": "failed", "seconds": 5, "job": failed.code.to_string(), "node": "here", "reason": "step 2 failed"},
-    ]});
+    let mut summary = end::tests::summary("ci.yml", &[("gates", Final::Passed, Vec::new()), ("tests", Final::Failed("step 2 failed".to_string()), Vec::new())]);
+    summary["jobs"][1]["job"] = json!(failed.code.to_string());
+    summary["missing"] = json!(["the logs did not arrive"]);
     fs::write(dir.join("run.json"), summary.to_string()).unwrap();
     let here = runs_view::runs(&store, 10);
     let (text, exit) = asked(&store, &["look", "10"]);
     assert_eq!((parse_runs(&text).unwrap(), exit), (here.clone(), 0));
+    assert_eq!(here[0].notes, ["the logs did not arrive"], "the notes come along");
     assert_eq!((here[0].commit.as_str(), here[0].subject.as_str(), here[0].standing), ("a".repeat(40).as_str(), "fix: one thing", Standing::Failed));
 }
 
@@ -72,13 +73,13 @@ fn what_is_not_here_has_an_exit_of_its_own_and_other_words_are_no_question() {
 
 #[test]
 fn an_answer_from_outside_is_cut_and_one_of_another_program_is_refused() {
-    for other in ["", "unknown command __runs", "[]", "{}", "{\"v\":2,\"runs\":[]}", "{\"v\":1}"] {
+    for other in ["", "unknown command __runs", "[]", "{}", "{\"v\":1,\"runs\":[]}", "{\"v\":2}"] {
         assert!(parse_runs(other).is_err(), "{other}");
     }
     let code = Code::draw(&|_| false).unwrap().to_string();
     let run = json!({"code": code, "title": format!("ci\u{1b}[31m{}", "x".repeat(5000)), "state": "new word", "jobs": [{"name": "a", "code": "../x", "state": "passed"}]});
     let many: Vec<Value> = std::iter::repeat_n(run, 500).collect();
-    let rows = parse_runs(&json!({"v": 1, "runs": many}).to_string()).unwrap();
+    let rows = parse_runs(&json!({"v": 2, "runs": many}).to_string()).unwrap();
     assert_eq!(rows.len(), MOST_RUNS);
     assert!(rows[0].title.len() < 400 && !rows[0].title.contains('\u{1b}'));
     // a word that this azci does not know is never read as green

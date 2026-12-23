@@ -64,14 +64,6 @@
         "selector": "#workspace-cert-look"
       },
       {
-        "op": "find_node_by_text",
-        "text": "The server requests a certificate once the DNS lines are live."
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
         "op": "azworkspace_state"
       },
       {
@@ -117,7 +109,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "The server is asking for the certificate."
+        "text": "The server is getting the certificate."
       },
       {
         "op": "assert_response",

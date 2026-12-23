@@ -1,5 +1,8 @@
 use super::*;
-use crate::scratch::Scratch;
+use crate::{
+    end::{tests::report, Cause, StepEnd},
+    scratch::Scratch,
+};
 
 fn scratch(name: &str) -> Scratch {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ask-{name}-{}", std::process::id()));
@@ -48,7 +51,7 @@ fn a_question_that_steers_this_machine_is_refused() {
     for one in bad {
         assert!(Ask::parse(&one.to_command()).is_err(), "{one:?}");
     }
-    let other = ask().to_command().replace("\"v\":1", "\"v\":2");
+    let other = ask().to_command().replace("\"v\":2", "\"v\":3");
     assert!(Ask::parse(&other).unwrap_err().contains("version"));
     assert!(Ask::parse("@azci-ci {").is_err());
 }
@@ -64,18 +67,35 @@ fn the_report_is_the_last_document_of_what_azci_job_printed() {
 }
 
 #[test]
-fn only_a_report_that_says_so_is_a_pass() {
-    assert_eq!(report_passes(&json!({"result": "passed", "steps": []})), Ok(()));
-    for bad in [
-        Value::Null,
-        json!({}),
-        json!({"result": "failed", "steps": []}),
-        json!({"result": "did not run completely", "steps": []}),
-        json!({"result": "something new", "steps": []}),
-        json!({"result": "passed"}),
-        json!({"result": "passed", "steps": [{"n": 1, "state": "failed"}]}),
-    ] {
-        assert!(report_passes(&bad).is_err(), "{bad}");
+fn only_an_exit_code_that_its_report_bears_out_is_a_pass() {
+    let of = |end: Ended, report: Value| Answer { end, report, ..Answer::default() }.status();
+    let (passed, left) = (report(&[("Build", StepEnd::Passed, "")]), report(&[("Build", StepEnd::Passed, ""), ("Publish", StepEnd::LeftOut(Cause::Publishes), "")]));
+    let failed = report(&[("Build", StepEnd::Failed, "exit 1")]);
+    assert_eq!((of(Ended::Code(0), passed.clone()), of(Ended::Code(3), left.clone()), of(Ended::Code(1), failed.clone())), (Status::Passed, Status::Partly, Status::Failed));
+    for (code, bad) in [(0, Value::Null), (0, json!({})), (0, failed), (0, left.clone()), (1, passed.clone()), (3, passed.clone()), (0, json!({"result": "passed"})), (0, json!({"result": "something new", "steps": []}))] {
+        assert_eq!(of(Ended::Code(code), bad.clone()), Status::Failed, "exit {code}: {bad}");
+    }
+    // what azci or the machine ended has no result of its own, whatever the report says
+    let why = || "x".to_string();
+    for (halt, status) in [(Halt::Time(why()), Status::Failed), (Halt::Full(why()), Status::Failed), (Halt::Signal(why()), Status::Failed), (Halt::NoAnswer(why()), Status::Failed), (Halt::Cancelled(why()), Status::Cancelled)] {
+        let answer = Answer { end: Ended::Halted(halt.clone()), report: passed.clone(), ..Answer::default() };
+        assert_eq!((answer.status(), answer.exit()), (status, None));
+        assert_eq!(Answer::parse(&answer.to_text()).unwrap(), answer, "{halt:?} goes there and back");
+        assert_ne!(halt.end(), Final::Passed);
+    }
+    assert_eq!(Answer::default().status(), Status::Failed, "an answer that nobody filled is no pass");
+}
+
+#[test]
+fn an_answer_that_does_not_say_how_the_job_ended_is_none() {
+    let whole = |exit: Value, halt: Value| {
+        let mut value: Value = serde_json::from_str(&Answer::default().to_text()).unwrap();
+        (value["exit"], value["halt"]) = (exit, halt);
+        Answer::parse(&value.to_string())
+    };
+    assert_eq!(whole(json!(0), Value::Null).unwrap().end, Ended::Code(0));
+    for (exit, halt) in [(Value::Null, Value::Null), (json!(0), json!({"kind": "time", "why": ""})), (json!("0"), Value::Null), (Value::Null, json!({"kind": "tired", "why": ""})), (Value::Null, json!("time")), (json!(1 << 40), Value::Null)] {
+        assert!(whole(exit.clone(), halt.clone()).is_err(), "{exit} {halt}");
     }
 }
 
@@ -86,8 +106,8 @@ fn arrived(name: &str) -> (Scratch, Answer) {
     fs::write(dir.join("art/out/sub/app"), "bytes").unwrap();
     let answer = Answer {
         ask: "q".to_string(),
-        exit: Some(0),
-        report: json!({"result": "passed", "steps": []}),
+        end: Ended::Code(0),
+        report: report(&[("Build", StepEnd::Passed, "exit 0")]),
         artifacts: vec!["empty".to_string(), "out".to_string()],
         files: rows_of(&dir.join("art"), 10).unwrap(),
         ..Answer::default()
@@ -120,8 +140,8 @@ fn an_answer_with_anything_missing_or_changed_never_counts() {
     refused("cut", &|d, _| fs::write(d.join(RESULT), "{\"v\":1").unwrap(), "passed", Some(0));
     refused("emptyresult", &|d, _| fs::write(d.join(RESULT), "").unwrap(), "passed", Some(0));
     refused("otherask", &|_, a| a.ask = "p".to_string(), "passed", Some(0));
-    refused("saysfailed", &|_, a| a.exit = Some(1), "passed", Some(0));
-    refused("noexit", &|_, a| a.exit = None, "passed", Some(0));
+    refused("saysfailed", &|_, a| a.end = Ended::Code(1), "passed", Some(0));
+    refused("noexit", &|_, a| a.end = Ended::Halted(Halt::NoAnswer(String::new())), "passed", Some(0));
     refused("stateexit", &no, "passed", None);
     refused("stateone", &no, "passed", Some(1));
     refused("failedbutzero", &no, "failed", Some(1));

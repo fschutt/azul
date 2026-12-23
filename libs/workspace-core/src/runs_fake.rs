@@ -24,12 +24,12 @@ fn job(name: &str, state: RunState, code: &str, node: &str, seconds: u64, reason
 }
 
 fn step(label: &str, state: RunState, seconds: u64, code: &str) -> RunStep {
-    RunStep { label: label.to_string(), state, seconds, code: Some(code.to_string()).filter(|c| !c.is_empty()) }
+    RunStep { label: label.to_string(), state, seconds, code: Some(code.to_string()).filter(|c| !c.is_empty()), reason: String::new() }
 }
 
 fn run(code: &str, title: &str, branch: &str, state: RunState, started_at: u64, seconds: u64, jobs: Vec<RunJob>) -> Run {
     let repository = if branch.is_empty() { "" } else { "web-shop" };
-    Run { code: code.to_string(), title: title.to_string(), repository: repository.to_string(), branch: branch.to_string(), state, started_at, seconds, jobs }
+    Run { code: code.to_string(), title: title.to_string(), repository: repository.to_string(), branch: branch.to_string(), state, started_at, seconds, jobs, notes: Vec::new() }
 }
 
 const TEST_LOG: &str = "\

@@ -71,3 +71,20 @@ fn a_server_that_went_back_does_not_hide_the_share_of_the_others() {
     assert_eq!(day.rollout(), None);
     assert!(!day.servers[0].is_old(NOW) && day.servers[0].is_old(NOW + 3_600));
 }
+
+#[test]
+fn the_memory_of_the_app_is_read_and_a_server_that_does_not_say_it_has_none() {
+    let day = |memory: Value| {
+        let mut proxy = proxy("a", Value::Null);
+        proxy["sites"][0]["app_memory"] = memory;
+        let text = json!({ "proxies": [proxy] }).to_string();
+        SiteDay::parse(text.as_bytes(), "shop.example.org").unwrap().servers[0].app_memory
+    };
+    assert_eq!(day(json!({ "is": "holds", "held_mib": 900, "limit_mib": 2048, "processes": 3, "ends_for_memory": 0 })), Some(AppMemory::Holds { held_bytes: 900 << 20, limit_bytes: Some(2048 << 20), processes: 3, ends_for_memory: 0 }));
+    assert_eq!(day(json!({ "is": "holds", "held_mib": 90, "limit_mib": null, "processes": 1, "ends_for_memory": 4 })), Some(AppMemory::Holds { held_bytes: 90 << 20, limit_bytes: None, processes: 1, ends_for_memory: 4 }));
+    assert_eq!(day(json!({ "is": "no-process", "ends_for_memory": 2 })), Some(AppMemory::NoProcess { ends_for_memory: 2 }));
+    for (word, memory) in [("no-process", AppMemory::NotKnown), ("not-at-runner", AppMemory::NotAtRunner), ("no-answer", AppMemory::NoAnswer), ("holds", AppMemory::NotKnown), ("rests", AppMemory::NotKnown)] {
+        assert_eq!(day(json!({ "is": word })), Some(memory), "{word}");
+    }
+    assert_eq!((day(Value::Null), day(json!({}))), (None, Some(AppMemory::NotKnown)), "a site without an app has none");
+}

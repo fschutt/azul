@@ -134,7 +134,7 @@ on: [push, pull_request]
 jobs:
   notes:
     name: Publish the notes
-    needs: [test, app]
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
