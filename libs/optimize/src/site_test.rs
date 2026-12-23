@@ -148,7 +148,7 @@ fn a_script_that_knows_hashes_keeps_the_texts_around_it() {
         ("/assets/load.js", "/"),
         ("/static/js/load.js", "/static/"),
         ("/wp-content/plugins/a/load.js", "/wp-content/plugins/a/"),
-        ("/wp-content/plugins/a/js/dist/load.js", "/wp-content/plugins/a/js/"),
+        ("/wp-content/plugins/a/js/dist/load.js", "/wp-content/plugins/a/"),
         ("/shop/wp-content/themes/b/js/load.js", "/shop/wp-content/themes/b/"),
         ("/wp-content/plugins/load.js", "/wp-content/"),
     ] {
@@ -169,6 +169,37 @@ fn a_script_that_knows_hashes_keeps_the_texts_around_it() {
     let changed: Vec<&str> = out.changed.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(changed, ["/wp-content/plugins/b/b.css", "/wp-content/themes/c/c.css"], "the lock file of npm speaks of packages");
     assert_eq!(out.fates.count(Step::Texts, Fate::Left(Why::Integrity)), 3);
+}
+
+#[test]
+fn php_that_knows_hashes_by_handle_keeps_its_theme() {
+    let dir = TempDir::new("smaller-handle");
+    let all = [
+        ("/wp-content/themes/a/inc/sri.php", "<?php $integrity = ['main' => 'sha384-x'];"),
+        ("/wp-content/themes/a/js/main.js", "let a  =  1;"),
+        ("/wp-content/themes/b/functions.php", "<?php style('https://cdn.test/grid.min.css', ['integrity' => 'sha384-x']);"),
+        ("/wp-content/themes/b/b.css", "a  {  }"),
+        ("/inc/sri.php", "<?php $integrity = ['main' => 'sha384-x'];"),
+    ];
+    let files = walked(&dir, &all);
+    let mut out = Optimized::default();
+    texts(&files, &Named::of(&files).unwrap(), &mut out).unwrap();
+    let changed: Vec<&str> = out.changed.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(changed, ["/wp-content/themes/b/b.css"], "the hash of b is of a file elsewhere, and named beside it");
+}
+
+#[test]
+fn what_a_service_worker_compares_keeps_its_bytes_and_gets_no_forms() {
+    let dir = TempDir::new("smaller-worker");
+    let long = "x".repeat(5000);
+    // A large TIFF: what it says cannot be read.
+    let photo = format!("II+\0 {long}");
+    let files = walked(&dir, &[("/ngsw.json", r#"{"hashTable":{"/assets/a.jpg":"0a","/assets/b.tif":"1b"}}"#), ("/assets/a.jpg", &long), ("/assets/b.tif", &photo), ("/assets/c.jpg", &long)]);
+    let out = Smaller::new(None).optimize(&site(""), &files).unwrap();
+    assert_eq!(out.fates.count(Step::Pictures, Fate::Left(Why::Integrity)), 2);
+    assert_eq!(out.fates.count(Step::Pictures, Fate::NotUnderstood), 1, "the one that the list does not name is looked at");
+    assert!(out.changed.is_empty() && out.files.is_empty());
+    assert!(out.warnings.len() == 1 && out.warnings[0].contains("/assets/b.tif"), "{:?}", out.warnings);
 }
 
 #[test]

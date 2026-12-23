@@ -23,6 +23,7 @@ use std::{
 };
 
 use azlin_sdt::{
+    compared::Compared,
     error::{Result as SdtResult, SdtError},
     fate::{Failure, Fate, Step, Why},
     hashed::may_hold_hash,
@@ -114,6 +115,8 @@ struct Named {
     opened: HashSet<String>,
     /// The folders around the scripts that know hashes ([`around`]).
     hashes: HashSet<String>,
+    /// What a service worker compares.
+    compared: Compared,
     /// A page or a script was too large to look for names in it.
     not_all: bool,
 }
@@ -135,28 +138,43 @@ fn names_in(text: &[u8], into: &mut HashSet<String>) {
 
 /// Whether a text compares the bytes of a file with a hash.
 fn says_hash(text: &[u8]) -> bool {
-    text.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity")) && text.windows(7).any(|part| [b"sha256-", b"sha384-", b"sha512-"].iter().any(|hash| part.eq_ignore_ascii_case(*hash)))
+    text.windows(9).any(|part| part.eq_ignore_ascii_case(b"integrity")) && hashes_in(text).next().is_some()
+}
+
+/// Where a text writes a hash as `integrity` has it.
+fn hashes_in(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.windows(7).filter(|part| [b"sha256-", b"sha384-", b"sha512-"].iter().any(|hash| part.eq_ignore_ascii_case(*hash)))
+}
+
+/// Whether a text has more hashes than styles and scripts that it names: one of them is of a file whose name stands elsewhere.
+fn hash_without_name(text: &[u8]) -> bool {
+    let mut names = HashSet::new();
+    names_in(text, &mut names);
+    hashes_in(text).count() > names.iter().filter(|name| ends(name, &[".css", ".js", ".mjs"])).count()
 }
 
 /// What npm writes about its packages: their hashes are of no file of the site.
-static OF_PACKAGES: [&str; 2] = ["/package-lock.json", "/npm-shrinkwrap.json"];
+static OF_PACKAGES: [&str; 3] = ["/package-lock.json", "/.package-lock.json", "/npm-shrinkwrap.json"];
 
 /// The files that a script may load and compare with the hashes it knows. It puts their names together (`"js/" + id + ".js"`), so they cannot be
-/// looked for: the ones in its folder count, in the folder above that one, and below both (`/static/js/run.js` loads `/static/css/7.css`). A plugin
-/// and a theme of WordPress load their own files. What such a script names whole is kept wherever it lies.
+/// looked for: the ones in its folder count, in the folder above that one, and below both (`/static/js/run.js` loads `/static/css/7.css`). In a
+/// plugin or a theme of WordPress all its files count. What such a script names whole is kept wherever it lies.
 fn around(path: &str) -> &str {
     let folder = |path: &str| path.trim_end_matches('/').rfind('/').map_or(0, |at| at + 1);
-    let above = folder(&path[..folder(path)]).max(1);
-    let own = ["/wp-content/plugins/", "/wp-content/themes/"].iter().find_map(|all| {
+    own_folder(path).unwrap_or(&path[..folder(&path[..folder(path)]).max(1)])
+}
+
+/// The folder of the plugin or the theme of WordPress that a file belongs to.
+fn own_folder(path: &str) -> Option<&str> {
+    ["/wp-content/plugins/", "/wp-content/themes/"].iter().find_map(|all| {
         let name = path.find(all)? + all.len();
-        path[name..].find('/').map(|at| name + at + 1)
-    });
-    &path[..own.map_or(above, |own| own.max(above))]
+        path[name..].find('/').map(|at| &path[..name + at + 1])
+    })
 }
 
 impl Named {
     fn of(files: &[Walked]) -> SdtResult<Named> {
-        let mut named = Named::default();
+        let mut named = Named { compared: Compared::of(files)?, ..Named::default() };
         for file in files {
             let script = ends(&file.path, &[".js", ".mjs", ".cjs", ".json", ".wasm"]);
             // A page may hold scripts of its own: what these name stands in the page as well, and is taken as shown. A name that a script
@@ -182,6 +200,10 @@ impl Named {
             // An import map, a script in the page or a template says a hash apart from the tag of the file: any name of the page may be meant.
             if says_hash(&bytes) {
                 names_in(&bytes, &mut named.with_hash);
+                // The PHP of a plugin or a theme may know a file by its handle, and another file gives the handle its name.
+                if let Some(folder) = own_folder(&file.path).filter(|_| ends(&file.path, &[".php"]) && hash_without_name(&bytes)) {
+                    named.hashes.insert(folder.to_string());
+                }
             }
             // A page that reads pixels itself.
             if bytes.windows(12).any(|part| part == b"getImageData") {
@@ -216,7 +238,7 @@ impl Named {
         let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
         if ["/wp-admin/", "/wp-includes/"].iter().any(|folder| path.contains(folder)) {
             Some(Why::WordPress)
-        } else if self.with_hash.contains(&name) || self.hashes.iter().any(|folder| path.starts_with(folder.as_str())) {
+        } else if self.with_hash.contains(&name) || self.compared.holds(path) || self.hashes.iter().any(|folder| path.starts_with(folder.as_str())) {
             Some(Why::Integrity)
         } else if may_hold_hash(path, &Hashed::Detect) {
             Some(Why::HashedName)
@@ -628,6 +650,10 @@ impl Smaller {
         let make = |file: &&Walked, threads: usize| -> SdtResult<Photo> {
             let bytes = read_plain_file(&file.disk, Some(file.len), PICTURE_BYTES)?;
             let mut place = place::take_out(&bytes);
+            let compared = named.compared.holds(&file.path);
+            if compared && !matches!(place, Place::NotNamed) {
+                place = Place::Unclear(None);
+            }
             if let Place::TakenOut(clean) | Place::Unclear(Some(clean)) = &place {
                 if takes(&photos_left, clean.len()) == Taken::NoRoom {
                     place = Place::Unclear(None);
@@ -636,6 +662,8 @@ impl Smaller {
             let mut photo = Photo { place, forms: Vec::new(), fate: Fate::Left(Why::Kind), unkept: Vec::new() };
             if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) {
                 photo.fate = Fate::Left(Why::Closed);
+            } else if compared {
+                photo.fate = Fate::Left(Why::Integrity);
             } else if ends(&file.path, &WITH_FORMS) {
                 let looked = self.forms(bytes, Wish { loss: named.only_shown(&file.path), threads }, &at_once, progress.begun);
                 photo.unkept = looked.unkept;
@@ -686,7 +714,7 @@ impl Smaller {
         if !unclear.is_empty() {
             let shown = unclear.iter().take(5).copied().collect::<Vec<_>>().join(", ");
             let more = if unclear.len() > 5 { format!(" and {} more", unclear.len() - 5) } else { String::new() };
-            out.warnings.push(format!("the notes of {shown}{more} may say where the photo was taken: they could not be read or are too large"));
+            out.warnings.push(format!("the notes of {shown}{more} may say where the photo was taken: they could not be read, are too large, or a service worker compares the file with a hash"));
         }
         Ok(())
     }

@@ -20,6 +20,7 @@ use azul_crypto::rng::Rng;
 
 use crate::{
     browser_check,
+    compared::Compared,
     error::{Result, SdtError},
     fate::{Fate, Fates, Step, Why},
     hashed::{self, Keep, Years},
@@ -615,9 +616,10 @@ impl Changed {
 }
 
 /// The browser check (DESIGN 5.10): the script, and every HTML page with its tag before `</head>`. A page of more than
-/// [`VARIANT_MAX_BYTES`] and a page without a head or a body (a fragment) are left as they are. The script goes in at the top of the site,
-/// unless a file of the site already holds its bytes under its name (`azproxy package REPO` writes it into the docroot).
-fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Result<Changed> {
+/// [`VARIANT_MAX_BYTES`], a page without a head or a body (a fragment) and one whose bytes a service worker compares are left as they are. The
+/// script goes in at the top of the site, unless a file of the site already holds its bytes under its name (`azproxy package REPO` writes it
+/// into the docroot).
+fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked], warnings: &mut Vec<String>) -> Result<Changed> {
     let baseline: Vec<&str> = match (&meta.package.browser_baseline, meta.package.browser_check) {
         (_, false) => Vec::new(),
         (Some(names), true) => names.iter().map(String::as_str).collect(),
@@ -638,12 +640,23 @@ fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Resu
         there |= same;
     }
     let tag = browser_check::tag(&script, "/");
+    let compared = Compared::of(files)?;
     let mut pages = Vec::new();
+    let mut without: Vec<&str> = Vec::new();
     for file in files.iter().filter(|file| browser_check::is_page(&file.path) && file.len <= VARIANT_MAX_BYTES) {
         let bytes = read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?;
         if let Some(with) = browser_check::inject(&bytes, &tag) {
-            pages.push((file.path.clone(), with));
+            if compared.holds(&file.path) {
+                without.push(&file.path);
+            } else {
+                pages.push((file.path.clone(), with));
+            }
         }
+    }
+    if !without.is_empty() {
+        let shown = without.iter().take(5).copied().collect::<Vec<_>>().join(", ");
+        let more = if without.len() > 5 { format!(" and {} more", without.len() - 5) } else { String::new() };
+        warnings.push(format!("no browser check in {shown}{more}: the service worker of the site compares the file with a hash"));
     }
     pages.sort_by(|a, b| a.0.cmp(&b.0));
     let hash = browser_check::hash_source(&script);
@@ -877,7 +890,7 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number a package carries")));
     }
     let site_id = ledger.site_id(meta)?;
-    let mut changed = browser_check_of(meta, &found.files)?;
+    let mut changed = browser_check_of(meta, &found.files, &mut warnings)?;
     let mut smaller = match optimizer {
         Some(optimizer) => optimizer.optimize(meta, &found.files)?,
         None => Optimized { fates: not_looked_at(meta, &found.files), ..Optimized::default() },
