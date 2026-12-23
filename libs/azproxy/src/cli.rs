@@ -188,6 +188,8 @@ pub(crate) fn home_of(env: &Env) -> Result<Home, Failure> {
 fn root_of(parsed: &Parsed, config: &Config) -> Result<PathBuf, Failure> {
     match parsed.value("root") {
         Some(root) => std::path::absolute(root).map_err(|error| Failure::io(root, &error)),
+        // A folder that nobody named is the one of the proxy that runs on this computer. A build without the server part has none.
+        None if cfg!(not(feature = "server")) && parsed.value("config").is_none() => Err(Without::Server.into()),
         None => Ok(config.root.clone()),
     }
 }
