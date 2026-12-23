@@ -260,10 +260,21 @@ class InViewApp(e2e.App):
         r = at["rect"]
         return (r["x"] + r["width"] / 2.0 - dx, r["y"] + r["height"] / 2.0 - dy, index)
 
+    def texts(self, every_dom=True):
+        """The rows of the tables too: each DataTable has a document of its own."""
+        return super().texts(every_dom)
+
+    def shows(self, text, every_dom=True):
+        return super().shows(text, every_dom)
+
+    def texts_within(self, scope, every_dom=True):
+        return super().texts_within(scope, every_dom)
+
     def click_within(self, scope, text, frames=2, every_dom=False):
-        """A node of a scrolled page is clicked where it shows (see `spot`)."""
-        if every_dom or not scope.startswith("#"):
-            return super().click_within(scope, text, frames=frames, every_dom=every_dom)
+        """A node of a scrolled page is clicked where it shows (see `spot`), one of a table's rows
+        by the engine."""
+        if every_dom or not scope.startswith("#") or text not in super().texts_within(scope):
+            return super().click_within(scope, text, frames=frames, every_dom=True)
         x, y, _ = self.spot(scope, text)
         self.must("click", x=x, y=y)
         self.frame(frames)
@@ -1040,7 +1051,7 @@ def fake_body(args, logs, out):
 
         page(app, "customers", "LOADED reports")
         must_show(app, "abc123", "Spam download page")
-        app.click(text="#1")
+        app.click(text="#1", every_dom=True)
         app.until("the report", lambda: count(app, "LOADED report-show", "customers") > 0)
         app.frame(2)
         must_show(app, "photos/book.pdf", "Ada Example")
