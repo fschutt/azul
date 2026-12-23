@@ -528,7 +528,9 @@ fn weigh_command(command: &shell::Command, functions: &BTreeSet<String>, place: 
         return;
     }
     let started = started(command);
-    let interpreted = ["python", "node", "ruby", "perl", "php", "deno"].iter().any(|language| name.starts_with(language)).then(|| verb(command)).filter(|script| !script.is_empty());
+    let interpreter = ["python", "node", "ruby", "perl", "php", "deno"].iter().any(|language| name.starts_with(language));
+    let inline = command.args.iter().any(|arg| matches!(arg.as_str(), "-m" | "-c" | "-e"));
+    let interpreted = Some(verb(command)).filter(|script| interpreter && !inline && !script.is_empty());
     if place.moved && started.or(interpreted).is_some_and(|path| !path.starts_with('/')) {
         kinds.note(true, true, &text);
         return kinds.weigh(Weight::Unclear(text));

@@ -47,7 +47,7 @@ impl Follows {
 impl std::fmt::Display for Follows {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Follows::Version { epoch, since } => write!(f, "follows version {epoch} since {}", crate::clock::iso_time(since * 1000)),
+            Follows::Version { epoch, since } => write!(f, "follows version {epoch} since {}", crate::clock::iso_time(since.saturating_mul(1000))),
             Follows::Stopped(fault) => write!(f, "takes no job: {fault}"),
             Follows::Silent(why) => write!(f, "not reached: {why}"),
         }
