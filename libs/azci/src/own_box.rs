@@ -33,6 +33,8 @@ const MOST_CARGO_MB: u64 = 6 * 1024;
 /// How long another job may take to make an image that this one needs, and how long the making itself.
 const IMAGE_WAIT: Duration = Duration::from_secs(2400);
 const IMAGE_SECONDS: u64 = 2400;
+/// How long the box may take to say whether it has a program.
+const HAS_WAIT: Duration = Duration::from_secs(10);
 /// How long a box may take to stand.
 const START_WAIT: Duration = Duration::from_secs(120);
 const MOST_BASE_BYTES: u64 = 256 << 20;
@@ -359,11 +361,16 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
                 let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
-                let request = Request { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), end: false };
+                let request = Request { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), end: false, most: most_printed(IMAGE_LIMITS) };
                 let mut command = raised.step(&request);
                 command.stdin(Stdio::null()).stdout(out).stderr(errors);
-                match system::run_limited_how(&mut command, Duration::from_secs(IMAGE_SECONDS), Duration::from_secs(10)).map_err(|e| e.to_string())? {
-                    system::Ended::Code(0) => Ok(()),
+                // the packages are the words of a job: what they put into the box counts as what a job writes
+                let writes = own_limits::Writes { boxes: folder.to_path_buf(), own: raised.writes(), ..own_limits::Writes::default() };
+                let watch = std::cell::RefCell::new(own_limits::Watch::new(IMAGE_LIMITS, writes, log.clone()));
+                let ended = system::run_watched(&mut command, Duration::from_secs(IMAGE_SECONDS), Duration::from_secs(10), &mut |_| {}, &|| watch.borrow_mut().over().is_some()).map_err(|e| e.to_string())?;
+                match (ended, watch.into_inner().over()) {
+                    (system::Ended::Code(0), None) => Ok(()),
+                    (_, Some(why)) => Err(why),
                     _ => Err(last_lines(&fsio::read_text_capped(&log, 4 << 20).unwrap_or_default())),
                 }
             })();
@@ -512,11 +519,14 @@ fn in_bounds(store: &Path, own: &str, shared: &[(PathBuf, u64)], say: &mut dyn F
     fsio::locked(&folder.join("shared"), || {
         let alone = fs::read_dir(folder.join("run")).into_iter().flatten().flatten().all(|entry| entry.file_name() == own || !entry.path().is_dir());
         for (path, most) in shared.iter().filter(|_| alone) {
-            let (megabytes, _) = own_limits::taken(std::slice::from_ref(path), u64::MAX)?;
-            if megabytes > *most {
-                say(&format!("{} is made anew: the jobs left {megabytes} MB there, and it may have {most}", path.display()));
-                crate::own_lane::remove_tree(path)?;
-            }
+            let why = match own_limits::taken(std::slice::from_ref(path), u64::MAX) {
+                Ok((megabytes, _)) if megabytes <= *most => continue,
+                Ok((megabytes, _)) => format!("the jobs left {megabytes} MB there, and it may have {most}"),
+                // names so deep that nobody can open them: no job after this one could be counted
+                Err(why) => why,
+            };
+            say(&format!("{} is made anew: {why}", path.display()));
+            crate::own_lane::remove_tree(path)?;
         }
         shared.iter().try_for_each(|(path, _)| private::make_folder(path).map_err(|e| fsio::io_error(path, &e)))
     })
@@ -664,9 +674,11 @@ impl Sealed {
         if brings {
             let toolchains = cargo.join("rustup");
             private::make_folder(&toolchains).map_err(|e| fsio::io_error(&toolchains, &e))?;
+            // jobs write in this folder: a name that is taken stays as it is, also when a job put a link there that leads out of the folder
             let settings = toolchains.join("settings.toml");
-            if !settings.exists() {
-                fs::write(&settings, "version = \"12\"\ndefault_toolchain = \"stable\"\nprofile = \"minimal\"\n").map_err(|e| fsio::io_error(&settings, &e))?;
+            match private::create_new(&settings).and_then(|mut file| file.write_all(b"version = \"12\"\ndefault_toolchain = \"stable\"\nprofile = \"minimal\"\n")) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(fsio::io_error(&settings, &e)),
+                _ => {}
             }
         }
         let mut mounts: Vec<(PathBuf, String, &str)> = vec![
@@ -765,7 +777,7 @@ impl Sealed {
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Command {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
         let variables = translated(variables, &self.names, self.node).into_iter().chain([memory]).collect();
-        self.raised.step(&Request { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), end: false })
+        self.raised.step(&Request { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), end: false, most: most_printed(self.limits) })
     }
 
     /// Ends every program of the job, and leaves the box: called when a step was over its limit or was cancelled.
@@ -786,8 +798,14 @@ impl Sealed {
 
     /// Whether the box, which rests, has the program.
     pub fn has(&self, program: &str) -> bool {
-        let found = self.wake().is_ok() && self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &[]).stdin(Stdio::null()).status().is_ok_and(|status| status.success());
-        self.rest().is_ok() && found
+        // bash is a file of the job by now, and what it does counts as what a step does
+        let mut command = self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &[]);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let ended = self.wake().is_ok().then(|| system::run_watched(&mut command, HAS_WAIT, Duration::from_secs(1), &mut |_| {}, &|| self.watch.borrow_mut().over().is_some()).ok()).flatten();
+        if matches!(ended, Some(system::Ended::Limit)) {
+            self.end_all();
+        }
+        self.rest().is_ok() && matches!(ended, Some(system::Ended::Code(0)))
     }
 
     /// The text of a file that the steps wrote for azci. A link there is none of theirs.
@@ -801,6 +819,11 @@ impl Sealed {
     pub fn seen(&self) -> &Path {
         &self.seen
     }
+}
+
+/// What one step may print before the rest is left out. The watch ends the job a little earlier, but it looks only now and then.
+fn most_printed(limits: Limits) -> u64 {
+    (limits.log + 1) << 20
 }
 
 impl Drop for Sealed {
@@ -824,7 +847,8 @@ fn repository_of(files: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     if own.is_dir() {
         let list = fsio::read_text_capped(&own.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
-        found.extend(list.lines().map(PathBuf::from));
+        // a folder of objects and no other: the list is a file, and what it names is there to be read in the box
+        found.extend(list.lines().map(PathBuf::from).filter(|path| path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file()));
     } else if let Some(folder) = crate::own_lane::common_folder(files) {
         found.push(folder);
     }
@@ -900,7 +924,12 @@ fn pass_on(socket: &Path, door: &str) -> Result<(), String> {
     let door = door.to_string();
     std::thread::spawn(move || {
         let open = std::sync::Arc::new(());
-        for inside in listener.incoming().flatten() {
+        for inside in listener.incoming() {
+            let Ok(inside) = inside else {
+                // no handle is free now: asked again and again it would take a processor
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
             if std::sync::Arc::strong_count(&open) > MOST_WAYS {
                 continue;
             }
@@ -975,7 +1004,12 @@ pub fn hold(args: &[String]) -> Result<u8, String> {
         let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("the way to the door: {e}"))?;
         let socket = socket.clone();
         std::thread::spawn(move || {
-            for inside in listener.incoming().flatten() {
+            for inside in listener.incoming() {
+            let Ok(inside) = inside else {
+                // no handle is free now: asked again and again it would take a processor
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
                 let socket = socket.clone();
                 std::thread::spawn(move || {
                     if let (Ok(outside), Ok(back)) = (std::os::unix::net::UnixStream::connect(&socket), inside.try_clone()) {

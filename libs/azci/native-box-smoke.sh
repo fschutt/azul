@@ -92,6 +92,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: for p in /proc/[0-9]*; do [ \${p##*/} = \$\$ ] || kill -STOP \${p##*/} 2>/dev/null || true; done; echo stopped > stopped; while :; do echo late > late; sleep 0.02; done
+  # a job leaves links and folders for the next one of its repository, in the folders that both have
+  plants:
+    runs-on: ubuntu-24.04
+    env: { AZCI_PLACE: plants }
+    steps:
+      - run: |
+          rm -f /root/.rustup/settings.toml && ln -s $W/planted /root/.rustup/settings.toml
+          deep='import os; [(os.mkdir("a-deep-folder"), os.chdir("a-deep-folder")) for _ in range(1100)]'
+          for at in /tmp . /root/.cargo/registry; do (cd \$at && python3 -c "\$deep"); done
+  shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: printf '#!/bin/sh\nsleep 900\n' > /tmp/b; chmod 755 /tmp/b; mv /tmp/b /bin/bash
+      - uses: actions/setup-python@v5
   after:
     runs-on: ubuntu-24.04
     steps:
@@ -141,6 +155,13 @@ kill -9 "$STAYS" 2>/dev/null; sleep 1
 if job after; then says yes "a job runs after an azci that was killed"; else says no "a job runs after an azci that was killed"; tail -5 "$W/after.txt"; fi
 for _ in $(seq 90); do [ "$(boxes)" = 0 ] && break; sleep 2; done
 says "$([ "$(boxes)" = 0 ] && echo yes)" "no box stays, also after an azci that was killed"
+# a machine without Rust: the box gets a rustup of azci, whose folder the jobs of the repository share
+export RUSTUP_HOME=$W/none
+for round in "a job that plants" "the job after it, in the same folders"; do if job plants; then says yes "$round"; else says no "$round"; tail -5 "$W/plants.txt"; fi; done
+unset RUSTUP_HOME
+says "$([ ! -e "$W/planted" ] && echo yes)" "azci writes through no link of a job"
+says "$([ -z "$(find "$W/home/box/run/" -mindepth 1 -maxdepth 1 -type d)" ] && echo yes)" "no folder of a box stays, however deep"
+began=$(date +%s); if job shell; then says no "a job whose shell never answers is red"; else says "$([ $(($(date +%s) - began)) -lt 120 ] && echo yes)" "a job whose shell never answers is red, and soon"; fi
 one() { # NAME WANTED-CODE COMMAND: `azci run --native --attach -- COMMAND` from a folder below the top
   local how; if "$AZCI" run --native --attach -- "$3" > "$W/command.txt" 2>&1; then how=0; else how=$?; fi
   if [ "$how" = "$2" ]; then echo "ok     $1"; else echo "WRONG  $1: exit $how, $2 is right"; tail -5 "$W/command.txt"; bad=1; fi
@@ -151,6 +172,12 @@ one "a command ends with its code" 10 'exit 10'
 one "a command sees the changes that are not committed" 0 'echo new > ../uncommitted && git status --short | grep -q uncommitted'
 [ -s ../uncommitted ] || { echo "WRONG  the file of the command is not here"; bad=1; }
 cd ..
+# a repository that a job made in the checkout, with a list of objects that names a folder of the person
+one "a command that makes a repository" 0 'git init -q made && git -C made remote add origin https://github.com/alice/shop'
+says "$(grep -q "the command made a repository in $W/repo/made" "$W/command.txt" && echo yes)" "azci names the repository that a command made"
+echo "$W/served" > made/.git/objects/info/alternates; cd made
+if "$AZCI" run --native --attach -- "cat $W/served/index.html" > "$W/command.txt" 2>&1; then says no "nothing runs from it"; else says "$(grep -q 'could have made it' "$W/command.txt" && echo yes)" "nothing runs from it"; fi
+cd ..; rm -rf "$W/repo/made"
 # a submodule that was never fetched: a repository that the job puts there is one that the next git status looks into
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),third/never"; mkdir -p third/never
 one "a repository in the folder of a submodule" 0 '! mkdir third/never/.git 2>/dev/null && ! mv third third2 2>/dev/null'

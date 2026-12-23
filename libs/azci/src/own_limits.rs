@@ -22,7 +22,8 @@ pub struct Limits {
     pub disk: u64,
     pub files: u64,
     pub processes: u64,
-    /// Files that one program has open.
+    /// Files that one program has open. The kernel counts the handles that are on their way through sockets for each user of the machine, up to this
+    /// number and one message (253) more: with less than 1,024 of both, programs of the person that may have 1,024 open still send theirs.
     pub open: u64,
     /// In MB.
     pub log: u64,
@@ -39,7 +40,7 @@ pub const SLICE: &str = "azci.slice";
 impl Limits {
     /// What a box gets.
     pub fn small() -> Limits {
-        Limits { cpus: 2, memory: 4096, disk: 10 * 1024, files: 500_000, processes: 512, open: 1024, log: 50, minutes: 60 }
+        Limits { cpus: 2, memory: 4096, disk: 10 * 1024, files: 500_000, processes: 512, open: 768, log: 50, minutes: 60 }
     }
 
     /// The most that this machine gives one box.

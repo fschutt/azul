@@ -42,7 +42,6 @@ exit_group 231 94
 faccessat 269 48
 faccessat2 439 439
 fadvise64 221 223
-fallocate 285 47
 fanotify_mark 301 263
 fchdir 81 50
 fchmod 91 52
@@ -234,7 +233,6 @@ shutdown 48 210
 sigaltstack 131 132
 signalfd 282 -
 signalfd4 289 74
-socketpair 53 199
 splice 275 76
 stat 4 -
 statfs 137 43
@@ -275,6 +273,8 @@ writev 20 66
 [asked]
 clone 56 220
 socket 41 198
+socketpair 53 199
+fallocate 285 47
 personality 135 92
 ioctl 16 29
 # They say yes and do nothing: the box has one user.

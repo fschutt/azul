@@ -12,7 +12,7 @@ fn a_setting_names_some_limits_and_a_machine_gives_no_more_than_it_has() {
     let small = Limits::small();
     let more = small.with("cpus=6, memory=7168 minutes=240").unwrap();
     assert_eq!((more.cpus, more.memory, more.minutes, more.disk), (6, 7168, 240, small.disk));
-    assert_eq!(more.text(), "cpus=6 memory=7168 disk=10240 files=500000 processes=512 open=1024 log=50 minutes=240");
+    assert_eq!(more.text(), "cpus=6 memory=7168 disk=10240 files=500000 processes=512 open=768 log=50 minutes=240");
     assert_eq!(small.with(&more.text()).unwrap(), more);
     let most = Limits::most(4, 8000);
     assert_eq!((more.within(most).cpus, more.within(most).memory, more.within(most).minutes), (3, 4000, 240));

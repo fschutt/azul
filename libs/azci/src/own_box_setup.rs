@@ -1,7 +1,8 @@
 //! `azci native box`: what a machine needs once, by its administrator, before azci can make the boxes of native jobs without a right on it.
 //!
 //! Ubuntu lets a program without rights make namespaces only when AppArmor has a profile for it: the profile names this azci, for the user who
-//! called sudo, and nothing else. The other two are settings of systemd: the services of the user go on when nobody is logged in, and the user may
+//! called sudo, and nothing else. Whatever lies at that path has the right, and what it starts can have it too: programs of the user that may write
+//! there could make namespaces, as on any machine without this rule of Ubuntu. The other two are settings of systemd: the services of the user go on when nobody is logged in, and the user may
 //! give out the processors. Each change is said before it is made, and what is there already is left alone.
 
 use std::{
@@ -64,7 +65,7 @@ pub fn command() -> Result<u8, String> {
         if fs::read_to_string(&file).is_ok_and(|there| there == text) {
             crate::say(&format!("{} is there", file.display()));
         } else {
-            crate::say(&format!("{}: {} may make namespaces", file.display(), own.display()));
+            crate::say(&format!("{}: the program at {} may make namespaces, and what it starts", file.display(), own.display()));
             put(&file, &text)?;
         }
         run("apparmor_parser", &["--replace", &file.display().to_string()])?;

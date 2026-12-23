@@ -1,9 +1,10 @@
 //! The filter of system calls of a native box, compiled here to the small language that the kernel runs (classic BPF).
 //!
 //! It is a list of what is open (`own_box_calls.txt`, for x86-64 and ARM64): a call that the list does not name does not exist in the box, and one
-//! that a newer kernel brings is closed until somebody writes it down. Four calls look at their arguments: `clone` makes no namespace, `socket` opens
-//! three families and the list of the interfaces, `personality` turns nothing off, and `ioctl` types nothing into a terminal. Programs of 32 bit, which
-//! count their calls in another way, end.
+//! that a newer kernel brings is closed until somebody writes it down. Some calls look at their arguments: `clone` makes no namespace, `socket` opens
+//! three families and the list of the interfaces, `socketpair` one, `personality` turns nothing off, and `ioctl` types nothing into a terminal and
+//! gives it no other driver. `fallocate` says that the disk cannot do it, as some disks do: it would take the whole disk between two looks of azci, and
+//! programs write their files without it. Programs of 32 bit, which count their calls in another way, end.
 
 /// One instruction: `struct sock_filter`.
 #[repr(C)]
@@ -58,6 +59,8 @@ pub const REFUSED: u32 = ERROR | 1;
 /// `EAFNOSUPPORT`: this kernel has no such sockets. Programs that can do without one go on after it, and end after a refusal: `groupadd` asks for the
 /// kernel's audit socket that way, and with it every package that brings a group.
 pub const NO_SUCH_SOCKET: u32 = ERROR | 97;
+/// `EOPNOTSUPP`: the C library then writes the file instead.
+pub const NOT_ON_THIS_DISK: u32 = ERROR | 95;
 /// Calls with this bit are those of x32, which count in another way under the same `AUDIT_ARCH`.
 const X32: u32 = 0x4000_0000;
 /// The flags of `clone` that ask for a namespace: cgroup, uts, ipc, user, pid, net, mount.
@@ -68,8 +71,9 @@ pub static SOCKETS: [u32; 3] = [1, 2, 10];
 const INTERFACES: u32 = 16;
 /// The usual one, and those that programs ask with or for: 32 bit addresses in `uname`, and "what is it".
 static PERSONALITIES: [u32; 5] = [0, 8, 0x2_0000, 0x2_0008, 0xFFFF_FFFF];
-/// `TIOCSTI` and `TIOCLINUX`: words typed into a terminal in the name of its person.
-static TYPING: [u32; 2] = [0x5412, 0x541C];
+/// `TIOCSTI` and `TIOCLINUX`: words typed into a terminal in the name of its person. `TIOCSETD`: another driver of the kernel for a terminal, and the
+/// old ones among them had holes.
+static TYPING: [u32; 3] = [0x5412, 0x541C, 0x5423];
 
 /// The numbers of the calls of one part of the list.
 pub fn calls(part: &str, machine: Machine) -> Vec<(&'static str, u32)> {
@@ -117,6 +121,12 @@ fn asked(name: &str) -> Vec<Step> {
             out.extend(when(INTERFACES, &[argument(2), Step { code: EQUAL, yes: 0, no: 1, k: 0 }, answer(OPEN)]));
             out.push(answer(NO_SUCH_SOCKET));
         }
+        "socketpair" => {
+            out.push(argument(0));
+            out.extend(when(SOCKETS[0], &[answer(OPEN)]));
+            out.push(answer(NO_SUCH_SOCKET));
+        }
+        "fallocate" => out.push(answer(NOT_ON_THIS_DISK)),
         "personality" => {
             out.push(argument(0));
             PERSONALITIES.iter().for_each(|kind| out.extend(when(*kind, &[answer(OPEN)])));

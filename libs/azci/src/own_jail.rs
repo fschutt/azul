@@ -6,7 +6,8 @@
 //!  1. The scope. The user's systemd has put this process into a cgroup with the limits before it began. Nothing of the box ever ran without them.
 //!  2. Limits that go with a process (open files, no core files, first to go when the memory runs out, the processors where the cgroup cannot).
 //!  3. A new user namespace, alone and first, with one user in it: root inside is this user outside. All rights that the next steps need are rights
-//!     over things of this namespace only. No other user exists, so nothing can be given to one.
+//!     over things of this namespace only. No other user exists, so nothing can be given to one. It gets a small part of what the kernel counts for
+//!     each user of the machine (the watches of files), or a job could take all of them from the person.
 //!  4. The other namespaces: files, processes, network, messages between processes, names, cgroups. The cgroup one after step 1, so that the box sees
 //!     its own limits as the top. Then a fork: the first process of the new process namespace is the one that goes on.
 //!  5. No mount of the box is seen outside, and none from outside comes in later (private, before the first mount).
@@ -21,7 +22,7 @@
 //!  9. The network of the box is a loopback.
 //! 10. No program gets new rights, and then all rights go, also those that a later program could get back. After the mounts, which need them.
 //! 11. The filter of system calls (`own_filter.rs`), last: it closes what the steps above used.
-//! 12. The next program is the copy of azci in the box, on a read-only mount: whatever a job does to `/proc/1/exe`, it is not the file of the machine
+//! 12. The next program is the azci in the folder of the box, on a read-only mount: whatever a job does to `/proc/1/exe`, it is not the file of the machine
 //!     (CVE-2019-5736). It looks at the walls from inside before it says that the box stands ([`crate::own_box`]).
 //!
 //! No program enters a box later. A step is started by the first process, which was born inside: it is asked over a socket that lies outside, and gets
@@ -86,6 +87,9 @@ pub struct Request {
     /// Not a step: every program of the job ends.
     #[serde(default)]
     pub end: bool,
+    /// The bytes that it may print. The rest is read and left out.
+    #[serde(default)]
+    pub most: u64,
 }
 
 #[cfg(target_os = "linux")]

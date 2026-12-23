@@ -79,6 +79,10 @@ fn a_process_a_socket_and_a_terminal_are_looked_at() {
             // the kernel reads 32 bit of the family: what stands above them changes nothing
             assert_eq!(ask("socket", [family | 1 << 32, 1, 9]) == OPEN, open, "{family}");
         }
+        // the kernel makes pairs of two families, and only those of this machine are open
+        assert_eq!((ask("socketpair", [1, 1, 0]), ask("socketpair", [30, 1, 0]), ask("socketpair", [1 << 32 | 30, 1, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
+        assert_eq!(ask("fallocate", [3, 0, 0]), NOT_ON_THIS_DISK);
+        assert_eq!(ask("ioctl", [0, 0x5423, 0]), REFUSED);
         assert_eq!((ask("personality", [0, 0, 0]), ask("personality", [0x40000, 0, 0])), (OPEN, REFUSED));
         assert_eq!((ask("ioctl", [0, 0x5401, 0]), ask("ioctl", [0, 0x5412, 0]), ask("ioctl", [0, 0x541C | 1 << 32, 0])), (OPEN, REFUSED, REFUSED));
     }

@@ -45,6 +45,12 @@ sys.exit(1 if left else 0)
 P
   try "AF_ALG and AF_VSOCK are closed, as in Docker" works 'python3 families.py docker'
   try "only unix, inet, inet6 and netlink sockets" works 'python3 families.py all'
+  try "no pair of TIPC sockets" refused 'python3 -c "import socket; socket.socketpair(30, 1)"'
+  try "a pair of sockets of the machine" works 'python3 -c "import socket; socket.socketpair()"'
+  # a file that is reserved whole takes the disk between two looks of azci
+  try "no file is reserved at once" refused 'fallocate -l 1M reserved'
+  try "the C library writes such a file instead" works 'python3 -c "import os; os.posix_fallocate(os.open(\"reserved\", 66), 0, 5000)" && [ "$(stat -c %s reserved)" = 5000 ]'
+  try "a small part of the watches of files" works '[ "$(cat /proc/sys/user/max_inotify_instances)" -le 64 ]'
 
   # 7: system calls. All arguments are -1, so none does anything; closed is ENOSYS or EPERM. EPERM can also be the kernel's own answer to a program
   # without the right: what the filter itself says is looked at outside, in filter.py

@@ -84,10 +84,28 @@ pub fn admitted_from(root: &Path, checkout: &Path, remote: &str) -> Result<Strin
         .to_ascii_lowercase();
     let (list, why) = native_linux::read(root);
     if list.repos.contains(&repo) {
-        return Ok(repo);
+        return not_of_a_job(&list.repos, checkout).map(|()| repo);
     }
     let counted = why.map(|why| format!(" ({why})")).unwrap_or_default();
     Err(format!("{repo} is not on the list of this machine{counted}. Its jobs run natively after: azci native allow repo {repo}"))
+}
+
+/// A repository inside of a checkout where native jobs run can be the work of a job: its address, its settings and its list of objects are then the
+/// words of that job. Only what the outer repository knows runs from there: a submodule of it and a worktree of it.
+fn not_of_a_job(repos: &[String], checkout: &Path) -> Result<(), String> {
+    let (top, _) = checkout_with(checkout)?;
+    for above in top.ancestors().skip(1).filter(|above| fs::symlink_metadata(above.join(".git")).is_ok()) {
+        let named = git_line(above, &["remote", "get-url", "--", "origin"]).ok().and_then(|url| crate::github::repository(&url));
+        if !named.is_some_and(|name| repos.contains(&name.to_ascii_lowercase())) {
+            continue;
+        }
+        let known = common_folder(&top).is_some_and(|own| common_folder(above) == Some(own))
+            || top.strip_prefix(above).is_ok_and(|below| submodules(above).iter().any(|(path, there)| *there && path == below));
+        if !known {
+            return Err(format!("{} is a repository inside of {} and no submodule or worktree of it: a job there could have made it, so nothing runs natively from it", top.display(), above.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a run may use this lane for the ref it is for: a pull request holds what somebody else wrote.
@@ -237,12 +255,18 @@ pub fn common_folder(files: &Path) -> Option<PathBuf> {
     git_line(files, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)
 }
 
-pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+/// git in `dir`, which starts no program that somebody's settings name.
+pub(crate) fn git_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
     // the settings of the person name hooks and filters of theirs: none of them starts over the files of a job
     command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]);
-    let out = command.arg("-C").arg(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    command.arg("-C").arg(dir);
+    command
+}
+
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = git_command(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -439,23 +463,89 @@ pub fn remove_tree(path: &Path) -> Result<(), String> {
     if fs::remove_dir_all(path).is_ok() {
         return Ok(());
     }
-    open_folders(path);
-    gone(fs::remove_dir_all(path)).map_err(|e| format!("{}: {e}", path.display()))
+    gone(remove_closed(path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Gives this user the right to write into the folder and into every folder below it.
-#[cfg(unix)]
-fn open_folders(folder: &Path) {
+/// Removes a folder whose folders nobody may write, or that is deeper than a program may have files open or a path may be long: what lies two levels
+/// down is moved to the top until nothing does. Everything goes by handles, so a link that a program puts into the way leads nowhere.
+#[cfg(target_os = "linux")]
+fn remove_closed(path: &Path) -> std::io::Result<()> {
+    use std::os::{fd::AsRawFd, unix::fs::{OpenOptionsExt, PermissionsExt}};
+    // the folder behind the last name of the path, open for this user: the handle, and the path that means it
+    let opened = |path: &Path| -> std::io::Result<(fs::File, PathBuf)> {
+        let folder = fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
+        let at = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd()));
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o700))?;
+        Ok((folder, at))
+    };
+    let names = |at: &Path| fs::read_dir(at)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<std::io::Result<Vec<_>>>();
+    let (_top, top) = opened(path)?;
+    let mut number = 0u64;
+    loop {
+        let all = names(&top)?;
+        if all.is_empty() {
+            break;
+        }
+        for name in all {
+            let entry = top.join(&name);
+            if fs::remove_file(&entry).is_ok() || fs::remove_dir(&entry).is_ok() {
+                continue;
+            }
+            let (_folder, folder) = opened(&entry)?;
+            for inner in names(&folder)? {
+                let from = folder.join(&inner);
+                if fs::remove_file(&from).is_ok() || fs::remove_dir(&from).is_ok() {
+                    continue;
+                }
+                // a folder that moves is written: its way up changes
+                drop(opened(&from)?);
+                loop {
+                    number += 1;
+                    let to = top.join(format!(".azci-{}-{number}", std::process::id()));
+                    if fs::symlink_metadata(&to).is_err() {
+                        fs::rename(&from, &to)?;
+                        break;
+                    }
+                }
+            }
+            fs::remove_dir(&entry)?;
+        }
+    }
+    fs::remove_dir(path)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn remove_closed(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mut todo = vec![folder.to_path_buf()];
+    let mut todo = vec![path.to_path_buf()];
     while let Some(at) = todo.pop() {
         let _ = fs::set_permissions(&at, fs::Permissions::from_mode(0o700));
         todo.extend(fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
     }
+    fs::remove_dir_all(path)
 }
 
 #[cfg(not(unix))]
-fn open_folders(_folder: &Path) {}
+fn remove_closed(path: &Path) -> std::io::Result<()> {
+    fs::remove_dir_all(path)
+}
+
+/// The repositories below a checkout that git does not know as its submodules, by the folder that each is in. Links are not followed.
+fn strangers(top: &Path) -> BTreeSet<PathBuf> {
+    let (known, mut found, mut todo) = (submodules(top), BTreeSet::new(), vec![top.to_path_buf()]);
+    while let Some(at) = todo.pop() {
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+            if entry.file_name() == ".git" {
+                if at != top && !known.iter().any(|(path, _)| top.join(path) == at) {
+                    found.insert(at.clone());
+                }
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                todo.push(entry.path());
+            }
+        }
+    }
+    found
+}
 
 /// The name of a file as git writes it.
 #[cfg(unix)]
@@ -1011,6 +1101,7 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, keeps: head_of(&top).is_ok_and(|head| of_the_default(&top, &head)), repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
+        let before = strangers(&top);
         let sealed = own_box::Sealed::start(&outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
         let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
         let vars = crate::environment::variables();
@@ -1034,6 +1125,10 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         let whole = sealed.rest();
         if let Some(text) = crate::rustc_cache::said(&sealed.told(CACHE_LOG, MOST_CACHE_LOG_BYTES)) {
             crate::ci_log::line(job, &text);
+        }
+        // the next git of the person that looks into such a folder starts the programs that its settings name
+        for made in strangers(&top).difference(&before) {
+            crate::ci_log::line(job, &format!("the command made a repository in {}: look at its .git/config before you use git there", made.display()));
         }
         // a command whose box did not last to its end has not passed, whatever its code says
         ended.and_then(|ended| whole.map(|()| ended))

@@ -267,6 +267,12 @@ fn alone(root: &Path) -> Done {
     for (name, text) in [("setgroups", "deny".to_string()), ("uid_map", format!("0 {uid} 1\n")), ("gid_map", format!("0 {gid} 1\n"))] {
         fs::write(format!("/proc/self/{name}"), text).map_err(|e| format!("this machine lets azci make no box: {name}: {e}"))?;
     }
+    for (name, most) in [("max_inotify_instances", "64"), ("max_inotify_watches", "65536")] {
+        let file = Path::new("/proc/sys/user").join(name);
+        if file.exists() {
+            fs::write(&file, most).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+    }
     let all = libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWNET | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS | libc::CLONE_NEWCGROUP;
     // SAFETY: the same.
     checked("the namespaces of the box", libc::c_long::from(unsafe { libc::unshare(all) }))?;
@@ -685,6 +691,18 @@ fn ask(socket: &Path, text: &[u8]) -> Done<u8> {
     send(&box_, text, &[to_out.as_raw_fd(), to_errors.as_raw_fd()])?;
     drop((to_out, to_errors));
     let mut said = Vec::new();
+    // a program can print faster than azci looks at the size of the log
+    let mut left = serde_json::from_slice::<Request>(text).map_err(|e| e.to_string())?.most;
+    let mut print = |at: usize, bytes: &[u8]| {
+        let most = usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len());
+        if most > 0 {
+            print(at, &bytes[..most]);
+            left -= most as u64;
+            if left == 0 {
+                eprintln!("\nAzCI: this step printed more than a log may hold: the rest is left out");
+            }
+        }
+    };
     let mut open = [Some(box_.as_raw_fd()), Some(out.as_raw_fd()), Some(errors.as_raw_fd())];
     let mut buffer = vec![0u8; 64 << 10];
     while open[0].is_some() {

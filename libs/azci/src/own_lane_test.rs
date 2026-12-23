@@ -409,6 +409,67 @@ fn a_place_that_a_job_locked_or_filled_with_odd_names_serves_the_next_one() {
     assert_eq!(fs::read_to_string(dir.join("src/one")).unwrap(), "1");
 }
 
+/// Deeper than a program may have files open, and with a path that is longer than any call takes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_of_any_depth_goes_and_a_link_in_it_is_not_followed() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = folder("deep");
+    fs::create_dir_all(base.join("kept")).unwrap();
+    fs::write(base.join("kept/file"), "x").unwrap();
+    let (top, step) = (base.join("top"), base.join("step"));
+    fs::create_dir(&top).unwrap();
+    // made from the bottom up, so that no path here is long
+    for number in 0..3000 {
+        fs::create_dir(&step).unwrap();
+        fs::write(step.join("file"), "x").unwrap();
+        std::os::unix::fs::symlink(base.join("kept"), step.join("link")).unwrap();
+        fs::rename(&top, step.join("a-name-of-some-length")).unwrap();
+        if number % 7 == 0 {
+            fs::set_permissions(&step, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        fs::rename(&step, &top).unwrap();
+        fs::set_permissions(&top, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    remove_closed(&top).unwrap();
+    assert!(!top.exists());
+    assert_eq!(fs::read_to_string(base.join("kept/file")).unwrap(), "x");
+    // a link in the place of the folder is no folder
+    std::os::unix::fs::symlink(base.join("kept"), &top).unwrap();
+    assert!(remove_closed(&top).is_err());
+    remove_tree(&top).unwrap();
+    assert!(base.join("kept/file").exists() && fs::symlink_metadata(&top).is_err());
+}
+
+#[test]
+fn a_repository_that_a_job_can_have_made_runs_nothing() {
+    let base = folder("planted");
+    let repo = repository(&base);
+    allow(&base);
+    assert!(strangers(&repo).is_empty());
+    let planted = repo.join("sub");
+    fs::create_dir_all(planted.join("below")).unwrap();
+    in_git(&planted, &["init", "-q"]);
+    in_git(&planted, &["remote", "add", "origin", &format!("https://github.com/{REPO}")]);
+    for at in [planted.clone(), planted.join("below")] {
+        let why = admitted(&base, &at).unwrap_err();
+        assert!(why.contains("a job there could have made it"), "{why}");
+    }
+    assert_eq!(strangers(&repo), BTreeSet::from([planted.clone()]));
+    // the outer one runs as before, and so does a worktree of it that lies inside
+    assert_eq!(admitted(&base, &repo).unwrap(), REPO);
+    let tree = repo.join("tree");
+    in_git(&repo, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    assert_eq!(admitted(&base, &tree).unwrap(), REPO);
+    // its .git is a file that a job may write: one that names another repository is no worktree of this one
+    fs::write(tree.join(".git"), format!("gitdir: {}\n", planted.join(".git").display())).unwrap();
+    assert!(admitted(&base, &tree).unwrap_err().contains("a job there could have made it"));
+    // a repository of another name around it, such as the one of a home folder, says nothing about it
+    native_linux::write(&base, &native_linux::List { repos: vec!["alice/other".to_string()], ..Default::default() }).unwrap();
+    in_git(&planted, &["remote", "set-url", "origin", "https://github.com/alice/other"]);
+    assert_eq!(admitted(&base, &planted).unwrap(), "alice/other");
+}
+
 #[test]
 fn a_place_that_is_a_link_is_refused_and_what_is_behind_it_stays() {
     let base = folder("link");
