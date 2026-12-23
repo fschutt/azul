@@ -2,7 +2,7 @@ use super::*;
 use azul_chat_core::space::{chat_link, Space, SpaceKind};
 use azul_chat_core::limits::MAX_LIVE_ROOMS;
 use azul_room_core::crypto::{random_id, Invite};
-use azul_room_core::{crypto, strong};
+use azul_room_core::{chatroom::Handed, crypto, strong};
 
 const SERVER: &str = "https://meet.example";
 const NOW: u64 = 1_800_000_000_000;

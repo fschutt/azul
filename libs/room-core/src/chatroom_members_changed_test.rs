@@ -213,7 +213,9 @@ fn a_message_stands_as_not_sent_after_five_tries_and_goes_when_the_person_says_s
     ada.room.send(&ada.me, "the next one", service.now);
     settle(&mut ada, &mut service);
     assert_eq!(ada.room.standing(&sent.id), Standing::NotSent(NotSent::MembersKeepChanging));
-    assert!(ada.room.send_again(&sent.id));
+    assert_eq!(ada.room.lines().iter().map(|l| l.way_out).collect::<Vec<_>>(), [Some(WayOut::SendAgain)]);
+    ada.room.take(WayOut::SendAgain);
+    assert!(ada.room.lines().is_empty());
     settle(&mut ada, &mut service);
     assert_eq!(ada.room.standing(&sent.id), Standing::Sent);
     settle(&mut ben, &mut service);
@@ -232,7 +234,8 @@ fn a_device_whose_own_record_is_broken_says_so_posts_nothing_and_registers_again
     let sent = ada.room.send(&ada.me, "can you hear me", service.now).unwrap();
     settle(&mut ada, &mut service);
     assert_eq!((service.posts, ada.room.standing(&sent.id)), (0, Standing::OnItsWay));
-    ada.room.register_again();
+    assert_eq!(ada.room.lines().iter().map(|l| l.way_out).collect::<Vec<_>>(), [Some(WayOut::RegisterAgain)]);
+    ada.room.take(WayOut::RegisterAgain);
     service.now += 1000;
     settle(&mut ada, &mut service);
     assert_eq!(ada.room.own_record(), OwnRecord::Fine);
@@ -260,7 +263,7 @@ fn a_member_that_another_one_leaves_out_finds_out_and_can_register_again() {
     }
     assert_eq!(says(&ben, "without Ben"), 0);
     assert_eq!(ben.room.own_record(), OwnRecord::LeftOut);
-    ben.room.register_again();
+    ben.room.take(WayOut::RegisterAgain);
     assert_eq!(ben.room.own_record(), OwnRecord::Fine);
     service.now += 1000;
     settle(&mut ben, &mut service);

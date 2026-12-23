@@ -27,7 +27,7 @@ use crate::delivery::{Delivery, Way};
 use crate::crypto::Plain;
 use crate::entry::{Entry, Kind};
 use crate::limits::{self, ServiceLimits};
-use crate::posting::{MessageRule, NotAccepted, NotSent, OwnRecord, PostEnd, Refusal, Sight, Standing, Tries, Unopened};
+use crate::posting::{MessageRule, NotAccepted, NotSent, OwnRecord, PostEnd, Refusal, RoomLine, Sight, Standing, Tries, Unopened, WayOut};
 use crate::strong;
 
 /// How long a request may go unanswered before it is given up (ms).
@@ -1018,9 +1018,31 @@ impl ChatRoom {
         Standing::OnItsWay
     }
 
-    /// Posts record `id` again, which stands as not sent because the members kept changing. Whether it did.
-    pub fn send_again(&mut self, id: &str) -> bool {
-        self.tries.remove(id).is_some()
+    /// What the window says over the message field, each with its way out: what was not sent, this device's record that the others do
+    /// not accept, records that cannot be read.
+    #[must_use]
+    pub fn lines(&self) -> Vec<RoomLine> {
+        let mut lines = Vec::new();
+        let stuck = self.tries.values().filter(|t| t.is_over()).count();
+        if stuck > 0 {
+            lines.push(RoomLine { text: Phrase::new("azmeet-not-sent-count").arg("count", stuck).into(), way_out: Some(WayOut::SendAgain) });
+        }
+        match self.own_record {
+            OwnRecord::Fine => {}
+            OwnRecord::NotAccepted(_) | OwnRecord::LeftOut => {
+                lines.push(RoomLine { text: Text::key("azmeet-own-record-refused"), way_out: Some(WayOut::RegisterAgain) });
+            }
+        }
+        lines.extend(self.unopened().texts().into_iter().map(|text| RoomLine { text, way_out: None }));
+        lines
+    }
+
+    /// The person takes `way` out ([`ChatRoom::lines`]).
+    pub fn take(&mut self, way: WayOut) {
+        match way {
+            WayOut::SendAgain => self.tries.retain(|_, t| !t.is_over()),
+            WayOut::RegisterAgain => self.register_again(),
+        }
     }
 
     /// The devices the service lists as members and this app does not accept: they get no key.
@@ -1034,7 +1056,7 @@ impl ChatRoom {
     }
 
     /// Registers this device again with a new record: the way out when the others do not accept it.
-    pub fn register_again(&mut self) {
+    fn register_again(&mut self) {
         self.own_record = OwnRecord::Fine;
         self.member_since = None;
         self.rejoin = true;

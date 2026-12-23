@@ -116,7 +116,7 @@ pub enum Standing {
 /// Why a record of this device was not sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotSent {
-    /// The members changed at each of [`MAX_TRIES`] tries. [`crate::chatroom::ChatRoom::send_again`] starts anew.
+    /// The members changed at each of [`MAX_TRIES`] tries. [`WayOut::SendAgain`] starts anew.
     MembersKeepChanging,
     /// Too large for the service: a connected device can still get it.
     TooLarge,
@@ -235,6 +235,33 @@ impl Unopened {
     pub fn texts(self) -> Vec<Text> {
         let line = |key: &'static str, count: u32| (count > 0).then(|| Text::from(Phrase::new(key).arg("count", count)));
         [line("azmeet-messages-on-their-way", self.on_their_way), line("azmeet-messages-damaged", self.damaged)].into_iter().flatten().collect()
+    }
+}
+
+/// A line a room's window shows over the message field: what is wrong here, and what the person can do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomLine {
+    pub text: Text,
+    pub way_out: Option<WayOut>,
+}
+
+/// What a button of a [`RoomLine`] does ([`crate::chatroom::ChatRoom::take`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WayOut {
+    /// What stands as not sent because the members kept changing goes again.
+    SendAgain,
+    /// This device registers again with a new record.
+    RegisterAgain,
+}
+
+impl WayOut {
+    /// The words of its button.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            WayOut::SendAgain => "azmeet-send-again",
+            WayOut::RegisterAgain => "azmeet-register-again",
+        }
     }
 }
 

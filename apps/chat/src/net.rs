@@ -22,6 +22,7 @@ use azul_room_core::{
     chatroom::{Call, CallKind, Changes, ChatRoom, Membership, RoomEntry, RoomKind, WATCHED},
     crypto::{Identity, Invite},
     entry::{place, Entry, Kind},
+    posting::{Refusal, RoomLine, Standing, WayOut},
 };
 
 #[path = "net_here.rs"]
@@ -163,6 +164,28 @@ impl Net {
     /// Whether this device's record `id` of `room` has not left it yet (a conversation that is not kept up to date sends nothing).
     pub(crate) fn is_waiting(&self, room: &str, id: &str) -> bool {
         self.slots.get(room).is_none_or(|slot| slot.chat.is_waiting(id))
+    }
+
+    /// Where this device's record `id` of `room` stands (one of a conversation that is not kept up to date waits).
+    pub(crate) fn standing(&self, room: &str, id: &str) -> Standing {
+        self.slots.get(room).map_or(Standing::OnItsWay, |slot| slot.chat.standing(id))
+    }
+
+    /// What the conversation says over its message field.
+    pub(crate) fn lines(&self, room: &str) -> Vec<RoomLine> {
+        self.slots.get(room).map(|slot| slot.chat.lines()).unwrap_or_default()
+    }
+
+    /// The person takes `way` out of what a line of the conversation says.
+    pub(crate) fn take_way(&mut self, room: &str, way: WayOut) {
+        if let Some(slot) = self.slots.get_mut(room) {
+            slot.chat.take(way);
+        }
+    }
+
+    /// Who is listed in the conversation and not accepted by this app.
+    pub(crate) fn not_accepted(&self, room: &str) -> Vec<Refusal> {
+        self.slots.get(room).map(|slot| slot.chat.not_accepted().cloned().collect()).unwrap_or_default()
     }
 
     /// Whether the conversation was read from the service in this run.
