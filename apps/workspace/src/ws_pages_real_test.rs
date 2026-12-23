@@ -4,6 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use azlin_sdt::framework::Framework;
 use azproxy::{
     home::{Home, ProxyRecord},
     outcome::{Answer, Cause, Left, Net, Reason, Sent},
@@ -18,7 +19,7 @@ use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
-    pages_net::{DeployPlan, DeploySource, SitePlan},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, OutputFolder, SitePlan},
     secret_stores::Zeroizing,
 };
 
@@ -113,6 +114,31 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
         other => panic!("{other:?}"),
     }
     assert_eq!(keyring.names(), before, "no other key in the keyring");
+}
+
+#[test]
+fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_asked_for() {
+    let (dir, _home, keyring, pages) = bench("pages-real-look", &["web1"]);
+    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    let sites = dir.path().join("sites");
+    let blog = sites.join("blog");
+    std::fs::create_dir_all(blog.join("content")).unwrap();
+    std::fs::write(blog.join("hugo.toml"), "title = 'Blog'\n").unwrap();
+    let path = blog.display().to_string();
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo".to_string(), output: OutputFolder::Named("public".to_string()) }]));
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "blog.example.org".to_string() }, version: 1, staged: false };
+    let before = keyring.counts();
+    match pages.deploy(&plan, &DeploySource::Project { folder: path.clone(), framework: Framework::Hugo, output: OutputFolder::Named("public".to_string()) }) {
+        Err(PagesError::Refused(words)) => assert_eq!(words.key, "azworkspace-pages-deploy-not-built"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(keyring.counts(), before);
+    std::fs::write(blog.join("azproxy.json"), "{}").unwrap();
+    assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::HasSiteFile);
+    assert_eq!(pages.look_folder(&sites.display().to_string()).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo in blog".to_string(), output: OutputFolder::Named("blog/public".to_string()) }]));
+    for path in ["/nowhere/at/all", "/", &dir.path().display().to_string()] {
+        assert!(matches!(pages.look_folder(path), Err(PagesError::Failed(_))), "{path}: not there, or the home of the person lies in it");
+    }
 }
 
 #[test]

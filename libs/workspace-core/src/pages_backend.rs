@@ -27,7 +27,7 @@ use crate::{
     pages::{Page, PageMode, PageVersion},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead},
-    pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, FolderLook, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -233,6 +233,15 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Unreachable`] when no member answers.
     fn read_sites(&self, network: &str) -> Result<Vec<SiteReport>, PagesError>;
+
+    /// What a folder of this computer holds, read from its files. It asks no machine and writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Failed`] when the folder cannot be read; [`PagesError::NotBuilt`] when the backend reads no folder.
+    fn look_folder(&self, _folder: &str) -> Result<FolderLook, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
 
     /// Puts a new version on the machines.
     ///

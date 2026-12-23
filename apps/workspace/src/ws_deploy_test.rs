@@ -40,6 +40,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",
             Cmd::Out(Out::Job { .. }) => "job",
+            Cmd::Out(Out::Quietly(_)) => "quietly",
             Cmd::Out(Out::Page(_)) => "page",
         })
         .collect()
@@ -335,6 +336,73 @@ fn every_sheet_has_a_name_for_the_state_op() {
     assert_eq!(name(&DeploySheet::Links { page: p() }), "preview-links");
     assert_eq!(name(&DeploySheet::Memory { network: p() }), "memory");
     assert_eq!(DeploySheet::Memory { network: p() }.page(), "");
+}
+
+/// Opens the form of a page with `path` in it and lets the timer look at the folder.
+fn looked(st: &mut DeployUi, model: &mut Workspace, stage: &Stage, path: &str) -> DeploySheet {
+    st.paths.clear();
+    let sheet = DeploySheet::Deploy { page: page(model, "Documentation") };
+    update(st, model, &stage.facts(), None, DeployAct::Sheet(sheet.clone()));
+    assert_eq!(folder_due(st, Some(&sheet)), None, "an empty form");
+    st.drafts.set(DeployField::Path, path);
+    assert_eq!(folder_due(st, None), None, "the form is closed");
+    let act = folder_due(st, Some(&sheet)).expect("a look at the folder");
+    let cmds = update(st, model, &stage.facts(), Some(&sheet), act);
+    assert_eq!(shape(&cmds), ["quietly"]);
+    assert_eq!(folder_due(st, Some(&sheet)), None, "one look for each path");
+    let Some(Cmd::Out(Out::Quietly(job))) = cmds.into_iter().next() else { panic!("no job") };
+    assert_eq!(job.kind(), Kind::Looks, "it holds no window, and a sign-out loses nothing");
+    let before = st.looked_at;
+    assert!(apply(st, model, &stage.facts(), run(job)).is_empty());
+    assert_eq!(st.looked_at, before, "no machine was looked at");
+    sheet
+}
+
+/// What Deploy says with the form as it stands: the words of a refusal, or the command that runs.
+fn pressed(st: &mut DeployUi, model: &mut Workspace, stage: &Stage, sheet: &DeploySheet) -> String {
+    let line = commands(st, model, &stage.facts(), sheet).remove(0);
+    let cmds = update(st, model, &stage.facts(), Some(sheet), DeployAct::Deploy);
+    said(&cmds).map_or(line, str::to_string)
+}
+
+#[test]
+fn the_framework_of_a_folder_is_found_and_the_person_can_change_it_and_its_output_folder() {
+    let (mut model, stage, _machines) = world();
+    let mut st = DeployUi::default();
+    let sheet = looked(&mut st, &mut model, &stage, " /work/astro ");
+    assert_eq!((st.framework(), st.chosen_site(), st.drafts.output.as_str()), (Some(Framework::Astro), Some(0), "dist"));
+    st.drafts.set(DeployField::Output, "out");
+    assert!(pressed(&mut st, &mut model, &stage, &sheet).contains("azproxy deploy /work/astro ") && commands(&st, &model, &stage.facts(), &sheet)[0].contains("--framework astro --output out --version"));
+    update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Made(Made::By(Framework::Hugo)));
+    assert_eq!((st.framework(), st.chosen_site(), st.drafts.output.as_str()), (Some(Framework::Hugo), None, "public"));
+    st.drafts.set(DeployField::Output, " ");
+    assert_eq!(pressed(&mut st, &mut model, &stage, &sheet), "azworkspace-pages-deploy-output-empty");
+    update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Made(Made::By(Framework::Hono)));
+    assert_eq!(pressed(&mut st, &mut model, &stage, &sheet), "azworkspace-pages-deploy-framework-none");
+    // Another path: what was found and chosen is not about it.
+    st.drafts.set(DeployField::Path, "/work/site");
+    assert_eq!(st.framework(), None);
+    assert!(commands(&st, &model, &stage.facts(), &sheet)[0].starts_with("azproxy deploy /work/site --network"));
+    assert_eq!(folder_due(&st, Some(&sheet)), Some(DeployAct::LookFolder));
+}
+
+#[test]
+fn a_folder_with_several_sites_with_none_or_with_php_asks_for_what_is_missing() {
+    let (mut model, stage, _machines) = world();
+    let mut st = DeployUi::default();
+    let sheet = looked(&mut st, &mut model, &stage, "/work/two");
+    assert_eq!((st.sites().len(), st.framework()), (2, None));
+    assert_eq!(pressed(&mut st, &mut model, &stage, &sheet), "azworkspace-pages-deploy-framework-empty");
+    update(&mut st, &mut model, &stage.facts(), Some(&sheet), DeployAct::Made(Made::Site(1)));
+    assert!(pressed(&mut st, &mut model, &stage, &sheet).contains("--framework mkdocs --output docs/site"));
+    let sheet = looked(&mut st, &mut model, &stage, "/work/other");
+    assert_eq!(pressed(&mut st, &mut model, &stage, &sheet), "azworkspace-pages-deploy-framework-empty");
+    let sheet = looked(&mut st, &mut model, &stage, "/work/php");
+    assert_eq!(pressed(&mut st, &mut model, &stage, &sheet), "azworkspace-pages-deploy-php");
+    for path in ["/work/site", "/work/gone"] {
+        let sheet = looked(&mut st, &mut model, &stage, path);
+        assert!(st.framework().is_none() && pressed(&mut st, &mut model, &stage, &sheet).starts_with(&format!("azproxy deploy {path} --network")), "{path}");
+    }
 }
 
 #[test]

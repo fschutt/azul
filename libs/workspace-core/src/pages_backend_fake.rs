@@ -12,6 +12,8 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
+use azlin_sdt::framework::Framework;
+
 use crate::{
     admin_model::Workspace,
     networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
@@ -19,7 +21,7 @@ use crate::{
     pages::PageMode,
     pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
+    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
 };
@@ -380,9 +382,34 @@ impl PagesBackend for FakePages {
             .collect())
     }
 
+    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`; every other folder has its `azproxy.json`.
+    fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
+        let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()) };
+        let has = |word: &str| folder.contains(word);
+        if has("gone") {
+            return Err(PagesError::Failed(format!("{folder}: not found")));
+        }
+        Ok(if has("astro") {
+            FolderLook::Sites(vec![site(Framework::Astro, "Astro 5.1.0", "dist")])
+        } else if has("two") {
+            FolderLook::Sites(vec![site(Framework::Astro, "Astro 5.1.0 in blog", "blog/dist"), site(Framework::MkDocs, "MkDocs in docs", "docs/site")])
+        } else if has("php") {
+            FolderLook::Php("WordPress".to_string())
+        } else if has("other") {
+            FolderLook::NoneKnown
+        } else {
+            FolderLook::HasSiteFile
+        })
+    }
+
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let mut world = self.world();
-        world.start(format!("deploy {} v{} to {} ({})", plan.site.host, plan.version, plan.site.network, if matches!(source, DeploySource::Folder(_)) { "folder" } else { "sdt" }))?;
+        let from = match source {
+            DeploySource::Folder(_) => "folder",
+            DeploySource::Project { framework, .. } => framework.id(),
+            DeploySource::Sdt(_) => "sdt",
+        };
+        world.start(format!("deploy {} v{} to {} ({from})", plan.site.host, plan.version, plan.site.network))?;
         let (host, version) = (plan.site.host.clone(), plan.version);
         world.fan_out(&plan.site.network, |machine, now| {
             let site = machine.sites.entry(host.clone()).or_default();
