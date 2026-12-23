@@ -4507,7 +4507,7 @@ azworkspace-site-app-memory-now = { $memory }, { $count ->
 azworkspace-site-app-memory-ended = { $memory }, ended { $count ->
     [one] once
    *[other] { $count } times
-} for too much memory
+}: not enough memory
 azworkspace-site-app-memory-no-process = No process runs
 azworkspace-site-app-memory-not-started = Not started on this server
 azworkspace-site-app-memory-no-answer = The app runner does not answer

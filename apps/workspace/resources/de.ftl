@@ -4505,8 +4505,8 @@ azworkspace-site-app-memory-now = { $memory }, { $count ->
    *[other] { $count } Prozesse
 }
 azworkspace-site-app-memory-ended = { $memory }, { $count ->
-    [one] einmal beendet: zu viel Speicher
-   *[other] { $count }-mal beendet: zu viel Speicher
+    [one] einmal beendet: Speicher zu knapp
+   *[other] { $count }-mal beendet: Speicher zu knapp
 }
 azworkspace-site-app-memory-no-process = Kein Prozess läuft
 azworkspace-site-app-memory-not-started = Auf diesem Server nicht gestartet

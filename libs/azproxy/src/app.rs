@@ -371,7 +371,9 @@ impl OfRunner for Standing {
     fn is_a_problem(self) -> bool {
         match self {
             Standing::InForce | Standing::ByHand => false,
-            Standing::OlderUnit | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
+            // Nothing is broken, and the memory of the apps stands beside it in the status.
+            Standing::LittleRoom => false,
+            Standing::SomeWithout | Standing::OlderUnit | Standing::NoGroups | Standing::NoController | Standing::Refused => true,
         }
     }
 }
@@ -468,8 +470,8 @@ pub struct Held {
     /// The site's own limit for all its processes (`site_memory_mb`); `None` for a site that has none.
     pub limit_mib: Option<u64>,
     pub processes: u64,
-    /// How often a hard cap on the memory ended a process of the versions that are there.
-    pub ends_by_a_cap: u64,
+    /// How often the system ended a process of the versions that are there because of the memory.
+    pub ends_for_memory: u64,
 }
 
 /// The memory of the app of a site, as the runner tells it.
@@ -478,7 +480,7 @@ pub struct Held {
 pub enum AppMemory {
     Holds(Held),
     /// No process of the app is there: it sleeps, it starts, or it failed.
-    NoProcess { ends_by_a_cap: u64 },
+    NoProcess { ends_for_memory: u64 },
     /// The runner has no such site.
     NotAtRunner,
     /// The runner did not answer, or not within two seconds.
@@ -491,10 +493,10 @@ impl AppMemory {
     #[must_use]
     pub fn to_json(self) -> serde_json::Value {
         match self {
-            AppMemory::Holds(Held { held_mib, limit_mib, processes, ends_by_a_cap }) => {
-                serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes, "ends_by_a_cap": ends_by_a_cap })
+            AppMemory::Holds(Held { held_mib, limit_mib, processes, ends_for_memory }) => {
+                serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes, "ends_for_memory": ends_for_memory })
             }
-            AppMemory::NoProcess { ends_by_a_cap } => serde_json::json!({ "is": "no-process", "ends_by_a_cap": ends_by_a_cap }),
+            AppMemory::NoProcess { ends_for_memory } => serde_json::json!({ "is": "no-process", "ends_for_memory": ends_for_memory }),
             AppMemory::NotAtRunner => serde_json::json!({ "is": "not-at-runner" }),
             AppMemory::NoAnswer => serde_json::json!({ "is": "no-answer" }),
             AppMemory::NotKnown => serde_json::json!({ "is": "not-known" }),
@@ -503,13 +505,13 @@ impl AppMemory {
 
     /// Reads what [`AppMemory::to_json`] wrote. A word that this program does not know is [`AppMemory::NotKnown`].
     pub fn from_json(value: &serde_json::Value) -> AppMemory {
-        let ends_by_a_cap = value["ends_by_a_cap"].as_u64();
+        let ends_for_memory = value["ends_for_memory"].as_u64();
         match value["is"].as_str() {
-            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64(), ends_by_a_cap) {
-                (Some(held_mib), Some(processes), Some(ends_by_a_cap)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes, ends_by_a_cap }),
+            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64(), ends_for_memory) {
+                (Some(held_mib), Some(processes), Some(ends_for_memory)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes, ends_for_memory }),
                 (None, _, _) | (_, None, _) | (_, _, None) => AppMemory::NotKnown,
             },
-            Some("no-process") => ends_by_a_cap.map_or(AppMemory::NotKnown, |ends_by_a_cap| AppMemory::NoProcess { ends_by_a_cap }),
+            Some("no-process") => ends_for_memory.map_or(AppMemory::NotKnown, |ends_for_memory| AppMemory::NoProcess { ends_for_memory }),
             Some("not-at-runner") => AppMemory::NotAtRunner,
             Some("no-answer") => AppMemory::NoAnswer,
             Some(_) | None => AppMemory::NotKnown,
@@ -531,7 +533,8 @@ pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemor
     let Some(versions) = site["versions"].as_array() else { return AppMemory::NotKnown };
     let mut sum = Held::default();
     for version in versions {
-        sum.ends_by_a_cap += version["ends_by_a_cap"].as_u64().unwrap_or(0);
+        let Some(ends) = version["ends_for_memory"].as_u64() else { return AppMemory::NotKnown };
+        sum.ends_for_memory += ends;
         let first = u64::from(version["pid"].is_u64());
         let more = version["workers"].as_array().map_or(0, |workers| workers.iter().filter(|worker| worker["pid"].is_u64()).count() as u64);
         if first + more > 0 {
@@ -541,7 +544,7 @@ pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemor
         }
     }
     if sum.processes == 0 {
-        return AppMemory::NoProcess { ends_by_a_cap: sum.ends_by_a_cap };
+        return AppMemory::NoProcess { ends_for_memory: sum.ends_for_memory };
     }
     sum.limit_mib = versions.iter().find(|version| version["version"] == site["live"]).and_then(|version| version["site_memory_mb"].as_u64());
     AppMemory::Holds(sum)
