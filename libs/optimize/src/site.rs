@@ -735,7 +735,7 @@ impl Smaller {
                 }
             }
             let mut photo = Photo { place, forms: Vec::new(), fate: Fate::Left(Why::Kind), unkept: Vec::new() };
-            if closed.iter().any(|pattern| pattern.matches(&file.path).is_some()) {
+            if closed.iter().any(|pattern| pattern.matches(&meta.routes.address_of(&file.path)).is_some()) {
                 photo.fate = Fate::Left(Why::Closed);
             } else if compared {
                 photo.fate = Fate::Left(Why::Integrity);

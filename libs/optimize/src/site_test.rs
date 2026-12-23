@@ -247,6 +247,18 @@ fn site(more: &str) -> SiteMeta {
 }
 
 #[test]
+fn a_closed_picture_in_a_folder_that_a_prefix_reads_gets_no_second_address() {
+    let dir = TempDir::new("smaller");
+    let long = "x".repeat(5000);
+    let files = walked(&dir, &[("/public/secret/d.png", &long), ("/public/b.png", &long)]);
+    let mut meta = site("");
+    meta.routes.statics.push(azlin_sdt::sitemeta::StaticRoute { prefix: "/".to_string(), from: azlin_sdt::sitemeta::Source::Folder("public".to_string()) });
+    meta.routes.deny.push("/secret/*".to_string());
+    let out = Smaller::new(None).optimize(&meta, &files).unwrap();
+    assert_eq!(out.fates.count(Step::Pictures, Fate::Left(Why::Closed)), 1, "{}", out.fates.report());
+}
+
+#[test]
 fn each_picture_has_one_fate_also_one_that_is_no_picture() {
     let dir = TempDir::new("smaller");
     let long = "x".repeat(5000);

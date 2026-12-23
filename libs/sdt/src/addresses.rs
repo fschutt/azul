@@ -25,6 +25,13 @@ impl Routes {
         self.folders().any(|(_, folder)| below(path, folder).is_some())
     }
 
+    /// Whether the file at `path` is for the app alone: a prefix reads a folder of the package, so the package says which files are for visitors,
+    /// and no prefix gives this one. Without such a folder nobody has said it, and every file counts as one for visitors.
+    #[must_use]
+    pub fn only_for_the_app(&self, path: &str) -> bool {
+        self.has_folders() && !self.in_folder(path) && !self.statics.iter().any(|route| matches!(route.from, Source::Tree) && path.starts_with(&route.prefix))
+    }
+
     /// The paths of the files that may answer `address`, in order: the first one that is there does. A file in a folder that a prefix reads has
     /// no address by its path.
     pub fn files_at<'a>(&'a self, address: &'a str) -> impl Iterator<Item = Cow<'a, str>> + 'a {

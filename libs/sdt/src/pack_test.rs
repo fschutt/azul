@@ -339,7 +339,7 @@ fn the_folder_that_a_prefix_reads_is_there_and_its_files_are_judged_by_their_add
     fails(run(dir.path(), &out), "sdt-pack-file", "folder:public is not in the folder (it would be public)");
     put(dir.path(), "public/_nuxt/entry.js", "x");
     node_site(dir.path(), immutable);
-    fails(run(dir.path(), &out), "sdt-pack-cache", "/_nuxt/entry.js is not one");
+    fails(run(dir.path(), &out), "sdt-pack-cache", "/_nuxt/entry.js has no hash in its name");
     node_site(dir.path(), &format!(r#"{immutable}, "optimize": {{ "hashed_names": ["/_nuxt/*"] }}"#));
     assert!(!run(dir.path(), &out).unwrap().warnings.iter().any(|warning| warning.contains("a path of the package")));
     node_site(dir.path(), r#", "headers": [{ "match": "/public/_nuxt/*", "set": { "Referrer-Policy": "same-origin" } }]"#);
@@ -370,7 +370,12 @@ fn the_code_of_a_server_is_not_given_with_the_files_for_the_browser() {
     for words in [r#""/app/public/server.mjs""#, r#""public/server""#, r#""/app/public""#, r#""./public""#, r#""--import", "./public/server.mjs", "/app/server/index.mjs""#, r#""--trace-exit", "public""#] {
         fails(packed(words), "sdt-pack-file", "gives to everybody");
     }
-    packed(r#""/app/server/index.mjs", "/app/public/index.js""#).unwrap();
+    let long = "listen(); // the same words again\n".repeat(200);
+    put(dir.path(), "server/index.mjs", &long);
+    put(dir.path(), "public/index.js", &long);
+    let made = packed(r#""/app/server/index.mjs", "/app/public/index.js""#).unwrap();
+    assert_eq!((made.variants, made.fates.count(Step::Copies, Fate::Left(Why::Closed)), made.fates.count(Step::Texts, Fate::Left(Why::Closed))), (2, 1, 1), "nobody loads the code of the server: {}", made.fates.report());
+    assert!(!made.list.iter().any(|file| file.path == "/server/index.mjs"), "{:?}", made.list);
 }
 
 #[test]

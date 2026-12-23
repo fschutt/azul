@@ -475,7 +475,9 @@ fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &
     let len_of = |file: &crate::pack_walk::Walked| changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64);
     let mut packed: Vec<&crate::pack_walk::Walked> = Vec::new();
     for file in files {
-        let why = if !compressible(meta, &file.path) {
+        let why = if meta.routes.only_for_the_app(&file.path) {
+            Why::Closed
+        } else if !compressible(meta, &file.path) {
             Why::Kind
         } else if wanted.is_empty() {
             Why::TurnedOff
@@ -900,10 +902,17 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
     }
     let site_id = ledger.site_id(meta)?;
     let mut changed = browser_check_of(meta, &found.files, &mut warnings)?;
+    // The files of the server part stay byte for byte: nobody loads them over the network.
+    let (for_visitors, for_the_app): (Vec<_>, Vec<_>) = found.files.iter().cloned().partition(|file| !meta.routes.only_for_the_app(&file.path));
     let mut smaller = match optimizer {
-        Some(optimizer) => optimizer.optimize(meta, &found.files)?,
-        None => Optimized { fates: not_looked_at(meta, &found.files), ..Optimized::default() },
+        Some(optimizer) => optimizer.optimize(meta, &for_visitors)?,
+        None => Optimized { fates: not_looked_at(meta, &for_visitors), ..Optimized::default() },
     };
+    for file in &for_the_app {
+        if let Some(step) = step_of(&file.path) {
+            smaller.fates.add(step, &file.path, Fate::Left(Why::Closed));
+        }
+    }
     for (path, bytes) in std::mem::take(&mut smaller.changed) {
         // A page that has the browser check in it already is not changed again.
         if let Err(at) = changed.pages.binary_search_by(|(have, _)| have.as_str().cmp(&path)) {
@@ -952,8 +961,8 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], opti
         warnings.push(format!("{without} smaller copies and pictures are left out: with them the package is over a limit"));
     }
     warnings.extend(unkept_text(&[smaller.unkept.as_slice(), &copies.unkept].concat()));
-    let (sent, list) = sent_of(meta, &found.files, &changed, &variants, &smaller.files)?;
-    let addresses: Vec<_> = found.files.iter().map(|file| meta.routes.address_of(&file.path)).collect();
+    let (sent, list) = sent_of(meta, &for_visitors, &changed, &variants, &smaller.files)?;
+    let addresses: Vec<_> = for_visitors.iter().map(|file| meta.routes.address_of(&file.path)).collect();
     let years = hashed::years(addresses.iter().map(|address| &**address), &meta.optimize.hashed_names);
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());

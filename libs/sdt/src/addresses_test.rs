@@ -32,3 +32,15 @@ fn the_files_of_a_folder_stand_below_the_prefix_and_nowhere_else() {
         assert_eq!(routes.address_of(path), address, "{path}");
     }
 }
+
+#[test]
+fn a_file_that_no_prefix_gives_is_for_the_app_alone() {
+    let folder = || ("/", Source::Folder("public".to_string()));
+    let routes_of = |more: Option<(&'static str, Source)>| routes(&[Some(folder()), more].into_iter().flatten().collect::<Vec<_>>());
+    for (path, alone) in [("/public/a.js", false), ("/server/index.mjs", true), ("/publican/a.js", true)] {
+        assert_eq!(routes_of(None).only_for_the_app(path), alone, "{path}");
+    }
+    assert!(!routes_of(Some(("/server/", Source::Tree))).only_for_the_app("/server/index.mjs"), "the site gives it");
+    assert!(routes_of(Some(("/server/", Source::Mount("uploads".to_string())))).only_for_the_app("/server/index.mjs"), "a mount gives its own files, not the ones of the package");
+    assert!(!routes(&[("/css/", Source::Tree)]).only_for_the_app("/index.php"), "without a folder nobody has said it");
+}
