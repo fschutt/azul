@@ -22,6 +22,73 @@ pub(crate) struct Writing {
     done: Arc<Mutex<Option<Result<u64, String>>>>,
 }
 
+/// A recording that lies on the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub path: PathBuf,
+    /// Its day and time, or its number where the file beside it does not say.
+    pub title: String,
+}
+
+/// The recordings of the room whose page was opened last.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Shelf {
+    room: Option<String>,
+    pub kept: Vec<Kept>,
+}
+
+/// The folder of a room's recordings; none in a run without files.
+fn folder(room: &str) -> Option<PathBuf> {
+    let root = data_tree::files_root().filter(|_| store::chat_key(room).is_some())?;
+    Some(azul_appkit::data::local_path(root, store::APP_FOLDER).join(room).join("recording"))
+}
+
+/// The recordings in `dir`, the newest first.
+#[must_use]
+pub(crate) fn kept_in(dir: &std::path::Path) -> Vec<Kept> {
+    let mut found: Vec<(u32, Kept)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let number: u32 = path.file_name()?.to_str()?.strip_suffix(".wav")?.parse().ok()?;
+            let about = std::fs::read_to_string(path.with_extension("json")).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+            let begun = about.and_then(|about| about["started_unix_ms"].as_u64()).and_then(|ms| i64::try_from(ms).ok());
+            let begun = begun.and_then(chrono::DateTime::from_timestamp_millis).map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string());
+            Some((number, Kept { path, title: begun.unwrap_or_else(|| number.to_string()) }))
+        })
+        .collect();
+    found.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
+    found.into_iter().map(|(_, kept)| kept).collect()
+}
+
+/// Reads the recordings when another room's page was opened. True when the window changes.
+pub(crate) fn look(s: &mut MeetState) -> bool {
+    if s.shelf.room == s.open_room {
+        return false;
+    }
+    let kept = s.open_room.as_deref().and_then(folder).map(|dir| kept_in(&dir)).unwrap_or_default();
+    let changed = kept != s.shelf.kept;
+    s.shelf = Shelf { room: s.open_room.clone(), kept };
+    changed
+}
+
+/// "Open" beside a recording: the system's player.
+pub(crate) extern "C" fn on_open(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some((mut app, path)) = data.downcast_ref::<About<PathBuf>>().map(|a| (a.app.clone(), a.what.clone())) else {
+        return Update::DoNothing;
+    };
+    let link = azul_appkit::files::file_url(&path);
+    if azul::url::Url::parse(link.as_str()).into_result().is_ok_and(|url| url.open()) {
+        return Update::DoNothing;
+    }
+    if let Some(mut s) = app.downcast_mut::<MeetState>() {
+        s.notice = Phrase::new("azmeet-record-saved").arg("path", path.display().to_string()).into();
+    }
+    Update::RefreshDom
+}
+
 /// What the window shows of recordings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct View {
@@ -78,7 +145,7 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
 fn start(s: &mut MeetState) -> Result<(), Text> {
     let meeting = data_tree::meeting_name(s);
     // (a room's name that is no folder's name has no files either)
-    let Some(root) = data_tree::files_root().filter(|_| store::chat_key(&meeting).is_some()) else {
+    let Some(dir) = folder(&meeting) else {
         return Err(Text::key("azmeet-record-no-files"));
     };
     if s.writing.is_some() {
@@ -86,7 +153,6 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
         return Ok(());
     }
     let failed = |e: std::io::Error| Text::from(Phrase::new("azmeet-record-failed").arg("why", e.to_string()));
-    let dir = azul_appkit::data::local_path(root, store::APP_FOLDER).join(&meeting).join("recording");
     std::fs::create_dir_all(&dir).map_err(failed)?;
     let file = (1..10_000).map(|n| dir.join(format!("{n}.wav"))).find(|file| !file.exists()).ok_or_else(|| Text::key("azmeet-record-no-files"))?;
     let (tape, turns) = Tape::new();
@@ -200,9 +266,12 @@ pub(crate) fn tap_mine(s: &MeetState, sample_rate: u32, channels: u16, samples: 
 
 /// The window says how a recording ended, and one that ended by itself (a full disk) is over for everybody. True when it changes.
 pub(crate) fn pump(s: &mut MeetState) -> bool {
+    let looked = look(s);
     let Some(result) = s.writing.as_ref().and_then(|writing| lock(&writing.done).take()) else {
-        return false;
+        return looked;
     };
+    // the page of the room lists it
+    s.shelf.room = None;
     let file = s.writing.take().map(|writing| writing.file).unwrap_or_default();
     stop(s);
     s.notice = match result {

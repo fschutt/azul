@@ -394,6 +394,7 @@ azmeet-own-corner = Show me in the corner
 
 ## Recording a call (record_run.rs, ui_record.rs)
 
+azmeet-record-title = Recordings
 azmeet-record-start = Record this call
 azmeet-record-stop = Stop recording
 azmeet-record-mark = Recording: { $names }.
