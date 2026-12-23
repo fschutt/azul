@@ -36,6 +36,7 @@ use crate::{
     limits::Limits,
     machines, networks,
     outcome::{self, AllDone, Answer, Answers, Cause, End, Left, Reason},
+    package::project::{self, Wanted},
     packager,
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
@@ -383,8 +384,7 @@ const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 fn look_at(path: &str, limits: &Limits) -> Result<Subject, Failure> {
     let target = Path::new(path);
     if target.is_dir() {
-        let site = azlin_sdt::sitefile::read(target, PROGRAM_VERSION, &limits.sdt).map_err(|error| if error.code == "sdt-pack-folder" { packager::failure(&error) } else { packager::failure_of(path, &error) })?;
-        return Ok(Subject::Folder(target.to_path_buf(), Box::new(site.meta)));
+        return Ok(Subject::Folder(target.to_path_buf(), Box::new(packager::site_of(target, &limits.sdt)?.meta)));
     }
     if !target.exists() {
         return Err(Failure::new(exit::REFUSED, "file-missing", format!("{path} is not there: give a folder with an azproxy.json, or a .sdt file (azproxy package FOLDER FILE.sdt makes one)")));
@@ -532,6 +532,9 @@ fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     if !parsed.positionals.first().is_some_and(|path| !path.contains("://")) {
         // The share of a version that is on the servers can say as well that the setup comes afterwards.
         let of_a_link = parsed.positionals.first().map(|_| "setup-later");
+        if let Some(flag) = ["framework", "output"].iter().find(|flag| parsed.has(flag)) {
+            return Err(Failure::usage(format!("deploy: --{flag} goes with the folder of a project")));
+        }
         if let Some(flag) = firstrun_order::FLAGS.iter().copied().chain(of_a_link).find(|flag| parsed.has(flag)) {
             return Err(Failure::usage(format!("deploy: --{flag} goes with a folder or a .sdt file. For a site that is on the servers: azproxy site setup HOST setup.json")));
         }
@@ -556,6 +559,16 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
     limits.set_all(&parsed.values("limit"))?;
     if !parsed.has("root") {
         need_ssh()?;
+    }
+    let wanted = Wanted::of(parsed, "deploy", parsed.value("site"))?;
+    if Path::new(path).is_dir() {
+        // An azproxy.json is written for a site that has somewhere to go.
+        if let Some(host) = wanted.host {
+            deploy_scope(&home, parsed, host)?;
+        }
+        project::ready(Path::new(path), &wanted, &limits.sdt, &mut azul_crypto::rng::OsRng, err)?;
+    } else if let Some(flag) = wanted.flag() {
+        return Err(Failure::usage(format!("deploy: --{flag} goes with the folder of a project")));
     }
     let subject = look_at(path, &limits)?;
     let meta = subject.meta();
@@ -960,7 +973,11 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
                 }
                 (None, None) => {
                     not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {}", job.version), scoped, &seen, sent.told, out)?;
-                    setup_next(job, target, out)?;
+                    if share == 100 && the_rest_is_off(&seen) && matches!(job.setup, SetupOf::Now(_)) {
+                        opens = finish_setup(job, target, keys.as_ref(), &aims, out, err)?;
+                    } else {
+                        setup_next(job, target, out)?;
+                    }
                 }
             }
             seen
@@ -1011,6 +1028,15 @@ fn setup_next(job: &Job<'_>, target: &Target, out: &mut dyn Write) -> Result<(),
     }
 }
 
+/// Whether every server took the version but those that are off. Such a one holds the setup back as little as the version: it runs once for the
+/// site, on a server that is there.
+fn the_rest_is_off(seen: &Answers<()>) -> bool {
+    seen.rows().iter().all(|(_, answer)| match answer {
+        Answer::Done(()) | Answer::NoAnswer { .. } => true,
+        Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NotKnown(_) | Answer::NotAsked(_) => false,
+    })
+}
+
 /// Says what visitors get of a version that is for them. A site with a setup step is open when its setup has run, and the setup that goes with the
 /// deploy runs here: `words` is said only after it.
 #[allow(clippy::too_many_arguments)]
@@ -1034,12 +1060,7 @@ fn say_live(job: &Job<'_>, target: &Target, keys: Option<&crate::keychain::HeldC
         }
         (None, None) => {
             say(out, &shows::words_of(host, seen))?;
-            // A server that is off holds the setup back as little as the version: it runs once for the site, on one that is there.
-            let the_rest_is_off = seen.rows().iter().all(|(_, answer)| match answer {
-                Answer::Done(()) | Answer::NoAnswer { .. } => true,
-                Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NotKnown(_) | Answer::NotAsked(_) => false,
-            });
-            if the_rest_is_off && matches!(job.setup, SetupOf::Now(_)) {
+            if the_rest_is_off(seen) && matches!(job.setup, SetupOf::Now(_)) {
                 return finish_setup(job, target, keys, aims, out, err);
             }
             setup_next(job, target, out)?;
@@ -1075,7 +1096,7 @@ fn leave_setup(job: &Job<'_>, target: &Target, keys: Option<&crate::keychain::He
     match order_setup(job, target, setup, keys, aims, out, err)? {
         Reached::Nobody(end) => Ok(Opens::Closed(end.code())),
         Reached::Somebody => {
-            setup.report(&target.host, &firstrun_order::End::new(Stage::Waits(For::Version), ""), target.scoped.has("json"), out)?;
+            setup.report(&target.host, &firstrun_order::End::new(Stage::Waits(For::Version), "the order is good for a day"), target.scoped.has("json"), out)?;
             Ok(Opens::AsSeen)
         }
     }
@@ -1091,7 +1112,7 @@ fn say_stand(scoped: &Parsed, env: &Env, host: &str, version: u64, share: u8, ou
         let scope = scope_words(scoped);
         next_line(out, &match stand {
             AppStand::Unset => format!("azproxy site setup {host} setup.json{scope}"),
-            AppStand::Answers | AppStand::NotKnown => format!("azproxy site show {host}{scope}"),
+            AppStand::Answers | AppStand::NotSaid | AppStand::NotKnown => format!("azproxy site show {host}{scope}"),
         })?;
     }
     Ok(stand.exit())
@@ -1115,9 +1136,46 @@ fn order_setup(job: &Job<'_>, target: &Target, setup: &firstrun_order::Prepared,
             &read
         }
     };
-    setup.keep()?;
     let (reached, _rows) = send_order(&target.scoped, job.env, job.home, keys, aims, &target.host, setup, out, err)?;
     Ok(reached)
+}
+
+/// Whether a server has an order, or may have it. One that failed after it took the records writes an order down before the rest.
+fn may_carry_out(answer: &Answer<()>) -> bool {
+    outcome::may_have(answer) || matches!(answer, Answer::Failed(reason) if reason.why == Cause::HalfApplied)
+}
+
+/// Whether a server surely does not have what was sent to it. One that failed may have written it down before.
+fn is_without_it(answer: &Answer<()>) -> bool {
+    match answer {
+        Answer::Refused(_) | Answer::NotAsked(_) | Answer::NoAnswer { sent: outcome::Sent::No, .. } => true,
+        Answer::Done(()) | Answer::Partly { .. } | Answer::Failed(_) | Answer::NotKnown(_) | Answer::NoAnswer { sent: outcome::Sent::Maybe, .. } => false,
+    }
+}
+
+/// Keeps a password that was made here, and sends the order ([`send_sealed`]). When surely no server has it, the password goes too.
+///
+/// # Errors
+///
+/// What is wrong before a server is asked, and every failure of a file or a folder of this computer.
+#[allow(clippy::too_many_arguments)]
+fn send_order(parsed: &Parsed, env: &Env, home: &Home, keys: &crate::keychain::HeldControl, aims: &[Aim], host: &str, order: &firstrun_order::Prepared, out: &mut dyn Write, err: &mut dyn Write) -> Result<(Reached, Answers<()>), Failure> {
+    order.keep()?;
+    let sent = send_sealed(parsed, env, home, keys, aims, host, order, out, err);
+    match &sent {
+        Ok((Reached::Somebody, _)) => {}
+        Ok((Reached::Nobody(_), answers)) if answers.rows().iter().all(|(_, answer)| is_without_it(answer)) => {
+            if let Err(failure) = order.unkeep() {
+                let _ = writeln!(err, "azproxy: the file with a password that no site has stays: {}", failure.message);
+            }
+        }
+        Ok((Reached::Nobody(_), _)) => order.tell_unsure(out, err)?,
+        // The failure is said by the caller, and it may be one of the output.
+        Err(_) => {
+            let _ = order.tell_unsure(out, err); // drop: the caller says the failure, and the output may be what failed
+        }
+    }
+    sent
 }
 
 /// Seals the order to each server of `aims`, signs it and sends it, or writes it to files (`--out`).
@@ -1126,7 +1184,7 @@ fn order_setup(job: &Job<'_>, target: &Target, setup: &firstrun_order::Prepared,
 ///
 /// What is wrong before a server is asked, and every failure of a file or a folder of this computer.
 #[allow(clippy::too_many_arguments)]
-fn send_order(parsed: &Parsed, env: &Env, home: &Home, keys: &crate::keychain::HeldControl, aims: &[Aim], host: &str, order: &firstrun_order::Prepared, out: &mut dyn Write, err: &mut dyn Write) -> Result<(Reached, Answers<()>), Failure> {
+fn send_sealed(parsed: &Parsed, env: &Env, home: &Home, keys: &crate::keychain::HeldControl, aims: &[Aim], host: &str, order: &firstrun_order::Prepared, out: &mut dyn Write, err: &mut dyn Write) -> Result<(Reached, Answers<()>), Failure> {
     let body = |aim: &Aim| crate::firstrun::seal(&aim.public, host, order.what, order.id, &order.wish, &mut azul_crypto::rng::OsRng).map(|sealed| vec![Body::Setup { host: host.to_string(), order: sealed }]);
     let labels: Vec<&str> = aims.iter().map(|aim| aim.label.as_str()).collect();
     if let [aim] = aims {
@@ -1142,7 +1200,7 @@ fn send_order(parsed: &Parsed, env: &Env, home: &Home, keys: &crate::keychain::H
         outcome::of(body(aim).and_then(|bodies| send_records_to(keys, file.as_deref(), env, aim, home, bodies, false, out, err)).map(|_said| ()))
     });
     outcome::say_troubles(&answers, err);
-    let reached = if answers.rows().iter().any(|(_, answer)| outcome::may_have(answer)) { Reached::Somebody } else { Reached::Nobody(answers.end()) };
+    let reached = if answers.rows().iter().any(|(_, answer)| may_carry_out(answer)) { Reached::Somebody } else { Reached::Nobody(answers.end()) };
     Ok((reached, answers))
 }
 
@@ -1178,7 +1236,6 @@ fn site_order(parsed: &Parsed, env: &Env, rest: &[&str], what: azrun::setup::Do,
     let aims = aims_of(command, parsed, &home)?;
     let order = if is_setup { firstrun_order::setup(parsed, env, more, None, err)? } else { firstrun_order::password(parsed, env, more, err)? };
     let keys = control_keys(&home, err)?;
-    order.keep()?;
     let (reached, answers) = send_order(parsed, env, &home, &keys, &aims, host, &order, out, err)?;
     env.heard.note(&answers);
     if let Reached::Nobody(end) = reached {
@@ -3402,8 +3459,13 @@ fn root_of_ref(command: &str, one: &sitelist::VersionRef) -> Result<[u8; 32], Fa
 ///
 /// No server says it: nobody can tell then whether visitors reach the site.
 fn has_setup_step(parsed: &Parsed, env: &Env, host: &str, number: Option<u64>) -> Result<bool, Failure> {
-    let (listing, _, _) = site_listing(parsed, env, Some(host)).map_err(|failure| Failure::new(exit::TRY_LATER, "deploy-stand", format!("the servers have the order, and they do not say whether the site answers: {}. Look with: azproxy site show {host}{}", failure.message, scope_words(parsed))))?;
-    Ok(listing.proxies.iter().filter_map(|proxy| proxy.sites.as_ref().ok()).flatten().any(|row| row.host == host && number.is_some_and(|number| row.with_setup.contains(&number))))
+    let silent = |why: &str| Failure::new(exit::TRY_LATER, "deploy-stand", format!("the servers have the order, and they do not say whether the site answers: {why}. Look with: azproxy site show {host}{}", scope_words(parsed)));
+    let (listing, _, _) = site_listing(parsed, env, Some(host)).map_err(|failure| silent(&failure.message))?;
+    let rows: Vec<_> = listing.proxies.iter().filter_map(|proxy| proxy.sites.as_ref().ok()).flatten().filter(|row| row.host == host).collect();
+    if rows.is_empty() {
+        return Err(silent("none answered"));
+    }
+    Ok(rows.iter().any(|row| number.is_some_and(|number| row.with_setup.contains(&number))))
 }
 
 /// `deploy --percent N` with no folder and no file: gives the share to the version that is on the servers already (the newest staged
@@ -4208,6 +4270,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         }
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
+        "workflow" => crate::package::workflow::command(&parsed, out, err),
         "cert" => cert_command(&parsed, env, out, err),
         "acme" => acme_command(&parsed, env, out, err),
         "mcp" => crate::mcp::command(env, parsed.value("root"), parsed.has("tools"), &mut std::io::stdin().lock(), out),

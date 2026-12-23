@@ -1,5 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
+use azlin_sdt::framework::Framework;
 use azul_appkit::{l10n::t, pieces};
 use azworkspace_core::{
     groups::day_of,
@@ -7,7 +8,7 @@ use azworkspace_core::{
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_backend_fake::{FakePages, Health},
     pages::PageRow,
-    pages_net::{PageTrouble, ProxyReport},
+    pages_net::{FolderLook, FolderSite, OutputFolder, PageTrouble, ProxyReport, SitePages},
 };
 
 use super::*;
@@ -15,7 +16,7 @@ use crate::{
     has_id,
     ws::{Services, Sheet},
     ws_actions::Act,
-    ws_deploy::{SourceKind, MINUTE_CHOICES},
+    ws_deploy::{FolderState, Made, SourceKind, MINUTE_CHOICES},
     ws_deploy_ui::{qr, report_line},
     ws_e2e::press,
 };
@@ -282,6 +283,43 @@ fn the_other_source_asks_for_a_file() {
     press(&mut ws, act(DeployAct::Source(SourceKind::Sdt)));
     let (_, dom) = shown(&ws, &form);
     assert!(said_on(&dom).contains("azproxy deploy FILE"), "{}", said_on(&dom));
+}
+
+#[test]
+fn the_form_shows_the_framework_of_the_folder_its_output_folder_and_every_other_framework_when_asked() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, _machines) = window();
+    let form = DeploySheet::Deploy { page: page_id(&ws, "Company site") };
+    open(&mut ws, form.clone());
+    ws.deploy_ui.drafts.path = "/work/blog".to_string();
+    let seen = |look: FolderLook| FolderState::Seen { path: "/work/blog".to_string(), look };
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &[], &["workspace-deploy-site-0", "workspace-deploy-output"]);
+    ws.deploy_ui.folder = seen(FolderLook::Sites(vec![FolderSite { framework: Framework::Astro, name: "Astro 5.1.0".to_string(), output: OutputFolder::Named("dist".to_string()), pages: SitePages::NotMade }]));
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &["workspace-deploy-site-0", "workspace-deploy-framework-all", "workspace-deploy-output", "workspace-deploy-workflow"], &["workspace-deploy-framework-hugo"]);
+    let said = said_on(&dom);
+    assert!(said.contains("Astro 5.1.0") && said.contains("--framework astro"), "{said}");
+    press(&mut ws, act(DeployAct::AllFrameworks));
+    press(&mut ws, act(DeployAct::Made(Made::By(Framework::Hugo))));
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &["workspace-deploy-site-0", "workspace-deploy-framework-hugo", "workspace-deploy-framework-static", "workspace-deploy-output"], &["workspace-deploy-framework-all", "workspace-deploy-framework-hono", "workspace-deploy-workflow"]);
+    assert!(said_on(&dom).contains("--framework hugo --output public"));
+    // None is known: all of them at once, and no output folder before one is chosen.
+    ws.deploy_ui.folder = seen(FolderLook::NoneKnown);
+    ws.deploy_ui.made = Made::Unsaid;
+    ws.deploy_ui.all_frameworks = false;
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &["workspace-deploy-framework-hugo"], &["workspace-deploy-output", "workspace-deploy-framework-all"]);
+    ws.deploy_ui.folder = seen(FolderLook::Php("WordPress".to_string()));
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &["workspace-deploy-php"], &["workspace-deploy-framework-hugo", "workspace-deploy-output"]);
+    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: None });
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &[], &["workspace-deploy-php", "workspace-deploy-framework-hugo", "workspace-deploy-output", "workspace-deploy-workflow"]);
+    ws.deploy_ui.folder = seen(FolderLook::HasSiteFile { workflow: Some(Framework::Astro) });
+    let (_, dom) = shown(&ws, &form);
+    assert_ids(&dom, &["workspace-deploy-workflow"], &["workspace-deploy-framework-hugo", "workspace-deploy-output"]);
 }
 
 #[test]

@@ -29,6 +29,7 @@ use crate::{
     ci_run::Fate,
     dircache::Listing,
     end::{Cause, Full},
+    export::Unknown,
     follow::{self, StepLine},
     git,
     job::{Job, Printed, Spec, State, Status, Store},
@@ -36,6 +37,7 @@ use crate::{
     native_linux, nodejs, own_box,
     own_end::{BoxEnd, Has, Left, Limit, NotStarted, Refused},
     own_limits, private, runner, system,
+    tool_version::{self, Ours, Program},
     verdict::{JobVerdict, Lane},
     workflow::{self, Workflow},
 };
@@ -231,13 +233,26 @@ pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
 /// runs. What only GitHub has stays with GitHub.
 pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     match crate::ci_run::fate_of(workflow, job, None, listing) {
-        Fate::Run if unmet(job).is_some() => Fate::Block(unmet(job).unwrap_or_default()),
-        Fate::Run => match verdict {
-            Some(v) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
-            _ => Fate::Run,
+        Fate::Run => match (unmet(job).or_else(|| job_run::plan_with(workflow, job, Unknown::Skip, listing).map_or_else(Some, |plan| other_version(&plan))), verdict.map(|verdict| verdict.of_cell(&job.id))) {
+            (Some(why), _) => Fate::Block(why),
+            (None, Some(v)) if v.lane == Lane::GitHubOnly => Fate::LeaveOut(Cause::OnlyOnGitHub, format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
+            (None, _) => Fate::Run,
         },
         other => other,
     }
+}
+
+/// The version of a program that azci itself puts into a native job: Node, the pinned one. What the system of the box brings is not known here.
+pub fn own_version(program: Program) -> Option<Ours> {
+    match program {
+        Program::Node => nodejs::pin_here(crate::runtime::MANIFEST).ok().map(|pin| Ours::Known(pin.version)),
+        Program::Python | Program::Ruby | Program::Go => None,
+    }
+}
+
+/// Why a job that asks for another major version than the one of azci is not started.
+fn other_version(plan: &job_run::Plan) -> Option<String> {
+    tool_version::of_plan(plan, &own_version).iter().find_map(|(program, fit, have)| tool_version::refusal(*program, fit, have))
 }
 
 /// What a job asks for that a machine itself does not give: its steps would run without it, and their result would say nothing.
@@ -1146,15 +1161,9 @@ pub fn folder_of(program: &str) -> Option<PathBuf> {
     path.split(':').filter(|folder| !folder.is_empty()).map(PathBuf::from).find(|folder| is_name(program) && folder.join(program).is_file())
 }
 
-/// Node in the major version `asked` or a later one: the pinned one of azci, which is fetched once from nodejs.org and checked. The folder
-/// above its `bin`.
-fn node(store: &Path, asked: &str) -> Result<PathBuf, String> {
-    let digits: String = asked.trim_start_matches('v').chars().take_while(char::is_ascii_digit).collect();
+/// The pinned Node of azci, which is fetched once from nodejs.org and checked. The folder above its `bin`.
+fn node(store: &Path) -> Result<PathBuf, String> {
     let pin = nodejs::pin_here(crate::runtime::MANIFEST)?;
-    let floor: u32 = digits.parse().unwrap_or(pin.floor);
-    if pin.floor < floor {
-        return Err(format!("the job asks for Node {asked}, and azci has Node {}", pin.version));
-    }
     let program = match nodejs::verified_program(store, &pin) {
         Ok(program) => program,
         Err(_) => {
@@ -1201,11 +1210,12 @@ pub struct Own {
 /// What the steps of a job need of their box, as far as the file says it before they run.
 fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan) -> Result<own_box::Needs, String> {
     let scripts = plan.steps.iter().filter_map(|step| step.act.script()).map(|(script, _)| script);
-    let asked = plan.steps.iter().find_map(|step| match &step.act {
-        job_run::Act::StandIn { tools, asked, .. } if tools.contains(&"node") => Some(asked.as_str()),
-        _ => None,
-    });
-    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: asked.map(|asked| node(store, asked)).transpose()? })
+    // a job that is started by itself was not looked at before
+    if let Some(why) = other_version(plan) {
+        return Err(why);
+    }
+    let with_node = plan.steps.iter().any(|step| matches!(&step.act, job_run::Act::StandIn { tools, .. } if tools.contains(&"node")));
+    Ok(own_box::Needs { label: of.runs_on.clone(), packages: own_box::packages_in(scripts), node: with_node.then(|| node(store)).transpose()? })
 }
 
 /// The limits of the line `native` of azci.json, when the owner of this machine has approved it.

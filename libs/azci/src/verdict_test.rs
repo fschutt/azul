@@ -26,6 +26,26 @@ fn job<'a>(verdicts: &'a Verdicts, key: &str) -> &'a JobVerdict {
     verdicts.jobs.iter().find(|j| j.job == key).unwrap_or_else(|| panic!("no job {key}"))
 }
 
+#[test]
+fn a_cell_of_a_matrix_is_judged_by_what_it_asks_itself() {
+    let verdicts = judged("jobs:\n  all:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        ruby: ['4.0', '3.3', '2.7']\n    steps:\n      - uses: ruby/setup-ruby@v1\n        with:\n          ruby-version: ${{ matrix.ruby }}\n      - run: ls\n");
+    let all = job(&verdicts, "all");
+    // the job as a whole has both reasons
+    assert_eq!((all.lane, all.blockers.len(), all.cells.len()), (Lane::Tool, 2, 3), "{all:?}");
+    let of = |word: &str| all.of_cell(all.cells.keys().find(|id| id.contains(word)).unwrap());
+    assert_eq!((of("4.0").lane, of("4.0").blockers.len()), (Lane::Wasm, 0));
+    for word in ["3.3", "2.7"] {
+        assert!(of(word).lane == Lane::Tool && matches!(of(word).blockers.as_slice(), [one] if one.why.contains(word)), "{all:?}");
+    }
+    // a reason that every cell has stands once, and holds for each
+    let verdicts = judged("jobs:\n  all:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        ruby: ['4.0', '4']\n    steps:\n      - run: gh pr list\n");
+    let all = job(&verdicts, "all");
+    assert_eq!(all.blockers.len(), 1, "{all:?}");
+    assert!(all.cells.values().all(|cell| cell.lane == all.lane && cell.blockers == all.blockers), "{all:?}");
+    // the id of a job without a matrix finds the job
+    assert_eq!(all.of_cell("other"), all);
+}
+
 const MANY: &str = "jobs:
   ready:
     runs-on: ubuntu-22.04

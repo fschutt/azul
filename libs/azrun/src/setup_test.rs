@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::{
     client,
+    jobs::Schedule,
     testkit::{plan, rig, start, test_limits, version_dir, Rig},
 };
 
@@ -15,15 +16,16 @@ case "$told" in
   *'"do":"check"'*) [ -e "$db/broken" ] && exit 9; [ -e "$db/foreign" ] && exit 5; [ -e "$db/site" ] && exit 0; [ -e "$db/claim" ] && exit 4; exit 3 ;;
   *'"do":"password"'*) [ -e "$db/elsewhere" ] && exit 4; echo x >> "$db/passwords"; echo "setup: the password is changed"; exit 0 ;;
 esac
-me=$(echo "$told" | sed 's/.*"holder":"\([0-9a-f]*\)".*/\1/')
-[ -e "$db/site" ] && { echo "setup: it was there"; exit 5; }
+me=$(echo "$told" | sed 's/.*"holder":"\([0-9a-f]*\)".*/\1/'); id=$(echo "$told" | sed 's/.*"id":"\([0-9a-f]*\)".*/\1/')
+[ -e "$db/mute" ] && { echo "setup: the database is off"; exit 1; }
+[ -e "$db/site" ] && { [ "$(cat "$db/site")" = "$id" ] && exit 0; echo "setup: it was there"; exit 5; }
 mkdir "$db/claim" 2>/dev/null || [ "$(cat "$db/claim/by" 2>/dev/null)" = "$me" ] || exit 4
 echo "$me" > "$db/claim/by"
 echo x >> "$db/runs"
 echo "the value is $told"
 [ -e "$db/cut" ] && { rm "$db/cut"; kill -9 $$; }
 [ -e "$db/slow" ] && sleep 1
-touch "$db/site"
+echo "$id" > "$db/site"
 echo "setup: admin made"
 "#;
 
@@ -96,7 +98,8 @@ fn an_order_sets_the_site_up_once_and_its_password_is_nowhere() {
     let progress = instance.desk().progress();
     assert_eq!((progress.stage, progress.id.as_str(), progress.said.as_str()), (Stage::Done, "abababababababab", "admin made"));
     instance.order(order(Do::Setup, "cd", "11")).unwrap();
-    assert_eq!((instance.desk().progress().stage, lines(&db, "runs")), (Stage::WasThere, 1), "a site that is there is left as it is");
+    until("the answer", || instance.desk().progress().stage == Stage::WasThere);
+    assert_eq!((instance.desk().progress().id.as_str(), lines(&db, "runs"), instance.state()), ("cdcdcdcdcdcdcdcd", 1, State::Ready), "a site that is there is left as it is");
     let told = std::fs::read_to_string(db.join("told")).unwrap();
     assert!(told.contains("correct-horse-"), "the step was told: {told}");
     let log = instance.logs().tail(1000).join("\n");
@@ -119,9 +122,98 @@ fn two_servers_with_the_same_order_set_the_site_up_once() {
     second.order(order(Do::Setup, "ab", "22")).unwrap();
     first.wait_ready(Duration::from_secs(60)).unwrap();
     second.wait_ready(Duration::from_secs(60)).unwrap();
+    until("both did it", || [&first, &second].iter().all(|one| one.desk().progress().stage == Stage::Done));
     assert_eq!(lines(&db, "runs"), 1);
     first.stop();
     second.stop();
+}
+
+/// A server that is there already gets the order that another one has carried out: the password of it is the one of the site.
+#[test]
+fn an_order_to_a_site_that_answers_is_judged_by_the_database_and_not_by_the_app() {
+    let rig = rig(test_limits());
+    let (db, setup) = step(&rig);
+    std::fs::write(db.join("site"), "abababababababab\n").unwrap();
+    std::fs::write(db.join("mute"), "").unwrap();
+    let instance = begin(&rig, 1, &setup);
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    let stage = || instance.desk().progress().stage;
+    instance.order(order(Do::Setup, "ab", "22")).unwrap();
+    until("nobody can say", || stage() == Stage::Waits(For::Look));
+    std::fs::remove_file(db.join("mute")).unwrap();
+    instance.order(order(Do::Setup, "ab", "22")).unwrap();
+    until("it was this order", || stage() == Stage::Done);
+    instance.order(order(Do::Setup, "cd", "22")).unwrap();
+    until("another one was not", || stage() == Stage::WasThere);
+    assert_eq!((lines(&db, "runs"), instance.state()), (0, State::Ready));
+    instance.stop();
+}
+
+#[test]
+fn a_version_that_stops_in_the_middle_leaves_the_order_to_the_next_one() {
+    let rig = rig(test_limits());
+    let (db, setup) = step(&rig);
+    std::fs::write(db.join("slow"), "").unwrap();
+    let instance = begin(&rig, 1, &setup);
+    instance.order(order(Do::Setup, "ab", "11")).unwrap();
+    until("it runs", || lines(&db, "runs") == 1);
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+    assert_eq!(instance.desk().progress().stage, Stage::Waits(For::Version));
+    std::fs::remove_file(db.join("slow")).unwrap();
+    let next = begin(&rig, 2, &setup);
+    next.order(order(Do::Setup, "ab", "11")).unwrap();
+    next.wait_ready(Duration::from_secs(60)).unwrap();
+    until("it is done", || next.desk().progress().stage == Stage::Done);
+    next.stop();
+}
+
+#[test]
+fn an_order_that_came_while_the_app_started_does_not_stay_with_its_secrets() {
+    let rig = rig(test_limits());
+    let (db, setup) = step(&rig);
+    std::fs::write(db.join("site"), "").unwrap();
+    let instance = begin(&rig, 1, &setup);
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    instance.desk().put(order(Do::Setup, "ab", "11"), true);
+    instance.take_what_is_left();
+    until("the answer", || instance.desk().progress().stage == Stage::WasThere);
+    assert!(instance.desk().take().is_none() && !instance.desk().has_new_order());
+    instance.stop();
+}
+
+/// Each try is a start of the engine beside the app of a site that is live.
+#[test]
+fn an_order_that_has_to_wait_is_tried_less_and_less_often() {
+    let desk = Desk::default();
+    let pauses: Vec<u64> = (0..8).map(|_| desk.pause_beside("ab").as_secs()).collect();
+    assert_eq!(pauses, [5, 10, 20, 40, 80, 160, 320, 320]);
+    assert_eq!(desk.pause_beside("cd").as_secs(), 5, "another order begins anew");
+    // The pause of the first one ends while the second is there.
+    desk.say(Stage::Done, "cd", "");
+    desk.say_the_end(Stage::Waits(For::Look), "ab", "");
+    assert_eq!((desk.progress().stage, desk.progress().id.as_str()), (Stage::Done, "cd"));
+    desk.say_the_end(Stage::Waits(For::Look), "cd", "");
+    assert_eq!(desk.progress().stage, Stage::Waits(For::Look));
+}
+
+#[test]
+fn no_job_of_the_clock_runs_while_the_site_is_closed() {
+    let rig = rig(test_limits());
+    let (db, setup) = step(&rig);
+    let mut plan = plan(&rig, 1, "memory_mb = 64", "");
+    let command = ["sh", "-c", "echo x >> \"$1/backups\"", "sh", &db.display().to_string()].map(str::to_string).to_vec();
+    plan.run.jobs = vec![Job { name: "backup".to_string(), command, when: When::Every(1), timeout_seconds: 20 }];
+    plan.run.setup = Some(setup);
+    let instance = start(&rig, plan);
+    until("unset", || instance.state() == State::Unset);
+    let schedule = Schedule::start(&instance, Duration::from_secs(1), None);
+    until("its time has come", || instance.view()["jobs"][0]["last"] == "not-started");
+    assert!(!db.join("backups").exists());
+    std::fs::write(db.join("site"), "").unwrap();
+    until("the site is there", || lines(&db, "backups") > 0);
+    schedule.stop();
+    instance.stop();
 }
 
 #[test]
@@ -231,7 +323,7 @@ fn every_stage_has_a_word_of_its_own_and_a_strange_word_is_no_good_end() {
         assert_eq!(Stage::from_word(word), Stage::NotKnown, "{word}");
     }
     assert!(!Stage::NotKnown.is_over() && Stage::NoAnswer(Silence::MaybeDone).is_over());
-    assert_eq!([Some(SET_UP), Some(EMPTY), Some(BUSY), Some(TAKEN), Some(1), Some(139), None].map(Answer::of), [Answer::SetUp, Answer::Empty, Answer::Busy, Answer::Taken, Answer::No, Answer::No, Answer::Silent]);
+    assert_eq!([Some(SET_UP), Some(EMPTY), Some(BUSY), Some(TAKEN), Some(1), Some(139), Some(UNSURE), None].map(Answer::of), [Answer::SetUp, Answer::Empty, Answer::Busy, Answer::Taken, Answer::No, Answer::No, Answer::Silent, Answer::Silent]);
 }
 
 #[test]

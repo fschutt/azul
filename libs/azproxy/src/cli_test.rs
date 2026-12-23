@@ -316,6 +316,43 @@ fn package_of_a_folder_without_a_site_file_detects_the_site() {
 }
 
 #[test]
+fn a_project_without_a_site_file_is_packaged_and_deployed_with_the_file_that_its_framework_gets() {
+    let dir = TempDir::new("azproxy-cli-project");
+    let env = env(&dir);
+    let (root, _) = local_proxy(&dir, &env);
+    let blog = dir.path().join("blog");
+    std::fs::create_dir_all(blog.join("public")).unwrap();
+    std::fs::write(blog.join("hugo.toml"), "title = 'Blog'\n").unwrap();
+    let shown = blog.display().to_string();
+    // Not built, no host, a flag of a PHP site: nothing is written.
+    let to = format!("--root {}", root.display());
+    let (code, _, err) = go(&env, &format!("deploy {shown} --site blog.test {to}"));
+    assert!(code == 2 && err.contains("Build the site first (hugo build --gc --minify)"), "{err}");
+    std::fs::write(blog.join("public/index.html"), "<p>").unwrap();
+    std::fs::write(blog.join("public/_redirects"), "/a /b 301\n").unwrap();
+    let file = dir.path().join("blog.sdt");
+    for (line, code, word) in [
+        (format!("deploy {shown} {to}"), 64, "--site HOST"),
+        (format!("package {shown}"), 64, "FILE.sdt"),
+        (format!("package {shown} {} --site blog.test --dry-run", file.display()), 64, "--dry-run goes with the folder of a PHP site"),
+        (format!("package {shown} {} --site blog.test --site b.test", file.display()), 64, "name one host"),
+        (format!("deploy --framework hugo {to}"), 64, "--framework goes with the folder of a project"),
+    ] {
+        let (is, _, err) = go(&env, &line);
+        assert!(is == code && err.contains(word), "{line}: {err}");
+    }
+    assert!(!blog.join("azproxy.json").exists());
+    let (code, out, err) = go(&env, &format!("deploy {shown} --site blog.test {to}"));
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.contains("azproxy.json is new: Hugo, the pages are in public"), "{err}");
+    // The next one reads the file, and so does package, which takes no --site then.
+    let (code, _, err) = go(&env, &format!("package {shown} {} --site blog.test", file.display()));
+    assert!(code == 64 && err.contains("in its azproxy.json"), "{err}");
+    let (code, _, err) = go(&env, &format!("package {shown} {}", file.display()));
+    assert!(code == 0 && file.is_file() && !err.contains("is new"), "{err}");
+}
+
+#[test]
 fn package_of_a_folder_with_only_an_sdt_toml_writes_azproxy_json_once_and_says_so() {
     let dir = TempDir::new("azproxy-cli-old");
     let env = env(&dir);
@@ -2638,4 +2675,20 @@ fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
     // the advice would take away the site of the other network
     assert!(words[0].ends_with("fra1 has it for the network other"), "{words:?}");
     assert!(words[1].contains("azproxy site remove gone.test --proxy fra1") && words[2].contains("torn.test.txt is damaged"), "{words:?}");
+}
+
+/// The password of an order is thrown away only when no server can carry the order out.
+#[test]
+fn an_order_may_be_on_a_server_that_failed_after_it_took_the_records() {
+    let row = |status: i32, code: &str| outcome::failed::<()>(&Failure::new(status, code, "why"));
+    let half = row(exit::FAILED, outcome::HALF_APPLIED);
+    assert!(may_carry_out(&half) && !is_without_it(&half));
+    let lost = row(exit::TRY_LATER, outcome::SSH_LOST);
+    assert!(may_carry_out(&lost) && !is_without_it(&lost));
+    for none in [row(exit::TRY_LATER, outcome::SSH_UNREACHABLE), row(exit::REFUSED, "record-signature")] {
+        assert!(!may_carry_out(&none) && is_without_it(&none), "{none:?}");
+    }
+    // It began here and failed: nobody waits for it, and the file stays.
+    let here = row(exit::FAILED, "disk");
+    assert!(!may_carry_out(&here) && !is_without_it(&here));
 }

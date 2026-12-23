@@ -155,6 +155,8 @@ pub enum OrderWait {
     Database,
     /// A server: the version is not there yet, its app runner does not answer, or another one is at it.
     Server,
+    /// An answer of the database, which does not say now how the site stands.
+    Answer,
 }
 
 impl OrderEnd {
@@ -185,6 +187,7 @@ impl OrderEnd {
             OrderEnd::Runs => "azworkspace-newsite-later",
             OrderEnd::Waits(OrderWait::Database) => "azworkspace-newsite-waits-database",
             OrderEnd::Waits(OrderWait::Server) => "azworkspace-newsite-waits-server",
+            OrderEnd::Waits(OrderWait::Answer) => "azworkspace-newsite-waits-answer",
             OrderEnd::NoAnswer => "azworkspace-newsite-no-answer",
             OrderEnd::NotKnown => "azworkspace-newsite-not-known",
         }
@@ -229,6 +232,8 @@ impl OrderEnd {
 pub enum DomainLook {
     /// To a server of the site.
     Here,
+    /// To a server of the site, and none of them has a certificate for it: browsers refuse the site until it is connected.
+    NoCertificate,
     /// To these addresses, which are none of its servers: another server, or a service in front of them.
     Elsewhere(Vec<String>),
     /// This computer does not find it: the site waits for its domain.
@@ -246,6 +251,17 @@ pub struct MadeSite {
     /// The password of the order; it is the one of the admin when [`OrderEnd::password_holds`].
     pub password: Secret,
     pub domain: DomainLook,
+    pub binding: SiteBinding,
+}
+
+/// Which database a site that was made has.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteBinding {
+    /// The one of the form.
+    OfTheForm,
+    /// The one it had: the site was on the servers already, and nothing of it was changed.
+    ItsOwn,
 }
 
 /// The page of a site that was made, and what became of its database in the list.
@@ -262,6 +278,8 @@ pub enum DatabaseNote {
     Noted,
     /// The site has it, and the list does not: why.
     LeftOut(Words),
+    /// Nobody asked the servers which one the site has.
+    NotKnown,
 }
 
 /// The order for a new password, and the password.
@@ -421,7 +439,7 @@ impl Workspace {
     /// # Errors
     ///
     /// As [`Workspace::note_pushed`].
-    pub fn note_new_site(&mut self, c: &PagesCtx<'_>, plan: &MakePlan, form: &NewSite, file: &PageFile) -> Outcome<NotedSite> {
+    pub fn note_new_site(&mut self, c: &PagesCtx<'_>, plan: &MakePlan, form: &NewSite, file: &PageFile, binding: SiteBinding) -> Outcome<NotedSite> {
         let id = self.note_pushed(c, file, &plan.host, &form.network)?;
         let taken = self.pages.list.iter().any(|page| page.id != id && page.name.eq_ignore_ascii_case(&plan.title));
         if let Some(page) = self.pages.list.iter_mut().find(|page| page.id == id) {
@@ -430,7 +448,10 @@ impl Workspace {
             }
             page.app = Some(PageApp { kind: plan.kind, admin: plan.admin.clone() });
         }
-        let database = self.note_database(c, plan, form).map_or_else(DatabaseNote::LeftOut, |()| DatabaseNote::Noted);
+        let database = match binding {
+            SiteBinding::OfTheForm => self.note_database(c, plan, form).map_or_else(DatabaseNote::LeftOut, |()| DatabaseNote::Noted),
+            SiteBinding::ItsOwn => DatabaseNote::NotKnown,
+        };
         Ok(NotedSite { id, database })
     }
 

@@ -1059,6 +1059,7 @@ impl Ws {
         // the pasted key went with the drafts, and whoever comes back may have another one in the keychain
         crate::ws_cloudflare::saved_tokens_changed(self);
         self.databases_ui.clear_secret();
+        self.newsite_ui.closed();
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();
         self.site_ui.out.forget();
@@ -1299,6 +1300,7 @@ impl Ws {
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
         crate::ws_host_connect::closed(self);
+        self.newsite_ui.closed();
         // the token and the records of a domain are in memory only while its page is open
         self.zone_ui.forget();
         self.sheet = Sheet::None;

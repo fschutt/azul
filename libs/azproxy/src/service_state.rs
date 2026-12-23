@@ -28,6 +28,8 @@ pub enum Word {
     Starting,
     /// It waits for its setup: no visitor reaches it ([`crate::firstrun`]).
     Unset,
+    /// It is closed, since its database does not say now whether it is set up.
+    NotSaid,
     /// It does not answer; the note says why, and the proxy tries again by itself.
     Failed,
 }
@@ -39,12 +41,13 @@ impl Word {
             Word::Ready => "ready",
             Word::Starting => "starting",
             Word::Unset => "unset",
+            Word::NotSaid => "not-said",
             Word::Failed => "failed",
         }
     }
 
     pub(crate) fn from_text(text: &str) -> Option<Word> {
-        [Word::Ready, Word::Starting, Word::Unset, Word::Failed].into_iter().find(|word| word.text() == text)
+        [Word::Ready, Word::Starting, Word::Unset, Word::NotSaid, Word::Failed].into_iter().find(|word| word.text() == text)
     }
 }
 
@@ -170,8 +173,12 @@ impl Services {
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let say = |name: &str, state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| format!("{name}: {}", state.note));
-        let unset = self.app.as_ref().filter(|state| state.word == Word::Unset).map(|state| format!("not set up, and closed until it is: {}", state.note));
-        unset.into_iter().chain(say("the app does not answer", &self.app)).chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).chain(say("the server functions", &self.functions)).chain(self.troubled_jobs().map(|job| format!("the job {}: {}", job.name, job.sentence()))).collect()
+        let closed = self.app.as_ref().and_then(|state| match state.word {
+            Word::Unset => Some(format!("not set up, and closed until it is: {}", state.note)),
+            Word::NotSaid => Some(format!("closed, since its database does not say whether it is set up: {}", state.note)),
+            Word::Ready | Word::Starting | Word::Failed => None,
+        });
+        closed.into_iter().chain(say("the app does not answer", &self.app)).chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).chain(say("the server functions", &self.functions)).chain(self.troubled_jobs().map(|job| format!("the job {}: {}", job.name, job.sentence()))).collect()
     }
 
     #[must_use]

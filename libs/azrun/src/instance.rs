@@ -338,7 +338,7 @@ impl Instance {
     }
 
     /// The process answers its health path: the version is ready, or it still drains.
-    fn is_healthy(&self) {
+    fn is_healthy(self: &Arc<Instance>) {
         let mut live = self.lock();
         live.healthy = true;
         if live.state == State::Starting {
@@ -347,6 +347,7 @@ impl Instance {
         }
         drop(live);
         self.changed.notify_all();
+        self.take_what_is_left();
     }
 
     #[must_use]
@@ -684,9 +685,14 @@ impl Instance {
         self.changed.notify_all();
     }
 
+    /// The version is closed until its site is set up.
+    pub(crate) fn close_until_set_up(&self) {
+        self.turn(&State::Starting, State::Unset);
+    }
+
     /// Rests as `unset` until the time is over, an order comes or the version is to stop; true for the last.
     pub(crate) fn rest_unset(&self, how_long: Duration) -> bool {
-        self.turn(&State::Starting, State::Unset);
+        self.close_until_set_up();
         let deadline = Instant::now() + how_long;
         let mut live = self.lock();
         while !live.stopping && !self.desk.has_new_order() {

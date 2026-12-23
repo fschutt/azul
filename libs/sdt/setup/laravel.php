@@ -30,21 +30,21 @@ final class AzlLaravel implements AzlApp
         }
         $db = $this->app->make('db')->connection();
         if (!in_array($db->getDriverName(), ['mysql', 'mariadb', 'sqlite'], true)) {
-            throw new AzlEnd('this setup knows the databases mysql, mariadb and sqlite, not ' . $db->getDriverName());
+            throw new AzlEnd('this setup knows the databases mysql, mariadb and sqlite, not ' . $db->getDriverName() . ': take run.setup out of azproxy.json, and make the tables and the first user yourself');
         }
         return new AzlPdo($db->getPdo());
     }
 
-    public function place(): string
+    public function prefix(): string
     {
-        return 'laravel ' . strtolower((string) $this->app->make('db')->connection()->getTablePrefix());
+        return strtolower((string) $this->app->make('db')->connection()->getTablePrefix());
     }
 
-    // Without a prefix every table of the database counts as one of the app: in a database with another app it is never set up.
+    // Without a prefix every table counts as one of the app, but those of a site that this setup made: beside any other app it is never set up.
+    // Some servers write the names of the tables in small letters, whatever the prefix is.
     public function own(array $tables): array
     {
-        $prefix = (string) $this->app->make('db')->connection()->getTablePrefix();
-        return array_values(array_filter($tables, static fn ($table) => $prefix === '' || str_starts_with((string) $table, $prefix)));
+        return array_values(array_filter($tables, fn ($table) => str_starts_with(strtolower((string) $table), $this->prefix())));
     }
 
     /** The table with the names of the migrations that have run, without the prefix. */
@@ -59,10 +59,15 @@ final class AzlLaravel implements AzlApp
         return $this->app->make('db')->connection()->getTablePrefix() . $this->migrations();
     }
 
+    private function has_migrations_table(array $own): bool
+    {
+        return in_array(strtolower($this->mark_table()), array_map('strtolower', $own), true);
+    }
+
+    /** Whether migrations have run, and a table came of it. */
     private function is_migrated(array $own): bool
     {
-        return in_array($this->mark_table(), $own, true)
-            && ($this->app->make('db')->connection()->table($this->migrations())->where('migration', '<>', self::MARK)->count() > 0 || glob(database_path('migrations/*.php')) === []);
+        return count($own) > 1 && $this->has_migrations_table($own) && $this->app->make('db')->connection()->table($this->migrations())->where('migration', '<>', self::MARK)->count() > 0;
     }
 
     /** Whether somebody can sign in; null for an app that has no users with an e-mail address and a password. */
@@ -84,7 +89,7 @@ final class AzlLaravel implements AzlApp
 
     public function is_marked(array $own): bool
     {
-        return in_array($this->mark_table(), $own, true) && $this->app->make('db')->connection()->table($this->migrations())->where('migration', self::MARK)->exists();
+        return $this->has_migrations_table($own) && $this->app->make('db')->connection()->table($this->migrations())->where('migration', self::MARK)->exists();
     }
 
     public function unmark(): void
@@ -136,6 +141,15 @@ final class AzlLaravel implements AzlApp
             throw new AzlEnd('the first user has no password');
         }
         self::more($values);
+        $migrator = $this->app->make('migrator');
+        if ($migrator->getMigrationFiles([...$migrator->paths(), database_path('migrations')]) === []) {
+            throw new AzlEnd('the package has no migrations: an app that makes its tables in another way has no use for this setup, so take run.setup out of azproxy.json');
+        }
+        // `migrate` hands such a file to the client program of the database, and there is none here.
+        $db = $this->app->make('db')->connection();
+        if (glob(database_path('schema/' . $db->getName() . '-schema.*')) !== [] && !$this->is_migrated($this->own((new AzlPdo($db->getPdo()))->tables()))) {
+            throw new AzlEnd('the first migrations of this app are in one file, database/schema/' . $db->getName() . '-schema.sql: load it into the database, then the setup adds the rest and the first user');
+        }
     }
 
     /** Runs a command of artisan inside this process. */
@@ -207,7 +221,7 @@ final class AzlLaravel implements AzlApp
         return 'the tables are made, the first user is ' . $values['email'];
     }
 
-    public function password(array $values, array $secrets): string
+    public function password(array $values, array $secrets, callable $stands): string
     {
         $model = $this->model();
         if ($model === null) {
@@ -230,7 +244,8 @@ final class AzlLaravel implements AzlApp
         if (in_array('remember_token', $columns, true)) {
             $user->forceFill(['remember_token' => Illuminate\Support\Str::random(60)]);
         }
-        $user->save();
+        $hash = static fn () => (string) $model::query()->withoutGlobalScopes()->whereKey($user->getKey())->toBase()->useWritePdo()->value('password');
+        azl_write($stands, static fn () => $user->save(), $hash);
         // Who is signed in as this user is so no more.
         $table = (string) config('session.table', 'sessions');
         if (config('session.driver') === 'database' && $user->getConnection()->getSchemaBuilder()->hasTable($table)) {

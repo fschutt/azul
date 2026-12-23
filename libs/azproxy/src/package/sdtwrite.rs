@@ -81,11 +81,11 @@ pub fn sdt_toml(spec: &Spec<'_>) -> String {
     let own = |items: &[&str]| items.iter().map(|item| (*item).to_string()).collect::<Vec<String>>();
     if let Some(platform) = platform {
         exclude.extend(own(platform.exclude));
-        if spec.set_up || (frameworks::setup_of(&detection.framework).is_some() && !platform.setup_needs_installer) {
+        if spec.set_up || (frameworks::setup_of(detection).is_some() && !platform.setup_needs_installer) {
             exclude.extend(own(platform.install_files).iter().map(|item| if detection.docroot.is_empty() { item.clone() } else { format!("{}/{item}", detection.docroot) }));
         }
     }
-    let ready = frameworks::setup_of(&detection.framework);
+    let ready = frameworks::setup_of(detection);
     if detection.framework.is_php() {
         exclude.extend(own(&frameworks::WORDPRESS_INSTALL));
     }

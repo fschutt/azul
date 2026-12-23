@@ -19,9 +19,11 @@ final class AzlWpDb implements AzlDb
         return $rows;
     }
 
-    public function run(string $sql): bool
+    public function run(string $sql): void
     {
-        return $this->wpdb()->query($sql) !== false;
+        if ($this->wpdb()->query($sql) === false) {
+            throw new AzlEnd('the database refused a statement: ' . azl_plain((string) $this->wpdb()->last_error));
+        }
     }
 
     public function quote(string $text): string
@@ -71,16 +73,15 @@ final class AzlWordPress implements AzlApp
         return new AzlWpDb();
     }
 
-    public function place(): string
+    public function prefix(): string
     {
-        return 'wordpress ' . strtolower((string) $GLOBALS['wpdb']->prefix);
+        return strtolower((string) $GLOBALS['wpdb']->prefix);
     }
 
     // Some servers write the names of the tables in small letters, whatever the prefix is.
     public function own(array $tables): array
     {
-        $prefix = strtolower((string) $GLOBALS['wpdb']->prefix);
-        return array_values(array_filter($tables, static fn ($table) => str_starts_with(strtolower((string) $table), $prefix)));
+        return array_values(array_filter($tables, fn ($table) => str_starts_with(strtolower((string) $table), $this->prefix())));
     }
 
     private static function has(array $own, string $table): bool
@@ -115,9 +116,7 @@ final class AzlWordPress implements AzlApp
 
     private function mark(): void
     {
-        if (!(new AzlWpDb())->run('INSERT INTO ' . $this->mark_table() . " (option_name, option_value, autoload) VALUES ('azl_setup', '1', 'no')")) {
-            throw new AzlEnd('the mark of the setup cannot be written');
-        }
+        (new AzlWpDb())->run('INSERT INTO ' . $this->mark_table() . " (option_name, option_value, autoload) VALUES ('azl_setup', '1', 'no')");
     }
 
     public function unmark(): void
@@ -217,14 +216,16 @@ final class AzlWordPress implements AzlApp
         return 'WordPress is set up, the admin is ' . $values['admin'] . ($has_language ? '' : ' (its texts are English: the files of the language ' . $language . ' are not in the package)');
     }
 
-    public function password(array $values, array $secrets): string
+    public function password(array $values, array $secrets, callable $stands): string
     {
         $admins = get_users(['role' => 'administrator', 'number' => 20]);
         $name = azl_text($values, 'admin', count($admins) === 1 ? $admins[0]->user_login : '');
         foreach ($admins as $user) {
             if ($user->user_login === $name) {
                 add_filter('pre_wp_mail', '__return_false', PHP_INT_MAX);
-                wp_set_password($secrets['password'], $user->ID);
+                global $wpdb;
+                $hash = static fn () => (string) $wpdb->get_var($wpdb->prepare("SELECT user_pass FROM $wpdb->users WHERE ID = %d", $user->ID));
+                azl_write($stands, static fn () => wp_set_password($secrets['password'], $user->ID), $hash);
                 WP_Session_Tokens::get_instance($user->ID)->destroy_all();
                 return 'the admin ' . $name . ' has a new password';
             }

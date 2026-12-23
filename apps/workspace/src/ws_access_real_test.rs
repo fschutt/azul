@@ -38,7 +38,7 @@ impl Proxy {
 
 impl Azproxy for Proxy {
     fn run(&self, args: &[String], stdin: Option<&Secret>) -> Result<Ran, Words> {
-        let ran = |status, out: String, why: &str| Ok(Ran { status, rows: Vec::new(), out: Zeroizing::new(out.into_bytes()), why: why.to_string() });
+        let ran = |status, out: String, why: &str| Ok(Ran { status, rows: Vec::new(), out: Zeroizing::new(out.into_bytes()), why: why.to_string(), notes: Vec::new() });
         if !self.known {
             return ran(64, String::new(), "azproxy: there is no command \"access\". Run: azproxy help");
         }
@@ -56,7 +56,7 @@ impl Azproxy for Proxy {
                 Some((_, Some(_))) => azproxy::outcome::Answer::Done(()),
                 Some((_, None)) | None => azproxy::outcome::Answer::NoAnswer { sent: azproxy::outcome::Sent::No, reason: azproxy::outcome::Reason::new(azproxy::outcome::Cause::Net(azproxy::outcome::Net::Unreachable), "off") },
             });
-            return Ok(Ran { status: answers.end().code(), rows: answers.rows().to_vec(), out: Zeroizing::new(Vec::new()), why: String::new() });
+            return Ok(Ran { status: answers.end().code(), rows: answers.rows().to_vec(), out: Zeroizing::new(Vec::new()), why: String::new(), notes: Vec::new() });
         }
         let mut servers: Vec<Value> = serials.iter().map(|(n, s)| s.map_or_else(|| json!({"proxy": n, "error": "off"}), |s| json!({"proxy": n, "serial": s, "digest": self.digest.lock().unwrap().get(n).copied().unwrap_or("same")}))).collect();
         servers.push(json!({"proxy": "cache", "site": false}));

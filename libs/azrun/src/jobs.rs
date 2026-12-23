@@ -13,7 +13,13 @@ use std::{
 
 use azlin_sdt::sitemeta_run::{Job, When};
 
-use crate::{child, host_panic, instance::Instance, logs::redact, mounts, setup::Talk};
+use crate::{
+    child, host_panic,
+    instance::{Instance, State},
+    logs::redact,
+    mounts,
+    setup::Talk,
+};
 
 /// The time a new process has to be ready while the requests wait at the gate.
 pub(crate) const NEW_START: Duration = Duration::from_secs(30);
@@ -49,7 +55,7 @@ pub enum LastRun {
     Failed,
     /// It was ended because it ran over its time.
     OverTime,
-    /// It never began: the site was busy, the engine did not start, or a job before it failed.
+    /// It never began: the site was busy or is not set up, the engine did not start, or a job before it failed.
     NotStarted,
     /// The runner has no thread for the jobs of this version: none of them runs.
     NoClock,
@@ -312,6 +318,9 @@ impl Schedule {
             let job = next[at].1;
             if self.is_held() {
                 instance.job_stands(&job.name, LastRun::Elsewhere, "");
+            } else if instance.state() == State::Unset {
+                // Its database is empty or half-made: a copy of it would take the place of a good one.
+                instance.job_stands(&job.name, LastRun::NotStarted, "the site is closed until it is set up");
             } else if !self.is_paused() {
                 let result = run_job(instance, job, kill_after, &cancelled);
                 if self.is_stopped() {

@@ -13,16 +13,23 @@ use std::{collections::BTreeSet, net::IpAddr, path::Path};
 
 use azproxy::{
     outcome::{Answer, Cause, Left, Sent},
+    package::{
+        project::{self, Look, Wanted},
+        recognise::{Output, Project, Recognised},
+        workflow::{self, NoWorkflow},
+    },
     service_state::{ServiceState, Services, Word},
 };
+use azlin_sdt::workflow::Cannot;
 use azworkspace_core::{
+    connect::OWN_PAIR,
     networks::{NetworkKind, NetworkSync},
-    new_site::{DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, OrderEnd, OrderWait, PasswordPlan},
+    new_site::{DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, OrderEnd, OrderWait, PasswordPlan, SiteBinding},
     page_file::{PageFile, PushPlan, PushStep},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePlan, Smaller},
+    pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
@@ -33,7 +40,24 @@ use azproxy::{
 };
 use serde_json::Value;
 
-use crate::ws_connect_real::{AzproxyConnect, Ran, LATER};
+use crate::ws_connect_real::{notes_of, said_of, AzproxyConnect, Ran, LATER};
+
+/// The words for a project that gets no workflow.
+fn no_workflow(why: &Cannot) -> PagesError {
+    let words = match why {
+        Cannot::NoTool { program, .. } | Cannot::NoInstaller(program) => Words::new("azworkspace-pages-workflow-no-program").arg("program", *program),
+        Cannot::NoCommand(framework) => Words::new("azworkspace-pages-workflow-no-command").arg("name", framework.name()),
+        Cannot::NoList { file, .. } => Words::new("azworkspace-pages-workflow-no-list").arg("file", *file),
+        Cannot::SeveralLocks(files) => Words::new("azworkspace-pages-workflow-locks").arg("files", files.join(", ")),
+        Cannot::NoRepository => Words::new("azworkspace-pages-workflow-no-repository"),
+        Cannot::NoBranch => Words::new("azworkspace-pages-workflow-no-branch"),
+        Cannot::BranchNotRead => Words::new("azworkspace-pages-workflow-branch-not-read"),
+        Cannot::Name(name) => Words::new("azworkspace-pages-workflow-name").arg("name", name),
+        Cannot::IsThere(path) => Words::new("azworkspace-pages-workflow-there").arg("file", path.display().to_string()),
+        Cannot::Disk { .. } => return PagesError::Failed(why.text()),
+    };
+    PagesError::Refused(words)
+}
 
 /// The most networks that are read.
 const MAX_NETWORKS: usize = 64;
@@ -80,6 +104,17 @@ impl AzproxyPages {
         Ok(Secret::new(&text))
     }
 
+    /// What `read` finds in the list of the sites of `network`.
+    fn of_the_list<T>(&self, network: &str, read: impl Fn(&[u8]) -> Result<T, PagesError>) -> Result<T, PagesError> {
+        let ran = self.azproxy.run(self.keychain()?, &SitePlan::list_json_args(network), None);
+        match read(&ran.out) {
+            Ok(found) => Ok(found),
+            Err(_) if ran.status == TRY_LATER => Err(PagesError::Unreachable),
+            Err(_) if ran.status != 0 => Err(PagesError::Failed(ran.why)),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The members of the network `name`, as azproxy keeps them.
     fn members(&self, name: &str) -> Result<Vec<String>, PagesError> {
         let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
@@ -122,7 +157,8 @@ pub(crate) fn order_end(ran: &Ran, host: &str, what: Do) -> Result<OrderEnd, Pag
         Stage::WasThere => Ok(OrderEnd::WasThere),
         Stage::Runs => Ok(OrderEnd::Runs),
         Stage::Waits(For::Database) => Ok(OrderEnd::Waits(OrderWait::Database)),
-        Stage::Waits(For::Order | For::Delivery | For::Version | For::Runner | For::Look | For::OtherServer) => Ok(OrderEnd::Waits(OrderWait::Server)),
+        Stage::Waits(For::Order | For::Delivery | For::Version | For::Runner | For::OtherServer) => Ok(OrderEnd::Waits(OrderWait::Server)),
+        Stage::Waits(For::Look) => Ok(OrderEnd::Waits(OrderWait::Answer)),
         Stage::NoAnswer(Silence::MaybeDone) => Ok(OrderEnd::NoAnswer),
         Stage::NoAnswer(Silence::NotSent) => Err(PagesError::Unreachable),
         Stage::NotKnown => Ok(OrderEnd::NotKnown),
@@ -160,6 +196,17 @@ pub(crate) fn domain_look(found: &Result<Vec<IpAddr>, String>, servers: &[Server
     }
 }
 
+/// The same for a domain that leads here, with what the servers said of its certificate (`listing`: the JSON of `azproxy site list`). A server
+/// that said nothing is no reason to say that there is none.
+pub(crate) fn with_certificate(domain: DomainLook, listing: &[u8], servers: &[String], host: &str) -> DomainLook {
+    let said: Vec<Option<(String, bool)>> = servers.iter().map(|server| said_of(listing, server, host)).collect();
+    let is_missing = |said: &Option<(String, bool)>| said.as_ref().is_some_and(|(state, _)| state == "none" || state == OWN_PAIR);
+    match domain {
+        DomainLook::Here if !said.is_empty() && said.iter().all(is_missing) => DomainLook::NoCertificate,
+        DomainLook::Here | DomainLook::NoCertificate | DomainLook::Elsewhere(_) | DomainLook::NotFound | DomainLook::NotLooked => domain,
+    }
+}
+
 /// Which servers took the call that `ran` was, from the rows of its servers. One of `members` that has no row was not asked and missed it;
 /// a row of a server that is not among them counts as well. A call that no machine took is [`PagesError::Unreachable`] when none was
 /// reached; one that failed, before it reached a machine or beside what they all did, is [`PagesError::Failed`], with what azproxy said.
@@ -187,7 +234,7 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
                     Cause::AccessUnsure => refused = Some("azworkspace-pages-backend-access-unsure"),
                     Cause::AccessMissing => refused = Some("azworkspace-pages-backend-access-missing"),
                     // Every other cause has its sentence, and no words of its own in this window.
-                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::TooOld | Cause::Busy | Cause::MailRefused | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
+                    Cause::Net(_) | Cause::NeedsDatabase | Cause::NoSite | Cause::VersionMissing | Cause::NoServer | Cause::Preparing | Cause::NotYet | Cause::NotSeen | Cause::NotHeldBack | Cause::NotForIt | Cause::NoDatabase | Cause::DatabaseCheck | Cause::StatementsFail | Cause::StatementsUnasked | Cause::SecretsStay | Cause::LogBroken | Cause::HalfApplied | Cause::TooOld | Cause::Busy | Cause::MailRefused | Cause::Stranger | Cause::Unlisted(_) => failed = Some(reason.text.clone()),
                 }
                 delivery.missed.push(server.clone());
             }
@@ -212,6 +259,52 @@ pub(crate) fn delivery_of(ran: &Ran, members: &[String]) -> Result<Delivery, Pag
         LATER => Err(PagesError::Unreachable),
         _ => Err(PagesError::Failed(ran.why.clone())),
     }
+}
+
+/// Whether a call for the database did what it was for: every server took it but those that are off, and one at least did.
+pub(crate) fn took_it(ran: &Ran) -> bool {
+    let is_well = |answer: &Answer<()>| match answer {
+        Answer::Done(()) | Answer::NoAnswer { .. } => true,
+        Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NotKnown(_) | Answer::NotAsked(_) => false,
+    };
+    ran.status == 0 || ran.status == LATER && ran.rows.iter().any(|(_, answer)| matches!(answer, Answer::Done(()))) && ran.rows.iter().all(|(_, answer)| is_well(answer))
+}
+
+/// What the servers have at the address of a new site.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Free,
+    /// A version that no visitor reaches: it waits for its database or for its setup.
+    Begun,
+    /// A site that visitors reach, or one of which its server does not say that it is not set up.
+    Stands,
+}
+
+/// The place of `host` in `azproxy site list --network NAME --json`.
+pub(crate) fn place_of(json: &[u8], host: &str) -> Result<Place, PagesError> {
+    let value: Value = serde_json::from_slice(json).map_err(|error| PagesError::Failed(format!("the site list: {error}")))?;
+    let proxies = value.get("proxies").and_then(Value::as_array).ok_or_else(|| PagesError::Failed("the site list names no proxies".to_string()))?;
+    if !proxies.is_empty() && proxies.iter().all(|proxy| proxy.get("reachable").and_then(Value::as_bool) != Some(true)) {
+        return Err(PagesError::Unreachable);
+    }
+    let rows = proxies.iter().filter_map(|proxy| proxy.get("sites")?.as_array()).flatten().filter(|site| site.get("host").and_then(Value::as_str) == Some(host));
+    let mut place = Place::Free;
+    for row in rows {
+        let here = match azproxy::sitelist::SiteInfo::from_json(row) {
+            // a row that cannot be read is no proof that nobody stands there
+            None => Place::Stands,
+            Some(info) if info.live.is_none() && info.staged.is_empty() => Place::Free,
+            Some(info) if info.live.is_none() || info.services.app.as_ref().is_some_and(|app| app.word == Word::Unset) => Place::Begun,
+            Some(_) => Place::Stands,
+        };
+        place = match (place, here) {
+            (Place::Stands, _) | (_, Place::Stands) => Place::Stands,
+            (Place::Begun, _) | (_, Place::Begun) => Place::Begun,
+            (Place::Free, Place::Free) => Place::Free,
+        };
+    }
+    Ok(place)
 }
 
 /// The sites of `azproxy site list --network NAME --json`: one report for each site any machine holds, with a row for every
@@ -425,11 +518,16 @@ impl PagesBackend for AzproxyPages {
         // A file that is there is the one of an earlier try: it goes on where that one stopped. A site that somebody else put there is left alone.
         let tried = file.is_file();
         let whole = tried && std::fs::read_to_string(&values).is_ok_and(|text| same_parts(&text, &plan.setup_json()));
+        let place = self.of_the_list(&plan.network, |json| place_of(json, &plan.host))?;
+        let is_open = match place {
+            Place::Free => true,
+            Place::Begun => tried,
+            Place::Stands => whole,
+        };
+        if !is_open {
+            return Err(PagesError::Refused(Words::new("azworkspace-newsite-taken").arg("host", &plan.host)));
+        }
         if !whole {
-            let taken = !tried && self.read_sites(&plan.network)?.into_iter().any(|site| site.host == plan.host && site.proxies.iter().any(|proxy| proxy.live.is_some() || !proxy.staged.is_empty()));
-            if taken {
-                return Err(PagesError::Refused(Words::new("azworkspace-newsite-taken").arg("host", &plan.host)));
-            }
             gone(&file)?;
             must(run(plan.init_args(&dir_text), None)?)?;
             must(self.azproxy.run(self.keychain_with_key()?, &plan.package_args(&dir_text, &file_text), None))?;
@@ -437,20 +535,28 @@ impl PagesBackend for AzproxyPages {
         std::fs::write(&values, plan.setup_json()).map_err(|error| PagesError::Failed(format!("{}: {error}", values.display())))?;
         on(MakeStep::Servers);
         let made = self.read_file(&file_text)?;
-        let sent = run(plan.deploy_args(&file_text), None)?;
-        let delivery = delivery_of(&sent, &plan.proxies)?;
-        on(MakeStep::Database);
-        let [secret, bind, check] = plan.database_args();
-        let silent = |ran: Ran| if ran.status == 0 { Ok(()) } else { Err(PagesError::Refused(Words::new("azworkspace-newsite-database-silent").arg("why", said(&ran)))) };
-        silent(run(secret, Some(&secrets.database))?)?;
-        silent(run(bind, None)?)?;
-        silent(run(check, None)?)?;
+        let (delivery, binding) = match place {
+            // An earlier try went on after the window had closed. Its site keeps its version and its database, whatever the form says now: only the
+            // order goes there, and the step of the site says that it is set up.
+            Place::Stands => (Delivery { done: plan.proxies.clone(), ..Delivery::default() }, SiteBinding::ItsOwn),
+            Place::Free | Place::Begun => {
+                let sent = run(plan.deploy_args(&file_text), None)?;
+                let delivery = delivery_of(&sent, &plan.proxies)?;
+                on(MakeStep::Database);
+                let [secret, bind, check] = plan.database_args();
+                let silent = |ran: Ran| if took_it(&ran) { Ok(()) } else { Err(PagesError::Refused(Words::new("azworkspace-newsite-database-silent").arg("why", said(&ran)))) };
+                silent(run(secret, Some(&secrets.database))?)?;
+                silent(run(bind, None)?)?;
+                silent(run(check, None)?)?;
+                let live = run(plan.live_args(made.version), None)?;
+                // a server that is off hears of the version from the others; the end of the setup says whether one of them has it
+                if live.status != 0 && live.status != LATER {
+                    return Err(PagesError::Failed(said(&live)));
+                }
+                (delivery, SiteBinding::OfTheForm)
+            }
+        };
         on(MakeStep::Setup);
-        let live = run(plan.live_args(made.version), None)?;
-        // a server that is off hears of the version from the others; the end of the setup says whether one of them has it
-        if live.status != 0 && live.status != LATER {
-            return Err(PagesError::Failed(said(&live)));
-        }
         let password = self.password()?;
         let ran = run(plan.setup_args(&values.to_string_lossy()), Some(&password))?;
         let end = order_end(&ran, &plan.host, Do::Setup)?;
@@ -462,8 +568,10 @@ impl PagesBackend for AzproxyPages {
                 Err(_) => lookup(&at).map_or(ServerAt::NotKnown, ServerAt::Known),
             }
         }).collect();
-        let domain = domain_look(&lookup(&plan.host), &servers);
-        Ok(MadeSite { file: made, delivery, end, password, domain })
+        // The site is made: a list that cannot be read says nothing of its certificate, and the password is shown all the same.
+        let listing = run(SitePlan::list_json_args(&plan.network), None).map(|ran| ran.out).unwrap_or_default();
+        let domain = with_certificate(domain_look(&lookup(&plan.host), &servers), &listing, &plan.proxies, &plan.host);
+        Ok(MadeSite { file: made, delivery, end, password, domain, binding })
     }
 
     fn new_password(&self, plan: &PasswordPlan) -> Result<MadePassword, PagesError> {
@@ -509,7 +617,7 @@ impl PagesBackend for AzproxyPages {
         let late = azproxy::proxylist::undelivered(&home, &sync.name);
         let (mut missed, done): (Vec<String>, Vec<String>) = known.into_iter().partition(|name| late.contains(name));
         missed.extend(unknown);
-        Ok(Delivery { done, missed, unsure: Vec::new() })
+        Ok(Delivery { done, missed, ..Delivery::default() })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
@@ -523,21 +631,71 @@ impl PagesBackend for AzproxyPages {
     }
 
     fn read_sites(&self, network: &str) -> Result<Vec<SiteReport>, PagesError> {
-        let ran = self.azproxy.run(self.keychain()?, &SitePlan::list_json_args(network), None);
-        match sites_of_listing(&ran.out) {
-            Ok(sites) => Ok(sites),
-            Err(_) if ran.status == TRY_LATER => Err(PagesError::Unreachable),
-            Err(_) if ran.status != 0 => Err(PagesError::Failed(ran.why)),
-            Err(error) => Err(error),
+        self.of_the_list(network, sites_of_listing)
+    }
+
+    fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
+        let site = |project: &Project| FolderSite {
+            framework: project.framework,
+            name: project.text(),
+            output: match &project.output {
+                Output::Built(folder) | Output::Usual(folder) => OutputFolder::Named(folder.clone()),
+                Output::Unsaid => OutputFolder::NotSaid,
+            },
+            pages: match &project.output {
+                Output::Built(_) => SitePages::Made,
+                Output::Usual(_) | Output::Unsaid => SitePages::NotMade,
+            },
+        };
+        // the form looks while a path is typed: `/Users/ada` stands there before `/Users/ada/site` does
+        if self.azproxy.holds_the_home(Path::new(folder)) {
+            return Err(PagesError::Failed(format!("{folder}: not the folder of a site")));
+        }
+        match project::look(Path::new(folder)) {
+            Ok(Look::HasSiteFile) => Ok(FolderLook::HasSiteFile { workflow: workflow::offered(Path::new(folder), &azproxy::limits::Limits::default().sdt) }),
+            Ok(Look::Php(name)) => Ok(FolderLook::Php(name)),
+            Ok(Look::Web(Recognised::Known(found))) => Ok(FolderLook::Sites(vec![site(&found)])),
+            Ok(Look::Web(Recognised::Several(found))) => Ok(FolderLook::Sites(found.iter().map(site).collect())),
+            Ok(Look::Web(Recognised::None(_))) => Ok(FolderLook::NoneKnown),
+            Err(failure) => Err(PagesError::Failed(failure.message)),
+        }
+    }
+
+    fn write_workflow(&self, plan: &WorkflowPlan) -> Result<WorkflowFile, PagesError> {
+        let folder = Path::new(&plan.folder);
+        if self.azproxy.holds_the_home(folder) {
+            return Err(PagesError::Failed(format!("{}: not the folder of a site", plan.folder)));
+        }
+        let output = match &plan.output {
+            OutputFolder::Named(output) => Some(output.clone()),
+            OutputFolder::NotSaid => None,
+        };
+        let wanted = Wanted { verb: "workflow write", host: Some(&plan.host), framework: plan.framework, output };
+        let mut said = Vec::new();
+        let written = workflow::write(folder, &wanted, &azproxy::limits::Limits::default().sdt, &mut azlin_sdt::rng::OsRng, &mut said);
+        // the azproxy.json can be written and the workflow not: what it does not take over is said once, now
+        let notes = notes_of(&String::from_utf8_lossy(&said));
+        match written {
+            Ok(written) => Ok(WorkflowFile { path: written.path.display().to_string(), notes }),
+            Err(NoWorkflow::Cannot(why)) => Err(no_workflow(&why).with_notes(notes)),
+            Err(NoWorkflow::Refused(failure)) => Err(PagesError::Failed(failure.message).with_notes(notes)),
         }
     }
 
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let keychain = match source {
-            DeploySource::Folder(_) => self.keychain_with_key()?,
+            DeploySource::Project { folder, framework, output: OutputFolder::Named(output) } if !project::is_finished(Path::new(folder), output, *framework) => {
+                return Err(PagesError::Refused(Words::new("azworkspace-pages-deploy-not-built").arg("folder", output)));
+            }
+            DeploySource::Folder(_) | DeploySource::Project { .. } => self.keychain_with_key()?,
             DeploySource::Sdt(_) => self.keychain()?,
         };
-        self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, _)| delivery)
+        let members = self.members(&plan.site.network)?;
+        let ran = self.azproxy.run(keychain, &plan.args(source), None);
+        match delivery_of(&ran, &members) {
+            Ok(delivery) => Ok(Delivery { notes: ran.notes, ..delivery }),
+            Err(why) => Err(why.with_notes(ran.notes)),
+        }
     }
 
     fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {

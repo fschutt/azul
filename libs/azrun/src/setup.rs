@@ -38,6 +38,8 @@ pub const EMPTY: i32 = 3;
 pub const BUSY: i32 = 4;
 /// The database holds something that this step did not make, so nothing was changed. The site stays closed when that is no site that works.
 pub const TAKEN: i32 = 5;
+/// The step cannot say whether it did it: the database went away in the middle.
+pub const UNSURE: i32 = 6;
 
 /// How the line starts that the step says to the owner.
 static SAID: &str = "setup: ";
@@ -48,6 +50,8 @@ const MOST_BYTES: usize = 16 * 1024;
 /// How often a step that fails is tried again with the same order, and the pause between.
 const TRIES: usize = 3;
 const PAUSE: Duration = Duration::from_secs(5);
+/// How often the pause doubles for an order beside an app that answers: up to about five minutes.
+const MOST_DOUBLINGS: u32 = 6;
 /// How often a database that is not set up is looked at: soon at first, then twice a minute.
 const LOOKS: [u64; 5] = [2, 4, 8, 15, 30];
 /// What a step gets on top of its own time before another server may take the work over.
@@ -188,7 +192,7 @@ pub enum For {
     Runner,
     /// The database that the owner connects.
     Database,
-    /// The look at the site: its step cannot say how the site stands.
+    /// The look at the site: its step cannot say now how the site stands (the database is off).
     Look,
     /// Another server, which is at it.
     OtherServer,
@@ -312,6 +316,8 @@ pub struct Desk {
     /// Whether the order came since the last look at the database.
     is_new: AtomicBool,
     progress: Mutex<Progress>,
+    /// The order that was tried last beside an app that answers, and how often.
+    beside: Mutex<(String, u32)>,
 }
 
 impl Desk {
@@ -330,6 +336,16 @@ impl Desk {
         self.is_new.load(Ordering::SeqCst)
     }
 
+    /// The pause after a try of the order `id` that has to be made again: each one is a start of the engine beside the app.
+    fn pause_beside(&self, id: &str) -> Duration {
+        let mut beside = self.beside.lock().unwrap_or_else(PoisonError::into_inner);
+        if beside.0 != id {
+            *beside = (id.to_string(), 0);
+        }
+        beside.1 += 1;
+        PAUSE * 2u32.pow((beside.1 - 1).min(MOST_DOUBLINGS))
+    }
+
     #[must_use]
     pub fn progress(&self) -> Progress {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -337,6 +353,14 @@ impl Desk {
 
     fn say(&self, stage: Stage, id: &str, said: &str) {
         *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = Progress { stage, id: id.to_string(), said: said.to_string() };
+    }
+
+    /// Says how the order `id` ended, unless a newer one has the desk by now.
+    fn say_the_end(&self, stage: Stage, id: &str, said: &str) {
+        let mut progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if progress.id == id {
+            (progress.stage, progress.said) = (stage, said.to_string());
+        }
     }
 }
 
@@ -400,7 +424,7 @@ enum Answer {
     Taken,
     /// Any other code: it did not do it.
     No,
-    /// It was ended before it came to an end.
+    /// It was ended before it came to an end, or cannot say whether it did it.
     Silent,
 }
 
@@ -411,8 +435,8 @@ impl Answer {
             Some(EMPTY) => Answer::Empty,
             Some(BUSY) => Answer::Busy,
             Some(TAKEN) => Answer::Taken,
+            Some(UNSURE) | None => Answer::Silent,
             Some(_) => Answer::No,
-            None => Answer::Silent,
         }
     }
 }
@@ -468,31 +492,70 @@ impl Instance {
             (Do::Setup, State::Unset | State::Starting) => {
                 self.desk().put(order, true);
                 self.wake();
+                // The app may have begun to answer between the two.
+                if self.state() == State::Ready {
+                    self.take_what_is_left();
+                }
                 Ok(())
             }
-            (Do::Setup, State::Ready) => {
-                self.desk().say(Stage::WasThere, &order.id, "");
-                Ok(())
-            }
-            (Do::Password, State::Ready) => {
-                self.desk().say(Stage::Runs, &order.id, "");
-                let (this, setup) = (Arc::clone(self), setup.clone());
-                std::thread::Builder::new().name(format!("azrun-password-v{}", self.plan.version)).spawn(move || this.new_password(&setup, &order)).map(|_| ()).map_err(|error| (500, format!("cannot start a thread: {error}")))
-            }
+            (Do::Setup | Do::Password, State::Ready) => self.carry_out_beside(setup, order).map_err(|why| (500, why)),
             (_, state) => Err((409, format!("version {} of {} is {}", self.plan.version, self.plan.site, state.word()))),
         }
     }
 
-    fn new_password(self: &Arc<Instance>, setup: &Setup, order: &Order) {
-        let ended = self.carry_out(setup, order, true);
-        let stage = match ended.answer {
-            Answer::SetUp => Stage::Done,
-            Answer::Silent => Stage::NoAnswer(Silence::MaybeDone),
-            // The same order on another server: it may end without having done it, so the proxy gives it again.
-            Answer::Busy => Stage::Waits(For::OtherServer),
-            Answer::Empty | Answer::Taken | Answer::No => Stage::Refused(Why::Step),
-        };
-        self.desk().say(stage, &order.id, &ended.said);
+    /// The app answers now. An order that came while it started is carried out beside it: none stays here with its secrets.
+    pub(crate) fn take_what_is_left(self: &Arc<Instance>) {
+        let Some(setup) = &self.plan.run.setup else { return };
+        if let Some(order) = self.desk().take() {
+            if let Err(why) = self.carry_out_beside(setup, order) {
+                self.note(&why);
+            }
+        }
+    }
+
+    /// Carries an order out while the app answers: a new password, or a setup that this site or another server may have had already.
+    fn carry_out_beside(self: &Arc<Instance>, setup: &Setup, order: Order) -> Result<(), String> {
+        let id = order.id.clone();
+        self.desk().say(Stage::Runs, &id, "");
+        let (this, setup) = (Arc::clone(self), setup.clone());
+        let begun = std::thread::Builder::new().name(format!("azrun-order-v{}", self.plan.version)).spawn(move || {
+            let ended = this.carry_out(&setup, &order, true);
+            let stage = this.stage_beside(order.what, ended.answer);
+            if let Stage::Waits(_) = stage {
+                // It is given again as soon as it is said.
+                this.desk().say_the_end(Stage::Runs, &order.id, &ended.said);
+                this.rest_beside(this.desk().pause_beside(&order.id));
+            }
+            this.desk().say_the_end(stage, &order.id, &ended.said);
+        });
+        begun.map(|_| ()).map_err(|error| {
+            let why = format!("cannot start a thread: {error}");
+            self.desk().say(Stage::Waits(For::Look), &id, &why);
+            why
+        })
+    }
+
+    /// What an answer means for a site that is there. What waits here is given again by the proxy.
+    fn stage_beside(&self, what: Do, answer: Answer) -> Stage {
+        match (what, answer) {
+            (_, Answer::SetUp) => Stage::Done,
+            (_, Answer::Silent) => self.stage_of_a_silence(),
+            // The same order on another server: it may end without having done it.
+            (_, Answer::Busy) => Stage::Waits(For::OtherServer),
+            (Do::Setup, Answer::Taken) => Stage::WasThere,
+            // Only the database knows whether this order made the site.
+            (Do::Setup, Answer::Empty | Answer::No) => Stage::Waits(For::Look),
+            (Do::Password, Answer::Empty | Answer::Taken | Answer::No) => Stage::Refused(Why::Step),
+        }
+    }
+
+    /// The step was ended before it said anything. With the version that stops, the next one gets the same order: the step knows what it has done.
+    fn stage_of_a_silence(&self) -> Stage {
+        if self.is_stopping() {
+            Stage::Waits(For::Version)
+        } else {
+            Stage::NoAnswer(Silence::MaybeDone)
+        }
     }
 
     fn carry_out(self: &Arc<Instance>, setup: &Setup, order: &Order, beside_app: bool) -> Ended {
@@ -518,22 +581,21 @@ impl Instance {
                 (Answer::SetUp, Some(order)) => {
                     // Asked first: the same order on another server, or the same one a moment ago, has done it.
                     let ended = self.carry_out(&setup, &order, false);
-                    let stage = match ended.answer {
-                        Answer::SetUp => Stage::Done,
-                        Answer::Empty | Answer::Busy | Answer::Taken | Answer::No => Stage::WasThere,
-                        Answer::Silent => Stage::NoAnswer(Silence::MaybeDone),
-                    };
-                    self.desk().say(stage, &order.id, &ended.said);
+                    self.desk().say(self.stage_beside(order.what, ended.answer), &order.id, &ended.said);
                     return true;
                 }
-                (Answer::Empty | Answer::Busy, Some(order)) => match self.set_up(&setup, order) {
-                    Next::Start => return true,
-                    Next::Look => looks = 0,
-                    Next::Closed => {
-                        looks = 0;
-                        continue;
+                (Answer::Empty | Answer::Busy, Some(order)) => {
+                    // Closed from here on: no job of the clock runs beside the setup.
+                    self.close_until_set_up();
+                    match self.set_up(&setup, order) {
+                        Next::Start => return true,
+                        Next::Look => looks = 0,
+                        Next::Closed => {
+                            looks = 0;
+                            continue;
+                        }
                     }
-                },
+                }
                 (Answer::Taken, Some(order)) => self.desk().say(Stage::Refused(Why::Foreign), &order.id, &look.said),
                 // It cannot be said how the site stands: the order waits for the next look.
                 (Answer::No | Answer::Silent, Some(order)) => {
@@ -542,8 +604,8 @@ impl Instance {
                 }
                 (answer, None) => {
                     let progress = self.desk().progress();
-                    // How the last order ended stays to be read.
-                    if progress.id.is_empty() || !progress.stage.is_over() {
+                    // How the last order ended stays to be read, and so does one that still runs beside the app that ended.
+                    if progress.id.is_empty() || !(progress.stage.is_over() || progress.stage == Stage::Runs) {
                         let stage = match answer {
                             Answer::SetUp | Answer::Empty => Stage::Waits(For::Order),
                             Answer::Busy => Stage::Waits(For::OtherServer),
@@ -580,17 +642,34 @@ impl Instance {
                     return Next::Look;
                 }
                 Answer::Empty | Answer::No => Stage::Refused(Why::Step),
-                Answer::Silent => Stage::NoAnswer(Silence::MaybeDone),
+                Answer::Silent => self.stage_of_a_silence(),
             };
-            if turn == TRIES || self.is_stopping() {
+            if self.is_stopping() {
+                self.desk().say(Stage::Waits(For::Version), &order.id, &ended.said);
+                return Next::Closed;
+            }
+            if turn == TRIES {
                 self.desk().say(stage, &order.id, &ended.said);
                 return Next::Closed;
             }
             turn += 1;
-            let until = Instant::now() + PAUSE;
-            while Instant::now() < until && !self.is_stopping() {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+            self.rest(PAUSE);
+        }
+    }
+
+    /// Waits for `how_long`, or until the app no longer answers: a site that is closed does not wait for a pause.
+    fn rest_beside(&self, how_long: Duration) {
+        let until = Instant::now() + how_long;
+        while Instant::now() < until && self.state() == State::Ready {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Waits for `how_long`, or until the version stops.
+    fn rest(&self, how_long: Duration) {
+        let until = Instant::now() + how_long;
+        while Instant::now() < until && !self.is_stopping() {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }

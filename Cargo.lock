@@ -2843,6 +2843,7 @@ dependencies = [
  "azlin-directory",
  "azlin-keyfind",
  "azlin-metrics",
+ "azlin-sdt",
  "azlin-secrets",
  "azlin-start-mode",
  "azlin-storage",

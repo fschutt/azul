@@ -36,7 +36,8 @@ const fn cause(cause: &Cause) -> Option<&'static str> {
         Cause::AccessMissing => "azworkspace-pages-backend-access-missing",
         Cause::MailRefused => "azworkspace-answer-mail-refused",
         Cause::Stranger => "azworkspace-answer-stranger",
-        Cause::Unlisted(_) => return None,
+        // What ended the work in the middle stands in the sentence of the server only: a full disk, a file that cannot be read.
+        Cause::HalfApplied | Cause::Unlisted(_) => return None,
     })
 }
 

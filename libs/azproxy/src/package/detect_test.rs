@@ -75,9 +75,18 @@ fn the_chain_knows_wordpress_static_js_and_a_packaged_folder() {
     assert_eq!(detected(&[("sdt.toml", "x"), ("index.php", "<?php")], &[]).framework, Framework::Packaged);
     let wordpress = detected(&[("wp/wp-config-sample.php", "<?php"), ("wp/wp-includes/version.php", "<?php"), ("wp/index.php", "<?php")], &[]);
     assert_eq!((wordpress.framework, wordpress.app_root.as_str()), (Framework::WordPress, "wp"));
-    assert_eq!(detected(&[("index.html", "<p>")], &[]).framework, Framework::Static);
-    assert_eq!(detected(&[("package.json", r#"{"devDependencies": {"astro": "5"}}"#), ("index.html", "x")], &[]).framework, Framework::Js { tool: "astro" });
-    assert_eq!(detected(&[("notes.txt", "x")], &[]).framework, Framework::Unknown);
+    let web = |files: &[(&str, &str)]| match detected(files, &[]).framework {
+        Framework::Web(Recognised::Known(project)) => Some(project.framework),
+        _ => None,
+    };
+    use azlin_sdt::framework::Framework as Tool;
+    let astro = ("package.json", r#"{"devDependencies": {"astro": "5"}}"#);
+    assert_eq!(web(&[("index.html", "<p>")]), Some(Tool::StaticHtml));
+    assert_eq!(web(&[astro, ("src/pages/index.astro", "x")]), Some(Tool::Astro));
+    assert_eq!(detected(&[("notes.txt", "x")], &[]).framework, Framework::Web(Recognised::None(Why::NoSign)));
+    assert_eq!(web(&[astro, ("src/pages/index.astro", "x"), ("public/form.php", "<?php"), ("node_modules/a/index.js", "x"), ("node_modules/a/a.php", "<?php")]), Some(Tool::Astro), "one PHP file among its sources");
+    assert_eq!(detected(&[astro, ("src/pages/index.astro", "x"), ("index.php", "<?php")], &[]).framework, Framework::RawPhp);
+    assert_eq!(detected(&[("index.html", "<p>"), ("form.php", "<?php")], &[]).framework, Framework::RawPhp);
 }
 
 #[test]

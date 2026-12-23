@@ -430,7 +430,7 @@ fn the_json_says_which_job_each_blocker_is_in() {
 }
 
 #[test]
-fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_ruby_gets_a_blocker() {
+fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_major_ruby_gets_a_blocker() {
     let step = |inputs: &str| format!("      - uses: ruby/setup-ruby@v1\n        with:\n{inputs}");
     let steps = [
         String::from("      - uses: ruby/setup-ruby@v1\n"),
@@ -454,11 +454,12 @@ fn the_inputs_of_the_ruby_setup_are_read_and_each_input_that_asks_for_another_ru
     }
     for (index, asked) in [(4, "3.3"), (5, "jruby"), (6, "truffleruby"), (7, "head")] {
         assert_eq!(found[index].0, Verdict::Missing, "{found:?}");
-        assert!(found[index].1.contains(&format!("ruby-version {asked} is asked; the tool ruby is MRI 4.0.0")), "{found:?}");
+        assert!(found[index].1.contains(&format!("ruby-version {asked} is asked, and azci has Ruby 4.0.0")), "{found:?}");
     }
     assert_eq!(found[8].0, Verdict::Missing, "{found:?}");
     assert!(found[8].1.contains("bundler-cache: true runs bundle install, which azci leaves to a step of the job"), "{found:?}");
-    assert_eq!(found[9].0, Verdict::Unsure, "{found:?}");
+    // what is not known refuses nothing
+    assert_eq!(found[9].0, Verdict::Patched, "{found:?}");
     assert!(found[9].1.contains("known when the job runs"), "{found:?}");
 }
 
@@ -1065,8 +1066,18 @@ fn the_calls_of_scripts_that_one_job_follows_are_budgeted_with_a_diagnostic() {
     let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./b.sh\n", Some(&root));
     assert!(report.diagnostics.contains(&"a: scripts were called more than 10000 times: the calls after that stay unread".to_string()), "{:?}", report.diagnostics);
     assert!(report.diagnostics.contains(&"a.sh: called 9999 times in step 1 of a: it is read once".to_string()), "{:?}", report.diagnostics);
-    assert_eq!(report.findings.iter().filter(|f| f.what == "a.sh").count(), 1);
+    let of = |report: &Report| report.findings.iter().filter(|f| f.kind == Need::Script).map(|f| (f.cell.clone(), f.what.clone(), f.verdict)).collect::<Vec<_>>();
+    assert_eq!(of(&report).iter().filter(|(_, what, verdict)| what == "a.sh" && *verdict == Verdict::Unsure).count(), 1, "one line for all calls after the bound");
     assert_eq!(finding(&report, "ls").via.as_deref(), Some("a.sh"));
+    // the first cell uses all of it up: the second one is not known, and not ready
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    strategy:\n      matrix:\n        n: [1, 2]\n    steps:\n      - run: ./b.sh\n", Some(&root));
+    let all = of(&report);
+    let first = all.first().map(|(cell, ..)| cell.clone());
+    let late: Vec<_> = all.iter().filter(|(cell, ..)| Some(cell) != first.as_ref()).collect();
+    assert!(matches!(late.as_slice(), [(_, what, Verdict::Unsure)] if what == "b.sh"), "{all:?}");
+    // each later step has its own line: a step that is left out takes only its own away
+    let report = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./b.sh\n      - run: ./b.sh\n      - run: ./b.sh\n", Some(&root));
+    assert_eq!(of(&report).iter().filter(|(_, what, verdict)| what == "b.sh" && *verdict == Verdict::Unsure).count(), 2);
 }
 
 #[test]

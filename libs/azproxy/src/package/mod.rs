@@ -19,12 +19,16 @@ pub mod facts;
 pub mod frameworks;
 pub mod functions;
 pub mod history;
+pub mod hostfiles;
 pub mod htaccess;
+pub mod installs;
 pub mod legacy;
 pub mod outline;
 pub mod phpscan;
 pub mod places;
+pub mod project;
 pub mod propose;
+pub mod recognise;
 pub mod report;
 pub mod review;
 pub mod rewrite;
@@ -37,6 +41,7 @@ pub mod skeleton;
 pub mod split;
 pub mod values;
 pub mod walk;
+pub mod workflow;
 
 use std::{
     fs,
@@ -474,8 +479,8 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
     } else if detection.framework != Framework::Packaged {
         refusals.push(Refusal {
             code: "pkg-not-php",
-            text: format!("the repository is {}: the detection of azproxy package is for PHP sites", detection.framework.name()),
-            fix: "start from a template (azproxy template list), and package that folder".to_string(),
+            text: format!("this is no PHP site ({})", detection.framework.name()),
+            fix: "azproxy package FOLDER FILE.sdt --site HOST packages finished pages".to_string(),
         });
     }
     let mut old_php = OldPhp::default();
@@ -709,7 +714,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         let router = sdtwrite::router_php(&outcome.rules, deny, preview_only, platform.map_or(&[], |platform| platform.scripts), &outcome.detection.docroot);
         write(&app_dir.join(format!("{docroot_rel}{}", sdtwrite::ROUTER_NAME)), router.as_bytes())?;
         write(&app_dir.join(sdtwrite::ROUTE_LIBRARY_NAME), sdtwrite::ROUTE_LIBRARY.as_bytes())?;
-        if let Some(ready) = frameworks::setup_of(&outcome.detection.framework) {
+        if let Some(ready) = frameworks::setup_of(&outcome.detection) {
             write(&app_dir.join(azlin_sdt::setups::FILE), ready.text.as_bytes())?;
         }
         outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));

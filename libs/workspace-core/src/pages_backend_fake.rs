@@ -12,15 +12,17 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
+use azlin_sdt::framework::Framework;
+
 use crate::{
     admin_model::Workspace,
     networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
-    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
+    new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan, SiteBinding},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
-    pages_net::{version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan, Smaller},
+    pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
     words::Words,
@@ -345,7 +347,7 @@ impl PagesBackend for FakePages {
         })
     }
 
-    /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet.
+    /// A site whose database has the word `old` in its address was there before; the domain of one whose address begins with `new.` is not there yet, and one with `bare.` has no certificate.
     fn make_site(&self, plan: &MakePlan, _secrets: &MakeSecrets, on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
         self.world().start(format!("make {} on {}", plan.host, plan.network))?;
         for step in MakeStep::ALL {
@@ -357,7 +359,7 @@ impl PagesBackend for FakePages {
         let push = PushPlan { path, host: plan.host.clone(), network: plan.network.clone(), proxies: plan.proxies.clone(), version: file.version, publisher: file.publisher.clone() };
         let delivery = self.push_file(&push, &|_, _| {})?;
         let was_there = plan.database.url.contains("old");
-        Ok(MadeSite { file, delivery, end: if was_there { OrderEnd::WasThere } else { OrderEnd::Done }, password: Secret::new(SAMPLE_PASSWORD), domain: if plan.host.starts_with("new.") { DomainLook::NotFound } else { DomainLook::Here } })
+        Ok(MadeSite { file, delivery, end: if was_there { OrderEnd::WasThere } else { OrderEnd::Done }, password: Secret::new(SAMPLE_PASSWORD), domain: if plan.host.starts_with("new.") { DomainLook::NotFound } else if plan.host.starts_with("bare.") { DomainLook::NoCertificate } else { DomainLook::Here }, binding: SiteBinding::OfTheForm })
     }
 
     fn new_password(&self, plan: &PasswordPlan) -> Result<MadePassword, PagesError> {
@@ -408,13 +410,42 @@ impl PagesBackend for FakePages {
             .collect())
     }
 
+    /// The words of the path say what lies there: `astro`, `two`, `php`, `other`, `gone`, and `new` for pages that are not made; every other folder has its `azproxy.json`, and `source` is one with the sources beside it.
+    fn look_folder(&self, folder: &str) -> Result<FolderLook, PagesError> {
+        let site = |framework: Framework, name: &str, output: &str| FolderSite { framework, name: name.to_string(), output: OutputFolder::Named(output.to_string()), pages: if folder.contains("new") { SitePages::NotMade } else { SitePages::Made } };
+        let has = |word: &str| folder.contains(word);
+        if has("gone") {
+            return Err(PagesError::Failed(format!("{folder}: not found")));
+        }
+        Ok(if has("astro") {
+            FolderLook::Sites(vec![site(Framework::Astro, "Astro 5.1.0", "dist")])
+        } else if has("two") {
+            FolderLook::Sites(vec![site(Framework::Astro, "Astro 5.1.0 in blog", "blog/dist"), site(Framework::MkDocs, "MkDocs in docs", "docs/site")])
+        } else if has("php") {
+            FolderLook::Php("WordPress".to_string())
+        } else if has("other") {
+            FolderLook::NoneKnown
+        } else {
+            FolderLook::HasSiteFile { workflow: has("source").then_some(Framework::Astro) }
+        })
+    }
+
+    fn write_workflow(&self, plan: &WorkflowPlan) -> Result<WorkflowFile, PagesError> {
+        Ok(WorkflowFile { path: format!("{}/.github/workflows/pages.yml", plan.folder), notes: vec!["_redirects line 2 (/shop) is not used".to_string()] })
+    }
+
     fn smaller(&self, _folder: &str) -> Result<Vec<Smaller>, PagesError> {
         Ok(self.world().smaller.clone().unwrap_or_else(|| Smaller::ALL.to_vec()))
     }
 
     fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError> {
         let mut world = self.world();
-        world.start(format!("deploy {} v{} to {} ({})", plan.site.host, plan.version, plan.site.network, if matches!(source, DeploySource::Folder(_)) { "folder" } else { "sdt" }))?;
+        let from = match source {
+            DeploySource::Folder(_) => "folder",
+            DeploySource::Project { framework, .. } => framework.id(),
+            DeploySource::Sdt(_) => "sdt",
+        };
+        world.start(format!("deploy {} v{} to {} ({from})", plan.site.host, plan.version, plan.site.network))?;
         if plan.smaller.is_some() {
             world.smaller.clone_from(&plan.smaller);
         }
