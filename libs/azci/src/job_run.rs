@@ -827,6 +827,8 @@ pub struct GuestExec<'a> {
     pub secrets: secrets::Packed,
     /// The guest job and the exit code of the step that has just run, for the line of `steps` that `progress` writes.
     pub last: Option<(Code, Option<i32>)>,
+    /// The number of each step that ran, and its guest job: the numbers of the step are there.
+    pub measured: Vec<(usize, Code)>,
     /// What the next step gets besides those.
     pub grant: action_js::Grant,
     /// The door of the job and its secrets; `None` for a job of a test.
@@ -953,6 +955,7 @@ impl Exec for GuestExec<'_> {
 
     fn progress(&mut self, report: &StepReport) {
         let (job, exit) = self.last.take().map_or((None, None), |(job, exit)| (Some(job), exit));
+        self.measured.extend(job.map(|job| (report.number, job)));
         follow::note_step(&self.workspace.job, &StepLine::of(report, exit, job));
         crate::ci_log::line(&self.workspace.job, &report.line());
     }
@@ -2542,21 +2545,47 @@ fn used_workarounds(report: &Report, plan: &Plan, job: &Job, found: &[workaround
     used
 }
 
-/// Puts the workarounds of a run in a record of its own, which `azci explain <run>` reads, and says which. A job that came
-/// across none makes no record. The id of the run, if one was made.
-fn record_workarounds(store: &Store, root: &Path, places: Option<&str>, used: &[(usize, String, i64)]) -> Result<Option<String>, String> {
-    if used.is_empty() {
-        return Ok(None);
+/// The record of a job that has run.
+struct Recorded {
+    run: String,
+    /// The steps that `azci report` has numbers of.
+    steps: usize,
+    samples: usize,
+    /// What `azci explain` reads.
+    workarounds: usize,
+}
+
+impl Recorded {
+    /// Its lines on the screen: each names a command that has something to show.
+    fn lines(&self) -> Vec<String> {
+        let run = &self.run;
+        let numbers = if self.steps == 0 { format!("run {run}: no step was measured") } else { format!("run {run}: {} steps, {} samples: azci report {run}", self.steps, self.samples) };
+        let workarounds = (self.workarounds > 0).then(|| format!("run {run}: {} workaround records of the steps: azci explain {run}", self.workarounds));
+        std::iter::once(numbers).chain(workarounds).collect()
     }
-    let Some(recorder) = metrics_cmd::start(store, Some(root), places, Vec::new())? else {
-        return Ok(None);
-    };
+}
+
+/// Puts the numbers of the steps that ran, from the guest job of each, and the workarounds that they came across into `recorder`.
+fn record(store: &Store, recorder: &metrics_flow::Recorder, measured: &[(usize, Code)], used: &[(usize, String, i64)]) -> Recorded {
+    for (step, job) in measured {
+        recorder.read_here(store, job.value(), *step);
+    }
     for (step, id, value) in used {
         recorder.workaround(metrics_flow::LOCAL, *step, id, *value);
     }
-    let _ = recorder.finish();
-    crate::say(&format!("run {}: {} workaround records of the steps: azci explain {}", recorder.run, used.len(), recorder.run));
-    Ok(Some(recorder.run.clone()))
+    let (steps, samples) = recorder.finish().map_or((0, 0), |report| (report.steps.len(), report.samples));
+    Recorded { run: recorder.run.clone(), steps, samples, workarounds: used.len() }
+}
+
+/// Makes the record of a job: in the place that `--metrics-to` named, where `asked` is open since before the first step, else on this machine for a
+/// job that came across workarounds. A job that has neither makes none.
+fn record_job(store: &Store, root: &Path, asked: Option<metrics_flow::Recorder>, hidden: Vec<String>, measured: &[(usize, Code)], used: &[(usize, String, i64)]) -> Result<Option<Recorded>, String> {
+    let recorder = match asked {
+        Some(recorder) => Some(recorder),
+        None if used.is_empty() => None,
+        None => metrics_cmd::open(store, Some(root), None, hidden)?,
+    };
+    Ok(recorder.map(|recorder| record(store, &recorder, measured, used)))
 }
 
 /// What is read of a workflow file for one job.
@@ -2878,6 +2907,13 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if sender.is_none() {
         options.pass_without = agreed_steps(store, &root, &options.facts, &file, &job_name)?;
     }
+    // a place that cannot be used is said before the first step runs
+    let hidden = crate::hidden_in(std::slice::from_ref(&secrets));
+    let asked_numbers = match metrics_to.as_deref() {
+        Some(places) => metrics_cmd::open(store, Some(&root), Some(places), hidden.clone())?,
+        None => None,
+    };
+    let mut measured = Vec::new();
     let mut counting = crate::stats::begin(store, &root, &file, &job.id);
     let report = if native {
         // the pool of `ci run` with `[sched] on`: the machine's ci.toml is read only when a run handed one
@@ -2976,7 +3012,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 return Err(format!("the job {}: {why}", job.id));
             }
         };
-        let mut exec = GuestExec { store, workspace, like, secrets, last: None, grant: action_js::Grant::default(), keeper, named: std::collections::BTreeSet::new(), said: crate::door::Said::default() };
+        let mut exec = GuestExec { store, workspace, like, secrets, last: None, measured: Vec::new(), grant: action_js::Grant::default(), keeper, named: std::collections::BTreeSet::new(), said: crate::door::Said::default() };
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted);
         let status = match &report {
@@ -2987,13 +3023,18 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
         };
         exec.workspace.finish(status);
+        measured = std::mem::take(&mut exec.measured);
         let report = report?;
         drop(services);
         counting.measured(crate::stats::usage(store, &exec.workspace.job));
         report
     };
     counting.end(&report);
-    record_workarounds(store, &root, metrics_to.as_deref(), &used_workarounds(&report, &plan, job, &found))?;
+    // the job has run, and what came of it does not depend on its record
+    match record_job(store, &root, asked_numbers, hidden, &measured, &used_workarounds(&report, &plan, job, &found)) {
+        Ok(recorded) => recorded.iter().flat_map(Recorded::lines).for_each(|line| crate::say(&line)),
+        Err(why) => eprintln!("AzCI: the record of the run is missing: {why}"),
+    }
     if let Some(file) = &json_to {
         let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;
         fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;

@@ -796,22 +796,49 @@ fn the_workarounds_of_the_record_are_those_of_the_steps_that_ran_in_this_job() {
 
 #[cfg(feature = "metrics-db")]
 #[test]
-fn a_job_that_came_across_workarounds_makes_a_record_that_explain_reads_and_one_that_did_not_makes_none() {
+fn the_record_of_a_job_has_the_numbers_of_its_steps_and_its_workarounds_and_names_only_what_it_has() {
+    use crate::metrics::{Event, Kind, Record, Ring, Sample};
     // a folder of this process: a run of the tests that came before, with another build, left its records
     let root = scratch(&format!("record-{}", std::process::id()));
     let runs = root.join("runs");
     let store = Store { root: root.join("store") };
     let places = runs.display().to_string();
-    assert_eq!(record_workarounds(&store, &root, Some(&places), &[]).unwrap(), None);
-    assert!(!runs.exists(), "no record for a job without workarounds");
+    assert!(record_job(&store, &root, None, Vec::new(), &[], &[]).unwrap().is_none(), "nobody asked, and there is nothing to explain");
     let used = vec![(4, "apt-from-store".to_string(), 0), (4, "rustc-wrapper-cache".to_string(), 1)];
-    let run = record_workarounds(&store, &root, Some(&places), &used).unwrap().expect("a run is made");
-    let args = vec![run.clone(), "--runs".to_string(), places.clone()];
-    let text = crate::workaround_cmd::explain_text(&store, &args).unwrap();
-    assert!(text.starts_with(&format!("run {run}: ran with 2 workarounds (1 same, 1 approximated)\n")), "{text}");
-    assert!(text.contains("step 4 on this machine:"), "{text}");
-    assert!(text.contains("apt-from-store (same): "), "{text}");
-    assert!(text.contains("rustc-wrapper-cache (approximate): "), "{text}");
+    // the ring that the supervisor of the step left in the folder of its guest job: more samples than one answer to a node holds
+    let guest = store.create(&Spec { command: "bash step.4.sh".to_string(), ..Spec::default() }).unwrap();
+    let mut ring = Ring::open(&guest.dir.join("metrics"), 1 << 20, Vec::new());
+    let mut put = |record| ring.push(&record).unwrap();
+    put(Record::Event(Event { program: "bash".to_string(), ..Event::new(Kind::Start, 1_000) }));
+    for second in 1..=300 {
+        put(Record::Sample(Sample { t_ms: 1_000 + second * 1_000, wall_ms: second * 1_000, cpu_user_ms: second * 400, ..Sample::default() }));
+    }
+    put(Record::Event(Event::new(Kind::End, 301_000)));
+    put(Record::Event(Event { value: 1, ..Event::new(Kind::Exit, 301_000) }));
+    let report_of = |run: &str| {
+        let file = metrics_cmd::locate(Some(run), Some(runs.clone())).unwrap();
+        let data = metrics_cmd::load(&file).unwrap();
+        (crate::metrics_report::build(&data), data)
+    };
+    let open = |name: &str| Some(metrics_flow::Recorder::new(name, metrics_flow::open_places(&places, name).unwrap(), Vec::new(), 5));
+    let recorded = record_job(&store, &root, open("both"), Vec::new(), &[(4, guest.code)], &used).unwrap().expect("a run is made");
+    assert_eq!(recorded.lines(), ["run both: 1 steps, 300 samples: azci report both", "run both: 2 workaround records of the steps: azci explain both"]);
+    let (report, _) = report_of("both");
+    let step = &report.steps[0];
+    assert_eq!((report.steps.len(), step.step, step.job, step.samples, step.wall_ms, step.cpu_ms, step.exit), (1, Some(4), guest.code.value(), 300, 300_000, 120_000, Some(1)));
+    let text = crate::workaround_cmd::explain_text(&store, &["both".to_string(), "--runs".to_string(), places.clone()]).unwrap();
+    assert!(text.starts_with("run both: ran with 2 workarounds (1 same, 1 approximated)\n"), "{text}");
+    assert!(text.contains("step 4") && text.contains("apt-from-store (same): ") && text.contains("rustc-wrapper-cache (approximate): "), "{text}");
+    // the steps of a native job are not measured: no line sends anybody to a report without numbers
+    let recorded = record_job(&store, &root, open("native"), Vec::new(), &[], &used).unwrap().expect("a run is made");
+    assert_eq!(recorded.lines(), ["run native: no step was measured", "run native: 2 workaround records of the steps: azci explain native"]);
+    let (report, data) = report_of("native");
+    assert!(report.steps.is_empty());
+    assert_eq!(metrics_cmd::without_numbers(&data), "run native: no numbers were recorded, only 2 workaround records: azci explain native");
+    // whoever asks for the numbers of a job that measured nothing hears it
+    let recorded = record_job(&store, &root, open("nothing"), Vec::new(), &[], &[]).unwrap().expect("a run is made");
+    assert_eq!(recorded.lines(), ["run nothing: no step was measured"]);
+    assert_eq!(metrics_cmd::without_numbers(&report_of("nothing").1), "run nothing: no numbers were recorded");
 }
 
 #[test]
@@ -1069,33 +1096,6 @@ fn the_end_of_a_guest_step_is_told_by_the_limit_the_signal_or_the_loss_of_the_jo
 }
 
 #[test]
-fn a_step_that_the_machine_had_no_room_for_ends_with_that_reason_and_never_with_an_exit_code() {
-    for (full, end, words) in [
-        (Full::Memory(4096), StepEnd::OutOfMemory, "it used more than 4 GB of memory"),
-        (Full::MemoryTogether(13926), StepEnd::OutOfMemoryTogether, "the steps of this machine together used up its memory"),
-        (Full::MemoryOfMachine, StepEnd::OutOfMemoryOfMachine, "the memory of this machine was used up"),
-        (Full::Disk, StepEnd::DiskFull, "the disk of this machine is full"),
-    ] {
-        // the state goes through its file, as it does between the supervisor and the job
-        let state = State::parse(&State { full: Some(full), ..State::new(Status::Failed) }.to_text()).unwrap();
-        let stopped = guest_stop(&state, None, false, 600);
-        assert_eq!(stopped, Some(Stop::Full(full)));
-        let ran = ran_to(None, stopped);
-        assert!(ran.end_text().starts_with(words) && !ran.end_text().contains("exit"), "{}", ran.end_text());
-        assert!(state.describe().contains(words), "{}", state.describe());
-        for says_nothing in [false, true] {
-            assert_eq!(ran.end_of_failure(says_nothing), end);
-        }
-        assert!(!end.may_be_let_pass(), "continue-on-error does not let {end:?} pass");
-    }
-}
-
-#[test]
-fn every_limit_of_a_box_is_an_end_of_its_own_and_none_reads_like_a_code_of_the_program() {
-    for (limit, end) in [
-        (Limit::StepTime { seconds: 60 }, StepEnd::TimedOut),
-        (Limit::JobTime { minutes: 60 }, StepEnd::JobTimedOut),
-#[test]
 fn the_reason_of_a_red_step_is_what_the_step_said_and_never_a_remark_of_azci() {
     let folder = scratch("own-words");
     let log = folder.join("log");
@@ -1132,6 +1132,33 @@ fn a_step_that_did_not_start_says_why_and_is_no_failure_of_the_step() {
     assert_eq!(ran.end_of_failure(false), StepEnd::CouldNotRun);
 }
 
+#[test]
+fn a_step_that_the_machine_had_no_room_for_ends_with_that_reason_and_never_with_an_exit_code() {
+    for (full, end, words) in [
+        (Full::Memory(4096), StepEnd::OutOfMemory, "it used more than 4 GB of memory"),
+        (Full::MemoryTogether(13926), StepEnd::OutOfMemoryTogether, "the steps of this machine together used up its memory"),
+        (Full::MemoryOfMachine, StepEnd::OutOfMemoryOfMachine, "the memory of this machine was used up"),
+        (Full::Disk, StepEnd::DiskFull, "the disk of this machine is full"),
+    ] {
+        // the state goes through its file, as it does between the supervisor and the job
+        let state = State::parse(&State { full: Some(full), ..State::new(Status::Failed) }.to_text()).unwrap();
+        let stopped = guest_stop(&state, None, false, 600);
+        assert_eq!(stopped, Some(Stop::Full(full)));
+        let ran = ran_to(None, stopped);
+        assert!(ran.end_text().starts_with(words) && !ran.end_text().contains("exit"), "{}", ran.end_text());
+        assert!(state.describe().contains(words), "{}", state.describe());
+        for says_nothing in [false, true] {
+            assert_eq!(ran.end_of_failure(says_nothing), end);
+        }
+        assert!(!end.may_be_let_pass(), "continue-on-error does not let {end:?} pass");
+    }
+}
+
+#[test]
+fn every_limit_of_a_box_is_an_end_of_its_own_and_none_reads_like_a_code_of_the_program() {
+    for (limit, end) in [
+        (Limit::StepTime { seconds: 60 }, StepEnd::TimedOut),
+        (Limit::JobTime { minutes: 60 }, StepEnd::JobTimedOut),
         (Limit::Memory { megabytes: 512 }, StepEnd::OutOfMemory),
         (Limit::Log { megabytes: 64 }, StepEnd::OverLimit),
         (Limit::Disk { takes: 1600, most: 1500 }, StepEnd::OverLimit),
