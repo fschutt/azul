@@ -14,7 +14,7 @@ use crate::{
     catalogue::Catalogue,
     check::{Finding, Need, Report, Verdict},
     ready::Ask,
-    workflow::{What, Workflow},
+    workflow::{Os, What, Workflow},
 };
 
 /// The longest command shown for a step.
@@ -55,10 +55,41 @@ impl Lane {
     const ALL: [Lane; 4] = [Lane::Wasm, Lane::Tool, Lane::Native, Lane::GitHubOnly];
 }
 
+/// What a blocker is about, for a window that says it in its own language (`workflows_view.rs`). [`Blocker::why`] is the sentence of the command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The job runs on another system than Linux, or on one that the file does not say.
+    System(Os),
+    /// Only the machine itself runs this program or this action.
+    Native(String),
+    /// The store has no build of this program or this action.
+    NoTool(String),
+    /// A name or a list is made up while the step runs.
+    MadeUp,
+    /// This program gets an argument of several lines.
+    LineBreak(String),
+    Container,
+    Services,
+    /// A script, an action or a called workflow that was not read.
+    NotRead(String),
+    Packages(Vec<String>),
+    Secret(String),
+    /// A value that only a run on GitHub has.
+    Context(String),
+    /// This command needs the network.
+    Network(String),
+    /// This program reaches hosts that are closed for the job.
+    Closed { program: String, hosts: String },
+    Artifact(String),
+    /// What another job gives, and no job of the file does.
+    Output(String),
+}
+
 /// One thing that keeps a job from the WASM lane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Blocker {
     pub lane: Lane,
+    pub cause: Cause,
     /// From 0; `None` for a thing of the job as a whole (its runner).
     pub step: Option<usize>,
     /// The exact command, or `uses: action@version`.
@@ -134,6 +165,30 @@ fn command_text(workflow: &Workflow, cell: &str, step: Option<usize>, program: &
     }
 }
 
+fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
+    let what = || f.what.clone();
+    match f.kind {
+        Need::Runner => match (workflow.jobs.iter().find(|job| job.id == f.cell), f.what.as_str()) {
+            (_, "container") => Cause::Container,
+            (_, "services") => Cause::Services,
+            (Some(job), path) if job.reusable.as_deref() == Some(path) => Cause::NotRead(what()),
+            (Some(job), _) => Cause::System(job.platform.os),
+            (None, _) => Cause::System(Os::Unknown),
+        },
+        Need::Script => match f.verdict {
+            Verdict::Missing => Cause::LineBreak(what()),
+            Verdict::Ok | Verdict::Patched | Verdict::Unsure | Verdict::Native => Cause::NotRead(what()),
+        },
+        Need::Program | Need::Action => match (f.verdict, &f.linux) {
+            (_, Some(program)) => Cause::Native(program.clone()),
+            (Verdict::Native, None) => Cause::Native(what()),
+            (Verdict::Missing, None) => Cause::NoTool(what()),
+            (Verdict::Ok | Verdict::Patched | Verdict::Unsure, None) if f.kind == Need::Action => Cause::NotRead(what()),
+            (Verdict::Ok | Verdict::Patched | Verdict::Unsure, None) => Cause::MadeUp,
+        },
+    }
+}
+
 fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
     let mut what = command_text(workflow, &f.cell, f.step, &f.what, None);
     if let Some(via) = &f.via {
@@ -157,7 +212,7 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
         (Verdict::Missing, _) => (Lane::Tool, format!("add a WASM build of `{}` to the store, or replace the step", f.what)),
         _ => (Lane::Tool, "write the program's name in the script: a name made up when the script runs cannot be checked".to_string()),
     };
-    Blocker { lane, step: f.step, what, why: named(&f.note), fix }
+    Blocker { lane, cause: cause_of(workflow, f), step: f.step, what, why: named(&f.note), fix }
 }
 
 fn tool_for(package: &str, catalogue: &Catalogue, looked: &BTreeMap<&str, &Looked>) -> Option<String> {
@@ -208,10 +263,12 @@ fn apt_blockers(
             }
         }
         let list = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>().join(", ");
-        let blocker = |lane, why: String, fix: String| Blocker { lane, step, what: what.clone(), why, fix };
+        let names = |set: &BTreeSet<String>| Cause::Packages(set.iter().cloned().collect());
+        let blocker = |lane, cause: Cause, why: String, fix: String| Blocker { lane, cause, step, what: what.clone(), why, fix };
         if !files.is_empty() {
             out.push(blocker(
                 Lane::Tool,
+                names(&files),
                 format!("no apt in the WASM lane; {} are plain files", list(&files)),
                 format!("give the files of {} as a store tool or as a folder of the checkout, and drop them from this apt step", list(&files)),
             ));
@@ -219,6 +276,7 @@ fn apt_blockers(
         for (package, tool) in &programs {
             out.push(blocker(
                 Lane::Tool,
+                Cause::Packages(vec![package.clone()]),
                 format!("no apt in the WASM lane; {package} is a program"),
                 match tool {
                     Some(tool) => format!("the store tool `{tool}` replaces {package}: use it in the job instead of apt"),
@@ -230,6 +288,7 @@ fn apt_blockers(
             native.extend(natives.iter().cloned());
             out.push(blocker(
                 Lane::Native,
+                names(&natives),
                 format!("native-only packages ({}): headers and libraries for a native link, and the WASM lane does no native link", list(&natives)),
                 format!("this step belongs to a native node; the node needs: {}", list(&natives)),
             ));
@@ -237,6 +296,7 @@ fn apt_blockers(
         if !unknown.is_empty() {
             out.push(blocker(
                 Lane::Tool,
+                names(&unknown),
                 format!("{} not in the table of packages, so what they hold is not known", list(&unknown)),
                 format!("add {} to apt-packages.toml with its class, or name the store tool that gives it", list(&unknown)),
             ));
@@ -244,6 +304,7 @@ fn apt_blockers(
         if dynamic {
             out.push(blocker(
                 Lane::Tool,
+                Cause::MadeUp,
                 "the list of packages is made up when the script runs".to_string(),
                 "write the package names in the step: then each one is checked".to_string(),
             ));
@@ -290,11 +351,13 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
             let blocker = match demand.kind {
                 Ask::Secret => Some((
                     Lane::GitHubOnly,
+                    Cause::Secret(demand.what.clone()),
                     format!("reads the secret {} of the repository, which a node does not have", demand.what),
                     "hand it over with `azci secret` on the machine that starts the run, or leave this job to GitHub".to_string(),
                 )),
                 Ask::Context => Some((
                     Lane::GitHubOnly,
+                    Cause::Context(demand.what.clone()),
                     format!("reads {}, which only a run on GitHub has", demand.what),
                     format!("take {} out of the step, or leave this job to GitHub", demand.what),
                 )),
@@ -303,12 +366,14 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                     let (program, hosts) = demand.what.trim_end_matches(crate::door_reach::NOT_OPEN).split_once(" (").unwrap_or((&demand.what, "a host"));
                     Some((
                         Lane::Native,
+                        Cause::Closed { program: program.to_string(), hosts: hosts.to_string() },
                         format!("{program} reaches {hosts}, which is closed for this job"),
                         "name it in network.allow of azci.json and approve that: azci config approve".to_string(),
                     ))
                 }
                 Ask::Network => Some((
                     Lane::Native,
+                    Cause::Network(demand.what.clone()),
                     format!("starts {}, and the guest of a job has no network of its own", demand.what),
                     "run the job on a native node, or give the file as a store tool".to_string(),
                 )),
@@ -323,14 +388,15 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                     readiness.is_some_and(|r| r.context.contains(&label)).then(|| {
                         (
                             Lane::GitHubOnly,
+                            if demand.kind == Ask::Output { Cause::Output(demand.what.clone()) } else { Cause::Artifact(demand.what.clone()) },
                             format!("takes {label}"),
                             "a job of this file has to make it, or the run has to bring it from GitHub".to_string(),
                         )
                     })
                 }
             };
-            if let Some((lane, why, fix)) = blocker {
-                blockers.push(Blocker { lane, step: demand.step, what, why, fix });
+            if let Some((lane, cause, why, fix)) = blocker {
+                blockers.push(Blocker { lane, cause, step: demand.step, what, why, fix });
             }
         }
         let mut seen = BTreeSet::new();

@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 360] = [
+pub(crate) static SCENES: [&str; 365] = [
     "overview",
     "servers",
     "server-detail",
@@ -173,6 +173,11 @@ pub(crate) static SCENES: [&str; 360] = [
     "runners-limited",
     "runner-detail",
     "runs",
+    "ci-jobs",
+    "ci-jobs-file",
+    "ci-jobs-none",
+    "ci-jobs-last",
+    "ci-jobs-here",
     "secrets",
     "agents",
     "compute",
@@ -503,6 +508,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.buy = crate::ws_buy::BuyUi::default();
     ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
     ws.runs_ui = crate::ws_runs::RunsUi::default();
+    ws.ci_ui = crate::ws_ci::CiUi::default();
     ws.programs_ui = crate::ws_programs::ProgramsUi::default();
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.databases_ui = crate::ws_databases::DatabasesUi::default();
@@ -1567,6 +1573,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_buy::add_state(&mut state, ws);
     crate::ws_secrets::add_state(&mut state, ws);
     crate::ws_runs::add_state(&mut state, ws);
+    crate::ws_ci::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

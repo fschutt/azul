@@ -153,6 +153,8 @@ pub(crate) enum Act {
     Secrets(crate::ws_secrets::SecretsAct),
     /// A button of the Runs tab of the Runners section.
     Runs(crate::ws_runs::RunsAct),
+    /// A button of the CI jobs tab.
+    Ci(crate::ws_ci::CiAct),
     /// The SSH keys: the steps of a company, the audit, the removal of an old key.
     Ssh(crate::ws_sshkeys::SshAct),
     /// A button of the people sections.
@@ -274,6 +276,10 @@ pub(crate) enum Effect {
     PickFolder,
     /// The file dialog of the system, for a `.sdt` file.
     PickSdt,
+    /// The folder dialog of the system, for a repository with workflows.
+    PickRepository,
+    /// The file dialog of the system, for a workflow file.
+    PickWorkflow,
     /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
     Browse(PathKind),
     /// The save dialog of the system for `text`, with `name` as the name of the file.
@@ -840,6 +846,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Buy(act) => crate::ws_buy::reduce(ws, act, &mut out),
         Act::Secrets(act) => crate::ws_secrets::reduce(ws, act, &mut out),
         Act::Runs(act) => crate::ws_runs::reduce(ws, act, &mut out),
+        Act::Ci(act) => crate::ws_ci::reduce(ws, act, &mut out),
         Act::Ssh(act) => crate::ws_sshkeys::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
@@ -1247,6 +1254,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         ws.onboard.quick = crate::ws_onboard::Quick::Idle;
         ws.onboard.picked = None;
     }
+    crate::ws_ci::look_at_list(ws, &mut out);
     out
 }
 
@@ -1426,6 +1434,15 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let title = azul_appkit::l10n::label("azworkspace-file-open");
                 let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.sdt")].into(), document_descriptor: azul::str::String::from(".sdt") };
                 let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_host_openfile::on_picked);
+            }
+            Effect::PickRepository => {
+                let title = azul_appkit::l10n::label("azworkspace-ci-open-repository-button");
+                let _request = azul::dialog::FileDialog::open_directory(title, azul::option::OptionString::None, handle.clone(), crate::ws_ci::on_picked);
+            }
+            Effect::PickWorkflow => {
+                let title = azul_appkit::l10n::label("azworkspace-ci-open-file-button");
+                let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.yml"), azul::str::String::from("*.yaml")].into(), document_descriptor: azul::str::String::from(".yml, .yaml") };
+                let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_ci::on_picked);
             }
             Effect::Browse(pick) => {
                 let title = azul_appkit::l10n::label("azworkspace-browse");

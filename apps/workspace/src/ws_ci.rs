@@ -1,0 +1,360 @@
+//! The CI jobs tab of the Runners section: a repository or a workflow file that a person opens, the workflows in it, and the jobs of the workflow
+//! that is open with where each of them runs. What the window holds of them, and what its buttons do.
+//!
+//! The files are read and the jobs are judged by the library of azci in this process ([`azci::workflows_view`]), as `azci run` reads and `azci check`
+//! judges them. Both may wait, so a worker does both, and nothing of a workflow is started by a look. The list of what was opened last is a small file
+//! beside the workspace.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use azci::workflows_view::{self, FileRow, Jobs, Judged, NotOpened, Opened, Place, Read, Sources, Start};
+use azul::prelude::*;
+use azul_appkit::update::{read_json, write_json};
+use azworkspace_core::words::Words;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ws::Ws,
+    ws_actions::{work_quietly, Act, Effect},
+    ws_jobs::{Next, WsJob},
+    ws_nav::{Section, View},
+};
+
+/// The file with the list of what was opened last, in the folder of the workspace.
+const LIST: &str = "ci-jobs.json";
+/// How many it holds.
+const MOST: usize = 8;
+
+/// What the buttons of the tab do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CiAct {
+    /// The dialog for a folder.
+    PickFolder,
+    /// The dialog for a workflow file.
+    PickFile,
+    /// Opens this folder or this file: from a dialog, from the list, or dropped on the window.
+    Open(PathBuf),
+    /// Reads again what is open.
+    Again,
+    /// Back to the list of what was opened last.
+    Close,
+    /// Opens a workflow of the open repository.
+    OpenFlow(PathBuf),
+    /// Back to the workflows (a phone shows one at a time).
+    CloseFlow,
+    /// Shows the steps of this job, or hides them.
+    Job(String),
+}
+
+/// The list of what was opened last, the newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Last {
+    #[default]
+    NotRead,
+    Asked,
+    Known(Vec<PathBuf>),
+}
+
+/// What is open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shown {
+    #[default]
+    Nothing,
+    Opening(PathBuf),
+    Repository { root: PathBuf, files: Vec<FileRow> },
+    File(FileRow),
+    /// It could not be opened, and why.
+    Not(PathBuf, NotOpened),
+}
+
+/// Where the jobs of the open workflow run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Check {
+    /// They are being looked at.
+    Going,
+    Placed(BTreeMap<String, Place>),
+    /// The file cannot be read any more: its row says why.
+    Broken,
+    Failed(String),
+}
+
+/// The workflow that is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Flow {
+    pub(crate) path: PathBuf,
+    pub(crate) check: Check,
+    /// The job whose steps are shown, by its key.
+    pub(crate) job: Option<String>,
+}
+
+/// What the window knows of the tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CiUi {
+    pub(crate) last: Last,
+    pub(crate) shown: Shown,
+    pub(crate) flow: Option<Flow>,
+}
+
+impl CiUi {
+    /// The row of the open workflow, with the check of it.
+    pub(crate) fn open(&self) -> Option<(&FileRow, &Flow)> {
+        let flow = self.flow.as_ref()?;
+        let row = match &self.shown {
+            Shown::Repository { files, .. } => files.iter().find(|file| file.path == flow.path),
+            Shown::File(row) => Some(row).filter(|row| row.path == flow.path),
+            Shown::Nothing | Shown::Opening(_) | Shown::Not(..) => None,
+        };
+        row.map(|row| (row, flow))
+    }
+
+    /// What a person opened: the folder or the file.
+    pub(crate) fn root(&self) -> Option<&Path> {
+        match &self.shown {
+            Shown::Nothing => None,
+            Shown::Opening(path) | Shown::Not(path, _) => Some(path),
+            Shown::Repository { root, .. } => Some(root),
+            Shown::File(row) => Some(&row.path),
+        }
+    }
+}
+
+/// The list as its file holds it.
+#[derive(Default, Serialize, Deserialize)]
+struct List {
+    paths: Vec<PathBuf>,
+}
+
+/// What came of writing the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) enum Kept {
+    /// The file holds it.
+    Yes,
+    /// The disk did not take it, and why.
+    No(String),
+}
+
+/// One piece of work on a worker.
+#[derive(Clone)]
+pub(crate) enum Job {
+    /// Reads the list in this file.
+    Last(PathBuf),
+    /// Opens `path` and puts it on the list in the file `list`.
+    Open { path: PathBuf, list: PathBuf },
+    /// Says where the jobs of this workflow run.
+    Judge { path: PathBuf, sources: Sources },
+}
+
+/// What the work found.
+#[derive(Clone, Debug)]
+pub(crate) enum Answer {
+    Last(Vec<PathBuf>),
+    Opened { path: PathBuf, opened: Opened, last: Vec<PathBuf>, kept: Kept },
+    Judged { path: PathBuf, judged: Judged },
+}
+
+fn read_list(list: &Path) -> Vec<PathBuf> {
+    let mut paths = read_json::<List>(list).unwrap_or_default().paths;
+    paths.truncate(MOST);
+    paths
+}
+
+/// Runs `job`. Blocking: a worker calls it.
+pub(crate) fn run(job: Job) -> Answer {
+    match job {
+        Job::Last(list) => Answer::Last(read_list(&list)),
+        Job::Open { path, list } => {
+            let opened = workflows_view::open(&path);
+            let mut last = read_list(&list);
+            let before = last.clone();
+            match &opened {
+                // the repository is on the list, not the folder in it that was picked
+                Opened::Repository { root: open, .. } | Opened::File(FileRow { path: open, .. }) => {
+                    last.retain(|one| one != open);
+                    last.insert(0, open.clone());
+                    last.truncate(MOST);
+                }
+                Opened::Not(NotOpened::Gone) => last.retain(|one| *one != path),
+                Opened::Not(NotOpened::NoAccess | NotOpened::NoWorkflows | NotOpened::OtherFile | NotOpened::Failed(_)) => {}
+            }
+            let kept = if last == before { Kept::Yes } else { write_json(&list, &List { paths: last.clone() }).map_or_else(|error| Kept::No(error.to_string()), |()| Kept::Yes) };
+            Answer::Opened { path, opened, last, kept }
+        }
+        Job::Judge { path, sources } => Answer::Judged { judged: workflows_view::judge(&path, sources), path },
+    }
+}
+
+fn job(ws: &mut Ws, job: Job, out: &mut Vec<Effect>) {
+    work_quietly(ws, WsJob::Ci(Box::new(job)), out);
+}
+
+fn list_of(ws: &Ws) -> PathBuf {
+    ws.dir.join(LIST)
+}
+
+fn open(ws: &mut Ws, path: PathBuf, out: &mut Vec<Effect>) {
+    // a drop may come on any page
+    if ws.view() != View::CiJobs {
+        ws.open_section(Section::Runners);
+        ws.tab = ws.views().iter().position(|view| *view == View::CiJobs).unwrap_or(0);
+    }
+    ws.ci_ui.shown = Shown::Opening(path.clone());
+    let list = list_of(ws);
+    job(ws, Job::Open { path, list }, out);
+}
+
+/// Opens the workflow at `path` and asks where its jobs run.
+fn open_flow(ws: &mut Ws, path: PathBuf) -> Job {
+    ws.ci_ui.flow = Some(Flow { path: path.clone(), check: Check::Going, job: None });
+    Job::Judge { path, sources: ws.services.backends.ci }
+}
+
+/// The tab was opened: the list is read once.
+pub(crate) fn look_at_list(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if ws.view() == View::CiJobs && ws.ci_ui.last == Last::NotRead {
+        ws.ci_ui.last = Last::Asked;
+        let list = list_of(ws);
+        job(ws, Job::Last(list), out);
+    }
+}
+
+/// What the buttons of the tab do.
+pub(crate) fn reduce(ws: &mut Ws, act: CiAct, out: &mut Vec<Effect>) {
+    match act {
+        CiAct::PickFolder => out.push(Effect::PickRepository),
+        CiAct::PickFile => out.push(Effect::PickWorkflow),
+        CiAct::Open(path) => {
+            ws.ci_ui.flow = None;
+            open(ws, path, out);
+        }
+        CiAct::Again => {
+            if let Some(path) = ws.ci_ui.root().map(Path::to_path_buf) {
+                open(ws, path, out);
+            }
+        }
+        CiAct::Close => (ws.ci_ui.shown, ws.ci_ui.flow) = (Shown::Nothing, None),
+        CiAct::OpenFlow(path) => {
+            let next = open_flow(ws, path);
+            job(ws, next, out);
+        }
+        CiAct::CloseFlow => ws.ci_ui.flow = None,
+        CiAct::Job(key) => {
+            if let Some(flow) = &mut ws.ci_ui.flow {
+                flow.job = if flow.job.as_ref() == Some(&key) { None } else { Some(key) };
+            }
+        }
+    }
+}
+
+/// The workflow that is shown when a repository opens: the one that was open, else the first that starts on a push, else the first that can be read.
+fn first_flow(ui: &CiUi, files: &[FileRow]) -> Option<PathBuf> {
+    let starts_on_push = |file: &&FileRow| matches!(&file.read, Read::Flow(flow) if flow.starts.contains(&Start::Push));
+    let was_open = |file: &&FileRow| ui.flow.as_ref().is_some_and(|flow| flow.path == file.path);
+    let is_read = |file: &&FileRow| matches!(file.read, Read::Flow(_));
+    files.iter().find(was_open).or_else(|| files.iter().find(starts_on_push)).or_else(|| files.iter().find(is_read)).map(|file| file.path.clone())
+}
+
+fn take_opened(ws: &mut Ws, path: PathBuf, opened: Opened) -> Next {
+    // something else was opened while this was on its way
+    if ws.ci_ui.shown != Shown::Opening(path.clone()) {
+        return Next::default();
+    }
+    let flow = match &opened {
+        // a phone shows the list first
+        Opened::Repository { .. } if ws.phone && ws.ci_ui.flow.is_none() => None,
+        Opened::Repository { files, .. } => first_flow(&ws.ci_ui, files),
+        Opened::File(row) => Some(row.path.clone()),
+        Opened::Not(_) => None,
+    };
+    ws.ci_ui.shown = match opened {
+        Opened::Repository { root, files } => Shown::Repository { root, files },
+        Opened::File(row) => Shown::File(row),
+        Opened::Not(why) => Shown::Not(path, why),
+    };
+    let job = ws.ci_ui.flow.take().and_then(|flow| flow.job);
+    let jobs = flow.map(|path| open_flow(ws, path)).map(|job| WsJob::Ci(Box::new(job))).into_iter().collect();
+    if let Some(flow) = &mut ws.ci_ui.flow {
+        flow.job = job;
+    }
+    Next { jobs, ..Next::default() }
+}
+
+fn take_judged(ui: &mut CiUi, path: &Path, judged: Judged) {
+    // another workflow was opened while this one was looked at
+    let Some(flow) = ui.flow.as_mut().filter(|flow| flow.path == path) else { return };
+    flow.check = match judged.jobs {
+        Jobs::Placed(places) => Check::Placed(places),
+        Jobs::Broken => Check::Broken,
+        Jobs::Failed(why) => Check::Failed(why),
+    };
+    match &mut ui.shown {
+        Shown::Repository { files, .. } => files.iter_mut().filter(|file| file.path == path).for_each(|file| *file = judged.row.clone()),
+        Shown::File(row) if row.path == path => *row = judged.row,
+        Shown::File(_) | Shown::Nothing | Shown::Opening(_) | Shown::Not(..) => {}
+    }
+}
+
+/// Puts an answer into the state.
+pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    match answer {
+        Answer::Last(paths) => {
+            // what was opened meanwhile brought a newer list
+            if ws.ci_ui.last == Last::Asked {
+                ws.ci_ui.last = Last::Known(paths);
+            }
+            Next::default()
+        }
+        Answer::Opened { path, opened, last, kept } => {
+            ws.ci_ui.last = Last::Known(last);
+            match kept {
+                Kept::Yes => {}
+                Kept::No(why) => ws.notice = Some(Words::new("azworkspace-ci-list-not-kept").arg("why", why)),
+            }
+            take_opened(ws, path, opened)
+        }
+        Answer::Judged { path, judged } => {
+            take_judged(&mut ws.ci_ui, &path, judged);
+            Next::default()
+        }
+    }
+}
+
+/// The answer of either dialog.
+pub(crate) extern "C" fn on_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
+    match picked {
+        Some(path) => crate::ws_actions::run(&mut data, &mut info, Act::Ci(CiAct::Open(PathBuf::from(path.inner.as_str())))),
+        None => Update::DoNothing,
+    }
+}
+
+/// What the tab opens of files that were dropped on the window: the first folder or workflow file.
+pub(crate) fn dropped<'a>(files: impl IntoIterator<Item = &'a str>) -> Option<CiAct> {
+    files.into_iter().map(Path::new).find(|path| workflows_view::is_yml(path) || path.is_dir()).map(|path| CiAct::Open(path.to_path_buf()))
+}
+
+/// What the state op shows of this tab.
+pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
+    let ui = &ws.ci_ui;
+    let shown = match &ui.shown {
+        Shown::Nothing => "nothing",
+        Shown::Opening(_) => "opening",
+        Shown::Repository { .. } => "repository",
+        Shown::File(_) => "file",
+        Shown::Not(..) => "not",
+    };
+    let check = ui.flow.as_ref().map(|flow| match flow.check {
+        Check::Going => "going",
+        Check::Placed(_) => "placed",
+        Check::Broken => "broken",
+        Check::Failed(_) => "failed",
+    });
+    state["ci"] = serde_json::json!({ "shown": shown, "check": check });
+}
+
+#[cfg(test)]
+#[path = "ws_ci_test.rs"]
+mod ws_ci_test;

@@ -69,6 +69,7 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
         | WsJob::LookInstall { .. }
         | WsJob::Login(_)
         | WsJob::Runs(_)
+        | WsJob::Ci(_)
         | WsJob::Times(_) => false,
         // A key that is made has to come to its place.
         WsJob::Site(job) => job.is_change(),

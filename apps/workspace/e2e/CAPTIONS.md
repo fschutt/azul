@@ -253,6 +253,25 @@ The Runs tab of the Runners section on a desktop window (1280 x 800, flora): the
 2. A run that goes, with Stop
 3. The run was stopped
 
+## workspace_desktop_ci_jobs
+
+The CI jobs tab of the Runners section on a desktop window (1280 x 800, flora): a repository with its workflows, the jobs of the open one with the place where each runs, the steps of a job, one file, a folder without workflows, and what was opened last.
+
+1. CI jobs: a repository with three workflows, one cannot be read; the open one has a job in every kind of place
+2. The steps of a job
+3. The same in dark
+4. One workflow file
+5. A folder without workflows
+6. What was opened last
+7. The repository that the program was started in
+
+## workspace_phone_ci_jobs
+
+The CI jobs tab on a phone (412 x 915, flora): the workflows of a repository, then the jobs of the one that was picked, with a way back.
+
+1. CI jobs on a phone: the workflows
+2. The open workflow with a way back
+
 ## workspace_desktop_secrets
 
 The Secrets tab of the Runners section on a desktop window (1280 x 800, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.

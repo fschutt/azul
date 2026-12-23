@@ -5,6 +5,8 @@
 //! The text of a secret the scenes type is a name, and the one that is refused is made up: no real
 //! token is in a scene.
 
+use std::path::PathBuf;
+
 use azworkspace_core::{
     admin_model::Workspace,
     groups::day_of,
@@ -16,18 +18,24 @@ use crate::{
     ws_actions::Act,
     ws_e2e::{press, reset, scratch},
     ws_publish::PublishAct,
-    ws_nav::Section,
+    ws_ci::CiAct,
+    ws_nav::{Section, View},
     ws_runners::{RunnerSheet, RunnersAct},
     ws_times::TimesAct,
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 24] = [
+const SCENES: [&str; 29] = [
     "runners",
     "runners-empty",
     "runners-limited",
     "runner-detail",
     "runs",
+    "ci-jobs",
+    "ci-jobs-file",
+    "ci-jobs-none",
+    "ci-jobs-last",
+    "ci-jobs-here",
     "secrets",
     "agents",
     "compute",
@@ -100,6 +108,90 @@ fn times(ws: &mut Ws, act: TimesAct) {
     ws.running = 0;
 }
 
+/// The place of the CI jobs tab.
+fn ci_tab() -> usize {
+    Section::Runners.views().iter().position(|view| *view == View::CiJobs).unwrap_or(0)
+}
+
+/// A small repository in the folder of the scene, with the CI jobs tab open: a workflow whose jobs run in every kind of place, one that starts by
+/// the clock, and one that cannot be read.
+fn ci_repository(ws: &mut Ws) -> Result<PathBuf, String> {
+    start(ws, ci_tab());
+    // a folder of its own: the list of a scene before has nothing to do with this one
+    ws.dir = scratch().join(format!("ci-{}", std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_nanos())));
+    let root = ws.dir.join("web-shop");
+    let folder = root.join(".github/workflows");
+    let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).map_err(|error| error.to_string());
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    write("ci.yml", CI)?;
+    write("nightly.yml", NIGHTLY)?;
+    write("release.yml", BROKEN)?;
+    Ok(root)
+}
+
+const CI: &str = "name: Build and test
+on: [push, pull_request]
+jobs:
+  notes:
+    name: Publish the notes
+    needs: [test, app]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload the notes
+        run: gh release create v1 notes.md
+  test:
+    name: Test the shop
+    needs: lint
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        part: [cart, search, orders]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look at the prices
+        run: grep -c EUR prices.txt
+      - name: Sort the orders
+        run: sort orders.txt
+  lint:
+    name: Check the texts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look for open ends
+        run: grep -r TODO texts
+  app:
+    name: Mac app
+    needs: lint
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the app
+        run: xcodebuild -scheme Shop
+";
+const NIGHTLY: &str = "name: Nightly report
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+jobs:
+  report:
+    name: Count the orders
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Count
+        run: wc -l orders.txt
+";
+const BROKEN: &str = "name: Release
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: \"make
+";
+
 /// Puts the window into the scene `name`.
 pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
     match name {
@@ -133,6 +225,31 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "runs" => {
             start(ws, 1);
             crate::ws_runs::look_now(ws);
+        }
+        "ci-jobs" => {
+            let repository = ci_repository(ws)?;
+            press(ws, Act::Ci(CiAct::Open(repository)));
+        }
+        "ci-jobs-file" => {
+            let file = ci_repository(ws)?.join(".github/workflows/nightly.yml");
+            press(ws, Act::Ci(CiAct::Open(file)));
+        }
+        "ci-jobs-none" => {
+            let empty = ci_repository(ws)?.join("docs");
+            std::fs::create_dir_all(&empty).map_err(|error| error.to_string())?;
+            press(ws, Act::Ci(CiAct::Open(empty)));
+        }
+        "ci-jobs-last" => {
+            let repository = ci_repository(ws)?;
+            press(ws, Act::Ci(CiAct::Open(repository.clone())));
+            press(ws, Act::Ci(CiAct::Open(repository.join(".github/workflows/nightly.yml"))));
+            press(ws, Act::Ci(CiAct::Close));
+        }
+        "ci-jobs-here" => {
+            // the repository that the program was started in, with whatever workflows it has
+            start(ws, ci_tab());
+            let here = std::env::current_dir().map_err(|error| error.to_string())?;
+            press(ws, Act::Ci(CiAct::Open(here)));
         }
         "secrets" => start(ws, 2),
         "agents" => start(ws, 3),

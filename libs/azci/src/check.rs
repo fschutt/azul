@@ -186,7 +186,7 @@ pub struct StepWasm {
 const LONGEST_LABEL: usize = 60;
 
 /// The name of a step, else the first line of its script, else the action it uses.
-fn step_label(step: &Step) -> String {
+pub(crate) fn step_label(step: &Step) -> String {
     let text = if !step.name.is_empty() {
         step.name.clone()
     } else {
@@ -1428,8 +1428,12 @@ pub fn check_here(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path
 
 /// [`check_here`] for a machine whose jobs reach something: a command that goes there is no reason to leave the job out.
 pub fn check_reaching(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, reach: Reach) -> Report {
-    let source = crate::action_fetch::GitHub::public();
-    let shelf = crate::job::Store::default_root().ok().map(|store| action_check::shelf(crate::action_js::shelf_root(&store), &source));
+    check_from(&crate::action_fetch::GitHub::public(), workflow, catalogue, root, reach)
+}
+
+/// [`check_reaching`], with the place that the actions come from which this machine does not keep.
+pub fn check_from(source: &dyn crate::action_fetch::Source, workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, reach: Reach) -> Report {
+    let shelf = crate::job::Store::default_root().ok().map(|store| action_check::shelf(crate::action_js::shelf_root(&store), source));
     check_all(workflow, catalogue, root, shelf.as_ref().map(|shelf| shelf as &dyn Actions), reach)
 }
 
@@ -2016,10 +2020,12 @@ pub fn require_tool_list(catalogue: &Catalogue) -> Result<(), String> {
 }
 
 pub fn repo_root() -> Option<std::path::PathBuf> {
-    let here = std::env::current_dir().ok()?;
-    here.ancestors()
-        .find(|folder| crate::workflow::FOLDERS.iter().any(|place| folder.join(place).is_dir()))
-        .map(Path::to_path_buf)
+    root_above(&std::env::current_dir().ok()?)
+}
+
+/// The folder with the workflows that `folder` is in: itself, or one above it.
+pub fn root_above(folder: &Path) -> Option<std::path::PathBuf> {
+    folder.ancestors().find(|folder| crate::workflow::FOLDERS.iter().any(|place| folder.join(place).is_dir())).map(Path::to_path_buf)
 }
 
 /// The folder of the downloaded package indexes, next to the tool cache.

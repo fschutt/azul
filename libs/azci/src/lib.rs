@@ -237,6 +237,7 @@ pub mod update_record;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
+pub mod workflows_view;
 mod yaml_read;
 
 use std::{

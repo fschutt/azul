@@ -1910,6 +1910,7 @@ azworkspace-view-secrets = Geheimnisse
 azworkspace-view-agents = Agenten
 azworkspace-view-compute = Rechnen
 azworkspace-view-times = Zeit
+azworkspace-view-ci-jobs = CI-Jobs
 azworkspace-server-role = Wofür ist er da?
 azworkspace-runners-add = Runner hinzufügen
 azworkspace-runners-empty = Noch kein Runner
@@ -4977,3 +4978,59 @@ azworkspace-runs-empty = Noch keine Läufe
 azworkspace-runs-log-empty = Keine Ausgabe
 azworkspace-runs-failed = Die Läufe können nicht gelesen werden: { $why }
 azworkspace-runs-stop-failed = Der Lauf wurde nicht gestoppt: { $why }
+
+## CI-Jobs (ws_ci.rs)
+
+azworkspace-ci-open-repository-button = Repository öffnen
+azworkspace-ci-open-file-button = Datei öffnen
+azworkspace-ci-again-button = Neu lesen
+azworkspace-ci-close-button = Schließen
+azworkspace-ci-back-button = Alle Workflows
+azworkspace-ci-last-heading = Zuletzt geöffnet
+azworkspace-ci-list-not-kept = Die Liste der zuletzt geöffneten Orte wurde nicht gespeichert: { $why }
+azworkspace-ci-reading-label = Workflows werden gelesen …
+azworkspace-ci-gone-label = Nicht mehr vorhanden
+azworkspace-ci-no-access-label = Keine Leseberechtigung
+azworkspace-ci-none-label = Keine Workflows in diesem Ordner
+azworkspace-ci-other-file-label = Keine Workflow-Datei
+azworkspace-ci-open-failed = Kann nicht geöffnet werden: { $why }
+azworkspace-ci-broken-label = Kann nicht gelesen werden: { $why }
+azworkspace-ci-job-count = { $count ->
+    [one] 1 Job
+   *[other] { $count } Jobs
+}
+azworkspace-ci-step-count = { $count ->
+    [one] 1 Schritt
+   *[other] { $count } Schritte
+}
+# What starts a workflow: a row lists them, separated by commas
+azworkspace-ci-start-push-label = Push
+azworkspace-ci-start-pull-request-label = Pull Request
+azworkspace-ci-start-schedule-label = Zeitplan
+azworkspace-ci-start-by-hand-label = Von Hand
+azworkspace-ci-start-called-label = Anderer Workflow
+azworkspace-ci-checking-label = Jobs werden geprüft …
+azworkspace-ci-check-failed = Die Jobs konnten nicht geprüft werden: { $why }
+# $jobs: the names of the jobs that this one waits for
+azworkspace-ci-after-label = Nach { $jobs }
+# Where a job runs. $why: one of the azworkspace-ci-why texts
+azworkspace-ci-here-label = Läuft hier
+azworkspace-ci-own-machine-label = Auf eigenem Rechner: { $why }
+azworkspace-ci-nowhere-label = Kann nicht laufen: { $why }
+azworkspace-ci-left-condition-label = Ausgelassen: Bedingung nicht erfüllt
+azworkspace-ci-left-publishes-label = Ausgelassen: veröffentlicht etwas
+azworkspace-ci-system-unknown-label = ein System, das erst im Lauf feststeht
+azworkspace-ci-why-needs = braucht { $name }
+azworkspace-ci-why-no-tool = kein Werkzeug für { $name }
+azworkspace-ci-why-made-up = ein Programm steht erst im Lauf fest
+azworkspace-ci-why-line-break = { $name } bekommt ein mehrzeiliges Argument
+azworkspace-ci-why-container = braucht einen Container
+azworkspace-ci-why-services = braucht Service-Container
+azworkspace-ci-why-not-read = { $name } wurde nicht gelesen
+azworkspace-ci-why-packages = braucht die Pakete { $names }
+azworkspace-ci-why-secret = braucht das Secret { $name }
+azworkspace-ci-why-context = braucht { $name } von GitHub
+azworkspace-ci-why-network = { $name } braucht das Netz
+azworkspace-ci-why-closed = { $name } greift auf { $hosts } zu
+azworkspace-ci-why-artifact = braucht das Artefakt { $name }
+azworkspace-ci-why-output = braucht { $name } aus einem anderen Job

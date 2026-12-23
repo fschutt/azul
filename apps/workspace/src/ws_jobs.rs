@@ -139,6 +139,8 @@ pub(crate) enum WsJob {
     Secrets(Box<crate::ws_secrets::Job>),
     /// A look at the runs of AzCI on this computer, after a stop when one was asked for.
     Runs(Box<crate::ws_runs::Job>),
+    /// The CI jobs tab: reads the list, opens a repository or a file, or looks where the jobs of a workflow run.
+    Ci(Box<crate::ws_ci::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
     /// The install of a program (azproxy, azci) on a server: four counted steps.
@@ -224,6 +226,7 @@ impl WsJob {
             WsJob::Buy(_) => "buy",
             WsJob::Secrets(_) => "secrets",
             WsJob::Runs(_) => "runs",
+            WsJob::Ci(_) => "ci",
             WsJob::Programs(_) => "programs",
             WsJob::Pages(_) => "pages",
             WsJob::Mesh(_) => "mesh",
@@ -320,6 +323,7 @@ pub(crate) enum WsResult {
     Secrets(Box<crate::ws_secrets::Answer>),
     /// What a look at the runs found.
     Runs(Box<crate::ws_runs::Answer>),
+    Ci(Box<crate::ws_ci::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
     /// A step of an install began, or the install ended.
@@ -767,6 +771,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Move(job) => WsResult::Move(Box::new(crate::ws_move_dns::run(*job, limits))),
         WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
         WsJob::Runs(job) => WsResult::Runs(Box::new(crate::ws_runs::run(*job))),
+        WsJob::Ci(job) => WsResult::Ci(Box::new(crate::ws_ci::run(*job))),
         WsJob::Secrets(job) => WsResult::Secrets(Box::new(crate::ws_secrets::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
@@ -1090,6 +1095,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
         WsResult::Secrets(answer) => crate::ws_secrets::apply(ws, *answer),
         WsResult::Runs(answer) => crate::ws_runs::apply(ws, *answer),
+        WsResult::Ci(answer) => crate::ws_ci::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
         WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
