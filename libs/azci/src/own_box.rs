@@ -128,8 +128,9 @@ pub struct Outside<'a> {
     /// The folder below them where its steps begin.
     pub below: &'a Path,
     pub temporary: &'a Path,
-    /// The files are the checkout of a person: its repository is there to be read only. What a job wrote there, the next git of the person obeys.
-    pub persons: bool,
+    /// The files are the checkout of a person, and this is the folder of the repository that it belongs to: it is there to be read only. What a job wrote
+    /// there, the next git of the person obeys.
+    pub persons: Option<&'a Path>,
     pub limits: Limits,
     /// Whether the job was cancelled, asked while it waits for room.
     pub stop: &'a dyn Fn() -> bool,
@@ -246,12 +247,12 @@ impl Raised {
         let number = self.steps.get();
         self.steps.set(number + 1);
         let (file, told) = (self.own.join(format!("step-{number}.json")), self.own.join(format!("step-{number}.end")));
-        // a file that is not there is an error of the step: this says why
-        if let Err(why) = serde_json::to_string(&Request::Step(step)).map_err(std::io::Error::from).and_then(|text| private::write(&file, text)) {
-            eprintln!("AzCI: {}: {why}", file.display());
-        }
+        // the folder of a layer has one name for ever: an answer that an ended azci left there is not the one of this step
+        let asked = crate::own_lane::remove_tree(&told).and_then(|()| serde_json::to_string(&Request::Step(step)).map_err(|e| e.to_string())).and_then(|text| private::write(&file, text).map_err(|e| fsio::io_error(&file, &e)));
         let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azci")));
         command.arg(own_jail::STEP).arg(&self.socket).arg(file).arg(&told).stdin(Stdio::null());
+        // a step that cannot be asked for has no answer, whatever lies there. This says why
+        let told = asked.map_or_else(|why| { eprintln!("AzCI: {why}"); PathBuf::new() }, |()| told);
         Step { command, told }
     }
 
@@ -793,11 +794,14 @@ impl Sealed {
             (cargo.join("git"), format!("{HOME}/.cargo/git"), if outside.keeps { "rw" } else { "O" }),
         ];
         // a place reads the objects of the clone, and a worktree the repository it belongs to: by their full paths, and never written
-        mounts.extend(repository_of(outside.files).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
-        if outside.persons {
+        let own_repository = outside.files.join(".git");
+        mounts.extend(repository_of(outside.files, outside.persons.unwrap_or(&own_repository)).into_iter().map(|path| (path.clone(), path.display().to_string(), "ro")));
+        if let Some(repository) = outside.persons {
             let submodules = crate::own_lane::submodules(outside.files);
-            // a folder that something is mounted on cannot be renamed: without this a job puts a repository of its own in the place of a submodule
-            let above: BTreeSet<PathBuf> = submodules.iter().flat_map(|(path, _)| path.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
+            let worktrees = crate::own_lane::worktrees(repository, outside.files);
+            // a folder that something is mounted on cannot be renamed: without this a job puts a repository of its own in the place of a submodule, or of
+            // another worktree
+            let above: BTreeSet<PathBuf> = submodules.iter().map(|(path, _)| path).chain(&worktrees).flat_map(|path| path.ancestors().filter(|at| !at.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
             for at in above {
                 // one that was never fetched is an empty folder, and stays one
                 let (folder, absent) = (outside.files.join(&at), submodules.contains(&(at.clone(), false)));
@@ -807,13 +811,14 @@ impl Sealed {
                 fs::create_dir_all(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
                 mounts.push((folder, format!("{checkout}/{}", at.display()), if absent { "ro" } else { "rw" }));
             }
-            mounts.push((outside.files.join(".git"), format!("{checkout}/.git"), "ro"));
+            mounts.push((own_repository, format!("{checkout}/.git"), "ro"));
+            mounts.extend(worktrees.iter().map(|at| (outside.files.join(at).join(".git"), format!("{checkout}/{}/.git", at.display()), "ro")));
             // the settings of the repository can hold a login: the box gets some that say how it is stored and nothing else
             for (number, at) in std::iter::once(PathBuf::new()).chain(submodules.into_iter().filter(|(_, there)| *there).map(|(path, _)| path)).enumerate() {
                 let files = outside.files.join(&at);
                 let config = own.join(format!("{number}.gitconfig"));
                 private::write(&config, crate::own_lane::plain_settings(&files)).map_err(|e| fsio::io_error(&config, &e))?;
-                let common = crate::own_lane::common_folder(&files).ok_or_else(|| format!("{}: its repository is not known", files.display()))?;
+                let common = if number == 0 { Some(repository.to_path_buf()) } else { crate::own_lane::common_folder(&files) }.ok_or_else(|| format!("{}: its repository is not known", files.display()))?;
                 let inside = common.strip_prefix(outside.files).map_or_else(|_| common.display().to_string(), |below| format!("{checkout}/{}", below.display()));
                 if number > 0 {
                     mounts.push((files.join(".git"), format!("{checkout}/{}/.git", at.display()), "ro"));
@@ -829,7 +834,7 @@ impl Sealed {
         mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
         let limits = outside.limits;
         // the folder of a person was looked at without a link in its path: one that is there now has come since, and opening it fails
-        let files = if outside.persons { outside.files.to_path_buf() } else { canonical(outside.files)? };
+        let files = if outside.persons.is_some() { outside.files.to_path_buf() } else { canonical(outside.files)? };
         let mounts = mounts.into_iter().map(|(from, to, how)| {
             let how = match how { "rw" => How::Write, "ro" => How::Read, _ => How::Over };
             // below the checkout an earlier job can have left links: that part of the path is not followed here
@@ -931,12 +936,12 @@ impl Drop for Sealed {
 }
 
 /// What git needs besides the files of the job: the objects that a place takes from the clone, or the repository of a linked worktree.
-fn repository_of(files: &Path) -> Vec<PathBuf> {
-    let Some(common) = crate::own_lane::common_folder(files) else { return Vec::new() };
+/// `common`: the folder of the repository, as it was found when the checkout was let in.
+fn repository_of(files: &Path, common: &Path) -> Vec<PathBuf> {
     let list = fsio::read_text_capped(&common.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
     // a folder of objects and no other: the list is a file, and what it names is there to be read in the box
     let objects = list.lines().map(PathBuf::from).filter(|path| path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file());
-    let beside = (!files.join(".git").is_dir()).then(|| common.clone());
+    let beside = (!files.join(".git").is_dir()).then(|| common.to_path_buf());
     beside.into_iter().chain(objects).filter(|path| path.is_absolute() && path.is_dir()).collect()
 }
 

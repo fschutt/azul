@@ -36,6 +36,8 @@ pub struct Limits {
 static NAMES: [&str; 8] = ["cpus", "memory", "disk", "files", "processes", "open", "log", "minutes"];
 /// What stays free beside the most that a box may take, and below which a running one ends, in MB.
 pub const FLOOR_MB: u64 = 5 * 1024;
+/// The hundredths of the files that a disk can have which are free before a box starts.
+pub const FILES_FREE: u64 = 10;
 /// The slice that all boxes stand in.
 pub const SLICE: &str = "azci.slice";
 
@@ -198,7 +200,7 @@ pub fn disk_has_room(folder: &Path, limits: Limits, own: &Path) -> Result<(), No
             return Err(NoBox::Disk { free: megabytes, needs: more + FLOOR_MB });
         }
     }
-    if files < 10 {
+    if files < FILES_FREE {
         return Err(NoBox::FewFiles { percent: files });
     }
     Ok(())
@@ -219,7 +221,8 @@ pub fn taken(folders: &[PathBuf], most: u64) -> Result<(u64, u64), String> {
             files += 1;
             match entry.metadata() {
                 Ok(meta) if meta.is_dir() => todo.push(entry.path()),
-                Ok(meta) => bytes += on_disk(&meta),
+                // a file with two names counts for each of them in part
+                Ok(meta) => bytes += on_disk(&meta) / names(&meta),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(crate::fsio::io_error(&entry.path(), &e)),
             }
@@ -312,16 +315,27 @@ fn is_over(own: u64, shared: u64, writers: u64, most: u64) -> Option<u64> {
     (own > most || together).then_some(own.saturating_add(shared))
 }
 
+/// The bytes that a file takes on the disk: one with holes is longer than that.
 #[cfg(unix)]
-fn on_disk(meta: &fs::Metadata) -> u64 {
+pub fn on_disk(meta: &fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
-    // a file with two names counts once for each of them in part
-    meta.blocks() * 512 / meta.nlink().max(1)
+    meta.blocks().saturating_mul(512)
 }
 
 #[cfg(not(unix))]
-fn on_disk(meta: &fs::Metadata) -> u64 {
+pub fn on_disk(meta: &fs::Metadata) -> u64 {
     meta.len()
+}
+
+/// How many names a file has.
+#[cfg(unix)]
+fn names(meta: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::nlink(meta).max(1)
+}
+
+#[cfg(not(unix))]
+fn names(_meta: &fs::Metadata) -> u64 {
+    1
 }
 
 /// Looks while a box runs whether it is over its limits of disk, files and log.

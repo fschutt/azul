@@ -182,7 +182,18 @@ git -C .. worktree add -q --detach "$W/away"
 refused() { if "$AZCI" run --native --attach -- 'touch reached' > "$W/command.txt" 2>&1; then says no "$1"; else says "$(grep -q 'nothing runs natively from it' "$W/command.txt" && [ ! -e "$W/away/reached" ] && [ ! -e reached ] && echo yes)" "$1"; fi; }
 git config core.worktree "$W/away"; refused "a repository whose files are said to lie elsewhere runs nothing"
 git config --unset core.worktree; echo "$W/repo/.git" > .git/commondir; refused "a folder that says it is a part of the outer repository runs nothing"
+# git starts the filters of a repository when it looks at changed files: azci refuses this one before it looks
+rm .git/commondir; mkdir -p .github/workflows; cp ../.github/workflows/*.yml .github/workflows/; git add -A
+git -c user.name=a -c user.email=a@localhost commit -q -m x; git config filter.trap.clean "touch $W/filtered; cat"; echo '* filter=trap' > .gitattributes
+for file in .github/workflows/*.yml; do echo "# changed" >> "$file"; done
+if "$AZCI" run ci:push --native > "$W/command.txt" 2>&1; then says no "no filter of it starts"; else says "$(grep -q 'could have made it' "$W/command.txt" && [ ! -e "$W/filtered" ] && echo yes)" "no filter of it starts"; fi
+git status > /dev/null; says "$([ -e "$W/filtered" ] && echo yes)" "git itself starts that filter"
 cd ..; git worktree remove --force "$W/away"; rm -rf "$W/repo/made"
+# a worktree of the person inside of the checkout: its .git is a file, and a job that writes it says which repository the next command gets
+git worktree add -q --detach "$W/repo/below/tree"
+one "the .git of a worktree in the checkout stays" 0 '! echo "gitdir: /x" > below/tree/.git && ! mv below/tree below/tree2 && ! mv below below2 && echo x > below/tree/written'
+cd below/tree; one "a command in that worktree" 0 '[ -s written ] && git status --short | grep -q written && git log -1 > /dev/null'
+cd ../..; git worktree remove --force "$W/repo/below/tree"
 # a submodule that was never fetched: a repository that the job puts there is one that the next git status looks into
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),third/never"; mkdir -p third/never
 one "a repository in the folder of a submodule" 0 '! mkdir third/never/.git 2>/dev/null && ! mv third third2 2>/dev/null'

@@ -75,7 +75,7 @@ A job that needs more than a small box has a line in `azci.json`. It counts when
 ## Limits
 
 - Boxes are made on Linux for x86-64, with a kernel from 5.12 on and cgroups of version 2.
-- `azci run --native -- COMMAND` works in your checkout itself. A repository inside of it that is no submodule and no worktree of it runs nothing natively, and azci names each one that a command made or changed.
+- `azci run --native -- COMMAND` works in your checkout itself. A repository inside of it that is no submodule and no worktree of it runs nothing natively, and azci names each one that a command made or changed. A checkout that holds azci's own folder runs nothing natively.
 - The profile of AppArmor counts for the path of azci: keep that folder writable for yourself only.
 - A box has one user. A program that changes the owner of a file hears yes, and the file stays as it is.
 - Pull requests from other repositories run in WASM.

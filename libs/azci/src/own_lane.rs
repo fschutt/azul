@@ -78,6 +78,8 @@ pub struct Admitted {
     pub top: PathBuf,
     /// The way from there to the folder where the person stands.
     pub below: PathBuf,
+    /// The folder of the repository that the checkout belongs to.
+    pub common: PathBuf,
 }
 
 /// The checkout that `folder` is in when the person at this machine put its repository on the list, else the line to type.
@@ -91,22 +93,37 @@ pub fn admitted_from(root: &Path, folder: &Path, remote: &str) -> Result<Admitte
         return Err(Refused::Root);
     }
     let (top, below) = checkout_with(folder)?;
-    let repo = git_line(&top, &["remote", "get-url", "--", remote])
-        .ok()
-        .and_then(|url| crate::github::repository(&url))
-        .ok_or_else(|| Refused::NoRepository { remote: remote.to_string() })?
-        .to_ascii_lowercase();
     let (list, why) = native_linux::read(root);
-    if list.repos.contains(&repo) {
-        return not_of_a_job(root, &list.repos, &top).map(|()| Admitted { repo, top, below });
-    }
-    Err(Refused::NotListed { repo, note: why })
+    let listed = |at: &Path| -> Result<String, Refused> {
+        let url = git_line(at, &["remote", "get-url", "--", remote]).ok();
+        let repo = url.and_then(|url| crate::github::repository(&url)).ok_or_else(|| Refused::NoRepository { remote: remote.to_string() })?.to_ascii_lowercase();
+        if list.repos.contains(&repo) { Ok(repo) } else { Err(Refused::NotListed { repo, note: why.clone() }) }
+    };
+    let repo = listed(&top)?;
+    let (repo, common) = match not_of_a_job(root, &list.repos, &top)? {
+        Stands::Alone => (repo, common_folder(&top)),
+        Stands::WorktreeOf(outer) => (listed(&outer)?, common_folder(&outer)),
+    };
+    let common = common.and_then(|common| fs::canonicalize(common).ok()).ok_or_else(|| Refused::NoCheckout(format!("{}: its repository is not known", top.display())))?;
+    Ok(Admitted { repo, top, below, common })
+}
+
+/// Whose word counts for a checkout.
+enum Stands {
+    /// Its own.
+    Alone,
+    /// The one of the checkout that it lies in: a job that runs there can write its `.git`, which is a file.
+    WorktreeOf(PathBuf),
 }
 
 /// A repository inside of a checkout where native jobs run can be the work of a job: its address, its settings and its list of objects are then the
 /// words of that job. Only what the outer repository knows runs from there: a submodule of it and a worktree of it. In the folders of azci where jobs write
 /// everything is the work of a job.
-fn not_of_a_job(root: &Path, repos: &[String], top: &Path) -> Result<(), Refused> {
+fn not_of_a_job(root: &Path, repos: &[String], top: &Path) -> Result<Stands, Refused> {
+    if let Some(store) = fs::canonicalize(root).ok().filter(|store| store.starts_with(top)) {
+        return Err(Refused::HoldsStore { top: top.to_path_buf(), store });
+    }
+    let mut stands = Stands::Alone;
     let by_a_job = |inside: &Path| Err(Refused::OfAJob { made: top.to_path_buf(), inside: inside.to_path_buf() });
     if let Some(folder) = [PLACES, own_box::FOLDER, "jobs"].iter().filter_map(|name| fs::canonicalize(root.join(name)).ok()).find(|folder| top.starts_with(folder)) {
         return by_a_job(&folder);
@@ -116,12 +133,13 @@ fn not_of_a_job(root: &Path, repos: &[String], top: &Path) -> Result<(), Refused
         if !named.is_some_and(|name| repos.contains(&name.to_ascii_lowercase())) {
             continue;
         }
-        let known = is_worktree(top, above) || top.strip_prefix(above).is_ok_and(|below| submodules(above).iter().any(|(path, there)| *there && path == below));
-        if !known {
+        if is_worktree(top, above) {
+            stands = Stands::WorktreeOf(above.to_path_buf());
+        } else if !top.strip_prefix(above).is_ok_and(|below| submodules(above).iter().any(|(path, there)| *there && path == below)) {
             return by_a_job(above);
         }
     }
-    Ok(())
+    Ok(stands)
 }
 
 /// Whether the repository at `of` made the checkout `top` with `git worktree`: the folder that its `.git` file names is one of the list that this repository
@@ -290,6 +308,17 @@ pub fn submodules(files: &Path) -> Vec<(PathBuf, bool)> {
     found
 }
 
+/// The worktrees of the repository at `common` that lie below the checkout `top`, by their way from there. The list is the one that this repository
+/// keeps, and what it names counts when it is there.
+pub fn worktrees(common: &Path, top: &Path) -> Vec<PathBuf> {
+    let lists = fs::read_dir(common.join("worktrees")).into_iter().flatten().flatten().map(|entry| entry.path().join("gitdir"));
+    let named = lists.filter_map(|list| crate::fsio::read_text_capped(&list, MOST_CONTROL_BYTES).ok()).map(|text| PathBuf::from(text.trim_end_matches('\n')));
+    let there = named.filter(|own| fs::symlink_metadata(own).is_ok_and(|meta| meta.is_file())).filter_map(|own| fs::canonicalize(own.parent()?).ok());
+    let mut found: Vec<PathBuf> = there.filter_map(|at| at.strip_prefix(top).ok().filter(|below| !below.as_os_str().is_empty()).map(Path::to_path_buf)).collect();
+    found.sort();
+    found
+}
+
 /// The folder of the repository that a worktree belongs to.
 pub fn common_folder(files: &Path) -> Option<PathBuf> {
     git_line(files, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok().map(PathBuf::from)
@@ -301,17 +330,24 @@ pub(crate) fn git_command(dir: &Path) -> Command {
     OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
     // the settings of the person name hooks and filters of theirs: none of them starts over the files of a job. A repository that says that a part of its
     // history lies elsewhere is not asked for it: the settings name the program that does
-    command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_NO_LAZY_FETCH", "1");
-    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"]);
-    command.arg("-C").arg(dir);
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    starts_little(&mut command, dir);
     command
 }
 
-/// git in `dir` with the settings of the person, for a look at the files. The one setting by which such a look starts a program does not count.
+/// git in `dir` with the settings of the person, for a look at the files. No hook starts, no watcher of files and nothing that fetches. A filter that the
+/// settings of the repository name does start where git compares a file with its commit (`git diff`, `git status`).
 pub(crate) fn git_that_looks(dir: &Path) -> Command {
     let mut command = Command::new("git");
-    command.args(["-c", "core.fsmonitor=false", "-c", "protocol.allow=never"]).arg("-C").arg(dir);
+    starts_little(&mut command, dir);
     command
+}
+
+/// What both have. The two about fetching are variables: a setting of the repository wins over one of the command line that is less exact
+/// (`protocol.file.allow` over `protocol.allow`), and over a variable none does. An old git knows the second one only.
+fn starts_little(command: &mut Command, dir: &Path) {
+    command.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
+    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]).arg("-C").arg(dir);
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -405,7 +441,7 @@ impl Place {
             remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
         }
         let _ = private::write(&used_file(&dir), "");
-        for line in make_room(&root.join(PLACES), &dir, Room::here(root).places, short_of(system::disk_kb(root))) {
+        for line in make_room(&root.join(PLACES), &dir, Room::here(root).places, Short::of(system::disk_kb(root), system::inodes(root))) {
             say(&line);
         }
         Ok(Place { dir, _held: held })
@@ -580,21 +616,41 @@ fn remove_closed(path: &Path) -> std::io::Result<()> {
     fs::remove_dir_all(path)
 }
 
-/// What a repository tells git to start or to read stands in these files of it. For each: which file it is and when it was written last, as the kernel says.
-type Settings = Vec<Option<(u64, i64, i64)>>;
+/// What a repository tells git to start or to read stands in some files of it. For each that is there: which one it is and when it was changed last, as the
+/// kernel says.
+type Settings = BTreeMap<PathBuf, (u64, i64, i64)>;
+
+/// The settings and the hooks of a repository, and those of its submodules, which lie in `modules/NAME`; a name can have a slash.
+fn settings_of(repository: &Path) -> Settings {
+    let below = |at: &Path| fs::read_dir(at).into_iter().flatten().flatten().collect::<Vec<_>>();
+    let (mut found, mut todo) = (Settings::new(), vec![repository.to_path_buf()]);
+    // the `.git` of a worktree is a file that names a folder
+    found.extend(changed_at(repository).filter(|_| repository.is_file()).map(|when| (repository.to_path_buf(), when)));
+    while let Some(at) = todo.pop() {
+        let hooks = at.join("hooks");
+        let files = ["config", "config.worktree", "commondir"].map(|name| at.join(name)).into_iter().chain(below(&hooks).into_iter().map(|entry| entry.path())).chain([hooks]);
+        found.extend(files.filter_map(|path| changed_at(&path).map(|when| (path, when))));
+        if at == repository {
+            todo.push(at.join("modules"));
+        } else {
+            todo.extend(below(&at).iter().filter(|entry| !["objects", "refs", "logs", "info", "hooks"].iter().any(|name| entry.file_name() == *name) && entry.file_type().is_ok_and(|kind| kind.is_dir())).map(fs::DirEntry::path));
+        }
+    }
+    found
+}
 
 /// The repositories below a checkout that git does not know as its submodules, by the folder that each is in, also those without files (`git init
-/// --bare`): git takes a folder with these names for one. Links are not followed.
+/// --bare`) and those that say where the rest of them lies: git takes a folder with these names for one. Links are not followed.
 fn strangers(top: &Path) -> BTreeMap<PathBuf, Settings> {
     let (known, mut found, mut todo) = (submodules(top), BTreeMap::new(), vec![top.to_path_buf()]);
     while let Some(at) = todo.pop() {
         let own = at.join(".git");
-        let bare = ["objects", "refs"].iter().all(|name| at.join(name).is_dir()) && fs::symlink_metadata(at.join("HEAD")).is_ok();
+        let has = |name: &str| fs::symlink_metadata(at.join(name)).is_ok();
+        let bare = has("HEAD") && (has("commondir") || (has("objects") && has("refs")));
         let there = fs::symlink_metadata(&own).is_ok();
         if at != top && (there || bare) && !known.iter().any(|(path, _)| top.join(path) == at) {
             let repository = if there { own } else { at.clone() };
-            let settings = std::iter::once(repository.clone()).filter(|path| path.is_file()).chain(["config", "config.worktree", "commondir", "hooks"].map(|name| repository.join(name)));
-            found.insert(at.clone(), settings.map(|path| changed_at(&path)).collect());
+            found.insert(at.clone(), settings_of(&repository));
         }
         todo.extend(fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_name() != ".git" && entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
     }
@@ -674,23 +730,41 @@ fn index_file(dir: &Path) -> PathBuf {
     dir.with_extension("index")
 }
 
-/// The bytes that are missing on the disk to what a job needs to start: the total and the free kilobytes of it.
-fn short_of(disk: Option<(u64, u64)>) -> u64 {
-    let starts = (own_limits::Limits::small().disk + own_limits::FLOOR_MB) * 1024;
-    disk.map_or(0, |(_, free)| starts.saturating_sub(free).saturating_mul(1024))
+/// What is missing on the disk to what a job needs to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Short {
+    bytes: u64,
+    files: u64,
+}
+
+impl Short {
+    const OF_NOTHING: Short = Short { bytes: 0, files: 0 };
+
+    /// `disk`: its kilobytes, all and the free ones. `files`: how many it can have, and how many more. A disk that does not say it is short of nothing.
+    fn of(disk: Option<(u64, u64)>, files: Option<(u64, u64)>) -> Short {
+        let starts = (own_limits::Limits::small().disk + own_limits::FLOOR_MB) * 1024;
+        Short {
+            bytes: disk.map_or(0, |(_, free)| starts.saturating_sub(free).saturating_mul(1024)),
+            files: files.map_or(0, |(all, free)| all.saturating_mul(own_limits::FILES_FREE).div_ceil(100).saturating_sub(free)),
+        }
+    }
+
+    fn less(self, held: &Held) -> Short {
+        Short { bytes: self.bytes.saturating_sub(held.bytes), files: self.files.saturating_sub(held.files) }
+    }
 }
 
 /// Removes places until all of them together are within `most`: of those that no job has, the one used longest ago first, and one that cannot be counted
 /// before all. A place goes whole: a job can leave its files anywhere in it. Of `own`, which the caller holds and has just put in order, the build folders go,
-/// last. The others also go while the disk is `short` of that many bytes. What it did, for the log.
-fn make_room(places: &Path, own: &Path, most: u64, mut short: u64) -> Vec<String> {
+/// last. The others also go while the disk is `short` of something. What it did, for the log.
+fn make_room(places: &Path, own: &Path, most: u64, mut short: Short) -> Vec<String> {
     let mut all = all_places(places);
-    let mut sum: u64 = all.iter().map(|(_, _, held)| held.bytes).sum();
+    let mut sum = all.iter().fold(0u64, |sum, (_, _, held)| sum.saturating_add(held.bytes));
     all.sort_by_key(|(used, dir, held)| (dir == own, held.below != Below::Uncounted, *used));
     let mut said = Vec::new();
     for (_, dir, held) in all {
         let uncounted = held.below == Below::Uncounted;
-        if sum <= most && (short == 0 || dir == own) && !uncounted {
+        if sum <= most && (short == Short::OF_NOTHING || dir == own) && !uncounted {
             break;
         }
         let done = if dir == own {
@@ -711,10 +785,12 @@ fn make_room(places: &Path, own: &Path, most: u64, mut short: u64) -> Vec<String
                     "a job left something in it that cannot be counted".to_string()
                 } else if sum > most {
                     format!("all places together may have {}", crate::textfmt::size(most))
-                } else {
+                } else if short.bytes > 0 {
                     "the disk is nearly full".to_string()
+                } else {
+                    "the disk has hardly room for more files".to_string()
                 };
-                (sum, short) = (sum.saturating_sub(held.bytes), short.saturating_sub(held.bytes));
+                (sum, short) = (sum.saturating_sub(held.bytes), short.less(&held));
                 said.push(format!("{what}{} is removed ({}): {why}", dir.display(), crate::textfmt::size(held.bytes)));
             }
             Err(why) => said.push(format!("{} stays: {why}", dir.display())),
@@ -729,7 +805,7 @@ pub fn room_line(root: &Path) -> Option<String> {
         return None;
     }
     let (room, size) = (Room::here(root), crate::textfmt::size);
-    let places: u64 = all_places(&root.join(PLACES)).iter().map(|(_, _, held)| held.bytes).sum();
+    let places = all_places(&root.join(PLACES)).iter().fold(0u64, |sum, (_, _, held)| sum.saturating_add(held.bytes));
     let cache = bytes_of(&cache_folder(root));
     Some(format!("disk: native jobs may hold {} (AZCI_DISK_MAX_MB, or [disk] max_mb of ci.toml); now checkouts and build folders {} of {}, compile cache {} of {}", size(room.all), size(places), size(room.places), size(cache), size(room.cache)))
 }
@@ -753,6 +829,7 @@ pub fn bytes_of(folder: &Path) -> u64 {
 /// What a folder holds.
 struct Held {
     bytes: u64,
+    files: u64,
     below: Below,
 }
 
@@ -768,7 +845,7 @@ enum Below {
 
 /// All that is in a folder. What goes while it is looked at is not in it.
 fn walked(folder: &Path) -> Held {
-    let (mut bytes, mut seen, mut todo) = (0u64, std::collections::HashSet::new(), vec![folder.to_path_buf()]);
+    let (mut bytes, mut files, mut seen, mut todo) = (0u64, 0u64, std::collections::HashSet::new(), vec![folder.to_path_buf()]);
     let mut below = Below::Open;
     let unseen = |e: &std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Below::Open } else { Below::Uncounted };
     match fs::symlink_metadata(folder) {
@@ -791,16 +868,18 @@ fn walked(folder: &Path) -> Held {
                         below = below.max(Below::Closed);
                     }
                     if meta.is_dir() {
+                        files += 1;
                         todo.push(entry.path());
                     } else if counts_once(&meta, &mut seen) {
-                        bytes = bytes.saturating_add(meta.len());
+                        files += 1;
+                        bytes = bytes.saturating_add(own_limits::on_disk(&meta));
                     }
                 }
                 Err(e) => below = below.max(unseen(&e)),
             }
         }
     }
-    Held { bytes, below }
+    Held { bytes, files, below }
 }
 
 #[cfg(unix)]
@@ -1155,7 +1234,7 @@ impl Own {
                 place.on_branch(branch, sha)?;
             }
             let limits = own_limits::Limits::here(approved(&store.root, checkout)?)?;
-            let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: false, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+            let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &place.dir, below: Path::new(""), temporary: &temporary, persons: None, keeps, repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
             let file = box_file(&place.dir);
             private::write(&file, own_box::name_of(&job.dir)).map_err(|e| crate::fsio::io_error(&file, &e))?;
             let sealed = own_box::Sealed::start(&outside, &needs(&store.root, of, plan)?, door, &mut |text| crate::ci_log::line(&job, text))?;
@@ -1218,12 +1297,12 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
     let ran = (|| -> Result<BoxEnd, NotStarted> {
         let folder = PathBuf::from(crate::fsio::read_text_capped(&job.dir.join(FOLDER_FILE), MOST_CONTROL_BYTES)?);
         // the list is read again: a repository that was taken off it runs nothing more
-        let Admitted { repo, top, below } = admitted(&store.root, &folder)?;
+        let Admitted { repo, top, below, common } = admitted(&store.root, &folder)?;
         let temporary = job.dir.join("tmp");
         private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
         let keeper = crate::door_guest::Keeper::for_a_command(store, &top, job, COMMAND_LIMIT.as_secs())?;
         let limits = own_limits::Limits::here(approved(&store.root, &top)?)?;
-        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: true, keeps: head_of(&top).is_ok_and(|head| of_the_default(&top, &head)), repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
+        let outside = own_box::Outside { store: &store.root, limits, stop: &|| job.cancel_requested(), job: &job.dir, files: &top, below: &below, temporary: &temporary, persons: Some(&common), keeps: head_of(&top).is_ok_and(|head| of_the_default(&top, &head)), repo: &repo, cache: cache_folder(&store.root).join(repo.replace('/', "--")) };
         keeper.notes.iter().for_each(|line| crate::ci_log::line(job, line));
         let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages: own_box::packages_in(std::iter::once(job.spec().command.as_str())), node: None };
         let before = strangers(&top);

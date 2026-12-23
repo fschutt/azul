@@ -283,30 +283,34 @@ fn places_over_the_limit_go_the_oldest_first_and_never_from_a_job_that_runs() {
     }
     let places = base.join(PLACES);
     let of_all: u64 = [&old_dir, &busy_dir, &own_dir].map(|dir| bytes_of(dir)).iter().sum();
-    assert!(make_room(&places, &own_dir, of_all, 0).is_empty(), "all three fit");
+    assert!(make_room(&places, &own_dir, of_all, Short::OF_NOTHING).is_empty(), "all three fit");
     let until = Instant::now() + Duration::from_secs(20);
     while old_dir.exists() {
         assert!(Instant::now() < until, "the place that nobody has stays");
         // a program that another test starts has the open lock of `old` until its exec: then that of the job itself goes, and it is filled again
         fill(&own, 999);
-        make_room(&places, &own_dir, of_all - 1, 0);
+        make_room(&places, &own_dir, of_all - 1, Short::OF_NOTHING);
     }
     // `busy` is older, and a job has it
     assert!(target(&busy_dir) && target(&own_dir) && own_dir.join("src/target/lib").is_file());
     // a disk that is nearly full: the job keeps its own, and takes that of the others
-    assert!(make_room(&places, &own_dir, of_all, 1 << 30).is_empty());
+    assert!(make_room(&places, &own_dir, of_all, Short { bytes: 1 << 30, files: 1 << 30 }).is_empty());
     drop(busy);
     while busy_dir.exists() {
         assert!(Instant::now() < until, "the place that nobody has stays");
-        let said = make_room(&places, &own_dir, of_all, 1);
-        assert!(said.iter().all(|line| line.contains("nearly full")), "{said:?}");
+        let said = make_room(&places, &own_dir, of_all, Short { bytes: 0, files: 1 });
+        assert!(said.iter().all(|line| line.contains("room for more files")), "{said:?}");
     }
     assert!(target(&own_dir));
-    assert_eq!(make_room(&places, &own_dir, bytes_of(&own_dir) - 1, 0).len(), 1);
+    assert_eq!(make_room(&places, &own_dir, bytes_of(&own_dir) - 1, Short::OF_NOTHING).len(), 1);
     assert!(!target(&own_dir) && own_dir.join("src/one").is_file(), "the checkout of the job that starts stays");
     // a job starts with 15 GB, however large the disk is
     let gb = 1u64 << 20;
-    assert_eq!((short_of(None), short_of(Some((100 * gb, 15 * gb))), short_of(Some((27 * gb, 14 * gb)))), (0, 0, 1 << 30));
+    let bytes = |free: u64| Short::of(Some((100 * gb, free)), None);
+    assert_eq!((Short::of(None, None), bytes(15 * gb), bytes(14 * gb)), (Short::OF_NOTHING, Short::OF_NOTHING, Short { bytes: 1 << 30, files: 0 }));
+    // and with a tenth of the files that the disk can have
+    let files = |free: u64| Short::of(None, Some((1005, free))).files;
+    assert_eq!((files(101), files(100), files(0)), (0, 1, 101));
     let room = Room::of(1000);
     assert_eq!((room.cache, room.places), (200, 700));
 }
@@ -467,7 +471,9 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     let tree = repo.join("tree");
     in_git(&repo, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
     let inside = admitted(&base, &tree.join("src")).unwrap();
-    assert_eq!((inside.repo.as_str(), &inside.top, inside.below.as_path()), (REPO, &tree, Path::new("src")));
+    assert_eq!((inside.repo.as_str(), &inside.top, inside.below.as_path(), &inside.common), (REPO, &tree, Path::new("src"), &repo.join(".git")));
+    assert_eq!(worktrees(&repo.join(".git"), &repo), [PathBuf::from("tree")]);
+    assert!(worktrees(&repo.join(".git"), &tree).is_empty() && worktrees(&planted.join(".git"), &repo).is_empty());
     // its .git is a file that a job may write: one that names another repository, or a folder that only says that it belongs to this one, is no worktree
     let refused = Refused::OfAJob { made: tree.clone(), inside: repo.clone() };
     fs::write(tree.join(".git"), format!("gitdir: {}\n", planted.join(".git").display())).unwrap();
@@ -487,6 +493,31 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     let after = strangers(&repo);
     assert!(before[&planted] != after[&planted] && after.contains_key(&repo.join("store")));
     assert_eq!(after, strangers(&repo));
+    // a hook that is written in its place, and the settings of a submodule of it
+    let hook = planted.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "one").unwrap();
+    let with_a_hook = strangers(&repo);
+    // the clock of a file system goes in steps
+    std::thread::sleep(Duration::from_millis(30));
+    fs::File::options().write(true).open(&hook).unwrap().set_len(1).unwrap();
+    let written = strangers(&repo);
+    assert_ne!(with_a_hook[&planted], written[&planted]);
+    fs::create_dir_all(planted.join(".git/modules/a/b")).unwrap();
+    fs::write(planted.join(".git/modules/a/b/config"), "[core]\n").unwrap();
+    assert_ne!(written[&planted], strangers(&repo)[&planted]);
+    // two files are enough for git to take a folder for a repository
+    assert!(after.contains_key(&repo.join("made")));
+}
+
+#[test]
+fn a_checkout_that_holds_the_folder_of_azci_runs_nothing() {
+    let base = folder("holds");
+    let repo = repository(&base);
+    let store = repo.join("below/azci");
+    fs::create_dir_all(&store).unwrap();
+    allow(&store);
+    assert_eq!(admitted(&store, &repo).unwrap_err(), Refused::HoldsStore { top: repo.clone(), store });
 }
 
 #[test]
@@ -531,7 +562,9 @@ fn what_a_job_leaves_in_its_place_counts_and_what_cannot_be_counted_goes() {
     let (old, own) = (named("old"), named("own"));
     let (old_dir, own_dir, places) = (old.dir.clone(), own.dir.clone(), base.join(PLACES));
     fs::write(old_dir.join("left"), vec![0u8; 5000]).unwrap();
-    assert!(all_places(&places).iter().any(|(_, dir, held)| *dir == old_dir && held.bytes > 5000 && held.below == Below::Open));
+    // a file with a hole is as large as what it takes
+    fs::File::create(old_dir.join("hole")).unwrap().set_len(1 << 40).unwrap();
+    assert!(all_places(&places).iter().any(|(_, dir, held)| *dir == old_dir && (5000..1 << 30).contains(&held.bytes) && held.files > 2 && held.below == Below::Open));
     let (top, step) = (base.join("top"), base.join("step"));
     fs::create_dir(&top).unwrap();
     for _ in 0..30 {
@@ -547,7 +580,7 @@ fn what_a_job_leaves_in_its_place_counts_and_what_cannot_be_counted_goes() {
     let until = Instant::now() + Duration::from_secs(20);
     while old_dir.exists() {
         assert!(Instant::now() < until, "a place that cannot be counted stays");
-        make_room(&places, &own_dir, u64::MAX, 0);
+        make_room(&places, &own_dir, u64::MAX, Short::OF_NOTHING);
     }
     assert!(own_dir.join("src/one").is_file());
 }
@@ -707,10 +740,10 @@ fn no_git_of_this_machine_reads_the_settings_that_a_job_left() {
     let dir = place.dir.clone();
     drop(place);
     // the look at the size of all places, the room for another job, and the next job of the place
-    assert!(matches!(all_places(&base.join(PLACES))[..], [(_, _, Held { bytes: 3.., below: Below::Open })]));
+    assert!(matches!(all_places(&base.join(PLACES))[..], [(_, _, Held { bytes: 3.., files: 3.., below: Below::Open })]));
     let _ = room_line(&base);
     let other = Place::take(&base, &repo, REPO, &sha, "other", Duration::from_secs(20), &|| false, &mut |_| {}).unwrap();
-    make_room(&base.join(PLACES), &other.dir, 0, 0);
+    make_room(&base.join(PLACES), &other.dir, 0, Short::OF_NOTHING);
     let again = take(&base, &repo, &sha).unwrap();
     assert_eq!(again.dir, dir);
     assert_ne!(fs::read_to_string(dir.join("src/one")).unwrap(), "changed by the job");

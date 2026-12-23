@@ -1237,7 +1237,9 @@ impl Running for Child1 {
         let cache = ci_cache::cache_note(&log.about_caches, &doc);
         let own = job.zip(self.store.as_ref()).and_then(|(code, store)| store.job(code).ok());
         // a native job whose process was killed leaves its compilers running
-        own.as_ref().is_some_and(own_lane::stop);
+        if let Some(job) = &own {
+            own_lane::stop(job);
+        }
         // a job that passed ran steps: without its code their log cannot be found
         let whole = own.is_some() || end != Final::Passed;
         crate::ci_outputs::keep_log(&self.dir, &self.id, Some(&self.log), own.as_ref(), whole);
@@ -1642,6 +1644,10 @@ pub fn run_command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     // a native job runs a commit: its files, the workflow too, are read from a checkout of it and never from the folder of the person
     let mut options = options;
+    // git starts the filters that the settings of a repository name when it looks at files or writes them: nothing of it before the repository is let in
+    if options.native {
+        own_lane::admitted(&store.root, &repo)?;
+    }
     if options.native && options.reference.is_none() {
         let changed = own_lane::changed_files(&repo);
         if changed > 0 {

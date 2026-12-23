@@ -71,6 +71,8 @@ pub enum Refused {
     OfAJob { made: PathBuf, inside: PathBuf },
     /// The repository at `made` says that its files, or its history, lie somewhere else.
     PointsAway { made: PathBuf, to: PathBuf },
+    /// The folder of azci lies in the checkout: a job there could write the files by which azci works.
+    HoldsStore { top: PathBuf, store: PathBuf },
     NoCheckout(String),
 }
 
@@ -299,6 +301,9 @@ impl fmt::Display for Refused {
             }
             Refused::PointsAway { made, to } => {
                 write!(f, "the repository at {} says that it belongs to {}: a job could have made it, so nothing runs natively from it", made.display(), to.display())
+            }
+            Refused::HoldsStore { top, store } => {
+                write!(f, "the folder of azci, {}, lies in the checkout {}: a job there could write it, so nothing runs natively from it", store.display(), top.display())
             }
             Refused::NoCheckout(why) => f.write_str(why),
         }
