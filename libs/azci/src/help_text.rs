@@ -644,7 +644,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci network role MACHINE agent", "the machine sends runs and takes none"),
         ],
         sentence: "Creates the network of this machine, shows it, takes a machine out of it and says which one is an agent. A machine is in one network.",
-        usages: &["azci network create NAME", "azci network create NAME --name MACHINE", "azci network", "azci network --json", "azci network remove MACHINE", "azci network role MACHINE agent|member"],
+        usages: &["azci network create NAME", "azci network create NAME --name MACHINE", "azci network", "azci network --json", "azci network remove MACHINE", "azci network role MACHINE agent", "azci network role MACHINE member"],
         examples: &[
             ("create the network home, with a name for this machine", "azci network create home --name laptop"),
             ("the network of this machine", "azci network"),
