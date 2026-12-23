@@ -40,8 +40,8 @@ libs)
   cd "$(folder openssl-)"
   # as for ruby-wasix: C code only; mlock and mprotect are missing; the authorities are read from /etc/ssl (cert.pem, certs/) or from SSL_CERT_FILE
   run openssl env -u CC -u AR -u RANLIB ./Configure linux-generic32 no-asm no-shared no-dso no-engine no-module no-tests no-apps no-docs no-secure-memory no-afalgeng no-async no-dgram no-dtls no-quic no-ui-console \
-    --prefix="$L" --libdir=lib --openssldir=/etc/ssl CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT"
-  run openssl-make make -j"$J" build_libs; run openssl-install make install_dev
+    --prefix=/python --libdir=lib --openssldir=/etc/ssl CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O3 -g0 -pthread" # it writes its folders and flags into the program
+  run openssl-make make -j"$J" build_libs; run openssl-install make install_dev DESTDIR="$PWD/dest"; cp -R dest/python/lib dest/python/include "$L/"
   cd "$(folder bzip2-)"; run bzip2 make -j"$J" libbz2.a CC=wasixcc AR=wasixar RANLIB=wasixranlib CFLAGS="$OPT -D_FILE_OFFSET_BITS=64"; cp libbz2.a "$L/lib/"; cp bzlib.h "$L/include/"
   # the part of libffi for wasm is JavaScript for Emscripten: ffi_wasix.c stands in its place, and configure only makes the headers
   cd "$(folder libffi-)"; run libffi ./configure "${HOST[@]}" --prefix="$L" --disable-shared --enable-static --disable-docs CFLAGS="$OPT"
@@ -74,7 +74,7 @@ configure)
     LIBSQLITE3_CFLAGS="-I$L/include" LIBSQLITE3_LIBS="-L$L/lib -lsqlite3" ZLIB_CFLAGS="-I$L/include" ZLIB_LIBS="-L$L/lib -lz" LIBLZMA_CFLAGS="-I$L/include" LIBLZMA_LIBS="-L$L/lib -llzma" \
     BZIP2_CFLAGS="-I$L/include" BZIP2_LIBS="-L$L/lib -lbz2" LIBFFI_CFLAGS="-I$L/include" LIBFFI_LIBS="-L$L/lib -lffi" \
     CURSES_CFLAGS="-I$L/include -I$L/include/ncursesw" CURSES_LIBS="-L$L/lib -lncursesw" PANEL_CFLAGS="-I$L/include -I$L/include/ncursesw" PANEL_LIBS="-L$L/lib -lpanelw -lncursesw" \
-    "$SRC/configure" "${HOST[@]}" --prefix=/python --with-build-python="$TOP/host/python" --with-openssl="$L" --with-openssl-rpath=no --with-system-expat --without-system-libmpdec \
+    "../$(basename "$SRC")/configure" "${HOST[@]}" --prefix=/python --with-build-python="$TOP/host/python" --with-openssl="$L" --with-openssl-rpath=no --with-system-expat --without-system-libmpdec \
     --with-tzpath=/python/share/zoneinfo:/usr/share/zoneinfo --with-pymalloc --without-static-libpython --without-ensurepip --disable-test-modules --disable-shared --enable-ipv6 \
     --enable-loadable-sqlite-extensions PKG_CONFIG=false CC=wasixcc CXX=wasix++ CPP="wasixcc -E" OPT="-DNDEBUG $OPT" CPPFLAGS="-I$L/include" LDFLAGS="-L$L/lib -Wl,-z,stack-size=16777216"
   ;;
@@ -98,6 +98,8 @@ install)
   cp "$HERE/EXTERNALLY-MANAGED" "$B/EXTERNALLY-MANAGED"
   # a package has one time for all files, so the compiled files are not compared with it
   find "$S" -name __pycache__ -prune -exec rm -r {} +
+  # the settings of the build name its folder
+  grep -rlIF "$TOP" "$S" | while read -r f; do sed -i "s|$TOP|/build|g" "$f"; done
   run compile "$H" -I -m compileall -q -j "$J" --invalidation-mode unchecked-hash -s "$S" -p /python "$B"
   # the time zones, for a job without those of /usr/share/zoneinfo
   Z="$TOP/file"; mkdir -p "$TOP/tz" "$S/share/zoneinfo"
@@ -116,6 +118,7 @@ bzip2 LICENSE
 libffi LICENSE
 ncurses COPYING"
   sed -n '/^libmpdec$/,/^W3C C14N/p' "$SRC/Doc/license.rst" | sed '$d' > "$D/mpdecimal"; [ -s "$D/mpdecimal" ]
+  if grep -rlF "$TOP" "$S" >&2; then echo "python: these files name the folder of the build" >&2; exit 6; fi
   echo "python-wasix/build.sh: $(find "$S" -type f | wc -l) files, $(du -sm "$S" | cut -f 1) MB, bin/python$V $(stat -c %s "$S/bin/python$V") bytes"
   ;;
 *) echo "usage: build.sh host|libs|configure|make|install" >&2; exit 2 ;;

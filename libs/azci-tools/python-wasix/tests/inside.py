@@ -178,8 +178,12 @@ def multiprocess():
 @group
 def database():
     import sqlite3
-    # SQLite takes a folder as the lock on WASI, and no WAL: the other programs of the store do so too, and one database has one kind of lock
-    check("no WAL, and it says so", sqlite3.connect("wal.db").execute("pragma journal_mode=wal").fetchone()[0], "delete")
+    # On WASI the lock of SQLite is a folder, in the program sqlite3 of the store too. A WAL works for one program that holds the database.
+    db = sqlite3.connect("wal.db")
+    check("no shared WAL, and it says so", db.execute("pragma journal_mode=wal").fetchone()[0], "delete")
+    db.execute("pragma locking_mode=exclusive")
+    check("a WAL of one program", db.execute("pragma journal_mode=wal").fetchone()[0], "wal")
+    db.close()
     for mode in ("delete", "truncate"):
         name = f"{mode}.db"
         db = sqlite3.connect(name)
