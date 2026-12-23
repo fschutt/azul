@@ -306,6 +306,7 @@ extern "C" fn on_paginated(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
     }
     ensure_when_due(state, &mut info, &handle);
     if changed && shown {
+        crate::spelling::laid_out(state, &mut info);
         Update::RefreshDom
     } else {
         Update::DoNothing

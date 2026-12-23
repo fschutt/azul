@@ -1,0 +1,132 @@
+[
+  {
+    "name": "azwriter_desktop_a_misspelled_word_has_a_wave",
+    "description": "Spelling in AzWriter: a new document, a typed mistake gets a red wave once the typing pauses and a right word gets none. Run with --sample and AZLIN_SPELL_SAMPLE=de_DE: the word list is the small one of the tests, nothing is fetched.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "N",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "N",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "wait",
+        "ms": 600,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azwriter_doc"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Die Hausstür ist neu und die Haustür ist rot."
+      },
+      {
+        "op": "wait",
+        "ms": 1800,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_text_marks",
+        "host": "#__azwriter_doc"
+      },
+      {
+        "op": "assert_response",
+        "contains": "start_byte: 4, end_byte: 13"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A red wave under Hausstür, none under Haustür, in the flow"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

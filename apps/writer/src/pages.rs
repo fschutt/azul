@@ -243,7 +243,7 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
             autofocus: autofocus && !preview,
         };
         if !preview {
-            return flow::canvas_pages(pages, &o);
+            return flow::canvas_pages(pages.into_iter().map(|page| crate::spelling::with_menu(page, app)).collect(), &o);
         }
         // A tap on a sheet of the preview leaves it. The sheet's box, margins included, takes the tap.
         let data_of = |index: usize| {
@@ -254,7 +254,7 @@ pub fn document_area(app: &RefAny, st: &AppState, area: Area) -> Dom {
         return flow::canvas_pages_clickable(pages, &o, &data_of, on_page_tap);
     }
     let pages = editor_at(app, st, doc, zoom, false).page_doms(vec![0u32], 0, 1);
-    let page = pages.as_slice().first().cloned().unwrap_or_else(Dom::create_div);
+    let page = pages.as_slice().first().cloned().map_or_else(Dom::create_div, |page| crate::spelling::with_menu(page, app));
     let o = FlowOptions {
         dom_id: ids::CANVAS.as_str().to_string(),
         paper_class: ids::SHEET.as_str().to_string(),
@@ -305,6 +305,7 @@ pub extern "C" fn on_editor_change(
     }
     if changed {
         st.quiet_ticks = 0;
+        crate::spelling::follow(st, &mut info);
     }
     paginate::ensure_when_due(st, &mut info, &handle);
     if dirty != was_dirty || both == Update::RefreshDom {

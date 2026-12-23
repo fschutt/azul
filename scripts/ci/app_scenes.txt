@@ -39,6 +39,7 @@ AzCalendar | azlin-calendar | apps/calendar/e2e/*.json | --data {data}/calendar 
 AzCalendar | azlin-calendar | apps/calendar/e2e/host/*_phone.json | --data {data}/calendar --worker http://127.0.0.1:9 --mode light --language en | AZCAL_FORM=phone | pixel8
 
 AzWriter | azlin-writer | apps/writer/e2e/*.json | --sample | | -
+AzWriter | azlin-writer | apps/writer/e2e_spelling/*.json | --sample | AZLIN_SPELL_SAMPLE=de_DE | -
 AzSheets | azlin-sheets | apps/sheets/e2e/*.json | --sample | | -
 AzShow | azlin-show | apps/show/e2e/*.json | --sample | | -
 

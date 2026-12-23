@@ -1,17 +1,22 @@
 //! The word count pane: what the `220W` behind line 1 of the band opens. It is azul's `Preview`, a split at the right of the text on a
 //! desktop and a pane at the bottom on a phone (the widget decides by the frame's form): the words, the characters, the paragraphs and
-//! the pages of the shown document, then the spelling check. The app owns whether it is open (`AppState::words_open`) and where the
+//! the pages of the shown document, then the button of the spelling. The app owns whether it is open (`AppState::words_open`) and where the
 //! person left its size (`AppState::words_size`).
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackInfo, PreviewOnEventCallbackType, RefAny, Update},
     dom::Dom,
     str::String as AzString,
-    widgets::{Preview, PreviewEvent, PreviewEventKind},
+    widgets::{Button, Preview, PreviewEvent, PreviewEventKind},
 };
 use azul_appkit::l10n::{label, t};
 
-use crate::{app::AppState, ids, model::DocumentModel};
+use crate::{
+    app::{command, AppState, Command},
+    commands::on_command,
+    ids,
+    model::DocumentModel,
+};
 
 /// What the pane counts in a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +59,11 @@ pub(crate) fn pane(st: &AppState, app: &RefAny) -> Option<Preview> {
         content.add_child(row(&t(key), &value.to_string()));
     }
     content.add_child(
-        Dom::create_p_with_text(label("azwriter-spelling"))
-            .with_css("margin: 16px 0px 4px 0px; font-weight: 600; color: system:text;"),
-    );
-    content.add_child(
-        Dom::create_p_with_text(label("azwriter-no-spelling")).with_css("margin: 0px; color: system:secondary-text;"),
+        Button::create(label("spell-title"))
+            .with_icon(AzString::from("spellcheck"))
+            .with_on_click(command(app, Command::Spelling), on_command as ButtonOnClickCallbackType)
+            .dom()
+            .with_css("margin-top: 16px; align-self: flex-start;"),
     );
     Some(
         Preview::create(Dom::create_div(), content)
