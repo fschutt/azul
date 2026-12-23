@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""No new code that drops an outcome: a failure, a part left out or an answer that never came must not look like "done".
+
+  python3 scripts/ci/outcome_gate.py [--base REV] [--head REV]   what HEAD adds over the merge base with REV (default origin/master)
+  ... --exact                                                    REV itself is the base (the CI has no older commits to look for one)
+  python3 scripts/ci/outcome_gate.py --all                       counts every place in HEAD, by folder and rule; judges nothing
+
+It needs git and Python, no build. Tests, benches and examples in Rust are not read. A place that moved to another file is not new.
+
+A place that is right says why, on its line or the line above:   // drop: the receiver is gone when the window is closed
+In shell, Python and workflow files:                             # drop: grep finds nothing when the list is empty
+
+Ends: 0 nothing new, 1 new places (each is printed), 3 it could not judge (no base commit, a rule that finds nothing). 3 is not green.
+"""
+import argparse, ast, collections, re, subprocess, sys
+
+RULES = {
+    "let-underscore": "`let _ = call()` drops the result of a call: handle it, hand it on, or show it",
+    "ok-dropped": "`.ok();` drops an error: handle it, hand it on, or show it",
+    "err-empty": "an `Err` arm that does nothing: the caller hears that all went well",
+    "default-for-error": "an unreadable or broken thing becomes an empty one: \"there is none\" and \"it cannot be read\" are two answers",
+    "or-true": "`|| true` turns a failure into success: test for the one case that is allowed",
+    "pipe-status": "without `set -o pipefail` the exit code is the one of the last program in the pipe",
+    "except-pass": "an exception that is passed over: name the one that is allowed, show the others",
+    "run-unchecked": "`subprocess.run(...)` whose exit code nobody reads: check=True, or keep the result and look at it",
+}
+REASON = re.compile(r"(?://|#) drop: \S+(?: \S+){2,}")
+READS = r"(?:read|read_to_string|read_dir|from_str|from_slice|from_reader|load|parse|output|metadata|get_text|json|text|bytes|recv|lock)"
+
+
+def blank(text):
+    """Rust: comments, strings and test items become spaces; every line keeps its number and length."""
+    out = list(text)
+    n, i = len(text), 0
+    def wipe(a, b):
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            e = text.find("\n", i); e = n if e < 0 else e; wipe(i, e); i = e
+        elif text.startswith("/*", i):
+            d, e = 1, i + 2
+            while e < n and d:
+                if text.startswith("/*", e): d += 1; e += 2
+                elif text.startswith("*/", e): d -= 1; e += 2
+                else: e += 1
+            wipe(i, e); i = e
+        elif c in "rb" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")) and (m := re.compile(r'b?r(#*)"').match(text, i)):
+            e = text.find('"' + m[1], m.end()); e = n if e < 0 else e + 1 + len(m[1]); wipe(m.end(), e - 1 - len(m[1])); i = e
+        elif c == '"':
+            e = i + 1
+            while e < n and text[e] != '"': e += 2 if text[e] == "\\" else 1
+            wipe(i + 1, e); i = e + 1
+        elif c == "'" and (m := re.compile(r"'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\\'\n])'").match(text, i)):
+            wipe(i + 1, m.end() - 1); i = m.end()
+        else: i += 1
+    code = "".join(out)
+    for m in reversed(list(re.finditer(r"#\[(?:cfg\((?:test|all\(test\b[^\]]*)\)|test|bench)\]", code))):
+        e = m.end()
+        while e < n and code[e] not in "{;": e += 1
+        if e < n and code[e] == "{":
+            d = 0
+            while e < n:
+                d += (code[e] == "{") - (code[e] == "}"); e += 1
+                if not d: break
+        code = code[: m.start()] + re.sub(r"[^\n]", " ", code[m.start(): e]) + code[e:]
+    return code
+
+
+def rust(text):
+    code = blank(text)
+    hit = lambda rule, pattern: [(rule, code.count("\n", 0, m.start("at")) + 1) for m in re.finditer(pattern, code)]
+    found = []
+    # `let _ = write!(text, ..)` into a String cannot fail; `let _ = name;` only says that a name is not used.
+    found += hit("let-underscore", r"(?P<at>let\s+_\s*(?::[^=;]+)?=)(?!=)(?!\s*(?:std::)?write(?:ln)?!)(?=[^;{]*[(!])")
+    found += hit("ok-dropped", r"(?P<at>\.ok\(\))\s*;(?<!\?;)")
+    found += hit("err-empty", r"(?P<at>\bErr\((?:_\w*|\.\.)\))\s*=>\s*(?:\{\s*\}|\(\))")
+    found += hit("default-for-error", r"\b" + READS + r"(?:::<[^;{}()]*>)?\([^;{}]*?\)\s*(?:\.(?:ok|await|unwrap_or_else)\b[^;{}]*?)?(?P<at>\.unwrap_or_default\(\))")
+    kept = {line for rule, line in found if rule == "ok-dropped"}  # `let x = y.ok();` keeps the answer
+    for line in kept:
+        start = max(code.rfind(c, 0, pos(code, line)) for c in ";{}") if line > 1 else -1
+        end = pos(code, line + 1)
+        if re.search(r"(?:\blet\s+(?!_\b)[^=]+=|\breturn\b|[^=!<>]=[^=>])", code[start + 1: end]):
+            found = [f for f in found if f != ("ok-dropped", line)]
+    return found
+
+
+def pos(text, line):
+    p = 0
+    for _ in range(line - 1):
+        p = text.find("\n", p) + 1
+        if not p: return len(text)
+    return p
+
+
+def shell(text, whole=True):
+    lines, found = text.splitlines(), []
+    # GitHub starts `shell: bash` with pipefail, a step without `shell:` without it; a file says it itself.
+    strict = bool(re.search(r"set -[a-zA-Z]*o pipefail|set -[a-zA-Z]+ pipefail|shopt -so pipefail", text))
+    for i, l in enumerate(lines, 1):
+        code = re.sub(r"(^|\s)#.*", "", re.sub(r"'[^']*'", "''", l))
+        if re.search(r"\|\|\s*(?:true|:)\s*(?:$|[;)&}])", code): found.append(("or-true", i))
+        if whole and not strict and re.search(r"[^|]\|\s*(?:tee|tail|head|sort|grep|sed|awk|cut)\b", code) and re.match(r"\s*(?:cargo|bash|sh|\./|python3?|node|npm|npx|make|azci|timeout|xvfb-run)\b", code):
+            found.append(("pipe-status", i))
+    return found
+
+
+def workflow(text):
+    found, lines, i = [], text.splitlines(), 0
+    default = bool(re.search(r"^defaults:\s*\n\s+run:\s*\n\s+shell:\s*bash", text, re.M))
+    while i < len(lines):
+        m = re.match(r"(\s*)(- )?run:\s*(.*)$", lines[i])
+        if not m: i += 1; continue
+        depth, first, body = len(m[1]) + len(m[2] or ""), i + 1, [m[3] if m[3] not in ("|", "|-", ">", ">-", "|+") else ""]
+        i += 1
+        while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > depth): body.append(lines[i]); i += 1
+        around = "\n".join(lines[max(0, first - 12): first] + lines[i: i + 6])
+        bash = default or bool(re.search(r"^\s*shell:\s*bash\s*$", around, re.M))
+        found += [(r, first + n - 1) for r, n in shell("\n".join(body), whole=not bash)]
+    return found
+
+
+def python(text):
+    try: tree = ast.parse(text)
+    except SyntaxError: return []
+    found = []
+    for x in ast.walk(tree):
+        if isinstance(x, ast.ExceptHandler) and all(isinstance(b, ast.Pass) for b in x.body):
+            name = ast.unparse(x.type) if x.type else ""
+            if name in ("", "Exception", "BaseException"): found.append(("except-pass", x.lineno))
+        if isinstance(x, ast.Expr) and isinstance(x.value, ast.Call) and ast.unparse(x.value.func) in ("subprocess.run", "subprocess.call", "os.system"):
+            if not any(k.arg == "check" and not (isinstance(k.value, ast.Constant) and not k.value.value) for k in x.value.keywords): found.append(("run-unchecked", x.lineno))
+    return found
+
+
+def reader(path):
+    if path.endswith(".rs"):
+        return None if re.search(r"(^|/)(tests?|benches|examples|fuzz|testdata)/|_tests?\.rs$|(^|/)tests?\.rs$|_tests?/", path) else rust
+    if re.match(r"\.github/(workflows|actions)/.*\.ya?ml$", path): return workflow
+    if path.endswith((".sh", ".bash")): return shell
+    return python if path.endswith(".py") else None
+
+
+def places(path, text):
+    """(rule, line, the line's text) of every place without a reason."""
+    read = reader(path)
+    lines = text.splitlines()
+    out = []
+    for rule, n in read(text) if read else []:
+        here = lines[n - 1] if n <= len(lines) else ""
+        above = lines[n - 2].strip() if n > 1 else ""
+        if REASON.search(here) or (above.startswith(("//", "#")) and REASON.search(above)): continue
+        out.append((rule, n, " ".join(here.split())))
+    return out
+
+
+CASES = [  # (file, text, the rules it must find): a rule that finds nothing must not pass for a clean tree
+    ("a.rs", "fn f() { let _ = send(x); }", ["let-underscore"]),
+    ("a.rs", "fn f() {\n    let _ =\n        std::fs::remove_file(p);\n}", ["let-underscore"]),
+    ("a.rs", "fn f() { let _ = write!(s, \"{x}\"); let _ = unused; let _guard = lock(); }", []),
+    ("a.rs", "fn f() {\n    // drop: the window is closed then\n    let _ = tx.send(1);\n}", []),
+    ("a.rs", "fn f() {\n    // drop: no\n    let _ = tx.send(1);\n}", ["let-underscore"]),
+    ("a.rs", "fn f() { save(x).ok(); }", ["ok-dropped"]),
+    ("a.rs", "fn f() { let a = save(x).ok(); b = c().ok(); }", []),
+    ("a.rs", "fn f() { match g() { Ok(()) => {} Err(_) => {} } }", ["err-empty"]),
+    ("a.rs", "fn f() { match g() { Ok(()) => {} Err(e) => show(e) } }", []),
+    ("a.rs", "fn f() { let t = std::fs::read_to_string(p).unwrap_or_default(); }", ["default-for-error"]),
+    ("a.rs", "fn f() { let l = serde_json::from_slice::<Vec<A>>(&b).ok().unwrap_or_default(); }", ["default-for-error"]),
+    ("a.rs", "fn f() { let l = map.get(k).copied().unwrap_or_default(); }", []),
+    ("a.rs", "#[cfg(test)]\nmod t { fn f() { let _ = g(); } }\nfn h() { k().ok(); }", ["ok-dropped"]),
+    ("a.rs", "fn f() { say(\"let _ = g(); x.ok();\"); /* let _ = g(); */ let c = '\"'; let _ = g(); }", ["let-underscore"]),
+    ("a_test.rs", "fn f() { let _ = g(); }", []),
+    ("a.sh", "#!/bin/bash\nset -e\nmake it || true\n", ["or-true"]),
+    ("a.sh", "set -e\ncargo test 2>&1 | tee out.txt\n", ["pipe-status"]),
+    ("a.sh", "set -euo pipefail\ncargo test 2>&1 | tee out.txt\nls | sort\n", []),
+    ("a.sh", "grep -c x f || true # drop: grep ends with 1 when it counts none\n", []),
+    (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - name: t\n        run: |\n          cargo test | tee x\n          b || true\n", ["pipe-status", "or-true"]),
+    (".github/workflows/a.yml", "jobs:\n  a:\n    steps:\n      - name: t\n        shell: bash\n        run: |\n          cargo test | tee x\n", []),
+    ("a.py", "try:\n    f()\nexcept Exception:\n    pass\n", ["except-pass"]),
+    ("a.py", "try:\n    f()\nexcept FileNotFoundError:\n    pass\n", []),
+    ("a.py", "import subprocess\nsubprocess.run(['a'])\nsubprocess.run(['a'], check=True)\nr = subprocess.run(['a'])\n", ["run-unchecked"]),
+]
+
+
+def self_test():
+    bad = [(f, t, want, got) for f, t, want in CASES if sorted(got := [p[0] for p in places(f, t)]) != sorted(want)]
+    for f, t, want, got in bad: print(f"outcome_gate: its own case is wrong: {f} {t!r}\n  wanted {want}, found {got}", file=sys.stderr)
+    if bad or {r for _, _, w in CASES for r in w} != set(RULES): sys.exit(3)
+
+
+def git(*a, ok=(0,)):
+    r = subprocess.run(["git", *a], capture_output=True)
+    if r.returncode not in ok:
+        print(f"outcome_gate: cannot judge: git {' '.join(a[:3])}: {r.stderr.decode(errors='replace').strip()[:300]}", file=sys.stderr); sys.exit(3)
+    return r.stdout.decode(errors="replace")
+
+
+def texts(names):
+    """The text of each REV:path, None where that commit has no such file. One git process for all of them."""
+    r = subprocess.run(["git", "cat-file", "--batch"], input="\n".join(names).encode() + b"\n", capture_output=True)
+    if r.returncode: print(f"outcome_gate: cannot judge: git cat-file: {r.stderr.decode(errors='replace').strip()[:300]}", file=sys.stderr); sys.exit(3)
+    data, at, out = r.stdout, 0, []
+    for _ in names:
+        end = data.index(b"\n", at); head = data[at:end].split(); at = end + 1
+        if head[-1] == b"missing": out.append(None); continue
+        size = int(head[-1]); out.append(data[at: at + size].decode(errors="replace")); at += size + 1
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", default="origin/master"); ap.add_argument("--head", default="HEAD"); ap.add_argument("--all", action="store_true"); ap.add_argument("--exact", action="store_true")
+    a = ap.parse_args(); self_test()
+    head = git("rev-parse", a.head + "^{commit}").strip()
+    if a.all:
+        count = collections.Counter()
+        paths = [p for p in git("ls-tree", "-r", "--name-only", head).splitlines() if reader(p)]; files = len(paths)
+        for path, text in zip(paths, texts([f"{head}:{p}" for p in paths])):
+            for rule, _, _ in places(path, text or ""): count[("/".join(path.split("/")[:2]), rule)] += 1
+        for (folder, rule), n in count.most_common(60): print(f"{n:6} {folder:<28} {rule}")
+        print(f"outcome_gate: {sum(count.values())} places in {files} files"); return
+    base = (git("rev-parse", "--verify", a.base + "^{commit}") if a.exact else git("merge-base", a.base, head)).strip()
+    old, new = collections.Counter(), []
+    paths = [p for p in git("diff", "--name-only", "--no-renames", "-z", base, head).split("\0") if p and reader(p)]; files = len(paths)
+    was, now = texts([f"{base}:{p}" for p in paths]) if paths else [], texts([f"{head}:{p}" for p in paths]) if paths else []
+    if paths and not any(now) and not any(was): print("outcome_gate: cannot judge: none of the changed files could be read", file=sys.stderr); sys.exit(3)
+    for path, a_text, b_text in zip(paths, was, now):
+        old.update((r, t) for r, _, t in places(path, a_text or "")); new += [(path, *p) for p in places(path, b_text or "")]
+    fresh = []
+    for path, rule, n, text in new:
+        if old[(rule, text)] > 0: old[(rule, text)] -= 1
+        else: fresh.append((path, rule, n, text))
+    for path, rule, n, text in fresh: print(f"{path}:{n}: {rule}: {text[:140]}")
+    for rule in sorted({f[1] for f in fresh}): print(f"  {rule}: {RULES[rule]}")
+    if fresh: print(f"outcome_gate: {len(fresh)} new places in {files} changed files. Mend them, or say why each is right: `// drop: <reason>` (shell, Python: `# drop: <reason>`)."); sys.exit(1)
+    print(f"outcome_gate: nothing new in {files} changed files ({base[:10]}..{head[:10]})" if files else f"outcome_gate: no Rust, shell, Python or workflow file changed ({base[:10]}..{head[:10]})")
+
+
+main()

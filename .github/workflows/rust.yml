@@ -1321,6 +1321,17 @@ jobs:
           cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-srcgate-tests.txt
 
+      # New code that drops an outcome: a failure or a left out part that looks like "done". It judges what this push adds:
+      # of a pull request HEAD is the merge into its base, of a push `before` is the commit before it.
+      - name: No new code that drops an outcome
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$BEFORE" in "" | 0000000000*) BEFORE="$(git rev-parse HEAD)~1" ;; esac
+          git rev-parse -q --verify "$BEFORE^{commit}" > /dev/null || git fetch -q --no-tags --depth=2 origin "${BEFORE%\~1}"
+          python3 scripts/ci/outcome_gate.py --exact --base "$BEFORE"
+
       # The code index inside AzCode: the scanners of Rust and Go, the persistent index, the
       # queries and the parsers of compiler diagnostics. Std only, no libazul. Its tests also read
       # the real files of css/ and core/ and expect no unclosed group in any of them.
