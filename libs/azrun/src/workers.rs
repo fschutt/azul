@@ -282,19 +282,15 @@ impl Workers {
 
 /// The front page once, as the proxy asks for a page that everybody gets, so that the files of the app are compiled. What it answers does not
 /// matter.
-fn warm(port: u16, host: &str, limit: Duration) {
-    let run = || -> std::io::Result<()> {
-        let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(5))?;
-        stream.set_read_timeout(Some(limit))?;
-        write!(stream, "GET / HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\n{}: 1\r\nConnection: close\r\n\r\n", crate::bridge::EVERYBODY)?;
-        let mut reader = std::io::BufReader::new(stream);
-        if http::read_answer(&mut reader, 64 * 1024).is_ok() {
-            // At most 16 MiB: a front page is far below, and an endless answer ends here.
-            std::io::copy(&mut std::io::Read::take(&mut reader, 16 * 1024 * 1024), &mut std::io::sink())?;
-        }
-        Ok(())
-    };
-    let _ = run();
+fn warm(port: u16, host: &str, limit: Duration) -> Result<(), String> {
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(5)).map_err(|error| error.to_string())?;
+    stream.set_read_timeout(Some(limit)).map_err(|error| error.to_string())?;
+    write!(stream, "GET / HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\n{}: 1\r\nConnection: close\r\n\r\n", crate::bridge::EVERYBODY).map_err(|error| error.to_string())?;
+    let mut reader = std::io::BufReader::new(stream);
+    http::read_answer(&mut reader, 64 * 1024).map_err(|error| format!("{error:?}"))?;
+    // At most 16 MiB: a front page is far below, and an endless answer ends here.
+    std::io::copy(&mut std::io::Read::take(&mut reader, 16 * 1024 * 1024), &mut std::io::sink()).map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 impl Instance {
@@ -321,7 +317,8 @@ impl Instance {
             return;
         }
         let needs = one + limits.room_mb;
-        if room::free_mib().is_some_and(|free| free < needs) {
+        // Where nobody can say what is free, the first process stays alone.
+        if room::free_mib().is_none_or(|free| free < needs) {
             // Whoever has two more than this app gives one back, so that the apps get equal parts of what there is.
             self.ctx.crews.give_back(self.workers.count() + 1);
             if !self.no_room.swap(true, Ordering::Relaxed) {
@@ -392,7 +389,9 @@ impl Instance {
                 break "the process ended on its own".to_string();
             }
             if crate::instance::probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
-                warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds));
+                if let Err(error) = warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds)) {
+                    self.note(&format!("worker {id}: the front page gave no answer, its files are compiled at the first request: {error}"));
+                }
                 failed = false;
                 break String::new();
             }

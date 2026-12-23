@@ -1,7 +1,7 @@
 //! The memory of the server that the apps may take: what the system says is available, and what the limit of the service leaves.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
@@ -23,12 +23,12 @@ fn limit(text: &str) -> Option<u64> {
     text.trim().parse::<u64>().ok().map(|bytes| bytes / (1024 * 1024))
 }
 
-/// The control group of this process and the ones above it, without the root.
-fn groups() -> Vec<PathBuf> {
-    let text = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+/// The control group of this process and the ones above it, without the root. `None` when the system does not say it: then nobody knows the limit.
+fn groups() -> Option<Vec<PathBuf>> {
+    let text = fs::read_to_string("/proc/self/cgroup").ok()?;
     let own = text.lines().find_map(|line| line.strip_prefix("0::/")).unwrap_or_default();
     let root = Path::new("/sys/fs/cgroup");
-    root.join(own).ancestors().take_while(|dir| dir.starts_with(root) && *dir != root).map(Path::to_path_buf).collect()
+    root.join(own).ancestors().take_while(|dir| dir.starts_with(root) && *dir != root).map(Path::to_path_buf).collect::<Vec<_>>().into()
 }
 
 /// The lower one of the two limits of a group: above `memory.high` its programs are slowed, so that is where the room ends.
@@ -46,7 +46,7 @@ pub fn total_mib() -> Option<u64> {
 #[must_use]
 pub fn free_mib() -> Option<u64> {
     let mut free = field(&fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable")?;
-    for group in groups() {
+    for group in groups()? {
         if let (Some(most), Ok(stat)) = (limit_of(&group), fs::read_to_string(group.join("memory.stat"))) {
             free = free.min(most.saturating_sub(held(&stat)));
         }
@@ -57,7 +57,7 @@ pub fn free_mib() -> Option<u64> {
 /// The MiB that the service holds, and the most that it may: the figures of `azproxy status`. `None` for a runner without a limit.
 #[must_use]
 pub fn of_the_service() -> Option<(u64, u64)> {
-    let own = groups().into_iter().next()?;
+    let own = groups()?.into_iter().next()?;
     let most = limit(&fs::read_to_string(own.join("memory.max")).ok()?)?;
     Some((held(&fs::read_to_string(own.join("memory.stat")).ok()?), most))
 }
@@ -114,9 +114,13 @@ pub fn is_idle_enough(idle: u64, cores: usize) -> bool {
 }
 
 /// Marks a process as the first that the system ends when the memory of the machine runs out: an app starts again, the proxy must not end.
-/// Raising the mark needs no right. A system without it has another rule.
-pub fn ends_first(pid: u32) {
-    let _ = fs::write(format!("/proc/{pid}/oom_score_adj"), "1000");
+/// Raising the mark needs no right.
+///
+/// # Errors
+///
+/// The error of the system: one without this mark has another rule, and a process that has ended already needs none.
+pub fn ends_first(pid: u32) -> io::Result<()> {
+    fs::write(format!("/proc/{pid}/oom_score_adj"), "1000")
 }
 
 #[cfg(test)]
