@@ -1921,6 +1921,14 @@ dependencies = [
 [[package]]
 name = "azlin-mesh"
 version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-tls",
+ "rustls",
+ "rustls-rustcrypto-azul",
+ "tokio",
+ "tokio-rustls",
+]
 
 [[package]]
 name = "azlin-mesh-requests"
