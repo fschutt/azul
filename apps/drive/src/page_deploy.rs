@@ -1,4 +1,4 @@
-//! "Package as page" and `/deploy`: a folder of this computer becomes one `.sdt` file for a proxy of azproxy,
+//! "Package as website" and `/deploy`: a folder of this computer becomes one `.sdt` file for a proxy of azproxy,
 //! and, for `/deploy`, the file goes into the place the proxy follows.
 //!
 //! The work is the shared packager of `azlin-sdt` ([`azlin_sdt::pack`]): the same file `azproxy package` makes
@@ -479,7 +479,7 @@ pub(crate) enum PageDone {
     Send(Box<crate::page_send::Done>),
 }
 
-/// The work of "New folder from template", "Package as page" and `/deploy`, for a worker thread.
+/// The work of "New folder from template", "Package as website" and `/deploy`, for a worker thread.
 pub(crate) enum PageJob {
     /// The files of template `index` in the new folder `key`.
     Template { drive: Arc<dyn Drive>, index: usize, key: String },

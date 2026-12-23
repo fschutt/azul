@@ -1,6 +1,6 @@
 //! "Send to admin": a page goes to the admin who lets it on the servers, and the person sees what became of it.
 //!
-//! The page is a folder of this computer (it is packaged first, as "Package as page" does) or a `.sdt` file that was packaged here. The
+//! The page is a folder of this computer (it is packaged first, as "Package as website" does) or a `.sdt` file that was packaged here. The
 //! admins are the ones whose signed card lies on a drive that is open (`azlin-page-approval`): the drive is what both people share. The
 //! request is signed with the owner key, the key that signs the page, so the keyring is asked when the person presses Send and at no other
 //! time. What was sent is kept in one small file beside the settings, with the admin's key: only that key's answer counts.
@@ -118,7 +118,7 @@ pub(crate) fn is_page(name: &str) -> bool {
     name.len() > 4 && name.to_ascii_lowercase().ends_with(".sdt")
 }
 
-/// What "Send to admin" sends now: the selected `.sdt` file, else the folder that "Package as page" takes.
+/// What "Send to admin" sends now: the selected `.sdt` file, else the folder that "Package as website" takes.
 ///
 /// # Errors
 ///
@@ -307,7 +307,7 @@ pub(crate) fn open_form(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
     start(info, app, s, work);
 }
 
-/// "Sent pages": what became of them.
+/// "Sent websites": what became of them.
 pub(crate) fn open_sent(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     s.popups_opened += 1;
     s.popup.open(Popup::PageSend(Box::new(Dialog::Sent(Outbox { busy: true, ..Outbox::default() }))));
