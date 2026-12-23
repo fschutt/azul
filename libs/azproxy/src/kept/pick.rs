@@ -232,7 +232,11 @@ pub fn is_a_page(address: &str) -> bool {
 #[must_use]
 pub fn adds(own: &str, link: &str) -> Option<String> {
     let (path, query) = link.split_once('?')?;
-    let is_own = |part: &str| own.split('&').any(|have| have == part || name_in_letters(have).is_some_and(|have| name_in_letters(part).is_some_and(|part| part == have)));
+    let own: Vec<(&str, Option<String>)> = own.split('&').filter(|part| !part.is_empty()).map(|part| (part, name_in_letters(part))).collect();
+    let is_own = |part: &str| {
+        let letters = name_in_letters(part);
+        own.iter().any(|(have, read)| *have == part || (read.is_some() && *read == letters))
+    };
     let more: Vec<&str> = query.split('&').filter(|part| !part.is_empty() && !is_own(part)).collect();
     (!more.is_empty()).then(|| format!("{path}?{}", more.join("&")))
 }

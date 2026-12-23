@@ -265,13 +265,17 @@ fn judge(kept: &Kept, id: &Id, class: Class, doubt: Doubt) -> Result<copy::Parts
 }
 
 /// Notes the addresses that a page links to, and the files that it loads.
-pub(super) fn learn(kept: &Kept, id: &Id, parts: &copy::Parts) {
+pub(super) fn learn(kept: &Kept, id: &Id, parts: &copy::Parts, says: Says) {
     if parts.content_type.starts_with("text/html") {
         if let Ok(html) = std::str::from_utf8(&parts.plain) {
             let found = links(&kept.host(), &id.text, html);
             let (path, own) = id.text.split_once('?').unwrap_or((&id.text, ""));
-            // What the page repeats of its own address was said by the visitor who asked for it, and not by the site.
-            let pages: Vec<_> = found.pages.iter().filter_map(|(by, link)| adds(own, link).map(|link| (*by, link))).collect();
+            // What the page of an address that only visitors speak for repeats of it was said by them, and not by the site.
+            let of_visitors = match says {
+                Says::Visitors => own,
+                Says::Site | Says::Owner => "",
+            };
+            let pages: Vec<_> = found.pages.iter().filter_map(|(by, link)| adds(of_visitors, link).map(|link| (*by, link))).collect();
             let is_here = |link: &str| link.split('?').next() == Some(path);
             let left_alone: Vec<String> = found.left_alone.iter().filter_map(|link| adds(if is_here(link) { own } else { "" }, link)).collect();
             kept.learn_links(&id.root, &pages);
@@ -302,7 +306,7 @@ fn keep(kept: &Kept, id: &Id, class: Class, mut parts: copy::Parts, tick: u64, h
         }
         Again::Deploy | Again::Never => (u64::MAX, u64::MAX),
     };
-    learn(kept, id, &parts);
+    learn(kept, id, &parts, says);
     let varies = parts.varies;
     let copy = parts.copy(class, Kind::Page, Made { at: times.now, due, gone, tick, reads, on_write: plan.on_write, says: if kept.is_listed(id) { Says::Owner } else { says } });
     if let Some(before) = &before {

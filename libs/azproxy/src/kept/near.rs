@@ -160,7 +160,7 @@ pub(super) fn look(kept: &Kept, app: &dyn App, id: &Id, wants: Class, haste: Has
         }
         Again::Deploy | Again::Never => (u64::MAX, u64::MAX),
     };
-    render::learn(kept, id, &read.parts);
+    render::learn(kept, id, &read.parts, says);
     let says = if kept.is_listed(id) { Says::Owner } else { says };
     // Which tables it reads is not known here: a write to any of them makes it old.
     let made = Made { at: times.now.saturating_sub(age), due, gone, tick, reads: Reads { bits: 0, all: true }, on_write: plan.on_write, says };

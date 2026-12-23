@@ -1329,6 +1329,12 @@ impl Hub {
         }
     }
 
+    /// The sites of this server whose app `peer` can be asked for.
+    fn ready_at(&self, peer: &Peer) -> BTreeSet<String> {
+        let Some(report) = peer.report().filter(|_| peer.is_up()) else { return BTreeSet::new() };
+        report.sites.iter().filter(|site| site.app == App::Ready && self.knows(&site.host)).map(|site| site.host.clone()).collect()
+    }
+
     /// Asks one server how it stands.
     pub fn look_at(&self, peer: &Arc<Peer>) {
         let started = Instant::now();
@@ -1347,8 +1353,13 @@ impl Hub {
                         None
                     }
                 };
+                let before = self.ready_at(peer);
                 peer.take(report);
                 self.note(peer, Ok(()));
+                // The pages that were tried before anybody could make them: a server that comes back has the old ones until then.
+                for name in self.ready_at(peer).difference(&before) {
+                    self.pages(name).iter().for_each(|shared| shared.kept.tries_again());
+                }
                 if let Some(gap) = gap {
                     self.close(peer, gap);
                 }

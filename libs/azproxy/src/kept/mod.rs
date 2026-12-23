@@ -1122,6 +1122,12 @@ impl Kept {
         }
     }
 
+    /// The app can be asked again, on this server or on another one: what failed meanwhile does not wait for the end of its pause. A page
+    /// that may have been cut does: its tries say how the page is only with the pauses between them ([`MOST_DOUBTS`]).
+    pub(crate) fn tries_again(&self) {
+        self.lock().sets.iter_mut().flat_map(|set| set.states.values_mut()).filter(|state| state.doubts == 0).for_each(|state| state.not_before_ms = 0);
+    }
+
     /// Remembers that a page may have been cut. Returns whether it came like that so often that this is how it is.
     pub(crate) fn doubted(&self, id: &Id, class: Class) -> bool {
         let mut inner = self.lock();

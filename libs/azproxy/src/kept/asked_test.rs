@@ -274,6 +274,27 @@ fn a_page_that_repeats_its_own_address_in_its_links_says_nothing_by_it() {
     let not = |path: &str, query: &str| kept.keeps(&site.root, path, query).err();
     assert_eq!([not("/item", "stand=x"), not("/about", "stand=fair")], [Some(Why::NobodyLinks), Some(Why::NobodyLinks)]);
     assert_eq!([not("/item", "buy=7"), not("/item", "page=2")], [Some(Why::left_alone("buy")), None], "what the page adds counts");
+    // On a page that the site itself links to, the site says it: a list hands its own choice on to every page behind it.
+    kept.learn_links(&site.root, &[(pick::By::Link, "/list?stand=fair".to_string())]);
+    assert!(visit(&kept, &site, &app, &to("/list?stand=fair"), 1, T + 2).is_some());
+    assert_eq!(not("/about", "stand=fair"), None);
+}
+
+/// The first tries of a server that comes back find nobody who runs the app. As soon as somebody does, they are made: until then visitors get old pages.
+#[test]
+fn a_page_that_failed_is_tried_at_once_when_the_app_can_be_asked_again() {
+    let (_dir, site, kept) = bed(rules(Again::Every(1_000)));
+    let app = told(|_, _| html("x"));
+    visit(&kept, &site, &app, &to("/a"), 1, T);
+    kept.changed();
+    kept.failed(&id(&site, "/a"), Class::default(), "the app does not run", (T + 59) * 1000);
+    assert!(due(&kept, T + 60).is_empty(), "it waits");
+    kept.tries_again();
+    assert_eq!(due(&kept, T + 60).len(), 1);
+    kept.failed(&id(&site, "/a"), Class::default(), "it broke off", (T + 60) * 1000);
+    assert!(!kept.doubted(&id(&site, "/a"), Class::default()));
+    kept.tries_again();
+    assert!(due(&kept, T + 61).is_empty(), "a page that may have been cut keeps its pauses");
 }
 
 #[test]
