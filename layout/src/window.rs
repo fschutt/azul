@@ -29545,87 +29545,23 @@ impl LayoutWindow {
                 affected_nodes.insert(dom_node_id, (vec![event_filter], false));
             }
 
+            // One more or one less than the number a field shows. (A control that is no text says its number in its
+            // `value`; its app hears the new one as a text.)
             AccessibilityAction::Increment | AccessibilityAction::Decrement => {
-                // Increment/Decrement work by:
-                // 1. Reading the current value (from "value" attribute or text content)
-                // 2. Parsing it as a number
-                // 3. Incrementing/decrementing by 1
-                // 4. Converting back to string
-                // 5. Recording as text input (fires TextInput event)
-                //
-                // This allows user callbacks to intercept via On::TextInput
-
-                let is_increment = matches!(action, AccessibilityAction::Increment);
-
-                // Get the current value
-                let current_value = self.layout_results.get(&dom_id).and_then(|layout_result| {
-                    layout_result
-                        .styled_dom
-                        .node_data
-                        .as_ref()
-                        .get(node_id.index())
-                        .and_then(|styled_node| {
-                            // Try "value" attribute first
-                            styled_node
-                                .attributes()
-                                .as_ref()
-                                .iter()
-                                .find_map(|attr| {
-                                    if let AttributeType::Value(v) = attr {
-                                        Some(v.as_str().to_string())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .or_else(|| {
-                                    // Fallback to text content
-                                    if let NodeType::Text(text) = styled_node.get_node_type() {
-                                        Some(text.as_str().to_string())
-                                    } else {
-                                        None
-                                    }
-                                })
-                        })
-                });
-
-                // Parse as number, increment/decrement, convert back to string
-                if let Some(value_str) = current_value {
-                    let parsed: Result<f64, _> = value_str.trim().parse();
-
-                    let new_value_str = parsed.map_or_else(
-                        |_| {
-                            if is_increment {
-                                "1".to_string()
-                            } else {
-                                "-1".to_string()
-                            }
-                        },
-                        |num| {
-                            // Successfully parsed as number
-                            let new_num = if is_increment { num + 1.0 } else { num - 1.0 };
-                            // Format with same precision as input if possible
-                            if num.fract() == 0.0 {
-                                format!("{}", new_num as i64)
-                            } else {
-                                format!("{new_num}")
-                            }
-                        },
-                    );
-
-                    // Record as text input (will fire On::TextInput callbacks)
-                    let hierarchy_id = NodeHierarchyItemId::from_crate_internal(Some(node_id));
-                    let dom_node_id = DomNodeId {
-                        dom: dom_id,
-                        node: hierarchy_id,
-                    };
-
-                    self.record_text_from_outside(dom_node_id, &new_value_str, TextInputSource::Accessibility);
-
-                    // Add TextInput event to affected nodes
-                    affected_nodes.insert(
-                        dom_node_id,
-                        (vec![EventFilter::Focus(FocusEventFilter::TextInput)], false),
-                    );
+                let node = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
+                let step = if matches!(action, AccessibilityAction::Increment) { 1.0 } else { -1.0 };
+                if self.find_contenteditable_host(node).is_some() {
+                    if let Some(next) = number_after(&self.text_of(dom_id, node_id), step) {
+                        for node in self.write_for_assistive_technology(node, &next, true) {
+                            affected_nodes.insert(node, (Vec::new(), true)); // true = needs re-layout
+                        }
+                    }
+                } else if let Some(next) =
+                    self.number_a_control_says(dom_id, node_id).and_then(|value| number_after(&value, step))
+                {
+                    self.record_text_from_outside(node, &next, TextInputSource::Accessibility);
+                    let told = vec![EventFilter::Focus(FocusEventFilter::TextInput)];
+                    affected_nodes.insert(node, (told, false));
                 }
             }
 
@@ -33963,7 +33899,10 @@ impl LayoutWindow {
         let is_edited_here = self.text_edit_manager.get_editing_block().is_some_and(|block| self.is_in_node(block, node));
         let blocks = self.text_block_of(node).map_or_else(|| self.text_blocks_within(node), |block| vec![block]);
         if let ([block], true) = (blocks.as_slice(), is_whole_text) {
-            let ends = self.block_edge_caret(*block, false).zip(self.block_edge_caret(*block, true));
+            // (Of the text as it is now: the lines on the screen can be older.)
+            let content = self.block_content(*block);
+            let end = crate::block_content::FlatByte(content.flat_len());
+            let ends = content.caret_at(crate::block_content::FlatByte(0)).zip(content.caret_at(end));
             if let Some((start, end)) = ends {
                 self.open_session(*block, SelectionRange { start, end });
             }
@@ -33979,6 +33918,20 @@ impl LayoutWindow {
             self.text_edit_manager.pending_edit_notifications.push(host);
         }
         dirty
+    }
+
+    /// The `value` of a control, or the text of a text node.
+    #[cfg(feature = "a11y")]
+    fn number_a_control_says(&self, dom_id: DomId, node_id: NodeId) -> Option<String> {
+        let data = self.layout_results.get(&dom_id)?.styled_dom.node_data.as_ref().get(node_id.index())?;
+        let value = data.attributes().as_ref().iter().find_map(|attribute| match attribute {
+            AttributeType::Value(value) => Some(value.as_str().to_string()),
+            _ => None,
+        });
+        value.or_else(|| match data.get_node_type() {
+            NodeType::Text(text) => Some(text.as_str().to_string()),
+            _ => None,
+        })
     }
 
     /// `text` that no key typed waits to go into `node`, as letters do.
@@ -42048,6 +42001,22 @@ fn patch_compact_opacity(styled_dom: &mut StyledDom, node: NodeId, opacity: f32)
         1.0
     };
     cold.opacity = (o * 254.0).round() as u8;
+}
+
+/// The number `text` says and `step` more, written as it is: with as many decimals, behind a comma where it has one.
+/// An empty text counts from 0; `None` for one that is no number ("12 px"): it is left alone.
+#[cfg(feature = "a11y")]
+fn number_after(text: &str, step: f64) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(format!("{step}"));
+    }
+    let has_comma = text.matches(',').count() == 1 && !text.contains('.');
+    let written = if has_comma { text.replace(',', ".") } else { text.to_string() };
+    let now = written.parse::<f64>().ok().filter(|number| number.is_finite())?;
+    let decimals = written.split_once('.').map_or(0, |(_, behind)| behind.len());
+    let next = format!("{:.*}", decimals.min(15), now + step);
+    Some(if has_comma { next.replace('.', ",") } else { next })
 }
 
 fn patch_compact_border_color(
