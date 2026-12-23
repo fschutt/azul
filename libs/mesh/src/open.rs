@@ -4,6 +4,8 @@
 //! - [`call`] and [`answer`] do the TLS as well, over a socket.
 //! - [`call_on`] and [`answer_on`] prove both sides on a connection that has a TLS 1.3 of its own, and need its exporter ([`crate::proof::EXPORTER`]): QUIC by iroh,
 //!   whose TLS must take hybrid key exchange only. [`Open::on`] is one more stream of that connection.
+//! - The questions of the crate itself are answered by [`Kept::answer`](crate::kept::Kept::answer) and [`Shelf::answer`](crate::files::Shelf::answer), which read the
+//!   disk: `spawn_blocking`. [`fetch`] is the other side of the files.
 //! - [`Open::into_stream`] gives the stream to a program that speaks something else on it from then on, HTTP for example. It asks [`Me::is_member`] for every
 //!   request itself, and ends the connection after [`LIFE`](crate::me::LIFE).
 
@@ -19,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::{client, server, TlsAcceptor, TlsConnector};
 
 use crate::{
+    files::{Getting, Source, Step},
     me::{Me, Proven, PROTOCOL},
     proof::{self, EXPORTER, EXPORTER_BYTES},
     record::{bad, head, late, read_head, Answer, Gathered, Kind, HEAD, MOST_RECORD, PIECE, PROOF},
@@ -134,6 +137,35 @@ pub async fn answer_on<S: Stream>(me: &Me, mut stream: S, exporter: &[u8; EXPORT
     .await
 }
 
+/// Fetches pieces of a file from the server of `link` until all are here, or until it is of no use any more. Several servers can give pieces of the same file at the
+/// same time, each with its own call. Then [`Getting::finish`].
+///
+/// # Errors
+///
+/// Why this server gives no more, the deadline, or the disk.
+pub async fn fetch<S: Stream>(link: &mut Open<S>, getting: &Arc<Getting>, deadline: Instant) -> Result<(), String> {
+    let mut source = Source::new(Arc::clone(getting));
+    let mut answer = None;
+    loop {
+        let given = answer.take();
+        // It reads and writes the disk.
+        let (next, step) = tokio::task::spawn_blocking(move || {
+            let step = source.next(given);
+            (source, step)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        source = next;
+        let left = deadline.checked_duration_since(Instant::now()).ok_or("the file did not come in time")?;
+        match step.map_err(|error| error.to_string())? {
+            Step::Ask(words) => answer = Some(link.ask(&words, Step::MOST, left).await.map_err(|error| error.to_string())),
+            Step::Wait(rest) => tokio::time::sleep(rest.min(left)).await,
+            Step::Whole => return Ok(()),
+            Step::Leave(why) => return Err(why),
+        }
+    }
+}
+
 impl<S> Open<S> {
     /// The server on the other side.
     #[must_use]
@@ -170,11 +202,13 @@ impl<S: Stream> Open<S> {
     ///
     /// The same.
     pub async fn send(&mut self, kind: Kind, bytes: &[u8], deadline: Instant) -> io::Result<()> {
-        let sent = match self.who.allows(kind) {
-            Ok(()) => within(deadline, send(&mut self.stream, kind.byte(), bytes)).await,
-            Err(error) => Err(error),
-        };
-        self.who.note(sent)
+        let allowed = self.who.allows(kind);
+        self.who.note(allowed)?;
+        // Until it is sent whole; a dropped call stops in the middle of a record.
+        self.who.is_broken = true;
+        within(deadline, send(&mut self.stream, kind.byte(), bytes)).await?;
+        self.who.is_broken = false;
+        Ok(())
     }
 
     /// As [`crate::link::Link::receive`]. A call that is dropped before its end leaves the link of no use.
