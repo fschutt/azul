@@ -53,6 +53,10 @@ export class Browser {
     this.worker = null;
     this.held = new Set();
     this.count = 0;
+    this.registers = 0;
+    this.hashed = 0; // bytes that the scripts have hashed
+    this.crypto = { subtle: { digest: (name, bytes) => ((this.hashed += bytes.byteLength), globalThis.crypto.subtle.digest(name, bytes)) } };
+    this.later = 0; // milliseconds that the clock of the worker is ahead: a minute in no time
     this.caches = {
       open: async (name) => {
         if (!this.stores.has(name)) this.stores.set(name, new Cache(this));
@@ -84,38 +88,47 @@ export class Browser {
     return found ? found.json() : null;
   }
 
-  /** The browser asks for sw.js and starts it: past the old worker, as browsers do. */
+  /** The browser asks for sw.js and starts it: past the old worker, as browsers do. The old one stays when the server refuses. */
   async update() {
     const answer = await this.server.handle(new Request(`${ORIGIN}/_azl/sw.js`));
     if (answer.status !== 200) return;
     const text = await answer.text();
     if (this.worker?.text === text) return;
-    const worker = { text, handlers: {}, alive: true };
-    const self = {
-      location: new URL(`${ORIGIN}/_azl/sw.js`),
-      addEventListener: (name, handler) => (worker.handlers[name] = handler),
-      skipWaiting: async () => {},
-      registration: { unregister: async () => void (this.worker === worker && (this.worker = null)) },
-      clients: {
-        claim: async () => this.tabs.forEach((tab) => (tab.controlled = true)),
-        matchAll: async () => this.tabs.filter((tab) => tab.open).map((tab) => tab.client),
-      },
-    };
-    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: globalThis.crypto, setTimeout, clearTimeout, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON });
-    vm.runInContext(text, worker.context);
+    const worker = this.start(text);
     await this.fire(worker, "install", {});
     this.worker = worker;
     await this.fire(worker, "activate", {});
   }
 
-  /** The worker is stopped by the browser: what it held in memory is gone. */
+  /** A worker that runs, without the events of its life. */
+  start(text) {
+    const worker = { text, handlers: {} };
+    const browser = this;
+    const self = {
+      location: new URL(`${ORIGIN}/_azl/sw.js`),
+      addEventListener: (name, handler) => (worker.handlers[name] = handler),
+      skipWaiting: async () => {},
+      registration: {
+        unregister: async () => void (this.worker === worker && (this.worker = null)),
+        get active() {
+          const active = browser.worker;
+          return active && { postMessage: (data, ports) => browser.fire(active, "message", { data, ports, source: null }) };
+        },
+        navigationPreload: { disable: async () => void (this.preload = false) },
+      },
+      clients: {
+        claim: async () => this.tabs.forEach((tab) => (tab.controlled = true)),
+        matchAll: async ({ includeUncontrolled } = {}) => this.tabs.filter((tab) => tab.open && (tab.controlled || includeUncontrolled)).map((tab) => tab.client),
+      },
+    };
+    worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: this.crypto, setTimeout, clearTimeout, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON, Date: { now: () => Date.now() + this.later } });
+    vm.runInContext(text, worker.context);
+    return worker;
+  }
+
+  /** The worker is stopped by the browser and starts again: what it held in memory is gone. */
   async restartWorker() {
-    const { text } = this.worker;
-    this.worker = null;
-    const server = this.server;
-    this.server = { handle: async () => new Response(text) };
-    await this.update();
-    this.server = server;
+    this.worker = this.start(this.worker.text);
   }
 
   async fire(worker, name, event) {
@@ -168,22 +181,25 @@ export class Browser {
     const id = `tab-${++this.count}`;
     const listeners = new Map();
     const session = new Map();
-    const tab = { open: false, listeners, reloads: 0, log: [], workers: [] };
+    const tab = { open: false, visible: true, listeners, reloads: 0, log: [], workers: [] };
     tab.client = {
       id,
       get focused() {
         return tab === browser.tabs.at(-1);
       },
-      visibilityState: "visible",
-      postMessage: (data, ports) => listeners.get("message")?.({ data, ports }),
+      get visibilityState() {
+        return tab.visible ? "visible" : "hidden";
+      },
+      postMessage: (data, ports) => (tab.answers || listeners.get("message"))?.({ data, ports }),
       get url() {
         return ORIGIN + tab.path;
       },
-      navigate: async () => {
+      navigate: async (url) => {
         tab.reloads += 1;
+        tab.went = url;
       },
     };
-    tab.toWorker = { postMessage: (data, ports = []) => browser.fire(browser.worker, "message", { data, source: tab.client, ports }) };
+    tab.toWorker = { scriptURL: `${ORIGIN}/_azl/sw.js`, postMessage: (data, ports = []) => browser.fire(browser.worker, "message", { data, source: tab.client, ports }) };
     tab.run = async (php) => {
       const container = {
         addEventListener: (name, handler) => listeners.set(name, handler),
@@ -192,6 +208,7 @@ export class Browser {
           return browser.worker && tab.controlled ? tab.toWorker : null;
         },
         register: async () => {
+          browser.registers += 1;
           await browser.update();
           tab.controlled = true;
         },
@@ -206,7 +223,7 @@ export class Browser {
       const version = tab.answer.headers.get("Azl-Version");
       const context = vm.createContext({
         navigator: { serviceWorker: container, locks: { request: async (name, options, work) => browser.lock(name, work) }, userAgent: "test", languages: ["en"] },
-        MessageChannel: Channel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: globalThis.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
+        MessageChannel: Channel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: browser.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
         location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => (tab.reloads += 1) },
         sessionStorage: { getItem: (name) => session.get(name) ?? null, setItem: (name, value) => session.set(name, value) },
         console: { debug: (...words) => tab.log.push(words.join(" ")) },
@@ -260,6 +277,7 @@ export class Server {
     this.off = false;
     this.session = false; //  the visitor sends the cookie of a login
     this.broken = null; // (path) => true: the answer is cut
+    this.refuses = null; // (path) => status: what the server says to the cookies that a script has set
     this.rendered = 0;
   }
 
@@ -310,6 +328,8 @@ export class Server {
     this.log.push(pathname);
     if (this.away) throw new TypeError("offline");
     if (this.broken?.(pathname)) return new Response("half", { status: 200 });
+    const refused = this.refuses?.(pathname);
+    if (refused) return new Response("", { status: refused });
     if (pathname === "/_azl/sw.js") return new Response(this.off ? code("off.js") : this.worker());
     if (pathname === "/_azl/version") return Response.json({ v: this.current, ...(this.clean && { clean: this.clean }), ...(this.kill && { kill: this.kill }), ...(this.session && { server: true }) });
     const list = /^\/_azl\/m\/([0-9a-f]{32})\.json$/.exec(pathname);

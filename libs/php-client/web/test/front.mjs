@@ -7,7 +7,7 @@ import net from "node:net";
 
 export async function front(target, { page = null, database = null } = {}) {
   const self = { log: [], away: false, cut: () => false, instead: () => null, connections: 0, questions: 0 };
-  const server = http.createServer((request, response) => {
+  const server = http.createServer({ maxHeaderSize: 1 << 20 }, (request, response) => {
     const at = new URL(request.url, "http://x").pathname;
     const entry = { path: request.url, version: request.headers["azl-version"] || null, status: 0, bytes: 0 };
     if (self.away) return request.socket.destroy();

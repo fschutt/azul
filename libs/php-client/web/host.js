@@ -42,7 +42,7 @@ async function later(path, { pak, files, version, cache }) {
   const kept = await caches.open(cache).catch(() => null);
   const name = `/_azl/f/${file[0]}`;
   // Every script of the site can write into the cache, so its bytes count when they are the ones of the list.
-  const have = await kept?.match(name).then((found) => found?.arrayBuffer()).catch(() => null);
+  const have = await kept?.match(name).then((found) => found?.blob()).then((body) => (body?.size === file[1] ? body.arrayBuffer() : null)).catch(() => null);
   if (have && (await right(have))) return have;
   const bytes = await (await get(open.split("/").map(encodeURIComponent).join("/"), { "Azl-Version": version })).arrayBuffer();
   if (!(await right(bytes))) throw new Error(`${path} is not the file of this version`);

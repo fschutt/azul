@@ -8,7 +8,7 @@ self.addEventListener("activate", (event) =>
       for (const name of await caches.keys()) if (name.startsWith("azl-")) await caches.delete(name);
       const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       await self.registration.unregister();
-      await Promise.all(tabs.map((tab) => tab.navigate(tab.url).catch(() => {})));
+      await Promise.all(tabs.map((tab) => tab.navigate(tab.url.split("#")[0]).catch(() => {}))); // with it the browser would only scroll
     })(),
   ),
 );
