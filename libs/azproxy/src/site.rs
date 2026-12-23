@@ -299,7 +299,17 @@ struct Header {
 /// What the owner wrote about the version in `dir`, without a look at its files; `None` for one that does not load.
 #[must_use]
 pub fn meta_of(dir: &Path) -> Option<SiteMeta> {
-    read_header(dir).ok().map(|header| header.meta)
+    meta_in(dir).ok().flatten()
+}
+
+/// What the site file of the version in `dir` says; `None` for a version of the first form, which has none. No file of the version is
+/// compared with its digest.
+///
+/// # Errors
+///
+/// As [`read_header`].
+pub fn meta_in(dir: &Path) -> Result<Option<SiteMeta>, Failure> {
+    if dir.join(COMPLETE_FILE).exists() { read_header(dir).map(|header| Some(header.meta)) } else { Ok(None) }
 }
 
 /// Reads `sdt.toml` and the marker of the version in `dir`.
