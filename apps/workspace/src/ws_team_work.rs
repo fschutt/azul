@@ -42,8 +42,6 @@ pub(crate) enum Call {
     Join { code: Zeroizing<String>, account: String },
     /// Reads, and writes what the person here changed.
     Look,
-    /// Only reads.
-    Read,
     /// A code for the person with this address.
     Invite { address: String },
     /// Takes the code `id` back.
@@ -81,7 +79,7 @@ impl Call {
         match self {
             Call::Share { .. } => First::Shares,
             Call::Join { .. } => First::Joins,
-            Call::Look | Call::Read | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } => First::No,
+            Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } => First::No,
         }
     }
 }
@@ -109,7 +107,7 @@ impl Job {
     /// What it does, as far as a sign-out goes. What a look writes is in the workspace already, and the next look writes it.
     pub(crate) const fn kind(&self) -> Kind {
         match &self.call {
-            Call::Look | Call::Read => Kind::Looks,
+            Call::Look => Kind::Looks,
             Call::Share { .. } | Call::Join { .. } | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. } => Kind::Changes,
         }
     }
@@ -187,9 +185,6 @@ pub(crate) enum Stop {
     NoKeys,
     /// Somebody shares a workspace in this place already.
     Taken,
-    Shut(Door),
-    /// The list has another history than this computer had read, and nobody looks at the window who could say that it is the right one.
-    Another,
     /// Others wrote into the list each time that this computer wanted to.
     OthersFirst,
     /// A line was sent, and it is not certain that the list has it.
@@ -222,8 +217,6 @@ impl Stop {
             Stop::NoFolder(path) => Words::new("azworkspace-team-no-folder").arg("path", path),
             Stop::NoKeys => Words::new("azworkspace-team-no-own-keys"),
             Stop::Taken => Words::new("azworkspace-team-place-taken"),
-            Stop::Shut(door) => door.words().unwrap_or_else(|| Words::new("azworkspace-team-no-key-yet")),
-            Stop::Another => Words::new("azworkspace-team-put-back"),
             Stop::OthersFirst => Words::new("azworkspace-team-others-first"),
             Stop::Unsure(why) => with("azworkspace-team-unsure", why),
             Stop::LastKey => Words::new("azworkspace-team-last-key"),
@@ -367,7 +360,7 @@ fn service_name(job: &Job) -> String {
     let account = match (&job.file, &job.call) {
         (Some(file), _) => file.account.as_str(),
         (None, Call::Share { account, .. } | Call::Join { account, .. }) => account.as_str(),
-        (None, Call::Look | Call::Read | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. }) => "",
+        (None, Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::RemoveComputer { .. } | Call::TakeOut { .. }) => "",
     };
     match &job.place {
         Place::Folder(path) => format!("azworkspace:{account}:folder:{}", std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)).display()),
@@ -476,7 +469,7 @@ fn work(job: &Job) -> Result<Found, Stop> {
             // Whoever closed it can be somebody whom the list does not have, or who was not let in yet: she can take out each of them.
             let is_nobody = |info: &MemberInfo| info.id != found.file.member && found.file.state.person_of(&info.id).is_none();
             found.strangers = service.members()?.into_iter().filter(is_nobody).map(|info| Arrival { address: info.name, member: info.id }).collect();
-            return shut(job, found, door, why);
+            return Ok(shut(found, door, why));
         }
         Err(DriveError::NotFound { .. } | DriveError::Denied { .. }) => {
             // Before the first line: nobody let him in yet. After it: the role was taken.
@@ -490,17 +483,6 @@ fn work(job: &Job) -> Result<Found, Stop> {
     }
     let before = found.file.state.clone();
     let mut history = read(&space, &mut found.file);
-    if matches!(job.call, Call::Read) {
-        // Nobody looks at the window now who could say that another history is right.
-        return match (history?, undecided(&service)) {
-            (History::GoesOn, None) => {
-                found.file.read_at = job.now;
-                Ok(found)
-            }
-            (History::GoesOn, Some(left)) => Err(Stop::Unfinished(left)),
-            (History::Another, _) => Err(Stop::Another),
-        };
-    }
     let mut door = Door::NoKeyYet;
     // Somebody signed what nobody can read over, and it stays so until he is out: that does not wait for the list.
     if let Err(why) = &history {
@@ -520,12 +502,12 @@ fn work(job: &Job) -> Result<Found, Stop> {
         Err(DriveError::Locked { .. }) if is_share => return Err(Stop::Taken),
         Err(DriveError::Locked { .. }) => {
             found.waits = is_new;
-            return shut(job, found, door, None);
+            return Ok(shut(found, door, None));
         }
         Err(why @ DriveError::Corrupt { .. }) if !is_share => {
             found.waits = is_new;
             let door = damaged(&space, &before, &members, why);
-            return shut(job, found, door, None);
+            return Ok(shut(found, door, None));
         }
         Err(why) => return Err(Stop::Drive(why)),
     };
@@ -600,7 +582,7 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
             found.strangers.retain(|one| one.member != *member);
             Some(remove_person(service, member))
         }
-        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Read | Call::TakeOut { .. } => None,
+        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::TakeOut { .. } => None,
     };
     if let Some(removed) = removed {
         trouble.of(match removed {
@@ -621,15 +603,12 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
 }
 
 /// The space is there, and the person here cannot read it. What this computer has read holds, and the time when it was.
-fn shut(job: &Job, mut found: Found, door: Door, why: Option<DriveError>) -> Result<Found, Stop> {
-    if matches!(job.call, Call::Read) {
-        return Err(Stop::Shut(door));
-    }
+fn shut(mut found: Found, door: Door, why: Option<DriveError>) -> Found {
     let mut trouble = Trouble(why.map(Stop::Drive));
     found.computers = trouble.of(computers(&found.service, &found.file.state)).unwrap_or_default();
     (found.door, found.problem) = (door, trouble.0.map(|why| why.words()));
     show_who_holds_it_up(&mut found);
-    Ok(found)
+    found
 }
 
 /// Whoever holds the list up is taken out on the page People. When the list does not have him, he is shown as one of the strangers.
@@ -694,7 +673,7 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
             let of_whom = service.members().ok().and_then(|all| all.into_iter().find(|one| one.id == *member)).map(|one| one.name);
             (of_whom, remove_person(service, member))
         }
-        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Read | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::TakeOut { .. } => return taken,
+        Call::Share { .. } | Call::Join { .. } | Call::Look | Call::Invite { .. } | Call::Withdraw { .. } | Call::AddComputer | Call::TakeOut { .. } => return taken,
     };
     match removed {
         Ok(Removed::Gone) => TakenOut::Somebody,
@@ -976,36 +955,6 @@ fn computers(service: &Service, state: &Team) -> Result<Vec<Computer>, DriveErro
     };
     let devices = service.devices()?;
     Ok(devices.into_iter().filter_map(|device| Some(Computer { address: address(&device.id)?, id: device.id, joined: device.joined, own: device.own })).collect())
-}
-
-/// How old the list may be when its place does not answer, for a secret that goes to another machine.
-const LIST_HOLDS_SECS: u64 = 24 * 60 * 60;
-
-/// The workspace that decides who gets a secret of this computer: the signed list as it is now. For a program without a window: the keyring is asked for
-/// the key of the space, and never the person. When the place of the list does not answer, the list of the last day holds; a list that is damaged or has
-/// another history gives nobody a secret.
-///
-/// # Errors
-///
-/// `azworkspace-team-not-yours` for somebody who looks after no machine, or was taken out, and `azworkspace-team-too-old` for an older list.
-pub(crate) fn signed_now(dir: &std::path::Path, file: TeamFile, workspace: &azworkspace_core::admin_model::Workspace) -> Result<azworkspace_core::admin_model::Workspace, Words> {
-    let keyring = azul_storage_azul::azul_keyring::AppKeyrings::opened_for("a job of AzCI").background();
-    signed_with(dir, file, workspace, keyring, azul_appkit::update::unix_now())
-}
-
-fn signed_with(dir: &std::path::Path, file: TeamFile, workspace: &azworkspace_core::admin_model::Workspace, keyring: Arc<dyn KeyringStore>, now: u64) -> Result<azworkspace_core::admin_model::Workspace, Words> {
-    let read_at = file.read_at;
-    let drives = crate::ws_team::drives_file();
-    let job = Job { call: Call::Read, place: file.place.clone(), file: Some(file.clone()), send: Vec::new(), service: None, keyring, dir: dir.to_path_buf(), drives, now };
-    let away = |why: String| if now.saturating_sub(read_at) <= LIST_HOLDS_SECS { Ok(file) } else { Err(Words::new("azworkspace-team-too-old").arg("why", why)) };
-    let file = match work(&job) {
-        Ok(found) => found.file,
-        // Only a place that does not answer lets the list of the last day hold.
-        Err(Stop::Drive(why @ (DriveError::Transport(_) | DriveError::Io(_)))) => away(short(&why))?,
-        Err(Stop::NoFolder(path)) => away(path)?,
-        Err(why @ (Stop::Drive(_) | Stop::NoKeys | Stop::Taken | Stop::Shut(_) | Stop::Another | Stop::OthersFirst | Stop::Unsure(_) | Stop::LastKey | Stop::Unfinished(_) | Stop::Said(_))) => return Err(why.words()),
-    };
-    file.signed(workspace).ok_or_else(|| Words::new("azworkspace-team-not-yours"))
 }
 
 #[cfg(test)]
