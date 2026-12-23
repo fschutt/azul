@@ -35,8 +35,13 @@ pub fn enabled(store: &Store, variable: Option<&str>) -> bool {
         Some("on" | "1" | "true") => return true,
         _ => {}
     }
-    let table = match crate::mesh::settings::text_in(&store.root) {
-        Ok(text) => text.unwrap_or_default().parse::<toml::Table>().unwrap_or_default(),
+    let table = match crate::mesh::settings::text_in(&store.root).map(|text| text.map(|text| text.parse::<toml::Table>())) {
+        Ok(None) => return true,
+        Ok(Some(Ok(table))) => table,
+        Ok(Some(Err(why))) => {
+            eprintln!("AzCI: ci.toml: {why}: the LAN stays off until this file can be read");
+            return false;
+        }
         Err(why) => {
             eprintln!("AzCI: {why}: the LAN stays off until this file can be read");
             return false;

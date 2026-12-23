@@ -860,7 +860,7 @@ impl Exec for GuestExec<'_> {
 
     fn progress(&mut self, report: &StepReport) {
         let (job, exit) = self.last.take().map_or((None, None), |(job, exit)| (Some(job), exit));
-        let _ = follow::append_step(&self.workspace.job, &StepLine::of(report, exit, job));
+        follow::note_step(&self.workspace.job, &StepLine::of(report, exit, job));
         crate::ci_log::line(&self.workspace.job, &report.line());
     }
 }

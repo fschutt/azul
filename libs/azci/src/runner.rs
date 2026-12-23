@@ -829,6 +829,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 if let Some(limit) = limit_mb.filter(|_| looked.elapsed() >= job_memory::LOOK_EVERY) {
                     looked = Instant::now();
                     if job_memory::used_mb(child.id()) > limit {
+                        // drop: a process that is gone by now needs no kill, and the wait after it takes its end
                         let _ = child.kill();
                         let _ = child.wait();
                         full = Some(Full::Memory(limit));

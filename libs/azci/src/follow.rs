@@ -160,6 +160,13 @@ pub fn append_step(job: &Job, line: &StepLine) -> std::io::Result<()> {
     file.write_all(line.to_text().as_bytes())
 }
 
+/// The same for a job that goes on: a line that could not be written is missing in the list of the steps, and the log says so.
+pub fn note_step(job: &Job, line: &StepLine) {
+    if let Err(why) = append_step(job, line) {
+        eprintln!("AzCI: step {} is missing in the list of the steps: {}", line.number, crate::fsio::io_error(&job.steps_path(), &why));
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // the arguments
 

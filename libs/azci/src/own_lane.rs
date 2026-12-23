@@ -986,7 +986,7 @@ impl Record {
     }
 
     pub fn step(&self, report: &StepReport, exit: Option<i32>) {
-        let _ = follow::append_step(&self.job, &StepLine::of(report, exit, None));
+        follow::note_step(&self.job, &StepLine::of(report, exit, None));
         crate::ci_log::line(&self.job, &report.line());
     }
 
