@@ -358,8 +358,9 @@ fn fields(st: &ZoneUi, model: &Workspace, app: &RefAny) -> Vec<Dom> {
     let kind = st.draft.kind;
     let (label, placeholder) = value_keys(kind);
     let mut name = vec![typed(ZoneField::Name, &st.draft.name, "azworkspace-zone-name", "azworkspace-zone-name-ph", "workspace-zone-name", WIDE)];
-    // a whole name in the field needs nothing behind it
-    if !st.draft.name.trim().ends_with(&zone) {
+    // a whole name in the field needs nothing behind it, nor does "@", the domain itself
+    let typed_name = st.draft.name.trim();
+    if typed_name != "@" && !typed_name.ends_with(&zone) {
         name.push(pieces::block("font-size: 13px; padding: 0px 0px 7px 0px;", pieces::text(format!(".{zone}"))));
     }
     let mut rows = vec![pieces::flex_row("gap: 6px; align-items: flex-end; min-width: 0px;", name), typed(ZoneField::Value, &st.draft.value, label, placeholder, "workspace-zone-value", WIDE)];
