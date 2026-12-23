@@ -6,7 +6,7 @@
 
 #[cfg(feature = "camera-native")]
 mod native {
-    use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest};
+    use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest, DeviceClosed};
     use nokhwa::{
         pixel_format::RgbAFormat,
         utils::{
@@ -22,8 +22,8 @@ mod native {
     }
 
     /// Opens camera `index` near the requested size and fps (zero size requests the device's
-    /// highest frame rate). Returns a boxed handle, or `0` on failure (falls back to test pattern).
-    pub fn open(request: &CaptureRequest) -> u64 {
+    /// highest frame rate). Returns a boxed handle.
+    pub fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
         let index = request.index;
         let wanted = if request.width > 0 && request.height > 0 {
             RequestedFormatType::Closest(CameraFormat::new(
@@ -37,12 +37,12 @@ mod native {
         let format = RequestedFormat::new::<RgbAFormat>(wanted);
         let mut camera = match Camera::new(CameraIndex::Index(index), format) {
             Ok(c) => c,
-            Err(_) => return 0,
+            Err(e) => return Err(DeviceClosed::refused(e)),
         };
-        if camera.open_stream().is_err() {
-            return 0;
+        if let Err(e) = camera.open_stream() {
+            return Err(DeviceClosed::refused(e));
         }
-        Box::into_raw(Box::new(NokhwaCam { camera })) as u64
+        Ok(Box::into_raw(Box::new(NokhwaCam { camera })) as u64)
     }
 
     /// Captures and decodes the next frame to tightly packed RGBA8 into `out`.
@@ -86,7 +86,7 @@ pub use native::{close, open, read};
 mod media_foundation {
     use core::ffi::c_void;
 
-    use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest};
+    use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest, DeviceClosed};
     use windows::{
         core::{Interface, GUID, HRESULT, PWSTR},
         Win32::{
@@ -171,15 +171,16 @@ mod media_foundation {
         }
     }
 
-    fn describe(hr: HRESULT) -> String {
+    fn describe(hr: HRESULT) -> DeviceClosed {
         if hr == E_ACCESSDENIED {
-            "access denied (Settings > Privacy & security > Camera)".to_string()
+            // (Settings > Privacy & security > Camera)
+            DeviceClosed::NotAllowed
         } else {
-            format!("{:#010x} {}", hr.0 as u32, hr.message())
+            DeviceClosed::refused(format_args!("{:#010x} {}", hr.0 as u32, hr.message()))
         }
     }
 
-    unsafe fn attributes(api: &MfApi, capacity: u32) -> Result<IMFAttributes, String> {
+    unsafe fn attributes(api: &MfApi, capacity: u32) -> Result<IMFAttributes, DeviceClosed> {
         unsafe {
             let mut raw = core::ptr::null_mut();
             (api.create_attributes)(&mut raw, capacity)
@@ -190,7 +191,7 @@ mod media_foundation {
     }
 
     /// Every video capture device, in the order Windows lists them.
-    unsafe fn devices(api: &MfApi) -> Result<Vec<IMFActivate>, String> {
+    unsafe fn devices(api: &MfApi) -> Result<Vec<IMFActivate>, DeviceClosed> {
         unsafe {
             let filter = attributes(api, 1)?;
             filter
@@ -273,9 +274,9 @@ mod media_foundation {
     }
 
     impl MfCamera {
-        unsafe fn open(request: &CaptureRequest) -> Result<(Self, String), String> {
+        unsafe fn open(request: &CaptureRequest) -> Result<(Self, String), DeviceClosed> {
             unsafe {
-                let api = api()?;
+                let api = api().map_err(DeviceClosed::Refused)?;
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 (api.startup)(MF_VERSION, 0)
                     .ok()
@@ -292,13 +293,13 @@ mod media_foundation {
         unsafe fn open_started(
             api: &'static MfApi,
             request: &CaptureRequest,
-        ) -> Result<(Self, String), String> {
+        ) -> Result<(Self, String), DeviceClosed> {
             unsafe {
                 let devices = devices(api)?;
                 let device = devices
                     .get(request.index as usize)
                     .or(devices.first())
-                    .ok_or("no video capture device")?;
+                    .ok_or(DeviceClosed::NoDevice)?;
                 let name = friendly_name(device);
                 let source: IMFMediaSource = device.ActivateObject().map_err(|e| describe(e.code()))?;
                 match Self::configure(api, &source, request) {
@@ -326,7 +327,7 @@ mod media_foundation {
             api: &MfApi,
             source: &IMFMediaSource,
             request: &CaptureRequest,
-        ) -> Result<(IMFSourceReader, (u32, u32, i32)), String> {
+        ) -> Result<(IMFSourceReader, (u32, u32, i32)), DeviceClosed> {
             unsafe {
                 let config = attributes(api, 2)?;
                 config.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).ok();
@@ -352,7 +353,7 @@ mod media_foundation {
                     .map_err(|e| describe(e.code()))?;
                 reader
                     .SetCurrentMediaType(STREAM, None, &output)
-                    .map_err(|e| format!("no RGB32 conversion: {}", describe(e.code())))?;
+                    .map_err(|e| DeviceClosed::refused(format_args!("no RGB32 conversion: {}", describe(e.code()))))?;
                 let format = current_format(&reader)?;
                 Ok((reader, format))
             }
@@ -421,12 +422,12 @@ mod media_foundation {
     }
 
     /// Width, height and stride of the reader's current output type.
-    unsafe fn current_format(reader: &IMFSourceReader) -> Result<(u32, u32, i32), String> {
+    unsafe fn current_format(reader: &IMFSourceReader) -> Result<(u32, u32, i32), DeviceClosed> {
         unsafe {
             let current = reader
                 .GetCurrentMediaType(STREAM)
                 .map_err(|e| describe(e.code()))?;
-            let (w, h) = packed_pair(&current, &MF_MT_FRAME_SIZE).ok_or("no frame size")?;
+            let (w, h) = packed_pair(&current, &MF_MT_FRAME_SIZE).ok_or_else(|| DeviceClosed::refused("no frame size"))?;
             let stride = current
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                 .map(|s| s as i32)
@@ -451,7 +452,7 @@ mod media_foundation {
         }
     }
 
-    pub fn open(request: &CaptureRequest) -> u64 {
+    pub fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
         match unsafe { MfCamera::open(request) } {
             Ok((camera, name)) => {
                 crate::plog_info!(
@@ -459,12 +460,9 @@ mod media_foundation {
                     camera.width,
                     camera.height
                 );
-                Box::into_raw(Box::new(camera)) as u64
+                Ok(Box::into_raw(Box::new(camera)) as u64)
             }
-            Err(e) => {
-                crate::plog_warn!("[camera] Media Foundation could not open a camera: {e}");
-                0
-            }
+            Err(why) => Err(why),
         }
     }
 

@@ -3,7 +3,7 @@
 //! `open()` runs the blocking D-Bus portal handshake (`CreateSession` -> `SelectSources` ->
 //! `Start` -> `OpenPipeWireRemote`), then dlopens PipeWire, negotiates SPA format pods directly
 //! against the granted node, and streams frames into a shared slot for `read()`. Any failure in
-//! `open()` returns `0` so the widget falls back to its test pattern cleanly.
+//! `open()` says why, and the tile stays dark.
 
 use std::{
     collections::HashMap,
@@ -15,6 +15,8 @@ use std::{
     },
     time::Duration,
 };
+
+use azul_layout::widgets::capture_common::{CaptureRequest, DeviceClosed};
 
 use super::dmabuf::{self, EglBackend, Plane};
 use crate::desktop::extra::extra_settings::ExtraSettings;
@@ -922,7 +924,7 @@ unsafe impl Sync for StreamCtx {}
 
 /// Opens a screen-capture session via `xdg-desktop-portal` (`CaptureRequest` fields are
 /// advisory since the portal picker and compositor choose the source, dimensions, and fps).
-pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> u64 {
+pub fn open(_request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     // Registered as plain function pointers, so read process settings once here and store in `StreamCtx`.
     let settings = ExtraSettings::of_process();
     let debug = settings.screencap_debug;
@@ -931,23 +933,16 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
     let Some((fd, node_id, dbus, session_path)) =
         portal_open_stream(debug, settings.screencap_start_timeout_secs)
     else {
-        // Log portal failure unconditionally so fallback to test pattern is diagnosable.
-        crate::plog_warn!(
-            "[screencap] xdg-desktop-portal ScreenCast handshake FAILED — falling back to the \
-             test pattern (details above; set AZ_SCREENCAP_DEBUG=1 for the full trace)"
-        );
-        scd!(debug, "portal handshake FAILED — falling back to test pattern");
-        return 0;
+        scd!(debug, "portal handshake FAILED");
+        return Err(DeviceClosed::refused(
+            "the desktop shares no screen, or the choice was cancelled (AZ_SCREENCAP_DEBUG=1 traces it)",
+        ));
     };
     scd!(debug, "portal OK: node={} session={}", node_id, session_path);
     // 2. PipeWire.
     let Some(pw) = PwLib::load() else {
-        crate::plog_warn!(
-            "[screencap] libpipewire-0.3 could not be loaded — screen capture unavailable, \
-             falling back to the test pattern"
-        );
         scd!(debug, "libpipewire load FAILED");
-        return 0;
+        return Err(DeviceClosed::refused("libpipewire-0.3 cannot be loaded"));
     };
     scd!(debug, "libpipewire loaded");
 
@@ -983,27 +978,18 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
         let name = CString::new("azul-screencap").unwrap();
         let thread_loop = (pw.pw_thread_loop_new)(name.as_ptr(), std::ptr::null());
         if thread_loop.is_null() {
-            crate::plog_warn!(
-                "[screencap] pw_thread_loop_new failed — falling back to the test pattern"
-            );
-            return 0;
+            return Err(DeviceClosed::refused("PipeWire: no loop"));
         }
         let loop_ = (pw.pw_thread_loop_get_loop)(thread_loop);
         let context = (pw.pw_context_new)(loop_, std::ptr::null_mut(), 0);
         if context.is_null() {
-            crate::plog_warn!(
-                "[screencap] pw_context_new failed — falling back to the test pattern"
-            );
             (pw.pw_thread_loop_destroy)(thread_loop);
-            return 0;
+            return Err(DeviceClosed::refused("PipeWire: no context"));
         }
         if (pw.pw_thread_loop_start)(thread_loop) != 0 {
-            crate::plog_warn!(
-                "[screencap] pw_thread_loop_start failed — falling back to the test pattern"
-            );
             (pw.pw_context_destroy)(context);
             (pw.pw_thread_loop_destroy)(thread_loop);
-            return 0;
+            return Err(DeviceClosed::refused("PipeWire: the loop does not start"));
         }
 
         (pw.pw_thread_loop_lock)(thread_loop);
@@ -1015,11 +1001,10 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
         );
         if core.is_null() {
             (pw.pw_thread_loop_unlock)(thread_loop);
-            crate::plog_warn!("[screencap] pw_context_connect_fd failed");
             (pw.pw_thread_loop_stop)(thread_loop);
             (pw.pw_context_destroy)(context);
             (pw.pw_thread_loop_destroy)(thread_loop);
-            return 0;
+            return Err(DeviceClosed::refused("PipeWire: no connection"));
         }
 
         let key_media_type = CString::new("media.type").unwrap();
@@ -1041,15 +1026,12 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
         let stream_name = CString::new("azul-screen").unwrap();
         let stream = (pw.pw_stream_new)(core, stream_name.as_ptr(), props);
         if stream.is_null() {
-            crate::plog_warn!(
-                "[screencap] pw_stream_new failed — falling back to the test pattern"
-            );
             (pw.pw_thread_loop_unlock)(thread_loop);
             (pw.pw_core_disconnect)(core);
             (pw.pw_thread_loop_stop)(thread_loop);
             (pw.pw_context_destroy)(context);
             (pw.pw_thread_loop_destroy)(thread_loop);
-            return 0;
+            return Err(DeviceClosed::refused("PipeWire: no stream"));
         }
 
         // One ctx + one listener carrying all three callbacks.
@@ -1099,7 +1081,6 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
         (pw.pw_thread_loop_unlock)(thread_loop);
         scd!(debug, "pw_stream_connect rc={}", rc);
         if rc != 0 {
-            crate::plog_warn!("[screencap] pw_stream_connect failed ({})", rc);
             (pw.pw_thread_loop_lock)(thread_loop);
             (pw.pw_stream_destroy)(stream);
             (pw.pw_core_disconnect)(core);
@@ -1108,7 +1089,7 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
             (pw.pw_context_destroy)(context);
             (pw.pw_thread_loop_destroy)(thread_loop);
             drop(Box::from_raw(ctx_ptr));
-            return 0;
+            return Err(DeviceClosed::refused(format_args!("PipeWire: the stream does not connect ({rc})")));
         }
 
         // Keep the param/buffer pods alive for the duration of connect's use:
@@ -1137,7 +1118,7 @@ pub fn open(_request: &azul_layout::widgets::capture_common::CaptureRequest) -> 
             handle,
             node_id
         );
-        handle
+        Ok(handle)
     }
 }
 
