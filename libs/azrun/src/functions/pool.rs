@@ -248,6 +248,16 @@ struct State {
 }
 
 impl State {
+    /// One call of `site` runs no more.
+    fn runs_no_more(&mut self, site: &str) {
+        if let Some(count) = self.running.get_mut(site) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.running.remove(site);
+            }
+        }
+    }
+
     fn alive(&self) -> usize {
         self.sets.values().map(|entry| entry.ready.len() + entry.starting.len()).sum::<usize>() + self.running.values().sum::<usize>() + self.ending.len()
     }
@@ -450,7 +460,7 @@ impl Pools {
             Denied::Waited => Failure::Busy { retry_after_s: 1 + (gate.waiting() / gate.total()) as u64 },
         })?;
         let (mut cell, set, logs, cold) = self.take(key, queue_until)?;
-        let running = Running { pools: self, site: &key.0 };
+        let mut running = Running { pools: self, site: &key.0, counts: true };
         let Some(function) = set.function(call.name) else { return Err(Failure::Gone) };
         let started = Instant::now();
         let until = call.until.min(started + Duration::from_millis(function.time_ms));
@@ -461,6 +471,9 @@ impl Pools {
                 // What the program registered for its end runs now, while the visitor has the answer already.
                 let mut state = self.lock();
                 if !state.stopped {
+                    // Under one lock, so that nobody sees the sandbox twice.
+                    running.counts = false;
+                    state.runs_no_more(&key.0);
                     state.ending.push(Ending { cell, until: Instant::now() + END_GRACE });
                 }
             }
@@ -705,16 +718,15 @@ type Taken = (Box<dyn Cell>, Arc<FunctionSet>, Arc<Logs>, bool);
 struct Running<'a> {
     pools: &'a Pools,
     site: &'a str,
+    /// Whether the call is still in the count.
+    counts: bool,
 }
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         let mut state = self.pools.lock();
-        if let Some(count) = state.running.get_mut(self.site) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                state.running.remove(self.site);
-            }
+        if self.counts {
+            state.runs_no_more(self.site);
         }
         self.pools.tell(state);
     }
