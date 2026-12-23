@@ -50,6 +50,8 @@ pub enum Why {
     Moves,
     /// A picture with colours that no other form keeps.
     Colours,
+    /// A picture that only its notes turn the right way.
+    Turned,
     /// The name holds a hash of the content.
     HashedName,
     /// A page or a script names the hash of the content.
@@ -115,6 +117,7 @@ impl Why {
             Why::Closed => "not public",
             Why::Moves => "moving",
             Why::Colours => "special colours",
+            Why::Turned => "turned by their notes",
             Why::HashedName => "hash in the name",
             Why::Integrity => "hash in a page",
             Why::ReadByScript => "read by a script",
