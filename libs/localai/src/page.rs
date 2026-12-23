@@ -41,6 +41,14 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// Whether the work of a model waits: the person wants it only on the charger, and the device runs on its battery.
+    #[must_use]
+    pub const fn waits(self, has_battery: bool, charging: bool) -> bool {
+        self.only_charging && has_battery && !charging
+    }
+}
+
 /// The settings key of [`Settings::idle_minutes`] in the app's settings file.
 pub const KEY_IDLE_MINUTES: &str = "ai_idle_minutes";
 /// The settings key of [`Settings::only_charging`].

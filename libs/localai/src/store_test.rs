@@ -212,6 +212,21 @@ fn an_older_commit_left_on_disk_is_counted_and_can_be_pruned() {
 }
 
 #[test]
+fn an_update_takes_the_files_of_the_older_commit_away_and_a_failed_one_leaves_them() {
+    let dir = TestDir::new("update");
+    let store = ModelStore::at(dir.path());
+    let old = dir.path().join("test-model").join("fedcba987654");
+    std::fs::create_dir_all(&old).expect("mkdir");
+    std::fs::write(old.join("old.bin"), vec![0u8; 500]).expect("write");
+    let stopped = store.download(&SPEC, &Consent::given_for(&SPEC), Some(1), &Fake::new(), &no_progress, &|| false);
+    assert!(matches!(stopped, Err(StoreError::NotEnoughSpace { .. })), "{stopped:?}");
+    assert!(old.join("old.bin").is_file(), "nothing new is there yet");
+    store.download(&SPEC, &Consent::given_for(&SPEC), None, &Fake::new(), &no_progress, &|| false).expect("download");
+    assert!(!old.exists());
+    assert!(matches!(store.status(&SPEC), Status::Installed { .. }));
+}
+
+#[test]
 fn the_catalog_is_well_formed() {
     for (spec, _) in ModelStore::at("/nonexistent").list() {
         assert_eq!(spec.commit.len(), 40, "{}", spec.id);

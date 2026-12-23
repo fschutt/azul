@@ -2,10 +2,9 @@ use super::*;
 use crate::l10n::in_english;
 
 #[test]
-fn the_four_doors_in_order_with_their_forges() {
-    assert_eq!(DOORS.len(), 4);
+fn the_doors_in_order_with_their_forges() {
     let forges: Vec<ForgeKind> = DOORS.iter().map(|c| c.forge()).collect();
-    assert_eq!(forges, vec![ForgeKind::Github, ForgeKind::Github, ForgeKind::Gitlab, ForgeKind::Gitlab]);
+    assert_eq!(forges, vec![ForgeKind::Github, ForgeKind::Github, ForgeKind::Gitlab, ForgeKind::Gitlab, ForgeKind::Forgejo, ForgeKind::Forgejo]);
 }
 
 #[test]
@@ -14,12 +13,14 @@ fn a_fixed_door_ignores_what_was_typed_and_the_others_clean_it() {
     assert_eq!(Choice::Gitlab.host_for(""), "gitlab.com");
     assert_eq!(Choice::GithubEnterprise.host_for("  GHE.Corp.Example \n"), "ghe.corp.example");
     assert_eq!(Choice::GitlabSelfHosted.host_for(""), "");
+    assert_eq!(Choice::Codeberg.host_for("evil.example"), "codeberg.org");
+    assert_eq!(Choice::Forgejo.host_for(" Git.Example "), "git.example");
 }
 
 #[test]
 fn only_the_company_doors_ask_for_a_host() {
     let asks: Vec<bool> = DOORS.iter().map(|c| c.fixed_host().is_none()).collect();
-    assert_eq!(asks, vec![false, true, false, true]);
+    assert_eq!(asks, vec![false, true, false, true, false, true]);
 }
 
 #[test]

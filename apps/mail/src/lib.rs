@@ -228,7 +228,7 @@ pub(crate) struct MailApp {
     /// The app kit (azlin-appkit): settings.json, the data root, the settings page, the shortcut
     /// table.
     pub(crate) kit: RefAny,
-    /// The On-device AI page's state (azlin-appkit `ai_page`): the models, their downloads, the two settings.
+    /// The On-device AI page's state (azlin-appkit `ai_page`): the models, their downloads, the setting.
     pub(crate) ai: RefAny,
     /// The spelling of the message windows (azlin-appkit `spelling`): the dictionaries, the marks.
     pub(crate) spelling: RefAny,
@@ -1731,6 +1731,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     let ai = azul_appkit::ai_remote::chosen_of(&s.kit, azul_localai::remote_settings::Use::Mail);
     // The models folder of this computer, read here too: the worker loads the model it finds there when no provider is allowed.
     let models = azul_appkit::ai_page::models_root_of(&s.kit);
+    let ai_power = azul_appkit::ai_page::settings_of_ref(&s.kit);
     let init = SyncInit {
         thread,
         account,
@@ -1753,7 +1754,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         app_ids: s.app_ids.clone(),
         read_apps,
     };
-    info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai, models }), app, sync_thread));
+    info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai, models, ai_power }), app, sync_thread));
 }
 
 /// Stops a running Send / Receive: the thread sees TerminateThread between batches, writes what
@@ -1772,6 +1773,8 @@ struct SyncJob {
     init: SyncInit,
     ai: Option<azul_localai::remote::Remote>,
     models: PathBuf,
+    /// Whether the model waits for the charger.
+    ai_power: azul_localai::page::Settings,
 }
 
 /// How often the drive of an Azlin account is asked for the app IDs the admin set.
@@ -1852,9 +1855,9 @@ struct SyncMessage {
 /// account, the outbox first (the copies it files in Sent go into the drive with this
 /// Send/Receive), then the drive's folders. The connections block here, never in a callback.
 extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((job, ai, models)) = init
+    let Some((job, ai, models, ai_power)) = init
         .downcast_ref::<SyncJob>()
-        .map(|job| (SyncInit::clone(&job.init), job.ai.clone(), job.models.clone()))
+        .map(|job| (SyncInit::clone(&job.init), job.ai.clone(), job.models.clone(), job.ai_power))
     else {
         return;
     };
@@ -1877,7 +1880,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
         // An OAuth account's access token that runs out is renewed before the sign-in.
         match renew_oauth(&job, &mut sender) {
             Ok(job) => {
-                let outcome = run_sync(&job, ai.as_ref(), &models, &mut sender, &mut receiver);
+                let outcome = run_sync(&job, ai.as_ref(), &models, ai_power, &mut sender, &mut receiver);
                 (outcome, retry_outboxes(&job))
             }
             Err(why) => (Err(why), Vec::new()),
@@ -2343,6 +2346,7 @@ fn run_sync(
     job: &SyncInit,
     ai: Option<&azul_localai::remote::Remote>,
     models: &Path,
+    ai_power: azul_localai::page::Settings,
     sender: &mut ThreadSender,
     receiver: &mut ThreadReceiver,
 ) -> Result<SyncReport, SyncError> {
@@ -2401,7 +2405,8 @@ fn run_sync(
             if let Some(remote) = ai {
                 sort_with_provider(&mut report, &store, &ai_rules, remote, job.background.as_ref(), &limits);
             } else {
-                sort_with_local(&mut report, &store, &ai_rules, models, &limits);
+                let power = azul::sensor::BatteryState::query();
+                sort_with_local(&mut report, &store, &ai_rules, models, &limits, ai_power.waits(power.present, power.charging));
             }
         }
         Ok(_) => {}
@@ -2412,7 +2417,7 @@ fn run_sync(
 
 /// The sorting pass with the Kev model of this device (`models` is the models folder): the words decide first, and the model answers
 /// what they cannot, loaded when the first question reaches it and freed when the pass ends. With no Kev model installed only the words
-/// decide. A model or a runtime that cannot be loaded stops the pass at that mail, keeps what was decided before it, and its sentence
+/// decide. With `waits` (the battery) and a model the pass is left out: its mails are still new to the next one. A model or a runtime that cannot be loaded stops the pass at that mail, keeps what was decided before it, and its sentence
 /// is kept in `report.ai_problem`.
 fn sort_with_local(
     report: &mut SyncReport,
@@ -2420,9 +2425,13 @@ fn sort_with_local(
     rules: &[azul_localai::sorter::Rule],
     models: &Path,
     limits: &azul_localai::limits::Limits,
+    waits: bool,
 ) {
     let models = azul_localai::store::ModelStore::at(models);
     let mut kev = azul_localai::local::LocalKev::of(&models);
+    if waits && kev.is_some() {
+        return;
+    }
     let classifier = kev.as_mut().map(|kev| kev as &mut dyn azul_localai::ask::Classifier);
     match ai_run::after_sync(store, rules, classifier, limits, &|| false) {
         Ok(outcome) => report.ai = Some(outcome),
