@@ -63,7 +63,7 @@ impl Lang {
     }
 }
 
-/// A line that is longer was made by a tool; it is not read from its start for each word in it.
+/// A line that is longer was made by a tool.
 pub const LONG_LINE: usize = 1000;
 
 /// What a piece of a script is; everything between the pieces is code.
@@ -150,7 +150,7 @@ impl<'a> Places<'a> {
     }
 
     /// How the byte `at` is read: a page of HTML and the page around PHP have scripts in them.
-    fn lang_at(&mut self, at: usize) -> Lang {
+    pub fn lang_at(&mut self, at: usize) -> Lang {
         let lang = self.lang;
         match lang {
             Lang::Php if holds(&self.php().inside, at) => Lang::Php,
@@ -181,37 +181,39 @@ impl<'a> Places<'a> {
 
     /// Where the byte `at` stands; its line is `from..to`.
     pub fn at(&mut self, (from, to): (usize, usize), at: usize) -> Place {
-        match self.lang_at(at) {
+        let lang = self.lang_at(at);
+        match lang {
             Lang::Php => match self.token(at) {
                 Some((.., true)) => Place::Text,
                 Some(_) => Place::Code,
                 None => Place::Prose,
             },
-            Lang::Script | Lang::Style if to - from > LONG_LINE => Place::Code,
             Lang::Script | Lang::Style => match self.piece(at) {
                 Some((.., Piece::Text(_))) => Place::Text,
                 Some((.., Piece::Comment)) => Place::Prose,
                 Some((.., Piece::Unknown)) => Place::Unknown,
                 // A line of a long comment has a star in front, by custom; its start may stand in another part of a large file.
-                None if self.bytes[from..to].trim_ascii_start().starts_with(b"*") => Place::Prose,
+                None if self.bytes[from..to.min(from + LONG_LINE)].trim_ascii_start().starts_with(b"*") => Place::Prose,
+                // `//` is a comment in `.scss` and `.less` and none in `.css` (`url(//a.test/b); /*`), so it ends nothing for the reader.
+                None if lang == Lang::Style && self.bytes[from.max(at.saturating_sub(LONG_LINE))..at].windows(2).any(|two| two == b"//") => Place::Prose,
                 None => Place::Code,
             },
             Lang::Page | Lang::Plain => Place::Prose,
         }
     }
 
-    /// What the quote at `at` is; its line is `from..to`.
-    pub fn quote(&mut self, (from, to): (usize, usize), at: usize) -> Opening {
+    /// What the quote at `at` is.
+    pub fn quote(&mut self, at: usize) -> Opening {
         match self.lang_at(at) {
             Lang::Php => match self.token(at) {
                 Some((start, end, true)) if at != start && at + 1 == end => Opening::Ends,
                 _ => Opening::Opens,
             },
-            Lang::Script if to - from <= LONG_LINE => match self.piece(at) {
+            Lang::Script => match self.piece(at) {
                 Some((start, end, Piece::Text(quote))) if at != start && at + 1 == end && self.bytes[at] == quote => Opening::MayEnd,
                 _ => Opening::Opens,
             },
-            _ => Opening::Opens,
+            Lang::Style | Lang::Page | Lang::Plain => Opening::Opens,
         }
     }
 }
@@ -221,8 +223,14 @@ fn scripts_of(bytes: &[u8]) -> Vec<(usize, usize)> {
     let is_tag = |at: usize, tag: &[u8]| bytes[at..].get(..tag.len()).is_some_and(|start| start.eq_ignore_ascii_case(tag));
     let mut out = Vec::new();
     let mut open: Option<usize> = None;
+    // `<!-- <script> -->` opens none.
+    let mut comment_end = 0;
     for (at, _) in bytes.iter().enumerate().filter(|(_, &byte)| byte == b'<') {
+        if at < comment_end {
+            continue;
+        }
         match open {
+            None if is_tag(at, b"<!--") => comment_end = bytes[at + 2..].windows(3).position(|three| three == b"-->").map_or(bytes.len(), |length| at + 2 + length + 3),
             None if is_tag(at, b"<script") => open = bytes[at..].iter().take(4_096).position(|&byte| byte == b'>').map(|end| at + end + 1),
             Some(start) if is_tag(at, b"</script") && at >= start => {
                 out.push((start, at));
@@ -278,8 +286,12 @@ fn text_end(bytes: &[u8], at: usize, to: usize) -> Option<usize> {
     None
 }
 
+/// The longest regular expression that is read: each `/` of a long line would be read to the end of it.
+const MAX_REGEX: usize = 4_096;
+
 /// The end of the regular expression that starts with the `/` at `at`, or none when its line ends first: then the sign divides.
 fn regex_end(bytes: &[u8], at: usize, to: usize) -> Option<usize> {
+    let to = to.min(at + MAX_REGEX);
     let (mut end, mut in_class) = (at + 1, false);
     while end < to {
         match bytes[end] {
@@ -375,7 +387,7 @@ fn read_script(bytes: &[u8], (from, to): (usize, usize), lang: Lang, pieces: &mu
                     (bytes[line..to].iter().position(|&byte| byte == b'\n').map_or(to, |length| line + length), Piece::Unknown)
                 }
             },
-            (b'/', Some(b'/')) => (bytes[at..to].iter().position(|&byte| byte == b'\n').map_or(to, |length| at + length), Piece::Comment),
+            (b'/', Some(b'/')) if lang == Lang::Script => (bytes[at..to].iter().position(|&byte| byte == b'\n').map_or(to, |length| at + length), Piece::Comment),
             (b'/', Some(b'*')) => (bytes[at + 2..to].windows(2).position(|two| two == b"*/").map_or(to, |length| at + 2 + length + 2), Piece::Comment),
             _ => {
                 let regex = (byte == b'/' && lang == Lang::Script && opens_regex(bytes, from, last)).then(|| regex_end(bytes, at, to)).flatten();

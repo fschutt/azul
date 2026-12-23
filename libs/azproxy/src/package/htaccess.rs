@@ -341,6 +341,12 @@ fn redirect_status(flags: &[String]) -> Option<u16> {
 /// proxy itself.
 static HIDDEN_FILES: [&str; 5] = ["/\\.|^\\.(?!well-known/)", "(^|/)\\.(?!well-known)", "(^|/)\\.(?!well-known/)", "(^|/)\\.", "(^\\.|/\\.)"];
 
+/// Whether a type is one that the page of a script has (`text/html; charset=UTF-8`), or none: a script with it is still run.
+fn is_type_of_a_page(kind: &str) -> bool {
+    let kind = kind.split(';').next().unwrap_or(kind).trim();
+    ["none", "text/html", "application/xhtml+xml"].iter().any(|page| kind.eq_ignore_ascii_case(page))
+}
+
 /// Whether an ending is one that PHP runs.
 fn is_php_ending(ending: &str) -> bool {
     ["php", "phtml", "pht", "php3", "php4", "php5", "php6", "php7", "php8"].contains(&ending.trim_start_matches('.').to_ascii_lowercase().as_str())
@@ -484,12 +490,12 @@ impl Rules {
                 }
                 // `ForceType text/plain` in a folder of uploads, or for the scripts in it: none is run there. For other files it is a type, and
                 // `text/html` is the type of what a script writes.
-                "forcetype" if args.first().is_some_and(|word| !["none", "text/html"].iter().any(|open| word.eq_ignore_ascii_case(open))) => {
+                "forcetype" if args.first().is_some_and(|word| !is_type_of_a_page(word)) => {
                     scope.no_scripts = true;
                     self.drop(&place, format!("{first}: no script of these files is run; the proxy sets the types itself"));
                 }
-                // `AddType text/plain .php` in a folder of uploads: no script there is run.
-                "addtype" if args.first().is_some_and(|word| word.eq_ignore_ascii_case("text/plain")) && args.iter().skip(1).any(|ending| is_php_ending(ending)) => scope.no_scripts = true,
+                // `AddType text/plain .php`, `AddType application/octet-stream .php` in a folder of uploads: no script there is run.
+                "addtype" if args.first().is_some_and(|word| !is_type_of_a_page(word)) && args.iter().skip(1).any(|ending| is_php_ending(ending)) => scope.no_scripts = true,
                 "cachelookup" | "cachekeymodify" | "cachedisable" | "cacheenable" => self.drop(&place, format!("{first}: a setting for the cache of another server")),
                 "limitrequestbody" => self.drop(&place, format!("{first}: the proxy has a limit of its own for what a visitor sends")),
                 "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "adddefaultcharset" | "addcharset" | "defaultlanguage"

@@ -307,6 +307,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
     let is_markup = [".jsx", ".tsx"].iter().any(|end| path.to_ascii_lowercase().ends_with(end));
     // Made by a tool: a line of its own holds every text of a program.
     let is_catalogue = [".l10n.php", ".po", ".pot"].iter().any(|end| path.ends_with(end));
+    let is_sample = path.ends_with(WORDPRESS_SAMPLE);
     let encrypted = |line: usize| {
         let mut with_body = keys.hits.iter().filter(|hit| hit.line as usize == line && hit.has_body).peekable();
         with_body.peek().is_some() && with_body.all(|hit| hit.encrypted == Some(true))
@@ -345,7 +346,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
             if let (true, true, Some((start, end))) = (program, by_name, span) {
                 let quoted = start > 0 && matches!(line[start - 1], b'\'' | b'"' | b'`');
                 if quoted {
-                    match places.quote(whole, line_start + start - 1) {
+                    match places.quote(line_start + start - 1) {
                         Opening::Ends => continue,
                         Opening::MayEnd if is_between_texts(text) => class = Class::Listed,
                         Opening::MayEnd | Opening::Opens => {}
@@ -353,14 +354,17 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
                 } else {
                     // Behind `password=`, on a line about an account and in a file of settings a word is a password, whatever word follows it.
                     let sets = settings || line[..start].ends_with(b"=") || *account.get_or_insert_with(|| names_account(line));
+                    let read_as = places.lang_at(line_start + start);
                     match places.at(whole, line_start + start) {
                         // In a long line of a tool the place is not known for sure.
-                        Place::Code if made => class = Class::Listed,
+                        Place::Code | Place::Text | Place::Prose | Place::Unknown if made && read_as == Lang::Script => class = Class::Listed,
                         Place::Code if text.iter().all(u8::is_ascii_digit) => class = if settings { class } else { Class::Listed },
-                        // A name, a call. PHP is read by its lexer; of a script this is as good as known, so what may be a word of a text is shown.
-                        Place::Code if lang == Lang::Php || (!is_markup && is_name_of_code(text)) => continue,
+                        // A name, a call. PHP is read by its lexer; of a script this is as good as known, so what may be a word of a text or a
+                        // password is shown.
+                        Place::Code if read_as == Lang::Php || (!is_markup && is_name_of_code(text) && !is_mixed(text)) => continue,
                         Place::Code => class = Class::Listed,
-                        Place::Text | Place::Prose | Place::Unknown if (!sets && is_in_sentence(line, end, text)) || is_member(text) => class = Class::Listed,
+                        Place::Text | Place::Prose | Place::Unknown if !sets && is_in_sentence(line, end, text) => class = Class::Listed,
+                        Place::Text | Place::Prose | Place::Unknown if is_member(text, sets) => class = Class::Listed,
                         Place::Unknown if is_name_of_code(text) => class = Class::Listed,
                         Place::Text | Place::Prose | Place::Unknown => {}
                     }
@@ -377,6 +381,7 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
             let is_word = match span {
                 Some((start, _)) if class == Class::Live => {
                     ((a_type || (code && (is_word_of_code(kind, text, browser) || (kind == "token" && !has_digit && text.len() < 20 && is_field(line, start, b"token"))))) && !is_account())
+                        || (is_sample && by_name && is_sample_text(text))
                         || (by_name && !has_digit && (made || is_catalogue || (translates && is_translated(line, start) && (!is_account() || says_password(text)))))
                 }
                 _ => false,
@@ -495,13 +500,29 @@ fn is_in_sentence(line: &[u8], end: usize, value: &[u8]) -> bool {
 }
 
 /// Whether a word without quotes is a value of a script that stands in a text of PHP: `response.token`, `self.symbols_[token]`. What a
-/// machine made, as the three parts of a signed token, has digits in it.
-fn is_member(value: &[u8]) -> bool {
-    if value.iter().filter(|byte| byte.is_ascii_digit()).count() > 2 {
+/// machine made, as the three parts of a signed token, has digits in it. Behind `password=` (`sets`) only a value with one of
+/// [`PROGRAM_WORDS`] in it is code (`form.password.value`), and so is one with a digit anywhere: `blumen.wiese24` is a password.
+fn is_member(value: &[u8], sets: bool) -> bool {
+    let digits = value.iter().filter(|byte| byte.is_ascii_digit()).count();
+    let is_name = |part: &[u8]| part.first().is_some_and(|&byte| byte.is_ascii_lowercase() || byte == b'_') && part.iter().all(|&byte| byte.is_ascii_alphanumeric() || b"_[]".contains(&byte));
+    if digits > 2 || !value.contains(&b'.') || !value.split(|&byte| byte == b'.').all(is_name) {
         return false;
     }
-    let is_name = |part: &[u8]| part.first().is_some_and(|&byte| byte.is_ascii_lowercase() || byte == b'_') && part.iter().all(|&byte| byte.is_ascii_alphanumeric() || b"_[]".contains(&byte));
-    value.contains(&b'.') && value.split(|&byte| byte == b'.').all(is_name)
+    let says_word = value.split(|byte| !byte.is_ascii_alphanumeric()).any(|word| PROGRAM_WORDS.contains(&String::from_utf8_lossy(word).to_ascii_lowercase().as_str()));
+    match (digits > 0, sets) {
+        (false, false) => true,
+        (false, true) | (true, false) => says_word,
+        (true, true) => false,
+    }
+}
+
+/// The settings that WordPress comes with, to be copied and filled in. Many are filled in here, so what stands in it is judged as in any file.
+pub(crate) static WORDPRESS_SAMPLE: &str = "wp-config-sample.php";
+
+/// Whether a value is one that this file has in one of its languages: `passwort_hier_einfuegen`, `votre_mdp_de_bdd`, a sentence in place of a key.
+fn is_sample_text(value: &[u8]) -> bool {
+    let words = value.split(|&byte| byte == b'_' || byte == b' ').filter(|word| !word.is_empty()).count();
+    !value.iter().any(u8::is_ascii_digit) && (words > 2 || (words == 2 && says_password(value)))
 }
 
 /// Whether a word without quotes in a script is a name of its code: `password`, `this.tokens.first`, `x.a[0]`. No name has a part that begins
@@ -630,7 +651,7 @@ const CALL_TOKENS: usize = 2_000;
 
 /// The places of a written password in a call that signs in somewhere, without its quotes, wherever its arguments stand.
 fn connect_arguments(bytes: &[u8]) -> Vec<(usize, usize)> {
-    if !CALL_WORDS.iter().any(|word| find(bytes, word, 0).is_some()) {
+    if !names_call(&bytes.to_ascii_lowercase()) {
         return Vec::new();
     }
     let tokens = phpscan::lex(bytes, true).tokens;
@@ -638,26 +659,32 @@ fn connect_arguments(bytes: &[u8]) -> Vec<(usize, usize)> {
     for (at, token) in tokens.iter().enumerate() {
         let phpscan::Tok::Ident(name) = &token.tok else { continue };
         let Some((_, index)) = CONNECT_CALLS.iter().find(|(known, _)| name.eq_ignore_ascii_case(known)) else { continue };
-        if !matches!(tokens.get(at + 1).map(|token| &token.tok), Some(phpscan::Tok::Op("("))) {
-            continue;
-        }
-        if let Some((from, to)) = phpscan::argument(&tokens[..tokens.len().min(at + CALL_TOKENS)], at + 1, *index) {
-            if let (1, phpscan::Tok::Str(Some(value))) = (to - from, &tokens[from].tok) {
-                match worth(value.as_bytes(), Quote::Single, true) {
-                    Worth::Secret | Worth::Weak => out.push((tokens[from].start + 1, tokens[from].end.saturating_sub(1))),
-                    Worth::Nothing => {}
-                }
-            }
-        }
+        out.extend(connect_argument(&tokens, at, *index).map(|(start, end, _)| (start, end)));
     }
     out
+}
+
+/// The place of the password that is written in the call whose name is the token `at`, without its quotes, and its class as a word alone.
+fn connect_argument(tokens: &[phpscan::Token], at: usize, index: usize) -> Option<(usize, usize, Class)> {
+    if !matches!(tokens.get(at + 1).map(|token| &token.tok), Some(phpscan::Tok::Op("("))) {
+        return None;
+    }
+    let (from, to) = phpscan::argument(&tokens[..tokens.len().min(at + CALL_TOKENS)], at + 1, index)?;
+    let (1, phpscan::Tok::Str(Some(value))) = (to - from, &tokens[from].tok) else { return None };
+    let class = worth(value.as_bytes(), Quote::Single, true).class()?;
+    Some((tokens[from].start + 1, tokens[from].end.saturating_sub(1), class))
 }
 
 /// The calls that sign in somewhere, and the place of the password among their arguments.
 static CONNECT_CALLS: [(&str, usize); 10] =
     [("pdo", 2), ("mysqli", 2), ("mysqli_connect", 2), ("mysql_connect", 2), ("mysql_pconnect", 2), ("mysqli_real_connect", 3), ("ftp_login", 2), ("imap_open", 2), ("ldap_bind", 2), ("ssh2_auth_password", 2)];
 /// A part of the name of each of them.
-static CALL_WORDS: [&[u8]; 8] = [b"connect", b"mysqli", b"PDO", b"pdo", b"ftp_login", b"imap_open", b"ldap_bind", b"ssh2_auth"];
+static CALL_WORDS: [&[u8]; 7] = [b"connect", b"mysqli", b"pdo", b"ftp_login", b"imap_open", b"ldap_bind", b"ssh2_auth"];
+
+/// Whether one of these calls may stand in a text, which is in small letters: PHP takes `new MySQLi(` and `new mysqli(` for the same.
+fn names_call(lower: &[u8]) -> bool {
+    CALL_WORDS.iter().any(|word| find(lower, word, 0).is_some())
+}
 
 /// Whether the name of a file, or a folder `config` above it, says that it holds settings: a value in it is never a word of the program.
 #[must_use]
@@ -920,16 +947,18 @@ fn secret_name(key: &str, after_query: bool) -> Option<(&'static str, usize)> {
     // `$dbPassWord`, `$pass_word`: the word for a password, written in two.
     let whole = words.concat();
     let whole = whole.trim_end_matches(|sign: char| sign.is_ascii_digit());
-    let in_two = ["password", "passwort", "kennwort", "passphrase", "passwd"].iter().any(|end| whole.ends_with(end));
+    let whole_ends = |all: &[&str]| all.iter().any(|end| whole.ends_with(end));
+    let in_two = whole_ends(&["password", "passwort", "kennwort", "passphrase", "passwd"]);
     let short = ["pass", "pwd", "pw"].iter().any(|end| word.strip_suffix(end).is_some_and(|start| start.is_empty() || ACCOUNTS.contains(&start)));
     if short || in_two {
         Some(("password", 4))
-    } else if ends(&["apikey"]) || (word == "key" && before == "api") {
+    } else if whole_ends(&["apikey"]) {
+        // `$smsapi_key`, `$GoogleAPIkey`.
         Some(("api-key", 16))
     } else if ends(&["secret"]) || word == "salt" {
         Some(("secret", 4))
-    } else if whole.ends_with("secretkey") || whole.ends_with("privatekey") {
-        // `shopsecret_key`: nothing else has such a name.
+    } else if whole_ends(&["secretkey", "privatekey", "authkey", "accesskey"]) && word != "accesskey" {
+        // `shopsecret_key`, `twitter_oauth_key`: nothing else has such a name. `accesskey` in one word is a field of HTML.
         Some(("secret-key", 4))
     } else if (word == "key" && KEY_WORDS.contains(&before)) || word.strip_suffix("key").is_some_and(|start| KEY_WORDS.contains(&start) && start != "access") {
         Some(("secret-key", 8))
@@ -1101,14 +1130,19 @@ fn assignments(line: &[u8], lang: Lang, dollar: bool, out: &mut Hits) {
             continue;
         };
         let after_query = start > 0 && matches!(line[start - 1], b'?' | b'&');
+        let is_laravel = key.eq_ignore_ascii_case("app_key");
+        let named = secret_name(&key, after_query);
+        if !is_laravel && named.is_none() {
+            continue;
+        }
         let Some((value, quoted)) = value_at(line, skip_space(line, sep + sep_len)) else { continue };
-        if key.eq_ignore_ascii_case("app_key") {
+        if is_laravel {
             if value.starts_with(b"base64:") && value.len() >= 27 {
                 out.push(("laravel-app-key", Class::Live, Some(span_of(line, value))));
             }
             continue;
         }
-        let Some((kind, shortest)) = secret_name(&key, after_query) else { continue };
+        let Some((kind, shortest)) = named else { continue };
         // `'PW' => 'Palau'`, `'PW' => '+680'`: a country. And `pw` is a variable that a tool named in a program for the browser.
         if (key == "PW" && sep_len == 2 && (value == b"Palau" || value.first() == Some(&b'+'))) || (key == "pw" && browser && line.len() > 1000) {
             continue;
@@ -1181,12 +1215,31 @@ fn identified_by(line: &[u8], dollar: bool, out: &mut Hits) {
     }
 }
 
-/// A literal password in a call that signs in somewhere, in one line.
+/// The most bytes of a line that one call is read over.
+const CALL_BYTES: usize = 1_000;
+
+/// A literal password in a call that signs in somewhere, in one line, wherever the call stands: in a comment (an old connection), in a text, in
+/// notes. Each call is read from its name on, for the lexer skips what is behind `//` or after an apostrophe.
 fn connect_calls(line: &[u8], out: &mut Hits) {
+    let lower = line.to_ascii_lowercase();
+    if !names_call(&lower) {
+        return;
+    }
     let open = b"<?php ";
-    if CALL_WORDS.iter().any(|word| find(line, word, 0).is_some()) && find(line, b"(", 0).is_some() {
-        let php = [open, line].concat();
-        out.extend(connect_arguments(&php).into_iter().filter(|(start, _)| *start >= open.len()).map(|(start, end)| ("db-password", Class::Live, Some((start - open.len(), end - open.len())))));
+    for (name, index) in CONNECT_CALLS {
+        let mut from = 0;
+        while let Some(at) = find(&lower, name.as_bytes(), from) {
+            from = at + name.len();
+            let is_name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+            if lower[..at].last().is_some_and(is_name) || lower.get(skip_space(line, from)) != Some(&b'(') {
+                continue;
+            }
+            let php = [&open[..], &line[at..line.len().min(at + CALL_BYTES)]].concat();
+            // The first token is the `<?php`.
+            if let Some((start, end, class)) = connect_argument(&phpscan::lex(&php, true).tokens, 1, index) {
+                out.push(("db-password", class, Some((at + start - open.len(), at + end - open.len()))));
+            }
+        }
     }
 }
 

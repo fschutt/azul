@@ -306,7 +306,9 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             return false;
         }
         let inside = finding.path.strip_prefix(&served_dir).unwrap_or(&finding.path);
-        packages.iter().any(|dir| finding.path.starts_with(dir)) || finding.path.contains("node_modules/") || secrets::BY_NAME.contains(&finding.kind) && (frameworks::is_own_file(&detection.framework, inside) || detection.inner.as_ref().is_some_and(|(dir, framework)| finding.path.strip_prefix(&format!("{dir}/")).is_some_and(|inside| frameworks::is_own_file(framework, inside))))
+        // The sample of WordPress is filled in on many sites: the scan knows its own words (`secrets::WORDPRESS_SAMPLE`).
+        let is_own = |framework: &Framework, inside: &str| frameworks::is_own_file(framework, inside) && !inside.ends_with(secrets::WORDPRESS_SAMPLE);
+        packages.iter().any(|dir| finding.path.starts_with(dir)) || finding.path.contains("node_modules/") || secrets::BY_NAME.contains(&finding.kind) && (is_own(&detection.framework, inside) || detection.inner.as_ref().is_some_and(|(dir, framework)| finding.path.strip_prefix(&format!("{dir}/")).is_some_and(|inside| is_own(framework, inside))))
     };
     let Scanned { findings: mut secrets_found, history: history_scan, millis: history_millis, marks_only, stopped } = scan_secrets(request, &tree, overlay.as_ref(), &stock, &mut warnings);
     if stopped {

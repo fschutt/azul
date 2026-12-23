@@ -66,7 +66,15 @@ fn a_word_in_a_script_and_in_a_style_sheet() {
     }
     assert_eq!(place("a.css", ".a:before{X1}"), Place::Code);
     assert_eq!(place("a.css", "/* pw: X1 */"), Place::Prose);
-    assert_eq!(place("a.js", &format!("{}'X1'", "a;".repeat(LONG_LINE))), Place::Code);
+    // `//` is no comment in `.css`: it must not hide the start of one. In `.scss` it is one.
+    assert_eq!(place("a.css", "@import url(//fonts.a.test/a); /*\n pw: X1\n*/"), Place::Prose);
+    assert_eq!(place("a.scss", "$a: 1; // pw: X1"), Place::Prose);
+    // A long line is read as any other.
+    let long = "a;".repeat(LONG_LINE);
+    assert_eq!(place("a.js", &format!("{long}'X1'")), Place::Text);
+    assert_eq!(place("a.css", &format!("{long} /* pw: X1 */")), Place::Prose);
+    assert_eq!(place("a.php", &format!("<script>{long}u='?token=X1&b'</script>")), Place::Text);
+    assert_eq!(place("a.php", &format!("<script>{long}u=X1</script>")), Place::Code);
 }
 
 #[test]
@@ -74,6 +82,8 @@ fn a_page_is_prose_but_for_its_scripts() {
     for (text, want) in [
         ("<p>Kennwort: X1</p>", Place::Prose),
         ("<!-- Kennwort: X1 -->", Place::Prose),
+        ("<!-- <script> -->\n<p>Kennwort: X1</p>", Place::Prose),
+        ("<!--> <script>\nlogin(a, X1);\n</script>", Place::Code),
         ("<SCRIPT type=\"text/javascript\">\nlogin(a, X1);\n</SCRIPT>", Place::Code),
         ("<script>\na = 1;\n</script>\nX1", Place::Prose),
         ("<script>\na = 1; // pw: X1\n", Place::Prose),
@@ -87,7 +97,7 @@ fn a_quote_that_ends_a_text_opens_none() {
     use Opening::{Ends, MayEnd, Opens};
     let quotes = |lang: Lang, text: &str| -> Vec<Opening> {
         let mut places = Places::new(text.as_bytes(), lang);
-        text.bytes().enumerate().filter(|(_, byte)| matches!(byte, b'\'' | b'"')).map(|(at, _)| places.quote((0, text.len()), at)).collect()
+        text.bytes().enumerate().filter(|(_, byte)| matches!(byte, b'\'' | b'"')).map(|(at, _)| places.quote(at)).collect()
     };
     assert_eq!(quotes(Lang::Php, "<?php $u = '?token=' . $t . '&b=1'; $s = \"SET PASSWORD = 'abc'\";"), [Opens, Ends, Opens, Ends, Opens, Opens, Opens, Ends]);
     assert_eq!(quotes(Lang::Script, "u = '?token=' + t + '&b'"), [Opens, MayEnd, Opens, MayEnd]);
@@ -99,14 +109,14 @@ fn a_quote_that_ends_a_text_opens_none() {
 #[test]
 fn a_script_that_is_cut_or_mixed_is_read_to_its_end() {
     let started = std::time::Instant::now();
-    for piece in ["`${", "'", "/*", "`", "${`", "\\", "/", "'\n", "{}`${'a'}`\n", "<script>'"] {
+    for piece in ["=/[", "`${", "'", "/*", "`", "${`", "\\", "/", "'\n", "{}`${'a'}`\n", "<script>'"] {
         let text = piece.repeat(200_000 / piece.len());
         for lang in [Lang::Script, Lang::Style, Lang::Page, Lang::Php] {
             let mut places = Places::new(text.as_bytes(), lang);
             for at in [0, text.len() / 2, text.len() - 1] {
                 let line = (0, LONG_LINE.min(text.len()));
                 // drop: only the end of the reading counts here
-                let _ = (places.at(line, at), places.quote(line, at));
+                let _ = (places.at(line, at), places.quote(at));
             }
         }
     }

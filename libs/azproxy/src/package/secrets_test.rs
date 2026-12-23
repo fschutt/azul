@@ -547,3 +547,89 @@ fn lines_of_programs_that_hold_no_secret() {
         assert!(found("wp-content/plugins/x/a.php", line), "{line}");
     }
 }
+
+/// A call that signs in somewhere is read wherever it stands, and PHP takes its name in any letters.
+#[test]
+fn a_call_that_signs_in_is_read_in_a_comment_a_text_and_in_notes() {
+    let value = body(10);
+    let call = format!("mysqli_connect('localhost', 'root', '{value}', 'shop');");
+    for line in [
+        format!("$db = new MySQLi('localhost', 'root', '{value}', 'shop');"),
+        format!("$db = new Pdo ('mysql:host=localhost', 'root', '{value}');"),
+        format!("// $db = {call}"),
+        format!("# $db = {call}"),
+        format!("/* $db = {call} */"),
+        format!("$db = open(); // was: {call}"),
+        format!("$code = \"{call}\";"),
+    ] {
+        assert_eq!(classes("lib/open.php", &format!("<?php\n{line}\n")), [Class::Live], "{line}");
+    }
+    for line in [format!("# {call}"), format!("Don't forget: {call}"), format!("see http://a.test/ and {call}")] {
+        assert_eq!(classes("README.md", &format!("{line}\n")), [Class::Live], "{line}");
+    }
+    // A word of the notes is shown, and a call without a written password is none.
+    assert_eq!(classes("README.md", "    mysqli_connect('localhost', 'user', 'pass')\n"), [Class::Listed]);
+    for line in ["// mysqli_connect('localhost', 'user', $password);", "// mysqli_connect('localhost', 'user', 'your_password');", "// my_mysqli_connect_all('a', 'b', 'c');"] {
+        assert_eq!(classes("lib/open.php", &format!("<?php\n{line}\n")), [], "{line}");
+    }
+    let started = std::time::Instant::now();
+    assert!(!is_live("README.md", &"pdo(".repeat(40_000)));
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_key_has_its_name_in_any_letters() {
+    let value = body(24);
+    for name in ["$oauth_key", "$twitter_oauth_key", "$s3access_key", "$googleapi_key", "$smsapi_key", "$APIkey", "$GoogleAPIkey"] {
+        assert!(is_live("lib/open.php", &format!("<?php\n{name} = '{value}';\n")), "{name}");
+    }
+    let short = joined(&["Zq8", "1Lm"]);
+    for name in ["auth_key", "access_key"] {
+        assert!(is_live("lib/open.php", &format!("<?php\n$a = ['{name}' => '{short}'];\n")), "{name}");
+    }
+    assert_eq!(classes("a.html", "<a accesskey=\"publish\">b</a>"), [], "a key of the keyboard");
+}
+
+#[test]
+fn a_password_in_small_letters_with_a_dot_is_no_code() {
+    let dotted = joined(&["blumen", ".wiese24"]);
+    for (path, text) in [
+        ("backup.php", format!("<?php\nexec('mysqldump --password={dotted} shop');\n")),
+        ("lib/open.php", format!("<?php\npg_connect(\"host=localhost password={dotted}\");\n")),
+        ("include/config.inc", format!("password = {dotted}\n")),
+        ("index.html", format!("<!-- FTP password: {dotted} -->\n")),
+        ("lib/open.php", format!("<?php\n// password: {dotted}\n")),
+        ("a.php", format!("<?php\nrun('tool --password={} shop');\n", joined(&["blumen", ".wiese"]))),
+    ] {
+        assert!(is_live(path, &text), "{path}: {text}");
+    }
+    for text in ["document.a.password=document.b.password.value;", "var token: data2.token;", "var token: response.data.uid;"] {
+        assert_eq!(classes("a.php", &format!("<?php\necho \"{text}\";\n")), [Class::Listed], "{text}");
+    }
+}
+
+/// Outside PHP nothing that looks like a password is passed over without a word.
+#[test]
+fn a_password_in_a_long_line_a_style_sheet_and_beside_a_script() {
+    let value = body(10);
+    let rules = ".a{color:red}".repeat(100);
+    assert!(is_live("css/a.min.css", &format!("{rules} /* FTP password: {value} */")));
+    assert!(is_live("css/a.css", &format!("@import url(//fonts.a.test/a); /*\nPassword: {value}\n*/\n")));
+    let script = "a();".repeat(400);
+    assert!(is_live("seite.php", &format!("<p>a</p>\n<script>{script}u='https://a.test/?user=a&password={value}&b=1'</script>\n")));
+    assert!(is_live("a.html", &format!("<!-- <script> -->\n<p>Password: {value}</p>\n")));
+    assert_eq!(classes("src/a.js", &format!("return <p>Password: {value}</p>;")), [Class::Listed]);
+    assert!(!is_live("css/prism.css", ".token:hover{color:red}\n.a .token:not(.b){color:red}\n"));
+}
+
+/// The sample of WordPress in its languages, and one that somebody filled in.
+#[test]
+fn the_sample_of_wordpress_is_judged_by_its_words() {
+    let sample = |password: &str, key: &str| classes("wp-config-sample.php", &format!("<?php\ndefine( 'DB_PASSWORD', '{password}' );\ndefine( 'AUTH_KEY', '{key}' );\n"));
+    for (password, key) in [("password_here", "put your unique phrase here"), ("passwort_hier_einfuegen", "Füge hier deine Zeichenkette ein"), ("votre_mdp_de_bdd", "mettez une phrase unique ici")] {
+        assert!(!sample(password, key).contains(&Class::Live), "{password}");
+    }
+    assert_eq!(sample(&body(10), "put your unique phrase here"), [Class::Live]);
+    assert_eq!(sample("password_here", &body(64)), [Class::Live]);
+    assert_eq!(sample(&joined(&["Blumen", "wiese"]), "put your unique phrase here"), [Class::Live]);
+}

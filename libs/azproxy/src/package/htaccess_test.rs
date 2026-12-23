@@ -234,12 +234,16 @@ fn the_lines_that_usual_sites_have_are_no_refusal() {
     assert_eq!(read("/", "RewriteCond %{REQUEST_URI} !^/a\nRewriteRule .* - [F]").forbid, [Forbid { dir: "/".into(), regex: "^/a".into(), except: true, whole: true }]);
     // What closes something in the block for another server closes it here too.
     assert_eq!(read("/", "<IfModule LiteSpeed>\nRewriteRule ^intern/ - [F]\n</IfModule>").forbid, [Forbid::of("/", "^intern/", false, false)]);
-    assert_eq!(rows(&read("/up/", "AddType text/plain .php .phtml\n")), [("/up/", None, Effect::NoScripts)]);
+    for kind in ["text/plain", "application/octet-stream"] {
+        assert_eq!(rows(&read("/up/", &format!("AddType {kind} .php .phtml\n"))), [("/up/", None, Effect::NoScripts)], "{kind}");
+    }
     for kind in ["text/plain", "application/octet-stream"] {
         assert_eq!(rows(&read("/up/", &format!("ForceType {kind}\n"))), [("/up/", None, Effect::NoScripts)], "{kind}");
     }
     assert_eq!(rows(&read("/up/", "<FilesMatch \"\\.ph(p|tml)$\">\nForceType text/plain\n</FilesMatch>\n")), [("/up/", Some("\\.ph(p|tml)$"), Effect::NoScripts)]);
-    assert_eq!(rows(&read("/", "ForceType text/html\n")), [], "a script writes this type");
+    for line in ["ForceType text/html", "ForceType 'text/html; charset=UTF-8'", "AddType text/html .php"] {
+        assert_eq!(rows(&read("/", &format!("{line}\n"))), [], "a script writes this type: {line}");
+    }
     for line in ["RewriteCond %{REQUEST_URI} =/a\nRewriteRule .* - [F]", "<Files blog>\nForceType application/x-httpd-php\n</Files>", "<IfModule LiteSpeed>\nUnknownLine x\n</IfModule>", "RewriteCond %{HTTP_HOST} ^www\\.\nRewriteRule ^(.*)$ https://a.test/$1 [R=301,L]"] {
         assert_eq!(read("/", line).refused.len(), 1, "{line}");
     }
