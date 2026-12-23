@@ -1971,6 +1971,7 @@ pub fn server_from_node(n: &azlin_proto::control::Node, dc: DcId) -> Server {
         dc,
         name: n.name.clone(),
         sign_pubkey: n.sign_pubkey.clone(),
+        mesh_id: n.mesh_id.clone(),
         cluster_addr: n.cluster_addr.clone(),
         public_url: n.public_url.clone(),
     }

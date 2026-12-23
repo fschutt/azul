@@ -100,12 +100,13 @@ pub fn block_msg(b: &Block) -> Vec<u8> {
 
 /// A `nodes` row at `version`.
 pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
-    let m = Msg::new("nodes")
+    Msg::new("nodes")
         .int(n.id)
         .int(n.block_id)
         .int(n.slot as i64)
         .text(&n.name)
         .text(&n.sign_pubkey)
+        .text(&n.mesh_id)
         .text(&n.box_pubkey)
         .text(&n.cluster_addr)
         .text(&n.public_url)
@@ -114,14 +115,10 @@ pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
         .opt_text(n.desired_release.as_deref())
         .opt_text(n.site.as_deref())
         .opt_text(n.profile.as_deref())
+        .opt_text(n.datacenter.as_deref())
         .int(n.created_at)
-        .int(version);
-    // the datacenter only when set: a row without one signs as before the field, so nodes from
-    // before verify it as ever (and refuse a row with one they cannot verify)
-    match n.datacenter.as_deref() {
-        Some(dc) => m.text("datacenter").text(dc).bytes(),
-        None => m.bytes(),
-    }
+        .int(version)
+        .bytes()
 }
 
 /// A `buckets` row at `version`.
@@ -1336,7 +1333,7 @@ pub async fn update_node<'a, H: HttpPost>(
 /// The statement that writes `n` over the `nodes` row `id` at `version`, signed at `next`: it
 /// changes the row only while the row is still at `version` (compare-and-swap).
 fn node_update(master: &MasterKey, n: &Node, id: i64, version: i64, next: i64) -> Stmt {
-    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, profile = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
+    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, mesh_id = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, profile = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
     let sig = master.sign_row(&node_msg(n, next));
     Stmt::new(
         sql,
@@ -1345,6 +1342,7 @@ fn node_update(master: &MasterKey, n: &Node, id: i64, version: i64, next: i64) -
             n.slot,
             n.name.clone(),
             n.sign_pubkey.clone(),
+            n.mesh_id.clone(),
             n.box_pubkey.clone(),
             n.cluster_addr.clone(),
             n.public_url.clone(),
@@ -2680,6 +2678,7 @@ mod tests {
             slot: id as u32 - 1,
             name: format!("n{id}"),
             sign_pubkey: format!("sign{id}"),
+            mesh_id: String::new(),
             box_pubkey: format!("box{id}"),
             cluster_addr: format!("10.0.0.{id}:7000"),
             public_url: format!("http://10.0.0.{id}:9000"),
@@ -3025,7 +3024,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_s_datacenter_is_signed_when_set_and_an_old_row_signs_as_before() {
+    fn a_node_s_datacenter_and_its_id_on_the_links_are_signed() {
         let n = node(1);
         let placed = Node {
             datacenter: Some("DC-A-14".into()),
@@ -3041,25 +3040,12 @@ mod tests {
             ..n.clone()
         };
         assert_ne!(node_msg(&placed, 3), node_msg(&other, 3));
-        // a row without one signs the bytes it always did (nodes from before verify it)
-        let before = Msg::new("nodes")
-            .int(n.id)
-            .int(n.block_id)
-            .int(n.slot as i64)
-            .text(&n.name)
-            .text(&n.sign_pubkey)
-            .text(&n.box_pubkey)
-            .text(&n.cluster_addr)
-            .text(&n.public_url)
-            .opt_text(n.ipv4.as_deref())
-            .opt_text(n.ipv6.as_deref())
-            .opt_text(n.desired_release.as_deref())
-            .opt_text(n.site.as_deref())
-            .opt_text(n.profile.as_deref())
-            .int(n.created_at)
-            .int(3)
-            .bytes();
-        assert_eq!(node_msg(&n, 3), before);
+        // who writes the database could otherwise put a server of his own into the network
+        let linked = Node {
+            mesh_id: "0a".repeat(48),
+            ..n.clone()
+        };
+        assert_ne!(node_msg(&n, 3), node_msg(&linked, 3));
     }
 
     #[test]

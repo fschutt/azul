@@ -80,6 +80,11 @@ pub struct Node {
     pub slot: u32,
     pub name: String,
     pub sign_pubkey: String,
+    /// Which server it is on the links between the servers: the digest of its signing keys there
+    /// ([`crate::keys::Seed::mesh_keys`]), 96 hexadecimal digits. A server whose row names none gets
+    /// no link to the others.
+    #[serde(default)]
+    pub mesh_id: String,
     pub box_pubkey: String,
     pub cluster_addr: String,
     pub public_url: String,
@@ -1482,6 +1487,7 @@ mod tests {
             slot,
             name: format!("n{id}"),
             sign_pubkey: String::new(),
+            mesh_id: String::new(),
             box_pubkey: String::new(),
             cluster_addr: String::new(),
             public_url: String::new(),
@@ -1999,6 +2005,7 @@ pub mod rows {
             slot: r.i64("slot") as u32,
             name: r.str("name"),
             sign_pubkey: r.str("sign_pubkey"),
+            mesh_id: r.str("mesh_id"),
             box_pubkey: r.str("box_pubkey"),
             cluster_addr: r.str("cluster_addr"),
             public_url: r.str("public_url"),

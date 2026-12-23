@@ -18,6 +18,7 @@ use azlin_proto::units::{ByteSize, Days};
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
 use super::operation::Operation;
+use azinit::s3d::cluster::net::id_of;
 use azinit::s3d::control::{row_block, row_bucket, row_node};
 use azinit::util::http::{control_client, ControlClient};
 use azinit::util::now;
@@ -76,6 +77,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("buckets", "read_only_holds", "text"),
     // the building a node stands in (as its provider names it): the failure domain of `block placement`
     ("nodes", "datacenter", "text"),
+    // the digest of the node's signing keys on the links between the servers (libs/mesh)
+    ("nodes", "mesh_id", "text not null default ''"),
     // RCONTROL17 RC7: the node reports when its Turso token ends; the watcher pages before
     ("node_status", "token_until", "integer"),
     // the alerts: what the node reports about itself, and the pages' delivery and clear times
@@ -1656,8 +1659,8 @@ impl Ctl {
                 let (sign_pub, box_pub) = (seed.public_keys().0, box_public(&seed, box_secret));
                 self.client
                     .execute(
-                        "insert into nodes(block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?)",
-                        args![block.id, slot, name, sign_pub, box_pub, cluster_addr, public_url, ipv4, ipv6, now()],
+                        "insert into nodes(block_id, slot, name, sign_pubkey, mesh_id, box_pubkey, cluster_addr, public_url, ipv4, ipv6, created_at) values(?,?,?,?,?,?,?,?,?,?,?)",
+                        args![block.id, slot, name, sign_pub, id_of(&seed).to_string(), box_pub, cluster_addr, public_url, ipv4, ipv6, now()],
                     )
                     .await?;
                 (seed, self.node_by_name(name).await?)
@@ -1678,6 +1681,7 @@ impl Ctl {
             n.slot = slot;
             n.name = name.to_string();
             n.sign_pubkey = seed.public_keys().0;
+            n.mesh_id = id_of(&seed).to_string();
             n.box_pubkey = box_pub.clone();
             n.cluster_addr = cluster_addr.to_string();
             n.public_url = public_url.to_string();

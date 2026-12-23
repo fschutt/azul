@@ -2026,6 +2026,7 @@ mod tests {
             slot: 0,
             name: "s1".into(),
             sign_pubkey: sign,
+            mesh_id: String::new(),
             box_pubkey: boxk,
             cluster_addr: "10.0.0.2:7000".into(),
             public_url: "http://10.0.0.2:9000".into(),

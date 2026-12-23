@@ -2923,6 +2923,7 @@ mod admin_row_tests {
             slot: 2,
             name: "n3".into(),
             sign_pubkey: "sign3".into(),
+            mesh_id: String::new(),
             box_pubkey: "box3".into(),
             cluster_addr: "10.0.0.3:7000".into(),
             public_url: "http://10.0.0.3:9000".into(),

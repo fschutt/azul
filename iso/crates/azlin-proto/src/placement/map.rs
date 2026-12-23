@@ -190,6 +190,9 @@ pub struct Server {
     pub name: String,
     /// The node's Ed25519 identity, base64: what shard RPCs and receipts are checked against.
     pub sign_pubkey: String,
+    /// Which server it is on the links between the servers (`nodes.mesh_id`).
+    #[serde(default)]
+    pub mesh_id: String,
     /// host:port of its cluster RPC.
     pub cluster_addr: String,
     /// Its direct URL for clients.
@@ -400,6 +403,7 @@ impl ClusterMap {
         for s in &self.servers {
             text_ok("a server name", &s.name)?;
             text_ok("a server key", &s.sign_pubkey)?;
+            text_ok("a server's id on the links", &s.mesh_id)?;
             text_ok("a cluster address", &s.cluster_addr)?;
             text_ok("a public URL", &s.public_url)?;
             if !dcs.contains(&s.dc) {

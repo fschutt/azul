@@ -12,6 +12,7 @@ fn me(name: &str, block_id: i64) -> NodeRow {
         slot: 0,
         name: name.into(),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: String::new(),
         public_url: format!("https://{name}.s3.test"),

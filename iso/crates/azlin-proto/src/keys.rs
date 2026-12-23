@@ -1,7 +1,8 @@
 //! Keys and sealing (§4.7, §4.9).
 //!
-//! - A node's 32-byte seed yields its Ed25519 identity (internal mTLS, signatures) and its box keys
-//!   (they receive the sealed block key).
+//! - A node's 32-byte seed yields its Ed25519 identity (its admin port, what it signs), its box keys
+//!   (they receive the sealed block key) and its signing keys on the links to the other servers
+//!   (azul-crypto's suite 3).
 //! - A block has a box key; secrets in Turso are sealed to its public half.
 //! - Release signing is Ed25519 over `SHA256SUMS`.
 //!
@@ -18,6 +19,7 @@ use azul_crypto::ids::SuiteId;
 use azul_crypto::kem::{kem_keygen_from_seed, kem_public_len, KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 use azul_crypto::registry::SUITE_STRONG_1024;
+use azul_crypto::sig::SigningKeys;
 use crypto_box::aead::rand_core::{CryptoRng, RngCore};
 use ed25519_dalek::{Signer, Verifier};
 use serde::{Deserialize, Serialize};
@@ -134,6 +136,19 @@ impl Seed {
             b64(self.identity().verifying_key().as_bytes()),
             b64(&self.x25519().public_key().to_bytes()),
         )
+    }
+
+    /// The keys the node proves itself with to the other servers (`libs/mesh`): Ed25519 with
+    /// ML-DSA-87, suite 3, derived by a context of their own. `nodes.mesh_id` names them.
+    // the one error is a secret of another length than the suite's: two seeds of 32 bytes
+    #[allow(clippy::expect_used)]
+    pub fn mesh_keys(&self) -> SigningKeys {
+        let mut seeds = Zeroizing::new([0u8; 64]);
+        blake3::Hasher::new_derive_key("azlin node mesh strong v1")
+            .update(&self.0)
+            .finalize_xof()
+            .fill(&mut *seeds);
+        SigningKeys::from_bytes(SUITE_STRONG_1024, &*seeds).expect("suite 3 is built in")
     }
 
     /// The public half of the node's strong box key, as `nodes.box_pubkey` names it.

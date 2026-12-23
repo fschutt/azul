@@ -28,6 +28,7 @@ fn map(servers: u32) -> ClusterMap {
             dc: 1,
             name: format!("s{s}"),
             sign_pubkey: String::new(),
+            mesh_id: String::new(),
             cluster_addr: format!("10.0.0.{s}:9001"),
             public_url: String::new(),
         });
@@ -457,6 +458,7 @@ fn a_retired_map_server_is_not_trusted_any_more() {
         dc: 1,
         name: "s3".into(),
         sign_pubkey: k3,
+        mesh_id: String::new(),
         cluster_addr: "10.0.0.3:9001".into(),
         public_url: String::new(),
     });

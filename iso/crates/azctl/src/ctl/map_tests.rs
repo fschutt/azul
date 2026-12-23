@@ -88,6 +88,7 @@ fn draft_with_server(seed: &Seed) -> Draft {
             dc,
             name: "ams1-s1".into(),
             sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
+            mesh_id: String::new(),
             cluster_addr: "10.0.0.7:9001".into(),
             public_url: String::new(),
         },
@@ -643,6 +644,7 @@ fn lost_node() -> azlin_proto::control::Node {
         slot: 0,
         name: "s1".into(),
         sign_pubkey: "sign7".into(),
+        mesh_id: String::new(),
         box_pubkey: "box7".into(),
         cluster_addr: "10.0.0.7:7000".into(),
         public_url: "https://s1.example".into(),
@@ -1421,6 +1423,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
                 dc,
                 name: format!("ams1-s{id}"),
                 sign_pubkey: String::new(),
+                mesh_id: String::new(),
                 cluster_addr: format!("10.0.0.{id}:9001"),
                 public_url: String::new(),
             });

@@ -39,6 +39,7 @@ fn map() -> ClusterMap {
         dc: 1,
         name: "s1".into(),
         sign_pubkey: azlin_proto::b64(key().verifying_key().as_bytes()),
+        mesh_id: String::new(),
         cluster_addr: "127.0.0.1:1".into(),
         public_url: String::new(),
     });
@@ -696,6 +697,7 @@ fn three_dcs() -> ClusterMap {
                 dc,
                 name: format!("s{server}"),
                 sign_pubkey: azlin_proto::b64(server_key(server).verifying_key().as_bytes()),
+                mesh_id: String::new(),
                 cluster_addr: format!("127.0.0.{server}:1"),
                 public_url: String::new(),
             });

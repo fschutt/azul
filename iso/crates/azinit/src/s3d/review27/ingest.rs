@@ -59,6 +59,7 @@ fn map(servers: u32, epoch: u64) -> ClusterMap {
             dc: id,
             name: format!("s{id}"),
             sign_pubkey: azlin_proto::b64(key().verifying_key().as_bytes()),
+            mesh_id: String::new(),
             cluster_addr: format!("127.0.0.1:{id}"),
             public_url: String::new(),
         });
