@@ -28,7 +28,7 @@
 //! The screen is the one gate of the window: while it is shown, the layout of the window shows it and no
 //! other screen (the workspace, the install wizard, the apps, the settings), whatever `--screen` chose.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
@@ -79,6 +79,9 @@ pub(crate) struct LoginUi {
     pub(crate) month: u32,
     /// Unix timestamp when the current session expires (only tracked for real runs with a login).
     pub(crate) session_expires_at: Option<u64>,
+    /// The end of that session on the clock of the program, which no change of the time of day moves: the session (by its end) and how
+    /// long the program will have run then.
+    pub(crate) ends_running: Option<(u64, Duration)>,
     /// The account file is of a newer version: it is not written over, so nobody signs in with this program.
     pub(crate) newer: Option<Words>,
     /// The accounts this computer knows. The one of `file` is chosen.
@@ -88,7 +91,7 @@ pub(crate) struct LoginUi {
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, newer: None, accounts: AccountsHere::default() }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, month: 1, session_expires_at: None, ends_running: None, newer: None, accounts: AccountsHere::default() }
     }
 }
 
@@ -116,7 +119,7 @@ impl LoginUi {
         let accounts = AccountsHere::load(dir);
         // the account file is lost or was removed with its account: another account of this computer is there to be chosen
         let file = file.or_else(|| accounts.all().first().map(|known| known.account.clone())).filter(|_| newer.is_none());
-        LoginUi { required: true, file, step, route: Route::of(phone, false), month: crate::ws_login_art::this_month(), session_expires_at, newer, accounts }
+        LoginUi { required: true, file, step, route: Route::of(phone, false), month: crate::ws_login_art::this_month(), session_expires_at, ends_running: None, newer, accounts }
     }
 
     /// The entry of the key of the account that is chosen.
@@ -129,21 +132,30 @@ impl LoginUi {
         matches!(self.step, Step::Working(_) | Step::Asking(_))
     }
 
-    /// Expires a live or remembered session when `now >= session_expires_at`: removes
-    /// `signed-in.json`, clears `session_expires_at`, and shows the login screen with an expiry
-    /// message. Returns `true` when the session expired now.
-    pub(crate) fn expire_if_due(&mut self, dir: &std::path::Path, now: u64) -> bool {
+    /// Expires a live or remembered session at its end, by the time of day (`now`) or by the time the program has run (`running`),
+    /// whichever comes first: a clock that was wrong at the sign-in and is set back later does not make the session longer. Removes
+    /// `signed-in.json` and shows the login screen with an expiry message. Returns `true` when the session expired now.
+    pub(crate) fn expire_if_due(&mut self, dir: &std::path::Path, now: u64, running: Duration) -> bool {
         if !self.required || !self.signed_in() {
             return false;
         }
         let Some(expires_at) = self.session_expires_at else {
             return false;
         };
-        if now < expires_at {
+        let ends = match self.ends_running {
+            Some((session, ends)) if session == expires_at => ends,
+            _ => {
+                let ends = running.saturating_add(Duration::from_secs(expires_at.saturating_sub(now)));
+                self.ends_running = Some((expires_at, ends));
+                ends
+            }
+        };
+        if now < expires_at && running < ends {
             return false;
         }
         let forgotten = account::forget(dir);
         self.session_expires_at = None;
+        self.ends_running = None;
         // a marker that stays would sign the next start in: the person hears of it
         self.step = Step::Refused(forgotten.err().unwrap_or_else(|| Words::new("azworkspace-login-session-expired")));
         true

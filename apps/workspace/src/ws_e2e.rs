@@ -535,7 +535,7 @@ fn login_scene(ws: &mut Ws, name: &str) {
     let file = ws.login.file.clone();
     let step = if name == "login-refused" { Step::Refused(Words::new("azworkspace-login-other-key")) } else { Step::Idle };
     let month = month.unwrap_or(if first { LOGIN_MONTH_FIRST } else { LOGIN_MONTH_BACK });
-    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, session_expires_at: None, newer: None, accounts: ws.login.accounts.clone() };
+    ws.login = LoginUi { required: true, file, step, route: azworkspace_core::account::Route::of(azul_appkit::form::touch_platform(), false), month, session_expires_at: None, ends_running: None, newer: None, accounts: ws.login.accounts.clone() };
     ws.login_art_tried = false;
     account_scene(ws, name);
 }

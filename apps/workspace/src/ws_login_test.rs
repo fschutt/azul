@@ -1,5 +1,7 @@
 //! The login screen without a window: the buttons, the work, the answers.
 
+use std::time::Duration;
+
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     account::{create_with_session_now, load_file, remembered_now, save_session, ACCOUNT_KEY_NAME, SESSION_MAX_SECONDS},
@@ -139,13 +141,30 @@ fn expire_if_due_forgets_the_marker_and_shows_the_login_screen() {
     let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
     let (_account, expires_at) = answer.result.expect("signed in");
     let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
-    assert!(!st.expire_if_due(dir.path(), expires_at - 1));
+    assert!(!st.expire_if_due(dir.path(), expires_at - 1, Duration::from_secs(10)));
     assert!(!st.shown());
-    assert!(st.expire_if_due(dir.path(), expires_at));
+    assert!(st.expire_if_due(dir.path(), expires_at, Duration::from_secs(10)));
     assert!(st.shown());
     assert_eq!(st.session_expires_at, None);
     assert_eq!(st.step, Step::Refused(Words::new("azworkspace-login-session-expired")));
     assert!(!dir.path().join(account::SIGNED_IN_FILE).exists());
+}
+
+/// Row 24 of the review: the clock was five hours ahead at the sign-in and is right again now.
+#[test]
+fn a_clock_that_is_set_back_does_not_make_the_session_longer() {
+    let dir = TempDir::new("login-clock");
+    let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+    let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
+    let (_account, expires_at) = answer.result.expect("signed in");
+    let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
+    let (hour, start) = (3600, Duration::from_secs(60));
+    let signed_in = expires_at - 8 * hour;
+    assert!(!st.expire_if_due(dir.path(), signed_in, start));
+    let right = |after: u64| signed_in - 5 * hour + after;
+    assert!(!st.expire_if_due(dir.path(), right(7 * hour), start + Duration::from_secs(7 * hour)));
+    assert!(st.expire_if_due(dir.path(), right(8 * hour), start + Duration::from_secs(8 * hour)), "eight hours are over, whatever the clock says");
+    assert!(st.shown() && !dir.path().join(account::SIGNED_IN_FILE).exists());
 }
 
 #[test]
