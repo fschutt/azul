@@ -11,8 +11,9 @@ use azul::{
     widgets::{CloseGuard, CloseGuardEvent, CloseGuardEventKind},
 };
 use azul_appkit::l10n::t;
+use azworkspace_core::words::Words;
 
-use crate::{model, ws_jobs::WsJob, Manager};
+use crate::{model, ws_access::LastSave, ws_jobs::WsJob, Manager};
 
 /// The kinds of work that only look at something in one of their calls, by the key of the words of that call. The words are asked only for
 /// jobs that hold other calls too ([`holds`]).
@@ -92,8 +93,33 @@ pub(crate) struct Closing {
     pub(crate) now: bool,
 }
 
+/// What a closed window would lose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    Nothing,
+    /// Work that would stop in the middle.
+    Work,
+    /// A change on its way to the disk.
+    Saving,
+    /// A change that could not be written, and why.
+    Unsaved(Words),
+}
+
+pub(crate) fn held(m: &Manager) -> Held {
+    if works(m) {
+        return Held::Work;
+    }
+    if m.ws.saving || m.ws.save_again {
+        return Held::Saving;
+    }
+    match &m.ws.access_ui.last_save {
+        LastSave::Kept => Held::Nothing,
+        LastSave::Failed { why, .. } => Held::Unsaved(why.clone()),
+    }
+}
+
 /// Whether work runs that a closed window would stop in the middle.
-pub(crate) fn runs(m: &Manager) -> bool {
+pub(crate) fn works(m: &Manager) -> bool {
     let servers = m.ws.running > 0 && m.ws.holds;
     let updates = m.ws.fleet_ui.run.as_ref().is_some_and(|run| run.running);
     let install = m.wizard.step == model::Step::Installing && !m.wizard.progress.finished;
@@ -103,10 +129,15 @@ pub(crate) fn runs(m: &Manager) -> bool {
 /// The timer: the work is done and written, and the window was to close then. A password that is shown once, a question or bad news keep it
 /// open: the person has to see them.
 pub(crate) fn due(m: &mut Manager) -> bool {
-    if !m.closing.after || runs(m) || m.ws.saving || m.ws.save_again {
+    if !m.closing.after {
         return false;
     }
-    let to_read = crate::ws_sheet::is_open(&m.ws) || m.ws.notice.as_ref().is_some_and(|words| !went_well(&words.key)) || m.wizard.progress.failed > 0 || m.apps_failed;
+    let unsaved = match held(m) {
+        Held::Work | Held::Saving => return false,
+        Held::Unsaved(_) => true,
+        Held::Nothing => false,
+    };
+    let to_read = unsaved || crate::ws_sheet::is_open(&m.ws) || m.ws.notice.as_ref().is_some_and(|words| !went_well(&words.key)) || m.wizard.progress.failed > 0 || m.apps_failed;
     if to_read {
         m.closing.after = false;
     }
@@ -116,10 +147,15 @@ pub(crate) fn due(m: &mut Manager) -> bool {
 /// Puts the guard around the content of a desktop window.
 pub(crate) fn guarded(m: &Manager, app: &RefAny, content: Dom) -> Dom {
     let text = |key: &str| AzString::from(t(key));
+    let held = held(m);
+    let (question, under, after) = match &held {
+        Held::Unsaved(why) => (text("azworkspace-close-unsaved"), AzString::from(crate::ws_look::say(why)), text("azworkspace-close-save")),
+        Held::Nothing | Held::Work | Held::Saving => (text("azworkspace-close-question"), text("azworkspace-close-text"), text("azworkspace-close-after")),
+    };
     CloseGuard::create(content, AzString::from("AzWorkspace"))
-        .with_question(text("azworkspace-close-question"), text("azworkspace-close-text"))
-        .with_labels(text("azworkspace-close-after"), text("azworkspace-close-now"), text("azworkspace-close-stay"))
-        .with_dirty(!m.closing.now && runs(m))
+        .with_question(question, under)
+        .with_labels(after, text("azworkspace-close-now"), text("azworkspace-close-stay"))
+        .with_dirty(!m.closing.now && held != Held::Nothing)
         .with_asking(m.closing.asking)
         .with_on_event(app.clone(), on_guard as CloseGuardOnEventCallbackType)
         .dom()
@@ -136,9 +172,22 @@ pub(crate) fn answered(closing: &mut Closing, kind: CloseGuardEventKind) {
     }
 }
 
-extern "C" fn on_guard(mut data: RefAny, _info: CallbackInfo, event: CloseGuardEvent) -> Update {
+/// "Save and close": what could not be written is tried once more, now.
+pub(crate) fn save_first(m: &mut Manager, kind: CloseGuardEventKind) -> Option<WsJob> {
+    let is_unsaved = matches!(held(m), Held::Unsaved(_));
+    (is_unsaved && kind == CloseGuardEventKind::Save).then(|| m.ws.take_save()).flatten()
+}
+
+extern "C" fn on_guard(mut data: RefAny, mut info: CallbackInfo, event: CloseGuardEvent) -> Update {
+    let app = data.clone();
     let Some(mut m) = data.downcast_mut::<Manager>() else { return Update::DoNothing };
     answered(&mut m.closing, event.kind);
+    let save = save_first(&mut m, event.kind);
+    let limits = m.ws.limits.clone();
+    drop(m);
+    if let Some(job) = save {
+        crate::ws_jobs::spawn(&mut info, &app, job, limits);
+    }
     Update::RefreshDom
 }
 

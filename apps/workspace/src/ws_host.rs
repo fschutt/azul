@@ -95,6 +95,14 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
     next
 }
 
+/// [`next_of`] for a screen whose next steps start with `work`: that counted them as running, and the window counts what follows an answer
+/// when it takes it.
+pub(crate) fn next_counted(ws: &mut Ws, out: Vec<Effect>) -> Next {
+    let next = next_of(out);
+    ws.running = ws.running.saturating_sub(next.jobs.len());
+    next
+}
+
 impl Ws {
     /// Keeps `text` as the draft of `field`: the texts of a screen are kept by the screen, the others by the window.
     pub(crate) fn keep_draft(&mut self, field: &Field, text: &str) {
