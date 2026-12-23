@@ -175,6 +175,26 @@ pub struct Mail {
     pub from: String,
 }
 
+impl Mail {
+    /// The settings as JSON; the password as [`Settings::to_json`] says it.
+    #[must_use]
+    pub fn to_json(&self, secrets: bool) -> Value {
+        json!({
+            "host": self.host, "port": self.port, "implicit_tls": self.implicit_tls, "user": self.user,
+            "password": secret_or_true(self.password.as_ref(), secrets), "from": self.from,
+        })
+    }
+
+    /// Reads the settings of a mail server; a password that is `true` or left out is the one of `before`, as in [`Settings::from_json`].
+    ///
+    /// # Errors
+    ///
+    /// `access-malformed` with a sentence for the first thing that is wrong.
+    pub fn from_json(value: &Value, before: Option<&Mail>) -> Result<Mail, Refusal> {
+        mail_of(value, before)
+    }
+}
+
 /// What the owner chooses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -291,6 +311,15 @@ pub fn mail_address(text: &str) -> bool {
         && text.bytes().all(|b| b.is_ascii_graphic() && !b"<>()[]\\,;:\"".contains(&b))
 }
 
+/// A secret in the JSON of the settings: itself, or the word `true` for a screen.
+fn secret_or_true(value: Option<&Zeroizing<String>>, secrets: bool) -> Value {
+    match value {
+        None => Value::Null,
+        Some(text) if secrets => Value::String(text.to_string()),
+        Some(_) => Value::Bool(true),
+    }
+}
+
 fn members_or_null<T>(value: Option<&T>, to: impl Fn(&T) -> Value) -> Value {
     value.map_or(Value::Null, to)
 }
@@ -299,11 +328,6 @@ impl Settings {
     /// The settings as JSON. Without `secrets`, a secret is the word `true` when it is set: this is the form for a screen.
     #[must_use]
     pub fn to_json(&self, secrets: bool) -> Value {
-        let secret = |value: Option<&Zeroizing<String>>| match value {
-            None => Value::Null,
-            Some(text) if secrets => Value::String(text.to_string()),
-            Some(_) => Value::Bool(true),
-        };
         json!({
             "mode": self.mode.word(),
             "require": self.require,
@@ -315,15 +339,12 @@ impl Settings {
                 "kinds": users.kinds, "email_link": users.email_link, "claims": users.claims,
             })),
             "idp": members_or_null(self.idp.as_ref(), |idp| json!({
-                "issuer": idp.issuer, "client_id": idp.client_id, "client_secret": secret(idp.client_secret.as_ref()),
+                "issuer": idp.issuer, "client_id": idp.client_id, "client_secret": secret_or_true(idp.client_secret.as_ref(), secrets),
                 "name": idp.name, "scopes": idp.scopes, "classical": idp.classical, "trust_email": idp.trust_email, "claims": idp.claims,
             })),
             "signup": match self.signup { Signup::Open => "open", Signup::Invite => "invite" },
             "team": self.team.iter().map(|member| json!({"id": member.id, "name": member.name, "email": member.email, "groups": member.groups})).collect::<Vec<_>>(),
-            "mail": members_or_null(self.mail.as_ref(), |mail| json!({
-                "host": mail.host, "port": mail.port, "implicit_tls": mail.implicit_tls, "user": mail.user,
-                "password": secret(mail.password.as_ref()), "from": mail.from,
-            })),
+            "mail": members_or_null(self.mail.as_ref(), |mail| mail.to_json(secrets)),
         })
     }
 

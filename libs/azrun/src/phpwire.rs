@@ -1,6 +1,7 @@
-//! WordPress on the database of the relay, without a change of its files. PHP reads one more file before each script
+//! WordPress on the database of the relay and with the mail of the owner, without a change of its files. PHP reads one more file before each script
 //! (`auto_prepend_file`): it defines `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` before `wp-config.php` does, and a constant that is
-//! defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step aside. The file stands beside the
+//! defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step aside. The same file leads `wp_mail` to
+//! the mail door, and says at the pages for updates that an update is a new version. It stands beside the
 //! secrets of the app, so it is written new at each start and is part of no version.
 //!
 //! Every app gets `AZL_DB_HOST`, `AZL_DB_NAME`, `AZL_DB_USER` and the secret `AZL_DB_PASSWORD`, whatever it is written in; this module is
@@ -49,19 +50,46 @@ fn runs_php(plan: &Plan) -> bool {
     plan.run.command.first().is_some_and(|word| word == "php")
 }
 
-/// The file for this version; `None` for an app that is not WordPress.
-#[must_use]
-pub fn prepend_for(plan: &Plan) -> Option<String> {
-    if plan.relay.is_none() || !runs_php(plan) || !is_wordpress(&plan.tree) {
-        return None;
-    }
-    let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
-    Some(format!("{TEXT}{chain}"))
+/// Whether the plugins and themes are the ones of the version: no folder of them is one that the site keeps, where WordPress could write.
+fn has_fixed_program(plan: &Plan) -> bool {
+    let kept = |guest: &str| ["wp-content", "plugins", "themes"].iter().any(|name| Path::new(guest).ends_with(name));
+    !plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. }) && kept(&mount.guest))
 }
 
-static TEXT: &str = r"<?php
-// Written by the app runner for this start. The database of the site is behind the relay of the proxy: these values stand before the ones
-// of wp-config.php, and a constant that is defined keeps its value.
+/// The file for this version; `None` for an app that is not WordPress, and for one that has no way out of its sandbox.
+#[must_use]
+pub fn prepend_for(plan: &Plan) -> Option<String> {
+    if (plan.relay.is_none() && plan.outside.is_none()) || !runs_php(plan) || !is_wordpress(&plan.tree) {
+        return None;
+    }
+    let mut text = HEAD.to_string();
+    let parts = [plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_fixed_program(plan).then_some(PROGRAM)];
+    for part in parts.into_iter().flatten() {
+        text.push_str(part.trim_start_matches("<?php\n"));
+    }
+    let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
+    Some(format!("{text}{chain}"))
+}
+
+static MAIL: &str = include_str!("wordpress_mail.php");
+static PROGRAM: &str = include_str!("wordpress_program.php");
+
+static HEAD: &str = r"<?php
+// Written by the app runner for this start. A constant that is defined here keeps its value: it stands before the one of wp-config.php.
+(static function (): void {
+    if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
+        if ($cache['cache_full']) {
+            header('X-Azrun-Cache: full');
+        }
+    }
+    // wp-config.php defines the same names again, and PHP warns about each at every request. Every other message goes its usual way.
+    set_error_handler(static function (int $level, string $text): bool {
+        return preg_match('/^Constant (DB_(ENGINE|HOST|NAME|USER|PASSWORD)|DISALLOW_FILE_MODS|AUTOMATIC_UPDATER_DISABLED|WP_AUTO_UPDATE_CORE) already defined/', $text) === 1;
+    }, E_WARNING | E_NOTICE);
+})();
+";
+
+static DATABASE: &str = r"// The database of the site is behind the relay of the proxy.
 (static function (): void {
     $password = @file_get_contents('/run/secrets/AZL_DB_PASSWORD');
     $values = [
@@ -75,15 +103,6 @@ static TEXT: &str = r"<?php
     foreach ($values as $name => $value) {
         defined($name) || define($name, $value);
     }
-    if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
-        if ($cache['cache_full']) {
-            header('X-Azrun-Cache: full');
-        }
-    }
-    // wp-config.php defines the same names again, and PHP warns about each at every request. Every other message goes its usual way.
-    set_error_handler(static function (int $level, string $text): bool {
-        return preg_match('/^Constant DB_(ENGINE|HOST|NAME|USER|PASSWORD) already defined/', $text) === 1;
-    }, E_WARNING | E_NOTICE);
 })();
 ";
 

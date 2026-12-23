@@ -114,7 +114,7 @@ fn coded(text: &str) -> String {
 }
 
 /// A text as a header value: coded words of at most 75 characters, one on a line, cut between letters.
-fn coded_words(text: &str) -> String {
+pub(crate) fn coded_words(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }

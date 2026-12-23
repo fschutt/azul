@@ -1,6 +1,6 @@
-//! The door of an app to its database: a port on the loopback of the runner that passes each connection on to the socket of the proxy's SQL
-//! relay. The guest speaks TCP and has no Unix sockets (the engine answers `connect` to one with "Invalid argument"), and the runner has no
-//! network but its loopback, so this port is the one way out of it, and it leads to one place.
+//! A door of an app: a port on the loopback of the runner that passes each connection on to a socket of the proxy, the one of its SQL relay or
+//! one of the other ways out ([`crate::outside`]). The guest speaks TCP and has no Unix sockets (the engine answers `connect` to one with "Invalid argument"), and the runner has no
+//! network but its loopback, so these ports are the ways out of it, and each leads to one place.
 //!
 //! The apps of all sites share the loopback of the runner, so an app can reach the door of another one. What it finds there asks for a
 //! password that only the other app was given.
@@ -20,7 +20,7 @@ use std::{
 
 use crate::ports::{Lease, PortPool};
 
-/// The most connections of one app to its database at once.
+/// The most connections of one app through one door at once.
 const MOST: usize = 128;
 /// How many ports are tried when another program takes one between the lease and the bind.
 const TRIES: usize = 5;
@@ -40,14 +40,14 @@ impl DbDoor {
     /// A sentence when no port is free or no thread can be started.
     pub fn open(ports: &Arc<PortPool>, socket: &Path) -> Result<DbDoor, String> {
         for _ in 0..TRIES {
-            let lease = ports.lease().ok_or("no free port for the database of the app")?;
+            let lease = ports.lease().ok_or("no free port for a door of the app")?;
             let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, lease.port())) else { continue };
             let stop = Arc::new(AtomicBool::new(false));
             let (flag, socket) = (Arc::clone(&stop), socket.to_path_buf());
             thread::Builder::new().name(format!("azrun-db-{}", lease.port())).spawn(move || accept(&listener, &socket, &flag)).map_err(|error| format!("cannot start a thread: {error}"))?;
             return Ok(DbDoor { lease, stop });
         }
-        Err("no port for the database of the app can be opened".to_string())
+        Err("no port for a door of the app can be opened".to_string())
     }
 
     #[must_use]

@@ -11,7 +11,7 @@ fn plan_in(dir: &Path, toml_extra: &str) -> Plan {
     std::fs::create_dir_all(dir.join("tree")).unwrap();
     let text = author_toml("blog.test", "memory_mb = 64", toml_extra);
     let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
-    let announce = Announce { site: "blog.test".to_string(), version: 1, dir: dir.to_path_buf(), mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "the-secret-value".to_string())], relay: None };
+    let announce = Announce { site: "blog.test".to_string(), version: 1, dir: dir.to_path_buf(), mode: Mode::Live, secrets: vec![("APP_SECRET".to_string(), "the-secret-value".to_string())], relay: None, outside: None };
     Plan::from_meta(&announce, &meta).unwrap()
 }
 

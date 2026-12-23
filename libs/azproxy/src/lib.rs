@@ -100,6 +100,7 @@ pub mod networks;
 pub mod numbers;
 pub mod orderer;
 pub mod outage;
+pub mod outside;
 pub mod pause;
 pub mod package;
 pub mod packager;

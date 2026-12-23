@@ -34,6 +34,7 @@ use crate::{
     limits::Limits,
     logs::Logs,
     mounts::{self, MountPath},
+    outside::Outside,
     phpwire::{self, FULL_HEADER, PROBE_HEADER},
     plan::Plan,
     ports::PortPool,
@@ -121,8 +122,8 @@ pub struct Instance {
     secrets_dir: PathBuf,
     /// Somebody waits for a moment without a request to have the process started anew.
     waits_for_rest: AtomicBool,
-    /// The port to the database of the site; it closes with the instance. The jobs of the version use it too.
-    _door: Option<DbDoor>,
+    /// The ports to the database of the site and to its other ways out; they close with the instance. The jobs of the version use them too.
+    _doors: Vec<DbDoor>,
     inner: Mutex<Live>,
     changed: Condvar,
     inflight: Mutex<usize>,
@@ -182,14 +183,13 @@ impl Instance {
     ///
     /// A sentence when a folder or a file cannot be made.
     pub fn start(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>) -> Result<Arc<Instance>, String> {
-        let door = match &mut plan.relay {
-            Some(relay) => {
-                let door = DbDoor::open(&ctx.ports, &relay.socket)?;
-                relay.port = Some(door.port());
-                Some(door)
-            }
-            None => None,
-        };
+        let mut doors = Vec::new();
+        let ways = plan.relay.iter_mut().map(|relay| (&relay.socket, &mut relay.port)).chain(plan.outside.iter_mut().flat_map(Outside::doors).map(|door| (&door.socket, &mut door.port)));
+        for (socket, port) in ways {
+            let door = DbDoor::open(&ctx.ports, socket)?;
+            *port = Some(door.port());
+            doors.push(door);
+        }
         let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
@@ -203,7 +203,7 @@ impl Instance {
             run_dir,
             secrets_dir,
             waits_for_rest: AtomicBool::new(false),
-            _door: door,
+            _doors: doors,
             inner: Mutex::new(live),
             changed: Condvar::new(),
             inflight: Mutex::new(0),
@@ -459,6 +459,9 @@ impl Instance {
         });
         if let Some(relay) = &self.plan.relay {
             value["relay"] = json!(relay.id());
+        }
+        if let Some(outside) = &self.plan.outside {
+            value["outside"] = json!(outside.id());
         }
         if let State::Failed(why) = &live.state {
             value["reason"] = json!(why);

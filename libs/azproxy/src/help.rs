@@ -180,6 +180,24 @@ static LINE_FLAGS: [Flag; 5] = [
     JSON_FLAG,
 ];
 
+static MAIL_FLAGS: [Flag; 15] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "host", value: Some("NAME"), help: "set: the mail server (a new one is needed for a site that has none)" },
+    Flag { name: "port", value: Some("N"), help: "set: its port (default 587, with STARTTLS; 465 is TLS from the first byte)" },
+    Flag { name: "user", value: Some("NAME"), help: "set: the user of the login; its password comes on the standard input or with --file" },
+    Flag { name: "keep-password", value: None, help: "set: the password stays the one that is kept, for the same server and user" },
+    Flag { name: "no-login", value: None, help: "set: the mail server asks for no login" },
+    Flag { name: "file", value: Some("PATH"), help: "set: read the password from this file instead of standard input" },
+    Flag { name: "from", value: Some("ADDRESS"), help: "set: the sender of every mail of the site" },
+    Flag { name: "per-hour", value: Some("N"), help: "set: the most recipients in one hour (default 200)" },
+    Flag { name: "to", value: Some("ADDRESS"), help: "test: who gets the test mail" },
+    Flag { name: "limit", value: Some("N"), help: "status: so many of the last mails (default 20)" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    JSON_FLAG,
+];
+
 static HTTP2_FLAGS: [Flag; 4] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the server, installed from this computer; the command runs there over ssh" },
     Flag { name: "network", value: Some("NAME"), help: "every server of this network, one after the other" },
@@ -403,7 +421,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 43] = [
+pub static COMMANDS: [Command; 44] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -547,6 +565,15 @@ pub static COMMANDS: [Command; 43] = [
         flags: &LINE_FLAGS,
         positionals: 1,
         examples: &["azproxy line on --site blog.example.org --network main", "azproxy line status --site blog.example.org --proxy web1"],
+    },
+    Command {
+        name: "mail",
+        summary: "the mail server through which the app of a site sends its mails",
+        usage: "mail (set | test | status | off) --site HOST [--host NAME] [--port N] [--user NAME | --no-login] [--keep-password] [--from ADDRESS] [--per-hour N] [--to ADDRESS] (--proxy NAME | --network NAME | --root DIR) [--json]",
+        details: "The app of a site has no way to the network. It hands its mails to azproxy, on a port of the loopback that it finds in SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASSWORD, and azproxy hands them to your mail server with TLS. The app never sees your login. WordPress needs no plugin for it.\n\nEvery mail has the sender that you set. Another address that the app had there becomes the address for answers. A mail has at most 25 MB and 50 recipients, and a site has a limit for one hour.\n\nset holds from the next mail on, and the app goes on running. test sends one mail and shows what the mail server answered. status shows the settings without the password, and what became of the last mails: the domain of the recipients and never an address. A mail whose end the mail server did not answer is named unknown, and azproxy sends it no second time.",
+        flags: &MAIL_FLAGS,
+        positionals: 1,
+        examples: &["azproxy mail set --site blog.example.org --host mail.example.org --user blog --from blog@example.org --network main < password.txt", "azproxy mail test --site blog.example.org --to me@example.org --network main", "azproxy mail status --site blog.example.org --network main"],
     },
     Command {
         name: "http2",

@@ -147,7 +147,7 @@ pub(crate) fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str
     remote.validate()?;
     let mut never = |_: &HostKey| false;
     trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
-    let output = remote.run_ok(&script(&record.server()?, words, input)?, SCRIPT_SECONDS, "the SQL relay")?;
+    let output = remote.run_ok(&script(&record.server()?, words, input)?, SCRIPT_SECONDS, "azproxy")?;
     let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(exit::FAILED);
     let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).first().map_or("", |text| *text);
     if code != 0 && (Some(code) != also || json.is_empty()) {
@@ -171,7 +171,7 @@ pub(crate) fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Fa
     }
 }
 
-pub(super) fn each<T>(home: &Home, servers: &Servers, site: &str, mut call: impl FnMut(&str) -> Result<T, Failure>) -> Result<Vec<OnServer<T>>, Failure> {
+pub(crate) fn each<T>(home: &Home, servers: &Servers, site: &str, mut call: impl FnMut(&str) -> Result<T, Failure>) -> Result<Vec<OnServer<T>>, Failure> {
     if !crate::store::valid_site_name(site) {
         return Err(Failure::usage(format!("{site:?} is not a host name")));
     }
@@ -484,7 +484,7 @@ pub fn forget_local(home: &Home, site: &str) -> Result<usize, Failure> {
 
 /// Prints one line for each server, or one JSON text for all, and gives the exit status: 0 when every server took the call, else the one of
 /// the first that did not.
-pub(super) fn report<T>(done: &[OnServer<T>], json: bool, out: &mut dyn Write, line: &mut dyn FnMut(&T) -> String) -> Result<i32, Failure> {
+pub(crate) fn report<T>(done: &[OnServer<T>], json: bool, out: &mut dyn Write, line: &mut dyn FnMut(&T) -> String) -> Result<i32, Failure> {
     let mut status = exit::OK;
     if json {
         let rows: Vec<Value> = done.iter().map(|one| match &one.result {

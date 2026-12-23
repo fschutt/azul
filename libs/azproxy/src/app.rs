@@ -218,6 +218,10 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
             return Err(format!("the secret {name:?} is no name of a file"));
         }
+        // The password for the relay is the app's own; the key of the doors and the login of the mail server are not.
+        if crate::relay::command::is_own(name) && name != crate::relay::command::APP_SECRET {
+            return Err(format!("the secret {name} is one of the proxy itself: give the app another name"));
+        }
         // The password of the database is for the relay alone. An app that asks for it by the usual name, or by the one the relay reads,
         // gets the password for the relay; one whose database is not reached through it gets none.
         let of_the_relay = held.names.contains(name);
@@ -291,6 +295,8 @@ struct Known {
     own_folders: Option<bool>,
     /// The database it was started with ([`RelayLink::id`]).
     relay: Option<String>,
+    /// Its other ways out ([`azrun::outside::Outside::id`]).
+    outside: Option<String>,
     /// The folder of the version that it runs from; `None` from a runner of an earlier version.
     dir: Option<PathBuf>,
 }
@@ -392,6 +398,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
             own_folders: entry["own_folders"].as_bool(),
             relay: entry["relay"].as_str().map(str::to_string),
+            outside: entry["outside"].as_str().map(str::to_string),
             dir: entry["dir"].as_str().map(PathBuf::from),
         })
     };
@@ -492,14 +499,19 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             done.lines.push(format!("app: another version {version} of {host} is stopped: its files are not the ones of this one"));
             continue;
         }
-        let other = have.is_some_and(|known| known.relay != wanted_relay);
+        let outside = crate::outside::link(store, &host, version).map_err(|why| format!("app: {why}"))?;
+        let other_ways = have.is_some_and(|known| known.outside.as_ref().is_some_and(|had| *had != outside.id()));
+        let other_database = have.is_some_and(|known| known.relay != wanted_relay);
+        let other = other_database || other_ways;
         if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
             // It was started with another database, or before there was one: its environment is fixed, so it starts again.
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
-            // What is in memory was made from the other database.
-            shared.kept.purge();
-            done.lines.push(format!("app: version {version} of {host} starts again: its database is another one"));
+            if other_database {
+                // What is in memory was made from the other database.
+                shared.kept.purge();
+            }
+            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "the way to its mail is" }));
             continue;
         }
         // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
@@ -547,7 +559,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
-        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone() };
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: Some(outside) };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);

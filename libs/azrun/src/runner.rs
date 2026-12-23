@@ -36,6 +36,7 @@ use crate::{
     jobs::{self, Schedule},
     logs::Logs,
     mounts,
+    outside::Outside,
     plan::{Announce, Mode, Plan, RelayLink},
     stands::Stands,
     walls::Kept,
@@ -289,7 +290,7 @@ impl Runner {
         let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some();
         if let Some(existing) = site.versions.get(&plan.version).cloned() {
             if running(&existing) || existing.state() == State::Draining {
-                if existing.plan.dir != plan.dir || existing.plan.relay.as_ref().map(RelayLink::id) != plan.relay.as_ref().map(RelayLink::id) {
+                if existing.plan.dir != plan.dir || existing.plan.relay.as_ref().map(RelayLink::id) != plan.relay.as_ref().map(RelayLink::id) || existing.plan.outside.as_ref().map(Outside::id) != plan.outside.as_ref().map(Outside::id) {
                     return Err(ApiError::new(409, format!("version {} of {} runs from {} and the call names {}: a version number names one set of files", plan.version, plan.site, existing.plan.dir.display(), plan.dir.display())));
                 }
                 // It is ending to start anew: the last call says as what.

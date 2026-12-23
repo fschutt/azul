@@ -16,7 +16,7 @@ fn plan(scratch: &Scratch, mode: Mode, preview: PreviewMode) -> Plan {
     fs::create_dir_all(dir.join("tree")).unwrap();
     let text = author_toml("blog.test", "memory_mb = 64", "");
     let meta = sitemeta::parse(&text, &Options { mode: SdtMode::Author, program_version: "0.2.0".to_string() }, &azlin_sdt::limits::Limits::default()).unwrap();
-    let announce = Announce { site: "blog.test".to_string(), version: 2, dir, mode, secrets: vec![("APP_SECRET".to_string(), "value-of-the-secret".to_string())], relay: None };
+    let announce = Announce { site: "blog.test".to_string(), version: 2, dir, mode, secrets: vec![("APP_SECRET".to_string(), "value-of-the-secret".to_string())], relay: None, outside: None };
     let mut plan = Plan::from_meta(&announce, &meta).unwrap();
     for mount in &mut plan.run.mounts {
         if let MountSource::Persist { preview: have, .. } = &mut mount.source {

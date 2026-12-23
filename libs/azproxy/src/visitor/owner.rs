@@ -107,7 +107,7 @@ pub fn check(site: &Store, held: &Access, now: u64) -> Vec<(&'static str, Result
         found.push(("idp", idp::transport(provider, now).and_then(|out| idp::Provider::probe(provider, &*out, now))));
     }
     if let Some(server) = &settings.mail {
-        found.push(("mail", mail::probe(server, &|| mail_tls(&server.host))));
+        found.push(("mail", mail::probe(server, &|| mail_tls(&server.host)).map_err(|fault| fault.to_string())));
     }
     found
 }
