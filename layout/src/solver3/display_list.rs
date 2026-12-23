@@ -2992,8 +2992,9 @@ impl DisplayListItem {
     // can't merge)
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
     /// Is this a structure-opening marker (clip / scroll frame / stacking
-    /// context / text shadow / image mask)? Paired with [`Self::is_pop_marker`]
-    /// and [`Self::matching_pop`] by the page slicer's E17 re-derivation.
+    /// context / text shadow / image mask / opacity / filter / transform)? Paired
+    /// with [`Self::is_pop_marker`] and [`Self::matching_pop`] by the page
+    /// slicer, which opens and closes them again on every page.
     #[must_use]
     pub const fn is_push_marker(&self) -> bool {
         matches!(
@@ -3003,6 +3004,10 @@ impl DisplayListItem {
                 | Self::PushStackingContext { .. }
                 | Self::PushTextShadow { .. }
                 | Self::PushImageMaskClip { .. }
+                | Self::PushOpacity { .. }
+                | Self::PushFilter { .. }
+                | Self::PushBackdropFilter { .. }
+                | Self::PushReferenceFrame { .. }
         )
     }
 
@@ -3016,6 +3021,10 @@ impl DisplayListItem {
                 | Self::PopStackingContext
                 | Self::PopTextShadow
                 | Self::PopImageMaskClip
+                | Self::PopOpacity
+                | Self::PopFilter
+                | Self::PopBackdropFilter
+                | Self::PopReferenceFrame
         )
     }
 
@@ -3028,6 +3037,10 @@ impl DisplayListItem {
             Self::PushStackingContext { .. } => Some(Self::PopStackingContext),
             Self::PushTextShadow { .. } => Some(Self::PopTextShadow),
             Self::PushImageMaskClip { .. } => Some(Self::PopImageMaskClip),
+            Self::PushOpacity { .. } => Some(Self::PopOpacity),
+            Self::PushFilter { .. } => Some(Self::PopFilter),
+            Self::PushBackdropFilter { .. } => Some(Self::PopBackdropFilter),
+            Self::PushReferenceFrame { .. } => Some(Self::PopReferenceFrame),
             _ => None,
         }
     }
@@ -15095,7 +15108,8 @@ fn clip_and_offset_display_item(
             }
         }
 
-        // Filter effects - skip for now (would need proper per-page tracking)
+        // No content of a page: the slicer opens and closes these markers around what it
+        // puts on one (`is_push_marker`).
         DisplayListItem::PushFilter { .. }
         | DisplayListItem::PopFilter
         | DisplayListItem::PushBackdropFilter { .. }
@@ -15270,7 +15284,7 @@ fn push_note_fragment(
         if whole {
             offset_display_item_y(item, page_y - note.top)
         } else {
-            rebase_marker_into_band(item, band_start, band_end, page_y)
+            rebase_marker_into_band(item, band_start, band_end, page_y, &HeadShift::NONE)
         }
     };
     let mut open: Vec<(usize, bool)> = Vec::new();
@@ -15321,42 +15335,80 @@ fn push_note_fragment(
     }
 }
 
-/// A clip, stacking-context or scroll-frame marker cut to the band of the
-/// canvas from `band_start` to `band_end` and moved so that the band's top
-/// stands at `page_y` on the page - what the slicer does with the markers
-/// of a page's own slice, for a part of a footnote.
+/// How much further down a page draws its slice of the canvas, for the repeated
+/// table heads at its top.
+struct HeadShift<'a> {
+    /// The shift of a box, given where it lies in the slice.
+    of: &'a dyn Fn(LogicalRect) -> f32,
+    /// The height of all the heads: the shift of what is below every table.
+    all: f32,
+}
+
+impl HeadShift<'static> {
+    /// Nothing is repeated above the slice.
+    const NONE: Self = Self { of: &|_| 0.0, all: 0.0 };
+}
+
+/// A marker of the canvas for the page that shows the band from `band_start` to
+/// `band_end` of it, the band's top at `page_y` of the page.
+///
+/// A box that only bounds what is under the marker (a clip, a stacking context, an
+/// opacity group) is cut to the band like the content. A box that says WHERE the
+/// marker works is moved and stays whole: a transform turns about the corner of its
+/// box, and a mask is stretched over the box it was made for.
 fn rebase_marker_into_band(
     item: &DisplayListItem,
     band_start: f32,
     band_end: f32,
     page_y: f32,
+    heads: &HeadShift<'_>,
 ) -> DisplayListItem {
-    let rebase = |r: LogicalRect| -> LogicalRect {
+    let in_band = |r: LogicalRect| -> LogicalRect {
         let top = r.origin.y.max(band_start);
         let bottom = (r.origin.y + r.size.height).min(band_end);
-        LogicalRect {
-            origin: LogicalPosition {
-                x: r.origin.x,
-                y: (top - band_start) + page_y,
-            },
-            size: LogicalSize {
-                width: r.size.width,
-                height: (bottom - top).max(0.0),
-            },
+        LogicalRect::new(
+            LogicalPosition::new(r.origin.x, top - band_start),
+            LogicalSize::new(r.size.width, (bottom - top).max(0.0)),
+        )
+    };
+    let cut = |r: LogicalRect| -> LogicalRect {
+        let part = in_band(r);
+        if part.size.height <= 0.0 {
+            return offset_rect_y(part, page_y);
         }
+        // The edges go down with the content beside them. A box that comes from the page
+        // before is open at the top of this one, a box that goes on is open at its end.
+        let end = part.origin.y + part.size.height;
+        let top_shift = if r.origin.y >= band_start { (heads.of)(part) } else { 0.0 };
+        let end_shift = if r.origin.y + r.size.height > band_end {
+            heads.all
+        } else {
+            (heads.of)(LogicalRect::new(
+                LogicalPosition::new(part.origin.x, end),
+                LogicalSize::new(part.size.width, 0.0),
+            ))
+        }
+        .max(top_shift);
+        LogicalRect::new(
+            LogicalPosition::new(part.origin.x, part.origin.y + top_shift + page_y),
+            LogicalSize::new(part.size.width, part.size.height + end_shift - top_shift),
+        )
+    };
+    let moved = |r: LogicalRect| -> LogicalRect {
+        offset_rect_y(r, page_y - band_start + (heads.of)(in_band(r)))
     };
     match item {
         DisplayListItem::PushClip {
             bounds,
             border_radius,
         } => DisplayListItem::PushClip {
-            bounds: rebase(bounds.0).into(),
+            bounds: cut(bounds.0).into(),
             border_radius: *border_radius,
         },
         DisplayListItem::PushStackingContext { z_index, bounds } => {
             DisplayListItem::PushStackingContext {
                 z_index: *z_index,
-                bounds: rebase(bounds.0).into(),
+                bounds: cut(bounds.0).into(),
             }
         }
         DisplayListItem::PushScrollFrame {
@@ -15364,9 +15416,39 @@ fn rebase_marker_into_band(
             content_size,
             scroll_id,
         } => DisplayListItem::PushScrollFrame {
-            clip_bounds: rebase(clip_bounds.0).into(),
+            clip_bounds: cut(clip_bounds.0).into(),
             content_size: *content_size,
             scroll_id: *scroll_id,
+        },
+        DisplayListItem::PushOpacity {
+            bounds,
+            opacity,
+            opacity_key,
+            mix_blend_mode,
+        } => DisplayListItem::PushOpacity {
+            bounds: cut(bounds.0).into(),
+            opacity: *opacity,
+            opacity_key: *opacity_key,
+            mix_blend_mode: *mix_blend_mode,
+        },
+        DisplayListItem::PushFilter { bounds, filters } => DisplayListItem::PushFilter {
+            bounds: cut(bounds.0).into(),
+            filters: filters.clone(),
+        },
+        DisplayListItem::PushBackdropFilter { bounds, filters } => {
+            DisplayListItem::PushBackdropFilter {
+                bounds: cut(bounds.0).into(),
+                filters: filters.clone(),
+            }
+        }
+        DisplayListItem::PushReferenceFrame {
+            transform_key,
+            initial_transform,
+            bounds,
+        } => DisplayListItem::PushReferenceFrame {
+            transform_key: *transform_key,
+            initial_transform: *initial_transform,
+            bounds: moved(bounds.0).into(),
         },
         DisplayListItem::PushImageMaskClip {
             bounds,
@@ -15374,11 +15456,13 @@ fn rebase_marker_into_band(
             mask_rect,
             geometry,
         } => DisplayListItem::PushImageMaskClip {
-            bounds: rebase(bounds.0).into(),
+            bounds: moved(bounds.0).into(),
             mask_image: mask_image.clone(),
-            mask_rect: rebase(mask_rect.0).into(),
+            mask_rect: moved(mask_rect.0).into(),
+            // In the user space of its `<svg>`, which is mapped onto `bounds`.
             geometry: geometry.clone(),
         },
+        // PushTextShadow carries only the shadow definition.
         other => other.clone(),
     }
 }
@@ -16474,8 +16558,8 @@ fn paginate_pages_impl(
 
         // 4. Slice and offset content items (skip fixed-position items, they are added in step 4b)
         //
-        // E17: the clip / stacking / scroll-frame / text-shadow / image-mask
-        // STRUCTURE is re-derived per page. Push/Pop markers are tracked in
+        // E17: the clip / stacking / scroll-frame / text-shadow / image-mask /
+        // opacity / filter / transform STRUCTURE is re-derived per page. Push/Pop markers are tracked in
         // a live stack and emitted LAZILY: a marker chain materializes only
         // when the first content item UNDER it survives this page's Y-band
         // (so pages without a subtree's content carry none of its markers,
@@ -16494,63 +16578,13 @@ fn paginate_pages_impl(
         }
         let mut marker_stack: Vec<OpenMarker> = Vec::new();
 
-        // Rebase a MARKER item into page-local space: intersect its rect
-        // with the page band (a clip partially on this page keeps clipping;
-        // an off-page clip collapses to an empty rect — its content is
-        // off-page anyway), rebase to page-local Y, apply the header offset.
-        let rebase_band = |r: LogicalRect| -> LogicalRect {
-            let top = r.origin.y.max(content_start_y);
-            let bottom = (r.origin.y + r.size.height).min(content_end_y);
-            LogicalRect {
-                origin: LogicalPosition {
-                    x: r.origin.x,
-                    y: (top - content_start_y) + header_space,
-                },
-                size: LogicalSize {
-                    width: r.size.width,
-                    height: (bottom - top).max(0.0),
-                },
-            }
+        // Below the repeated heads like the content under the marker.
+        let heads = HeadShift {
+            of: &thead_shift_for,
+            all: sum_all_theads,
         };
         let rebase_marker = |item: &DisplayListItem| -> DisplayListItem {
-            match item {
-                DisplayListItem::PushClip {
-                    bounds,
-                    border_radius,
-                } => DisplayListItem::PushClip {
-                    bounds: rebase_band(bounds.0).into(),
-                    border_radius: *border_radius,
-                },
-                DisplayListItem::PushStackingContext { z_index, bounds } => {
-                    DisplayListItem::PushStackingContext {
-                        z_index: *z_index,
-                        bounds: rebase_band(bounds.0).into(),
-                    }
-                }
-                DisplayListItem::PushScrollFrame {
-                    clip_bounds,
-                    content_size,
-                    scroll_id,
-                } => DisplayListItem::PushScrollFrame {
-                    clip_bounds: rebase_band(clip_bounds.0).into(),
-                    content_size: *content_size,
-                    scroll_id: *scroll_id,
-                },
-                DisplayListItem::PushImageMaskClip {
-                    bounds,
-                    mask_image,
-                    mask_rect,
-                    geometry,
-                } => DisplayListItem::PushImageMaskClip {
-                    bounds: rebase_band(bounds.0).into(),
-                    mask_image: mask_image.clone(),
-                    mask_rect: rebase_band(mask_rect.0).into(),
-                    // In the user space of its `<svg>`: moves with `bounds`.
-                    geometry: geometry.clone(),
-                },
-                // PushTextShadow carries only the shadow definition.
-                other => other.clone(),
-            }
+            rebase_marker_into_band(item, content_start_y, content_end_y, header_space, &heads)
         };
 
         // A page of footnotes only (a span of no height after the end of
@@ -16833,22 +16867,13 @@ struct ContentRows {
 
 /// Items that are no fragment of a page's content: clipping never puts them on
 /// a page (`clip_and_offset_display_item` returns `None` for them whatever the
-/// page: the state of the renderer the slicer does not carry over, a web view,
-/// the placeholder of a virtual view), or they paint nothing (the hit-test area
+/// page: a web view, the placeholder of a virtual view), or they paint nothing (the hit-test area
 /// of a box: the one of `<body>` spans every page of the document, and a page
 /// that shows nothing else is an empty page).
 const fn is_no_fragment_of_a_page(item: &DisplayListItem) -> bool {
     matches!(
         item,
         DisplayListItem::HitTestArea { .. }
-            | DisplayListItem::PushFilter { .. }
-            | DisplayListItem::PopFilter
-            | DisplayListItem::PushBackdropFilter { .. }
-            | DisplayListItem::PopBackdropFilter
-            | DisplayListItem::PushOpacity { .. }
-            | DisplayListItem::PopOpacity
-            | DisplayListItem::PushReferenceFrame { .. }
-            | DisplayListItem::PopReferenceFrame
             | DisplayListItem::VirtualViewPlaceholder { .. }
             | DisplayListItem::WebView { .. }
     )
@@ -22778,6 +22803,10 @@ mod audit_a1_hull_tests {
 #[cfg(all(test, feature = "text_layout"))]
 #[path = "display_list_test.rs"]
 mod display_list_test;
+
+#[cfg(all(test, feature = "text_layout"))]
+#[path = "page_markers_test.rs"]
+mod page_markers_test;
 
 #[cfg(all(test, feature = "text_layout"))]
 #[path = "ellipsis_cut_test.rs"]

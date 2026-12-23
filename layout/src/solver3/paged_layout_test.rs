@@ -1064,3 +1064,45 @@ fn the_pagination_without_pages_is_capped_too() {
     .expect("the pagination");
     assert_eq!(info.page_count, 10_000);
 }
+
+// ---------------------------------------------------------------------------
+// A repeated table head comes with the markers that hold only it.
+// ---------------------------------------------------------------------------
+
+/// The head of a long table at half opacity: every page shows it so, and closes what it
+/// opens.
+#[test]
+fn a_repeated_table_head_brings_its_opacity() {
+    let mut rows = String::new();
+    for i in 0..120 {
+        rows.push_str(&format!("<tr><td>Row {i}</td><td>x</td></tr>"));
+    }
+    let mut config = FakePageConfig::new();
+    config.break_policy.repeat_table_headers = true;
+    let (result, _) = lay_out_a4(
+        &format!(
+            "<html><body><table><thead style=\"opacity: 0.5\"><tr>\
+             <th style=\"background: red\">Name</th><th>Sign</th></tr></thead>\
+             <tbody>{rows}</tbody></table></body></html>"
+        ),
+        config,
+    );
+    assert!(result.pages.len() > 1, "{} pages", result.pages.len());
+    for (number, page) in result.pages.iter().enumerate() {
+        let mut open = 0_usize;
+        let mut faded = 0;
+        for item in &page.items {
+            if matches!(item, DisplayListItem::PushOpacity { opacity, .. } if (*opacity - 0.5).abs() < 0.01) {
+                faded += 1;
+            }
+            if item.is_push_marker() {
+                open += 1;
+            } else if item.is_pop_marker() {
+                assert!(open > 0, "page {number}: a marker is closed that was not opened");
+                open -= 1;
+            }
+        }
+        assert_eq!(open, 0, "page {number}: a marker stays open");
+        assert_eq!(faded, 1, "page {number}: the head as it is on the first page");
+    }
+}
