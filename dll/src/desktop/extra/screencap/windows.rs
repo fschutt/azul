@@ -6,7 +6,7 @@
 use core::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest};
+use azul_layout::widgets::capture_common::{CaptureRead, CaptureRequest, DeviceClosed};
 use windows::{
     core::{Interface, HRESULT},
     Win32::{
@@ -395,7 +395,7 @@ impl DxgiCapture {
     }
 }
 
-pub fn open(request: &CaptureRequest) -> u64 {
+pub fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     match unsafe { DxgiCapture::open(request) } {
         Ok((capture, width, height)) => {
             crate::plog_info!(
@@ -404,12 +404,9 @@ pub fn open(request: &CaptureRequest) -> u64 {
                 if request.window != 0 { ", cropped to a window" } else { "" },
                 if capture.excluded.is_empty() { "" } else { ", own windows excluded" },
             );
-            Box::into_raw(Box::new(capture)) as u64
+            Ok(Box::into_raw(Box::new(capture)) as u64)
         }
-        Err(e) => {
-            crate::plog_warn!("[screencap] DXGI desktop duplication unavailable: {e}");
-            0
-        }
+        Err(e) => Err(DeviceClosed::refused(e)),
     }
 }
 

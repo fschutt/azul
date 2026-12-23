@@ -9,7 +9,7 @@ use std::{ptr, sync::OnceLock};
 
 use azul_layout::{
     managers::permission::Capability,
-    widgets::capture_common::{AudioRead, MicClosed},
+    widgets::capture_common::{AudioRead, DeviceClosed},
 };
 
 use super::aaudio_read::{Action, Patience};
@@ -128,7 +128,7 @@ struct AAudioMic {
 }
 
 /// Requests microphone permission (prompted once on mount) and opens the AAudio input stream of the device the system chose.
-pub fn mic_open(rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
+pub fn mic_open(rate: u32, channels: u16, _device: &str) -> Result<u64, DeviceClosed> {
     let state = crate::desktop::extra::permission::android::ensure(
         Capability::Microphone,
         crate::desktop::extra::permission::android::DIALOG_PATIENCE,
@@ -138,9 +138,9 @@ pub fn mic_open(rate: u32, channels: u16, _device: &str) -> Result<u64, MicClose
             "[microphone] not opened: the microphone permission is {:?} (no test tone stands in for it; the app reads the state with get_permission_status(Microphone) and offers the settings)",
             state
         );
-        return Err(MicClosed::NotAllowed);
+        return Err(DeviceClosed::NotAllowed);
     }
-    let stream = unsafe { open_stream(rate, channels, AAUDIO_DIRECTION_INPUT) }.map_err(MicClosed::Refused)?;
+    let stream = unsafe { open_stream(rate, channels, AAUDIO_DIRECTION_INPUT) }.map_err(DeviceClosed::Refused)?;
     Ok(Box::into_raw(Box::new(AAudioMic {
         stream,
         rate,

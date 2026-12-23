@@ -5,11 +5,12 @@
 //! Requests `V4L2_PIX_FMT_RGB24` so libv4l2 converts native camera formats (YUYV, MJPEG, etc.),
 //! then expands rows to tightly packed RGBA8.
 //!
-//! Plugs into `capture_common::register_camera_backend`; returning `0` from `open` falls back to
-//! the test pattern.
+//! Plugs into `capture_common::register_camera_backend`; `open` says why a camera does not open.
 
 use core::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 use std::sync::OnceLock;
+
+use azul_layout::widgets::capture_common::{CaptureRequest, DeviceClosed};
 
 // libv4l2 runtime loader (dlopen, no static link).
 
@@ -294,19 +295,14 @@ struct V4l2Cam {
 
 /// Opens `/dev/video{index}` at `width` x `height` in RGB24 and starts mmap streaming.
 ///
-/// Returns an opaque `V4l2Cam` handle, or `0` on failure so the worker falls back to the test pattern.
-pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u64 {
+/// Returns an opaque `V4l2Cam` handle.
+pub fn open(request: &CaptureRequest) -> Result<u64, DeviceClosed> {
     let (index, width, height, fps) = (request.index, request.width, request.height, request.fps);
     let f = match v4l2() {
         Some(f) => f,
         None => {
-            // The dlopen layer already logged the loader error; name the
-            // consequence at the capability level.
-            crate::plog_warn!(
-                "[camera] libv4l2 is not loadable — camera capture unavailable, the widget will \
-                 show its test pattern"
-            );
-            return 0;
+            // (the dlopen layer already logged the loader error)
+            return Err(DeviceClosed::refused("libv4l2 cannot be loaded"));
         }
     };
     let width = if width == 0 { 640 } else { width };
@@ -318,25 +314,18 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
         let fd = (f.open)(path.as_ptr() as *const c_char, O_RDWR | O_NONBLOCK);
         if fd < 0 {
             let err = std::io::Error::last_os_error();
-            crate::plog_warn!(
-                "[camera] open /dev/video{} failed: {} (device absent, busy, or the user lacks \
-                 `video`-group permission) — the widget will show its test pattern",
-                index,
-                err
-            );
-            return 0;
+            return Err(match err.kind() {
+                std::io::ErrorKind::NotFound => DeviceClosed::NoDevice,
+                std::io::ErrorKind::PermissionDenied => DeviceClosed::NotAllowed,
+                _ => DeviceClosed::refused(format_args!("/dev/video{index}: {err}")),
+            });
         }
 
-        // Tear-down helper that logs the failing stage before falling back to the test pattern.
-        let fail = |fd: c_int, stage: &str| -> u64 {
-            crate::plog_warn!(
-                "[camera] /dev/video{}: {} failed ({}) — the widget will show its test pattern",
-                index,
-                stage,
-                std::io::Error::last_os_error()
-            );
+        // Closes the device again and says which stage failed.
+        let fail = |fd: c_int, stage: &str| -> Result<u64, DeviceClosed> {
+            let err = std::io::Error::last_os_error();
             (f.close)(fd);
-            0
+            Err(DeviceClosed::refused(format_args!("/dev/video{index}: {stage}: {err}")))
         };
 
         // VIDIOC_QUERYCAP - require a streaming-capable capture device.
@@ -365,7 +354,7 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
             return fail(fd, "VIDIOC_S_FMT (RGB24)");
         }
         if fmt.pix.pixelformat != V4L2_PIX_FMT_RGB24 {
-            // libv4l2 couldn't deliver RGB24 - bail (worker uses test pattern).
+            // libv4l2 couldn't deliver RGB24 - bail.
             return fail(
                 fd,
                 "RGB24 negotiation (libv4l2 could not convert the device's native format)",
@@ -376,8 +365,7 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
         let height = fmt.pix.height;
 
         // VIDIOC_S_PARM - the requested frame rate (0 = the driver's default).
-        // Best effort: a driver that cannot set it keeps its own rate, which
-        // is not a reason to fall back to the test pattern.
+        // Best effort: a driver that cannot set it keeps its own rate.
         if fps > 0 {
             let mut parm = v4l2_streamparm {
                 type_: V4L2_BUF_TYPE_VIDEO_CAPTURE,
@@ -458,13 +446,13 @@ pub fn open(request: &azul_layout::widgets::capture_common::CaptureRequest) -> u
             return fail(fd, "VIDIOC_STREAMON");
         }
 
-        Box::into_raw(Box::new(V4l2Cam {
+        Ok(Box::into_raw(Box::new(V4l2Cam {
             fd,
             width,
             height,
             bytesperline,
             buffers,
-        })) as u64
+        })) as u64)
     }
 }
 
