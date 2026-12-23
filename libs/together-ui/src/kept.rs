@@ -94,7 +94,7 @@ pub(crate) enum OnDisk {
 }
 
 fn doc_of(markdown: &str) -> RichTextDoc {
-    RichTextDoc::create_from_markdown(markdown.into())
+    RichTextDoc::create_from_markdown(markdown)
 }
 
 /// The text as it is however often it is written and read.
