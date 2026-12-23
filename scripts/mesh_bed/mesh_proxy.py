@@ -13,7 +13,7 @@ import time
 from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, is_built, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
 
 AZ = os.path.join(BED, "bin", "azproxy-owner")
-NEW, OLD = os.path.join(BED, "bin", "azproxy"), os.path.join(BED, "bin", "azproxy-old")
+NEW = os.path.join(BED, "bin", "azproxy")
 HOME = os.path.join(OWNER, "azproxy")
 SITES = os.path.join(OWNER, "sites")
 CA = os.path.join(OWNER, "site-ca")
@@ -24,7 +24,7 @@ PROGRAM = "~/" + BEDHOME + "/.local/bin/azproxy"
 DROPIN = f"$XDG_RUNTIME_DIR/systemd/user/{UNIT}.d"
 MAIN = "one.mesh-bed.test"
 POLL = 5
-# The server whose processes a test ends or stops. It is the one that has no live site beside it (vps3); the wire may be cut anywhere, since
+# The server whose processes a test ends or stops. It is the one that has no live site beside it (the third host of bed.sh); the wire may be cut anywhere, since
 # that only makes our own link.py hold bytes back.
 VICTIM = "n3"
 SSHD = "mesh-bed-sshd-home"
@@ -526,46 +526,6 @@ def t_strangers(rows):
     rows.add("the versions are told to members at their own address only", "member 200, its key from another address 403, another key 403", f"{good}, {wrong}, {other}", (good, wrong, other) == ("200", "403", "403"))
 
 
-def swap(node, binary):
-    """The program of a server is another build: what an old server is, or a rollback by hand. The old build has no `--mode user`, so it cannot
-    be installed here; its settings and its unit are the same."""
-    code, _, err = sh(["bash", "-c", f"cat '{binary}' | " + " ".join(f"'{a}'" for a in ssh_args(node)) + f" 'cat > {PROGRAM}.new && chmod 755 {PROGRAM}.new && mv {PROGRAM}.new {PROGRAM}'"])
-    assert code == 0, err
-    service(node, "restart")
-
-
-def t_old(rows):
-    """The build that runs live beside two new ones."""
-    fresh()
-    swap("n3", OLD)
-    time.sleep(3)
-    versions = {n: must(n, f"sha256sum {PROGRAM} | cut -c1-8").strip() + " " + on(n, f"{PROGRAM} version")[1].strip() for n in NODES}
-    v = next_version(MAIN)
-    code, out = deploy(MAIN, v)
-    time.sleep(2)
-    rows.add("a network of two new and one old build", "all serve the site", f"{versions}; {state(MAIN)}; lists {len(set(lists().values()))} kind", serves(MAIN, v))
-    for first in ("n1", "n3"):
-        v = next_version(MAIN)
-        code, out = deploy(MAIN, v, "--proxy", first)
-        when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
-        rows.add(f"a version given to {first} ({'new' if first == 'n1' else 'old'}) reaches the others", "all three", f"{when} {odd or ''}", all(w is not None for w in when.values()))
-    # a package that asks for a newer azproxy
-    d = page(MAIN, next_version(MAIN))
-    v = json.load(open(os.path.join(OWNER, "versions.json")))[MAIN]
-    with open(os.path.join(d, "azproxy.json")) as f:
-        text = f.read().replace('"min_azproxy": "0.2.0"', '"min_azproxy": "0.3.0"')
-    with open(os.path.join(d, "azproxy.json"), "w") as f:
-        f.write(text)
-    code, out = az("deploy", d, "--site", MAIN, "--version", str(v), "--percent", "100", "--network", "bed", may_fail=True)
-    time.sleep(3 * POLL)
-    line = next((l.strip() for l in out.splitlines() if "n3" in l), "no line about n3")
-    rows.add("a file that needs azproxy 0.3.0 goes to the network", "the new ones serve it, the old one keeps its page and the command says so", f"{state(MAIN)}; exit {code}: {line[:250]}", state(MAIN)["n1"] == f"mesh v{v}" and state(MAIN)["n3"] not in ("down", f"mesh v{v}"))
-    t0 = time.monotonic()
-    seconds, code, out = install("n3", NEW)
-    took = until(lambda: serves(MAIN, v), 60)
-    rows.add("the old one is updated", "it takes the file it had refused, by itself", f"install {seconds} s, exit {code}; all at v{v} after {took} s", took is not None)
-
-
 def t_clock(rows):
     """n1 five minutes behind, n3 five minutes ahead."""
     fresh()
@@ -636,7 +596,7 @@ def t_many(rows, count=200):
     rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n2 (never off) had all {stayed} s after the last deploy; {VICTIM} had all {back} s after its start; behind now: {behind(VICTIM)} and {behind('n2')}", back is not None and stayed is not None)
 
 
-TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "rollback": t_rollback, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
+TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "rollback": t_rollback, "strangers": t_strangers, "clock": t_clock, "many": t_many}
 
 if __name__ == "__main__":
     os.makedirs(SITES, exist_ok=True)

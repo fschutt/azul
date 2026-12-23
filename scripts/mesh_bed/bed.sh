@@ -2,7 +2,8 @@
 # The mesh bed: three servers, a wire between them that the tests can break, the programs of one commit on each. Run on the computer
 # that has ssh to the three (BatchMode, no root anywhere).
 #
-#   bash bed.sh build SHA [azproxy|azci|all]   the programs, on the build host (build.sh)
+#   bash bed.sh all SHA FOLDER [SUITE...]      the whole course (suites proxy and app): programs, up, the suites, the table in FOLDER, down; ends with 0 green, 1 red, 2 partly
+#   bash bed.sh build SHA [azproxy|azci|all]   the programs, on the third host (build.sh); `all` takes the ones of the end run when they are there
 #   bash bed.sh up SHA10                       folders, keys, the wire (link.py) and an sshd of the bed on each server; the programs on n3
 #   bash bed.sh run SUITE [TEST...]            SUITE is proxy, app or azci: mesh_SUITE.py on n3, detached; results in ~/mesh-bed/results
 #   bash bed.sh wait [N]                       up to N times 10 seconds, until the suite has ended; ends with 0 green, 1 red, 2 partly, 3 it still runs
@@ -14,10 +15,11 @@
 # On the public address of a server listens one program, the wire: TLS 1.3, a certificate of the bed on both sides, port 28443. The sshd
 # of the bed listens on the loopback address of its server, takes one key made for this bed and forwards nothing. The programs live in a
 # home of their own (~/mesh-bed/home), so no azproxy or azci that another person put on the server is touched. Every unit ends by
-# itself after 12 hours. Nothing of the live services (azproxy.service, azrun.service, azci-listener.service) is read or changed, but the
-# program of azproxy.service, which is copied as the old version.
+# itself, and five hours after `up` each server takes the whole bed away without this computer (mesh-bed-end, down_host.sh). `up` refuses
+# while a job of the queue runs on one of the three (MESH_BED_BESIDE=yes for a try of the scripts). Nothing of the live
+# services (azproxy.service, azrun.service, azci-listener.service) is read or changed.
 set -euo pipefail
-read -r -a HOSTS <<< "${MESH_BED_HOSTS:-azbuild-vps1 azbuild-vps2 azbuild-vps3}" # three names of the ssh configuration; the third plays the owner's computer
+read -r -a HOSTS <<< "${MESH_BED_HOSTS:-azbuild-vps1 azbuild-vps2 azbuild-vps4}" # three names of the ssh configuration; the third plays the owner's computer, builds the programs, and has no live site
 IPS=()
 for h in "${HOSTS[@]}"; do IPS+=("$(ssh -G "$h" | awk '$1 == "hostname" { print $2; exit }')"); done
 CTL=${HOSTS[2]}
@@ -28,8 +30,18 @@ FAULTY='[28080, 28081, 28444]'
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 on() { ssh -o BatchMode=yes -o ConnectTimeout=20 "$@"; }
 
+# the bed never stands beside a job of the queue: its cuts and visitors would be in the numbers of the other, and the other way round
+calm() {
+  local h n; [ "${MESH_BED_BESIDE:-}" = yes ] && return 0
+  for h in "${HOSTS[@]}"; do
+    n=$(on "$h" 'bin/q ls | grep -c " runs "; true') || { echo "$h: the queue does not answer"; return 1; }
+    [ "$n" = 0 ] || { echo "$h: $n jobs of the queue run there: the bed waits until they have ended"; return 1; }
+  done
+}
+
 up() {
   local sha=${1:?SHA10 of a build} i h n
+  calm || exit 1
   on "$CTL" "test -x ~/warm/mesh/out/$sha/azproxy" || { echo "no build $sha on $CTL"; exit 1; }
   for h in "${HOSTS[@]}"; do on "$h" "test ! -e ~/$B || { echo '$h: ~/$B is there: bash bed.sh down first'; exit 1; }"; done
   # keys: made on n3, each server gets its own; the key of the authority is deleted when the three certificates are signed
@@ -78,13 +90,13 @@ chmod 755 shim/systemctl
 echo "SetEnv HOME=\$HOME/$B/home PATH=\$HOME/$B/shim:\$HOME/$B/home/.local/bin:/usr/bin:/bin AZCI_SERVICE=off AZCI_HOME=\$HOME/$B/home/azci AZCI_MESH_HOME=\$HOME/$B/home/azci-mesh" >> sshd_28023.conf
 # (no semicolons above: sshd reads one directive a line)
 REMOTE
+    scp -q "$HERE/down_host.sh" "$h:mesh-bed-end.sh"
+    on "$h" 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --quiet --collect --unit=mesh-bed-end --on-active=5h bash /home/azbuild/mesh-bed-end.sh'
     on "$h" bash -s < "$HERE/units.sh"
   done
-  # the programs: the new ones of the build, the old azproxy as it runs live on n1 (copied, never touched)
+  # the programs of the build
   on "$CTL" "cp ~/warm/mesh/out/$sha/* ~/$B/bin/; echo $sha > ~/$B/bin/COMMIT"
-  on "${HOSTS[0]}" 'cat /usr/local/bin/azproxy' | on "$CTL" "cat > ~/$B/bin/azproxy-old; chmod 755 ~/$B/bin/azproxy-old; sha256sum ~/$B/bin/azproxy-old | cut -c1-16"
   scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/"
-  on "${HOSTS[0]}" 'cat ~/.local/bin/azci' | on "$CTL" "cat > ~/$B/bin/azci-old; chmod 755 ~/$B/bin/azci-old"
   # every server reaches the sshd of every other one through the wire
   on "$CTL" "cd ~/$B; for i in 1 2 3; do printf 'n%s ' \$i; printf '[127.0.1.%s]:28022 %s\n[127.0.1.%s]:28023 %s\n' \$i \"\$(cut -d' ' -f1,2 pki/n\$i/host_key.pub)\" \$i \"\$(cut -d' ' -f1,2 pki/n\$i/host_key.pub)\" >> owner/known_hosts
     ssh -F none -i owner/ssh_key -o IdentitiesOnly=yes -o UserKnownHostsFile=\$HOME/$B/owner/known_hosts -o BatchMode=yes -p 28022 127.0.1.\$i hostname; done"
@@ -101,6 +113,21 @@ down() {
 case ${1:-} in
   build) scp -q "$HERE/build.sh" "$CTL:warm/mesh/build.sh"; on "$CTL" "bash ~/warm/mesh/build.sh ${2:?SHA} ${3:-all} > ~/warm/mesh/build.out 2>&1; c=\$?; tail -n 12 ~/warm/mesh/build.out; exit \$c" ;;
   up) up "${2:-}" ;;
+  all)
+    sha=${2:?SHA}; out=${3:?FOLDER}; shift 3; [ $# -gt 0 ] || set -- proxy app
+    s10=${sha:0:10}; worst=0; mkdir -p "$out"; calm || exit 1
+    on "$CTL" "s=~/end-run/$s10/set/azproxy; o=~/warm/mesh/out/$s10; test -x \$s/azproxy-owner && mkdir -p \$o && cp \$s/azproxy \$s/azproxy-owner \$s/azrun \$o/" || bash "$0" build "$sha" azproxy
+    trap 'bash "$0" table "$out/table.md"; bash "$0" down' EXIT
+    bash "$0" up "$s10"
+    for s in "$@"; do
+      bash "$0" run "$s"; c=3
+      for i in $(seq 120); do # 255: the line to the server was gone, the suite goes on there
+        on "$CTL" "date +%s > ~/$B/announced" || echo "$CTL is not reached, once more after the wait"
+        c=0; bash "$0" wait 20 || c=$?; case $c in 3) ;; 255) sleep 20 ;; *) break ;; esac
+      done
+      echo "suite $s ends with $c"; case $c in 0) ;; 2) [ $worst = 1 ] || worst=2 ;; *) worst=1 ;; esac
+    done
+    exit $worst ;;
   heal) # link.py again (after a change), and the units on every server (after its user manager was started again)
     for h in "${HOSTS[@]}"; do scp -q "$HERE/link.py" "$h:$B/link.py"; on "$h" bash -s < "$HERE/units.sh"; done ;;
   push) scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/" ;;
@@ -114,5 +141,5 @@ case ${1:-} in
     printf '%s load test announced: %s\n' "$(date '+%F %H:%M')" "${3:?what}" >> "${2:?MESH.md}"; on "$CTL" "date +%s > ~/$B/announced" ;;
   table) on "$CTL" "cd ~/$B && python3 -B rows.py results" > "${2:?file}" ;;
   down) down ;;
-  *) sed -n '2,14p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac
