@@ -259,6 +259,14 @@ pub fn save_all(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tag: u
     }
 }
 
+/// An undo brought the text of the file back while the one that was taken back is on its way there: it is written without a question.
+pub(crate) fn write_undone(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let undone: Vec<usize> = (0..st.open.len()).filter(|&i| !st.open[i].is_dirty() && st.is_to_be_written(&st.open[i])).collect();
+    for index in undone {
+        save_at(st, info, app, index, storage::tag::SAVE);
+    }
+}
+
 /// The app left the foreground (or is about to end): every document with changes is written. A
 /// phone ends a background process without another word, so this is the last chance to keep an
 /// edit (`lib.rs`: `on_lifecycle`).
@@ -305,12 +313,15 @@ pub fn is_pristine(doc: &DocumentModel) -> bool {
     doc.saved.is_empty() && doc.editor.doc.is_blank()
 }
 
+/// No other document can be open: the notice says so.
+pub(crate) fn say_too_many(st: &mut AppState) {
+    st.notice = azul_appkit::l10n::t_args("kit-doc-too-many", &[("count", azul_appkit::l10n::Arg::from(docs::MAX_OPEN_DOCS))]);
+}
+
 /// `doc` becomes a new open document right after the shown one and takes the screen. A document
 /// with this id that is open already is replaced by it (it was read again from its file). `false`
 /// when [`docs::MAX_OPEN_DOCS`] are open: nothing opens, the notice says so.
 pub fn show_document(st: &mut AppState, doc: DocumentModel) -> bool {
-    // (It is there again: its next write is not taken back.)
-    st.deleted.retain(|gone| *gone != doc.id);
     // the untouched blank document of a new window makes room for the document that replaces it
     if let Some(at) = st.open.iter().position(|d| d.id == doc.id) {
         st.open[at] = doc;
@@ -326,12 +337,11 @@ pub fn show_document(st: &mut AppState, doc: DocumentModel) -> bool {
         st.active = 0;
     }
     if !st.can_open_more() {
-        st.notice = azul_appkit::l10n::t_args(
-            "kit-doc-too-many",
-            &[("count", azul_appkit::l10n::Arg::from(docs::MAX_OPEN_DOCS))],
-        );
+        say_too_many(st);
         return false;
     }
+    // (One that was deleted is there again: its next write is not taken back.)
+    st.deleted.retain(|gone| *gone != doc.id);
     println!("AZWRITER_OPENED {}", doc.id);
     let at = docs::insert_at(st.open.len(), st.active);
     st.open.insert(at, doc);
@@ -677,10 +687,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
                 return switch_to(st, info, handle, at);
             }
             if !st.can_open_more() {
-                st.notice = azul_appkit::l10n::t_args(
-                    "kit-doc-too-many",
-                    &[("count", azul_appkit::l10n::Arg::from(docs::MAX_OPEN_DOCS))],
-                );
+                say_too_many(st);
                 return Update::RefreshDom;
             }
             save_if_dirty(st, info, handle);
@@ -924,7 +931,7 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     if index == st.active {
         sync_doc(st, info);
     }
-    if st.is_to_be_written(&st.open[index]) {
+    if st.is_to_be_written(&st.open[index]) || st.open[index].is_mark_old {
         save_at(st, info, app, index, storage::tag::SAVE);
     }
     // the Word file waits with the text until it has landed

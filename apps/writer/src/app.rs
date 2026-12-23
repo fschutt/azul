@@ -476,7 +476,12 @@ impl AppState {
     /// The document that was closed gets back what its file has, its Word file, and the mark of an own version.
     fn give_origin_back(&mut self, model: &mut DocumentModel) {
         if let Some(known) = self.closed_files.remove(&model.id) {
-            model.saved = known.text;
+            match known.by {
+                Writers::One => model.saved = known.text,
+                // The others have the text already, and the mark is that of this text: what the file has is no older version to put it on top
+                // of. (It has changes until a write lands.)
+                Writers::Several => {}
+            }
         }
         if let Some(origin) = self.closed_origins.remove(&model.id) {
             model.docx_missing = origin.is_none();
@@ -509,13 +514,7 @@ impl AppState {
         let text = self.text_on_its_way(id)?.to_string();
         let doc = azul::widgets::RichTextDoc::create_from_markdown(text);
         let mut model = DocumentModel::from_doc(id.to_string(), doc, String::new());
-        let by = self.closed_files.get(id).map_or(Writers::One, |known| known.by);
         self.give_origin_back(&mut model);
-        match by {
-            Writers::One => {}
-            // The others have the text already, and the mark is that of this text: what the file has is no older version to put it on top of.
-            Writers::Several => model.saved = model.markdown(),
-        }
         Some(model)
     }
 

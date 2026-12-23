@@ -81,19 +81,20 @@ impl Program for AppState {
                 Show::Here
             }
             // (What this device had of it is in its file, or on its way there. When there is none, `on_files_done` shows an empty one.)
-            None => {
-                let on_its_way = if self.can_open_more() { self.reopened(id) } else { None };
-                match on_its_way {
-                    Some(model) => {
-                        commands::show_document(self, model);
-                        Show::Here
-                    }
-                    None => {
-                        commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
-                        Show::Coming
-                    }
-                }
+            None if !self.can_open_more() => {
+                commands::say_too_many(self);
+                Show::No
             }
+            None => match self.reopened(id) {
+                Some(model) => {
+                    commands::show_document(self, model);
+                    Show::Here
+                }
+                None => {
+                    commands::spawn(self, info, app, storage::open_jobs(id), storage::tag::OPEN);
+                    Show::Coming
+                }
+            },
         }
     }
 

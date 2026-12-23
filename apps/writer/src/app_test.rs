@@ -313,7 +313,19 @@ fn a_shared_document_opened_again_while_it_is_being_written_is_not_put_on_top_of
     let model = st.reopened("a").expect("on its way");
     st.open.push(model);
     // (The others have "and two": with the older file it would go to them once more.)
-    assert!(st.older_file("a").is_none() && !st.open[0].is_dirty());
+    assert!(st.older_file("a").is_none() && !st.has_unwritten_changes());
+    // The write failed: "and two" is in no file, and closing does not pass over that.
+    st.pending_saves.clear();
+    assert!(st.has_unwritten_changes());
+}
+
+#[test]
+fn a_shared_document_whose_write_failed_after_it_was_closed_comes_back_with_changes_and_no_older_file() {
+    use azlin_together_ui::program::Program as _;
+    let mut st = state();
+    st.closed_files.insert(String::from("a"), ClosedFile { text: saved("x", "one").saved, by: Writers::Several });
+    st.keep_unwritten("a", "one and two");
+    assert!(st.older_file("a").is_none() && st.has_unwritten_changes());
 }
 
 #[test]

@@ -634,6 +634,7 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
     match event.kind {
         CloseGuardEventKind::Ask => {
             commands::sync_doc(st, &mut info);
+            commands::write_undone(st, &mut info, &handle);
             // everything is on its way to its file: the window goes when the last write lands
             if st.has_unwritten_changes() {
                 st.asking_close = true;
