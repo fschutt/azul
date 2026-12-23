@@ -2,7 +2,8 @@
 //! (`auto_prepend_file`): it defines `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` before `wp-config.php` does, and a constant that is
 //! defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step aside. The same file leads `wp_mail` to
 //! the mail door, and says at the pages for updates that an update is a new version. It stands beside the
-//! secrets of the app, so it is written new at each start and is part of no version.
+//! secrets of the app, so it is written new at each start and is part of no version. An app that has a start file of its own keeps it: this one
+//! runs it last, once for each request, before a script and before the router of the app ([`crate::phprouter`]).
 //!
 //! Every app gets `AZL_DB_HOST`, `AZL_DB_NAME`, `AZL_DB_USER` and the secret `AZL_DB_PASSWORD`, whatever it is written in; this module is
 //! for the one that is known.
@@ -19,12 +20,17 @@ use std::{fs, path::Path};
 
 use azlin_sdt::sitemeta_run::MountSource;
 
-use crate::{engine::Engine, outside::AUTHORITIES_FILE, plan::Plan};
+use crate::{
+    engine::Engine,
+    outside::AUTHORITIES_FILE,
+    phprouter::{self, Front},
+    plan::Plan,
+};
 
 /// The name of the file in the folder of the secrets.
 pub static PREPEND_FILE: &str = "azl-prepend.php";
 /// The folder of the secrets as the guest sees it.
-static GUEST_SECRETS: &str = "/run/secrets";
+pub(crate) static GUEST_SECRETS: &str = "/run/secrets";
 /// The health check of the runner has this header. A visitor who sends it learns nothing: the answer of the app loses the headers of the runner.
 pub static PROBE_HEADER: &str = "X-Azrun-Probe";
 /// The answer to a health check has this header with the value `full` when the cache of compiled files has no room.
@@ -66,9 +72,9 @@ pub static SESSIONS: &str = "/run/sessions";
 /// process, and any other app has the one it was made for.
 #[must_use]
 pub fn may_have_workers(plan: &Plan) -> bool {
-    // An app without a relay has the file of the runner as well, for its mail.
+    // An app without a relay has lines of the runner as well, for its mail.
     plan.relay.is_some()
-        && prepend_for(plan).is_some()
+        && has_lines(plan)
         && match settings(&plan.run.command, plan).map(|found| found.sessions(plan)) {
             Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
             Some(Sessions::OfEachProcess) | None => false,
@@ -94,28 +100,55 @@ pub fn is_from_a_person(request: &crate::http::Request) -> bool {
         || request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cookie")).flat_map(|(_, value)| value.split(';')).any(|cookie| PEOPLE.iter().any(|name| cookie.trim_start().starts_with(name)))
 }
 
-/// The file for this version; `None` for an app that is not WordPress, and for one that has no way out of its sandbox.
+/// Whether the runner has lines of its own for the start file of this version: it is WordPress and has a way out of its sandbox.
+pub(crate) fn has_lines(plan: &Plan) -> bool {
+    (plan.relay.is_some() || plan.outside.is_some()) && runs_php(plan) && is_wordpress(&plan.tree)
+}
+
+/// The start file for this version: the lines of the runner, then the start file of the app. `None` for an app that has no such lines and
+/// whose own start file runs without the runner.
 #[must_use]
 pub fn prepend_for(plan: &Plan) -> Option<String> {
-    if (plan.relay.is_none() && plan.outside.is_none()) || !runs_php(plan) || !is_wordpress(&plan.tree) {
-        return None;
+    let own = settings(&plan.run.command, plan).unwrap_or_default().prepend;
+    let mut text = ONCE.to_string();
+    if has_lines(plan) {
+        let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
+        let parts = [Some(HEAD), plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS), has_fixed_program(plan).then_some(PROGRAM)];
+        for part in parts.into_iter().flatten() {
+            text.push_str(part.trim_start_matches("<?php\n"));
+        }
+    } else {
+        match (&own, phprouter::front(plan)) {
+            (Some(_), Front::Stands { .. }) => {}
+            (Some(_), Front::Unneeded | Front::Missing(_)) | (None, _) => return None,
+        }
     }
-    let mut text = HEAD.to_string();
-    let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
-    let parts = [plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS), has_fixed_program(plan).then_some(PROGRAM)];
-    for part in parts.into_iter().flatten() {
-        text.push_str(part.trim_start_matches("<?php\n"));
+    if let Some(path) = own {
+        text.push_str(&format!("require {};\n", php_string(&path)));
     }
-    let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
-    Some(format!("{text}{chain}"))
+    Some(text)
 }
+
+/// The text as a string of PHP.
+pub(crate) fn php_string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// Everything below it runs once for each request: PHP reads the start file before a script, some versions before the router too, and the router
+/// of the runner reads it as well. A `require` is no part of the file until PHP comes to it, so the functions of an app are there once.
+static ONCE: &str = r"<?php
+// Written by the app runner for this start.
+if (defined('AZL_STARTED')) {
+    return;
+}
+define('AZL_STARTED', true);
+";
 
 static MAIL: &str = include_str!("wordpress_mail.php");
 static HOSTS: &str = include_str!("wordpress_hosts.php");
 static PROGRAM: &str = include_str!("wordpress_program.php");
 
-static HEAD: &str = r"<?php
-// Written by the app runner for this start. A constant that is defined here keeps its value: it stands before the one of wp-config.php.
+static HEAD: &str = r"// A constant that is defined here keeps its value: it stands before the one of wp-config.php.
 (static function (): void {
     if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
         if ($cache['cache_full']) {
@@ -148,14 +181,26 @@ static DATABASE: &str = r"// The database of the site is behind the relay of the
 
 /// What the settings file of a command (`-c FILE`) and its own words (`-d NAME=VALUE`) say that matters here.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Settings {
-    prepend: Option<String>,
+pub(crate) struct Settings {
+    pub(crate) prepend: Option<String>,
     basedir: Option<String>,
     /// The settings among the ones of [`of_the_server`] that it names.
     named: Vec<String>,
 }
 
 impl Settings {
+    /// Takes one more line or word: the last one for a name counts.
+    fn take(&mut self, name: &str, value: &str) {
+        let (name, value) = (name.trim(), value.trim().trim_matches('"'));
+        let said = Some(value.to_string()).filter(|value| !value.is_empty());
+        match name {
+            "auto_prepend_file" => self.prepend = said.filter(|value| value != "none"),
+            "open_basedir" => self.basedir = said,
+            name if of_the_server(name, value) => self.named.push(name.to_string()),
+            _ => {}
+        }
+    }
+
     fn sessions(&self, plan: &Plan) -> Sessions {
         if self.named.iter().any(|name| name.starts_with("session.")) {
             Sessions::WhereTheVersionSays
@@ -168,7 +213,7 @@ impl Settings {
 }
 
 /// The settings of this command. `None` for a settings file that is there for PHP and cannot be read here: nobody knows what it says.
-fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
+pub(crate) fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
     let mut found = Settings::default();
     if let Some(guest) = words.iter().rposition(|word| word == "-c").map(|at| words.get(at + 1)) {
         // The path is one of the guest: the folder of the version is mounted somewhere in it.
@@ -185,9 +230,12 @@ fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
     } else if words.iter().any(|word| word.starts_with("-c") || word.starts_with("--php-ini")) {
         return None;
     }
-    // `-d NAME=VALUE` and `-dNAME=VALUE` are the same.
+    // `-d NAME=VALUE` and `-dNAME=VALUE` are the same, and PHP takes them after the file.
     let own = words.iter().enumerate().filter_map(|(at, word)| word.strip_prefix("-d").and_then(|rest| if rest.is_empty() { words.get(at + 1).map(String::as_str) } else { Some(rest) }));
-    found.named.extend(own.map(|setting| setting.split_once('=').unwrap_or((setting, ""))).map(|(name, value)| (name.trim(), value.trim())).filter(|(name, value)| of_the_server(name, value)).map(|(name, _)| name.to_string()));
+    for setting in own {
+        let (name, value) = setting.split_once('=').unwrap_or((setting, ""));
+        found.take(name, value);
+    }
     Some(found)
 }
 
@@ -204,37 +252,38 @@ fn read_settings(text: &str) -> Settings {
     let special = |line: &str| line.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("[path") || start.eq_ignore_ascii_case("[host"));
     for line in text.lines().take_while(|line| !special(line)) {
         let Some((name, value)) = line.split(';').next().and_then(|line| line.split_once('=')) else { continue };
-        let value = Some(value.trim().trim_matches('"').to_string()).filter(|value| !value.is_empty());
-        match name.trim() {
-            "auto_prepend_file" => found.prepend = value.filter(|value| value != "none"),
-            "open_basedir" => found.basedir = value,
-            name if of_the_server(name, value.as_deref().unwrap_or_default()) => found.named.push(name.to_string()),
-            _ => {}
-        }
+        found.take(name, value);
     }
     found
 }
 
-/// The words of a command of this version, with the settings that make PHP read the file. A command that is not PHP, and an app that has no
-/// such file, stay as they are.
+/// The words of a command of this version, with the settings that make PHP read the start file, and with the router of the runner where the app
+/// has one. A command that is not PHP, and an app that has no such file, stay as they are.
 #[must_use]
 pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> Vec<String> {
     if words.first().is_none_or(|word| word != "php") || !secrets_dir.join(PREPEND_FILE).is_file() {
         return words;
     }
-    // A command with folders or a first file of its own takes the last word of each. Without a database behind the relay it runs without this
-    // file: its mail is not set up for it, and its pages are there.
-    let names = |setting: &str| ["open_basedir=", "auto_prepend_file="].iter().any(|name| setting.trim_start().starts_with(name));
-    // `-d NAME=...` and `-dNAME=...`.
-    let has_own = words.iter().enumerate().any(|(at, word)| word.strip_prefix("-d").is_some_and(|rest| names(if rest.is_empty() { words.get(at + 1).map_or("", String::as_str) } else { rest })));
-    if plan.relay.is_none() && (has_own || settings(&words, plan).is_none()) {
+    let found = settings(&words, plan);
+    // The file runs the start file that the command of the server names; a job may name another one.
+    let same = found.is_some() && settings(&plan.run.command, plan).map(|server| server.prepend) == found.as_ref().map(|found| found.prepend.clone());
+    // Nobody knows what its settings file says. Without a database behind the relay the app runs without this file: its mail is not set up for
+    // it, and its pages are there. A job of an app without lines of the runner has its own start file.
+    if (plan.relay.is_none() && found.is_none()) || (!same && !has_lines(plan)) {
         return words;
     }
-    let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];
-    if let Some(basedir) = settings(&words, plan).unwrap_or_default().basedir.filter(|dirs| !covers(dirs, GUEST_SECRETS)) {
-        own.extend(["-d".to_string(), format!("open_basedir={basedir}:{GUEST_SECRETS}")]);
+    let found = found.unwrap_or_default();
+    let end = phprouter::read(&words, &plan.run.workdir).end;
+    phprouter::put_front(&mut words, plan);
+    // PHP takes the last word for a setting.
+    if let Some(basedir) = found.basedir.filter(|dirs| !covers(dirs, GUEST_SECRETS)) {
+        // The lines of the runner read the passwords beside them; the start file of another app needs these two files and no more.
+        let opened = if has_lines(plan) { GUEST_SECRETS.to_string() } else { format!("{GUEST_SECRETS}/{PREPEND_FILE}:{GUEST_SECRETS}/{}", phprouter::ROUTER_FILE) };
+        words.splice(end..end, ["-d".to_string(), format!("open_basedir={basedir}:{opened}")]);
     }
-    words.splice(1..1, own);
+    // A job whose own words name another start file has that one.
+    let at = if same { end } else { 1 };
+    words.splice(at..at, ["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")]);
     words
 }
 
@@ -323,4 +372,4 @@ pub fn has_guest_folder(engine: &Engine) -> bool {
 
 #[cfg(test)]
 #[path = "phpwire_test.rs"]
-mod tests;
+pub(crate) mod tests;

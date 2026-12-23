@@ -18,7 +18,7 @@ pub(crate) fn link() -> RelayLink {
     RelayLink { socket: PathBuf::from("/var/lib/azproxy/relay/0123.sock"), user: "azl".to_string(), password: "the-password-of-the-app".to_string(), database: "wp".to_string(), port: Some(20_009), client: Some("/_azl/client.js".to_string()) }
 }
 
-fn plan_in(dir: &Path, wordpress: bool, ini: &str) -> Plan {
+pub(crate) fn plan_in(dir: &Path, wordpress: bool, ini: &str) -> Plan {
     let tree = dir.join("tree");
     fs::create_dir_all(tree.join("wp-includes")).unwrap();
     if wordpress {
@@ -52,7 +52,7 @@ fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
     let scratch = Scratch::new("wp");
     let plan = plan_in(scratch.path(), true, "; settings\nopen_basedir = /app:/data\nauto_prepend_file = /app/old prepend.php\n");
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
-    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets -c /app/azrun.ini -S 127.0.0.1:20001"), "{words}");
+    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -c /app/azrun.ini -S 127.0.0.1:20001 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets /run/secrets/azl-router.php"), "{words}");
     assert!(words.contains("--env AZL_DB_HOST=127.0.0.1:20009") && words.contains("--env AZL_DB_NAME=wp") && words.contains("--env AZL_DB_USER=azl") && words.contains("--env AZL_CLIENT_JS=/_azl/client.js"), "{words}");
     assert!(!words.contains("the-password-of-the-app"), "the password is no word of the line: {words}");
     assert!(env.lines().any(|line| line == "AZL_DB_PASSWORD=\"the-password-of-the-app\""), "{env}");
@@ -219,18 +219,20 @@ fn wordpress_sends_its_mail_through_the_door_without_a_database_too() {
     assert_eq!(prepend_for(&other), None);
 }
 
-/// PHP takes the last word for a setting: with the list of the command it could not read the file of the runner, and no page would come.
+/// PHP takes the last word for a setting: the ones of the runner stand behind the ones of the command, and the start file of the command runs.
 #[test]
-fn a_wordpress_whose_command_names_its_own_folders_or_file_runs_without_ours() {
+fn a_command_that_names_its_own_folders_or_start_file_has_ours_as_well() {
     let scratch = Scratch::new("wp-own");
-    let plan = with_mail(scratch.path(), true);
-    for own in ["open_basedir=/app:/data", "auto_prepend_file=/app/first.php"] {
-        let command = ["php", "-d", own, "-S", "127.0.0.1:1"].map(str::to_string);
-        let (words, _) = argv(&plan, scratch.path(), &command);
-        assert!(words.contains(&format!("-d {own}")) && !words.contains("azl-prepend.php"), "{words}");
-        let (words, _) = argv(&plan, scratch.path(), &["php".to_string(), format!("-d{own}"), "x.php".to_string()]);
-        assert!(!words.contains("azl-prepend.php"), "{words}");
-    }
+    let mut plan = with_mail(scratch.path(), true);
+    plan.run.command = ["php", "-d", "open_basedir=/app:/data", "-dauto_prepend_file=/app/first's.php", "-S", "127.0.0.1:1", "router.php"].map(str::to_string).to_vec();
+    let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
+    let end = "-S 127.0.0.1:1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets /run/secrets/azl-router.php";
+    assert!(words.ends_with(end), "{words}");
+    assert!(prepend_for(&plan).unwrap().ends_with("require '/app/first\\'s.php';\n"), "{:?}", prepend_for(&plan));
+    // The word of a job for another start file stays the last one, and PHP may still read ours.
+    let job = ["php", "-d", "auto_prepend_file=/app/job.php", "x.php"].map(str::to_string);
+    let (words, _) = argv(&plan, scratch.path(), &job);
+    assert!(words.find("azl-prepend.php").unwrap() < words.find("/app/job.php").unwrap() && words.ends_with(" x.php"), "{words}");
     let (words, _) = argv(&plan, scratch.path(), &["php", "-c", "/etc/php.ini", "x.php"].map(str::to_string));
     assert!(!words.contains("azl-prepend.php"), "nobody knows what that file says: {words}");
 }

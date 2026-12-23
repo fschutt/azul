@@ -38,6 +38,7 @@ use crate::{
     logs::Logs,
     mounts::{self, MountPath},
     outside::Outside,
+    phprouter::{self, Front},
     phpwire::{self, FULL_HEADER, PROBE_HEADER},
     plan::Plan,
     ports::PortPool,
@@ -323,6 +324,12 @@ impl Instance {
         });
         ctx.crews.join(&instance.workers);
         instance.site.join(&instance);
+        if phpwire::has_guest_folder(&ctx.engine) {
+            match phprouter::front(&instance.plan) {
+                Front::Unneeded | Front::Stands { .. } => {}
+                Front::Missing(why) => instance.note(&why.text()),
+            }
+        }
         let supervised = Arc::clone(&instance);
         thread::Builder::new().name(format!("azrun-{}-v{}", instance.plan.site, instance.plan.version)).spawn(move || supervised.supervise()).map_err(|error| format!("cannot start a thread: {error}"))?;
         Ok(instance)
