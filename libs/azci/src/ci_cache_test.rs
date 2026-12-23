@@ -300,12 +300,17 @@ fn what_a_job_uploaded_must_still_be_there_to_be_recalled_and_is_linked_into_the
     let recalled = memory.recall("here", &lint).unwrap();
     memory.adopt(&lint, &recalled).unwrap();
     assert!(!memory.run_dir.join("art/lint").exists());
+    // the log comes along at once
+    assert_eq!(fs::read_to_string(memory.run_dir.join("logs/lint.log")).unwrap(), "it passed");
     // the folder is gone: the job is run again
     fs::remove_dir_all(&art).unwrap();
     assert_eq!(memory.recall("here", &build), None);
     // so is one whose log was cleaned up
     fs::remove_file(root.join(format!("{}/logs/lint.log", c(10)))).unwrap();
     assert_eq!(memory.recall("here", &lint), None);
+    // and one whose log goes between the two calls
+    fs::remove_file(memory.run_dir.join("logs/lint.log")).unwrap();
+    assert!(memory.adopt(&lint, &recalled).unwrap_err().contains("is gone"));
 }
 
 #[test]
