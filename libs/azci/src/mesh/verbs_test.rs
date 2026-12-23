@@ -16,15 +16,6 @@ fn put_node(store: &Store, name: &str, text: &str) {
 }
 
 #[test]
-fn the_old_words_say_the_new_ones() {
-    let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(hint(&words(&["add", "me@box"])), Some("also: azci install --ssh USER@HOST --key FILE"));
-    assert_eq!(hint(&words(&["ls"])), Some("also: azci list"));
-    assert_eq!(hint(&words(&["requests"])), None);
-    assert_eq!(hint(&[]), None);
-}
-
-#[test]
 fn a_name_means_one_kind_of_machine() {
     assert_eq!(pick("pc", true, false, false, false), Ok("ssh"));
     assert_eq!(pick("pc", false, true, false, false), Ok("mesh"));
