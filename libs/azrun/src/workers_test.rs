@@ -200,3 +200,18 @@ fn what_ends_at_once_is_not_put_off_and_a_start_that_failed_makes_the_next_one_w
         assert_eq!(why.is_no_start(was_ready), waits, "{why} {was_ready}");
     }
 }
+
+/// The request that waited is still in the queue for a moment when its worker is ready: that is no reason for one more.
+#[test]
+fn a_worker_that_is_ready_is_used_before_the_next_one_starts() {
+    let workers = Workers::default();
+    assert!(!workers.wants_more(1, 8), "it waits since now");
+    thread::sleep(WAITED + Duration::from_millis(50));
+    assert!(workers.wants_more(1, 8));
+    let id = workers.enter(1, 128).unwrap();
+    assert!(!workers.wants_more(1, 8), "one is starting");
+    workers.comes_up(id);
+    assert!(!workers.wants_more(1, 8));
+    thread::sleep(WAITED + Duration::from_millis(50));
+    assert!(workers.wants_more(1, 8), "it waited on, although one more came");
+}

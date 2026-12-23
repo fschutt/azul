@@ -343,6 +343,19 @@ impl Workers {
         result
     }
 
+    /// The worker takes requests from now on. The ones that wait get it first: only when some wait on is one more started.
+    fn comes_up(&self, id: u64) {
+        let mut team = self.lock();
+        team.waited_since = None;
+        if let Some(worker) = team.list.iter_mut().find(|worker| worker.id == id) {
+            worker.ready = true;
+            worker.came_up = true;
+            worker.rested_since = Instant::now();
+        }
+        drop(team);
+        self.changed.notify_all();
+    }
+
     fn gone(&self, id: u64, why: Why) {
         let mut team = self.lock();
         let was_ready = team.list.iter().any(|worker| worker.id == id && worker.came_up);
@@ -486,11 +499,7 @@ impl Instance {
             spawned.end(Duration::from_secs(limits.kill_after_seconds));
             return why;
         }
-        self.workers.with(id, |worker| {
-            worker.ready = true;
-            worker.came_up = true;
-            worker.rested_since = Instant::now();
-        });
+        self.workers.comes_up(id);
         self.site.gate.add_place();
         self.note(&format!("worker {id} is ready after {:.1} seconds", began.elapsed().as_secs_f32()));
         let memory_kib = plan.run.limits.memory_mb * 1024;
