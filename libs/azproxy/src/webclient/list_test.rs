@@ -26,8 +26,7 @@ fn a_packed_app_lists_its_files_its_routes_and_what_it_needs_first() {
 fn a_picture_is_listed_with_its_other_forms_and_a_form_has_no_address() {
     let dir = TempDir::new("azproxy-list-forms");
     let mut files = app_files("a{}");
-    let own: [(&str, &[u8]); 4] = [("a.png", &[b'P'; 900]), ("_azl/pic/avif/a.png", &[b'A'; 90]), ("_azl/pic/webp/a.png", &[b'W'; 300]), ("b.png", &[b'B'; 900])];
-    files.extend(own);
+    files.extend([("a.png", vec![b'P'; 900]), ("_azl/pic/avif/a.png", vec![b'A'; 90]), ("_azl/pic/webp/a.png", vec![b'W'; 300]), ("b.png", vec![b'B'; 900])]);
     let list = read(&load(dir.path(), APP, 1, &files));
     let digest = |bytes: &[u8]| azlin_sdt::text::hex(&azul_crypto::compat::sha256(bytes));
     assert_eq!(list["files"]["/a.png"], json!([digest(&[b'P'; 900]), 900]));
