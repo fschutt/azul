@@ -196,6 +196,38 @@ pub(crate) fn keep(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, fil
     }
 }
 
+/// The line of the window: what was said last, and that files are not on the disk for as long as it is so.
+pub(crate) fn notice_shown(s: &MeetState) -> String {
+    let said = t_text(&s.notice);
+    match s.files.missing() {
+        store::Missing::Nothing => said,
+        store::Missing::Files { count, why } => {
+            let missing = t_text(&not_saved(*count, why));
+            if said.is_empty() { missing } else { format!("{said} {missing}") }
+        }
+    }
+}
+
+/// "rooms.json cannot be read. It is kept as .."
+pub(crate) fn unread_words(unread: &store::Unread) -> Text {
+    match &unread.aside {
+        store::Aside::At(aside) => say("azmeet-file-unread-aside", &[("file", Arg::from(unread.key.clone())), ("aside", Arg::from(aside.clone()))]),
+        store::Aside::InPlace => say("azmeet-file-unread", &[("file", Arg::from(unread.key.clone())), ("why", Arg::from(unread.why.clone()))]),
+    }
+}
+
+/// Whether something that was not written waits for the files of an earlier visit ([`flush_files`] and `transcribe::flush` ran before).
+fn held_back(s: &MeetState) -> bool {
+    !s.reading_history.is_empty() && (s.unsaved.record || !s.unsaved.chats.is_empty() || s.transcription.has_unsaved())
+}
+
+/// What did not land is tried again, now and then.
+fn retry_files(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
+    if let (Some(root), true) = (files_root(), s.files.retry(wall_ms())) {
+        s.files.start(info, root, app, on_saved);
+    }
+}
+
 /// "3 files could not be saved: .."
 fn not_saved(count: usize, why: &str) -> Text {
     say("azmeet-files-not-saved", &[("count", Arg::from(count)), ("why", Arg::from(why))])
@@ -206,8 +238,8 @@ fn close_without(count: usize) -> Text {
     say("azmeet-files-close-without", &[("count", Arg::from(count))])
 }
 
-/// A batch came back: `AZMEET_SAVED <key>` per file written (for scripts), and what did not land is said in the window. Answers whether
-/// the window shows something else now.
+/// A batch came back: `AZMEET_SAVED <key>` per file written (for scripts), and what did not land is said in the window
+/// ([`notice_shown`]). Answers whether the window shows something else now.
 pub(crate) fn batch_landed(s: &mut MeetState, batch: store::Batch) -> bool {
     for key in &batch.result.done {
         println!("AZMEET_SAVED {key}");
@@ -217,11 +249,8 @@ pub(crate) fn batch_landed(s: &mut MeetState, batch: store::Batch) -> bool {
     }
     let notes = s.notes.landed(&batch.result);
     match s.files.finish(batch) {
-        store::Landed::Missing { count, why } => {
-            s.notice = not_saved(count, &why);
-            true
-        }
-        store::Landed::All | store::Landed::StillMissing => notes,
+        store::Landed::Changed => true,
+        store::Landed::Same => notes,
     }
 }
 
@@ -238,13 +267,13 @@ extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
     if let Some(root) = files_root() {
         s.files.start(&mut info, root, &app, on_saved);
     }
-    match s.files.held() {
+    match s.files.held(wall_ms(), held_back(s)) {
         Some(MainClose::Close) => {
             println!("AZMEET_CLOSED_AFTER_WRITES");
             info.close_window();
         }
         Some(MainClose::Tell) => {
-            s.notice = close_without(s.files.missing());
+            s.notice = close_without(s.files.open());
             changed = true;
         }
         Some(MainClose::Wait) | None => {}
@@ -253,7 +282,7 @@ extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
 }
 
 /// The window is asked to close: the chat, the record and the transcript as they stand are written first, and the window goes once they
-/// landed ([`on_saved`]). What cannot be written is said once; the next close goes without it.
+/// landed ([`on_saved`]). What cannot be written is said; the next close goes without it.
 pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
@@ -262,19 +291,20 @@ pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: Callback
     let s = &mut *guard;
     flush_files(s, &mut info, &app);
     transcribe::flush(s, &mut info, &app);
-    match s.files.close() {
+    match s.files.close(wall_ms(), held_back(s)) {
         MainClose::Close => Update::DoNothing,
         MainClose::Wait => {
             println!("AZMEET_CLOSE_WAITS");
             if let Some(root) = files_root() {
                 s.files.start(&mut info, root, &app, on_saved);
             }
+            s.notice = Text::key("azmeet-files-saving");
             // Last: the veto rides on whatever this callback queued.
             info.prevent_window_close();
-            Update::DoNothing
+            Update::RefreshDom
         }
         MainClose::Tell => {
-            s.notice = close_without(s.files.missing());
+            s.notice = close_without(s.files.open().max(1));
             info.prevent_window_close();
             Update::RefreshDom
         }
@@ -290,17 +320,16 @@ pub(crate) fn read_history(s: &mut MeetState, info: &mut CallbackInfo, app: RefA
     if !s.reading_history.insert(room.to_string()) {
         return;
     }
-    store::read_meeting(info, root, room, app, on_history_read);
+    // what an earlier visit could not write yet is newer than what the disk has
+    let waiting = s.files.waiting_of(room);
+    store::read_meeting(info, root, room, waiting, app, on_history_read);
 }
 
 /// The earlier visit's files are in: its chat is listed in its places (`AZMEET_CHAT_RESTORED
 /// <n>`, the messages the file held; one the meeting server still has is listed once), the
 /// people it met join the record; then the files are written whole.
 pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((meeting, chat, record, transcript)) = msg
-        .downcast_ref::<store::Earlier>()
-        .map(|e| (e.meeting.clone(), e.chat.clone(), e.record.clone(), e.transcript.clone()))
-    else {
+    let Some(store::Earlier { meeting, chat, record, transcript }) = msg.downcast_ref::<store::Earlier>().map(|e| (*e).clone()) else {
         return Update::DoNothing;
     };
     let app = data.clone();
@@ -309,12 +338,18 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
     };
     let s = &mut *guard;
     s.reading_history.remove(&meeting);
+    for read in [&chat, &record, &transcript] {
+        match read {
+            store::Read::Unread(unread) => s.notice = unread_words(unread),
+            store::Read::New | store::Read::Here(_) => {}
+        }
+    }
     let me = s
         .identity
         .as_ref()
         .map(|i| i.device().to_string())
         .unwrap_or_default();
-    let text = chat.unwrap_or_default();
+    let text = chat.text().unwrap_or_default();
     let earlier = store::parse_chat(&text, &me);
     if !earlier.is_empty() {
         println!("AZMEET_CHAT_RESTORED {}", earlier.len());
@@ -326,6 +361,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
     let here = meeting_name(s) == meeting;
     if here {
         let people = record
+            .text()
             .map(|text| store::record_people(&text))
             .unwrap_or_default();
         if let Some(current) = s.record.as_mut() {
@@ -338,7 +374,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
     }
     // The transcript of the earlier visit: the lines of this one follow it.
     if here {
-        transcribe::earlier_read(s, &meeting, transcript.as_deref());
+        transcribe::earlier_read(s, &meeting, transcript.text().as_deref());
     }
     flush_files(s, &mut info, &app);
     Update::RefreshDom
@@ -548,6 +584,7 @@ pub(crate) extern "C" fn chat_tick(mut data: RefAny, mut info: TimerCallbackInfo
     let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         changed |= read_what_shows(&mut s, focused);
+        retry_files(&mut s, &mut info.callback_info, &app);
         alerts::post(&mut s, &mut info.callback_info);
         // the link's timer looks at the transcript; a call shown without a link (a scenario's) has none
         if s.endpoint.is_none() {

@@ -1809,7 +1809,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         chat_note,
         chat_lines_over,
         screen: ui_screen(s),
-        notice: t_text(&s.notice),
+        notice: data_tree::notice_shown(s),
         name: s.name.clone(),
         lobby,
         waiting,
@@ -3226,7 +3226,11 @@ fn start_rooms(worker: String, from: &str) {
     me.link_status = String::from("not in a meeting");
     me.room = Some(room);
     // The rooms this device is in (their chats come back once its identity is loaded).
-    me.index = files_root().map(store::load_index).unwrap_or_default();
+    match files_root().map(store::load_index) {
+        Some(store::Read::Here(index)) => me.index = index,
+        Some(store::Read::Unread(unread)) => me.notice = unread_words(&unread),
+        Some(store::Read::New) | None => {}
+    }
     configure_audio(&mut me);
     // The H.264 probe opens codecs: it runs from the window's create callback (`startup`), not here,
     // where Android runs the library's constructor (no context yet, the linker's lock held).

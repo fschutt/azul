@@ -25,26 +25,33 @@ fn a_file_saved_again_before_it_is_written_is_written_once_with_the_newer_bytes(
     let mut files = Files::default();
     files.put(vec![file("meet/a/chat.jsonl", "1"), file("meet/rooms.json", "r")]);
     files.put(vec![file("meet/a/chat.jsonl", "12")]);
-    assert_eq!(round(&mut files, dir.path()), Landed::All);
+    assert_eq!(round(&mut files, dir.path()), Landed::Same);
     assert_eq!(std::fs::read_to_string(dir.path().join("meet/a/chat.jsonl")).unwrap(), "12");
     assert!(files.take().is_none(), "nothing is left");
 }
 
+fn missing(files: &Files) -> usize {
+    match files.missing() {
+        Missing::Nothing => 0,
+        Missing::Files { count, .. } => *count,
+    }
+}
+
 /// The error of a write went to the terminal: the window said "Notes saved" and the file was not there.
 #[test]
-fn what_does_not_land_is_said_once_kept_and_written_with_the_next_file() {
+fn what_does_not_land_is_said_kept_and_written_with_the_next_file() {
     let dir = TempDir::new("meet-files-full");
     let full = blocked(&dir);
     let mut files = Files::default();
     files.put(vec![file("meet/a/notes.md", "# Notes")]);
-    assert!(matches!(round(&mut files, &full), Landed::Missing { count: 1, .. }));
+    assert_eq!((round(&mut files, &full), missing(&files)), (Landed::Changed, 1));
     files.put(vec![file("meet/a/chat.jsonl", "1")]);
-    assert_eq!(round(&mut files, &full), Landed::StillMissing);
-    assert_eq!(files.missing(), 2);
+    assert_eq!(missing(&files), 1, "a try that runs does not take the line away");
+    assert_eq!((round(&mut files, &full), missing(&files)), (Landed::Changed, 2));
     // there is room again
     let room = dir.path().join("root");
     files.put(vec![file("meet/a/chat.jsonl", "12")]);
-    assert_eq!(round(&mut files, &room), Landed::All);
+    assert_eq!((round(&mut files, &room), missing(&files)), (Landed::Changed, 0));
     assert_eq!(std::fs::read_to_string(room.join("meet/a/notes.md")).unwrap(), "# Notes");
     assert_eq!(std::fs::read_to_string(room.join("meet/a/chat.jsonl")).unwrap(), "12");
 }
@@ -60,12 +67,12 @@ fn who_waits_for_a_file_is_told_when_it_is_on_the_disk() {
     let first = files.take().expect("a batch");
     files.put(vec![chat(2)]);
     assert!(files.take().is_none(), "one batch at a time");
-    assert_eq!(files.finish(write(dir.path(), first)), Landed::All);
+    assert_eq!(files.finish(write(dir.path(), first)), Landed::Same);
     assert_eq!(done.load(Ordering::Acquire), 1, "the second is not written yet");
-    assert!(matches!(round(&mut files, &blocked(&dir)), Landed::Missing { .. }));
+    assert_eq!(round(&mut files, &blocked(&dir)), Landed::Changed);
     assert_eq!(done.load(Ordering::Acquire), 1);
     files.put(Vec::new());
-    assert_eq!(round(&mut files, dir.path()), Landed::All);
+    assert_eq!(round(&mut files, dir.path()), Landed::Changed);
     assert_eq!(done.load(Ordering::Acquire), 2, "the try that worked counts");
 }
 
@@ -74,11 +81,11 @@ fn who_waits_for_a_file_is_told_when_it_is_on_the_disk() {
 fn the_window_closes_when_everything_landed() {
     let dir = TempDir::new("meet-files-close");
     let mut files = Files::default();
-    assert_eq!(files.close(), MainClose::Close);
+    assert_eq!(files.close(0, false), MainClose::Close);
     files.put(vec![file("meet/a/chat.jsonl", "1")]);
-    assert_eq!(files.close(), MainClose::Wait);
-    assert_eq!(round(&mut files, dir.path()), Landed::All);
-    assert_eq!(files.held(), Some(MainClose::Close));
+    assert_eq!(files.close(0, false), MainClose::Wait);
+    assert_eq!(round(&mut files, dir.path()), Landed::Same);
+    assert_eq!(files.held(1, false), Some(MainClose::Close));
 }
 
 #[test]
@@ -88,13 +95,102 @@ fn a_disk_that_stays_full_holds_the_window_once_and_not_for_ever() {
     let mut files = Files::default();
     files.put(vec![file("meet/a/chat.jsonl", "1")]);
     let _said = round(&mut files, &full);
-    assert_eq!(files.close(), MainClose::Wait, "it is tried once more");
+    assert_eq!(files.close(0, false), MainClose::Wait, "it is tried once more");
     let _said = round(&mut files, &full);
-    assert_eq!(files.held(), Some(MainClose::Tell));
+    assert_eq!(files.held(1, false), Some(MainClose::Tell));
     // a call goes on writing: the second close waits for that write, and then goes
     files.put(vec![file("meet/a/transcript.jsonl", "2")]);
-    assert_eq!(files.close(), MainClose::Wait);
+    assert_eq!(files.close(2, false), MainClose::Wait);
     let _said = round(&mut files, &full);
-    assert_eq!(files.held(), Some(MainClose::Close));
-    assert_eq!(files.close(), MainClose::Close);
+    assert_eq!(files.held(3, false), Some(MainClose::Close));
+    assert_eq!(files.close(4, false), MainClose::Close);
+}
+
+/// Told at ten, closed at eleven: an hour of lines went without a word.
+#[test]
+fn who_went_on_for_a_while_is_told_again() {
+    let dir = TempDir::new("meet-files-told-again");
+    let full = blocked(&dir);
+    let mut files = Files::default();
+    files.put(vec![file("meet/a/chat.jsonl", "1")]);
+    let _said = round(&mut files, &full);
+    assert_eq!(files.close(0, false), MainClose::Wait);
+    let _said = round(&mut files, &full);
+    assert_eq!(files.held(1, false), Some(MainClose::Tell));
+    let later = TOLD_MS + 2;
+    assert_eq!(files.close(later, false), MainClose::Wait);
+    let _said = round(&mut files, &full);
+    assert_eq!(files.held(later + 1, false), Some(MainClose::Tell));
+}
+
+/// A folder on a network that is gone gives no answer: every close waited, for ever.
+#[test]
+fn a_write_that_hangs_holds_the_window_no_longer_than_it_is_said() {
+    let mut files = Files::default();
+    files.put(vec![file("meet/a/chat.jsonl", "1")]);
+    let _hangs = files.take().expect("a batch");
+    assert_eq!(files.close(0, false), MainClose::Wait);
+    assert_eq!(files.close(HANGS_MS - 1, false), MainClose::Wait);
+    assert_eq!((files.close(HANGS_MS, false), files.open()), (MainClose::Tell, 1));
+    assert_eq!(files.close(HANGS_MS + 1, false), MainClose::Close);
+}
+
+/// What was typed while an earlier visit's file was read was gone with the window.
+#[test]
+fn text_that_waits_for_an_earlier_file_holds_the_window() {
+    let dir = TempDir::new("meet-files-held-back");
+    let mut files = Files::default();
+    assert_eq!(files.close(0, true), MainClose::Wait);
+    files.put(vec![file("meet/a/chat.jsonl", "1")]);
+    let _said = round(&mut files, dir.path());
+    assert_eq!(files.held(1, true), None, "another room still waits");
+    assert_eq!(files.held(2, false), Some(MainClose::Close));
+}
+
+#[test]
+fn what_did_not_land_is_tried_again_without_a_new_file() {
+    let dir = TempDir::new("meet-files-retry");
+    let full = blocked(&dir);
+    let mut files = Files::default();
+    assert!(!files.retry(RETRY_MS));
+    files.put(vec![file("meet/a/chat.jsonl", "1")]);
+    let _said = round(&mut files, &full);
+    assert!(files.retry(RETRY_MS));
+    let _said = round(&mut files, &full);
+    assert!(!files.retry(RETRY_MS + 1), "not at every tick");
+    assert!(files.retry(2 * RETRY_MS));
+    assert_eq!((round(&mut files, dir.path()), missing(&files)), (Landed::Changed, 0));
+}
+
+/// The disk was full in a call, there was room again, the person came back: the older file was read and written over the lines that waited.
+#[test]
+fn a_meeting_is_read_with_what_could_not_be_written_yet() {
+    let dir = TempDir::new("meet-files-waiting");
+    let key = crate::notes::transcript_key("a").unwrap();
+    let mut files = Files::default();
+    files.put(vec![file(&key, "old")]);
+    let _said = round(&mut files, dir.path());
+    files.put(vec![file(&key, "old new")]);
+    let on_its_way = files.take().expect("a batch");
+    assert_eq!(read_earlier(dir.path(), "a", files.waiting_of("a")).transcript, Read::Here("old new".to_string()));
+    let _said = files.finish(write(&blocked(&dir), on_its_way));
+    assert_eq!(read_earlier(dir.path(), "a", files.waiting_of("a")).transcript, Read::Here("old new".to_string()));
+    let earlier = read_earlier(dir.path(), "a", Waiting::default());
+    assert_eq!((earlier.transcript, earlier.chat), (Read::Here("old".to_string()), Read::New));
+}
+
+/// A list of rooms that did not read counted as none, and the next meeting was written over it.
+#[test]
+fn a_list_of_rooms_that_does_not_read_is_kept() {
+    let dir = TempDir::new("meet-files-aside");
+    assert_eq!(load_index(dir.path()), Read::New);
+    let path = dir.path().join(index_key());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for n in 1..=2 {
+        std::fs::write(&path, "not a list").unwrap();
+        let Read::Unread(unread) = load_index(dir.path()) else { panic!("it does not read") };
+        assert_eq!(unread.aside, Aside::At(format!("meet/rooms.json-{n}.unread")));
+        assert_eq!(std::fs::read_to_string(dir.path().join(format!("meet/rooms.json-{n}.unread"))).unwrap(), "not a list");
+    }
+    assert_eq!(load_index(dir.path()), Read::New);
 }

@@ -333,10 +333,11 @@ fn notes_are_saved_when_their_file_is_on_the_disk() {
     let batch = s.files.take().expect("a batch");
     assert!(data_tree::batch_landed(&mut s, store::write(&full, batch)));
     assert!(view(&s, "room-1").status.starts_with("Failed to write notes: "), "{}", view(&s, "room-1").status);
-    assert!(t_text(&s.notice).starts_with("1 file could not be saved: "));
+    assert!(data_tree::notice_shown(&s).starts_with("1 file could not be saved: "));
     // the next file takes it along
     s.files.put(Vec::new());
     let batch = s.files.take().expect("a second try");
     assert!(data_tree::batch_landed(&mut s, store::write(dir.path(), batch)));
     assert_eq!(view(&s, "room-1").status, "Notes saved: meet/room-1/notes.md");
+    assert_eq!(data_tree::notice_shown(&s), "", "the line goes when the file is there");
 }
