@@ -1036,14 +1036,45 @@ fn c6_ts4_refund_refuses_what_it_must_before_it_asks_a_provider() {
                 "{id}: {said}"
             );
         }
-        // the event 3 gave it back already
+        // the bank took it back already
+        for sql in [
+            "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency, provider) values('ck_back', '100GB', 'card', 1, 499, 'reversed', 0, 'EUR', 'stripe')",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents) values(5, 86400, 'ck_back', 'paid', 499)",
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents) values(6, 86400, 'ck_back', 'chargeback', 499)",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
+        assert!(taken_by_the_bank(&ctl, "ck_back").await.unwrap());
+        assert!(!taken_by_the_bank(&ctl, "ck_card").await.unwrap());
         for amount in [None, Some("1.00")] {
-            let (kind, said) = refused(1, amount).await.expect("the money is back");
+            let (kind, said) = refused(5, amount).await.expect("the money is back");
             assert!(
                 kind == out::REFUSED && said.contains("went back already"),
                 "{said}"
             );
         }
+        // asked for once and lost, then charged back: asking again would be the same money
+        let ask = Ask {
+            event: 5,
+            provider: "stripe",
+            checkout: "ck_back",
+            payment: "pi_1",
+            cents: 499,
+            today: 2,
+        };
+        ctl.client
+            .execute("insert into refund_requests(checkout_id, payment, cents, day) values('ck_back', 'pi_1', 499, 2)", vec![])
+            .await
+            .unwrap();
+        assert!(still_here(&ctl, &ask, "EUR", 499).await.is_err());
+        ctl.client
+            .execute("delete from payment_events where id = 6", vec![])
+            .await
+            .unwrap();
+        still_here(&ctl, &ask, "EUR", 499)
+            .await
+            .expect("the request on record is this one");
+        assert!(still_here(&ctl, &ask, "EUR", 0).await.is_err());
         for (amount, part) in [
             ("0", "more than nothing"),
             ("9.99", "at most EUR 4.99"),

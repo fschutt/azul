@@ -1405,10 +1405,41 @@ impl Ends {
 }
 
 /// What of the money of the order `checkout` is still here: what was paid, less what went back in any way, a refund that was
-/// asked for and is not booked included. 0: there is no such order.
+/// asked for and is not booked included. Below 0 when more went back than came; 0: there is no such order.
 pub(crate) async fn money_left(ctl: &Ctl, checkout: &str) -> anyhow::Result<i64> {
     let order = azlin_token::ending::order(super::case::books(ctl), checkout).await?;
-    Ok(order.map_or(0, |o| (o.paid - o.back).max(0)))
+    Ok(order.map_or(0, |o| o.paid - o.back))
+}
+
+/// Whether a chargeback or a returned debit of the order stands. The books know it of the order, not of its payment.
+async fn taken_by_the_bank(ctl: &Ctl, checkout: &str) -> anyhow::Result<bool> {
+    let sql = format!(
+        "select 1 as n from payment_events r where r.checkout_id = ? and r.kind != 'refund' and {} limit 1",
+        azlin_proto::payment_events::standing_sql("r")
+    );
+    Ok(!ctl.client.query(&sql, args![checkout]).await?.is_empty())
+}
+
+/// Refuses a refund of `cents` of the order's money that is not here any more. `own`: what this refund itself has on record
+/// as asked for, where it is asked again.
+async fn still_here(
+    ctl: &Ctl,
+    ask: &Ask<'_>,
+    currency: &str,
+    own: i64,
+) -> anyhow::Result<()> {
+    let left = money_left(ctl, ask.checkout).await? + own;
+    if ask.cents <= left {
+        return Ok(());
+    }
+    Err(out::err(out::REFUSED, went_back(ask.checkout, ask.event, currency, left)))
+}
+
+fn went_back(checkout: &str, event: i64, currency: &str, left: i64) -> String {
+    format!(
+        "of the money of checkout {checkout} only {currency} {} is still here: the rest went back already, or a refund of it was asked for and is not booked (`azctl payments show {event}`). `--amount` with `--retry` asks the same refund again, or says what to do with a request that never came through",
+        decimal_text(left.max(0), currency)
+    )
 }
 
 /// Ends the order as the plan showed it. `asked`: the sum given by hand. Without one the sum that was shown has to be the
@@ -1473,7 +1504,7 @@ pub(crate) async fn ends(
     let drive = super::case::named(ctl, account).await?;
     let (fill, settled) = super::case::plan(ctl, checkout, drive.as_deref()).await?;
     Ok(Some(Ends {
-        left: (order.paid - order.back).max(0),
+        left: order.paid - order.back,
         drive,
         fill,
         settled,
@@ -1565,10 +1596,7 @@ pub async fn refund(
         )));
     }
     if cents > left {
-        return Err(refuse(format!(
-            "of the money of checkout {checkout} only {currency} {} is still here: the rest went back already, or a refund of it was asked for and is not booked yet (`azctl payments show {id}`; `--amount` with `--retry` asks the same refund again)",
-            decimal_text(left, &currency)
-        )));
+        return Err(refuse(went_back(&checkout, id, &currency, left)));
     }
     let keys = provider_keys(cfg, env, &provider)?;
     let providers = Providers::build(keys, super::env::Env::of(env).is_dev(), "http://127.0.0.1")
@@ -1628,11 +1656,14 @@ pub async fn refund(
         today: now().div_euclid(86_400),
     };
     // a retry asks what was asked, and the plan says so: refused here, not after the prompt
+    let mut own = 0;
     if retry {
         if let Some(note) = recorded(ctl, &ask).await? {
             judge_retry(ctl, &ask, &currency, &note).await?;
+            own = note.cents;
         }
     }
+    still_here(ctl, &ask, &currency, own).await?;
     let mut a = Action::new("payments refund", dry_run, summary.clone());
     if retry {
         a.steps.push(format!(
@@ -1641,6 +1672,11 @@ pub async fn refund(
     } else {
         a.steps.push(format!(
             "note the request (refund_requests: once per payment), then ask {provider} for the refund; an answer that is lost leaves the request on record (`--retry` asks again)"
+        ));
+    }
+    if taken_by_the_bank(ctl, &checkout).await? {
+        a.warnings.push(format!(
+            "a payment of checkout {checkout} was charged back or returned: look at {provider}'s page that it is not payment {target}"
         ));
     }
     a.steps.push(format!("{provider}'s webhook books it: a refund event on {checkout} and its reversal in the journal"));
@@ -1668,6 +1704,8 @@ pub async fn refund(
     if let Some(e) = &ends {
         end_as_shown(ctl, &checkout, e, asked, |due| due.min(paid)).await?;
     }
+    // the bank may have taken it back while the operator read
+    still_here(ctl, &ask, &currency, own).await?;
     ask_refund(ctl, p, &http, &view, &ask, retry).await?;
     ctl.log_done(
         "ctl",
