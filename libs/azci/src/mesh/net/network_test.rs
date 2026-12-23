@@ -158,10 +158,13 @@ fn a_machine_that_lost_the_name_of_its_network_says_so_and_leaves() {
         let line = status_line_in(&home).unwrap();
         assert!(["network.json", "no job runs here", "azci join", "azci leave"].iter().all(|part| line.contains(part)), "{line}");
 
-        let (lines, told) = leave_rest(&home).unwrap();
-        if keeps_owner_key {
+        let id = keys::load_owner(&home).unwrap().map(|owner| members::network_id(&owner.verify)[..members::SHORT_ID].to_string());
+        let (lines, told) = leave_rest(&home, "it is gone".to_string()).unwrap();
+        assert!(!home.owner_key_file().exists(), "with it this machine would count as the owner of the next network");
+        if let Some(id) = id {
             assert_eq!(told, Told::NobodyToTell);
-            assert!(home.owner_key_file().is_file() && lines[0].contains("stays in"), "{lines:?}");
+            let kept = home.dir.join(format!("owner-{id}.key"));
+            assert!(kept.is_file() && lines[0].contains(&kept.display().to_string()), "{lines:?}");
         } else {
             assert!(matches!(told, Told::NotTold { end: End::NotDone, .. }), "{told:?}");
             assert!(lines[0].contains("azci network remove"), "{lines:?}");
@@ -170,6 +173,26 @@ fn a_machine_that_lost_the_name_of_its_network_says_so_and_leaves() {
         assert!(!home.key_file().exists(), "the network may have its keys as taken out");
         assert_eq!(status_line_in(&home), None);
     }
+}
+
+/// The files of azci before 24 December 2026 have another form. The machine runs no job until a person says `azci leave`, and that word has to work.
+#[test]
+fn a_network_of_an_older_azci_is_left_with_one_word() {
+    let home = home_in("network-older", "home");
+    std::fs::write(home.network_file(), "{\"v\":1,\"name\":\"home\"}").unwrap();
+    std::fs::write(home.owner_key_file(), "a key of another form").unwrap();
+    std::fs::remove_file(home.members_file()).unwrap();
+    for said in [status_line_in(&home).unwrap(), current(&home).map(|_| ()).unwrap_err(), summary(&home).map(|_| ()).unwrap_err()] {
+        assert!(said.contains("azci leave") && said.contains("another version of azci"), "{said}");
+    }
+    let (lines, told) = leave_rest(&home, "another version".to_string()).unwrap();
+    assert_eq!(told, Told::NobodyToTell);
+    assert!(lines[0].contains("is kept in"), "{lines:?}");
+    assert!(![home.network_file(), home.key_file(), home.owner_key_file()].iter().any(|file| file.exists()));
+    // and it makes one again
+    let owner = keys::create_owner(&home).unwrap();
+    let _ = members::found(&home, &owner, &keys::load_or_create(&home).unwrap(), "pc", "home").unwrap();
+    assert_eq!(summary(&home).unwrap().unwrap().name, "home");
 }
 
 /// The machine with the owner key does not ask itself to let it in: its key fits the list, or it joins nothing with that key in its place.

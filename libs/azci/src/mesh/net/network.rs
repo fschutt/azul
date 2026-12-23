@@ -171,7 +171,7 @@ fn status_line_in(home: &Home) -> Option<String> {
                 Err(why) => Some(format!("network: {why}")),
             }
         }
-        Err(why) => return Some(format!("network: {why}")),
+        Err(why) => return Some(format!("network: no job runs here. {why}")),
     };
     let mut lines = vec![format!("network: {}", have.line())];
     // a machine that never saw settings has nothing to tell about them
@@ -694,21 +694,28 @@ fn leave_here(relay: Option<&str>, home: &Home, have: &Current) -> Result<(Vec<S
     Ok((lines, told))
 }
 
-/// Takes away what is left of a network without its name, and the keys that this machine had in it. Nobody can be told: only that file says who the owner is.
-/// An owner key stays where it is.
-fn leave_rest(home: &Home) -> Result<(Vec<String>, Told), String> {
-    let why = format!("{} is gone", home.network_file().display());
-    let mut lines = Vec::new();
-    let told = if home.owner_key_file().is_file() {
-        lines.push(format!("the owner key of the network stays in {}, and the other machines keep their list; move the file away before this machine makes or joins another network", home.owner_key_file().display()));
-        Told::NobodyToTell
-    } else {
-        lines.push(format!("nobody was told that this machine left ({why}); on the machine that holds the owner key, azci network shows it, and azci network remove takes it out"));
-        Told::NotTold { why, end: End::NotDone }
-    };
+/// Takes away a network whose name this machine cannot say, and the keys that it had in it. Nobody can be told: only the file with the name says who the owner
+/// is. `why`: it is gone, or this azci does not read it. An owner key is kept under another name: with the one it has, this machine would count as the owner
+/// of the network that it joins next.
+fn leave_rest(home: &Home, why: String) -> Result<(Vec<String>, Told), String> {
+    let owner = home.owner_key_file();
     // the keys go first, as in `forget_files`
     let gone = keys::forget(home)?;
+    let (told, line) = if owner.is_file() {
+        let id = match keys::load_owner(home) {
+            Ok(Some(owner)) => members::network_id(&owner.verify).chars().take(members::SHORT_ID).collect(),
+            // a key that this azci does not read is kept all the same
+            Ok(None) | Err(_) => now_s().to_string(),
+        };
+        let kept = home.dir.join(format!("owner-{id}.key"));
+        std::fs::rename(&owner, &kept).map_err(|e| format!("{}: {e}", owner.display()))?;
+        (Told::NobodyToTell, format!("the owner key of the network is kept in {}; the other machines keep their list", kept.display()))
+    } else {
+        let line = format!("nobody was told that this machine left ({why}); on the machine that holds the owner key, azci network shows it, and azci network remove takes it out");
+        (Told::NotTold { why, end: End::NotDone }, line)
+    };
     forget_rest(home)?;
+    let mut lines = vec![line];
     lines.extend(gone.line());
     Ok((lines, told))
 }
@@ -721,12 +728,16 @@ pub fn leave_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         return Err(format!("usage: azci leave [--json]; not {extra:?}"));
     }
     let home = Home::open()?;
-    let have = current(&home)?;
+    // a file of an older azci, or a damaged one: this is the word that every message about it names
+    let not_read = members::Network::open(&home).is_err();
+    let have = if not_read { None } else { current(&home)? };
     let ((lines, told), what) = if let Some(have) = &have {
         (leave_here(settings::load(store).relay.as_deref(), &home, have)?, format!("{} (id {})", have.name(), have.id()))
+    } else if not_read {
+        (leave_rest(&home, format!("this azci does not read {}", home.network_file().display()))?, "its network".to_string())
     } else {
         match Unnamed::of(&home)? {
-            Unnamed::Rest => (leave_rest(&home)?, "its network".to_string()),
+            Unnamed::Rest => (leave_rest(&home, format!("{} is gone", home.network_file().display()))?, "its network".to_string()),
             Unnamed::Nothing => {
                 // the public keys of the members alone are no network
                 forget_rest(&home)?;
