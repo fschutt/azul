@@ -1,0 +1,1222 @@
+PHP 8.3 as a WASIX program: opcache inside the program and without lock files (there is one process), no fork, no users and groups, no
+second stack for fibers, connections that wait until they stand, integers of 64 bits with pointers of 32.
+From github.com/wasix-org/php, branch 8.3.38-wasix, commit f6ba99e6907d28158ac8f1681e2b81ceb24efc1f, against the tag php-8.3.38
+(licence of PHP). Left out: flock() that answered yes and did nothing (our libc has locks), the warm-up mode that a request header switched on (x-edge-instaboot), its tests, workflows and scripts, and the
+two extensions, which come from PECL.
+--- a/Zend/zend_alloc.c
++++ b/Zend/zend_alloc.c
+@@ -855,6 +855,7 @@ static zend_always_inline int zend_mm_bitset_is_free_range(zend_mm_bitset *bitse
+ 
+ static zend_always_inline void zend_mm_hugepage(void* ptr, size_t size)
+ {
++#ifndef __wasi__
+ #if defined(MADV_HUGEPAGE)
+ 	(void)madvise(ptr, size, MADV_HUGEPAGE);
+ #elif defined(HAVE_MEMCNTL)
+@@ -863,6 +864,7 @@ static zend_always_inline void zend_mm_hugepage(void* ptr, size_t size)
+ #elif !defined(VM_FLAGS_SUPERPAGE_SIZE_2MB) && !defined(MAP_ALIGNED_SUPER)
+ 	zend_error_noreturn(E_WARNING, "huge_pages: thp unsupported on this platform");
+ #endif
++#endif
+ }
+ 
+ static void *zend_mm_chunk_alloc_int(size_t size, size_t alignment)
+@@ -3191,6 +3193,9 @@ static void *tracked_malloc(size_t size)
+ #if ZEND_MM_STAT
+ 	heap->size += size;
+ 	heap->real_size = heap->size;
++	size_t peak = MAX(heap->peak, heap->size);
++	heap->peak = peak;
++	heap->real_peak = peak;
+ #endif
+ 	return ptr;
+ }
+@@ -3239,6 +3244,9 @@ static void *tracked_realloc(void *ptr, size_t new_size) {
+ #if ZEND_MM_STAT
+ 	heap->size += new_size - old_size;
+ 	heap->real_size = heap->size;
++	size_t peak = MAX(heap->peak, heap->size);
++	heap->peak = peak;
++	heap->real_peak = peak;
+ #endif
+ 	return ptr;
+ }
+--- a/Zend/zend_extensions.c
++++ b/Zend/zend_extensions.c
+@@ -27,7 +27,7 @@ static int last_resource_number;
+ 
+ zend_result zend_load_extension(const char *path)
+ {
+-#if ZEND_EXTENSIONS_SUPPORT
++#if ZEND_EXTENSIONS_SUPPORT && !defined(__wasi__)
+ 	DL_HANDLE handle;
+ 
+ 	handle = DL_LOAD(path);
+@@ -61,7 +61,7 @@ zend_result zend_load_extension(const char *path)
+ 
+ zend_result zend_load_extension_handle(DL_HANDLE handle, const char *path)
+ {
+-#if ZEND_EXTENSIONS_SUPPORT
++#if ZEND_EXTENSIONS_SUPPORT && !defined(__wasi__)
+ 	zend_extension *new_extension;
+ 
+ 	const zend_extension_version_info *extension_version_info = (const zend_extension_version_info *) DL_FETCH_SYMBOL(handle, "extension_version_info");
+@@ -226,7 +226,7 @@ void zend_shutdown_extensions(void)
+ 
+ void zend_extension_dtor(zend_extension *extension)
+ {
+-#if ZEND_EXTENSIONS_SUPPORT && !ZEND_DEBUG
++#if ZEND_EXTENSIONS_SUPPORT && !ZEND_DEBUG && !defined(__wasi__)
+ 	if (extension->handle && !getenv("ZEND_DONT_UNLOAD_MODULES")) {
+ 		DL_UNLOAD(extension->handle);
+ 	}
+@@ -270,7 +270,7 @@ ZEND_API int zend_get_resource_handle(const char *module_name)
+  *
+  * The extension slot has been available since PHP 7.4 on user functions and
+  * has been available since PHP 8.2 on internal functions.
+- * 
++ *
+  * # Safety
+  * The extension slot made available by calling this function is initialized on
+  * the first call made to the function in that request. If you need to
+@@ -278,13 +278,13 @@ ZEND_API int zend_get_resource_handle(const char *module_name)
+  *
+  * The function cache slots are not available if the function is a trampoline,
+  * which can be checked with something like:
+- * 
++ *
+  *     if (fbc->type == ZEND_USER_FUNCTION
+  *         && !(fbc->op_array.fn_flags & ZEND_ACC_CALL_VIA_TRAMPOLINE)
+  *     ) {
+  *         // Use ZEND_OP_ARRAY_EXTENSION somehow
+  *     }
+- */  
++ */
+ ZEND_API int zend_get_op_array_extension_handle(const char *module_name)
+ {
+ 	int handle = zend_op_array_extension_handles++;
+--- a/Zend/zend_fibers.c
++++ b/Zend/zend_fibers.c
+@@ -254,7 +254,7 @@ static zend_fiber_stack *zend_fiber_stack_allocate(size_t size)
+ 
+ 	zend_mmap_set_name(pointer, alloc_size, "zend_fiber_stack");
+ 
+-# if ZEND_FIBER_GUARD_PAGES
++# if ZEND_FIBER_GUARD_PAGES && !defined(__wasi__)
+ 	if (mprotect(pointer, ZEND_FIBER_GUARD_PAGES * page_size, PROT_NONE) < 0) {
+ 		zend_throw_exception_ex(NULL, 0, "Fiber stack protect failed: mprotect failed: %s (%d)", strerror(errno), errno);
+ 		munmap(pointer, alloc_size);
+@@ -429,7 +429,7 @@ ZEND_API zend_result zend_fiber_init_context(zend_fiber_context *context, void *
+ 	makecontext(handle, (void (*)(void)) zend_fiber_trampoline, 0);
+ 
+ 	context->handle = handle;
+-#else
++#elif !defined(__wasi__)
+ 	// Stack grows down, calculate the top of the stack. make_fcontext then shifts pointer to lower 16-byte boundary.
+ 	void *stack = (void *) ((uintptr_t) context->stack->pointer + context->stack->size);
+ 
+@@ -442,6 +442,8 @@ ZEND_API zend_result zend_fiber_init_context(zend_fiber_context *context, void *
+ 
+ 	context->handle = make_fcontext(stack, context->stack->size, zend_fiber_trampoline);
+ 	ZEND_ASSERT(context->handle != NULL && "make_fcontext() never returns NULL");
++#else
++	return FAILURE;
+ #endif
+ 
+ 	context->kind = kind;
+@@ -516,16 +518,18 @@ ZEND_API void zend_fiber_switch_context(zend_fiber_transfer *transfer)
+ 
+ 	/* Copy transfer struct because it might live on the other fiber's stack that will eventually be destroyed. */
+ 	*transfer = *transfer_data;
+-#else
++#elif !defined(__wasi__)
+ 	boost_context_data data = jump_fcontext(to->handle, transfer);
+ 
+ 	/* Copy transfer struct because it might live on the other fiber's stack that will eventually be destroyed. */
+ 	*transfer = *data.transfer;
++#else
++	return;
+ #endif
+ 
+ 	to = transfer->context;
+ 
+-#ifndef ZEND_FIBER_UCONTEXT
++#if !defined(ZEND_FIBER_UCONTEXT) && !defined(__wasi__)
+ 	/* Get the context that resumed us and update its handle to allow for symmetric coroutines. */
+ 	to->handle = data.handle;
+ #endif
+--- a/Zend/zend_long.h
++++ b/Zend/zend_long.h
+@@ -23,7 +23,7 @@
+ #include <stdint.h>
+ 
+ /* This is the heart of the whole int64 enablement in zval. */
+-#if defined(__x86_64__) || defined(__LP64__) || defined(_LP64) || defined(_WIN64)
++#if defined(__x86_64__) || defined(__LP64__) || defined(_LP64) || defined(_WIN64) || defined(WASIX_64BIT_LONG_PATCH)
+ # define ZEND_ENABLE_ZVAL_LONG64 1
+ #endif
+ 
+--- a/Zend/zend_portability.h
++++ b/Zend/zend_portability.h
+@@ -175,6 +175,9 @@
+ # define DL_UNLOAD					FreeLibrary
+ # define DL_HANDLE					HMODULE
+ # define ZEND_EXTENSIONS_SUPPORT	1
++#elif defined(__wasi__)
++# define DL_HANDLE					void *
++# define ZEND_EXTENSIONS_SUPPORT	1
+ #else
+ # define DL_HANDLE					void *
+ # define ZEND_EXTENSIONS_SUPPORT	0
+@@ -370,7 +373,7 @@ char *alloca();
+ # define XtOffsetOf(s_type, field) offsetof(s_type, field)
+ #endif
+ 
+-#ifdef HAVE_SIGSETJMP
++#if defined(HAVE_SIGSETJMP) && !defined(__wasm32)
+ # define SETJMP(a) sigsetjmp(a, 0)
+ # define LONGJMP(a,b) siglongjmp(a, b)
+ # define JMP_BUF sigjmp_buf
+--- a/Zend/zend_virtual_cwd.h
++++ b/Zend/zend_virtual_cwd.h
+@@ -59,6 +59,10 @@
+ #include <direct.h>
+ #endif
+ 
++#ifdef __wasi__
++#define chown(a,b,c) 0
++#endif
++
+ #if defined(__osf__) || defined(_AIX)
+ #include <errno.h>
+ #endif
+--- a/build/php.m4
++++ b/build/php.m4
+@@ -746,7 +746,7 @@ AC_DEFUN([PHP_REQUIRE_CXX],[
+   if test -z "$php_cxx_done"; then
+     AC_PROG_CXX
+     AC_PROG_CXXCPP
+-    PHP_ADD_LIBRARY(stdc++)
++    PHP_ADD_LIBRARY(c++)
+     php_cxx_done=yes
+   fi
+ ])
+@@ -1483,6 +1483,9 @@ int main(void) {
+     *linux*)
+       cookie_io_functions_use_off64_t=yes
+       ;;
++    *wasm*)
++      cookie_io_functions_use_off64_t=yes
++      ;;
+     *)
+       cookie_io_functions_use_off64_t=no
+       ;;
+--- a/configure.ac
++++ b/configure.ac
+@@ -201,6 +201,9 @@ label2:
+ fi
+ PHP_SUBST(RE2C_FLAGS)
+ 
++dnl Check if __wasi__ is defined by the compiler
++AC_CHECK_DECLS([__wasi__])
++
+ dnl Platform-specific compile settings.
+ dnl ----------------------------------------------------------------------------
+ 
+@@ -709,6 +712,9 @@ int main(void) {
+       *linux*)
+         ac_cv_func_getaddrinfo=yes
+         ;;
++      *wasm*)
++        ac_cv_func_getaddrinfo=yes
++        ;;
+       *)
+         ac_cv_func_getaddrinfo=no
+         ;;
+@@ -1362,11 +1368,13 @@ else
+   if test "$fiber_os" = 'mac'; then
+     AC_DEFINE([_XOPEN_SOURCE], 1, [ ])
+   fi
+-  AC_CHECK_HEADER(ucontext.h, [
+-    AC_DEFINE([ZEND_FIBER_UCONTEXT], 1, [ ])
+-  ], [
+-       AC_MSG_ERROR([fibers not available on this platform])
+-  ])
++  if test "$ac_cv_have_decl___wasi__" != "yes"; then
++    AC_CHECK_HEADER(ucontext.h, [
++      AC_DEFINE([ZEND_FIBER_UCONTEXT], 1, [ ])
++    ], [
++        AC_MSG_ERROR([fibers not available on this platform])
++    ])
++  fi
+ fi
+ 
+ LIBZEND_BASIC_CHECKS
+--- a/ext/curl/config.m4
++++ b/ext/curl/config.m4
+@@ -11,16 +11,22 @@ if test "$PHP_CURL" != "no"; then
+   PHP_EVAL_INCLINE($CURL_CFLAGS)
+ 
+   AC_MSG_CHECKING([for SSL support in libcurl])
+-  case "$CURL_FEATURES" in
+-    *SSL*)
+-      CURL_SSL=yes
+-      AC_MSG_RESULT([yes])
+-      ;;
+-    *)
+-      CURL_SSL=no
+-      AC_MSG_RESULT([no])
+-      ;;
+-  esac
++  if test "$ac_cv_have_decl___wasi__" == "yes"; then
++    echo "SSL support always enabled for WASIX"
++    CURL_SSL=yes
++    AC_MSG_RESULT([yes])
++  else
++    case "$CURL_FEATURES" in
++      *SSL*)
++        CURL_SSL=yes
++        AC_MSG_RESULT([yes])
++        ;;
++      *)
++        CURL_SSL=no
++        AC_MSG_RESULT([no])
++        ;;
++    esac
++  fi
+ 
+   if test "$CURL_SSL" = yes; then
+     save_LDFLAGS="$LDFLAGS"
+--- a/ext/curl/interface.c
++++ b/ext/curl/interface.c
+@@ -241,7 +241,7 @@ static inline zend_result build_mime_structure_from_hash(php_curl *ch, zval *zpo
+ 
+ /* {{{ PHP_INI_BEGIN */
+ PHP_INI_BEGIN()
+-	PHP_INI_ENTRY("curl.cainfo", "", PHP_INI_SYSTEM, NULL)
++	PHP_INI_ENTRY("curl.cainfo", "/etc/ssl/cacert.pem", PHP_INI_SYSTEM, NULL)
+ PHP_INI_END()
+ /* }}} */
+ 
+--- a/ext/date/lib/timelib.h
++++ b/ext/date/lib/timelib.h
+@@ -109,7 +109,7 @@ typedef unsigned __int64  uint64_t;
+ # endif
+ #endif
+ 
+-#if (defined(__x86_64__) || defined(__LP64__) || defined(_LP64) || defined(_WIN64)) && !defined(TIMELIB_FORCE_LONG32)
++#if (defined(__x86_64__) || defined(__LP64__) || defined(_LP64) || defined(_WIN64) || defined(WASIX_64BIT_LONG_PATCH)) && !defined(TIMELIB_FORCE_LONG32)
+ typedef int64_t timelib_long;
+ typedef uint64_t timelib_ulong;
+ # define TIMELIB_LONG_MAX INT64_MAX
+--- a/ext/fileinfo/libmagic/fsmagic.c
++++ b/ext/fileinfo/libmagic/fsmagic.c
+@@ -167,7 +167,7 @@ file_fsmagic(struct magic_set *ms, const char *fn, zend_stat_t *sb)
+ # endif
+ #endif
+ 
+-#ifdef	S_IFIFO
++#if	defined(S_IFIFO) && !defined(__wasi__)
+ 	case S_IFIFO:
+ 		if((ms->flags & MAGIC_DEVICES) != 0)
+ 			break;
+--- a/ext/mysqlnd/mysqlnd_connection.c
++++ b/ext/mysqlnd/mysqlnd_connection.c
+@@ -531,6 +531,13 @@ MYSQLND_METHOD(mysqlnd_conn_data, get_scheme)(MYSQLND_CONN_DATA * conn, MYSQLND_
+ 	DBG_ENTER("mysqlnd_conn_data::get_scheme");
+ #ifndef PHP_WIN32
+ 	if (hostname.l == sizeof("localhost") - 1 && !strncasecmp(hostname.s, "localhost", hostname.l)) {
++#ifdef __wasi__
++		// No unix socket support in WASIX, use 127.0.0.1 instead
++		if (!port) {
++			port = 3306;
++		}
++		transport.l = mnd_sprintf(&transport.s, 0, "tcp://127.0.0.1:%u", port);
++#else
+ 		DBG_INF_FMT("socket=%s", socket_or_pipe->s? socket_or_pipe->s:"n/a");
+ 		if (!socket_or_pipe->s) {
+ 			socket_or_pipe->s = "/tmp/mysql.sock";
+@@ -538,6 +545,7 @@ MYSQLND_METHOD(mysqlnd_conn_data, get_scheme)(MYSQLND_CONN_DATA * conn, MYSQLND_
+ 		}
+ 		transport.l = mnd_sprintf(&transport.s, 0, "unix://%s", socket_or_pipe->s);
+ 		*unix_socket = TRUE;
++#endif
+ #else
+ 	if (hostname.l == sizeof(".") - 1 && hostname.s[0] == '.') {
+ 		/* named pipe in socket */
+--- a/ext/mysqlnd/mysqlnd_wireprotocol.c
++++ b/ext/mysqlnd/mysqlnd_wireprotocol.c
+@@ -1122,7 +1122,8 @@ php_mysqlnd_rset_header_read(MYSQLND_CONN_DATA * conn, void * _packet)
+ 	zend_uchar * const buf = (zend_uchar *) pfc->cmd_buffer.buffer;
+ 	const zend_uchar * p = buf;
+ 	const zend_uchar * const begin = buf;
+-	size_t len;
++	/* Preserve the length decoder sentinel when zend_ulong is wider than size_t on WASIX. */
++	zend_ulong len;
+ 	MYSQLND_OPTIONAL_UINT64_T len_ll;
+ 
+ 	DBG_ENTER("php_mysqlnd_rset_header_read");
+--- a/ext/opcache/ZendAccelerator.c
++++ b/ext/opcache/ZendAccelerator.c
+@@ -46,6 +46,7 @@
+ #include "zend_accelerator_util_funcs.h"
+ #include "zend_accelerator_hash.h"
+ #include "zend_file_cache.h"
++#include "zend_atomic.h"
+ #include "ext/pcre/php_pcre.h"
+ #include "ext/standard/md5.h"
+ #include "ext/hash/php_hash.h"
+@@ -83,7 +84,11 @@ typedef int gid_t;
+ #ifndef ZEND_WIN32
+ # include <sys/types.h>
+ # include <sys/wait.h>
++
++#ifndef __wasi__
+ # include <sys/ipc.h>
++#endif
++
+ # include <pwd.h>
+ # include <grp.h>
+ #endif
+@@ -141,6 +146,12 @@ static void preload_restart(void);
+ # define INCREMENT(v) InterlockedIncrement64(&ZCSG(v))
+ # define DECREMENT(v) InterlockedDecrement64(&ZCSG(v))
+ # define LOCKVAL(v)   (ZCSG(v))
++#elif defined(__wasi__)
++static uint32_t accel_wasi_mem_usage = 0;
++static uint32_t accel_wasi_restart_in = 0;
++# define INCREMENT(v) __atomic_add_fetch(&accel_wasi_##v, 1, __ATOMIC_SEQ_CST)
++# define DECREMENT(v) __atomic_sub_fetch(&accel_wasi_##v, 1, __ATOMIC_SEQ_CST)
++# define LOCKVAL(v)   __atomic_load_n(&accel_wasi_##v, __ATOMIC_SEQ_CST)
+ #endif
+ 
+ #define ZCG_KEY_LEN (MAXPATHLEN * 8)
+@@ -264,9 +275,9 @@ static ZEND_INI_MH(accel_include_path_on_modify)
+ 
+ static inline void accel_restart_enter(void)
+ {
+-#ifdef ZEND_WIN32
++#if defined(ZEND_WIN32) || defined(__wasi__)
+ 	INCREMENT(restart_in);
+-#else
++#elif !defined(__wasi__)
+ 	struct flock restart_in_progress;
+ 
+ 	restart_in_progress.l_type = F_WRLCK;
+@@ -283,10 +294,10 @@ static inline void accel_restart_enter(void)
+ 
+ static inline void accel_restart_leave(void)
+ {
+-#ifdef ZEND_WIN32
++#if defined(ZEND_WIN32) || defined(__wasi__)
+ 	ZCSG(restart_in_progress) = false;
+ 	DECREMENT(restart_in);
+-#else
++#elif !defined(__wasi__)
+ 	struct flock restart_finished;
+ 
+ 	restart_finished.l_type = F_UNLCK;
+@@ -304,7 +315,9 @@ static inline void accel_restart_leave(void)
+ static inline int accel_restart_is_active(void)
+ {
+ 	if (ZCSG(restart_in_progress)) {
+-#ifndef ZEND_WIN32
++#if defined(ZEND_WIN32) || defined(__wasi__)
++		return LOCKVAL(restart_in) != 0;
++#elif !defined(__wasi__)
+ 		struct flock restart_check;
+ 
+ 		restart_check.l_type = F_WRLCK;
+@@ -322,8 +335,6 @@ static inline int accel_restart_is_active(void)
+ 		} else {
+ 			return 1;
+ 		}
+-#else
+-		return LOCKVAL(restart_in) != 0;
+ #endif
+ 	}
+ 	return 0;
+@@ -332,11 +343,11 @@ static inline int accel_restart_is_active(void)
+ /* Creates a read lock for SHM access */
+ static inline zend_result accel_activate_add(void)
+ {
+-#ifdef ZEND_WIN32
++#if defined(ZEND_WIN32) || defined(__wasi__)
+ 	SHM_UNPROTECT();
+ 	INCREMENT(mem_usage);
+ 	SHM_PROTECT();
+-#else
++#elif !defined(__wasi__)
+ 	struct flock mem_usage_lock;
+ 
+ 	mem_usage_lock.l_type = F_RDLCK;
+@@ -355,14 +366,14 @@ static inline zend_result accel_activate_add(void)
+ /* Releases a lock for SHM access */
+ static inline void accel_deactivate_sub(void)
+ {
+-#ifdef ZEND_WIN32
++#if defined(ZEND_WIN32) || defined(__wasi__)
+ 	if (ZCG(counted)) {
+ 		SHM_UNPROTECT();
+ 		DECREMENT(mem_usage);
+ 		ZCG(counted) = false;
+ 		SHM_PROTECT();
+ 	}
+-#else
++#elif !defined(__wasi__)
+ 	struct flock mem_usage_unlock;
+ 
+ 	mem_usage_unlock.l_type = F_UNLCK;
+@@ -378,9 +389,9 @@ static inline void accel_deactivate_sub(void)
+ 
+ static inline void accel_unlock_all(void)
+ {
+-#ifdef ZEND_WIN32
++#if defined(ZEND_WIN32) || defined(__wasi__)
+ 	accel_deactivate_sub();
+-#else
++#elif !defined(__wasi__)
+ 	if (lock_file == -1) {
+ 		return;
+ 	}
+@@ -826,7 +837,7 @@ static void accel_use_shm_interned_strings(void)
+ 	HANDLE_UNBLOCK_INTERRUPTIONS();
+ }
+ 
+-#ifndef ZEND_WIN32
++#if !defined(ZEND_WIN32) && !defined(__wasi__)
+ static inline void kill_all_lockers(struct flock *mem_usage_check)
+ {
+ 	int tries;
+@@ -893,7 +904,7 @@ static inline void kill_all_lockers(struct flock *mem_usage_check)
+ 
+ static inline bool accel_is_inactive(void)
+ {
+-#ifdef ZEND_WIN32
++#if defined(ZEND_WIN32) || defined(__wasi__)
+ 	/* on Windows, we don't need kill_all_lockers() because SAPIs
+ 	   that work on Windows don't manage child processes (and we
+ 	   can't do anything about hanging threads anyway); therefore
+@@ -904,7 +915,7 @@ static inline bool accel_is_inactive(void)
+ 	if (LOCKVAL(mem_usage) == 0) {
+ 		return true;
+ 	}
+-#else
++#elif !defined(__wasi__)
+ 	struct flock mem_usage_check;
+ 
+ 	mem_usage_check.l_type = F_WRLCK;
+@@ -2927,6 +2939,10 @@ static zend_result zend_accel_init_shm(void)
+ 	ZCSG(start_time) = zend_accel_get_time();
+ 	ZCSG(last_restart_time) = 0;
+ 	ZCSG(restart_in_progress) = false;
++#ifdef __wasi__
++	__atomic_store_n(&accel_wasi_mem_usage, 0, __ATOMIC_SEQ_CST);
++	__atomic_store_n(&accel_wasi_restart_in, 0, __ATOMIC_SEQ_CST);
++#endif
+ 
+ 	for (i = 0; i < -HT_MIN_MASK; i++) {
+ 		ZCSG(uninitialized_bucket)[i] = HT_INVALID_IDX;
+@@ -2937,7 +2953,7 @@ static zend_result zend_accel_init_shm(void)
+ 	return SUCCESS;
+ }
+ 
+-static void accel_globals_ctor(zend_accel_globals *accel_globals)
++void accel_globals_ctor(zend_accel_globals *accel_globals)
+ {
+ #if defined(COMPILE_DL_OPCACHE) && defined(ZTS)
+ 	ZEND_TSRMLS_CACHE_UPDATE();
+@@ -2947,7 +2963,7 @@ static void accel_globals_ctor(zend_accel_globals *accel_globals)
+ 	GC_MAKE_PERSISTENT_LOCAL(accel_globals->key);
+ }
+ 
+-static void accel_globals_dtor(zend_accel_globals *accel_globals)
++void accel_globals_dtor(zend_accel_globals *accel_globals)
+ {
+ 	zend_string_free(accel_globals->key);
+ }
+@@ -3120,14 +3136,8 @@ static void accel_move_code_to_huge_pages(void)
+ # endif /* defined(MAP_HUGETLB) || defined(MADV_HUGEPAGE) */
+ #endif /* HAVE_HUGE_CODE_PAGES */
+ 
+-static int accel_startup(zend_extension *extension)
++int accel_startup(zend_extension *extension)
+ {
+-#ifdef ZTS
+-	accel_globals_id = ts_allocate_id(&accel_globals_id, sizeof(zend_accel_globals), (ts_allocate_ctor) accel_globals_ctor, (ts_allocate_dtor) accel_globals_dtor);
+-#else
+-	accel_globals_ctor(&accel_globals);
+-#endif
+-
+ #ifdef HAVE_JIT
+ 	zend_jit_init();
+ #endif
+@@ -4785,8 +4795,10 @@ static zend_result accel_finish_startup_preload_subprocess(pid_t *pid)
+ 
+ 	if (!ZCG(accel_directives).preload_user
+ 	 || !*ZCG(accel_directives).preload_user) {
+-
+ 		bool sapi_requires_preload_user = !(strcmp(sapi_module.name, "cli") == 0
++#ifdef __wasi__
++		  || strcmp(sapi_module.name, "cli-server") == 0
++#endif
+ 		  || strcmp(sapi_module.name, "phpdbg") == 0);
+ 
+ 		if (!sapi_requires_preload_user) {
+@@ -4811,6 +4823,7 @@ static zend_result accel_finish_startup_preload_subprocess(pid_t *pid)
+ 		return SUCCESS;
+ 	}
+ 
++#ifndef __wasi__
+ 	*pid = fork();
+ 	if (*pid == -1) {
+ 		zend_shared_alloc_unlock();
+@@ -4834,6 +4847,14 @@ static zend_result accel_finish_startup_preload_subprocess(pid_t *pid)
+ 	}
+ 
+ 	return SUCCESS;
++#else
++	// Note: in WASIX, there is only one uid; it has "root" access to everything within the
++	// sandbox, but not the base OS, so it's OK to run everything with that user. That is to
++	// say, we shouldn't need to fork a new process here.
++	// It is also a fact that forking doesn't work under WASIX+EH anyway.
++	zend_accel_error(ACCEL_LOG_FATAL, "Preloading cannot fork to spawn a new process in WASIX");
++	exit(1);
++#endif
+ }
+ #endif /* ZEND_WIN32 */
+ 
+--- a/ext/opcache/ZendAccelerator.h
++++ b/ext/opcache/ZendAccelerator.h
+@@ -103,6 +103,8 @@ typedef unsigned __int64 accel_time_t;
+ typedef time_t accel_time_t;
+ #endif
+ 
++extern zend_extension zend_extension_entry;
++
+ typedef enum _zend_accel_restart_reason {
+ 	ACCEL_RESTART_OOM,    /* restart because of out of memory */
+ 	ACCEL_RESTART_HASH,   /* restart because of hash overflow */
+@@ -338,6 +340,11 @@ void zend_accel_pending_ce_cache_begin(void);
+ void zend_accel_pending_ce_cache_commit(void);
+ void zend_accel_pending_ce_cache_discard(void);
+ 
++void accel_globals_ctor(zend_accel_globals *accel_globals);
++#ifdef ZTS
++void accel_globals_dtor(zend_accel_globals *accel_globals);
++#endif
++
+ END_EXTERN_C()
+ 
+ /* memory write protection */
+--- a/ext/opcache/config.m4
++++ b/ext/opcache/config.m4
+@@ -27,7 +27,7 @@ PHP_ARG_WITH([capstone],,
+ if test "$PHP_OPCACHE" != "no"; then
+ 
+   dnl Always build as shared extension
+-  ext_shared=yes
++  ext_shared=no
+ 
+   if test "$PHP_HUGE_CODE_PAGES" = "yes"; then
+     AC_DEFINE(HAVE_HUGE_CODE_PAGES, 1, [Define to enable copying PHP CODE pages into HUGE PAGES (experimental)])
+@@ -167,62 +167,63 @@ int main(void) {
+   AC_MSG_RESULT([$have_shm_ipc])
+ 
+   AC_MSG_CHECKING(for mmap() using MAP_ANON shared memory support)
+-  AC_RUN_IFELSE([AC_LANG_SOURCE([[
+-#include <sys/types.h>
+-#include <sys/wait.h>
+-#include <sys/mman.h>
+-#include <unistd.h>
+-#include <string.h>
+-
+-#ifndef MAP_ANON
+-# ifdef MAP_ANONYMOUS
+-#  define MAP_ANON MAP_ANONYMOUS
+-# endif
+-#endif
+-#ifndef MAP_FAILED
+-# define MAP_FAILED ((void*)-1)
+-#endif
+-
+-int main(void) {
+-  pid_t pid;
+-  int status;
+-  char *shm;
+-
+-  shm = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+-  if (shm == MAP_FAILED) {
+-    return 1;
+-  }
+-
+-  strcpy(shm, "hello");
+-
+-  pid = fork();
+-  if (pid < 0) {
+-    return 5;
+-  } else if (pid == 0) {
+-    strcpy(shm, "bye");
+-    return 6;
+-  }
+-  if (wait(&status) != pid) {
+-    return 7;
+-  }
+-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 6) {
+-    return 8;
+-  }
+-  if (strcmp(shm, "bye") != 0) {
+-    return 9;
+-  }
+-  return 0;
+-}
+-]])],[have_shm_mmap_anon=yes],[have_shm_mmap_anon=no],[
+-  case $host_alias in
+-    *linux*)
+-      have_shm_mmap_anon=yes
+-      ;;
+-    *)
+-      have_shm_mmap_anon=no
+-      ;;
+-  esac
+-])
++dnl   AC_RUN_IFELSE([AC_LANG_SOURCE([[
++dnl #include <sys/types.h>
++dnl #include <sys/wait.h>
++dnl #include <sys/mman.h>
++dnl #include <unistd.h>
++dnl #include <string.h>
++dnl
++dnl #ifndef MAP_ANON
++dnl # ifdef MAP_ANONYMOUS
++dnl #  define MAP_ANON MAP_ANONYMOUS
++dnl # endif
++dnl #endif
++dnl #ifndef MAP_FAILED
++dnl # define MAP_FAILED ((void*)-1)
++dnl #endif
++dnl
++dnl int main(void) {
++dnl   pid_t pid;
++dnl   int status;
++dnl   char *shm;
++dnl
++dnl   shm = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
++dnl   if (shm == MAP_FAILED) {
++dnl     return 1;
++dnl   }
++dnl
++dnl   strcpy(shm, "hello");
++dnl
++dnl   pid = fork();
++dnl   if (pid < 0) {
++dnl     return 5;
++dnl   } else if (pid == 0) {
++dnl     strcpy(shm, "bye");
++dnl     return 6;
++dnl   }
++dnl   if (wait(&status) != pid) {
++dnl     return 7;
++dnl   }
++dnl   if (!WIFEXITED(status) || WEXITSTATUS(status) != 6) {
++dnl     return 8;
++dnl   }
++dnl   if (strcmp(shm, "bye") != 0) {
++dnl     return 9;
++dnl   }
++dnl   return 0;
++dnl }
++dnl ]])],[have_shm_mmap_anon=yes],[have_shm_mmap_anon=no],[
++dnl   case $host_alias in
++dnl     *linux*)
++dnl       have_shm_mmap_anon=yes
++dnl       ;;
++dnl     *)
++dnl       have_shm_mmap_anon=no
++dnl       ;;
++dnl   esac
++dnl ])
++  have_shm_mmap_anon=yes
+   if test "$have_shm_mmap_anon" = "yes"; then
+     AC_DEFINE(HAVE_SHM_MMAP_ANON, 1, [Define if you have mmap(MAP_ANON) SHM support])
+   fi
+@@ -319,13 +320,13 @@ int main(void) {
+ 	shared_alloc_mmap.c \
+ 	shared_alloc_posix.c \
+ 	$ZEND_JIT_SRC,
+-	shared,,"$PHP_OPCACHE_CFLAGS -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1",,yes)
++	,,"$PHP_OPCACHE_CFLAGS -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1",,yes)
+ 
+   PHP_ADD_EXTENSION_DEP(opcache, pcre)
+ 
+-  if test "$have_shm_ipc" != "yes" && test "$have_shm_mmap_posix" != "yes" && test "$have_shm_mmap_anon" != "yes"; then
+-    AC_MSG_ERROR([No supported shared memory caching support was found when configuring opcache. Check config.log for any errors or missing dependencies.])
+-  fi
++  dnl if test "$have_shm_ipc" != "yes" && test "$have_shm_mmap_posix" != "yes" && test "$have_shm_mmap_anon" != "yes"; then
++  dnl   AC_MSG_ERROR([No supported shared memory caching support was found when configuring opcache. Check config.log for any errors or missing dependencies.])
++  dnl fi
+ 
+   if test "$PHP_OPCACHE_JIT" = "yes"; then
+     PHP_ADD_BUILD_DIR([$ext_builddir/jit], 1)
+--- a/ext/opcache/zend_accelerator_module.c
++++ b/ext/opcache/zend_accelerator_module.c
+@@ -290,7 +290,7 @@ ZEND_INI_BEGIN()
+ 	STD_PHP_INI_ENTRY("opcache.optimization_level"    , DEFAULT_OPTIMIZATION_LEVEL , PHP_INI_SYSTEM, OnUpdateLong, accel_directives.optimization_level,   zend_accel_globals, accel_globals)
+ 	STD_PHP_INI_ENTRY("opcache.opt_debug_level"       , "0"      , PHP_INI_SYSTEM, OnUpdateLong,             accel_directives.opt_debug_level,            zend_accel_globals, accel_globals)
+ 	STD_PHP_INI_BOOLEAN("opcache.enable_file_override"	, "0"   , PHP_INI_SYSTEM, OnUpdateBool,              accel_directives.file_override_enabled,     zend_accel_globals, accel_globals)
+-	STD_PHP_INI_BOOLEAN("opcache.enable_cli"             , "0"   , PHP_INI_SYSTEM, OnUpdateBool,              accel_directives.enable_cli,                zend_accel_globals, accel_globals)
++	STD_PHP_INI_BOOLEAN("opcache.enable_cli"             , "1"   , PHP_INI_SYSTEM, OnUpdateBool,              accel_directives.enable_cli,                zend_accel_globals, accel_globals)
+ 	STD_PHP_INI_ENTRY("opcache.error_log"                , ""    , PHP_INI_SYSTEM, OnUpdateString,	         accel_directives.error_log,                 zend_accel_globals, accel_globals)
+ 	STD_PHP_INI_ENTRY("opcache.restrict_api"             , ""    , PHP_INI_SYSTEM, OnUpdateString,	         accel_directives.restrict_api,              zend_accel_globals, accel_globals)
+ 
+@@ -408,8 +408,18 @@ static ZEND_MINIT_FUNCTION(zend_accelerator)
+ {
+ 	(void)type; /* keep the compiler happy */
+ 
++	// Run the ctor before registering the INI entries, as that will
++	// read and set the values
++#ifdef ZTS
++	accel_globals_id = ts_allocate_id(&accel_globals_id, sizeof(zend_accel_globals), (ts_allocate_ctor) accel_globals_ctor, (ts_allocate_dtor) accel_globals_dtor);
++#else
++    accel_globals_ctor(&accel_globals);
++#endif
++
+ 	REGISTER_INI_ENTRIES();
+ 
++	zend_register_extension(&zend_extension_entry, NULL);
++
+ 	return SUCCESS;
+ }
+ 
+@@ -555,7 +565,7 @@ void zend_accel_info(ZEND_MODULE_INFO_FUNC_ARGS)
+ 	DISPLAY_INI_ENTRIES();
+ }
+ 
+-static zend_module_entry accel_module_entry = {
++zend_module_entry accel_module_entry = {
+ 	STANDARD_MODULE_HEADER,
+ 	ACCELERATOR_PRODUCT_NAME,
+ 	ext_functions,
+@@ -572,7 +582,8 @@ static zend_module_entry accel_module_entry = {
+ 
+ int start_accel_module(void)
+ {
+-	return zend_startup_module(&accel_module_entry);
++	// return zend_startup_module(&accel_module_entry);
++	return SUCCESS;
+ }
+ 
+ /* {{{ Get the scripts which are accelerated by ZendAccelerator */
+--- a/ext/opcache/zend_accelerator_module.h
++++ b/ext/opcache/zend_accelerator_module.h
+@@ -26,4 +26,7 @@ int start_accel_module(void);
+ 
+ void zend_accel_override_file_functions(void);
+ 
++extern zend_module_entry accel_module_entry;
++#define phpext_opcache_ptr &accel_module_entry
++
+ #endif /* _ZEND_ACCELERATOR_MODULE_H */
+--- a/ext/opcache/zend_file_cache.c
++++ b/ext/opcache/zend_file_cache.c
+@@ -96,9 +96,15 @@ static int zend_file_cache_flock(int fd, int op)
+ #elif defined(HAVE_FLOCK)
+ # define zend_file_cache_flock flock
+ #else
+-# define LOCK_SH 0
+-# define LOCK_EX 1
+-# define LOCK_UN 2
++# ifndef LOCK_SH
++#  define LOCK_SH 0
++# endif
++# ifndef LOCK_EX
++#  define LOCK_EX 1
++# endif
++# ifndef LOCK_UN
++#  define LOCK_UN 2
++# endif
+ static int zend_file_cache_flock(int fd, int type)
+ {
+ 	return 0;
+--- a/ext/opcache/zend_shared_alloc.c
++++ b/ext/opcache/zend_shared_alloc.c
+@@ -29,6 +29,7 @@
+ #include <errno.h>
+ #include "ZendAccelerator.h"
+ #include "zend_shared_alloc.h"
++#include "zend_atomic.h"
+ #ifdef HAVE_UNISTD_H
+ # include <unistd.h>
+ #endif
+@@ -63,6 +64,14 @@ int lock_file = -1;
+ static char lockfile_name[MAXPATHLEN];
+ #endif
+ 
++#ifdef __wasi__
++# ifdef ZTS
++static MUTEX_T zend_shared_alloc_wasi_mutex;
++# else
++static zend_atomic_bool zend_shared_alloc_wasi_lock;
++# endif
++#endif
++
+ static const zend_shared_memory_handler_entry handler_table[] = {
+ #ifdef USE_MMAP
+ 	{ "mmap", &zend_alloc_mmap_handlers },
+@@ -182,7 +191,15 @@ int zend_shared_alloc_startup(size_t requested_size, size_t reserved_size)
+ 	ZSMMG(shared_free) = requested_size - reserved_size; /* goes to tmp_shared_globals.shared_free */
+ 
+ #ifndef ZEND_WIN32
++#ifdef __wasi__
++#ifdef ZTS
++	zend_shared_alloc_wasi_mutex = tsrm_mutex_alloc();
++#else
++	ZEND_ATOMIC_BOOL_INIT(&zend_shared_alloc_wasi_lock, false);
++#endif
++#else
+ 	zend_shared_alloc_create_lock(ZCG(accel_directives).lockfile_path);
++#endif
+ #else
+ 	zend_shared_alloc_create_lock();
+ #endif
+@@ -323,10 +340,17 @@ void zend_shared_alloc_shutdown(void)
+ 	ZSMMG(shared_segments) = NULL;
+ 	g_shared_alloc_handler = NULL;
+ #ifndef ZEND_WIN32
+-	close(lock_file);
++	if (lock_file >= 0) {
++		close(lock_file);
++		lock_file = -1;
++	}
+ 
+ # ifdef ZTS
++#  ifdef __wasi__
++	tsrm_mutex_free(zend_shared_alloc_wasi_mutex);
++#  else
+ 	tsrm_mutex_free(zts_lock);
++#  endif
+ # endif
+ #endif
+ }
+@@ -477,7 +501,16 @@ void zend_shared_alloc_lock(void)
+ {
+ 	ZEND_ASSERT(!ZCG(locked));
+ 
+-#ifndef ZEND_WIN32
++#ifdef ZEND_WIN32
++	zend_shared_alloc_lock_win32();
++#elif defined(__wasi__)
++#ifdef ZTS
++	tsrm_mutex_lock(zend_shared_alloc_wasi_mutex);
++#else
++	while (zend_atomic_bool_exchange_ex(&zend_shared_alloc_wasi_lock, true)) {
++	}
++#endif
++#else
+ 	struct flock mem_write_lock;
+ 
+ 	mem_write_lock.l_type = F_WRLCK;
+@@ -505,8 +538,6 @@ void zend_shared_alloc_lock(void)
+ 		}
+ 		break;
+ 	}
+-#else
+-	zend_shared_alloc_lock_win32();
+ #endif
+ 
+ 	ZCG(locked) = 1;
+@@ -516,7 +547,7 @@ void zend_shared_alloc_unlock(void)
+ {
+ 	ZEND_ASSERT(ZCG(locked));
+ 
+-#ifndef ZEND_WIN32
++#if !defined(ZEND_WIN32) && !defined(__wasi__)
+ 	struct flock mem_write_unlock;
+ 
+ 	mem_write_unlock.l_type = F_UNLCK;
+@@ -527,15 +558,21 @@ void zend_shared_alloc_unlock(void)
+ 
+ 	ZCG(locked) = 0;
+ 
+-#ifndef ZEND_WIN32
++#ifdef ZEND_WIN32
++	zend_shared_alloc_unlock_win32();
++#elif defined(__wasi__)
++#ifdef ZTS
++	tsrm_mutex_unlock(zend_shared_alloc_wasi_mutex);
++#else
++	zend_atomic_bool_store_ex(&zend_shared_alloc_wasi_lock, false);
++#endif
++#else
+ 	if (fcntl(lock_file, F_SETLK, &mem_write_unlock) == -1) {
+ 		zend_accel_error_noreturn(ACCEL_LOG_ERROR, "Cannot remove lock - %s (%d)", strerror(errno), errno);
+ 	}
+ #ifdef ZTS
+ 	tsrm_mutex_unlock(zts_lock);
+ #endif
+-#else
+-	zend_shared_alloc_unlock_win32();
+ #endif
+ }
+ 
+--- a/ext/openssl/openssl.c
++++ b/ext/openssl/openssl.c
+@@ -1226,8 +1226,8 @@ static const EVP_CIPHER * php_openssl_get_evp_cipher_from_algo(zend_long algo) {
+ 
+ /* {{{ INI Settings */
+ PHP_INI_BEGIN()
+-	PHP_INI_ENTRY("openssl.cafile", NULL, PHP_INI_PERDIR, NULL)
+-	PHP_INI_ENTRY("openssl.capath", NULL, PHP_INI_PERDIR, NULL)
++	PHP_INI_ENTRY("openssl.cafile", "/etc/ssl/cacert.pem", PHP_INI_PERDIR, NULL)
++	PHP_INI_ENTRY("openssl.capath", "/etc/ssl/certs", PHP_INI_PERDIR, NULL)
+ PHP_INI_END()
+ /* }}} */
+ 
+--- a/ext/pdo_pgsql/config.m4
++++ b/ext/pdo_pgsql/config.m4
+@@ -20,7 +20,7 @@ if test "$PHP_PDO_PGSQL" != "no"; then
+     fi
+   done
+ 
+-  if test -n "$PG_CONFIG"; then
++  if test "$PHP_PDO_PGSQL" = "yes" -a -n "$PG_CONFIG"; then
+     AC_MSG_RESULT([$PG_CONFIG])
+     PGSQL_INCLUDE=`$PG_CONFIG --includedir`
+     PGSQL_LIBDIR=`$PG_CONFIG --libdir`
+--- a/ext/pgsql/config.m4
++++ b/ext/pgsql/config.m4
+@@ -18,7 +18,7 @@ if test "$PHP_PGSQL" != "no"; then
+     fi
+   done
+ 
+-  if test -n "$PG_CONFIG"; then
++  if test "$PHP_PGSQL" = "yes" -a -n "$PG_CONFIG"; then
+     AC_MSG_RESULT([$PG_CONFIG])
+     PGSQL_INCLUDE=`$PG_CONFIG --includedir`
+     PGSQL_LIBDIR=`$PG_CONFIG --libdir`
+--- a/ext/random/csprng.c
++++ b/ext/random/csprng.c
+@@ -46,7 +46,7 @@
+ #if HAVE_SYS_PARAM_H
+ # include <sys/param.h>
+ # if (__FreeBSD__ && __FreeBSD_version > 1200000) || (__DragonFly__ && __DragonFly_version >= 500700) || \
+-     (defined(__sun) && defined(HAVE_GETRANDOM)) || (defined(__NetBSD__) && __NetBSD_Version__ >= 1000000000)
++     (defined(__sun) && defined(HAVE_GETRANDOM)) || (defined(__NetBSD__) && __NetBSD_Version__ >= 1000000000) || defined(__wasi__)
+ #  include <sys/random.h>
+ # endif
+ #endif
+@@ -98,7 +98,7 @@ PHPAPI zend_result php_random_bytes(void *bytes, size_t size, bool should_throw)
+ #else
+ 	size_t read_bytes = 0;
+ # if (defined(__linux__) && defined(SYS_getrandom)) || (defined(__FreeBSD__) && __FreeBSD_version >= 1200000) || (defined(__DragonFly__) && __DragonFly_version >= 500700) || \
+-  (defined(__sun) && defined(HAVE_GETRANDOM)) || (defined(__NetBSD__) && __NetBSD_Version__ >= 1000000000)
++  (defined(__sun) && defined(HAVE_GETRANDOM)) || (defined(__NetBSD__) && __NetBSD_Version__ >= 1000000000) || defined(__wasi__)
+ 	/* Linux getrandom(2) syscall or FreeBSD/DragonFlyBSD/NetBSD getrandom(2) function
+ 	 * Being a syscall, implemented in the kernel, getrandom offers higher quality output
+ 	 * compared to the arc4random api albeit a fallback to /dev/urandom is considered.
+--- a/ext/standard/config.m4
++++ b/ext/standard/config.m4
+@@ -319,7 +319,7 @@ dnl
+ dnl Check if there is a support means of creating a new process and defining
+ dnl which handles it receives
+ dnl
+-AC_CHECK_FUNCS(fork CreateProcess, [
++AC_CHECK_FUNCS(fork posix_spawn CreateProcess, [
+   php_can_support_proc_open=yes
+   break
+ ],[
+@@ -443,6 +443,16 @@ else
+   AC_MSG_RESULT(no)
+ fi
+ 
++dnl
++dnl Whether to enable 64-bit long ints when building to WASIX;
++dnl wasm32 uses 32-bit pointers but supports 64-bit int operations.
++dnl
++if test "$ac_cv_have_decl___wasi__" == "yes"; then
++  if test "$WASIX_64BIT_LONG_PATCH" == "yes"; then
++    AC_DEFINE(WASIX_64BIT_LONG_PATCH, 1, [whether to use 64-bit longs for WASIX])
++  fi
++fi
++
+ dnl
+ dnl Setup extension sources
+ dnl
+--- a/ext/standard/filestat.c
++++ b/ext/standard/filestat.c
+@@ -211,6 +211,12 @@ static zend_result php_disk_free_space(char *path, double *space) /* {{{ */
+ 
+ 	return SUCCESS;
+ }
++#elif defined(__wasi__)
++{
++	// Random high number, since WASIX doesn't support retrieving free disk space
++	*space = (double)(1024 * 1024 * 1024);
++	return SUCCESS;
++}
+ #else /* {{{ if !defined(WINDOWS) */
+ {
+ 	double bytesfree = 0;
+@@ -926,7 +932,9 @@ PHPAPI void php_stat(zend_string *filename, int type, zval *return_value)
+ 			RETURN_STRING("link");
+ 		}
+ 		switch(stat_sb->st_mode & S_IFMT) {
++#ifndef __wasi__
+ 		case S_IFIFO: RETURN_STRING("fifo");
++#endif
+ 		case S_IFCHR: RETURN_STRING("char");
+ 		case S_IFDIR: RETURN_STRING("dir");
+ 		case S_IFBLK: RETURN_STRING("block");
+--- a/ext/standard/php_filestat.h
++++ b/ext/standard/php_filestat.h
+@@ -37,6 +37,14 @@ PHP_RSHUTDOWN_FUNCTION(filestat);
+ #define getuid() 1
+ #endif
+ 
++#ifdef __wasi__
++#undef getgid
++#define getgroups(a, b) 0
++#define getgid() 1
++#define getuid() 1
++#define chown(a,b,c) 0
++#endif
++
+ /* Compatibility. */
+ typedef size_t php_stat_len;
+ 
+--- a/ext/standard/php_fopen_wrapper.c
++++ b/ext/standard/php_fopen_wrapper.c
+@@ -317,7 +317,7 @@ php_stream * php_stream_url_wrap_php(php_stream_wrapper *wrapper, const char *pa
+ 			return NULL;
+ 		}
+ 
+-#ifdef HAVE_UNISTD_H
++#if defined(HAVE_UNISTD_H) && !defined(__wasi__)
+ 		dtablesize = getdtablesize();
+ #else
+ 		dtablesize = INT_MAX;
+--- a/main/internal_functions.c.in
++++ b/main/internal_functions.c.in
+@@ -23,6 +23,9 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ 
++// TODO: make this automatic in the build instead of hard-coding it!!!
++#include "ext/opcache/zend_accelerator_module.h"
++
+ @EXT_INCLUDE_CODE@
+ 
+ static zend_module_entry * const php_builtin_extensions[] = {
+--- a/main/main.c
++++ b/main/main.c
+@@ -771,8 +771,8 @@ PHP_INI_BEGIN()
+ 	STD_PHP_INI_ENTRY("error_append_string",	NULL,		PHP_INI_ALL,		OnUpdateString,			error_append_string,	php_core_globals,	core_globals)
+ 	STD_PHP_INI_ENTRY("error_prepend_string",	NULL,		PHP_INI_ALL,		OnUpdateString,			error_prepend_string,	php_core_globals,	core_globals)
+ 
+-	PHP_INI_ENTRY("SMTP",						"localhost",PHP_INI_ALL,		NULL)
+-	PHP_INI_ENTRY("smtp_port",					"25",		PHP_INI_ALL,		NULL)
++	PHP_INI_ENTRY("SMTP",						NULL,		PHP_INI_ALL,		NULL)
++	PHP_INI_ENTRY("smtp_port",					NULL,		PHP_INI_ALL,		NULL)
+ 	STD_PHP_INI_BOOLEAN("mail.add_x_header",			"0",		PHP_INI_SYSTEM|PHP_INI_PERDIR,		OnUpdateBool,			mail_x_header,			php_core_globals,	core_globals)
+ 	STD_PHP_INI_BOOLEAN("mail.mixed_lf_and_crlf",			"0",		PHP_INI_SYSTEM|PHP_INI_PERDIR,		OnUpdateBool,			mail_mixed_lf_and_crlf,			php_core_globals,	core_globals)
+ 	STD_PHP_INI_ENTRY("mail.log",					NULL,		PHP_INI_SYSTEM|PHP_INI_PERDIR,		OnUpdateMailLog,			mail_log,			php_core_globals,	core_globals)
+--- a/main/network.c
++++ b/main/network.c
+@@ -349,7 +349,10 @@ PHPAPI int php_network_connect_socket(php_socket_t sockfd,
+ 	socklen_t len;
+ 	int ret = 0;
+ 
++	// WASIX only supports blocking connects for now
++#ifndef __wasi__
+ 	SET_SOCKET_BLOCKING_MODE(sockfd, orig_flags);
++#endif
+ 
+ 	if ((n = connect(sockfd, addr, addrlen)) != 0) {
+ 		error = php_socket_errno();
+@@ -432,10 +435,17 @@ PHPAPI int php_network_connect_socket(php_socket_t sockfd,
+ 	}
+ 
+ ok:
++#ifdef __wasi__
++	if (asynchronous) {
++		// Switch to non-blocking mode after we're connected
++		SET_SOCKET_BLOCKING_MODE(sockfd, orig_flags);
++	}
++#else
+ 	if (!asynchronous) {
+ 		/* back to blocking mode */
+ 		RESTORE_SOCKET_BLOCKING_MODE(sockfd, orig_flags);
+ 	}
++#endif
+ 
+ 	if (error_code) {
+ 		*error_code = error;
+--- a/main/php_open_temporary_file.c
++++ b/main/php_open_temporary_file.c
+@@ -254,6 +254,9 @@ PHPAPI const char* php_get_temporary_directory(void)
+ 		free(tmp);
+ 		return PG(php_sys_temp_dir);
+ 	}
++#elif defined(__wasi__)
++	PG(php_sys_temp_dir) = estrdup("/tmp");
++	return PG(php_sys_temp_dir);
+ #else
+ 	/* On Unix use the (usual) TMPDIR environment variable. */
+ 	{
+--- a/sapi/cli/php_cli_server.c
++++ b/sapi/cli/php_cli_server.c
+@@ -36,6 +36,8 @@
+ #include <unixlib/local.h>
+ #endif
+ 
++#include <sys/stat.h>
++
+ #if HAVE_SYS_TIME_H
+ #include <sys/time.h>
+ #endif
+@@ -728,6 +734,23 @@ static void sapi_cli_server_register_variables(zval *track_vars_array) /* {{{ */
+ 		zend_string_release_ex(tmp, /* persistent */ false);
+ 	}
+ 
++	// Set https protocol to true if x-forwarded-proto == "https"
++	{
++		zval *x_forwarded_proto;
++		if (NULL != (x_forwarded_proto = zend_hash_str_find(
++						 &client->request.headers,
++						 "x-forwarded-proto",
++						 sizeof("x-forwarded-proto") - 1)) &&
++			Z_TYPE(*x_forwarded_proto) == IS_STRING)
++		{
++			if (strncmp(Z_STRVAL_P(x_forwarded_proto), "https", strlen("https")) == 0)
++			{
++				sapi_cli_server_register_known_var_char(track_vars_array,
++														"HTTPS", strlen("HTTPS"), "1", strlen("1"));
++			}
++		}
++	}
++
+ 	sapi_cli_server_register_known_var_str(track_vars_array,
+ 		"REQUEST_URI", strlen("REQUEST_URI"), client->request.request_uri);
+ 	sapi_cli_server_register_known_var_char(track_vars_array,
+@@ -2202,6 +2225,21 @@ static zend_result php_cli_server_begin_send_static(php_cli_server *server, php_
+ 			return FAILURE;
+ 		}
+ 		append_essential_headers(&buffer, client, 1, NULL);
++
++		// Append Last-Modified
++		zend_stat_t file_info;
++		if (zend_fstat(fd, &file_info) != -1) {
++			zend_string *dt = php_format_date("D, d M Y H:i:s", sizeof("D, d M Y H:i:s") - 1, file_info.st_mtime, 0);
++			smart_str_appends_ex(&buffer, "Last-Modified: ", 1);
++			smart_str_append_ex(&buffer, dt, 1);
++			smart_str_appends_ex(&buffer, " GMT\r\n", 1);
++			zend_string_release_ex(dt, 0);
++
++			if (file_info.st_mtime > 0) {
++				smart_str_appends_ex(&buffer, "Cache-Control: public, max-age=31536000\r\n", 1);
++			}
++		}
++
+ 		if (mime_type) {
+ 			smart_str_appendl_ex(&buffer, "Content-Type: ", sizeof("Content-Type: ") - 1, 1);
+ 			smart_str_appends_ex(&buffer, mime_type, 1);

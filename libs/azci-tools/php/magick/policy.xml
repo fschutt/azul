@@ -1,0 +1,23 @@
+<policymap>
+  <!-- One pixel takes 16 bytes. 512 MiB hold a photo of 33 megapixels; a larger one goes through a file in /tmp. No limit of time: it would count from the start of the process. -->
+  <policy domain="resource" name="memory" value="512MiB"/>
+  <policy domain="resource" name="map" value="0"/>
+  <policy domain="resource" name="disk" value="2GiB"/>
+  <policy domain="resource" name="area" value="64MP"/>
+  <policy domain="resource" name="width" value="16KP"/>
+  <policy domain="resource" name="height" value="16KP"/>
+  <policy domain="resource" name="list-length" value="512"/>
+  <policy domain="resource" name="thread" value="1"/>
+  <policy domain="system" name="max-memory-request" value="512MiB"/>
+  <policy domain="system" name="max-profile-size" value="16MiB"/>
+  <policy domain="system" name="max-profile-count" value="16"/>
+  <!-- MNG and JNG come with PNG, and ephemeral: deletes the file that it reads; nobody asks for them. -->
+  <policy domain="coder" rights="none" pattern="{MNG,JNG,EPHEMERAL}"/>
+  <policy domain="path" rights="none" pattern="@*"/>
+  <policy domain="path" rights="none" pattern="|*"/>
+  <policy domain="path" rights="none" pattern="/etc/*"/>
+  <policy domain="path" rights="none" pattern="/proc/*"/>
+  <policy domain="path" rights="none" pattern="/sys/*"/>
+  <policy domain="delegate" rights="none" pattern="*"/>
+  <policy domain="filter" rights="none" pattern="*"/>
+</policymap>
