@@ -237,8 +237,10 @@ fn a_server_takes_a_newer_list_from_a_peer_and_not_an_older_one() {
     let lines = ListPuller { store: &b, limits: &limits, transport: &peers }.look(NOW);
     assert_eq!(lines, vec!["proxy list of main: serial 5 taken (it held 4) from a".to_string()]);
     assert_eq!(held(b.root(), "main").unwrap().unwrap().serial, 5);
-    // b asked a and never itself.
-    assert_eq!(peers.asked.lock().unwrap().as_slice(), ["http://203.0.113.1/.well-known/azproxy-list/main"]);
+    // b asked a for its list once, and for nothing itself. (It asks a for the versions of the sites too.)
+    let asked = peers.asked.lock().unwrap().clone();
+    assert_eq!(asked.iter().filter(|url| url.contains("/azproxy-list/")).collect::<Vec<_>>(), ["http://203.0.113.1/.well-known/azproxy-list/main"]);
+    assert!(asked.iter().all(|url| url.starts_with("http://203.0.113.1/")), "{asked:?}");
     // a holds the higher list: what b offers now is the same, and nothing is taken.
     assert!(ListPuller { store: &a, limits: &limits, transport: &peers }.look(NOW).is_empty());
     assert_eq!(held(a.root(), "main").unwrap().unwrap().serial, 5);

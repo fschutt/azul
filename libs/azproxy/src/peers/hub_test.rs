@@ -587,6 +587,8 @@ fn what_only_one_server_knows_makes_the_pages_of_all_old() {
     start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
     page_of(&a, "");
     page_of(&b, "");
+    // The site has the hub of its server, as `serve` gives it when it opens a site.
+    b.sites.get(HOST).unwrap().set_hub(Arc::clone(b.hub()));
     let before = b.hub().seen();
     let holds = || b.hub().of_changes(|changes| changes.judge(&before, HOST, Of::Page("/page")));
     assert_eq!(holds(), Holds::Yes);
@@ -1453,12 +1455,18 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
 fn a_server_that_has_not_asked_for_a_newer_list_lets_nobody_in() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
-    start(&mut [&mut a, &mut b]);
+    list(&[&a, &b], &[&a, &b], 1);
+    // The sites of a server keep the first hub they are given, so the one of b is the one that has asked nobody yet.
     let clock: Clock = Arc::new(|| 1_800_000_000);
-    let hub = Arc::new(Hub::new(&b.store, &b.sites, &clock, NetworkPages::Own).unwrap());
-    b.sites.set_hub(Arc::clone(&hub));
+    for (node, is_open) in [(&mut a, true), (&mut b, false)] {
+        let hub = Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap();
+        let hub = if is_open { opened(hub) } else { Arc::new(hub) };
+        node.sites.set_hub(Arc::clone(&hub));
+        node.hub = Some(hub);
+        node.hub().look_at_lists();
+    }
+    let hub = b.hub();
     let to_b = Arc::clone(&a.hub().peers()[0]);
-    to_b.cut();
     let ask = || to_b.ask(a.hub().me(), "health", 1 << 20, Duration::from_secs(10));
     assert!(matches!(ask(), Err(Failed::NoLink(_))));
     // It was off while a was taken out, and hears so with its first look: a stays outside.

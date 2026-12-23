@@ -1861,7 +1861,7 @@ fn a_new_site_on_a_database_in_a_file_stays_a_preview_and_the_deploy_says_so() {
     assert!(code == 2 && format!("{out}{err}").contains("no database address"), "{code}: {out} {err}");
     let site = crate::store::Store::new(&root).site("shop.example.org").unwrap();
     assert!(site.current().unwrap().is_none());
-    let config = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
+    let config = crate::relay::store::RelayConfig { engine: crate::relay::backend::BackendKind::MySql, mode: crate::relay::store::RelayMode::Text, address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
     crate::relay::store::save_config(&site.relay_dir(), &config).unwrap();
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --setup-later --site shop.example.org --root {}", root.display()));
     assert!(code == 0 && out.contains("no server runs there now") && out.contains("Next: azproxy site setup shop.example.org setup.json --root ") && !out.contains("live for everybody"), "{code}: {out} {err}");
