@@ -53,6 +53,8 @@ fn a_server_without_the_site_keeps_the_word_and_the_later_one_counts() {
     assert_eq!(since(store.root(), HOST), None);
     assert_eq!(take(&store, &owner, &word(true, NOW)).unwrap(), Some(word(true, NOW)));
     assert_eq!(since(store.root(), HOST), Some(NOW));
+    let log = |store: &Store| std::fs::read_dir(store.proxy_root()).unwrap().filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok()).filter(|text| text.contains("\"pause\"") && text.contains(HOST)).count();
+    assert_eq!(log(&store), 1, "the log of the changes says it");
     assert_eq!(take(&store, &owner, &word(true, NOW)).unwrap(), None, "held already");
     // an older end of a pause, and one of the same second, that somebody kept
     assert_eq!(code(take(&store, &owner, &word(false, NOW - 5))), "pause-older");

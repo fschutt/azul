@@ -210,6 +210,8 @@ pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<O
         }
     }
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
+    let change = crate::changes::Change { who: &crate::changes::owner(&owner), what: crate::changes::what::PAUSE, site: &pause.host, name: if pause.paused { "on" } else { "off" }, more: &format!("signed {}", crate::http::http_date(pause.issued)) };
+    crate::changes::note_or_say(store.proxy_root(), now, &change);
     Ok(Some(pause))
 }
 
@@ -315,8 +317,7 @@ mod owner {
     }
 
     /// Signs the word of the owner about `host` and gives it to `servers`, one after the other. Returns the servers that hold it and the ones
-    /// that do not, with the reason: these hear it from the others when they are back, and an azproxy that does not know a pause goes on
-    /// showing the site.
+    /// that do not, with the reason: these hear it from the others when they are back.
     ///
     /// Its time is after the one of the word before it that this computer signed, also when the clock was ahead then.
     ///

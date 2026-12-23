@@ -262,7 +262,7 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// As the calls before it; a machine whose program knows no pause is one that missed it.
+    /// As the calls before it.
     fn pause_site(&self, site: &SitePlan, paused: bool) -> Result<Delivery, PagesError>;
 
     /// What the `.sdt` file at `path` says of itself. The file is read where it is.

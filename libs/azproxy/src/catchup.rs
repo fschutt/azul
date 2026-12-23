@@ -519,8 +519,7 @@ impl CatchUp<'_> {
         lines
     }
 
-    /// Asks a peer for the pauses it knows of, and takes those that were said after the ones held here. A server of an earlier version answers
-    /// nothing.
+    /// Asks a peer for the pauses it knows of, and takes those that were said after the ones held here.
     fn pauses(&self, live: &Question, peer: &Member, address: IpAddr, secret: &[u8; azlin_sdt::suite::KEY_BYTES], now: u64) -> Vec<String> {
         let of = |what: What| Question { network: live.network.clone(), key: live.key.clone(), what };
         let Some(text) = self.ask(address, peer.port, &of(What::Pauses), secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS) else { return Vec::new() };

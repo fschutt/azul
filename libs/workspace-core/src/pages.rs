@@ -97,10 +97,6 @@ pub struct Page {
     pub follow_newest: bool,
     /// The number the next version gets.
     pub next_version: u32,
-    /// Always `false`: an older AzWorkspace opens no list without this field. Whether a page is paused is what its servers report
-    /// ([`Page::is_paused`]).
-    #[serde(default, deserialize_with = "never")]
-    pub paused: bool,
     /// The day the page was added.
     pub added_on: u32,
     /// The day its certificate ends, when a VM has told.
@@ -138,11 +134,6 @@ impl Page {
     pub fn is_paused(&self) -> bool {
         self.reports.iter().any(|report| report.reachable && report.paused)
     }
-}
-
-/// Takes whatever stands there for `false`.
-fn never<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
-    bool::deserialize(from).map(|_| false)
 }
 
 fn is_false(value: &bool) -> bool {
@@ -513,7 +504,6 @@ impl Workspace {
             live: None,
             follow_newest: true,
             next_version: 1,
-            paused: false,
             added_on: c.today,
             cert_until: None,
             checks: Vec::new(),

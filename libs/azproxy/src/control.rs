@@ -341,7 +341,6 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
         Body::Page { host, state: PageState::Removed } => (remove_site(store, host, now, record.issued).map_err(apply_failed)?, false),
         Body::Page { host, state: PageState::Live } => (set_mode(store, host, Mode::Auto)?, false),
         Body::Page { host, state: PageState::Staged } => (set_mode(store, host, Mode::Staged)?, false),
-        Body::Page { state, .. } => return Err(Refusal::new("record-unsupported", format!("the page state {} is not built yet: only live, staged and removed are", state.word()))),
         Body::Proxy { limits } => (write_limits(store, limits).map_err(apply_failed)?, true),
         Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
