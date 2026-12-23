@@ -336,8 +336,31 @@ fn close_lists(out: &mut String, lists: &mut Vec<&'static str>) {
 
 /// The document as an HTML fragment (see the module docs).
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn doc_to_html(doc: &RichTextDoc) -> String {
+    write_html(doc, Objects::AsTheyAre)
+}
+
+/// The same for the clipboard: each object names its key ([`super::objects`]), a picture is the name it has, and an
+/// empty line at either end is an empty paragraph, which adds no line where it is pasted.
+pub(crate) fn doc_to_clipboard_html(doc: &RichTextDoc) -> String {
+    const EMPTY_LINE: &str = "<div><br></div>";
+    let html = write_html(doc, Objects::Named);
+    let (start, html) = html.strip_prefix(EMPTY_LINE).map_or(("", html.as_str()), |rest| ("<p></p>", rest));
+    let (html, end) = html.strip_suffix(EMPTY_LINE).map_or((html, ""), |rest| (rest, "<p></p>"));
+    format!("{start}{html}{end}")
+}
+
+/// How the blocks without text stand in the HTML.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Objects {
+    /// A mail, a file: a picture with its source.
+    AsTheyAre,
+    /// The clipboard: each with its key.
+    Named,
+}
+
+#[allow(clippy::too_many_lines)]
+fn write_html(doc: &RichTextDoc, objects: Objects) -> String {
     let mut out = String::new();
     let mut depth: u8 = 0;
     // The open lists, outermost first; the innermost item of each is open.
@@ -356,6 +379,10 @@ pub fn doc_to_html(doc: &RichTextDoc) -> String {
         }
         let align = align_attr(block);
         let inner = runs_html(block.runs.as_ref());
+        let key = match objects {
+            Objects::AsTheyAre => String::new(),
+            Objects::Named => super::objects::key_attribute(&block.kind),
+        };
         match &block.kind {
             RichBlockKind::Paragraph if inner.is_empty() => {
                 let _ = write!(out, "<div{align}><br></div>");
@@ -413,7 +440,12 @@ pub fn doc_to_html(doc: &RichTextDoc) -> String {
                     encode_text(&block.flat())
                 );
             }
-            RichBlockKind::Rule => out.push_str("<hr>"),
+            RichBlockKind::Rule => {
+                let _ = write!(out, "<hr{key}>");
+            }
+            RichBlockKind::Image(image) if objects == Objects::Named => {
+                let _ = write!(out, "<p{key}>[{}]</p>", encode_text(image.alt.as_str()));
+            }
             RichBlockKind::Image(image) => {
                 let _ = write!(
                     out,
@@ -423,10 +455,10 @@ pub fn doc_to_html(doc: &RichTextDoc) -> String {
                 );
             }
             RichBlockKind::PageBreak => {
-                out.push_str("<div style=\"break-after: page\"></div>");
+                let _ = write!(out, "<div{key} style=\"break-after: page\"></div>");
             }
             RichBlockKind::Table(table) => {
-                out.push_str("<table>");
+                let _ = write!(out, "<table{key}>");
                 // The column widths as `<col>`s, the row heights as the rows' `height`.
                 if let Some(widths) = table.column_widths_px() {
                     out.push_str("<colgroup>");
@@ -617,6 +649,8 @@ struct Collector {
     depth: u8,
     /// The open lists, outermost first: ordered or not.
     lists: Vec<bool>,
+    /// The objects a pasted element may name by their key ([`super::objects::known`]).
+    objects: Vec<(u64, RichBlockKind)>,
 }
 
 impl Collector {
@@ -691,6 +725,22 @@ impl Collector {
     #[allow(clippy::too_many_lines)]
     fn node(&mut self, dom: &Dom, style: &Inline) {
         if dom.root.has_class(ISLAND_CLASS) {
+            return;
+        }
+        if let Some(key) = super::objects::key_in(dom) {
+            self.flush(false);
+            match self.objects.iter().find(|(known, _)| *known == key).map(|(_, kind)| kind.clone()) {
+                Some(kind) => self.out.push(PastedBlock {
+                    kind: Some(kind),
+                    quote_depth: self.depth,
+                    runs: Vec::new(),
+                }),
+                // An object of another document: the text it has.
+                None => {
+                    self.children(dom, &Inline::default());
+                    self.flush(false);
+                }
+            }
             return;
         }
         let mut style = style.clone();
@@ -878,7 +928,12 @@ pub fn dom_text(dom: &Dom, out: &mut String) {
 /// quote level, lists nested as indent levels.
 #[must_use]
 pub fn blocks_from_doms(doms: &[Dom]) -> Vec<PastedBlock> {
-    let mut collector = Collector::default();
+    blocks_with_objects(doms, Vec::new())
+}
+
+/// The same with the objects an element may name ([`super::objects::known`]).
+pub(crate) fn blocks_with_objects(doms: &[Dom], objects: Vec<(u64, RichBlockKind)>) -> Vec<PastedBlock> {
+    let mut collector = Collector { objects, ..Collector::default() };
     for dom in doms {
         collector.node(dom, &Inline::default());
     }
