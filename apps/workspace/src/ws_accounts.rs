@@ -512,15 +512,17 @@ enum Whose {
 /// may hold the key of another account by now.
 fn whose(job: &Job, known: &Known, by: By) -> Whose {
     let id = known.id();
+    // the name of an entry of its own is made of the id of its key
+    let is_own = known.entry == account::own_entry(id);
     let of = |found| match found {
         Holds::Nothing | Holds::His => Ok(Whose::His),
+        Holds::Damaged if is_own => Ok(Whose::His),
         Holds::Another | Holds::Damaged => Ok(Whose::Foreign),
         Holds::NotKnown(error) => Err(error),
     };
     let asked = |error: KeyringError| match by {
         By::Key => Whose::His,
-        // the name of an entry of its own is made of the id of its key
-        By::Code if known.entry == account::own_entry(id) => Whose::His,
+        By::Code if is_own => Whose::His,
         By::Code if !job.asks => Whose::NotKnown(Came::HasToAsk(error)),
         By::Code => of(holds(job.keyring.as_ref(), id)).unwrap_or_else(|error| Whose::NotKnown(Came::Refused(Stays::NoLogin(Refusal::of(error, Doing::LogIn))))),
     };
@@ -602,6 +604,7 @@ pub(crate) fn goes_on(home: &Path, known: &Known, quiet: &dyn KeyringStore, limi
     let is_taken = AccountsHere::load(home).all().any(|other| other.entry == known.entry);
     let key = match holds(quiet, known.id()) {
         Holds::Nothing => Key::Gone,
+        Holds::Damaged if known.entry == account::own_entry(known.id()) => remove_key(quiet, quiet),
         Holds::Another | Holds::Damaged => Key::Foreign,
         Holds::His | Holds::NotKnown(_) if is_taken => Key::Foreign,
         Holds::His | Holds::NotKnown(_) => remove_key(quiet, quiet),
