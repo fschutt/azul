@@ -53,8 +53,6 @@ pub struct Book {
     pub name_box: Option<String>,
     /// A sheet being renamed.
     pub renaming: Option<(u32, String)>,
-    /// The collaboration icon of its row (UI only).
-    pub collab: bool,
     /// Its last save failed.
     pub save_failed: bool,
     /// Writes of it on their way.
@@ -104,7 +102,6 @@ impl Book {
             },
             name_box: None,
             renaming: None,
-            collab: false,
             save_failed: false,
             saving: 0,
             blank: true,
@@ -136,7 +133,6 @@ impl AppState {
         std::mem::swap(&mut self.doc, &mut other.doc);
         std::mem::swap(&mut self.name_box, &mut other.name_box);
         std::mem::swap(&mut self.renaming, &mut other.renaming);
-        std::mem::swap(&mut self.collab, &mut other.collab);
         std::mem::swap(&mut self.save_failed, &mut other.save_failed);
         std::mem::swap(&mut self.saving, &mut other.saving);
         std::mem::swap(&mut self.blank, &mut other.blank);
@@ -206,26 +202,25 @@ impl AppState {
     }
 
     /// What the sidebar's row of workbook `id` says: its title, whether it has unwritten changes, the writes on their way, whether its
-    /// last write failed, its collaboration icon. `None` when `id` is not open.
-    fn facts_of(&self, id: &str) -> Option<(&str, bool, usize, bool, bool)> {
+    /// last write failed. `None` when `id` is not open.
+    fn facts_of(&self, id: &str) -> Option<(&str, bool, usize, bool)> {
         if self.doc.id == id {
-            return Some((self.doc.title.as_str(), self.doc.dirty, self.saving, self.save_failed, self.collab));
+            return Some((self.doc.title.as_str(), self.doc.dirty, self.saving, self.save_failed));
         }
         let book = self.parked.iter().find(|b| b.doc.id == id)?;
-        Some((book.doc.title.as_str(), book.doc.dirty, book.saving, book.save_failed, book.collab))
+        Some((book.doc.title.as_str(), book.doc.dirty, book.saving, book.save_failed))
     }
 
-    /// The sidebar's rows: every open workbook in order, with its name, its save state and its collaboration icon; the one on screen
+    /// The sidebar's rows: every open workbook in order, with its name and its save state; the one on screen
     /// is selected.
     #[must_use]
     pub fn doc_rows(&self) -> Vec<DocRow> {
         self.order
             .iter()
             .filter_map(|id| {
-                let (title, dirty, saving, failed, collab) = self.facts_of(id)?;
+                let (title, dirty, saving, failed) = self.facts_of(id)?;
                 let mut row = DocRow::new(title);
                 row.sync = DocSync::of(dirty, saving > 0, failed);
-                row.collab = collab;
                 row.selected = *id == self.doc.id;
                 Some(row)
             })
@@ -244,11 +239,11 @@ impl AppState {
         self.order.iter().position(|id| *id == self.doc.id).unwrap_or(0)
     }
 
-    /// The title, the save state and the collaboration icon of workbook `id`, as its row says them.
+    /// The title and the save state of workbook `id`, as its row says them.
     #[must_use]
-    pub fn row_of(&self, id: &str) -> Option<(String, DocSync, bool)> {
-        let (title, dirty, saving, failed, collab) = self.facts_of(id)?;
-        Some((title.to_string(), DocSync::of(dirty, saving > 0, failed), collab))
+    pub fn row_of(&self, id: &str) -> Option<(String, DocSync)> {
+        let (title, dirty, saving, failed) = self.facts_of(id)?;
+        Some((title.to_string(), DocSync::of(dirty, saving > 0, failed)))
     }
 
     /// Shows the parked workbook `id` (the one on screen is parked in its place). `false` when `id` is not parked (it is the one on
@@ -406,21 +401,6 @@ impl AppState {
             self.doc.title = title.to_string();
         }
         before
-    }
-
-    /// Switches the collaboration icon of the workbook on screen (the command `/collaboration`; UI only). Returns the new state.
-    pub fn toggle_collab(&mut self) -> bool {
-        self.collab = !self.collab;
-        self.collab
-    }
-
-    /// Sets the collaboration icon of workbook `id` (UI only).
-    pub fn set_collab(&mut self, id: &str, on: bool) {
-        if self.doc.id == id {
-            self.collab = on;
-        } else if let Some(book) = self.parked.iter_mut().find(|b| b.doc.id == id) {
-            book.collab = on;
-        }
     }
 }
 

@@ -14,7 +14,7 @@
 //!      the pane (functions, names, find, chart) opens at the right (a phone: at the bottom) on demand and is closed by default
 //! ```
 //!
-//! - The LEFT sidebar (`ui_sidebar`) lists the open workbooks (save dot on the icon, collaboration icon), the sheets of the shown one
+//! - The LEFT sidebar (`ui_sidebar`) lists the open workbooks (save dot on the icon), the sheets of the shown one
 //!   (each with a pen that opens its quick actions, `ui_worksheet`, and a row with a plus that adds one) and its names; collapsed it is
 //!   the rail of the workbooks' and the sheets' icons, without tools.
 //! - The tab strip is the title bar. File (tab 0) holds the selected range and the formula (`band` in `lib.rs`), then Home, Insert,

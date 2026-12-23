@@ -53,7 +53,6 @@ fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
     assert!(s.make_room("prices", || Ok(std::sync::mpsc::channel().0)));
     s.doc.title = "Prices".to_string();
     s.blank = false;
-    s.set_collab("prices", true);
     let rows = rows_of(&build(&s, &RefAny::new(())), 0);
     assert_eq!(rows.len(), 3, "two workbooks and the New row");
     assert_eq!(rows[0].label.as_str(), "Budget");
@@ -61,8 +60,7 @@ fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
     assert!(!rows[0].selected && rows[1].selected);
     assert!(rows[0].has_pie() && rows[1].has_pie(), "a saved workbook carries the green dot on its icon");
     assert!(rows[0].pie_tone == azul::widgets::PieTone::Good && rows[1].pie_tone == azul::widgets::PieTone::Good);
-    assert_eq!(rows[0].collab, SidebarCollab::None, "a workbook that is not shared carries no invitation");
-    assert_eq!(rows[1].collab, SidebarCollab::On, "a shared one carries the people glyph");
+    assert!(rows.iter().all(|r| r.collab == SidebarCollab::None));
     assert!(rows[0].tooltip.as_str().starts_with("Budget, "), "the state stays in the name the rail and a long press say: {}", rows[0].tooltip.as_str());
     assert!(rows[0].is_rail_button() && rows[1].is_rail_button(), "the rail keeps the workbooks' icons");
 }

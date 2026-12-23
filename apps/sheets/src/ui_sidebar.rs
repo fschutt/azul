@@ -169,12 +169,7 @@ fn on_doc_event(data: &mut RefAny, info: &mut CallbackInfo, event: DocEvent) -> 
             crate::backstage_pane(info, app, s, 2);
             after_choice(s);
         }
-        DocEvent::Collab { index, on } => {
-            if let Some(id) = s.id_at(index) {
-                s.set_collab(&id, on);
-                s.message = if on { t(docs::COLLAB_NOTE_KEY) } else { String::new() };
-            }
-        }
+        DocEvent::Collab { .. } => {}
         DocEvent::Menu(index) => s.sheet_book = s.id_at(index),
     })
 }
@@ -216,7 +211,7 @@ fn on_own_row(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, tag: usiz
     }
 }
 
-/// Every report of the sidebar: a workbook chosen, its collaboration icon or its pie, a long press, a sheet, a name, the toggle.
+/// Every report of the sidebar: a workbook chosen, its pie, a long press, a sheet, a name, the toggle.
 extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: SidebarEvent) -> Update {
     if let Some(doc_event) = docs_ui::doc_event(&event) {
         return on_doc_event(&mut data, &mut info, doc_event);

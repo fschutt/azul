@@ -74,13 +74,11 @@ fn the_sidebar_lists_the_open_decks_with_the_shown_one_selected() {
     let mut st = state();
     st.open.push(saved("a", "release.show"));
     st.open.push(saved("b", "pitch.show"));
-    st.open[1].collab = true;
     st.active = 1;
     let rows = st.doc_rows();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].name, "release.show");
     assert!(!rows[0].selected && rows[1].selected);
-    assert!(!rows[0].collab && rows[1].collab);
 }
 
 #[test]

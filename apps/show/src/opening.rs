@@ -486,17 +486,16 @@ fn finish(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, i
     println!("AZSHOW_IMPORTED {id}");
 }
 
-/// Puts the whole deck in the place of the first slides of open deck `index`: the slide on the canvas, the view, the zoom and the
-/// collaboration switch stay.
+/// Puts the whole deck in the place of the first slides of open deck `index`: the slide on the canvas, the view and the zoom
+/// stay.
 fn replace_deck(st: &mut AppState, index: usize, deck: crate::model::Deck) {
-    let (current, view, zoom, collab) = {
+    let (current, view, zoom) = {
         let old = &st.open[index];
-        (old.editor.current, old.view, old.zoom, old.collab)
+        (old.editor.current, old.view, old.zoom)
     };
     let mut whole = OpenDeck::new(deck, std::collections::HashMap::new(), true);
     whole.view = view;
     whole.zoom = zoom;
-    whole.collab = collab;
     let slide = kept_slide(current, whole.editor.deck.slides.len());
     whole.editor.go_to(slide);
     st.open[index] = whole;

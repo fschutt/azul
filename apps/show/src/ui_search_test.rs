@@ -29,6 +29,6 @@ fn a_name_finds_the_command() {
     assert_eq!(run("sorter"), Some(Command::View(View::Sorter)));
     assert_eq!(run("flow"), Some(Command::View(View::Flow)));
     assert_eq!(run("slides"), Some(Command::View(View::Slides)));
-    assert_eq!(run("collaboration"), Some(Command::ToggleCollab), "collaboration is switched with a command: the rows carry no invitation");
+    assert_eq!(run("collaboration"), None, "nothing is offered that is not there");
     assert_eq!(run("zzz"), None);
 }

@@ -1,7 +1,7 @@
 //! AzShow: a PowerPoint-style presentation editor on the public azul API.
 //!
 //! The window is azul's `AppFrame` (`WindowDecorations::NoTitle`): a full-height SIDEBAR that
-//! lists the open decks (each with its sync pie and its collaboration icon, UI only) and the
+//! lists the open decks (each with its sync pie) and the
 //! slides of the shown one and, collapsed to the 18 px rail, carries the quick access (a new
 //! slide, the next layout, the next theme colour, the show, undo) at the bottom where the thumb
 //! is; the tab RIBBON whose tabs are the title bar (File shows the location of the deck, then

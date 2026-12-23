@@ -6,7 +6,7 @@ use super::*;
 
 #[test]
 fn every_row_has_its_own_tag_and_a_tag_names_its_row() {
-    let rows = [Row::Show, Row::Collab, Row::ExportCsv, Row::ExportPdf, Row::Close];
+    let rows = [Row::Show, Row::ExportCsv, Row::ExportPdf, Row::Close];
     for (i, a) in rows.iter().enumerate() {
         assert_ne!(a.tag(), 0, "tag 0 is no row");
         assert_eq!(Row::of_tag(a.tag()), Some(*a));
@@ -23,13 +23,7 @@ fn only_the_export_rows_export_and_each_runs_its_own_export() {
     assert_eq!(Row::ExportCsv.export(), Some(Action::ExportCsv));
     assert_eq!(Row::ExportPdf.export(), Some(Action::ExportPdf));
     assert_eq!(Row::Show.export(), None);
-    assert_eq!(Row::Collab.export(), None);
     assert_eq!(Row::Close.export(), None);
-}
-
-#[test]
-fn the_collaboration_row_offers_the_state_the_workbook_is_not_in() {
-    assert_ne!(collab_key(true), collab_key(false));
 }
 
 #[test]
