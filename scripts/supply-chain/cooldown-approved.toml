@@ -542,3 +542,21 @@ published = "2026-12-09"
 reason = "composer of the tool store, composer.phar from getcomposer.org; 2.11.4 has the fix of GHSA-9hpw-685q-356f, 2.11.3 and older do not"
 approved_by = "owner"
 approved = "2026-12-21"
+
+[[approved]]
+name = "guzzlehttp/guzzle"
+version = "8.8.1"
+checksum = "94cb715e1da0239d391f0518cf77abdcb1e5433b1b793b369e2753a0ddd10739"
+published = "2026-12-17"
+reason = "composer package of the Laravel starter (libs/sdt/starters/laravel), zip of commit fbc5dc33a2e3acbac915b72caa9a61340c4103e4 from github.com/guzzle/guzzle; 8.8.1 has the fix of PKSA-m2sm-vwsc-j9wy (high), every version older than 14 days has an advisory. Under the owner's general word of 2026-12-21"
+approved_by = "owner"
+approved = "2026-12-21"
+
+[[approved]]
+name = "guzzlehttp/psr7"
+version = "3.6.2"
+checksum = "f6c0a57e72b3b410d265e7157864291933fd1b8f69012c6b919218dc9ad07be1"
+published = "2026-12-15"
+reason = "composer package of the Laravel starter (libs/sdt/starters/laravel), zip of commit 508025c8526a1b38b6a00e2323e574aeab168e48 from github.com/guzzle/psr7; guzzle 8.8.1 requires ^3.6.2. Under the owner's general word of 2026-12-21"
+approved_by = "owner"
+approved = "2026-12-21"
