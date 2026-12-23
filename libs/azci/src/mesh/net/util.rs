@@ -146,6 +146,16 @@ impl Home {
         self.dir.join("network.json")
     }
 
+    /// What each machine of the network may do as a runner, as the owner signed it (`rights.rs`).
+    pub fn rights_file(&self) -> PathBuf {
+        self.dir.join("rights.json")
+    }
+
+    /// The highest number of the settings this machine has seen, since when, and the last ones it refused.
+    pub fn rights_state_file(&self) -> PathBuf {
+        self.dir.join("rights.state.json")
+    }
+
     /// The key of the owner: only the founder has it.
     pub fn owner_key_file(&self) -> PathBuf {
         self.dir.join("owner.key")

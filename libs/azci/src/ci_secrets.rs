@@ -13,42 +13,50 @@ use std::{collections::BTreeSet, rc::Rc};
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    ci_run::Entry,
+    ci_run::{Entry, NotHere},
     expr,
-    secrets::{self, Values},
+    refusal::Refusal,
+    secrets::{self, Got, Values},
     shell::quote,
     workflow::{Job, What, Workflow},
 };
 
 /// The secrets a run holds for the jobs on one machine: a secret may have another value for each runner.
 #[derive(Clone, Default)]
-pub struct Held(Rc<Values>, Option<Rc<str>>);
+pub struct Held {
+    got: Rc<Got>,
+    /// Why the machine gets none at all.
+    refused: Option<Rc<str>>,
+}
 
 impl Held {
-    pub fn new(values: Values) -> Held {
-        Held(Rc::new(values), None)
-    }
-
     /// What was asked for is not there for this machine, and why.
     pub fn refused(why: &str) -> Held {
-        Held(Rc::new(Values::new()), Some(why.into()))
+        Held { got: Rc::default(), refused: Some(why.into()) }
     }
 
-    pub fn of(got: Result<Values, String>) -> Held {
-        got.map_or_else(|why| Held::refused(&why), Held::new)
+    pub fn of(got: Result<Got, String>) -> Held {
+        got.map_or_else(|why| Held::refused(&why), |got| Held { got: Rc::new(got), refused: None })
     }
 
     /// Whether the job can have its secrets on this machine.
-    pub fn serves(&self, entry: &Entry) -> Result<(), String> {
-        match &self.1 {
-            Some(why) if !entry.secrets.is_empty() => Err(why.to_string()),
-            _ => Ok(()),
-        }
+    pub fn serves(&self, entry: &Entry) -> Result<(), NotHere> {
+        entry.secrets.iter().find_map(|name| self.why_not(name)).map_or(Ok(()), Err)
+    }
+
+    fn why_not(&self, name: &str) -> Option<NotHere> {
+        let refused = self.refused.as_deref().map(|why| NotHere::NoSecrets(why.to_string()));
+        refused.or_else(|| self.got.denied.get(name).cloned().map(NotHere::Refused))
+    }
+
+    /// The names that the settings of the machine keep from its jobs.
+    pub fn denied(&self) -> impl Iterator<Item = (&String, &Refusal)> {
+        self.got.denied.iter()
     }
 
     /// The value of one, for azci itself, or why it is not there.
     pub fn value(&self, name: &str) -> Result<Zeroizing<String>, String> {
-        match (self.0.get(name), &self.1) {
+        match (self.got.values.get(name), self.why_not(name)) {
             (Some(value), _) => Ok(value.clone()),
             (None, Some(why)) => Err(format!("the run has no {name}: {why}")),
             (None, None) => Err(format!("the run has no {name}: \"from\" in azci.json names its store, and --secret {name} takes it from yours")),
@@ -57,19 +65,19 @@ impl Held {
 
     /// The names that this job reads and the run holds.
     pub fn names_for(&self, entry: &Entry) -> Vec<String> {
-        entry.secrets.iter().filter(|name| self.0.contains_key(*name)).cloned().collect()
+        entry.secrets.iter().filter(|name| self.got.values.contains_key(*name)).cloned().collect()
     }
 
     /// Those with their values, packed; empty when the job reads none.
     pub fn pack_for(&self, entry: &Entry) -> Zeroizing<Vec<u8>> {
         let names = self.names_for(entry);
-        let some: Values = self.0.iter().filter(|(name, _)| names.contains(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
+        let some: Values = self.got.values.iter().filter(|(name, _)| names.contains(name)).map(|(name, value)| (name.clone(), value.clone())).collect();
         Zeroizing::new(secrets::pack(&some))
     }
 
     /// The texts that no log may show.
     pub fn hidden(&self) -> Vec<String> {
-        secrets::hidden(&self.0)
+        secrets::hidden(&self.got.values)
     }
 }
 

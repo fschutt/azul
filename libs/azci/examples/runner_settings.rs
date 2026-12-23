@@ -1,0 +1,121 @@
+//! The window of AzWorkspace without a window, for the runs that try the settings of a machine on real programs: it signs and hands out
+//! with the calls of the buttons Save and Agent.
+//!
+//! - `runner_settings found DIR` makes a network of three machines in `DIR`: `pc` holds the owner key and listens on UDP port `BASE`, `box`
+//!   on `BASE + 1`, `agent` sends (`BASE` is the variable of that name, 7611 without it). `AZCI_HOME=DIR/box azci mesh serve --port 7612`
+//!   starts one.
+//! - `runner_settings save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]`, with the
+//!   `AZCI_HOME` of the machine that has the owner key: what is not named is the default.
+//! - `runner_settings show`: what each machine follows.
+
+use std::{collections::BTreeSet, net::SocketAddr, path::Path, process::ExitCode};
+
+use azci::{
+    job::Store,
+    mesh::net::{
+        client,
+        devices::{self, Device},
+        keys,
+        rights_net::{self, Follows, Overview},
+        util::Home,
+    },
+    rights::Rule,
+};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match words.as_slice() {
+        ["found", dir] => found(Path::new(dir)),
+        ["show"] => overview().map(|(_, _, seen)| print(&seen)),
+        ["save", machine, changes @ ..] => save(machine, changes),
+        _ => Err("usage: runner_settings found DIR | show | save MACHINE [builds=off] [tests=off] [heavy=on|off] [compute=on] [secrets=A,B] [senders=NAME,NAME]".to_string()),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn found(dir: &Path) -> Result<(), String> {
+    let base: u16 = match std::env::var("BASE") {
+        Ok(text) => text.parse().map_err(|e| format!("BASE={text:?}: {e}"))?,
+        Err(_) => 7611,
+    };
+    let mut homes = Vec::new();
+    for name in ["pc", "box", "agent"] {
+        let store = Store::open_at(dir.join(name))?;
+        let folder = store.root.join("node");
+        azci::private::open_root(&folder)?;
+        let home = Home::without_keyring(folder);
+        let identity = keys::load_or_create(&home)?;
+        homes.push((name, home, identity));
+    }
+    let (_, pc, founder) = &homes[0];
+    let owner = keys::create_owner(pc)?;
+    let mut list = devices::found_named(pc, &owner, founder, "pc", "bed")?.list;
+    for (name, _, identity) in &homes[1..] {
+        list.add(Device::of(identity, name, devices::ROLE_MEMBER))?;
+    }
+    let signed = devices::commit(pc, &owner, &list)?;
+    for (name, home, _) in &homes {
+        if *name != "pc" {
+            devices::offer(home, &signed.envelope)?;
+        }
+        for (port, (other, _, identity)) in (base..).zip(&homes) {
+            if other != name {
+                client::remember(home, &identity.id_hex(), &[SocketAddr::from(([127, 0, 0, 1], port))])?;
+            }
+        }
+    }
+    println!("the network bed: pc on port {base}, box on port {}, agent", base + 1);
+    Ok(())
+}
+
+/// The store and the home of `AZCI_HOME`, and what every machine says now.
+fn overview() -> Result<(Store, Home, Overview), String> {
+    let (store, home) = (Store::open_default()?, Home::open_quietly()?);
+    let seen = rights_net::look(&store, &home)?.ok_or("this machine is in no network")?;
+    Ok((store, home, seen))
+}
+
+fn save(machine: &str, changes: &[&str]) -> Result<(), String> {
+    let (store, home, seen) = overview()?;
+    let id = |name: &str| seen.rows.iter().find(|row| row.name == name).map(|row| row.id.clone()).ok_or_else(|| format!("no machine {name} in the network"));
+    let mut rule = Rule::default();
+    for change in changes {
+        let (key, value) = change.split_once('=').ok_or_else(|| format!("{change:?} is no NAME=VALUE"))?;
+        let on = || match value {
+            "on" => Ok(true),
+            "off" => Ok(false),
+            _ => Err(format!("{key} is on or off, not {value:?}")),
+        };
+        let names = || value.split(',').filter(|name| !name.is_empty());
+        match key {
+            "builds" => rule.builds = on()?,
+            "tests" => rule.tests = on()?,
+            "heavy" => rule.heavy = Some(on()?),
+            "compute" => rule.compute = on()?,
+            "secrets" => rule.secrets = Some(names().map(String::from).collect()),
+            "senders" => rule.senders = Some(names().map(id).collect::<Result<BTreeSet<String>, String>>()?),
+            _ => return Err(format!("no setting {key:?}")),
+        }
+    }
+    print(&rights_net::save(&store, &home, &id(machine)?, rule)?);
+    Ok(())
+}
+
+fn print(seen: &Overview) {
+    println!("signed: version {}", seen.epoch);
+    for row in &seen.rows {
+        let follows = match &row.follows {
+            Follows::Version { epoch, since } => format!("follows version {epoch} since {since}"),
+            Follows::Stopped(fault) => format!("takes no job: {fault}"),
+            Follows::Silent(why) => format!("not reached: {why}"),
+        };
+        println!("{}: {follows}", row.name);
+    }
+}

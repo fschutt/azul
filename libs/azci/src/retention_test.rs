@@ -255,11 +255,11 @@ fn when_full_fail_keeps_the_files_and_refuses_a_new_job() {
     let why = admit(&store).expect_err("a refusal");
     assert!(why.contains("hold 603.0 MiB, the maximum is 512.0 MiB") && why.ends_with("[storage] when_full is \"fail\": the job is refused"), "{why}");
     let jobs = store.jobs().len();
-    let why = crate::runner::prepare(&store, &Spec::default(), |_| Ok(())).expect_err("a refusal");
+    let why = crate::runner::prepare(&store, &Spec::default(), crate::rights::Asked::Judged, |_| Ok(())).expect_err("a refusal");
     assert!(why.contains("the job is refused"), "{why}");
     assert_eq!(store.jobs().len(), jobs, "a refused job makes no folder");
     fs::write(store.root.join("ci.toml"), "[jobs]\nmax_mb = 512\n[storage]\nwhen_full = \"evict\"\n").expect("settings");
-    assert!(crate::runner::prepare(&store, &Spec::default(), |_| Ok(())).is_ok(), "with evict the job starts");
+    assert!(crate::runner::prepare(&store, &Spec::default(), crate::rights::Asked::Judged, |_| Ok(())).is_ok(), "with evict the job starts");
 }
 
 #[test]

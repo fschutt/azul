@@ -1320,3 +1320,6 @@ async fn the_machines_of_a_network_hand_each_other_the_sums_of_their_jobs() {
     let answer = recv_json(&mut recv).await;
     assert!(answer.as_ref().map_or(true, |answer| text(answer, "t") != Ok("stats")), "{answer:?}");
 }
+
+#[path = "loopback_rights_test.rs"]
+mod settings;
