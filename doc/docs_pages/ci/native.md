@@ -34,6 +34,8 @@ sudo ~/.local/bin/azci native box
 
 It says each change: a profile of AppArmor for this azci (Ubuntu 24.04 and newer need one), and services that go on when nobody is logged in.
 
+`sudo ~/.local/bin/azci native box --undo` takes the same changes back. What was there before, and what somebody changed since, stays and is named.
+
 2. Put the repository on the list of the machine:
 
 ```bash
