@@ -802,8 +802,7 @@ async fn sweep_reports(node: &Node) -> Vec<Read<i64>> {
     };
     let peers: Vec<u64> = current
         .map
-        .servers
-        .iter()
+        .members()
         .map(|s| u64::from(s.id))
         .filter(|id| *id != node.node_id)
         .collect();

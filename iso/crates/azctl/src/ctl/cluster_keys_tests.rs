@@ -190,7 +190,7 @@ fn every_server_of_a_cluster_in_two_blocks_holds_and_opens_both_blocks_buckets()
         let warned = super::super::map::seal_keys(&ctl, &row).await;
         assert!(warned.is_empty(), "{warned:?}");
         let ids: Vec<i64> = [&n1, &n2, &n3].iter().map(|n| n.id).collect();
-        let again = ctl.seal_cluster_keys(&ids).await.unwrap();
+        let again = ctl.seal_cluster_keys(&ids, &ids).await.unwrap();
         assert!(again.sealed.is_empty(), "sealed already: {again:?}");
 
         // n3, in the second block, fronts the first block's bucket: its long-lived key, its
@@ -341,7 +341,8 @@ fn a_fence_rekeys_every_block_the_node_held() {
         let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
         let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
         let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
-        ctl.seal_cluster_keys(&[n1.id, n2.id, n3.id]).await.unwrap();
+        let all = [n1.id, n2.id, n3.id];
+        ctl.seal_cluster_keys(&all, &all).await.unwrap();
         let holders = |block: i64| {
             let c = ctl.client.clone();
             async move {
@@ -457,7 +458,8 @@ fn a_fence_missing_a_key_it_needs_removes_nothing() {
         let (n1, _) = add(&ctl, &b1, &k1, 0, "n1").await;
         let (n2, _) = add(&ctl, &b1, &k1, 1, "n2").await;
         let (n3, _) = add(&ctl, &b2, &k2, 0, "n3").await;
-        ctl.seal_cluster_keys(&[n1.id, n2.id, n3.id]).await.unwrap();
+        let all = [n1.id, n2.id, n3.id];
+        ctl.seal_cluster_keys(&all, &all).await.unwrap();
         // b2's key, which the fence must rekey (n1 holds it), is not in this keychain
         let name = super::super::config::secret_name("trial", "block/b2/box-secret");
         super::super::keychain::delete(&name).unwrap();

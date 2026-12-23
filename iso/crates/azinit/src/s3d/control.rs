@@ -1056,7 +1056,11 @@ impl Control {
             .as_ref()
             .and_then(|m| m.current())
             .map(|c| super::placed::map_keys(&c.map))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            // until the next epoch the map still lists a server that a replace removed
+            .filter(|(id, _)| !verified.was_removed(*id))
+            .collect::<Vec<_>>();
         nodesig::judge_frozen(rows, |node| {
             NodeSignKey::of(verified, node)
                 .map(|k| k.key().to_string())

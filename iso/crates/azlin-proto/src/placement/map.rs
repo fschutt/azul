@@ -573,6 +573,16 @@ impl ClusterMap {
             .saturating_add(1)
     }
 
+    /// The servers of the cluster: every one of the map but the removed ones, which it goes on listing.
+    /// Whoever is asked, waited for or counted is one of these. The map's disks do not say who is one: a
+    /// server whose only disk is being replaced goes on.
+    pub fn members(&self) -> impl Iterator<Item = &Server> {
+        self.servers.iter().filter(|s| match s.state {
+            ServerState::Member => true,
+            ServerState::Removed => false,
+        })
+    }
+
     /// The next epoch's map: the same content, `epoch + 1`, `prev` = this epoch's hash.
     pub fn successor(&self, created_at: i64) -> ClusterMap {
         let mut next = self.clone();

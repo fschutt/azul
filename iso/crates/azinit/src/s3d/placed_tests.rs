@@ -474,6 +474,11 @@ fn a_removed_map_server_is_not_trusted_any_more() {
     m.meta_voters.clear();
     let voters: Vec<u64> = map_voters(&m).unwrap().keys().copied().collect();
     assert_eq!(voters, vec![1, 3], "nobody waits for its vote");
+    let judged = judge_servers(&m, 1, &[(3, true)], &BTreeMap::new(), &BTreeMap::new(), T0);
+    assert!(
+        judged.iter().all(|(who, _)| *who != Subject::Server(2)),
+        "nor calls it down for ever: {judged:?}"
+    );
 }
 
 /// The map gives a server disks after its placed storage opened (the free bays filled, a

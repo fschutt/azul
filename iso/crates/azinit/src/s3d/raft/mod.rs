@@ -16,7 +16,7 @@
 
 pub mod network;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -184,6 +184,15 @@ pub(crate) enum Membership {
     Read(BTreeMap<u64, String>),
     /// No membership was read: nothing is asked, no kept word is dropped, no gate opens.
     Unread(Unread),
+}
+
+/// Who votes in the group ([`RaftNode::voters`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Voters {
+    /// Each of these sets decides by its own majority: one, or the old and the new one while the voters are being changed.
+    Are(Vec<BTreeSet<u64>>),
+    /// No core runs here, or it has reported none yet.
+    NotRead,
 }
 
 /// Why no membership was read ([`Membership::Unread`]).
@@ -986,6 +995,21 @@ impl RaftNode {
                 .map(|(id, n)| (*id, n.addr.clone()))
                 .collect(),
         )
+    }
+
+    /// The voters of the group as this node's core holds them now.
+    pub fn voters(&self) -> Voters {
+        let Some(raft) = self.handle() else {
+            return Voters::NotRead;
+        };
+        // the watch's guard is let go at the end of the statement
+        let config = raft.metrics().borrow().membership_config.clone();
+        let sets = config.membership().get_joint_config().clone();
+        if sets.iter().all(BTreeSet::is_empty) {
+            Voters::NotRead
+        } else {
+            Voters::Are(sets)
+        }
     }
 
     /// Whether a core runs here: a node whose start failed has none until it starts again.

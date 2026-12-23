@@ -553,6 +553,11 @@ impl Verified {
         self.legacy
     }
 
+    /// Whether a signed word said that this node was removed ([`node_removed_stmt`]).
+    pub fn was_removed(&self, node: u64) -> bool {
+        i64::try_from(node).is_ok_and(|id| self.sticky.removed_nodes.contains(&id))
+    }
+
     /// The rows that count, what to remember and the refusals, by value.
     pub fn into_parts(self) -> (ControlSnapshot, Sticky, Vec<String>) {
         (self.snap, self.sticky, self.refused)
@@ -1504,7 +1509,8 @@ pub const NODE_REMOVED: &str = "node_removed:";
 /// without it, whoever can write the database puts the signed row back and the node with it. The nodes
 /// remember it ([`Sticky::removed_nodes`]). Node ids are never used again (`nodes.id` autoincrement);
 /// a database restored from before the removal may give the id out once more, and that new server is
-/// refused until it is added again under the next id.
+/// refused until it is added again under the next id. It counts for a node from the first poll that
+/// reads it on: whoever can write the database and deletes the word before that keeps it from that node.
 pub fn node_removed_stmt(master: &MasterKey, id: i64, now: i64) -> Stmt {
     config_stmt(master, &format!("{NODE_REMOVED}{id}"), "removed", 0, now)
 }

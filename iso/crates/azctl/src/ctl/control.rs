@@ -867,8 +867,13 @@ impl Ctl {
     /// REVIEW27 R03: every server of a cluster fronts S3 for each of the cluster's buckets (design
     /// §8.3), so each holds the key of every block a server of the cluster stands in: its own
     /// block's from `node add`, the others' sealed here, to the box key of its signed `nodes`
-    /// row. `servers` are the cluster map's server ids; what is sealed already stays.
-    pub async fn seal_cluster_keys(&self, servers: &[i64]) -> anyhow::Result<ClusterKeys> {
+    /// row. `servers` are the ids of the cluster map's servers, whose blocks are the cluster's, and
+    /// `members` the ones that get the keys; what is sealed already stays.
+    pub async fn seal_cluster_keys(
+        &self,
+        servers: &[i64],
+        members: &[i64],
+    ) -> anyhow::Result<ClusterKeys> {
         let mut done = ClusterKeys::default();
         if servers.is_empty() {
             return Ok(done);
@@ -917,7 +922,7 @@ impl Ctl {
             }
             let lacking: Vec<&Node> = nodes
                 .iter()
-                .filter(|n| !have.contains(&(block.id, n.id)))
+                .filter(|n| members.contains(&n.id) && !have.contains(&(block.id, n.id)))
                 .collect();
             if lacking.is_empty() {
                 continue;

@@ -1,8 +1,9 @@
 //! Which servers this node links to: the ones that a signed `nodes` row names, of its own block and of the cluster's others, less the
-//! ones that the signed map says were removed. The map takes servers out and puts none in. Looked up again whenever the node takes in
+//! ones that the signed map says were removed. The map takes servers out and puts none in. One that the others need for the majority
+//! that changes the voters goes when that change is through ([`has_to_agree`]). Looked up again whenever the node takes in
 //! another copy of the rows or of the map; a server that is not among them any more is refused from then on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 
 use azlin_mesh::Id;
@@ -11,7 +12,8 @@ use azlin_proto::placement::ClusterMap;
 
 use super::Net;
 use crate::s3d::control::Control;
-use crate::s3d::placed::map_removed;
+use crate::s3d::placed::{map_removed, map_voters};
+use crate::s3d::raft::Voters;
 
 /// What this node's own row says of its id. The others let it in by that id and by no other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,14 +36,40 @@ struct Listed {
     at: BTreeMap<IpAddr, Id>,
     /// The nodes whose row names no id: nobody can link to them.
     without: Vec<u64>,
+    /// The removed ones that are still in, until the voters were changed.
+    leaving: Vec<u64>,
     own: OwnRow,
 }
 
-fn listed(rows: &ControlSnapshot, map: Option<&ClusterMap>, me: i64, my_id: &Id) -> Listed {
+/// Whether the change of the voters needs `node`, which the map removed. Raft changes them only with a majority of the old ones too, and
+/// it speaks over the same links: where the ones that stay are no such majority, a server that was cut off at once would leave a group
+/// that never decides anything again. A dead one is no loss here, it has no word to give.
+fn has_to_agree(node: u64, now: &Voters, stay: &BTreeSet<u64>) -> bool {
+    match now {
+        Voters::Are(sets) => sets
+            .iter()
+            .any(|set| set.contains(&node) && set.intersection(stay).count() * 2 <= set.len()),
+        // nobody stays in on a guess: once the core has said who votes, this is asked again
+        Voters::NotRead => false,
+    }
+}
+
+fn listed(
+    rows: &ControlSnapshot,
+    map: Option<&ClusterMap>,
+    voters: &Voters,
+    me: i64,
+    my_id: &Id,
+) -> Listed {
+    let stay: BTreeSet<u64> = map
+        .and_then(map_voters)
+        .map(|voters| voters.into_keys().collect())
+        .unwrap_or_default();
     let mut listed = Listed {
         servers: Vec::new(),
         at: BTreeMap::new(),
         without: Vec::new(),
+        leaving: Vec::new(),
         own: OwnRow::NoRow,
     };
     let rows: [&[Node]; 2] = [&rows.nodes, &rows.cluster_nodes];
@@ -51,7 +79,10 @@ fn listed(rows: &ControlSnapshot, map: Option<&ClusterMap>, me: i64, my_id: &Id)
             continue;
         };
         if map.is_some_and(|map| map_removed(map, node)) {
-            continue;
+            if !has_to_agree(node, voters, &stay) {
+                continue;
+            }
+            listed.leaving.push(node);
         }
         let id = Id::parse(&row.mesh_id);
         match id {
@@ -92,12 +123,13 @@ pub struct Roster {
     list: Given,
     own: Option<OwnRow>,
     without: Vec<u64>,
+    leaving: Vec<u64>,
 }
 
 impl Roster {
     /// Gives `net` the servers that hold now. Before the rows were read, from the control plane or this node's copy of it, there is no
     /// list to give; from the first one on every reading counts, also one that names nobody.
-    pub fn refresh(&mut self, control: &Control, net: &Net) {
+    pub fn refresh(&mut self, control: &Control, voters: &Voters, net: &Net) {
         let state = control.get();
         let map = control.map().and_then(|map| map.current());
         let map = map.as_ref().map(|current| &current.map);
@@ -109,7 +141,7 @@ impl Roster {
             return;
         }
         self.list = Given::Yes;
-        let now = listed(&state.snap, map, control.node_id, net.me().id());
+        let now = listed(&state.snap, map, voters, control.node_id, net.me().id());
         net.nodes().set(now.servers, now.at);
         if self.own != Some(now.own) {
             match now.own {
@@ -128,6 +160,12 @@ impl Roster {
                 ),
             }
             self.own = Some(now.own);
+        }
+        if self.leaving != now.leaving {
+            if !now.leaving.is_empty() {
+                log::warn!(target: "azlin::cluster", "servers {:?} were removed and are let in until the Raft voters are changed: the others are no majority without them", now.leaving);
+            }
+            self.leaving = now.leaving;
         }
         if self.without != now.without {
             if !now.without.is_empty() {

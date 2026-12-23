@@ -3784,17 +3784,8 @@ pub fn blocks_speak(
 /// names none, as the nodes form the group) and every server it lists but a removed one: each applies the group's entries, and each takes a request for any bucket of
 /// the cluster, so each must read a move's entries and honour its freeze's knob.
 pub fn map_group(map: &azlin_proto::placement::map::ClusterMap) -> Vec<i64> {
-    use azlin_proto::placement::map::ServerState;
     let mut out: Vec<i64> = map.meta_voters.iter().map(|v| i64::from(*v)).collect();
-    out.extend(
-        map.servers
-            .iter()
-            .filter(|s| match s.state {
-                ServerState::Member => true,
-                ServerState::Removed => false,
-            })
-            .map(|s| i64::from(s.id)),
-    );
+    out.extend(map.members().map(|s| i64::from(s.id)));
     out.sort_unstable();
     out.dedup();
     out

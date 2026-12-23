@@ -1164,8 +1164,8 @@ pub async fn seal_keys(ctl: &Ctl, row: &MapRow) -> Vec<String> {
         Ok(m) => m,
         Err(e) => return vec![format!("epoch {}: no block key sealed: {e}", row.epoch)],
     };
-    let ids: Vec<i64> = map.servers.iter().map(|s| i64::from(s.id)).collect();
-    let k = match ctl.seal_cluster_keys(&ids).await {
+    let (all, members) = key_servers(&map);
+    let k = match ctl.seal_cluster_keys(&all, &members).await {
         Ok(k) => k,
         Err(e) => {
             return vec![format!(
@@ -1185,8 +1185,8 @@ pub async fn seal_keys_first(ctl: &Ctl, row: &MapRow) -> anyhow::Result<Vec<Stri
     let map = row
         .parse()
         .map_err(|e| out::err(out::REFUSED, format!("epoch {}: {e}", row.epoch)))?;
-    let ids: Vec<i64> = map.servers.iter().map(|s| i64::from(s.id)).collect();
-    let k = ctl.seal_cluster_keys(&ids).await.map_err(|e| {
+    let (all, members) = key_servers(&map);
+    let k = ctl.seal_cluster_keys(&all, &members).await.map_err(|e| {
         out::err(
             out::FAILED,
             format!(
@@ -1196,6 +1196,16 @@ pub async fn seal_keys_first(ctl: &Ctl, row: &MapRow) -> anyhow::Result<Vec<Stri
         )
     })?;
     Ok(seal_warnings(&k))
+}
+
+/// The servers whose blocks belong to the cluster, and the ones that get their keys: a removed server gets none, while its block stays
+/// one of the cluster's, with its buckets.
+fn key_servers(map: &ClusterMap) -> (Vec<i64>, Vec<i64>) {
+    let ids = |s: &Server| i64::from(s.id);
+    (
+        map.servers.iter().map(ids).collect(),
+        map.members().map(ids).collect(),
+    )
 }
 
 /// What a seal of the cluster's keys could not do, as warnings.
@@ -1315,7 +1325,7 @@ pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<
 
 /// [`unsettled`], and whether any server of `published` was heard at all.
 pub async fn settling(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Settling> {
-    let servers: Vec<i64> = published.servers.iter().map(|s| i64::from(s.id)).collect();
+    let servers: Vec<i64> = published.members().map(|s| i64::from(s.id)).collect();
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     let of_map: Vec<&BTreeMap<String, String>> = rows
         .iter()
