@@ -68,3 +68,27 @@ fn a_tag_names_the_network_of_a_serving_machine_and_a_text_that_is_no_tag_names_
     assert!(tag.parse::<UserData>().is_ok(), "a tag of the longest name fits the user data of iroh");
     assert!(box_tag(&"a".repeat(crate::mesh::net::names::MAX_LEN), "a1b2c3").parse::<UserData>().is_ok());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_that_is_named_is_a_way_to_every_machine_and_without_one_there_is_none() {
+    use n0_future::StreamExt;
+    let other = Identity::generate().unwrap().secret.public();
+    let ways = |relay: Option<&'static str>| async move {
+        let bound = bind(&Identity::generate().unwrap(), relay, Lan::Off).await.unwrap();
+        let mut found = bound.endpoint.address_lookup().unwrap().resolve(other);
+        let mut relays = Vec::new();
+        while let Some(item) = found.next().await {
+            if let Ok(Ok(item)) = item {
+                assert_eq!(item.endpoint_id(), other);
+                relays.extend(item.endpoint_info().to_endpoint_addr().relay_urls().map(ToString::to_string));
+            }
+        }
+        drop(found);
+        bound.endpoint.close().await;
+        relays
+    };
+    assert_eq!(ways(Some("http://127.0.0.1:9/")).await, ["http://127.0.0.1:9/"]);
+    assert!(ways(None).await.is_empty());
+    let why = bind(&Identity::generate().unwrap(), Some("https://["), Lan::Off).await.err().expect("no address");
+    assert!(why.contains("of ci.toml is not an address"), "{why}");
+}
