@@ -18,7 +18,7 @@ fn lines(text: &str) -> Vec<String> {
 
 /// The names in the artifact.
 fn names(work: &Path, text: &str) -> Vec<String> {
-    let mut names: Vec<String> = choose(work, &lines(text), Hidden::LeftOut).unwrap().files.into_iter().map(|(_, name)| name).collect();
+    let mut names: Vec<String> = choose(work, &lines(text), Hidden::LeftOut, Seen::Here).unwrap().files.into_iter().map(|(_, name)| name).collect();
     names.sort_unstable();
     names
 }
@@ -66,7 +66,7 @@ fn each_line_takes_what_it_takes_on_github_and_the_names_begin_where_they_begin_
 #[test]
 fn a_name_with_a_dot_stays_out_unless_the_step_asks_for_it() {
     let work = job("hidden", &["out/a", "out/.env", "out/.cache/b", ".next/cache/c"]);
-    let of = |text: &str, hidden: Hidden| choose(&work, &lines(text), hidden).unwrap();
+    let of = |text: &str, hidden: Hidden| choose(&work, &lines(text), hidden, Seen::Here).unwrap();
     let closed = of("out", Hidden::LeftOut);
     assert_eq!((closed.files.len(), closed.files[0].1.as_str(), closed.hidden), (1, "a", 2));
     assert_eq!((of("out", Hidden::Taken).files.len(), of("out", Hidden::Taken).hidden), (3, 0));
@@ -79,27 +79,86 @@ fn a_name_with_a_dot_stays_out_unless_the_step_asks_for_it() {
 fn a_line_that_leaves_the_folder_of_the_job_or_asks_for_what_is_azcis_is_refused() {
     let work = job("refused", &["a"]);
     for line in ["../a", "/etc/passwd", "~/.ssh", "a/../../b", "!../a"] {
-        assert_eq!(choose(&work, &lines(line), Hidden::Taken), Err(Refused::NotBelow(line.to_string())));
+        assert_eq!(choose(&work, &lines(line), Hidden::Taken, Seen::Here), Err(Refused::NotBelow(line.to_string())));
     }
-    assert_eq!(choose(&work, &lines(".azci-job/home"), Hidden::Taken), Err(Refused::OfAzci(".azci-job/home".to_string())));
+    assert_eq!(choose(&work, &lines(".azci-job/home"), Hidden::Taken, Seen::Here), Err(Refused::OfAzci(".azci-job/home".to_string())));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_link_is_the_file_of_the_job_that_it_names_and_never_one_outside() {
     use std::os::unix::fs::symlink;
-    let (work, outside) = (job("links", &["real.txt", "out/a.txt", "deep/er/b.txt"]), job("links-outside", &["secret.txt"]));
+    let (work, outside) = (job("links", &["real.txt", "out/a.txt"]), job("links-outside", &["secret.txt"]));
     symlink("../real.txt", work.join("out/link.txt")).unwrap();
     assert_eq!(names(&work, "out"), ["a.txt", "link.txt"]);
-    // a link to a folder of the job on the way of a pattern: not looked at, and counted
-    symlink("er", work.join("deep/again")).unwrap();
-    let chosen = choose(&work, &lines("deep/**/b.txt"), Hidden::LeftOut).map(|chosen| (chosen.files.len(), chosen.links));
-    assert_eq!(chosen, Ok((1, 1)));
     symlink(outside.canonicalize().unwrap().join("secret.txt"), work.join("out/leak")).unwrap();
     symlink(outside.canonicalize().unwrap(), work.join("leakdir")).unwrap();
     for line in ["out", "out/*", "out/leak", "leakdir", "leakdir/*", "leakdir/secret.txt"] {
-        assert!(matches!(choose(&work, &lines(line), Hidden::LeftOut), Err(Refused::Link { line: of, .. }) if of == line), "{line}");
+        assert!(matches!(choose(&work, &lines(line), Hidden::LeftOut, Seen::Here), Err(Refused::Link { line: of, .. }) if of == line), "{line}");
     }
     // the same link, and a line that leaves it out
     assert_eq!(names(&work, "out\n!out/leak"), ["a.txt", "link.txt"]);
+    // what azci keeps in the folder of the job is not in it on GitHub
+    fs::create_dir_all(work.join(".azci-job/home")).unwrap();
+    symlink("../.azci-job/home", work.join("out/home")).unwrap();
+    assert!(matches!(choose(&work, &lines("out/home"), Hidden::LeftOut, Seen::Here), Err(Refused::Link { .. })));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_of_the_job_is_that_folder_as_on_github() {
+    use std::os::unix::fs::symlink;
+    let work = job("folder-links", &["lib/x.js", "lib/deep/y.js", "out/a.js"]);
+    symlink("../lib", work.join("out/lib")).unwrap();
+    let all = ["a.js", "lib/deep/y.js", "lib/x.js"];
+    // on the way of a pattern, taken by one, taken with its folder
+    for line in ["out/**/*.js", "out/*", "out"] {
+        assert_eq!(names(&work, line), all, "{line}");
+    }
+    assert_eq!(names(&work, "out/lib"), ["deep/y.js", "x.js"]);
+    assert_eq!(names(&work, "out/lib/deep/*.js"), ["y.js"]);
+    assert_eq!(names(&work, "out\n!out/lib/deep"), ["a.js", "lib/x.js"]);
+    // the real place of a file has no link on its way
+    for (place, _) in choose(&work, &lines("out"), Hidden::LeftOut, Seen::Here).unwrap().files {
+        assert!(!place.starts_with(work.join("out/lib")), "{place:?}");
+    }
+    // a link that the shell made with the full path, on this machine and in a guest
+    symlink(work.canonicalize().unwrap().join("lib/deep"), work.join("out/full")).unwrap();
+    assert_eq!(names(&work, "out/full/*.js"), ["y.js"]);
+    fs::remove_file(work.join("out/full")).unwrap();
+    symlink("/work/lib/deep", work.join("out/full")).unwrap();
+    let guest = || Seen::At(PathBuf::from("/work"));
+    assert_eq!(choose(&work, &lines("out/full/*.js"), Hidden::LeftOut, guest()).unwrap().files.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_a_circle_end_and_what_a_link_leaves_behind_is_told() {
+    use std::os::unix::fs::symlink;
+    // two packages of a workspace that name each other
+    let work = job("circle", &["a/a.js", "b/b.js"]);
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        fs::create_dir_all(work.join(from).join("modules")).unwrap();
+        symlink(format!("../../{to}"), work.join(from).join("modules").join(to)).unwrap();
+    }
+    assert_eq!(names(&work, "a/**/*.js"), ["a.js", "modules/b/b.js"]);
+    symlink("itself", work.join("a/itself")).unwrap();
+    assert!(matches!(choose(&work, &lines("a/**/*.js"), Hidden::LeftOut, Seen::Here), Err(Refused::Unreadable(why)) if why.contains("back to itself")));
+    fs::remove_file(work.join("a/itself")).unwrap();
+    // a link to nothing stays out as on GitHub; one to a folder outside is told, one to a file outside only when a line takes it
+    let outside = job("circle-outside", &["x.js", "folder/y.js"]);
+    symlink("gone", work.join("a/broken")).unwrap();
+    symlink(outside.canonicalize().unwrap().join("folder"), work.join("a/away")).unwrap();
+    symlink(outside.canonicalize().unwrap().join("x.js"), work.join("a/python")).unwrap();
+    let chosen = choose(&work, &lines("a/**/*.js"), Hidden::LeftOut, Seen::Here).unwrap();
+    assert_eq!((chosen.files.len(), chosen.broken, chosen.outside), (2, 0, vec![work.join("a/away")]));
+    assert_eq!(choose(&work, &lines("a/bro*"), Hidden::LeftOut, Seen::Here).map(|chosen| (chosen.files.len(), chosen.broken)), Ok((0, 1)));
+    // in a guest a full path is one of the guest: a program of the system is no file of the job, and what stands in /tmp is not seen from here
+    let inside = job("circle-guest", &["venv/a.js"]);
+    symlink("/usr/bin/python3", inside.join("venv/python")).unwrap();
+    let guest = |line: &str| choose(&inside, &lines(line), Hidden::LeftOut, Seen::At(PathBuf::from("/work")));
+    assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len())), Ok((1, 0)));
+    assert!(matches!(guest("venv"), Err(Refused::Link { .. })));
+    symlink("/tmp/build", inside.join("venv/build")).unwrap();
+    assert_eq!(guest("**/*.js").map(|chosen| (chosen.files.len(), chosen.outside.len())), Ok((1, 1)));
 }

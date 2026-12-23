@@ -2,15 +2,32 @@
 //! `*`, `?` and `[a-z]` in every part, `**` for any number of folders, a folder with all that is in it, `!` for what stays out, and the last line that
 //! fits a file decides. The names begin at the last folder that all lines share, up to their first pattern.
 //!
-//! One thing is stricter here: a link that leads out of the folder of the job is refused, because it names any file of this machine.
+//! A link is the file or the folder that it names, for the steps of the job: in a guest `/work` is the folder of the job. One thing is stricter
+//! here: a link that leads out of that folder is not followed, because it can name any file of this machine.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
 };
 
 use crate::step_place;
+
+/// The most links that lead on to the next one; Linux takes as many.
+const MOST_HOPS: usize = 40;
+/// The most names that are looked at: folders that link to each other have more ways through them than anybody waits for.
+const MOST_NAMES: usize = 2_000_000;
+/// Folders of a system: in a guest and in a box they hold programs, and nothing that a step made.
+static SYSTEM: [&str; 11] = ["/bin", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/sbin", "/sys", "/usr", "/var/lib"];
+
+/// How the steps of a job see its folder: a link that one of them made can begin with that name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// At its place on this machine.
+    Here,
+    /// Under this name, beside files that are not the ones of this machine.
+    At(PathBuf),
+}
 
 /// What becomes of names that begin with a dot (`include-hidden-files`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,14 +36,35 @@ pub enum Hidden {
     Taken,
 }
 
-/// The files of an artifact: each with its place and its name there.
+/// The files of an artifact: each with its real place, which has no link on its way, and its name there.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Chosen {
     pub files: Vec<(PathBuf, String)>,
     /// Names with a dot that a line fits, and that stay out as on GitHub.
     pub hidden: usize,
-    /// Links to folders of the job. GitHub goes into them; here nobody does.
-    pub links: usize,
+    /// Links that a line fits and that name nothing: they stay out as on GitHub.
+    pub broken: usize,
+    /// Links to a folder out of the job's folder, where a line could take something. GitHub goes into them; here nobody does.
+    pub outside: Vec<PathBuf>,
+}
+
+/// Where a path leads, with every link on its way followed as a step of the job would.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Leads {
+    /// To this place in the folder of the job. It has no link in it.
+    To(Vec<String>),
+    /// To nothing.
+    Nowhere,
+    /// Out of the folder of the job, or to what azci keeps there.
+    Out(Outside),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outside {
+    /// To a folder, or to a place that is not one of this machine: nobody looks at it.
+    Folder,
+    /// To a file, or to a program of the system.
+    Other,
 }
 
 /// Why nothing is taken.
@@ -43,7 +81,7 @@ impl Refused {
         match self {
             Refused::NotBelow(line) => format!("the path {line:?} is not a path below the job's folder"),
             Refused::OfAzci(line) => format!("the path {line:?} is in the folder that azci uses for the home and the temporary files of the job: it is outside of the workspace on GitHub"),
-            Refused::Link { line, link } => format!("the path {line:?} goes through the link {}, which leads out of the job's folder or to a folder: only files and folders of the job are copied, so name the file itself", link.display()),
+            Refused::Link { line, link } => format!("the path {line:?} goes through the link {}, which leads out of the job's folder: only files of the job are copied, so let a step copy them into it", link.display()),
             Refused::Unreadable(why) => why.clone(),
         }
     }
@@ -225,10 +263,12 @@ impl Pattern {
 /// The lines of `path`.
 struct Search<'a> {
     work: &'a Path,
-    /// The real place of `work`.
-    inside: PathBuf,
+    seen: Seen,
+    /// The names of `work` for a step.
+    roots: Vec<PathBuf>,
     patterns: Vec<Pattern>,
     hidden: Hidden,
+    names: usize,
     chosen: Chosen,
 }
 
@@ -248,24 +288,115 @@ impl Search<'_> {
         (taken, below)
     }
 
-    fn walk(&mut self, path: &mut Vec<String>) -> Result<(), Refused> {
-        let place = if path.is_empty() { self.work.to_path_buf() } else { self.work.join(path.join("/")) };
-        let unreadable = |why: io::Error| Refused::Unreadable(crate::fsio::io_error(&place, &why));
-        let meta = match fs::symlink_metadata(&place) {
-            Ok(meta) => meta,
-            // a line that names a file which nobody made
-            Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(why) => return Err(unreadable(why)),
+    fn at(&self, path: &[String]) -> PathBuf {
+        path.iter().fold(self.work.to_path_buf(), |at, name| at.join(name))
+    }
+
+    /// What stands at the end of a path that leads out. `target`: the full path that a link on its way names; `None` when it climbs out.
+    fn outside(&self, path: &[String], target: Option<&Path>) -> Outside {
+        let folder = match &self.seen {
+            Seen::Here => self.at(path).is_dir(),
+            Seen::At(_) => !target.is_some_and(|target| SYSTEM.iter().any(|folder| target.starts_with(folder))),
         };
+        if folder { Outside::Folder } else { Outside::Other }
+    }
+
+    /// Follows the path from the folder of the job.
+    fn leads(&self, path: &[String]) -> Result<Leads, Refused> {
+        let mut ahead: VecDeque<String> = path.iter().cloned().collect();
+        let mut done: Vec<String> = Vec::new();
+        let mut hops = 0;
+        while let Some(name) = ahead.pop_front() {
+            if name == ".." {
+                if done.pop().is_none() {
+                    return Ok(Leads::Out(self.outside(path, None)));
+                }
+                continue;
+            }
+            done.push(name);
+            let place = self.at(&done);
+            let failed = |why: io::Error| Refused::Unreadable(crate::fsio::io_error(&place, &why));
+            match fs::symlink_metadata(&place) {
+                Ok(meta) if meta.file_type().is_symlink() => {}
+                Ok(_) => continue,
+                Err(why) if matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(Leads::Nowhere),
+                Err(why) => return Err(failed(why)),
+            }
+            hops += 1;
+            if hops > MOST_HOPS {
+                return Err(Refused::Unreadable(format!("{}: a link that leads back to itself", self.at(path).display())));
+            }
+            let target = fs::read_link(&place).map_err(failed)?;
+            done.pop();
+            let rest = if target.is_absolute() {
+                let Some(rest) = self.roots.iter().find_map(|root| target.strip_prefix(root).ok()) else {
+                    return Ok(Leads::Out(self.outside(path, Some(&target))));
+                };
+                done.clear();
+                rest
+            } else {
+                &target
+            };
+            let Some(rest) = rest.to_str() else {
+                return Err(Refused::Unreadable(format!("{}: a link to a name that is no UTF-8", place.display())));
+            };
+            for part in parts_of(rest).into_iter().rev() {
+                ahead.push_front(part);
+            }
+        }
+        if done.iter().any(|name| step_place::is_ours(name)) {
+            return Ok(Leads::Out(Outside::Folder));
+        }
+        Ok(Leads::To(done))
+    }
+
+    /// Looks at `path`, which is at the real place `real`. `above`: the real places of the folders that it is in, so that a link to one of them ends
+    /// the way, as on GitHub.
+    fn walk(&mut self, path: &mut Vec<String>, mut real: Vec<String>, above: &mut Vec<Vec<String>>) -> Result<(), Refused> {
         let (taken, below) = self.of(path);
         if taken.is_none() && !below {
             return Ok(());
         }
+        self.names += 1;
+        if self.names > MOST_NAMES {
+            return Err(Refused::Unreadable(format!("the lines of `path` lead through more than {MOST_NAMES} names")));
+        }
+        let mut place = self.at(&real);
+        let look = |place: &Path| match fs::symlink_metadata(place) {
+            Ok(meta) => Ok(Some(meta)),
+            // a line that names a file which nobody made
+            Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(why) => Err(Refused::Unreadable(crate::fsio::io_error(place, &why))),
+        };
+        let Some(mut meta) = look(&place)? else { return Ok(()) };
         if path.last().is_some_and(|name| name.starts_with('.')) && self.hidden == Hidden::LeftOut {
             self.chosen.hidden += usize::from(taken.is_some());
             return Ok(());
         }
+        if meta.file_type().is_symlink() {
+            match (self.leads(&real)?, taken) {
+                (Leads::To(there), _) => {
+                    (real, place) = (there.clone(), self.at(&there));
+                    let Some(there) = look(&place)? else { return Ok(()) };
+                    meta = there;
+                }
+                (Leads::Nowhere, _) => {
+                    self.chosen.broken += usize::from(taken.is_some());
+                    return Ok(());
+                }
+                (Leads::Out(_), Some(at)) => return Err(Refused::Link { line: self.patterns[at].line.clone(), link: self.at(path) }),
+                (Leads::Out(Outside::Folder), None) => {
+                    self.chosen.outside.push(self.at(path));
+                    return Ok(());
+                }
+                (Leads::Out(Outside::Other), None) => return Ok(()),
+            }
+        }
         if meta.is_dir() {
+            if above.contains(&real) {
+                return Ok(());
+            }
+            let unreadable = |why: io::Error| Refused::Unreadable(crate::fsio::io_error(&place, &why));
             let mut names = Vec::new();
             for entry in fs::read_dir(&place).map_err(unreadable)? {
                 let name = entry.map_err(unreadable)?.file_name();
@@ -275,26 +406,15 @@ impl Search<'_> {
                 }
             }
             names.sort_unstable();
+            above.push(real);
             for name in names {
+                let inner = above.last().into_iter().flatten().chain([&name]).cloned().collect();
                 path.push(name);
-                self.walk(path)?;
+                self.walk(path, inner, above)?;
                 path.pop();
             }
+            above.pop();
             return Ok(());
-        }
-        if meta.file_type().is_symlink() {
-            let real = place.canonicalize();
-            let within = real.as_ref().is_ok_and(|real| real.starts_with(&self.inside));
-            let folder = real.as_ref().is_ok_and(|real| real.is_dir());
-            match taken {
-                // on the way to something: GitHub looks into the folder
-                None => {
-                    self.chosen.links += usize::from(folder);
-                    return Ok(());
-                }
-                Some(_) if within && !folder => {}
-                Some(at) => return Err(Refused::Link { line: self.patterns[at].line.clone(), link: place }),
-            }
         }
         if taken.is_some() {
             self.chosen.files.push((place, path.join("/")));
@@ -304,31 +424,31 @@ impl Search<'_> {
 }
 
 /// The files that these lines take out of the folder `work`.
-pub fn choose(work: &Path, lines: &[String], hidden: Hidden) -> Result<Chosen, Refused> {
+pub fn choose(work: &Path, lines: &[String], hidden: Hidden, seen: Seen) -> Result<Chosen, Refused> {
     let lines = lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty() && !line.starts_with('#'));
     let patterns = lines.map(Pattern::read).collect::<Result<Vec<_>, _>>()?;
-    let mut starts: Vec<(Vec<String>, &str)> = patterns.iter().filter(|pattern| pattern.kind == Kind::Takes).map(|pattern| (pattern.start(), pattern.line.as_str())).collect();
-    for (start, line) in &starts {
-        // the last part is looked at by the walk: a link to a file of the job is that file
-        let before = start.split_last().map_or(&[][..], |(_, before)| before);
-        if let Some(link) = step_place::link_on_the_way(work, &before.join("/")) {
-            return Err(Refused::Link { line: line.to_string(), link });
-        }
-    }
+    let mut starts: BTreeSet<Vec<String>> = patterns.iter().filter(|pattern| pattern.kind == Kind::Takes).map(Pattern::start).collect();
     // a place inside another one is searched with that one
-    let all: BTreeSet<Vec<String>> = starts.iter().map(|(start, _)| start.clone()).collect();
-    starts.retain(|(start, _)| !(0..start.len()).any(|most| all.contains(&start[..most])));
-    let starts: BTreeSet<Vec<String>> = starts.into_iter().map(|(start, _)| start).collect();
-    let inside = work.canonicalize().map_err(|why| Refused::Unreadable(crate::fsio::io_error(work, &why)))?;
-    let mut search = Search { work, inside, patterns, hidden, chosen: Chosen::default() };
-    // a pattern behind a link to a folder: the search would begin outside
+    let all = starts.clone();
+    starts.retain(|start| !(0..start.len()).any(|most| all.contains(&start[..most])));
+    let roots = match &seen {
+        Seen::At(name) => vec![name.clone()],
+        Seen::Here => vec![work.to_path_buf(), work.canonicalize().map_err(|why| Refused::Unreadable(crate::fsio::io_error(work, &why)))?],
+    };
+    let mut search = Search { work, seen, roots, patterns, hidden, names: 0, chosen: Chosen::default() };
     for start in &starts {
-        let place = work.join(start.join("/"));
-        let link = !start.is_empty() && fs::symlink_metadata(&place).is_ok_and(|meta| meta.file_type().is_symlink()) && place.is_dir();
-        if let Some(pattern) = search.patterns.iter().find(|pattern| link && pattern.kind == Kind::Takes && pattern.start() == *start) {
-            return Err(Refused::Link { line: pattern.line.clone(), link: place });
-        }
-        search.walk(&mut start.clone())?;
+        // the last part is looked at by the walk
+        let (before, last) = start.split_last().map_or((&[][..], None), |(last, before)| (before, Some(last.clone())));
+        let real: Vec<String> = match search.leads(before)? {
+            Leads::To(there) => there.into_iter().chain(last).collect(),
+            Leads::Nowhere => continue,
+            Leads::Out(_) => {
+                let line = search.patterns.iter().find(|pattern| pattern.kind == Kind::Takes && pattern.start() == *start).map(|pattern| pattern.line.clone()).unwrap_or_default();
+                let link = step_place::link_on_the_way(work, &before.join("/")).unwrap_or_else(|| search.at(before));
+                return Err(Refused::Link { line, link });
+            }
+        };
+        search.walk(&mut start.clone(), real, &mut Vec::new())?;
     }
     let mut chosen = search.chosen;
     let mut shared: Vec<String> = starts.iter().cloned().reduce(|a, b| a.iter().zip(&b).take_while(|(a, b)| a == b).map(|(a, _)| a.clone()).collect()).unwrap_or_default();

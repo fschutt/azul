@@ -910,6 +910,15 @@ impl Final {
         }
     }
 
+    /// What the job left out, agreed or not. `without`: what it passed without.
+    pub fn left_with<'a>(&'a self, without: &'a [Left]) -> &'a [Left] {
+        match self {
+            Final::Partly(left) => left,
+            Final::Passed => without,
+            Final::Failed(_) | Final::TimedOut(_) | Final::Cancelled | Final::Lost(_) | Final::Skipped(_) | Final::LeftOut(..) | Final::Blocked(_) | Final::Unchanged(_) => &[],
+        }
+    }
+
     /// Whether a job that needs it starts.
     pub fn starts_the_next(&self) -> bool {
         match self {

@@ -360,6 +360,50 @@ fn a_job_that_needs_a_failed_job_is_left_out_unless_it_always_runs() {
     assert_eq!(log.borrow().started, ["build", "cleanup"]);
 }
 
+/// A job that left out its step `actions/deploy-pages`, among jobs that pass.
+struct Deploys(Fake);
+struct LeavesPages(Box<dyn Running>, Vec<Left>);
+
+impl Running for LeavesPages {
+    fn poll(&mut self) -> Option<Done> {
+        let mut done = self.0.poll()?;
+        done.judge_again(|left| left.append(&mut self.1));
+        Some(done)
+    }
+}
+
+impl Launcher for Deploys {
+    fn start(&mut self, entry: &Entry, needed: &[String]) -> Result<Box<dyn Running>, String> {
+        let started = self.0.start(entry, needed)?;
+        let agreed = match entry.id.as_str() {
+            "deploy" => Agreed::No,
+            "agreed" => Agreed::InAzciJson,
+            _ => return Ok(started),
+        };
+        Ok(Box::new(LeavesPages(started, vec![Left { number: Some(1), step: "Deploy".to_string(), cause: Cause::DeploysPages, what: "actions/deploy-pages".to_string(), agreed }])))
+    }
+}
+
+#[test]
+fn a_job_behind_the_deploy_of_the_pages_does_not_look_at_the_old_ones() {
+    let mut gate = entry("gate", &["build", "deploy"]);
+    gate.always = true;
+    let entries = vec![entry("build", &[]), entry("deploy", &["build"]), entry("smoke", &["deploy"]), entry("after", &["smoke"]), gate, entry("agreed", &["build"]), entry("look", &["agreed"])];
+    let log = Rc::new(RefCell::new(Log::default()));
+    let mut fake = Deploys(Fake { name: "here", log: log.clone(), ticks: 1, fail: Vec::new() });
+    let mut nodes = [Node { name: "here".to_string(), slots: 4, launcher: &mut fake }];
+    let mut done = drive(&entries, &mut nodes, &|_, _| 0, &Memo::default(), true, &mut || {});
+    let waits = |of: &str| Final::LeftOut(Cause::NeedsLeftOut, format!("it needs {of}, and azci deploys the pages after all jobs"));
+    assert_eq!(log.borrow().started, ["build", "deploy", "agreed"]);
+    assert_eq!((&done[2].end, &done[4].end, &done[6].end), (&waits("deploy"), &waits("deploy"), &waits("agreed")));
+    assert_eq!(done[3].end, Final::LeftOut(Cause::NeedsLeftOut, "it needs smoke, which was left out".to_string()));
+    // the pages go out after all: the job that deploys them passed, and the run is still no pass
+    done[1].judge_again(|left| left.clear());
+    assert_eq!(done[1].end, Final::Passed);
+    let verdict = end::judge(entries.iter().zip(&done).flat_map(|(entry, done)| done.end.parts(&entry.id, &done.without)));
+    assert_eq!(verdict.exit_code(), end::LEFT_OUT_EXIT);
+}
+
 #[test]
 fn a_job_that_does_not_start_could_not_run_and_says_why() {
     let entries = vec![entry("nostart", &[]), entry("after", &["nostart"])];
