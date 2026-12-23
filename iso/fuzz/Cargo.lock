@@ -292,6 +292,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
+ "azlin-mesh",
  "azlin-proto",
  "base64 0.22.1",
  "blake3",
@@ -415,6 +416,16 @@ dependencies = [
  "s3s",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "azlin-mesh"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use azlin_proto::node_toml::MetaToml;
-use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server, ServerState};
 use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::placement::{pg_of, Placer};
 use azlin_proto::raft::{ChunkRef, ObjectMeta, PartMeta, QuotaCheck, RaftRequest};
@@ -28,6 +28,7 @@ fn map(servers: u32) -> ClusterMap {
             dc: 1,
             name: format!("s{s}"),
             sign_pubkey: String::new(),
+            state: Default::default(),
             cluster_addr: format!("10.0.0.{s}:9001"),
             public_url: String::new(),
         });
@@ -341,15 +342,14 @@ fn a_server_the_block_rows_do_not_know_is_dialed_at_its_map_address() {
 }
 
 #[test]
-fn the_cluster_tls_trusts_each_map_server_with_its_own_key_at_its_address() {
+fn each_map_server_is_trusted_with_its_own_keys() {
     let mut m = map(2);
     let k = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
     m.servers[0].sign_pubkey = azlin_proto::b64(k.verifying_key().as_bytes());
     m.servers[1].sign_pubkey = "not a key".into();
-    let pins = map_pins(&m);
     assert_eq!(
-        pins,
-        vec![(1, "10.0.0.1:9001".to_string(), k.verifying_key().to_bytes())],
+        map_keys(&m),
+        vec![(1, k.verifying_key().to_bytes())],
         "a server without a usable key is not trusted"
     );
 }
@@ -433,12 +433,11 @@ fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_serv
     );
 }
 
-/// A server the operator retired (every disk `Out`, as `server remove` and `server add --replace`
-/// leave the lost server) is no longer trusted at its map address, so a lost server that comes
-/// back cannot dial its peers. A server whose disks are not confirmed yet (none in the map) still
-/// is.
+/// A server the operator removed (`server remove`, `server add --replace`) is no server of the map any
+/// more, so a lost server that comes back cannot dial its peers. One whose disks are not confirmed yet
+/// (none in the map) is, and so is one whose disks are all out (its only one is being replaced).
 #[test]
-fn a_retired_map_server_is_not_trusted_any_more() {
+fn a_removed_map_server_is_not_trusted_any_more() {
     let mut m = map(2);
     let key = |n: u8| {
         let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
@@ -457,19 +456,41 @@ fn a_retired_map_server_is_not_trusted_any_more() {
         dc: 1,
         name: "s3".into(),
         sign_pubkey: k3,
+        state: Default::default(),
         cluster_addr: "10.0.0.3:9001".into(),
         public_url: String::new(),
     });
-    for d in m.disks.iter_mut().filter(|d| d.server == 2) {
+    for d in m.disks.iter_mut().filter(|d| d.server != 3) {
         d.state = DiskState::Out;
     }
-    let ids: Vec<u64> = map_pins(&m).iter().map(|p| p.0).collect();
-    assert_eq!(ids, vec![1, 3], "server 2 is retired");
-    assert!(map_pins(&m).iter().any(|p| p.2 == b1));
-    assert!(
-        map_pins(&m).iter().any(|p| p.2 == b3),
-        "no disks yet: still trusted"
+    m.servers[1].state = ServerState::Removed;
+    assert_eq!(map_keys(&m), vec![(1, b1), (3, b3)]);
+    let removed: Vec<u64> = (0..5).filter(|node| map_removed(&m, *node)).collect();
+    assert_eq!(
+        removed,
+        vec![2],
+        "and one that the map does not list was not removed"
     );
+    m.meta_voters.clear();
+    let voters: Vec<u64> = map_voters(&m).unwrap().keys().copied().collect();
+    assert_eq!(voters, vec![1, 3], "nobody waits for its vote");
+    let judged = judge_servers(&m, 1, &[(3, true)], &BTreeMap::new(), &BTreeMap::new(), T0);
+    assert!(
+        judged.iter().all(|(who, _)| *who != Subject::Server(2)),
+        "nor calls it down for ever: {judged:?}"
+    );
+}
+
+/// A server without a log has nothing to hold against the old log of a removed one, whatever its disks say of an earlier group.
+#[test]
+fn a_node_that_knows_no_voters_gives_a_removed_server_no_vote() {
+    let mut m = map(3);
+    m.servers[0].state = ServerState::Removed;
+    assert!(!may_vote_for(Some(&m), false, 1), "it was removed");
+    assert!(may_vote_for(Some(&m), true, 1), "its log decides");
+    assert!(may_vote_for(Some(&m), false, 2), "a member");
+    assert!(may_vote_for(Some(&m), false, 9), "the rows speak for it");
+    assert!(may_vote_for(None, false, 1), "a block store has no map");
 }
 
 /// The map gives a server disks after its placed storage opened (the free bays filled, a
@@ -1251,10 +1272,18 @@ fn testround29_a_datacenter_is_counted_down_before_its_writes_go_around_it() {
         "planned work is no outage"
     );
     // a server of a datacenter with others is not the datacenter
-    let crowded = map(3);
+    let mut crowded = map(3);
     assert_eq!(
         dc_down_since(&crowded, &[(Subject::Server(3), down(T0))]),
         None
+    );
+    // the others were removed, and the map goes on listing them
+    for gone in &mut crowded.servers[..2] {
+        gone.state = ServerState::Removed;
+    }
+    assert_eq!(
+        dc_down_since(&crowded, &[(Subject::Server(3), down(T0))]),
+        Some(T0)
     );
 }
 

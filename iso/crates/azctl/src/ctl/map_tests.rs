@@ -88,6 +88,7 @@ fn draft_with_server(seed: &Seed) -> Draft {
             dc,
             name: "ams1-s1".into(),
             sign_pubkey: azlin_proto::b64(seed.identity().verifying_key().as_bytes()),
+            state: Default::default(),
             cluster_addr: "10.0.0.7:9001".into(),
             public_url: String::new(),
         },
@@ -219,6 +220,52 @@ fn a_server_is_removed_only_after_a_published_drain() {
     assert_eq!(
         map::remove_server(Some(&published), &mut dead.map, 7, true).unwrap(),
         6
+    );
+    // the map says that the server is out, not only its disks: that takes it off the links
+    for removed in [&after.map, &dead.map] {
+        use azlin_proto::placement::ServerState;
+        assert_eq!(removed.server(7).unwrap().state, ServerState::Removed);
+        assert!(!removed.meta_voters.contains(&7));
+        removed.validate().expect("a map that can be published");
+        let mut still_in = removed.clone();
+        still_in.disks[0].state = DiskState::In;
+        assert!(still_in.validate().is_err(), "a removed server with a disk");
+        let mut votes = removed.clone();
+        votes.meta_voters.push(7);
+        assert!(votes.validate().is_err(), "a removed server that votes");
+    }
+}
+
+/// Where the servers that stay are no majority of the voters, the removed one has to run on until the voters were changed: the plan
+/// says so before anybody switches it off.
+#[test]
+fn the_plan_says_when_a_removed_server_has_to_run_on() {
+    let line = |servers: &[u32]| -> Vec<String> {
+        let seed = Seed([3; 32]);
+        let mut published = draft_with_server(&seed).map;
+        for id in servers {
+            let one = Server {
+                id: *id,
+                name: format!("s{id}"),
+                cluster_addr: format!("10.0.0.{id}:9001"),
+                ..published.servers[0].clone()
+            };
+            map::put_server(&mut published, one).unwrap();
+        }
+        let mut next = Draft::on(Some(&published), "eu1", T0);
+        map::remove_server(Some(&published), &mut next.map, 7, true).unwrap();
+        map::plan_doc(Some(&published), &next, &[], 0, 1).changes
+    };
+    let two = line(&[8]);
+    assert_eq!(two.len(), 1, "{two:?}");
+    assert!(
+        two[0].contains("(7) is removed: if it still runs and was not replaced, leave it on until"),
+        "{two:?}"
+    );
+    let three = line(&[8, 9]);
+    assert_eq!(
+        three,
+        ["server ams1-s1 (7) is removed: the others let it in no more"]
     );
 }
 
@@ -643,6 +690,7 @@ fn lost_node() -> azlin_proto::control::Node {
         slot: 0,
         name: "s1".into(),
         sign_pubkey: "sign7".into(),
+        mesh_id: String::new(),
         box_pubkey: "box7".into(),
         cluster_addr: "10.0.0.7:7000".into(),
         public_url: "https://s1.example".into(),
@@ -1421,6 +1469,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
                 dc,
                 name: format!("ams1-s{id}"),
                 sign_pubkey: String::new(),
+                state: Default::default(),
                 cluster_addr: format!("10.0.0.{id}:9001"),
                 public_url: String::new(),
             });

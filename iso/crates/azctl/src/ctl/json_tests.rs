@@ -46,6 +46,7 @@ fn node(id: i64, block_id: i64, slot: u32) -> Node {
         slot,
         name: format!("n{id}"),
         sign_pubkey: String::new(),
+        mesh_id: String::new(),
         box_pubkey: String::new(),
         cluster_addr: format!("127.0.0.1:{}", 17000 + id),
         public_url: format!("http://127.0.0.1:{}", 9000 + id),

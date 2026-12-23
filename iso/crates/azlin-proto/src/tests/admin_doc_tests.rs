@@ -312,6 +312,7 @@ fn full_status() -> NodeAdminStatus {
             name: "n3".into(),
             cluster_addr: "10.0.0.3:9400".into(),
             public_url: "https://n3.s3.test".into(),
+            link: PeerLink::ThisNode,
         }],
         disks: vec![BlockDisk {
             label: "azlin-data1".into(),
@@ -1275,4 +1276,26 @@ fn x_ar3_nc4_a_read_back_counts_by_its_method_and_a_size_alone_is_no_verificatio
     .unwrap();
     assert_eq!((old.by_blake3, old.by_md5, old.size_only), (0, 0, 0));
     assert_eq!(old.read_back, 2);
+}
+
+/// Whether a peer answers is one word of a short list; a word of a newer node is "not known" to this build, never "answers".
+#[test]
+fn a_word_for_a_peer_s_link_that_nobody_knows_is_not_known() {
+    let words = [
+        (PeerLink::ThisNode, "\"this_node\""),
+        (PeerLink::NotListed, "\"not_listed\""),
+        (PeerLink::NotAsked, "\"not_asked\""),
+        (PeerLink::NeverAnswered, "\"never_answered\""),
+        (PeerLink::Answers, "\"answers\""),
+        (PeerLink::Doubtful, "\"doubtful\""),
+        (PeerLink::Silent, "\"silent\""),
+        (PeerLink::Returning, "\"returning\""),
+        (PeerLink::NotKnown, "\"not_known\""),
+    ];
+    for (link, word) in words {
+        assert_eq!(serde_json::to_string(&link).unwrap(), word);
+        assert_eq!(serde_json::from_str::<PeerLink>(word).unwrap(), link);
+    }
+    let newer = serde_json::from_str::<PeerLink>("\"half_open\"").unwrap();
+    assert_eq!(newer, PeerLink::NotKnown);
 }

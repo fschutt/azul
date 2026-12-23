@@ -27,7 +27,9 @@ pub mod map;
 pub mod place;
 pub mod sign;
 
-pub use map::{ClusterMap, Dc, DcId, Disk, DiskId, DiskState, MapError, Rule, Server, ServerId};
+pub use map::{
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, MapError, Rule, Server, ServerId, ServerState,
+};
 pub use place::{candidates, place, substitutes, PlaceError, Placement, Placer};
 
 /// The placement groups: `pg_of` keeps this many low bits. Fixed for v1; changing it moves data.

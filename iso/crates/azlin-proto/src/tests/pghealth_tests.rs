@@ -19,6 +19,7 @@ fn one_server(disks: u32) -> ClusterMap {
         dc: 1,
         name: "s1".into(),
         sign_pubkey: String::new(),
+        state: Default::default(),
         cluster_addr: String::new(),
         public_url: String::new(),
     });

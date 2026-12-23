@@ -8,13 +8,14 @@ use std::sync::Arc;
 use azlin_proto::placement::{ClusterMap, DiskId, ServerId};
 use azlin_proto::receipt::Receipt;
 use azlin_proto::shard::{
-    DigestMany, GetReply, GetShard, Held, ListPg, ListReply, Peek, PgDigest, PutReply, PutShard,
-    ShardInfo, ShardKey,
+    DigestMany, GetReply, GetShard, Held, ListPg, ListReply, Peek, PgDigest, PutShard, ShardInfo,
+    ShardKey,
 };
 use bytes::Bytes;
 
-use crate::s3d::cluster::Client;
-use crate::s3d::store::shard::{GetError, PutError, ShardStore};
+use crate::s3d::cluster::shards::put_reply;
+use crate::s3d::cluster::{Client, NotStored, Wrote};
+use crate::s3d::store::shard::{GetError, ShardStore};
 
 /// Why a shard could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,15 +28,6 @@ pub enum ReadFail {
     Unavailable(String),
     /// This server's disk holds it but cannot read it (an I/O error).
     Unreadable(String),
-}
-
-/// Why a put did not store its shard.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PutFail {
-    pub why: String,
-    /// The disk takes no shard now, whichever it is (full, not a candidate, not open, a newer
-    /// map on its server): asking it again within the same pass would fail the same way.
-    pub refuses: bool,
 }
 
 /// Reaches the disks of the map.
@@ -200,43 +192,16 @@ impl Members {
         }
     }
 
-    /// Writes a shard to the disk `req.disk` names and returns its receipt.
-    pub async fn put(&self, req: PutShard, payload: Bytes) -> Result<Receipt, String> {
-        self.put_to(req, payload).await.map_err(|f| f.why)
-    }
-
-    /// [`Members::put`], saying with a failure whether the disk refuses any shard now
-    /// ([`PutFail::refuses`]).
-    pub async fn put_to(&self, req: PutShard, payload: Bytes) -> Result<Receipt, PutFail> {
-        let disk = req.disk;
-        let fail = |why: String, refuses: bool| PutFail { why, refuses };
-        let at = self.at(disk).map_err(|e| fail(e, true))?;
-        match at {
-            At::Here => self.store.put(&req, payload).await.map_err(|e| match e {
-                PutError::Conflict(_) => fail(
-                    format!("disk {disk} holds other bytes for the shard"),
-                    false,
-                ),
-                PutError::Full | PutError::UnknownDisk | PutError::NotBurnedIn(_) => {
-                    fail(format!("disk {disk}: {e}"), true)
-                }
-                other => fail(format!("disk {disk}: {other}"), false),
-            }),
-            At::There(node) => {
-                let client = self.client().map_err(|e| fail(e, true))?;
-                match client.put_shard(node, req, &payload).await {
-                    Ok(PutReply::Stored(receipt)) => Ok(receipt),
-                    Ok(PutReply::StaleMap { epoch, .. }) => Err(fail(
-                        format!("node {node} holds map epoch {epoch}, newer than this pass's"),
-                        true,
-                    )),
-                    Ok(other) => Err(fail(
-                        format!("disk {disk} on node {node} answered {}", other.status()),
-                        matches!(other, PutReply::Full | PutReply::NotCandidate),
-                    )),
-                    Err(e) => Err(fail(format!("disk {disk} on node {node}: {e}"), false)),
-                }
-            }
+    /// Writes a shard to the disk that `req.disk` names: its receipt when it is stored.
+    pub async fn put(&self, req: PutShard, payload: Bytes) -> Wrote<Receipt> {
+        let out_of_reach = |why: String| Wrote::NotStored(NotStored::OutOfReach(why));
+        match self.at(req.disk) {
+            Ok(At::Here) => Wrote::here(put_reply(self.store.put(&req, payload).await)),
+            Ok(At::There(node)) => match self.client() {
+                Ok(client) => client.put_shard(node, req, &payload).await,
+                Err(why) => out_of_reach(why),
+            },
+            Err(why) => out_of_reach(why),
         }
     }
 

@@ -13,6 +13,7 @@ use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 
 use super::*;
+use crate::s3d::cluster::NotKnown;
 use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
@@ -39,6 +40,7 @@ fn map() -> ClusterMap {
         dc: 1,
         name: "s1".into(),
         sign_pubkey: azlin_proto::b64(key().verifying_key().as_bytes()),
+        state: Default::default(),
         cluster_addr: "127.0.0.1:1".into(),
         public_url: String::new(),
     });
@@ -696,6 +698,7 @@ fn three_dcs() -> ClusterMap {
                 dc,
                 name: format!("s{server}"),
                 sign_pubkey: azlin_proto::b64(server_key(server).verifying_key().as_bytes()),
+                state: Default::default(),
                 cluster_addr: format!("127.0.0.{server}:1"),
                 public_url: String::new(),
             });
@@ -726,19 +729,15 @@ struct Cluster {
 }
 
 impl Shards for Cluster {
-    async fn put(
-        &self,
-        server: ServerId,
-        req: PutShard,
-        payload: Bytes,
-    ) -> Result<PutReply, String> {
+    async fn put(&self, server: ServerId, req: PutShard, payload: Bytes) -> Wrote<Receipt> {
         if let Some(after) = self.fail.get(&req.disk) {
             tokio::time::sleep(*after).await;
             self.failed.lock().unwrap().push(req.key.pos);
-            return Err(format!("disk {} does not answer", req.disk));
+            let why = format!("disk {} does not answer", req.disk);
+            return Wrote::NotKnown(NotKnown::NoAnswer(why));
         }
-        let len = u32::try_from(payload.len()).map_err(|e| e.to_string())?;
-        Ok(PutReply::Stored(
+        let len = u32::try_from(payload.len()).unwrap();
+        Wrote::Stored(
             Receipt {
                 epoch: req.epoch,
                 bucket: req.bucket,
@@ -750,7 +749,7 @@ impl Shards for Cluster {
                 sig: [0; 64],
             }
             .signed(&server_key(server)),
-        ))
+        )
     }
 
     async fn get(&self, _: ServerId, _: GetShard) -> Result<(GetReply, Bytes), String> {
@@ -1022,6 +1021,42 @@ async fn x_delta_testfix_2_a_chunk_that_loses_two_homes_of_a_datacenter_breaks_n
                 None,
                 "chunk {i}, position {first} fails first"
             );
+        }
+    }
+}
+
+/// Every disk says the same to a put.
+struct Same(Wrote<Receipt>);
+
+impl Shards for Same {
+    async fn put(&self, _: ServerId, _: PutShard, _: Bytes) -> Wrote<Receipt> {
+        self.0.clone()
+    }
+
+    async fn get(&self, _: ServerId, _: GetShard) -> Result<(GetReply, Bytes), String> {
+        Err("these disks are only written".into())
+    }
+}
+
+/// A chunk without its receipts is not saved, whether the disks refused it or did not say. The refusal tells the two apart: of the second
+/// kind something may lie on the disks.
+#[tokio::test(start_paused = true)]
+async fn a_chunk_that_no_disk_confirms_is_not_saved_and_says_how_much_is_not_known() {
+    let view = Arc::new(Placed::new(three_dcs(), &OutSet::default()));
+    let silent = Wrote::NotKnown(NotKnown::NoAnswer("nothing came".into()));
+    for (say, count) in [
+        (silent, "only 0 of 6 shards saved, 0 refused, 6 not known"),
+        (
+            Wrote::NotStored(NotStored::Full),
+            "only 0 of 6 shards saved, 6 refused, 0 not known",
+        ),
+    ] {
+        let disks = Arc::new(Same(say));
+        let data = Bytes::from(body(CHUNK_LEN));
+        let id = chunk_id(&NONCE, 0, 0);
+        match write_chunk(&disks, &view, bucket_id(BUCKET), id, data).await {
+            Err(NodeError::Unavailable(why)) => assert!(why.starts_with(count), "{why}"),
+            other => panic!("{other:?}"),
         }
     }
 }

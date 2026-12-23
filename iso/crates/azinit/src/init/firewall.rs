@@ -17,7 +17,7 @@
 //! Like everything in PID 1, a failure to apply (a kernel without nf_tables, a refused rule) never
 //! stops init. It is logged, written to [`super::netx`]'s status file (s3d turns it into an
 //! event that reaches Turso, and the watcher pages on it) and retried every [`RETRY_SECS`]. The
-//! cluster port stays mutual TLS with pinned keys either way, and the admin port TLS with its
+//! cluster port lets in only the servers of the cluster either way, and the admin port TLS with its
 //! token either way.
 //!
 //! In a release build s3d does not start while the first apply has not worked (REVIEW28 B7-8): the
