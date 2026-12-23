@@ -18,7 +18,7 @@ use azlin_together_ui::program::{self, Found};
 use azul_appkit::{docs, flow, safe_write::Mark, ui as kit, FileJob};
 
 use crate::{
-    app::{AppState, BackstagePage, Command, CommandRef, Export, Screen, ZOOM_MAX, ZOOM_MIN},
+    app::{AppState, BackstagePage, Command, CommandRef, Export, Meets, Screen, ZOOM_MAX, ZOOM_MIN},
     model::{self, DocumentModel},
     jump, paginate, place, storage,
 };
@@ -151,6 +151,49 @@ pub(crate) fn changed_with_others(st: &mut AppState, info: &mut CallbackInfo, ap
     true
 }
 
+/// The file of document `id`, which nobody writes together on this device, is another one than the app knows, and the document can go on with it
+/// ([`AppState::meets`]). `false`: both were changed.
+pub(crate) fn go_on_with_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, theirs: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(theirs);
+    let read = storage::from_file_text(&text);
+    let file = azul::widgets::RichTextDoc::create_from_markdown(&*read.markdown);
+    let markdown = file.to_markdown().as_str().to_string();
+    sync_doc(st, info);
+    let meets = st.meets(id, &markdown);
+    let Some(index) = st.index_of(id) else { return false };
+    let is_shown = index == st.active;
+    let Some(doc) = st.open.get_mut(index) else { return false };
+    match meets {
+        Meets::Parts => return false,
+        Meets::SameText => {}
+        Meets::Follows => {
+            if is_shown {
+                // drop: the window is built again whatever the editor asks for
+                let _ = doc.editor.replace_doc(*info, file);
+            } else {
+                doc.editor.doc = file;
+                doc.editor.revision += 1;
+            }
+            doc.touch();
+        }
+    }
+    doc.saved = markdown;
+    doc.save_failed = false;
+    let is_old = doc.is_dirty();
+    // drop: the mark of the file as it was before
+    let _ = st.text_marks.remove(id);
+    if let Some(mark) = read.together {
+        st.text_marks.insert(id.to_string(), mark);
+    }
+    st.on_disk.insert(id.to_string(), Mark::of(theirs));
+    // drop: the one that waited is older than the text that is written now
+    let _ = st.take_queued(id);
+    if is_old {
+        save_at(st, info, app, index, storage::tag::SAVE);
+    }
+    true
+}
+
 /// The file of document `id` is another one than the app knows: `markdown` was not written. The text of this device goes on as a document of
 /// its own, and the person is told.
 pub(crate) fn changed_elsewhere(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, markdown: &str) {
@@ -201,10 +244,20 @@ pub fn save_on_pause(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     save_all(st, info, app, storage::tag::SAVE);
 }
 
+/// Opens or closes the Share sheet. What others will get is what the file has now: another device may have written it since it was read, and
+/// the write finds that ([`go_on_with_file`]).
+fn toggle_share(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) -> Update {
+    let sheet = program::toggle_sheet(st);
+    if st.shared.share.open && st.doc().is_some_and(|doc| !doc.saved.is_empty()) {
+        save(st, info, app, storage::tag::SAVE);
+    }
+    sheet
+}
+
 /// The Share sheet of open document `index`, which is shown for it.
 fn share_document(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) -> Update {
     let shown = switch_to(st, info, app, index);
-    let sheet = program::toggle_sheet(st);
+    let sheet = toggle_share(st, info, app);
     if sheet == Update::DoNothing { shown } else { sheet }
 }
 
@@ -584,7 +637,7 @@ pub fn run_on(st: &mut AppState, handle: &RefAny, cmd: Command, info: &mut Callb
         Command::Switch(index) => switch_to(st, info, handle, index),
         Command::Close(index) => close_at(st, info, handle, index),
         Command::Collab(index) => share_document(st, info, &handle, index),
-        Command::ToggleCollab => program::toggle_sheet(st),
+        Command::ToggleCollab => toggle_share(st, info, handle),
         Command::OpenDocument(index) => {
             let Some(id) = st.docs.get(index).map(|d| d.id.clone()) else {
                 return Update::DoNothing;

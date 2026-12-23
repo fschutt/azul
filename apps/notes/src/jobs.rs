@@ -331,6 +331,9 @@ pub fn save_note(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, id
 
 /// The files of the pages that others write in, too, say from which text they were made, before somebody goes on in them who does not take part.
 fn mark_files(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState) {
+    if state.retry_at.is_some() {
+        return;
+    }
     for id in std::mem::take(&mut state.unmarked) {
         if state.moving > 0 || state.saving.contains(&id) {
             state.unmarked.insert(id);
@@ -774,8 +777,15 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                 }
                 // What the other device wrote goes into the page.
                 Ok(Marking::ChangedElsewhere) => rescan(info, app, state),
-                // (The next save says it.)
-                Err(e) => eprintln!("[aznotes] {id}: {e}"),
+                Err(e) => {
+                    eprintln!("[aznotes] {id}: {e}");
+                    state.unmarked.insert(id);
+                    state.retry_at = Some(Instant::now() + RETRY_AFTER);
+                }
+            }
+            // (A save that was due meanwhile did not begin.)
+            if state.last_edit.is_none() && state.library.notes.iter().any(|note| note.dirty) {
+                state.last_edit = Some(Instant::now());
             }
             if state.closing {
                 // An edit that came in meanwhile is saved first.
@@ -800,7 +810,12 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             state.touched_since_scan.insert(id.clone());
             match result {
                 Ok(()) => {
+                    let is_shared = state.shared.has(&id);
                     if let Some(note) = state.library.get_mut(&id) {
+                        // (Another device had opened the page to others, and its file said so.)
+                        if let Some(mark) = crate::markdown::mark_in(&text).filter(|_| !is_shared) {
+                            note.meta.set_text_mark(mark);
+                        }
                         note.saved = text;
                         note.file_modified = modified;
                         if note.key() == key {

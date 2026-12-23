@@ -195,7 +195,14 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::ImportOther => crate::import_other::open(info, app, s),
         Action::Pin => return ui::toggle_pin(info, app, s),
         Action::History => ui_history::show_history(info, app, s),
-        Action::Share => return azlin_together_ui::program::toggle_sheet(s),
+        Action::Share => {
+            let update = azlin_together_ui::program::toggle_sheet(s);
+            if s.shared.share.open {
+                // What others will get is what the file has now: another device may have written it since it was read.
+                jobs::rescan(info, app, s);
+            }
+            return update;
+        }
         Action::Trash => {
             let Some(id) = s.open.clone() else {
                 return Update::DoNothing;

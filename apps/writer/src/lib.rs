@@ -470,7 +470,9 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 let id = storage::id_of_key(&key).unwrap_or_default().to_string();
                 if let Some(at) = st.pending_saves.iter().position(|(i, _)| *i == id) {
                     let (_, markdown) = st.pending_saves.remove(at);
-                    if commands::changed_with_others(st, &mut info, &handle, &id, &theirs) {
+                    if commands::changed_with_others(st, &mut info, &handle, &id, &theirs)
+                        || commands::go_on_with_file(st, &mut info, &handle, &id, &theirs)
+                    {
                         close = true;
                     } else {
                         commands::changed_elsewhere(st, &mut info, &handle, &id, &markdown);

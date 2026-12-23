@@ -314,3 +314,17 @@ fn a_file_that_is_to_say_what_it_was_made_from_is_written_and_its_document_has_n
     st.open[0].save_failed = true;
     assert!(st.unmarked_files().is_empty(), "it is tried again with the others that failed");
 }
+
+#[test]
+fn a_document_goes_on_with_a_file_that_another_device_wrote_unless_both_were_changed() {
+    let mut st = state();
+    st.open.push(saved("a", "one"));
+    let (known, other) = (st.open[0].saved.clone(), saved("b", "one from the phone").saved);
+    assert_eq!((st.meets("a", &known), st.meets("a", &other)), (Meets::SameText, Meets::Follows));
+    // The person wrote something: a file that only says more is no reason for a second document.
+    st.open[0].editor.doc = azul::widgets::RichTextDoc::create_from_markdown("one and two");
+    assert_eq!((st.meets("a", &known), st.meets("a", &other)), (Meets::SameText, Meets::Parts));
+    // One that has no file yet, and one that is not open.
+    st.open.push(typed("c", "three"));
+    assert_eq!((st.meets("c", &known), st.meets("d", &known)), (Meets::Parts, Meets::Parts));
+}

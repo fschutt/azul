@@ -384,6 +384,15 @@ impl AppState {
         self.on_disk.get(id).cloned().map_or(Was::Absent, Was::Known)
     }
 
+    /// How document `id`, which nobody writes together on this device, meets the text `file` that another device wrote into its file.
+    pub fn meets(&self, id: &str, file: &str) -> Meets {
+        match self.doc_by_id(id).filter(|doc| !doc.saved.is_empty() && !doc.is_read_only()) {
+            Some(doc) if doc.saved == file => Meets::SameText,
+            Some(doc) if !doc.is_dirty() => Meets::Follows,
+            _ => Meets::Parts,
+        }
+    }
+
     /// The file of document `id` was written by another device while `markdown` was on its way to it. The text of this device becomes a
     /// document of its own, with the id `new_id`; the other one keeps the file. Gives the title for the sentence, and `None` for a document
     /// that was deleted. The new document has changes, so the next write writes it.
@@ -569,6 +578,18 @@ impl AppState {
             None => "AzWriter".to_string(),
         }
     }
+}
+
+/// What becomes of a document whose file another device wrote.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Meets {
+    /// The file has the text that is known here. New is only from which text it was made: another device opened it to others.
+    SameText,
+    /// Nobody changed the document here: it has the text of the file from now on.
+    Follows,
+    /// Both were changed: they are two documents.
+    Parts,
 }
 
 /// Ticks of the pagination timer (400 ms each) the text rests before it is written: nobody waits for a write between two words.

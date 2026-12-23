@@ -212,3 +212,18 @@ fn a_file_is_written_again_only_while_it_has_the_text_that_was_read() {
     assert_eq!(drive.get(KEY).expect("the page"), b"from the phone");
     assert!(versions(&drive).is_empty());
 }
+
+/// The laptop opened the page to others, and its file says so. The phone had the page open since before, and writes in it.
+#[test]
+fn a_file_that_only_says_now_from_which_text_it_was_made_is_no_text_of_another_device() {
+    let temp = Temp::new("marked");
+    let drive = LocalDrive::new(&temp.0);
+    let mark = azlin_together_ui::TextMark::read(&"a".repeat(32)).expect("a mark");
+    let page = |text: &str| format!("---\ntitle: a\n---\n\n{text}\n");
+    drive.put(KEY, markdown::with_mark(&page("teh page"), mark).as_bytes()).expect("the page");
+    let saved = run_job(&drive, save(&page("teh page"), &page("the page")));
+    let wanted = markdown::with_mark(&page("the page"), mark);
+    let Outcome::Saved { result: Ok(()), other_kept: false, text, .. } = &saved else { panic!("{saved:?}") };
+    assert_eq!((text, drive.get(KEY).expect("the page")), (&wanted, wanted.clone().into_bytes()));
+    assert!(versions(&drive).is_empty());
+}

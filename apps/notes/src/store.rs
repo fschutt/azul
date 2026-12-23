@@ -13,7 +13,7 @@ use std::{
 
 use azul_storage::{BatchDelete, Drive, DriveError, ObjectInfo, Precondition};
 
-use crate::model;
+use crate::{markdown, model};
 
 /// A file read from the drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -448,6 +448,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             },
         },
         Job::Save(save) => {
+            let save = with_new_mark(drive, save);
             let result = save_note(drive, &save);
             let other_kept = matches!(result, Ok(true));
             let result = result.map(|_| ());
@@ -610,6 +611,20 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 other => other,
             }
         }
+    }
+}
+
+/// Another device opened the page to others, and its file, which has the text of `base`, says only that: what is written now was made from the
+/// same text, and says so, too.
+fn with_new_mark(drive: &dyn Drive, save: SaveJob) -> SaveJob {
+    if save.old_key.as_ref().is_some_and(|old| *old != save.key) {
+        return save;
+    }
+    // (A file that cannot be read is an error of the save itself.)
+    let there = drive.get(&save.key).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+    match markdown::new_mark(&save.base, &there) {
+        Some(mark) => SaveJob { text: markdown::with_mark(&save.text, mark), base: there, ..save },
+        None => save,
     }
 }
 
