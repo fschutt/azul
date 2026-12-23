@@ -609,6 +609,7 @@ test("a cookie of a script does not hold a browser on the version with the hole"
   const forms = [
     ["a link of a preview that is over", (path) => path.startsWith("/_azl/") && 404],
     ["a cookie that is too long", (path) => path.startsWith("/_azl/") && 431],
+    ["cookies that end the connection", (path) => path.startsWith("/_azl/") && "ends"],
     ["the same for the worker alone", (path) => path === "/_azl/sw.js" && 404],
   ];
   for (const [form, refuses] of forms) {
@@ -635,6 +636,21 @@ test("a cookie of a script does not hold a browser on the version with the hole"
   }
 });
 
+test("cookies that end every connection show an error and not the version with the hole", async () => {
+  const server = new Server("app");
+  server.deploy(APP, ROUTES);
+  const browser = new Browser(server);
+  const tab = await browser.open("/about", { from: await browser.open("/about") });
+  server.deploy({ ...APP, "/pages/about.html": "<p>closed" }, ROUTES);
+  server.refuses = () => "ends";
+  browser.later += MINUTE;
+  await assert.rejects(browser.open("/about", { from: tab, scripts: false }), /closed/);
+  server.refuses = null;
+  server.away = true; // and now there is really no network
+  browser.later += MINUTE;
+  assert.equal((await browser.open("/about", { from: tab, scripts: false })).text, "<p>about");
+});
+
 test("the worker asks once a minute whether the server still names it, and goes on when nobody answers", async () => {
   const server = new Server("app");
   server.deploy(APP, ROUTES);
@@ -652,7 +668,12 @@ test("the worker asks once a minute whether the server still names it, and goes 
   await pages("what a worker held in memory is gone when it was stopped", 1);
   browser.later += MINUTE;
   server.refuses = (path) => path === "/_azl/sw.js" && 503;
-  await pages("a server in trouble has not said that there is another one", 3);
+  await pages("once with the cookies, once without them", 2);
+  browser.later += MINUTE;
+  const trouble = server.handle.bind(server);
+  server.handle = (request) => (request.url.endsWith("/_azl/sw.js") ? (server.log.push("/_azl/sw.js"), new Response("", { status: 503 })) : trouble(request));
+  await pages("a server in trouble has not said that there is another one", 6);
+  server.handle = trouble;
   server.refuses = null;
   server.away = true;
   for (let n = 0; n < 2; n += 1) assert.equal((tab = await browser.open("/about", { from: tab, scripts: false })).text, "<p>about", "no network");

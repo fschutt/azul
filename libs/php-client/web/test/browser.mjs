@@ -90,8 +90,8 @@ export class Browser {
 
   /** The browser asks for sw.js and starts it: past the old worker, as browsers do. The old one stays when the server refuses. */
   async update() {
-    const answer = await this.server.handle(new Request(`${ORIGIN}/_azl/sw.js`));
-    if (answer.status !== 200) return;
+    const answer = await this.server.handle(new Request(`${ORIGIN}/_azl/sw.js`)).catch(() => null);
+    if (answer?.status !== 200) return;
     const text = await answer.text();
     if (this.worker?.text === text) return;
     const worker = this.start(text);
@@ -277,7 +277,7 @@ export class Server {
     this.off = false;
     this.session = false; //  the visitor sends the cookie of a login
     this.broken = null; // (path) => true: the answer is cut
-    this.refuses = null; // (path) => status: what the server says to the cookies that a script has set
+    this.refuses = null; // (path) => status, or "ends" for the connection: what the server does with the cookies that a script has set
     this.rendered = 0;
   }
 
@@ -328,7 +328,8 @@ export class Server {
     this.log.push(pathname);
     if (this.away) throw new TypeError("offline");
     if (this.broken?.(pathname)) return new Response("half", { status: 200 });
-    const refused = this.refuses?.(pathname);
+    const refused = request.credentials !== "omit" && this.refuses?.(pathname);
+    if (refused === "ends") throw new TypeError("the connection was closed");
     if (refused) return new Response("", { status: refused });
     if (pathname === "/_azl/sw.js") return new Response(this.off ? code("off.js") : this.worker());
     if (pathname === "/_azl/version") return Response.json({ v: this.current, ...(this.clean && { clean: this.clean }), ...(this.kill && { kill: this.kill }), ...(this.session && { server: true }) });

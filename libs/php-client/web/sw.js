@@ -77,13 +77,16 @@ let question = null;
 
 async function askServer() {
   let word = UNKNOWN;
-  try {
-    const answer = await fetch(key("/_azl/sw.js"), { cache: "no-cache", credentials: "same-origin" });
-    if (answer.status < 500 && answer.status !== 429) {
+  // The cookies choose the side of a share and a preview, so they go along. But enough of them end the connection, which looks like no network: then the same without them.
+  for (const credentials of ["same-origin", "omit"]) {
+    try {
+      const answer = await fetch(key("/_azl/sw.js"), { cache: "no-cache", credentials });
+      if (answer.status >= 500 || answer.status === 429) continue;
       const text = answer.ok ? await answer.text() : "";
       word = text.includes(`{ now: "${SITE.now}", `) && text.includes(`, clean: ${SITE.clean} };`) ? CURRENT : REPLACED;
-    }
-  } catch {} // no network
+      break;
+    } catch {} // no network, or the cookies
+  }
   if (word !== UNKNOWN) told = { at: Date.now(), word };
   question = null;
   return word;
@@ -305,8 +308,8 @@ async function navigate(event, url, path) {
   } catch (error) {
     // The server was not reached, so nobody was signed in or out. (A visitor who stopped it may have reached it.)
     if (page === SIGNS && error?.name !== "AbortError") await (who ? write("/_azl/who", who) : (await caches.open(STATE)).delete(key("/_azl/who")));
-    // No network, and the new version is not here yet: the whole one of before is better than no page.
-    const old = cur && cur !== version && (await fromHere(event, cur, url, path));
+    // No network, and the new version is not here yet: the whole one of before is better than no page. (A server that has just said that there is another one is there.)
+    const old = cur && cur !== version && (await standing(event)) !== REPLACED && (await fromHere(event, cur, url, path));
     if (old instanceof Response) return old;
     throw error;
   }
