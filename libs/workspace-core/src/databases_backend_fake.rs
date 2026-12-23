@@ -122,6 +122,7 @@ fn append_audit(site: &mut SiteWorld, at: u64, action: &str, alias: Option<&str>
         statement_id: statement_id.map(ToString::to_string),
         actor: Some("sample@example.org".to_string()),
         outcome: outcome.to_string(),
+        reason: None,
         prev_hash,
         hash: String::new(),
     };
@@ -363,6 +364,18 @@ impl DatabasesBackend for FakeDatabases {
         );
         append_audit(site, now, "bind", Some(&plan.alias), None, "ok");
         Ok(DbDelivery { done: vec![host], missed: Vec::new() })
+    }
+
+    fn unbind(&self, host: &str) -> Result<DbDelivery, DatabasesError> {
+        let host = host.to_ascii_lowercase();
+        let mut world = self.world();
+        let now = world.now;
+        world.start(format!("unbind {host}"))?;
+        if let Some(site) = world.sites.get_mut(&host) {
+            site.bindings.clear();
+            append_audit(site, now, "unbind", None, None, "ok");
+        }
+        Ok(DbDelivery { done: vec!["sample".to_string()], missed: Vec::new() })
     }
 
     fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError> {
