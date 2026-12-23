@@ -6,9 +6,14 @@
 //! random source on its own: the caller passes the time, the ledger of this computer (site ids and version numbers) and the random source.
 
 use std::{
+    collections::HashMap,
     fs,
-    io::{BufWriter, Read, Write},
+    io::{BufWriter, ErrorKind, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex, PoisonError,
+    },
 };
 
 use azul_crypto::rng::Rng;
@@ -16,6 +21,7 @@ use azul_crypto::rng::Rng;
 use crate::{
     browser_check,
     error::{Result, SdtError},
+    fate::{Fate, Fates, Step, Why},
     keys::OwnerKeys,
     limits::{bytes_text, Limits},
     pack_checks::{check_cache, check_root_dir, check_site, refuse_suspects, scan, type_of, Ctx, Suspect, Tree},
@@ -24,6 +30,7 @@ use crate::{
     sdtfile::{self, Build, FileInput, OpenOptions},
     sitefile::{self, Site},
     sitemeta::{Kind, SiteMeta},
+    sent::{self, Bytes, Sent},
     source::{read_plain_file, FileSource},
     statements,
     suite::DIGEST_BYTES,
@@ -140,6 +147,97 @@ pub struct Extra {
     pub br: Option<Vec<u8>>,
 }
 
+/// What the store of an [`Optimizer`] has for some bytes.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Found(Vec<u8>),
+    Nothing,
+    /// It has something that cannot be read, or that is not whole.
+    Broken(ErrorKind),
+}
+
+/// How it went to keep a result for the next package.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keeping {
+    Done,
+    /// This optimizer keeps nothing.
+    NoStore,
+    Failed(ErrorKind),
+}
+
+/// Makes the files of a site smaller before they are packed. The files of the folder stay as they are.
+pub trait Optimizer: std::fmt::Debug + Sync {
+    /// What [`Optimizer::keep`] got for the same bytes and the same `how` in an earlier run.
+    fn kept(&self, _source: &[u8], _how: &str) -> Kept {
+        Kept::Nothing
+    }
+
+    /// Keeps what was made of `source`, so that the next package of a site has only the work of what is new in it.
+    fn keep(&self, _source: &[u8], _how: &str, _made: &[u8]) -> Keeping {
+        Keeping::NoStore
+    }
+
+    /// What goes into the package besides the files of the site, and in place of some of them. Each file of [`step_of`] gets a fate; none of
+    /// them stops the packager.
+    ///
+    /// # Errors
+    ///
+    /// Only what stops the packager: a file of the folder that cannot be read.
+    fn optimize(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Result<Optimized>;
+}
+
+/// What an [`Optimizer`] made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Optimized {
+    /// The pictures in other forms, below [`PICTURES`].
+    pub files: Vec<Extra>,
+    /// Files of the site that go into the package with other bytes: the path and the bytes. No page is among them.
+    pub changed: Vec<(String, Vec<u8>)>,
+    /// What became of the pictures, the styles and the scripts.
+    pub fates: Fates,
+    /// How many photos named the place where they were taken, and do not any more.
+    pub places: usize,
+    /// One for each result that could not be kept or read again.
+    pub unkept: Vec<ErrorKind>,
+    /// One sentence each.
+    pub warnings: Vec<String>,
+}
+
+/// The step that looks at a file besides [`Step::Copies`], by the end of its name.
+#[must_use]
+pub fn step_of(path: &str) -> Option<Step> {
+    let lower = path.to_ascii_lowercase();
+    let ends = |list: &[&str]| list.iter().any(|end| lower.ends_with(end));
+    if ends(&[".jpg", ".jpeg", ".png", ".webp", ".avif", ".jxl", ".gif", ".bmp", ".ico"]) {
+        Some(Step::Pictures)
+    } else if ends(&[".css", ".js", ".mjs", ".svg"]) {
+        Some(Step::Texts)
+    } else {
+        None
+    }
+}
+
+/// The fates of the pictures and the texts of a site that no optimizer looks at.
+fn not_looked_at(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Fates {
+    let mut fates = Fates::default();
+    for file in files {
+        let Some(step) = step_of(&file.path) else { continue };
+        let on = match step {
+            Step::Pictures => meta.optimize.pictures,
+            Step::Texts => meta.optimize.texts,
+            Step::Copies => continue,
+        };
+        fates.add(step, &file.path, Fate::Left(if on { Why::NotInThisProgram } else { Why::TurnedOff }));
+    }
+    fates
+}
+
+/// The folder of the proxy for the pictures in other forms: `/_azl/pic/avif/photo.jpg` is `/photo.jpg` as AVIF. The server gives it at the
+/// address of the picture to a browser that names the kind in `Accept`.
+pub static PICTURES: &str = "/_azl/pic/";
+
 /// The signed text with the setting `auto_prepend_file` in the command of `[run]`; `None` when the command does not start `php`.
 fn with_prepend(text: &str, prepend: &str) -> Option<String> {
     let head = "command = [\"php\"";
@@ -164,6 +262,12 @@ pub struct Packaged {
     pub files: usize,
     /// The variants beside them.
     pub variants: usize,
+    /// What became of each file.
+    pub fates: Fates,
+    /// How many photos named the place where they were taken, and do not any more.
+    pub places: usize,
+    /// What a visitor gets: the bytes of the folder, and the ones that go out.
+    pub sent: Sent,
     /// The bytes of the files unpacked.
     pub unpacked_bytes: u64,
     /// The bytes of the `.sdt` file.
@@ -191,19 +295,14 @@ fn already_compressed(path: &str) -> bool {
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".mp4", ".webm", ".mp3", ".ogg", ".opus", ".woff", ".woff2", ".zip", ".gz", ".br", ".zst", ".xz", ".bz2", ".7z", ".pdf", ".jar", ".heic", ".mov"].iter().any(|end| lower.ends_with(end))
 }
 
-/// The bytes of `data` as a brotli stream (quality 11 for a small file, lower for a large one: the time grows with the size).
+/// The bytes of `data` as a brotli stream: the best quality up to 4 MiB, a lower one with a wider window above (the time grows with the size).
 ///
 /// # Errors
 ///
 /// `sdt-io` when the codec fails.
 pub fn brotli_bytes(data: &[u8]) -> Result<Vec<u8>> {
-    let (quality, window) = if data.len() <= 1024 * 1024 {
-        (11, 22)
-    } else if data.len() <= 8 * 1024 * 1024 {
-        (9, 22)
-    } else {
-        (6, 22)
-    };
+    // 24 bits are the widest window that every browser takes.
+    let (quality, window) = if data.len() <= 4 * 1024 * 1024 { (11, 22) } else { (9, 24) };
     brotli_at(data, quality, window)
 }
 
@@ -276,45 +375,157 @@ struct Made {
     bytes: Vec<u8>,
 }
 
-fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Changed, wanted: &[Variant], warnings: &mut Vec<String>) -> Result<Vec<Made>> {
-    let mut made: Vec<Made> = Vec::new();
-    if wanted.is_empty() {
-        return Ok(made);
-    }
-    let mut held: u64 = 0;
-    let mut skipped = 0usize;
-    // The script of the browser check gets no variant: it is about 2 KiB and cached for good after the first page.
-    for file in files {
-        let path = file.path.as_str();
-        let len = changed.page(path).map_or(file.len, |bytes| bytes.len() as u64);
-        if len < VARIANT_MIN_BYTES || len > VARIANT_MAX_BYTES || !compressible(meta, path) {
-            continue;
-        }
-        let bytes = match changed.page(path) {
-            Some(bytes) => bytes.clone(),
-            None => read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?,
+/// The copies of one file, and what could not be kept of them.
+struct Copies {
+    made: Vec<(Variant, Vec<u8>)>,
+    unkept: Vec<ErrorKind>,
+}
+
+/// The copies of one file: each only when it is worth it.
+fn copies_of(bytes: &[u8], wanted: &[Variant], optimizer: Option<&dyn Optimizer>) -> Result<Copies> {
+    let mut copies = Copies { made: Vec::new(), unkept: Vec::new() };
+    for &variant in wanted {
+        let how = match variant {
+            Variant::Br => "br-1",
+            Variant::Gzip => "gzip-1",
+            Variant::Zstd => continue,
         };
-        for variant in wanted {
-            let packed = match variant {
-                Variant::Br => brotli_bytes(&bytes)?,
-                Variant::Gzip => gzip_bytes(&bytes)?,
-                Variant::Zstd => continue,
-            };
-            if (packed.len() as u64).saturating_mul(100) > len.saturating_mul(100 - VARIANT_GAIN_PERCENT) {
-                continue;
+        let kept = match optimizer.map_or(Kept::Nothing, |optimizer| optimizer.kept(bytes, how)) {
+            Kept::Found(packed) => Some(packed),
+            Kept::Nothing => None,
+            Kept::Broken(why) => {
+                copies.unkept.push(why);
+                None
             }
-            if held.saturating_add(packed.len() as u64) > VARIANT_MEMORY {
+        };
+        let packed = match kept {
+            Some(packed) => packed,
+            None => {
+                let packed = if variant == Variant::Br { brotli_bytes(bytes)? } else { gzip_bytes(bytes)? };
+                match optimizer.map_or(Keeping::NoStore, |optimizer| optimizer.keep(bytes, how, &packed)) {
+                    Keeping::Done | Keeping::NoStore => {}
+                    Keeping::Failed(why) => copies.unkept.push(why),
+                }
+                packed
+            }
+        };
+        if (packed.len() as u64).saturating_mul(100) <= (bytes.len() as u64).saturating_mul(100 - VARIANT_GAIN_PERCENT) {
+            copies.made.push((variant, packed));
+        }
+    }
+    Ok(copies)
+}
+
+/// Does `work` for each of `items` with all processors; the results are in the order of the items.
+pub fn side_by_side<T: Sync, R: Send>(items: &[T], workers: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..workers.clamp(1, items.len().max(1)) {
+            scope.spawn(|| loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(at) else { return };
+                let result = work(item);
+                done.lock().unwrap_or_else(PoisonError::into_inner).push((at, result));
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|&(at, _)| at);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// The processors of this computer.
+#[must_use]
+pub fn processors() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// The copies of all files, and what became of each file.
+#[derive(Default)]
+struct AllCopies {
+    made: Vec<Made>,
+    fates: Fates,
+    unkept: Vec<ErrorKind>,
+}
+
+fn make_variants(meta: &SiteMeta, files: &[crate::pack_walk::Walked], changed: &Changed, wanted: &[Variant], optimizer: Option<&dyn Optimizer>, warnings: &mut Vec<String>) -> Result<AllCopies> {
+    let mut all = AllCopies::default();
+    // The script of the browser check gets no variant: it is about 2 KiB and cached for good after the first page. The largest files begin,
+    // so that none of them is left for one processor at the end.
+    let len_of = |file: &crate::pack_walk::Walked| changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64);
+    let mut packed: Vec<&crate::pack_walk::Walked> = Vec::new();
+    for file in files {
+        let why = if !compressible(meta, &file.path) {
+            Why::Kind
+        } else if wanted.is_empty() {
+            Why::TurnedOff
+        } else if len_of(file) < VARIANT_MIN_BYTES {
+            Why::TooSmall
+        } else if len_of(file) > VARIANT_MAX_BYTES {
+            Why::TooLarge
+        } else {
+            packed.push(file);
+            continue;
+        };
+        all.fates.add(Step::Copies, &file.path, Fate::Left(why));
+    }
+    packed.sort_by_key(|file| std::cmp::Reverse(len_of(file)));
+    let copies = side_by_side(&packed, processors(), |file| match changed.page(&file.path) {
+        Some(bytes) => copies_of(bytes, wanted, optimizer),
+        None => copies_of(&read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?, wanted, optimizer),
+    });
+    let mut in_order = Vec::with_capacity(packed.len());
+    for (file, copies) in packed.iter().zip(copies) {
+        in_order.push((file.path.as_str(), copies?));
+    }
+    in_order.sort_by_key(|&(path, _)| path);
+    let (mut held, mut skipped) = (0u64, 0usize);
+    for (path, copies) in in_order {
+        all.unkept.extend(copies.unkept);
+        let (worth, mut taken) = (copies.made.len(), 0);
+        for (variant, bytes) in copies.made {
+            if held.saturating_add(bytes.len() as u64) > VARIANT_MEMORY {
                 skipped += 1;
                 continue;
             }
-            held += packed.len() as u64;
-            made.push(Made { name: format!("variants/{}{}", variant.dir(), path), bytes: packed });
+            held += bytes.len() as u64;
+            taken += 1;
+            all.made.push(Made { name: format!("variants/{}{path}", variant.dir()), bytes });
         }
+        let fate = match (worth, taken) {
+            (0, _) => Fate::AlreadySmall,
+            (_, 0) => Fate::Left(Why::NoRoom),
+            _ => Fate::Smaller,
+        };
+        all.fates.add(Step::Copies, path, fate);
     }
     if skipped > 0 {
         warnings.push(format!("{skipped} variants are left out: the variants of one file together stay under {} while the file is written", bytes_text(VARIANT_MEMORY)));
     }
-    Ok(made)
+    Ok(all)
+}
+
+/// The sentence for results that could not be kept: the package is whole, and the next one has the same work again.
+fn unkept_text(unkept: &[ErrorKind]) -> Option<String> {
+    let first = unkept.first()?;
+    Some(format!("{} smaller files could not be kept for the next package ({first}): it makes them again", unkept.len()))
+}
+
+/// What a visitor gets of the files: each in its smallest copy or form.
+fn sent_of(files: &[crate::pack_walk::Walked], changed: &Changed, variants: &[Made], forms: &[Extra]) -> Result<Sent> {
+    let of_file = |file: &crate::pack_walk::Walked| Bytes { before: file.len, after: changed.page(&file.path).map_or(file.len, |bytes| bytes.len() as u64) };
+    let mut all: HashMap<&str, Bytes> = files.iter().map(|file| (file.path.as_str(), of_file(file))).collect();
+    // `variants/br/app.js` and `/_azl/pic/avif/photo.jpg`: the path begins behind the kind.
+    let copies = variants.iter().filter_map(|made| Some((made.name.strip_prefix("variants/")?, made.bytes.len())));
+    let forms = forms.iter().filter_map(|form| Some((form.path.strip_prefix(PICTURES)?, form.bytes.len())));
+    for (name, len) in copies.chain(forms) {
+        if let Some(bytes) = name.find('/').and_then(|at| all.get_mut(&name[at..])) {
+            bytes.after = bytes.after.min(len as u64);
+        }
+    }
+    let page = files.iter().find(|file| file.path == "/index.html" && file.len <= VARIANT_MAX_BYTES).map(|file| read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)).transpose()?;
+    Ok(sent::count(&all, page.as_deref()))
 }
 
 /// What the packager changes or adds: the pages with the browser check and the script of the check.
@@ -488,6 +699,15 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
 ///
 /// As [`pack`], and `sdt-pack-functions` for a site with server functions and without the file that loads them ([`FUNCTIONS_BOOT`]).
 pub fn pack_with(request: &Request<'_>, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+    pack_smaller(request, own, None, ledger, owner, limits, rng)
+}
+
+/// [`pack_with`] with what makes the files of the site smaller, unless the site says `"optimize": { "pictures": false }`.
+///
+/// # Errors
+///
+/// As [`pack_with`], and what the optimizer cannot read.
+pub fn pack_smaller(request: &Request<'_>, own: &[(String, Vec<u8>)], optimizer: Option<&dyn Optimizer>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     if request.until.is_some_and(|end| end <= request.now) {
         return Err(SdtError::input("sdt-pack-until", "the end of the file is not after the time of the build: give --valid-days a number of days from 1"));
     }
@@ -503,7 +723,7 @@ pub fn pack_with(request: &Request<'_>, own: &[(String, Vec<u8>)], ledger: &mut 
     if site.old_beside {
         notes.push(sitefile::beside_text(request.folder));
     }
-    match pack_site(request, &site, own, ledger, owner, limits, rng) {
+    match pack_site(request, &site, own, optimizer, ledger, owner, limits, rng) {
         Ok(mut packaged) => {
             packaged.warnings = packaged.warnings.iter().map(|warning| sitefile::reword(warning)).collect();
             packaged.warnings.extend(notes);
@@ -543,7 +763,8 @@ fn skipped(meta: &SiteMeta) -> &'static [&'static str] {
 }
 
 /// [`pack`] with the site file that was read.
-fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+#[allow(clippy::too_many_arguments)]
+fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], optimizer: Option<&dyn Optimizer>, ledger: &mut dyn Ledger, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     let meta = &site.meta;
     let wanted = wanted_variants(meta)?;
     let root_dir = check_root_dir(request.folder, &meta.package.root)?;
@@ -599,6 +820,17 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
         check_own_worker(&ctx, &found.files, &allow)?;
         start_tag_into(&found.files, &mut changed)?;
     }
+    let mut smaller = match optimizer {
+        Some(optimizer) => optimizer.optimize(meta, &found.files)?,
+        None => Optimized { fates: not_looked_at(meta, &found.files), ..Optimized::default() },
+    };
+    warnings.append(&mut smaller.warnings);
+    for (path, bytes) in std::mem::take(&mut smaller.changed) {
+        // A page that has the browser check in it already is not changed again.
+        if let Err(at) = changed.pages.binary_search_by(|(have, _)| have.as_str().cmp(&path)) {
+            changed.pages.insert(at, (path, bytes));
+        }
+    }
     let mut built = built_text(&site.signed, meta, &changed, &mut warnings);
     if let Some(prepend) = &added.prepend {
         match with_prepend(&built, prepend) {
@@ -606,7 +838,12 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
             None => warnings.push(format!("run.command does not start php, so {prepend} is not run before the pages: put {START_TAG} into the head of each page")),
         }
     }
-    let variants = make_variants(meta, &found.files, &changed, &wanted, &mut warnings)?;
+    let copies = make_variants(meta, &found.files, &changed, &wanted, optimizer, &mut warnings)?;
+    let variants = copies.made;
+    let mut fates = std::mem::take(&mut smaller.fates);
+    fates.extend(copies.fates);
+    warnings.extend(unkept_text(&[smaller.unkept.as_slice(), &copies.unkept].concat()));
+    let sent = sent_of(&found.files, &changed, &variants, &smaller.files)?;
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
     for (file, plain) in found.files.iter().zip(&plains) {
@@ -625,11 +862,12 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
     if let Some(bytes) = &listed {
         inputs.push(FileInput { name: statements::ENTRY.to_string(), content: bytes, compress: Compress::Smallest });
     }
-    for extra in &added.files {
+    for extra in added.files.iter().chain(&smaller.files) {
         if !extra.path.starts_with(statements::RESERVED) {
             return Err(SdtError::input("sdt-pack-own-path", format!("{} is not below {}", extra.path, statements::RESERVED)));
         }
-        inputs.push(FileInput { name: format!("files{}", extra.path), content: &extra.bytes, compress: Compress::Smallest });
+        let compress = if extra.path.starts_with(PICTURES) { Compress::Stored } else { Compress::Smallest };
+        inputs.push(FileInput { name: format!("files{}", extra.path), content: &extra.bytes, compress });
         if let Some(br) = &extra.br {
             inputs.push(FileInput { name: format!("variants/{}{}", Variant::Br.dir(), extra.path), content: br, compress: Compress::Stored });
         }
@@ -651,6 +889,9 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
         site_id,
         files: found.files.len() + own.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()) + added.files.len(),
         variants: variants.len() + added.files.iter().filter(|extra| extra.br.is_some()).count(),
+        fates,
+        places: smaller.places,
+        sent,
         unpacked_bytes: found.total + added.files.iter().map(|extra| extra.bytes.len() as u64).sum::<u64>(),
         size: written.size,
         build_id: written.build_id,
