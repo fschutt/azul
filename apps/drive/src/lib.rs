@@ -239,6 +239,10 @@ mod add_drive;
 mod add_drive_tests;
 /// What the Add drive dialog's buttons start, and the answers of its jobs.
 mod add_flow;
+/// The storage operators beside Azlin: Add drive's page of them, and the way of a drive's requests to its own.
+mod operators;
+mod ui_operators;
+mod way;
 /// Cash by post: the two pages, the waiting line, a claim code picked up, the daily look.
 mod cash;
 #[cfg(test)]
@@ -624,6 +628,9 @@ pub(crate) struct Slot {
     /// keys, and its decision to take again after the keys changed.
     #[cfg(feature = "encryption")]
     pub auto: Option<Arc<azul_storage::AutoEncrypted>>,
+    /// The storage operator of the drive, when it is not Azlin's: whose hosts its requests go to. A worker read its card
+    /// ([`way::KnownOperators`]).
+    pub operator: Option<azul_storage::operator::OperatorTrust>,
     /// An Azlin drive's own handle (the same drive): its lockdown ("I was hacked"), its node's
     /// count of stored bytes (HeadBucket).
     pub azlin: Option<Arc<azcloud_kit::AzlinAccount>>,
@@ -647,16 +654,19 @@ pub(crate) struct AzlinWorld<'a> {
 
 #[cfg(feature = "encryption")]
 impl<'a> AzlinWorld<'a> {
-    /// This computer's: the Azlin transport, the node list of the drive `drive_id` kept beside the drives,
-    /// the dialer `AZCLOUD_TRANSPORT` allows, `keyring` (the app's, behind its gate) and the cache folder.
+    /// This computer's: the transport of Azlin or of the storage operator `operator`, the node list of the drive
+    /// `drive_id` kept beside the drives, the dialer `AZCLOUD_TRANSPORT` allows, `keyring` (the app's, behind its gate)
+    /// and the cache folder.
     pub(crate) fn here(
         drive_id: &str,
+        operator: Option<&azul_storage::operator::OperatorTrust>,
         relay: Option<&'a str>,
         keyring: &azcloud_kit::SharedKeyring,
     ) -> AzlinWorld<'a> {
+        let operator = operator.cloned();
         AzlinWorld {
-            transports: Arc::new(|| {
-                Box::new(AzulTransport::azlin(USER_AGENT)) as Box<dyn azul_storage::Transport>
+            transports: Arc::new(move || {
+                Box::new(AzulTransport::of(USER_AGENT, operator.as_ref())) as Box<dyn azul_storage::Transport>
             }),
             // The node list of the last refresh outlives the app: the next start fails over to the
             // nodes before its first refresh.
@@ -678,6 +688,7 @@ impl Slot {
             drive: None,
             #[cfg(feature = "encryption")]
             auto: None,
+            operator: None,
             azlin: None,
             #[cfg(feature = "encryption")]
             objects: None,
@@ -708,6 +719,10 @@ impl Slot {
         }
         if let Some(refusal) = azlin_needs_encryption(&self.entry, cfg!(feature = "encryption")) {
             return Err(refusal);
+        }
+        if let (Some(id), None) = (self.entry.operator(), &self.operator) {
+            let not_added = azcloud_kit::operators::OperatorProblem::NotAdded { id: id.to_string() };
+            return Err(DriveError::InvalidConfig(azul_appkit::l10n::t_text(&way::problem_text(&not_added))));
         }
         let drive: Arc<dyn Drive> = if self.entry.azlin().is_some() {
             self.open_azlin_slot(rotated, records, token_url, relay, keyring)?
@@ -763,7 +778,7 @@ impl Slot {
         relay: Option<&str>,
         keyring: &azcloud_kit::SharedKeyring,
     ) -> Result<Arc<dyn Drive>, DriveError> {
-        let world = AzlinWorld::here(&self.entry.id, relay, keyring);
+        let world = AzlinWorld::here(&self.entry.id, self.operator.as_ref(), relay, keyring);
         self.open_azlin_in(rotated, records, token_url, keyring, world)
     }
 
@@ -2038,7 +2053,9 @@ pub(crate) fn open_slot(s: &mut DriveState, index: usize) -> Option<Arc<dyn Driv
     let token_url = s.token.url.clone();
     let relay = s.token.relay.clone();
     let keyring = s.keyrings.user().clone();
-    let opened = s.slots.get_mut(index)?.open(
+    let slot = s.slots.get_mut(index)?;
+    slot.operator = slot.entry.operator().and_then(|id| s.keyrings.operators().get(id));
+    let opened = slot.open(
         &rotated,
         &records,
         token_url.as_deref(),
@@ -2659,7 +2676,17 @@ pub(crate) fn unlock(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, 
         return;
     }
     let name = s.slots[index].entry.name.clone();
-    s.info(Phrase::new("azdrive-keyring-reading").arg("name", name.as_str()));
+    let reading = Phrase::new("azdrive-keyring-reading").arg("name", name.as_str());
+    if s.slots[index].entry.operator().is_some() {
+        // The card of its storage operator is read too, and that is a worker's: one round at a time.
+        s.unlocks.needs_user(&drive_id);
+        s.info(reading);
+        if !s.unlocks.after_this_round() {
+            unlock::unlock_waiting(info, app, s);
+        }
+        return;
+    }
+    s.info(reading);
     keyring(
         info,
         app,
@@ -4161,6 +4188,7 @@ pub(crate) extern "C" fn on_job_done(
             code,
             result,
         } => add_flow::joined(&mut info, &handle, s, serial, &code, result),
+        Outcome::Operators { serial, done } => add_flow::operators_done(&mut info, &handle, s, serial, done),
     }
     // A dialog that waited for the one before it (a new drive's recovery sheet, an answer that
     // came while a dialog that must be seen showed).

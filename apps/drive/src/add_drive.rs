@@ -44,7 +44,10 @@ use azul_storage::{
     oauth::{self, OAuthProvider, Tokens},
 };
 
-use crate::sign_in::{PendingSignIn, SignInStep};
+use crate::{
+    operators::{OperatorsPage, Row},
+    sign_in::{PendingSignIn, SignInStep},
+};
 
 /// The name a bought drive gets unless the user types another.
 pub(crate) const DEFAULT_CLOUD_NAME: &str = "Azlin Storage";
@@ -67,6 +70,8 @@ pub(crate) enum AddPage {
     ClaimCode,
     /// Buy storage's first question, "Where do you live?": the search and the country list.
     Country,
+    /// The storage operators of this computer beside Azlin ([`crate::operators`]).
+    Operators,
 }
 
 /// The tier list of Buy storage.
@@ -203,6 +208,11 @@ pub(crate) struct AddDialog {
     pub renew: Option<crate::renewals::RenewFor>,
     /// The tiers closed for now (the list's `unavailable`): each with "Notify me".
     pub closed: Vec<String>,
+
+    // ---- Storage operators ----
+    pub operators: OperatorsPage,
+    /// Whose storage Buy storage sells; `None`: Azlin's.
+    pub operator: Option<Row>,
 }
 
 /// Whether the v1 payment page may stand in for the payment options: a token server on this
@@ -291,6 +301,7 @@ impl fmt::Debug for AddDialog {
             .field("pending_sign_in", &self.pending_sign_in)
             .field("token_url", &self.token_url)
             .field("renew", &self.renew)
+            .field("operator", &self.operator)
             .finish_non_exhaustive()
     }
 }
@@ -338,7 +349,89 @@ impl AddDialog {
             token_url: None,
             renew: None,
             closed: Vec::new(),
+            operators: OperatorsPage::default(),
+            operator: None,
         }
+    }
+
+    /// The place of the token server Buy storage asks ([`crate::way`]): the chosen operator's, else `run`, the one of
+    /// this run.
+    #[must_use]
+    pub(crate) fn place(&self, run: Option<&str>) -> Option<String> {
+        match &self.operator {
+            Some(operator) => Some(crate::way::place_of(&operator.id)),
+            None => run.map(String::from),
+        }
+    }
+
+    /// The address of that token server: its payment pages are on it.
+    #[must_use]
+    pub(crate) fn address<'a>(&'a self, run: Option<&'a str>) -> &'a str {
+        match &self.operator {
+            Some(operator) => &operator.address,
+            None => run.unwrap_or_default(),
+        }
+    }
+
+    /// Buy storage sells the storage of `operator` from now on (`None`: Azlin's): its own tiers, prices and payments.
+    pub(crate) fn set_operator(&mut self, operator: Option<Row>) {
+        if self.operator == operator {
+            return;
+        }
+        self.operator = operator;
+        self.tiers = TiersState::NotLoaded;
+        self.tier = 0;
+        self.closed.clear();
+        self.offer = OfferState::NotLoaded;
+        self.pill = None;
+        self.pill_provider = None;
+        self.payer = Payer::default();
+        self.consent = false;
+        // A voucher is one seller's, and so is the name a new drive gets.
+        self.voucher_code.clear();
+        if self.renew.is_none() {
+            self.name_new_drive();
+        }
+    }
+
+    /// The name a new drive gets when the person types none: its seller's.
+    fn name_new_drive(&mut self) {
+        self.buy_name = match &self.operator {
+            Some(operator) => operator.name.clone(),
+            None => DEFAULT_CLOUD_NAME.to_string(),
+        };
+    }
+
+    /// Whether `order` was made at the seller of this dialog.
+    #[must_use]
+    pub(crate) fn sold(&self, order: &PendingCheckout) -> bool {
+        order.operator() == self.operator.as_ref().map(|operator| operator.id.as_str())
+    }
+
+    /// A new order asks first about the one of `open` whose payment may be under way - at the same seller. An operator that
+    /// does not answer any more stops no order at another one.
+    pub(crate) fn take_open_order(&mut self, open: &[PendingCheckout]) {
+        self.kept = open.iter().find(|order| self.sold(order)).cloned();
+        self.pay = match &self.kept {
+            Some(order) => PayState::InFlight { checkout_id: order.checkout_id.clone() },
+            None => PayState::Choosing,
+        };
+    }
+
+    /// The page "Storage operators".
+    pub(crate) fn choose_operators(&mut self) {
+        self.page = AddPage::Operators;
+        self.notice.clear();
+    }
+
+    /// "New drive" at the operator `operator`: Buy storage with its tiers. A new drive, whatever the dialog was opened for.
+    pub(crate) fn buy_at(&mut self, operator: Row) {
+        let renewed = self.renew.take().is_some();
+        self.set_operator(Some(operator));
+        if renewed {
+            self.name_new_drive();
+        }
+        self.choose_buy();
     }
 
     /// Buy storage for the next months of the drive `renew` (Renew): on its tier once the list
@@ -453,13 +546,16 @@ impl AddDialog {
     }
 
     /// One page back: a form to the sources, the sources and Buy storage to the choices, the
-    /// country picker to the tiers of the declared country (to the choices before one is).
+    /// country picker to the tiers of the declared country (to the choices before one is). Buy
+    /// storage of an operator goes back to the operators.
     pub(crate) fn back(&mut self) {
         self.page = match self.page {
             AddPage::Form if self.editing.is_none() => AddPage::Sources,
             AddPage::Form => AddPage::Form,
             AddPage::Country if !self.country.is_empty() => AddPage::Buy,
+            AddPage::Buy | AddPage::Country if self.operator.is_some() && self.renew.is_none() => AddPage::Operators,
             AddPage::Sources
+            | AddPage::Operators
             | AddPage::Buy
             | AddPage::Choose
             | AddPage::ClaimCode
@@ -610,6 +706,7 @@ impl AddDialog {
             AddPage::Voucher => String::from("voucher"),
             AddPage::ClaimCode => String::from("claim-code"),
             AddPage::Country => String::from("country"),
+            AddPage::Operators => String::from("operators"),
         }
     }
 

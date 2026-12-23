@@ -44,7 +44,7 @@ use std::{
     sync::atomic::Ordering,
 };
 
-use azcloud_kit::Zeroizing;
+use azcloud_kit::{operators::OperatorProblem, CloudError, Zeroizing};
 use azul::{
     callbacks::ButtonOnClickCallbackType,
     error::KeyringResult,
@@ -77,6 +77,10 @@ pub(crate) struct Unlocks {
     waiting: BTreeSet<String>,
     /// The drives whose keys are not on this computer.
     gone: BTreeSet<String>,
+    /// The drives that wait only because the card of their storage operator is not here.
+    no_card: BTreeSet<String>,
+    /// The person pressed Unlock while a round ran.
+    pressed: bool,
 }
 
 impl Unlocks {
@@ -136,11 +140,37 @@ impl Unlocks {
 
     /// The user locked drive `drive_id`: it waits for Unlock.
     pub fn lock(&mut self, drive_id: &str) {
+        self.no_card.remove(drive_id);
         self.needs_user(drive_id);
+    }
+
+    /// The card of the storage operator of drive `drive_id` is not on this computer (any more): the drive stops until it is.
+    pub fn card_is_gone(&mut self, drive_id: &str) {
+        self.needs_user(drive_id);
+        self.no_card.insert(drive_id.to_string());
+    }
+
+    /// The card is here (again): the drive waits no more, unless the person locked it or the keychain wants to ask.
+    pub fn card_is_back(&mut self, drive_id: &str) {
+        if self.no_card.remove(drive_id) {
+            self.waiting.remove(drive_id);
+        }
+    }
+
+    /// Whether drive `drive_id` waits only for the card of its storage operator.
+    pub fn waits_for_card(&self, drive_id: &str) -> bool {
+        self.no_card.contains(drive_id)
+    }
+
+    /// The person pressed Unlock while a round runs: `true`, and an asking round follows it.
+    pub fn after_this_round(&mut self) -> bool {
+        self.pressed = self.running;
+        self.running
     }
 
     /// Drive `drive_id` opened (or left the window): it waits no more.
     pub fn unlocked(&mut self, drive_id: &str) {
+        self.no_card.remove(drive_id);
         self.waiting.remove(drive_id);
         self.wanted.remove(drive_id);
         self.gone.remove(drive_id);
@@ -183,6 +213,8 @@ pub(crate) enum Read {
     Unavailable,
     /// The keyring failed (an error, an entry that is no text).
     Failed,
+    /// The drive is one of a storage operator that this computer cannot ask.
+    NoOperator(OperatorProblem),
 }
 
 impl Read {
@@ -227,7 +259,7 @@ impl Read {
             Read::Missing => "azdrive-keyring-not-found",
             Read::NeedsUser | Read::Refused => "azdrive-keyring-denied",
             Read::Unavailable => "azdrive-keyring-unavailable",
-            Read::Secret(_) | Read::Failed => "azdrive-keyring-failed",
+            Read::Secret(_) | Read::Failed | Read::NoOperator(_) => "azdrive-keyring-failed",
         }
     }
 }
@@ -255,9 +287,44 @@ pub(crate) fn read_round(round: KeysRound, keyrings: &Keyrings) -> KeysRead {
         .drives
         .into_iter()
         .zip(answers)
-        .map(|(drive_id, (_, answer))| (drive_id, Read::of_answer(answer, asking)))
+        .map(|(drive_id, (_, answer))| (drive_id, with_operator(Read::of_answer(answer, asking), keyrings, asking)))
         .collect();
     KeysRead { asking, reads }
+}
+
+/// Whether the keychain said that it has to ask the person first.
+fn must_ask(why: &CloudError, asking: Asking) -> bool {
+    match why.root() {
+        CloudError::Keyring(KeyringError::Deferred | KeyringError::NotAsked) => true,
+        CloudError::Keyring(KeyringError::Denied) => asking == Asking::Never,
+        _ => false,
+    }
+}
+
+/// `read` with the storage operator of its session read too ([`crate::way::KnownOperators`]): the window opens the drive
+/// over the operator's transport and never waits for the keyring. An operator this computer cannot ask is the answer
+/// then.
+fn with_operator(read: Read, keyrings: &Keyrings, asking: Asking) -> Read {
+    let Read::Secret(secret) = &read else {
+        return read;
+    };
+    // The keys of an S3 bucket and the settings of a data source are no session: they have no operator. A session that is
+    // damaged is said when the drive opens (`check_secret`).
+    let session = azcloud_kit::AzlinSession::from_keyring_secret(secret.as_str());
+    let operator = match session.as_ref().map(azcloud_kit::AzlinSession::operator) {
+        Ok(Ok(Some(operator))) => operator,
+        Ok(Ok(None) | Err(_)) | Err(_) => return read,
+    };
+    let keyring = match asking {
+        Asking::User => keyrings.user(),
+        Asking::Never => keyrings.background(),
+    };
+    match keyrings.operators().read(operator, keyring) {
+        Ok(_) => read,
+        // The keychain would have to ask the person for the card too: the drive waits for Unlock.
+        Err(OperatorProblem::Unreadable(why)) if must_ask(&why, asking) => Read::NeedsUser,
+        Err(why) => Read::NoOperator(why),
+    }
 }
 
 // ==== The window's side ====
@@ -353,6 +420,10 @@ pub(crate) fn round_read(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         refused |= matches!(answer, Read::Refused);
         answered(info, app, s, &drive_id, answer, by_user);
     }
+    // A "No" to this round's prompt is the answer to an Unlock pressed before it, too.
+    if std::mem::take(&mut s.unlocks.pressed) && !refused {
+        unlock_waiting(info, app, s);
+    }
     flush(info, app, s);
 }
 
@@ -388,6 +459,26 @@ pub(crate) fn answered(
             s.unlocks.needs_user(drive_id);
             stopped(s, drive_id, is_current, false);
             println!("AZDRIVE_KEYS_WAIT {drive_id}");
+        }
+        Read::NoOperator(why) => {
+            // The card the round missed was added while it ran: the drive is read again. A card that cannot be read is
+            // not asked for in a loop: the drive waits for the person.
+            let added = match &why {
+                OperatorProblem::NotAdded { id } | OperatorProblem::CardMissing { id, .. } => {
+                    s.keyrings.operators().get(id).is_some()
+                }
+                OperatorProblem::Unreadable(_) => false,
+            };
+            if added {
+                s.unlocks.unlocked(drive_id);
+                s.unlocks.want(drive_id);
+                return;
+            }
+            // The card is added on the page "Storage operators"; then the drive opens, or the person presses Unlock.
+            s.unlocks.card_is_gone(drive_id);
+            stopped(s, drive_id, is_current, false);
+            println!("AZDRIVE_KEYS_NO_OPERATOR {drive_id}");
+            s.error(crate::way::problem_text(&why));
         }
         problem => {
             if by_user {

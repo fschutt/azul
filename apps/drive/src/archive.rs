@@ -35,7 +35,7 @@ use azcloud_kit::{
         WRITABLE_GRACE_SECS,
     },
     sync::names::{self, Volume},
-    DriveStatus, ProofAnswer, SharedKeyring, TokenError, TokenServer,
+    DriveStatus, ProofAnswer, SharedKeyring, TokenError,
 };
 use azul::{
     callbacks::ButtonOnClickCallbackType, dom::ClipboardContent, file::FilePath, prelude::*,
@@ -43,7 +43,6 @@ use azul::{
 };
 use azul_appkit::l10n::{self, label, t_phrase, Arg, Phrase, Text};
 use azul_storage::{beneath, cap::{Cap, Posture}, ctl::Quiet, durable::{self, Expect}, key::System, names::{Policy, Purpose}, transfer, Drive, DriveError, LocalDrive, ObjectInfo};
-use azul_storage_azul::{azul_transport::AzulTransport};
 use serde::{Deserialize, Serialize};
 
 use crate::{actions::now_secs, browse::Place, ids, jobs::Job, spawn, DriveState, HOME_ID};
@@ -587,8 +586,8 @@ pub(crate) fn register_device_key_now(
     keyring: &SharedKeyring,
     drive_id: &str,
 ) -> Result<String, String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     azcloud_kit::device_key::ensure_registered(&server, keyring, drive_id)
         .map_err(|e| e.to_string())
 }
@@ -609,8 +608,8 @@ pub(crate) fn copy_account_key(info: &mut CallbackInfo, app: &RefAny, s: &mut Dr
 
 /// [`copy_account_key`]'s work, run in a job: the public half, known to the token server.
 pub(crate) fn account_key_now(token_url: &str, keyring: &SharedKeyring, drive_id: &str) -> Result<String, String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     azcloud_kit::device_key::account_key(&server, keyring, drive_id).map_err(|e| e.to_string())
 }
 
@@ -685,8 +684,8 @@ pub(crate) fn prove(
     via: &ProveWith,
     checkout: Option<&str>,
 ) -> Result<ProofAnswer, String> {
-    let transport = AzulTransport::azlin(crate::USER_AGENT);
-    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let way = crate::way::Way::to(token_url, keyring).map_err(|e| e.to_string())?;
+    let server = way.server().map_err(|e| e.to_string())?;
     let answered = keyring.with_drive_token(drive_id, |token| match via {
         ProveWith::DeviceKey => {
             let key = azcloud_kit::DeviceKey::load(keyring, drive_id)

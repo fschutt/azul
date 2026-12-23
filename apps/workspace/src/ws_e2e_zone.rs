@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The scenes of this file.
-pub(crate) const SCENES: [&str; 7] = ["zone-closed", "zone-token", "zone-checked", "zone-records", "sheet-zone-add", "sheet-zone-edit", "sheet-zone-delete"];
+pub(crate) static SCENES: &[&str] = &["zone-closed", "zone-token", "zone-checked", "zone-records", "sheet-zone-add", "sheet-zone-edit", "sheet-zone-delete"];
 
 /// Whether `name` is one of them.
 pub(crate) fn is_scene(name: &str) -> bool {

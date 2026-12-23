@@ -455,16 +455,6 @@ impl LoginUi {
         self.signed_in_id().map(account::short_id)
     }
 
-    /// How "Log in" reaches the key in a window of this form: the page of a browser keeps its passkey, else
-    /// the form of the window decides (a phone's keystore, a computer's keyring).
-    pub(crate) fn route_on(&self, phone: bool) -> Route {
-        if self.route == Route::Passkey {
-            Route::Passkey
-        } else {
-            Route::of(phone, false)
-        }
-    }
-
     /// The button that leads: "Log in" when this device knows an account or has a key, else "Create new account".
     pub(crate) fn leads(&self) -> Doing {
         if self.file.is_some() || self.refusal() == Some(&Refusal::Exists) {
@@ -662,7 +652,15 @@ fn finish_removals(job: &Job, limits: &Limits) {
     if job.going.is_empty() {
         return;
     }
-    let Ok(_turn) = account_remove::turn(&job.home, Duration::ZERO) else { return };
+    let _turn = match account_remove::turn(&job.home, Duration::ZERO) {
+        Ok(turn) => turn,
+        // another window is at it, and it may end with an account that stays
+        Err(error) if error.is_busy() => return,
+        Err(error) => {
+            log::note(&job.home, "remove", "", &format!("no turn: {:?}", error.kind()));
+            return;
+        }
+    };
     for going in &job.going {
         let accounts = AccountsHere::load(&job.home);
         let Some(known) = accounts.going().find(|known| known.id() == going.id && known.entry == going.entry) else { continue };
