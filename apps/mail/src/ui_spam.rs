@@ -106,6 +106,8 @@ fn look(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
         info,
         app,
         IoJob::SpamLook {
+            own: s.accounts.iter().map(|a| a.email.clone()).collect(),
+            contacts: crate::ui_fraud::contacts(s),
             root: s.root.clone(),
             account,
         },

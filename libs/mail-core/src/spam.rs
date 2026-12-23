@@ -2,7 +2,7 @@
 //! with what the message says about itself and with what the person has done before.
 //!
 //! The signals are the server's own (`X-Spam-Status`, `X-Spam-Score`), the results of the checks of the sender's
-//! domain (`Authentication-Results`: SPF, DKIM, DMARC) and the person's earlier moves of mail of the same sender
+//! domain (`Authentication-Results` of the account's own server: SPF, DKIM, DMARC) and the person's earlier moves of mail of the same sender
 //! ([`Learned`]). Each adds or takes away points; the sum is a verdict with its reasons ([`Reason`], which a program says in words). The engine only
 //! SUGGESTS a move: a program that moves mail by itself trains the server with its own mistakes, so what the person
 //! confirms is what the server is told ([`feedback_keyword`]).
@@ -13,7 +13,11 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::rules::Facts;
+use crate::{
+    phish::{Look, Sign},
+    rules::Facts,
+    vouch::is_own_server,
+};
 
 /// The file of what was learned, in an account's folder.
 pub const FILE: &str = "spam.json";
@@ -54,8 +58,10 @@ pub enum Reason {
     SpfFail,
     /// The signature of the message does not match (DKIM fail).
     DkimFail,
-    /// The sender's domain vouches for the message (SPF and DKIM pass).
-    DomainVouches,
+    /// It pretends to be somebody: the message says so above its text.
+    Pretends,
+    /// Something in the mail itself is odd.
+    Odd(Sign),
 }
 
 impl Reason {
@@ -72,7 +78,26 @@ impl Reason {
             Reason::DmarcFail => "azmail-spam-reason-dmarc-fail",
             Reason::SpfFail => "azmail-spam-reason-spf-fail",
             Reason::DkimFail => "azmail-spam-reason-dkim-fail",
-            Reason::DomainVouches => "azmail-spam-reason-domain-vouches",
+            Reason::Pretends => "azmail-spam-reason-pretends",
+            Reason::Odd(sign) => match sign {
+                Sign::Resembles => "azmail-spam-reason-resembles",
+                Sign::ForeignCompany | Sign::SpeaksOfCompany => "azmail-spam-reason-company",
+                Sign::NewAddress => "azmail-spam-reason-new-address",
+                Sign::OwnName => "azmail-spam-reason-own-name",
+                Sign::Mailbox => "azmail-spam-reason-mailbox",
+                Sign::PrivateMailbox => "azmail-spam-reason-private-mailbox",
+                Sign::UnclearSender => "azmail-spam-reason-unclear-sender",
+                Sign::TooMuch => "azmail-spam-reason-too-much",
+                Sign::ReplyElsewhere => "azmail-spam-reason-reply-elsewhere",
+                Sign::HiddenTarget | Sign::BareLink | Sign::FreePage => "azmail-spam-reason-link",
+                Sign::Wants | Sign::Presses => "azmail-spam-reason-wants",
+                Sign::Blackmail => "azmail-spam-reason-blackmail",
+                Sign::AsksPassword => "azmail-spam-reason-asks-password",
+                Sign::ProgramAttached => "azmail-spam-reason-program",
+                Sign::OddLetters => "azmail-spam-reason-letters",
+                Sign::OnlyCode => "azmail-spam-reason-only-code",
+                Sign::Model => "azmail-spam-reason-model",
+            },
         }
     }
 }
@@ -145,8 +170,11 @@ fn auth_result(results: &str, method: &str) -> Option<String> {
     (!word.is_empty()).then_some(word)
 }
 
-/// The second look at a message.
-pub fn check(facts: &Facts, learned: &Learned) -> Check {
+/// The second look at a message. `server` is the host the account's mail is fetched from; empty for an account without one.
+///
+/// Only what that server wrote about the sender counts, and only a no: the same header from anybody else is written by the
+/// sender themself, and a yes says that the domain is real, which a fraudster's is too.
+pub fn check(facts: &Facts, learned: &Learned, server: &str) -> Check {
     let mut points = 0i32;
     let mut reasons = Vec::new();
     let mut add = |n: i32, why: Reason| {
@@ -170,7 +198,8 @@ pub fn check(facts: &Facts, learned: &Learned) -> Check {
         Some(score) if score <= 0.0 => add(-1, Reason::ScoreLow),
         _ => {}
     }
-    if let Some(results) = header(facts, "authentication-results") {
+    let own = |results: &&str| results.split([' ', ';', '\t']).next().is_some_and(|writer| is_own_server(writer, server));
+    if let Some(results) = header(facts, "authentication-results").filter(own) {
         let (spf, dkim, dmarc) = (auth_result(results, "spf"), auth_result(results, "dkim"), auth_result(results, "dmarc"));
         let word = |r: &Option<String>| r.clone().unwrap_or_default();
         if word(&dmarc) == "fail" {
@@ -182,18 +211,38 @@ pub fn check(facts: &Facts, learned: &Learned) -> Check {
         if word(&dkim) == "fail" {
             add(1, Reason::DkimFail);
         }
-        if word(&spf) == "pass" && word(&dkim) == "pass" && word(&dmarc) != "fail" {
-            add(-2, Reason::DomainVouches);
-        }
     }
-    let verdict = if points >= SPAM_AT {
+    Check { verdict: verdict(points), points, reasons }
+}
+
+fn verdict(points: i32) -> Verdict {
+    if points >= SPAM_AT {
         Verdict::Spam
     } else if points <= HAM_AT {
         Verdict::Ham
     } else {
         Verdict::Unsure
-    };
-    Check { verdict, points, reasons }
+    }
+}
+
+/// The check with what a look at the mail itself found ([`crate::phish::look`]). A sender the person allowed stays
+/// allowed for the oddities, not for a warning: their mailbox may be somebody else's now.
+#[must_use]
+pub fn with_signs(mut check: Check, look: &Look) -> Check {
+    if look.warning.is_some() {
+        check.reasons.push(Reason::Pretends);
+        check.points = (check.points + look.points).max(SPAM_AT);
+    } else {
+        check.points += look.points;
+    }
+    for reason in look.signs.iter().map(|sign| Reason::Odd(*sign)) {
+        // two signs with one sentence are said once
+        if !check.reasons.iter().any(|r| r.key() == reason.key()) {
+            check.reasons.push(reason);
+        }
+    }
+    check.verdict = verdict(check.points);
+    check
 }
 
 /// What looks at a message and says whether it is spam. The headers and the person's moves are one classifier
@@ -212,11 +261,13 @@ pub trait SpamClassifier {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Heuristics {
     pub learned: Learned,
+    /// The host the account's mail is fetched from ([`check`]).
+    pub server: String,
 }
 
 impl SpamClassifier for Heuristics {
     fn check(&self, facts: &Facts) -> Check {
-        check(facts, &self.learned)
+        check(facts, &self.learned, &self.server)
     }
 
     fn learn(&mut self, facts: &Facts, is_spam: bool) {

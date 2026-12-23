@@ -76,6 +76,14 @@ pub fn settings_of(kit: &Kit) -> Settings {
     Settings::read(&get, cfg!(any(target_os = "android", target_os = "ios"))).0
 }
 
+/// [`settings_of`] for an app that holds the kit as a `RefAny`.
+#[must_use]
+pub fn settings_of_ref(kit: &RefAny) -> Settings {
+    let mut handle = kit.clone();
+    let settings = handle.downcast_ref::<Kit>().map_or(Settings::default_for(false), |k| settings_of(&k));
+    settings
+}
+
 /// The variable that tells the page what the device has free, in megabytes, in place of what the system says: a screenshot run of a
 /// phone page says the phone's budget, whatever the runner has. A value that is not a whole number above 0 is ignored.
 pub const FREE_RAM_VAR: &str = "AZLIN_AI_FREE_MB";
@@ -184,8 +192,7 @@ impl AiPanel {
     }
 
     fn settings(&self) -> Settings {
-        let mut kit = self.kit.clone();
-        kit.downcast_ref::<Kit>().map_or(Settings::default_for(false), |k| settings_of(&k))
+        settings_of_ref(&self.kit)
     }
 
     /// The downloads the page shows: the one that runs, with how far it is.

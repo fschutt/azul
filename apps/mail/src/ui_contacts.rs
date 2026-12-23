@@ -42,6 +42,8 @@ pub(crate) struct Book {
     pub(crate) unread: usize,
     /// The book was read in this run.
     pub(crate) loaded: bool,
+    /// The last reading brought a list, and every contact in it could be read: one that is missing is gone.
+    pub(crate) complete: bool,
     /// It is being read, or was.
     asked: bool,
     /// The domains the person knows: the contacts', the accounts' own (`own`), and those that are often imitated.
@@ -112,6 +114,7 @@ impl Book {
 
     /// Takes what the Thread read.
     pub(crate) fn take(&mut self, outcomes: Vec<FileOutcome>) {
+        self.complete = false;
         for outcome in outcomes {
             if let FileOutcome::GotAll { files, errors, .. } = outcome {
                 for why in &errors {
@@ -120,6 +123,7 @@ impl Book {
                 let (contacts, problems) = files::load(&files);
                 self.unread = errors.len() + problems.len();
                 self.contacts = contacts;
+                self.complete = self.unread == 0;
             }
         }
         self.loaded = true;
@@ -197,6 +201,7 @@ extern "C" fn on_read(mut app: RefAny, mut reply: RefAny, _info: CallbackInfo) -
         }
         let own = own_domains(s);
         s.contacts.know(own);
+        crate::ui_fraud::forget(s);
         println!("AZMAIL_CONTACTS_READ {}", s.contacts.contacts.len());
         Update::RefreshDom
     })
