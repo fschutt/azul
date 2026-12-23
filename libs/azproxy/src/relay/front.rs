@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Condvar, Mutex, PoisonError, RwLock,
+        Arc, Mutex, PoisonError, RwLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -35,6 +35,7 @@ use super::{
     backend::{BindValue, RelayError},
     dialect::{self, Reading, Server, Translator},
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
+    places::{Background, Given, Opened, Place, Places, Resting, Turn, PAUSE},
     trouble::{Fault, Troubles, Way},
 };
 use crate::{
@@ -104,8 +105,8 @@ const REST_FOR_CHECK: Duration = Duration::from_secs(75);
 const REST_UNASKED: Duration = Duration::from_secs(5);
 /// A packet of this length goes on in the next one.
 pub(super) const WHOLE_PACKET: usize = 0x00FF_FFFF;
-/// How many connections ask ahead at a TiDB, beside the ones of the app.
-const AHEAD_AT_TIDB: usize = 14;
+/// How many connections the database takes from everybody, and how many from the user of this site (0: no limit of his own).
+static ITS_LIMITS: &str = "SELECT @@max_connections, @@max_user_connections";
 
 const CLIENT_FOUND_ROWS: u32 = 1 << 1;
 const CLIENT_CONNECT_WITH_DB: u32 = 1 << 3;
@@ -148,42 +149,15 @@ pub struct AppCounts {
     pub open: usize,
 }
 
-/// A database connection that rests.
-struct Resting {
-    login: Login,
-    /// The settings that were said to it, when it rests as it was: only questions were asked on it. None for one that is as after its login.
-    sets: Vec<String>,
-    conn: MySqlConn,
-    since: Instant,
-    most: Duration,
-}
-
-#[derive(Default)]
-struct Pool {
-    resting: Vec<Resting>,
-    in_use: usize,
-    /// The ones beside `in_use` that ask ahead ([`Target::take_spare`]).
-    ahead: usize,
-    /// How many of the app wait for a place.
-    waits: usize,
-}
-
-impl Pool {
-    fn open(&self) -> usize {
-        self.in_use + self.ahead + self.resting.len()
-    }
-}
-
 /// The database behind the door.
 pub struct Target {
     dialer: Dialer,
     /// The database takes no writes of the app either.
     read_only: bool,
-    most: usize,
     wait: Duration,
     patience: Patience,
-    pool: Mutex<Pool>,
-    free: Condvar,
+    /// The connections, and who gets one.
+    pub(super) places: Places<MySqlConn>,
     /// What the server calls itself: an app looks at it to know what it can use.
     version: Mutex<Option<String>>,
     /// A connection to the database failed since somebody looked: the owner is told soon and not at the next round.
@@ -206,18 +180,23 @@ pub struct Target {
 pub(super) struct InUse {
     target: Arc<Target>,
     pub(super) conn: Option<MySqlConn>,
-    is_ahead: bool,
+    place: Place,
 }
 
 impl Drop for InUse {
     fn drop(&mut self) {
         self.conn = None;
-        let mut pool = self.target.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = if self.is_ahead { &mut pool.ahead } else { &mut pool.in_use };
-        *count = count.saturating_sub(1);
-        drop(pool);
-        self.target.free.notify_one();
+        self.target.places.leave(self.place);
     }
+}
+
+/// Who waits for a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// The app: the time that it waits is one that a person waits.
+    App,
+    /// The proxy itself.
+    Proxy,
 }
 
 /// A connection from the pool, how many of the settings that were asked for are said to it, and whether it is known to answer: one that rested may have
@@ -243,7 +222,7 @@ fn collation(charset: u8) -> Option<&'static str> {
 impl Target {
     #[must_use]
     pub fn new(dialer: Dialer, read_only: bool, most: usize, wait: Duration, wrote: Box<dyn Fn(&str) + Send + Sync>) -> Target {
-        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None, troubles: Troubles::default() }
+        Target { dialer, read_only, wait, patience: Patience::default(), places: Places::new(most), version: Mutex::new(None), failed: AtomicBool::new(false), last_failure: Mutex::new(None), wrote, foreign: None, took: None, answers: None, troubles: Troubles::default() }
     }
 
     /// The same target, which gives the time of each command to `took`.
@@ -282,8 +261,8 @@ impl Target {
         match answer {
             Ok(answer) => answer.rows.first().and_then(|row| row.first()) != Some(&BindValue::Int(0)),
             // A server that answers is there, also when it refuses the sign-in (the password was changed meanwhile).
-            Err(RelayError::Backend(_) | RelayError::Auth(_)) => true,
-            Err(_) => false,
+            Err(RelayError::Backend(_) | RelayError::Auth(_) | RelayError::Full(_)) => true,
+            Err(RelayError::BadConfig(_) | RelayError::BadRequest(_) | RelayError::Denied { .. } | RelayError::RateLimited { .. } | RelayError::Busy { .. } | RelayError::Tls(_) | RelayError::Timeout(_) | RelayError::Io(_) | RelayError::Protocol(_)) => false,
         }
     }
 
@@ -360,8 +339,10 @@ impl Target {
     }
 
     pub(super) fn dial(&self, login: Login) -> Result<MySqlConn, RelayError> {
-        let mut conn = self.dialer.dial(login).inspect_err(|_| self.has_failed())?;
+        // One that takes no more is there, and the connections that it has go on.
+        let mut conn = self.dialer.dial(login).inspect_err(|error| if !matches!(error, RelayError::Full(_)) { self.has_failed() })?;
         *self.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(conn.version().to_string());
+        self.places.set_tidb(Server::of(conn.version()) == Server::TiDb);
         self.keep_read_only(&mut conn)?;
         Ok(conn)
     }
@@ -380,75 +361,85 @@ impl Target {
         Ok(version)
     }
 
-    /// A database connection for one connection of the app: one that rested with the same login, or a new one. When all are in use it
-    /// waits for one.
+    /// A database connection for the proxy itself: one that rested with the same login, or a new one. When all are in use it waits for one.
     pub(super) fn take(self: &Arc<Target>, login: Login) -> Result<InUse, RelayError> {
-        self.take_as(login, &[]).map(|taken| taken.used)
+        self.take_as(login, &[], Asks::Proxy).map(|taken| taken.used)
     }
 
-    /// As [`Target::take`], one that was left with these settings first.
-    pub(super) fn take_as(self: &Arc<Target>, login: Login, sets: &[String]) -> Result<Taken, RelayError> {
-        let until = Instant::now() + self.wait;
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        while pool.in_use >= self.most {
-            let Some(left) = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else {
-                return Err(RelayError::Busy { retry_after_s: 1 });
+    /// As [`Target::take`], for `asks`, one that was left with these settings first.
+    pub(super) fn take_as(self: &Arc<Target>, login: Login, sets: &[String], asks: Asks) -> Result<Taken, RelayError> {
+        let began = Instant::now();
+        let until = began + self.wait;
+        let (mut turn, mut refusal) = (Turn::Last, None);
+        loop {
+            let Some(given) = self.places.wait(login, sets, until, turn) else { return Err(refusal.unwrap_or(RelayError::Busy { retry_after_s: 1 })) };
+            // The place is free again when `used` goes.
+            let mut used = InUse { target: Arc::clone(self), conn: None, place: Place::Front };
+            let in_line = began.elapsed();
+            let (said, is_sure, opening) = match given {
+                Given::Rested(mut one) => {
+                    let is_asked = one.since.elapsed() >= REST_UNASKED;
+                    if is_asked && one.conn.ping().is_err() {
+                        turn = Turn::First;
+                        continue;
+                    }
+                    used.conn = Some(one.conn);
+                    (one.sets.len(), is_asked, None)
+                }
+                Given::Open { instead } => match self.open(login, instead) {
+                    Ok(conn) => {
+                        used.conn = Some(conn);
+                        (0, true, Some(began.elapsed().saturating_sub(in_line)))
+                    }
+                    // It takes no more now: another one of this site is waited for.
+                    Err(why @ RelayError::Full(_)) => {
+                        (turn, refusal) = (Turn::First, Some(why));
+                        continue;
+                    }
+                    Err(why) => return Err(why),
+                },
             };
-            pool.waits += 1;
-            pool = self.free.wait_timeout(pool, left).unwrap_or_else(PoisonError::into_inner).0;
-            pool.waits -= 1;
+            match asks {
+                Asks::App => self.places.waited(in_line, opening),
+                Asks::Proxy => {}
+            }
+            return Ok(Taken { used, said, is_sure });
         }
-        pool.in_use += 1;
-        drop(pool);
-        let mut used = InUse { target: Arc::clone(self), conn: None, is_ahead: false };
-        while let Some(mut one) = self.wake(login, sets) {
-            let is_asked = one.since.elapsed() >= REST_UNASKED;
-            if !is_asked || one.conn.ping().is_ok() {
-                used.conn = Some(one.conn);
-                return Ok(Taken { used, said: one.sets.len(), is_sure: is_asked });
+    }
+
+    /// A new connection in the place of one that ended while it rested. When the database takes none now it is asked again, for as long as a page waits.
+    pub(super) fn dial_again(&self, login: Login) -> Result<MySqlConn, RelayError> {
+        let until = Instant::now() + self.wait;
+        loop {
+            match self.dial(login) {
+                Err(RelayError::Full(_)) if Instant::now() < until => thread::sleep(PAUSE),
+                other => return other,
             }
         }
-        used.conn = Some(self.make(login)?);
-        Ok(Taken { used, said: 0, is_sure: true })
     }
 
-    /// A connection for a place that was just taken, when none that rests fits. With the ones that rest there are never more than [`Target::room`]: the
-    /// oldest of them is made new for this login, or ends.
-    fn make(&self, login: Login) -> Result<MySqlConn, RelayError> {
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_full = pool.open() > self.room() && !pool.resting.is_empty();
-        let oldest = is_full.then(|| pool.resting.remove(0));
-        drop(pool);
-        if let Some(mut one) = oldest.filter(|one| one.login == login) {
-            if self.renew(login, &mut one.conn).is_ok() {
-                return Ok(one.conn);
-            }
+    /// Opens a connection for a place that was just taken. There are never more than there may be: `instead`, which rested longest, is made new for this
+    /// login, or ends.
+    fn open(&self, login: Login, instead: Option<Resting<MySqlConn>>) -> Result<MySqlConn, RelayError> {
+        let renewed = instead.filter(|one| one.login == login).and_then(|mut one| self.renew(login, &mut one.conn).is_ok().then_some(one.conn));
+        let how = if renewed.is_some() { Opened::Renewed } else { Opened::Dialled };
+        let opened = renewed.map_or_else(|| self.dial(login), Ok);
+        match &opened {
+            Ok(_) => self.places.opened(how),
+            Err(RelayError::Full(_)) => self.places.refused(),
+            Err(_) => self.places.failed(),
         }
-        self.dial(login)
+        opened
     }
 
-    /// How many connections there are at most, with the ones that rest.
-    fn room(&self) -> usize {
-        if self.is_tidb() { self.most + AHEAD_AT_TIDB } else { self.most }
-    }
-
-    /// Whether the app waits for a place that asking ahead holds.
+    /// Whether a page waits for a connection that the background may have.
     pub(super) fn is_wanted(&self) -> bool {
-        !self.is_tidb() && self.pool.lock().unwrap_or_else(PoisonError::into_inner).waits > 0
+        self.places.is_wanted()
     }
 
-    /// A connection that rests with exactly these settings, else one without any.
-    fn wake(&self, login: Login, sets: &[String]) -> Option<Resting> {
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        let fits = |one: &Resting, sets: &[String]| one.login == login && one.sets == sets && one.since.elapsed() < one.most;
-        let at = pool.resting.iter().rposition(|one| fits(one, sets)).or_else(|| pool.resting.iter().rposition(|one| fits(one, &[])))?;
-        Some(pool.resting.remove(at))
-    }
-
-    /// How many connections ask ahead at the same time. TiDB takes hundreds from everybody, so there they are beside the ones of the app. The places
-    /// at a MySQL server are few, and hosters count them: there they are of the app's, which has the other half for itself.
+    /// How many connections ask ahead at the same time.
     pub(super) fn most_ahead(&self) -> usize {
-        if self.is_tidb() { AHEAD_AT_TIDB } else { (self.most / 2).max(1) }
+        self.places.most_ahead()
     }
 
     /// Whether the server calls itself TiDB; not before the first connection. There every connection sees what another one has written as soon as that
@@ -457,23 +448,20 @@ impl Target {
         self.version.lock().unwrap_or_else(PoisonError::into_inner).as_deref().map(Server::of) == Some(Server::TiDb)
     }
 
-    /// A connection for questions that are asked ahead; none is waited for. It may have ended while it rested.
-    pub(super) fn take_spare(self: &Arc<Target>, login: Login, sets: &[String]) -> Option<Taken> {
-        let (is_ahead, most) = (self.is_tidb(), self.most_ahead());
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = if is_ahead { &mut pool.ahead } else { &mut pool.in_use };
-        if *count >= most {
-            return None;
+    /// A connection for the background, when there is one that nobody waits for. It may have ended while it rested.
+    pub(super) fn take_spare(self: &Arc<Target>, login: Login, sets: &[String], what: Background) -> Option<Taken> {
+        let given = self.places.spare(what, login, sets)?;
+        let mut used = InUse { target: Arc::clone(self), conn: None, place: Place::Behind(what) };
+        match given {
+            Given::Rested(one) => {
+                used.conn = Some(one.conn);
+                Some(Taken { used, said: one.sets.len(), is_sure: false })
+            }
+            Given::Open { instead } => {
+                used.conn = Some(self.open(login, instead).ok()?);
+                Some(Taken { used, said: 0, is_sure: true })
+            }
         }
-        *count += 1;
-        drop(pool);
-        let mut used = InUse { target: Arc::clone(self), conn: None, is_ahead };
-        if let Some(one) = self.wake(login, sets) {
-            used.conn = Some(one.conn);
-            return Some(Taken { used, said: one.sets.len(), is_sure: false });
-        }
-        used.conn = Some(self.make(login).ok()?);
-        Some(Taken { used, said: 0, is_sure: true })
     }
 
     /// Puts a connection back to what it is after a login: the session is reset, which leaves the database that was chosen last and, at
@@ -520,20 +508,12 @@ impl Target {
 
     /// Keeps a connection on which only questions were asked and `sets` were said, as it is.
     pub(super) fn rest_as(&self, login: Login, sets: Vec<String>, conn: MySqlConn, most: Duration) {
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        // The place that it had is still counted.
-        if pool.open() <= self.room() {
-            pool.resting.push(Resting { login, sets, conn, since: Instant::now(), most });
-        }
+        self.places.rest(Resting { login, sets, conn, since: Instant::now(), most });
     }
 
     /// Closes the connections that rested too long, so that the database does not hold them for a site that nobody visits.
     pub fn tidy(&self) {
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        let (stay, old): (Vec<Resting>, Vec<Resting>) = std::mem::take(&mut pool.resting).into_iter().partition(|one| one.since.elapsed() < one.most);
-        pool.resting = stay;
-        drop(pool);
-        drop(old);
+        drop(self.places.old());
     }
 
     /// Asks something on a connection without the settings of any page. `ask` says whether the connection is as it was.
@@ -560,19 +540,42 @@ impl Target {
     /// Why the database cannot be used.
     pub fn check(self: &Arc<Target>) -> Result<(), RelayError> {
         let login = Login { flags: 0, charset: UTF8MB4, deprecate_eof: false };
-        let Taken { mut used, is_sure, .. } = match self.take_as(login, &[]) {
+        let Taken { mut used, is_sure, .. } = match self.take_as(login, &[], Asks::Proxy) {
             Ok(taken) => taken,
-            // The app has every place: that says nothing against the database. It answers when it takes one more, or says why not.
-            Err(RelayError::Busy { .. }) => return self.dialer.dial(login).map(|_| ()).or_else(|error| if matches!(error, RelayError::Backend(_)) { Ok(()) } else { Err(error) }),
+            // The app has every place: that says nothing against the database. It answers when it takes one more, or says why not. When it is full and the
+            // app has none, the pages stand in line for nothing.
+            Err(RelayError::Busy { .. }) => {
+                return match self.dialer.dial(login) {
+                    Ok(_) | Err(RelayError::Backend(_)) => Ok(()),
+                    Err(RelayError::Full(_)) if self.places.has_any() => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
             // A database that is full says so, and the connections that it has go on.
-            Err(RelayError::Backend(_)) if self.pool.lock().unwrap_or_else(PoisonError::into_inner).in_use > 0 => return Ok(()),
+            Err(RelayError::Backend(_) | RelayError::Full(_)) if self.places.has_any() => return Ok(()),
             Err(error) => return Err(error),
         };
         let mut conn = used.conn.take().ok_or_else(|| RelayError::Io("no connection".to_string()))?;
         if !is_sure {
             conn.ping()?;
         }
-        // Nothing was said on it, so it is as new, and it rests until the next check.
+        if self.places.has_to_ask() {
+            let number = |cell: Option<&BindValue>| match cell {
+                Some(BindValue::Int(number)) => u64::try_from(*number).unwrap_or(0),
+                Some(BindValue::Text(text)) => text.parse().unwrap_or(0),
+                Some(BindValue::Null | BindValue::Float(_) | BindValue::Decimal(_) | BindValue::Blob(_)) | None => 0,
+            };
+            match conn.com_query(ITS_LIMITS, 1) {
+                Ok(said) => {
+                    let row = said.rows.first();
+                    self.places.database_says(number(row.and_then(|row| row.first())), number(row.and_then(|row| row.get(1))));
+                }
+                // It has no such number.
+                Err(RelayError::Backend(_)) => self.places.database_says(0, 0),
+                Err(error) => return Err(error),
+            }
+        }
+        // Nothing was set on it, so it is as new, and it rests until the next check.
         self.rest_as(login, Vec::new(), conn, REST_FOR_CHECK);
         Ok(())
     }
@@ -898,6 +901,7 @@ fn salt() -> io::Result<[u8; 20]> {
 fn no_database(error: &RelayError) -> Vec<u8> {
     match error {
         RelayError::Busy { .. } => error_packet(1040, "08004", "Too many connections: every connection of the relay to the database is in use"),
+        RelayError::Full(_) => error_packet(1040, "08004", "Too many connections: the database takes no more, and none of this site came free"),
         other => error_packet(1105, "HY000", &format!("the relay of this site has no database: {other}")),
     }
 }
@@ -970,8 +974,8 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
         stream.set_read_timeout(Some(SILENT_MOST))?;
         return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream, connected.as_ref()), &reader, line);
     }
-    let mut used = match target.take(login) {
-        Ok(used) => used,
+    let mut used = match target.take_as(login, &[], Asks::App) {
+        Ok(taken) => taken.used,
         Err(error) => {
             target.troubles.note(Way::App, SIGN_IN, Fault::from(&error));
             return send(&mut out, seq, &failed(&error));
@@ -1161,7 +1165,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
         // The connection rested and the database closed it meanwhile (it was started again): nothing was set on it yet, so the first
         // command goes to a new one. Never one that writes: it may have run.
         if std::mem::take(&mut first) && writes.is_none() && matches!(passed, Err(Passed::Nothing(RelayError::Io(_)))) {
-            if let Ok(fresh) = target.dial(login) {
+            if let Ok(fresh) = target.dial_again(login) {
                 *conn = fresh;
                 conn.begin(time, usize::MAX);
                 passed = conn.write_packet(0, &message).map_err(Passed::from).and_then(|_| pass_answer(conn, command, time, out, &mut |conn| target.wait_for(conn, input)));
