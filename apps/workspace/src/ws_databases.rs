@@ -660,9 +660,34 @@ fn enter(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Opti
     }
 }
 
+/// Whether the press changes which page has which database, or its password, on the servers.
+fn tells_servers(act: &DatabasesAct) -> bool {
+    match act {
+        DatabasesAct::Enter | DatabasesAct::Add | DatabasesAct::Bind | DatabasesAct::RotateSecret | DatabasesAct::Unbind { .. } => true,
+        DatabasesAct::Sheet(_)
+        | DatabasesAct::Back
+        | DatabasesAct::Remove(_)
+        | DatabasesAct::AuditResult(_)
+        | DatabasesAct::AuditSince(_)
+        | DatabasesAct::Access(_)
+        | DatabasesAct::PickHost(_)
+        | DatabasesAct::Check { .. }
+        | DatabasesAct::LoadStatements { .. }
+        | DatabasesAct::ApproveStatement { .. }
+        | DatabasesAct::DisableStatement { .. }
+        | DatabasesAct::LoadAudit { .. }
+        | DatabasesAct::VerifyAudit { .. }
+        | DatabasesAct::ExportAudit { .. } => false,
+    }
+}
+
 /// What the buttons of the databases do. `sheet` is the sheet of the databases that lies open, if one does.
 pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&DatabaseSheet>, msg: DatabasesAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
+    // one change at a time: a new password that is still going from page to page would bind a page again that was unbound meanwhile
+    if f.running > 0 && tells_servers(&msg) {
+        return vec![Cmd::Notice(Some(Words::new("azworkspace-busy")))];
+    }
     match msg {
         DatabasesAct::Sheet(sheet) => open_sheet(st, model, f, sheet, &mut cmds),
         DatabasesAct::Back => {
@@ -689,9 +714,14 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
             }
         }
         DatabasesAct::Unbind { id, host, alias } => {
-            cmds.push(Cmd::Notice(model.may_change_databases(&ctx(f)).err()));
-            if matches!(cmds.last(), Some(Cmd::Notice(None))) {
-                cmds.push(Cmd::Close);
+            if let Err(words) = model.may_change_databases(&ctx(f)) {
+                cmds.push(Cmd::Notice(Some(words)));
+                return cmds;
+            }
+            cmds.push(Cmd::Notice(None));
+            cmds.push(Cmd::Close);
+            // the question lay open while the page was unbound already: there is nothing to tell the servers
+            if model.database(&id).is_some_and(|db| db.bindings.iter().any(|bound| bound.host == host && bound.alias == alias)) {
                 dispatch(f, "azworkspace-busy-databases", Call::Unbind { id, host, alias }, &mut cmds);
             }
         }
