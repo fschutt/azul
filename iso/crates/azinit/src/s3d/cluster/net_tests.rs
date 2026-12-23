@@ -24,7 +24,7 @@ fn an_id_names_its_node_and_none_when_two_rows_have_it() {
         (Member::NotKnown, Named::NotRead, None),
         "before the first list nobody is in, and nobody is said to be out"
     );
-    nodes.set(vec![(1, a), (2, b), (3, b)]);
+    nodes.set(vec![(1, a), (2, b), (3, b)], Default::default());
     assert_eq!((nodes.node_of(&a), nodes.id_of(1)), (Some(1), Named::Is(a)));
     assert_eq!(
         (nodes.member(&a), nodes.member(&b)),
@@ -44,7 +44,7 @@ fn an_id_names_its_node_and_none_when_two_rows_have_it() {
         ),
         (Member::No, None, Named::NotListed)
     );
-    nodes.set(vec![(4, stranger), (5, a), (5, b)]);
+    nodes.set(vec![(4, stranger), (5, a), (5, b)], Default::default());
     assert_eq!(nodes.member(&stranger), Member::Yes);
     assert_eq!(nodes.id_of(5), Named::Unclear, "a node with two ids");
     assert_eq!(
@@ -52,7 +52,7 @@ fn an_id_names_its_node_and_none_when_two_rows_have_it() {
         Named::NotListed,
         "only the newest list counts"
     );
-    nodes.set(Vec::new());
+    nodes.set(Vec::new(), Default::default());
     assert_eq!(
         nodes.member(&a),
         Member::No,
@@ -65,7 +65,8 @@ fn a_server_of_the_list_is_in_and_this_one_is_no_other_server() {
     let (one, two) = (Seed::generate(), Seed::generate());
     let net = Net::new(&one).unwrap();
     assert_eq!(net.member(&id_of(&two)), Member::NotKnown);
-    net.nodes().set(vec![(1, id_of(&one)), (2, id_of(&two))]);
+    net.nodes()
+        .set(vec![(1, id_of(&one)), (2, id_of(&two))], Default::default());
     assert_eq!(net.member(&id_of(&two)), Member::Yes);
     assert_eq!(
         net.member(&id_of(&one)),
@@ -77,6 +78,27 @@ fn a_server_of_the_list_is_in_and_this_one_is_no_other_server() {
         Member::No,
         "another network of the same owner"
     );
-    net.nodes().set(vec![(1, id_of(&one))]);
+    net.nodes().set(vec![(1, id_of(&one))], Default::default());
     assert_eq!(net.member(&id_of(&two)), Member::No, "taken out");
+}
+
+/// Who has not proved yet which server it is has a place at the door, and somebody from an address that no row names has fewer of them.
+#[test]
+fn the_door_knows_the_addresses_of_the_servers() {
+    use azlin_mesh::door::{Caller, MOST_FROM_SERVER, MOST_FROM_STRANGER};
+    let (one, two) = (Seed::generate(), Seed::generate());
+    let net = Net::new(&one).unwrap();
+    let (server, stranger) = (IpAddr::from([10, 0, 0, 2]), IpAddr::from([10, 0, 0, 3]));
+    let places = |of: IpAddr| {
+        let enter = |_| net.door().enter(Caller::At(of)).ok();
+        (0..=MOST_FROM_SERVER)
+            .map_while(enter)
+            .collect::<Vec<_>>()
+            .len()
+    };
+    assert_eq!(places(server), MOST_FROM_STRANGER, "there is no list yet");
+    net.nodes()
+        .set(vec![(2, id_of(&two))], BTreeSet::from([server]));
+    assert_eq!(places(server), MOST_FROM_SERVER);
+    assert_eq!(places(stranger), MOST_FROM_STRANGER);
 }

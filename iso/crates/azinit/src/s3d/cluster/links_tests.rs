@@ -3,12 +3,14 @@
 //! did the server that must not have it see the write?
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use azlin_proto::keys::Seed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 
 use super::net::id_of;
 use super::*;
@@ -107,7 +109,9 @@ impl Server {
 
     fn knows(&self, servers: &[&Server]) {
         let listed = servers.iter().map(|s| (s.node, s.id)).collect();
-        self.net.nodes().set(listed);
+        let at = |s: &&Server| s.addr.parse::<SocketAddr>().unwrap().ip();
+        let at = servers.iter().map(at).collect();
+        self.net.nodes().set(listed, at);
         let mut addrs = self.client.addr_override.write().unwrap();
         *addrs = servers.iter().map(|s| (s.node, s.addr.clone())).collect();
     }
@@ -211,27 +215,20 @@ async fn a_write_to_a_port_that_nobody_answers_was_never_sent() {
     }
 }
 
-/// Server 1 is taken out of server 2's list while its link is open: from that moment on nothing that it sends is carried out. The refusal
-/// says so on the old link, which is closed after it, and no new one opens. When it is put back it is served again.
+/// Server 1 is taken out of server 2's list while its link is open: from that moment on nothing that it sends is carried out. The link
+/// ends, and no new one opens. When it is put back it is served again.
 #[tokio::test]
 async fn a_server_that_is_taken_out_while_it_writes_is_refused_on_its_open_link() {
     let [one, two, three] = three(Does::Stores).await;
     assert!(stored(&one.write(2, b"before").await));
     two.knows(&[&two, &three]);
     let wrote = one.write(2, b"after").await;
-    assert!(
-        matches!(
-            wrote,
-            Wrote::NotStored(NotStored::Refused { status: 403, .. })
-        ),
-        "{wrote:?}"
-    );
+    assert!(!stored(&wrote), "{wrote:?}");
     assert_eq!(two.got().len(), 1, "server 2 did nothing with it");
     assert!(
         stored(&one.write(3, b"after").await),
         "server 3 still has it"
     );
-    tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
     let wrote = one.write(2, b"on a new link").await;
     assert!(
         matches!(wrote, Wrote::NotStored(NotStored::NotSent(_))),
@@ -282,6 +279,25 @@ fn write_in_parts(
     (parts, answer)
 }
 
+/// Whether a request of a server that is taken out was refused: with an answer, or with the end of its link.
+fn assert_refused(ended: hyper::Result<Response<Incoming>>) {
+    match ended {
+        Err(_) => {}
+        Ok(answer) => assert_eq!(answer.status(), StatusCode::FORBIDDEN),
+    }
+}
+
+/// The other end closes the link; one that has nothing to do looks every few seconds.
+async fn assert_closed(sender: &InParts) {
+    let closed = async {
+        while !sender.is_closed() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(20), closed).await;
+    assert!(ended.is_ok(), "the link stays open");
+}
+
 fn part(bytes: &'static [u8]) -> Part {
     Ok(http_body::Frame::data(Bytes::from_static(bytes)))
 }
@@ -290,7 +306,7 @@ fn part(bytes: &'static [u8]) -> Part {
 #[tokio::test]
 async fn half_a_write_of_a_server_that_is_taken_out_meanwhile_is_not_carried_out() {
     let [one, two, three] = three(Does::Stores).await;
-    let mut sender = by_hand(&one, &two).await;
+    let sender = by_hand(&one, &two).await;
     // a member's write in two halves is stored
     let (parts, answer) = write_in_parts(sender.clone());
     parts.unbounded_send(part(b"ha")).unwrap();
@@ -306,11 +322,9 @@ async fn half_a_write_of_a_server_that_is_taken_out_meanwhile_is_not_carried_out
     two.knows(&[&two, &three]);
     parts.unbounded_send(part(b"lf")).unwrap();
     drop(parts);
-    let refused = answer.await.unwrap().unwrap();
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_refused(answer.await.unwrap());
     assert_eq!(two.got().len(), 1, "server 2 never saw the second one");
-    tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
-    assert!(sender.ready().await.is_err(), "and the link is closed");
+    assert_closed(&sender).await;
 }
 
 /// One that is out already hears so from the head of its request: nobody waits for its body, which may be as large as the largest.
@@ -321,8 +335,7 @@ async fn a_server_that_was_taken_out_is_refused_before_it_has_sent_its_body() {
     two.knows(&[&two, &three]);
     let (parts, answer) = write_in_parts(sender);
     let answer = tokio::time::timeout(Duration::from_secs(5), answer).await;
-    let refused = answer.expect("it waited for the body").unwrap().unwrap();
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_refused(answer.expect("it waited for the body").unwrap());
     drop(parts);
     assert!(two.got().is_empty());
 }
@@ -353,6 +366,24 @@ async fn the_answer_of_a_server_that_is_taken_out_meanwhile_does_not_count() {
     );
     assert_eq!(three.got().len(), 1, "the second one never came");
     assert!(stored(&one.write(2, b"piece").await));
+}
+
+/// An answer counts for the node that was asked: when the list gives the id of server 3 to node 4 while it answers, node 3 has said nothing.
+/// It is a server of the cluster all the time, so its link stays.
+#[tokio::test]
+async fn the_answer_of_an_id_that_names_another_node_meanwhile_does_not_count() {
+    let [one, two, three] = three(Does::Waits).await;
+    let renamed = async {
+        three.disk.came.notified().await;
+        let nodes = vec![(1, one.id), (2, two.id), (4, three.id)];
+        one.net.nodes().set(nodes, BTreeSet::new());
+        three.disk.go.notify_one();
+    };
+    let (wrote, ()) = tokio::join!(one.write(3, b"piece"), renamed);
+    assert!(
+        matches!(wrote, Wrote::NotKnown(NotKnown::BrokeOff(_))),
+        "{wrote:?}"
+    );
 }
 
 /// Before a server has read its list it lets nobody in and calls nobody. The others are not taken out by it: with the list they are served
@@ -475,17 +506,11 @@ async fn a_server_never_writes_to_a_port_without_proofs() {
     assert!(!plain.0.load(Ordering::Relaxed));
 }
 
-/// A peer that was taken out and asks nothing does not keep its place among the connections; one that is a server of the cluster keeps it.
-#[tokio::test(start_paused = true)]
+/// A peer that was taken out and asks nothing does not keep its place among the connections.
+#[tokio::test]
 async fn a_server_taken_out_that_asks_nothing_loses_its_connection_too() {
-    let (out, net) = (Notify::new(), Net::new(&Seed::generate()).unwrap());
-    let id = id_of(&Seed::generate());
-    net.nodes().set(vec![(2, id)]);
-    let mut open = std::pin::pin!(turned_out(&out, &net, &id));
-    let hours = Duration::from_secs(10 * 3600);
-    let stays = tokio::time::timeout(hours, open.as_mut()).await;
-    assert!(stays.is_err(), "a server of the cluster");
-    net.nodes().set(Vec::new());
-    let ended = tokio::time::timeout(LOOK_AGAIN, open).await;
-    assert!(ended.is_ok(), "taken out");
+    let [one, two, three] = three(Does::Stores).await;
+    let sender = by_hand(&one, &two).await;
+    two.knows(&[&two, &three]);
+    assert_closed(&sender).await;
 }

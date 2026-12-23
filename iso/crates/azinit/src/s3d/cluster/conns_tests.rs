@@ -190,16 +190,16 @@ fn a_server_that_the_list_does_not_name_clearly_is_not_called() {
     let _ = conns.standings.note(2, Ok(()));
     assert!(matches!(why(2), Some(NoLine::ListNotRead(2))));
     assert_eq!(conns.standing(2), PeerLink::NotKnown);
-    net.nodes()
-        .set(vec![(1, ids[0]), (2, ids[1]), (3, ids[2]), (4, ids[2])]);
+    let list = |nodes: &[(u64, Id)]| net.nodes().set(nodes.to_vec(), Default::default());
+    list(&[(1, ids[0]), (2, ids[1]), (3, ids[2]), (4, ids[2])]);
     assert_eq!(conns.standing(2), PeerLink::Answers, "it was not forgotten");
     assert!(matches!(why(1), Some(NoLine::Itself(1))));
     assert!(matches!(why(3), Some(NoLine::Unclear(3))));
     assert!(matches!(why(9), Some(NoLine::NotListed(9))));
     assert_eq!(conns.standing(3), PeerLink::NotListed);
-    net.nodes().set(vec![(1, ids[0])]);
+    list(&[(1, ids[0])]);
     assert!(matches!(why(2), Some(NoLine::NotListed(2))));
-    net.nodes().set(vec![(1, ids[0]), (2, ids[1])]);
+    list(&[(1, ids[0]), (2, ids[1])]);
     assert_eq!(
         conns.standing(2),
         PeerLink::NotAsked,

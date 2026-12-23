@@ -1,9 +1,12 @@
 //! Which servers may talk to each other on the cluster port, and as whom. A server is known there by the id of its signing keys
 //! (`mesh_id` in its signed `nodes` row), and both ends of a link prove theirs ([`azlin_mesh`]). [`Nodes`] is the
-//! list that holds now; a link asks it when it is made, and every request on the link asks it again.
+//! list that holds now; a link asks it when it is made and whenever something comes or goes on it, and every request asks it again.
 
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use azlin_mesh::door::{Begun, Door};
 use azlin_mesh::me::NoMe;
 use azlin_mesh::{Id, Me, Member};
 use azlin_proto::keys::Seed;
@@ -22,7 +25,11 @@ enum List {
     /// The control plane was not read yet: nobody gets in and nobody is called.
     #[default]
     NotRead,
-    Is(Vec<(u64, Id)>),
+    Is {
+        nodes: Vec<(u64, Id)>,
+        /// Where they are, as far as their rows name addresses and no names.
+        at: BTreeSet<IpAddr>,
+    },
 }
 
 /// The list that holds now: written again with every poll of the control plane.
@@ -44,16 +51,25 @@ pub enum Named {
 }
 
 impl Nodes {
-    /// Takes `nodes` as all there are. A server that is not among them any more is refused from the next request on.
-    pub fn set(&self, nodes: Vec<(u64, Id)>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = List::Is(nodes);
+    /// Takes `nodes` as all there are. A server that is not among them any more is refused from then on. `at` are their addresses: who
+    /// comes from another one gets in as well when it proves that it is one of them, but fewer such may stand at the door at once.
+    pub fn set(&self, nodes: Vec<(u64, Id)>, at: BTreeSet<IpAddr>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = List::Is { nodes, at };
+    }
+
+    /// Whether one of them is at this address.
+    fn is_at(&self, address: IpAddr) -> bool {
+        match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
+            List::NotRead => false,
+            List::Is { at, .. } => at.contains(&address),
+        }
     }
 
     /// Whether a server with this id is one of them, and one only: an id that two nodes have proves neither.
     pub fn member(&self, id: &Id) -> Member {
         match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
             List::NotRead => Member::NotKnown,
-            List::Is(nodes) => match only_node(nodes, id) {
+            List::Is { nodes, .. } => match only_node(nodes, id) {
                 Some(_) => Member::Yes,
                 None => Member::No,
             },
@@ -65,7 +81,7 @@ impl Nodes {
     pub fn node_of(&self, id: &Id) -> Option<u64> {
         match &*self.0.read().unwrap_or_else(PoisonError::into_inner) {
             List::NotRead => None,
-            List::Is(nodes) => only_node(nodes, id),
+            List::Is { nodes, .. } => only_node(nodes, id),
         }
     }
 
@@ -74,7 +90,7 @@ impl Nodes {
         let list = self.0.read().unwrap_or_else(PoisonError::into_inner);
         let nodes = match &*list {
             List::NotRead => return Named::NotRead,
-            List::Is(nodes) => nodes,
+            List::Is { nodes, .. } => nodes,
         };
         let mut ids = nodes.iter().filter(|(of, _)| *of == node);
         let Some((_, id)) = ids.next() else {
@@ -100,6 +116,8 @@ fn only_node(nodes: &[(u64, Id)], id: &Id) -> Option<u64> {
 pub struct Net {
     me: Arc<Me>,
     nodes: Arc<Nodes>,
+    /// Where somebody stands who has not proved yet which server it is.
+    door: Door,
 }
 
 impl Net {
@@ -122,15 +140,27 @@ impl Net {
         };
         let provider = Arc::new(super::tls::hybrid_provider());
         let me = Me::new(seed.mesh_keys(), provider, members).map_err(NoLinks)?;
+        // The rows say who is in, not the other servers: none is asked for a list, and none gets in before the rows were read.
+        let is_server = {
+            let nodes = Arc::clone(&nodes);
+            Arc::new(move |address| nodes.is_at(address))
+        };
+        let door = Door::new(vec![Begun::by_itself(NETWORK, is_server, 0, 0)]);
         Ok(Net {
             me: Arc::new(me),
             nodes,
+            door,
         })
     }
 
     #[must_use]
     pub fn me(&self) -> &Arc<Me> {
         &self.me
+    }
+
+    #[must_use]
+    pub const fn door(&self) -> &Door {
+        &self.door
     }
 
     #[must_use]

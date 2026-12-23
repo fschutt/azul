@@ -40,7 +40,6 @@ use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::{Method, Request, Response, StatusCode};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::control::Control;
@@ -139,7 +138,6 @@ pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
 pub const MAX_CONNECTIONS: usize = 256;
 /// How long a peer's handshake with both proofs and a request's head may take: the S3 front's, one
 /// value for both listeners.
-const TLS_HANDSHAKE_SECS: u64 = super::TLS_HANDSHAKE_SECS;
 const HEADER_READ_SECS: u64 = super::HEADER_READ_SECS.get();
 
 /// What a cluster connection is held to ([`serve_conn`]): a head within [`HEADER_READ_SECS`], a
@@ -159,18 +157,11 @@ const PLAIN: ConnLimits = CONN.with_h2(super::H2);
 /// How long a cluster connection takes requests: as long as a link of the mesh. After it the peer connects
 /// again and proves who it is again, so no session key and no proof is older than this. The requests that
 /// run are answered first: ten minutes are four times what the largest body may take ([`RPC_BODY`]). A peer
-/// that was taken out of the cluster does not get that long ([`turned_out`]).
+/// that was taken out of the cluster does not get that long: its link looks itself ([`link::Watched`]).
 const CONNECTION_LIFE: Life = Life {
     takes: azlin_mesh::me::LIFE,
     ends: Duration::from_secs(600),
 };
-
-/// How often the peer of a connection that is open is looked up in the list, for one that was taken out and
-/// asks nothing: it would keep one of the [`MAX_CONNECTIONS`].
-const LOOK_AGAIN: Duration = Duration::from_secs(30);
-
-/// How long the connection of a peer that was taken out stays open for the refusal to reach it.
-const GOODBYE: Duration = Duration::from_secs(1);
 
 /// The slowest a peer may send an RPC body once it is under way: 1 MiB/s, 8 Mbit/s. The peers of a
 /// block sit on one vSwitch or on public links of 100 Mbit/s and more, and a peer below this cannot
@@ -246,7 +237,7 @@ fn reply(status: StatusCode, body: Bytes) -> Response<Full<Bytes>> {
 
 /// Serves RPCs on `listener`: to the servers of `net`, each of which proves who it is; without one, as
 /// only tests do, to anybody. At most [`MAX_CONNECTIONS`] at once, a handshake within
-/// [`TLS_HANDSHAKE_SECS`], bodies within [`RPC_BODY`] (up to [`RPC_BODY_MAX`], and neither silent, slow
+/// [`azlin_mesh::door::PROOF_TIME`], bodies within [`RPC_BODY`] (up to [`RPC_BODY_MAX`], and neither silent, slow
 /// nor long).
 pub async fn serve(listener: TcpListener, net: Option<Net>, handler: Arc<dyn RpcHandler>) {
     serve_within(listener, net, handler, RPC_BODY).await;
@@ -284,12 +275,10 @@ pub async fn serve_within(
         // a connection, and each RPC on it, that panics ends with a 500, not the node (M05)
         tokio::spawn(crate::util::panics::guard(async move {
             let _permit = permit;
-            let out = Arc::new(Notify::new());
             let service = |who: Peer, net: Option<Net>| RpcService {
                 handler: handler.clone(),
                 who,
                 net,
-                out: out.clone(),
                 body,
             };
             let result = match net {
@@ -298,8 +287,14 @@ pub async fn serve_within(
                         log::debug!("cluster link from {peer}: {e}");
                         return;
                     }
-                    let by = Instant::now() + Duration::from_secs(TLS_HANDSHAKE_SECS);
-                    let open = match link::answer(net.me(), stream, by.into_std()).await {
+                    let place = match net.door().enter(peer) {
+                        Ok(place) => place,
+                        Err(full) => {
+                            log::debug!("cluster link from {peer}: {full}");
+                            return;
+                        }
+                    };
+                    let open = match link::answer(net.me(), place, stream).await {
                         Ok(open) => open,
                         Err(e) => {
                             log::debug!("cluster link from {peer}: {e}");
@@ -308,13 +303,14 @@ pub async fn serve_within(
                     };
                     let id = *open.peer();
                     let service = service(Peer::Server(id), Some(net.clone()));
-                    tokio::select! {
-                        ended = serve_conn(open.into_stream(), service, rpc_panicked, CONN) => ended,
-                        () = turned_out(&out, &net, &id) => {
+                    let ended = serve_conn(open.into_stream(), service, rpc_panicked, CONN).await;
+                    match net.member(&id) {
+                        Member::Yes | Member::NotKnown => {}
+                        Member::No => {
                             log::warn!(target: "azlin::cluster", "cluster port: closed the connection of {peer}: it is no server of this cluster any more");
-                            return;
                         }
                     }
+                    ended
                 }
                 None => serve_conn(stream, service(Peer::Plain, None), rpc_panicked, PLAIN).await,
             };
@@ -322,21 +318,6 @@ pub async fn serve_within(
                 log::debug!("cluster conn {peer}: {e}");
             }
         }));
-    }
-}
-
-/// Ends when the peer of a connection is no server of the cluster any more: a request of it was refused for
-/// that and [`GOODBYE`] has passed, or its `id` was looked up while it asked nothing.
-async fn turned_out(out: &Notify, net: &Net, id: &Id) {
-    loop {
-        match tokio::time::timeout(LOOK_AGAIN, out.notified()).await {
-            Ok(()) => return tokio::time::sleep(GOODBYE).await,
-            Err(_) => match net.member(id) {
-                // with no list to look at nobody is taken out, and no request is let in either
-                Member::Yes | Member::NotKnown => {}
-                Member::No => return,
-            },
-        }
     }
 }
 
@@ -350,11 +331,9 @@ struct RpcService {
     /// names against it.
     who: Peer,
     /// The servers of the cluster now; none on a connection without proofs. The link was opened to one
-    /// of them, and every request looks again: a server that was taken out loses what it could do on a
-    /// connection it opened before, not only the next connection.
+    /// of them and looks again whenever something comes or goes; every request looks as well, for what
+    /// the connection had read before the server was taken out.
     net: Option<Net>,
-    /// Told when a request was refused for that: the connection ends ([`turned_out`]).
-    out: Arc<Notify>,
     /// What a request's body may do ([`RPC_BODY`]).
     body: Budget,
 }
@@ -381,7 +360,6 @@ impl RpcService {
                 "the caller did not prove which server it is"
             }
         };
-        self.out.notify_one();
         Some(reply(
             StatusCode::FORBIDDEN,
             Bytes::from_static(why.as_bytes()),

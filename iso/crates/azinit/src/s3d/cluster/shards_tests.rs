@@ -366,7 +366,7 @@ async fn a_shard_goes_to_another_server_and_back_over_a_link() {
     let addr = listener.local_addr().unwrap();
     let both = vec![(1, id_of(&server_seed)), (2, id_of(&caller_seed))];
     let server_net = Net::new(&server_seed).unwrap();
-    server_net.nodes().set(both.clone());
+    server_net.nodes().set(both.clone(), Default::default());
     let handler: Arc<dyn RpcHandler> = Arc::new(TestNode {
         svc: service(dir.path(), Arc::default()),
         net: server_net.clone(),
@@ -374,7 +374,7 @@ async fn a_shard_goes_to_another_server_and_back_over_a_link() {
     });
     tokio::spawn(serve(listener, Some(server_net), handler));
     let caller_net = Net::new(&caller_seed).unwrap();
-    caller_net.nodes().set(both);
+    caller_net.nodes().set(both, Default::default());
     let control = crate::s3d::control::Control::new(
         2,
         None,

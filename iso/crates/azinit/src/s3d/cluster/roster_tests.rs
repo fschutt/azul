@@ -10,7 +10,7 @@ use azlin_proto::raft::Locator;
 
 use super::super::links_tests::{stored, three, Does};
 use super::super::net::id_of;
-use super::super::{NotStored, Wrote, GOODBYE};
+use super::super::Wrote;
 use super::*;
 use crate::s3d::map::MapState;
 
@@ -92,6 +92,8 @@ fn the_list_is_the_signed_rows_and_the_map_puts_nobody_in() {
     let got = listed(&rows(&own, &others), Some(&all), 1, &one);
     assert_eq!(got.servers, vec![(1, one), (2, two), (3, three)]);
     assert_eq!(got.without, vec![4]);
+    let at = |last: u8| std::net::IpAddr::from([10, 0, 0, last]);
+    assert_eq!(got.at, [at(1), at(2), at(3)].into());
     assert_eq!(got.own, OwnRow::Right);
     let without_map = listed(&rows(&own, &others), None, 1, &one);
     assert_eq!(without_map, got, "a block store has no map");
@@ -181,21 +183,11 @@ async fn a_removal_in_the_rows_or_in_the_map_stops_the_next_request_on_an_open_l
     poll(&both);
     roster.refresh(&control, &two.net);
     assert!(stored(&one.write(2, b"a member").await));
-    let refused = |wrote: Wrote<Locator>| {
-        assert!(
-            matches!(
-                wrote,
-                Wrote::NotStored(NotStored::Refused { status: 403, .. })
-            ),
-            "{wrote:?}"
-        );
-    };
+    let refused = |wrote: Wrote<Locator>| assert!(!stored(&wrote), "{wrote:?}");
     // its row went, and the map still lists it
     poll(&both[1..]);
     roster.refresh(&control, &two.net);
     refused(one.write(2, b"no row").await);
-    // that link is closed after its refusal: the next one is new
-    tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
     poll(&both);
     roster.refresh(&control, &two.net);
     assert!(stored(&one.write(2, b"a member again").await));
