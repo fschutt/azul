@@ -81,6 +81,7 @@ pub(crate) fn holds(job: &WsJob, words: Option<&str>) -> bool {
             Kind::Changes | Kind::Writes => true,
             Kind::Looks => false,
         },
+        WsJob::Pages(job) if job.kind() == Kind::Looks => false,
         _ => !words.is_some_and(|words| LOOKS.contains(&words)),
     }
 }
