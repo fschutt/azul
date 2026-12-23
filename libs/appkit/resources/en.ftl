@@ -703,3 +703,6 @@ spell-error-disk = The disk could not be read or written.
 
 kit-abuse-opened = The report is in your mail program. Send it there to { $address }.
 kit-abuse-no-mail = No mail program opened. The address is { $address }.
+
+## The app is started a second time (one_program)
+kit-open-and-hangs = { $app } is open already and does not answer. End it first, then open it again.

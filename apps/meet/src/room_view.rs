@@ -259,6 +259,9 @@ pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Up
     if let Some(kit_ref) = data.downcast_ref::<MeetState>().map(|s| s.kit.clone()) {
         kit::on_window_created(&kit_ref, &mut info);
     }
+    if let Some(holder) = data.downcast_mut::<MeetState>().and_then(|mut s| s.holder.take()) {
+        one_program::watch(holder, &mut info);
+    }
     // the links the system asks the app to open (one that started the app is delivered now)
     info.set_open_handler(data.clone(), crate::share::on_open);
     // What this machine does with H.264, found now that the window is up: the codecs open from here,

@@ -202,20 +202,10 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
     }
 }
 
-/// Whether this run may open devices (microphone, speakers, camera, screen): not in a [`headless`] one, where a test must never
+/// Whether this run may open devices (microphone, speakers, camera, screen): not in a headless one, where a test must never
 /// capture or play anything real.
 pub(crate) fn devices_allowed() -> bool {
-    let var = |name: &str| std::env::var(name).ok();
-    !headless(var("AZ_BACKEND").as_deref(), var("AZUL_HEADLESS").as_deref())
-}
-
-/// Whether the engine runs without a window: `AZ_BACKEND=headless`, or with no backend named its second name, `AZUL_HEADLESS=1`
-/// (`alias`; off when empty, 0, off, false, no or none).
-fn headless(backend: Option<&str>, alias: Option<&str>) -> bool {
-    match backend {
-        Some(backend) => backend.trim().eq_ignore_ascii_case("headless"),
-        None => alias.is_some_and(|on| !matches!(on.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no" | "none")),
-    }
+    !azul_appkit::headless::is_headless()
 }
 
 /// The audio settings of this run: `--test-tone` (`AZMEET_TEST_TONE=1`) makes the microphone a
@@ -597,7 +587,3 @@ pub(crate) fn send_state(s: &MeetState, handles: &[u64]) {
 pub(crate) fn send_state_to_all(s: &MeetState) {
     send_state(s, &all_peers(s));
 }
-
-#[cfg(test)]
-#[path = "call_audio_test.rs"]
-mod call_audio_test;
