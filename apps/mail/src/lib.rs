@@ -77,7 +77,7 @@
 // Bridge) runs the same code; it keeps its module names here (`azmail::send`, `crate::folders`).
 pub use azmail_core::{
     account, args, auth, azlin, categories, dkim, emlheader, folders, head, jmap, jmap_submit, mail_drive, managesieve,
-    message, mutf7, oauth, pending_code, pop3, relay, rules, search, send, server_settings, spam, store, submit,
+    message, mutf7, oauth, pending_code, phish, pop3, relay, rules, search, send, server_settings, spam, store, submit,
     thread, vouch,
 };
 
@@ -86,6 +86,7 @@ pub mod azlin_sync;
 pub mod categorize;
 pub mod compose;
 pub mod event_stream;
+pub mod fraud_run;
 pub mod html;
 pub mod ids;
 pub mod imap_actions;
@@ -108,6 +109,8 @@ pub mod pictures;
 pub mod sample;
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) mod sample_crypt;
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) mod sample_fraud;
 pub(crate) mod sample_showcase;
 pub mod sending;
 pub mod sync;
@@ -142,6 +145,7 @@ mod held;
 mod ui_contacts;
 mod ui_vouch;
 mod ui_crypt;
+mod ui_fraud;
 mod ui_held;
 mod mailto;
 mod nav;
@@ -378,6 +382,8 @@ pub(crate) struct MailApp {
     pub(crate) crypt: crypt::Crypt,
     /// The Contacts place: the address book AzContacts keeps.
     pub(crate) contacts: ui_contacts::Book,
+    /// What the look at an opened mail knows of the person (`ui_fraud.rs`).
+    pub(crate) eyes: Option<ui_fraud::Eyes>,
     /// The category chips over the Inbox are shown (File > Options > Mail, beta; the setting `show_categories`).
     pub(crate) show_chips: bool,
     /// The chip that is selected: only the messages of its category are listed.
@@ -474,6 +480,10 @@ pub(crate) struct OpenMessage {
     pub(crate) fonts_asked: Vec<String>,
     /// A signed or encrypted message: what holds for it, and its documents once it is open.
     pub(crate) crypt: Option<crypt::Shown>,
+    /// Whether it is a fraud, by what stands in it; `None` for the person's own mail.
+    pub(crate) look: Option<phish::Look>,
+    /// What the QR codes in its own pictures say, as far as they are decoded.
+    pub(crate) codes: Vec<String>,
 }
 
 pub(crate) enum SyncState {
@@ -710,6 +720,7 @@ impl MailApp {
             held_page: ui_held::Page::default(),
             crypt: crypt::Crypt::default(),
             contacts: ui_contacts::Book::default(),
+            eyes: None,
             show_chips: false,
             category: None,
             categories: categorize::Cache::default(),
@@ -1093,9 +1104,9 @@ impl MailApp {
             Some(store) => store.get(&entry.path).map_err(|e| e.to_string()),
             None => Err(t("azmail-error-no-account")),
         };
-        let (view, error, inline) = match bytes {
-            Ok(bytes) => match message::parse_view(&bytes) {
-                Some(view) => (Some(view.settled(entry.vouch.as_ref())), String::new(), message::inline_pictures(&bytes)),
+        let (view, error, inline) = match &bytes {
+            Ok(bytes) => match message::parse_view(bytes) {
+                Some(view) => (Some(view.settled(entry.vouch.as_ref())), String::new(), message::inline_pictures(bytes)),
                 None => (None, t("azmail-error-not-mail"), Vec::new()),
             },
             Err(_) if fetching => (
@@ -1115,7 +1126,7 @@ impl MailApp {
                 None,
                 t_args(
                     "azmail-error-read",
-                    &[("path", Arg::from(entry.path.as_str())), ("why", Arg::from(e))],
+                    &[("path", Arg::from(entry.path.as_str())), ("why", Arg::from(e.as_str()))],
                 ),
                 Vec::new(),
             ),
@@ -1133,6 +1144,9 @@ impl MailApp {
             .as_ref()
             .and_then(|v| v.html.as_deref())
             .map(|part| html::sanitize_mail(part, &options));
+        // the page as it is shown is looked at too: no trick hides a link in it
+        let pages: Vec<&str> = sanitized.iter().map(|page| page.xhtml.as_str()).collect();
+        let look = bytes.as_ref().ok().and_then(|bytes| ui_fraud::look(self, &folder, bytes, phish::Shown { pages: &pages, ..Default::default() }));
         self.open = Some(OpenMessage {
             folder,
             entry,
@@ -1147,6 +1161,8 @@ impl MailApp {
             sheets: Vec::new(),
             fonts_asked: Vec::new(),
             crypt: None,
+            look,
+            codes: Vec::new(),
         });
         if was_read || !mark_read {
             return None;
@@ -1730,6 +1746,8 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         store_first,
         window: s.window,
         categorize: s.show_chips,
+        // one that could not be read is no contact that is gone
+        contacts: s.contacts.complete.then(|| ui_fraud::contacts(s).into_iter().map(|(_, address)| address).collect()),
         tls_memory: s.tls_memory.clone(),
         app_folders: s.app_folders(),
         app_ids: s.app_ids.clone(),
@@ -1787,6 +1805,8 @@ struct SyncInit {
     window: Option<sync::Window>,
     /// The Inbox is given its categories after the sync (the chips are on).
     categorize: bool,
+    /// The addresses of the contacts, for the memory of bank accounts; `None` when they were not read.
+    contacts: Option<Vec<String>>,
     /// The key exchange memory of the app's mail connections.
     tls_memory: azmail_core::tls::TlsMemory,
     /// Where the OAuth app IDs are: the folders of the Azlin accounts, and what the person pasted.
@@ -1879,6 +1899,9 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
     if outcome.is_ok() && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| look_at_senders(&job))).is_err() {
         eprintln!("[azmail] the look at the senders of {} stopped unexpectedly", job.account.id);
     }
+    if outcome.is_ok() && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| look_at_bank_accounts(&job))).is_err() {
+        eprintln!("[azmail] the pass over the bank accounts of {} stopped unexpectedly", job.account.id);
+    }
     if let Ok(report) = &outcome {
         if let Some(file) = report.server.as_ref().filter(|_| job.account.is_azlin()) {
             adopt_server_settings(&job, file, &mut sender);
@@ -1931,6 +1954,16 @@ fn look_at_senders(job: &SyncInit) {
     match vouch_run::after_sync(&job.azmail_root, &job.account, &store, now_unix(), &mut vouch::Dns::new(network_in_use())) {
         Ok(looked) => println!("AZMAIL_SENDERS_DONE {looked}"),
         Err(e) => eprintln!("[azmail] the senders of {} could not be looked at: {e}", job.account.id),
+    }
+}
+
+/// After a Send / Receive: which bank accounts the senders of the new mail wrote, and whether one is new ([`fraud_run`]). The
+/// keyring is the one of work that runs by itself: it never asks.
+fn look_at_bank_accounts(job: &SyncInit) {
+    let store = MailStore::new(job.mail_root.clone());
+    match fraud_run::after_sync(&job.azmail_root, &job.account.id, &store, job.contacts.as_deref(), &*job.background, now_unix()) {
+        Ok(passed) => println!("AZMAIL_BANK_ACCOUNTS_DONE read={} marked={}", passed.read, passed.marked),
+        Err(why) => eprintln!("[azmail] the bank accounts in the mail of {} could not be looked at: {why}", job.account.id),
     }
 }
 
@@ -2414,8 +2447,10 @@ fn sort_with_provider(
     keyring: &dyn azul_storage::keyring::KeyringStore,
     limits: &azul_localai::limits::Limits,
 ) {
+    // the question about a fraud is answered on this computer or not at all
+    let rules: Vec<azul_localai::sorter::Rule> = rules.iter().filter(|rule| rule.builtin != Some(azul_localai::sorter::Builtin::Fraud)).cloned().collect();
     let run = azul_appkit::ai_remote::with_engine(remote, keyring, |mut engine| {
-        let result = ai_run::after_sync(store, rules, Some(&mut engine), limits, &|| false);
+        let result = ai_run::after_sync(store, &rules, Some(&mut engine), limits, &|| false);
         (result, engine.requests_sent(), engine.last_error())
     });
     let mut said = ai_run::AiRemote { provider: remote.name.clone(), ..ai_run::AiRemote::default() };
@@ -2529,6 +2564,8 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, mut info: Call
             }
         }
         SyncEvent::Finished(Ok(report), (sent, queued, failed)) => {
+            // new mail was sent, new marks were made
+            ui_fraud::forget(s);
             println!(
                 "AZMAIL_SYNC_DONE fetched={} reused={} folders={} pushed={} removed={}",
                 report.fetched(),
@@ -3111,7 +3148,9 @@ pub(crate) enum IoJob {
         json: String,
     },
     /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
-    SpamLook { root: DriveFolder, account: Account },
+    SpamLook { root: DriveFolder, account: Account, own: Vec<String>, contacts: Vec<(String, String)> },
+    /// "This is not a fraud", "The account is right": one more in the account's `fraud-answers.json`.
+    SaveFraudAnswer { root: DriveFolder, account_id: String, answer: fraud_run::Answer },
     /// File > Info > Spam check: the account's `spam.json` (the senders the person decided about).
     /// File > Info > Restore Mail: the list, after putting `wanted` back.
     Held {
@@ -3203,6 +3242,8 @@ pub(crate) enum IoDone {
         account_id: String,
         result: Result<(), String>,
     },
+    /// The answer about a fraud is written (or why not).
+    FraudAnswerSaved { account_id: String, result: Result<(), String> },
     /// A correction of a category is done (or why not).
     Categorized {
         account_id: String,
@@ -3371,8 +3412,12 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             let result = ai_run::write_rules_json(&root, &account_id, &json);
             IoDone::AiRulesSaved { account_id, result }
         }
-        IoJob::SpamLook { root, account } => {
-            let found = spam_run::look(&root, &account);
+        IoJob::SaveFraudAnswer { root, account_id, answer } => {
+            let result = fraud_run::Answers::save(&root, &account_id, answer);
+            IoDone::FraudAnswerSaved { account_id, result }
+        }
+        IoJob::SpamLook { root, account, own, contacts } => {
+            let found = spam_run::look(&root, &account, &own, &contacts);
             IoDone::SpamLooked {
                 account_id: account.id,
                 found,
@@ -3414,6 +3459,13 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             ctx: OptionRefAny::None,
         },
     }));
+}
+
+/// The person's answer to the bar above the open mail: the bar is gone at once, the file is written on a Thread.
+pub(crate) fn keep_fraud_answer(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, account_right: bool) {
+    if let Some((account_id, answer)) = ui_fraud::answer(s, account_right) {
+        spawn_io(info, app, IoJob::SaveFraudAnswer { root: s.root.clone(), account_id, answer });
+    }
 }
 
 /// Saves the shown folder's marks (after a message was opened or flagged). The Outbox keeps
@@ -3569,6 +3621,13 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::SpamSaved { account_id, result } => {
             ui_spam::written(s, &mut info, app, &account_id, result);
+            Update::RefreshDom
+        }
+        IoDone::FraudAnswerSaved { account_id, result } => {
+            if let Err(why) = &result {
+                eprintln!("[azmail] the answer about a fraud for {account_id} could not be written: {why}");
+                s.notice = t_args("azmail-spam-error-write", &[("why", Arg::from(why.as_str()))]);
+            }
             Update::RefreshDom
         }
         IoDone::Categorized {

@@ -18,7 +18,7 @@
 //! A mail whose file cannot be read (a big attachment of an Azlin account is fetched on demand) is skipped, and the
 //! pass stops before it so that the next pass looks at it again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azul_localai::{
     ask::Classifier,
@@ -45,6 +45,10 @@ const STATE_FORMAT: &str = "azmail.ai-state";
 pub const VERDICTS_FILE: &str = "ai-verdicts.tsv";
 /// What was changed, with what was there before: one JSON line each.
 pub const APPLIED_FILE: &str = "ai-applied.jsonl";
+/// The mails the model takes for a fraud, by their own bytes: one sign among others ([`crate::phish::Look::add_model`]).
+pub const SUSPECTS_FILE: &str = "ai-suspects.json";
+/// The most of them that are kept.
+const MOST_SUSPECTS: usize = 5_000;
 /// The folder the pass looks at: where mail arrives.
 pub const FOLDER: &str = "inbox";
 /// The most lines of [`APPLIED_FILE`]: the oldest go first.
@@ -314,6 +318,8 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
     let mut outcome = Outcome { looked_at: plan.looked_at, suggested: plan.suggestions().len() as u64, ..Outcome::default() };
     let mut index = sync::read_index(store, FOLDER)?;
     let mut done: Vec<Applied> = Vec::new();
+    let mut suspects = suspects(store);
+    let before = suspects.len();
     for (uid, hits) in &plan.hits {
         let Some(entry) = index.get_mut(uid) else { continue };
         let Ok(mut bytes) = store.get(&entry.path) else { continue };
@@ -358,6 +364,9 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
                         before: before.map(|c| c.word().to_string()).unwrap_or_default(),
                     });
                 }
+                AiAction::Suspect => {
+                    suspects.insert(crate::vouch::identity(&bytes));
+                }
                 AiAction::Folder { .. } | AiAction::Archive | AiAction::MarkRead => {}
             }
         }
@@ -371,8 +380,18 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
         store.put(&store::index_key(FOLDER), store::index_to_jsonl(&lines).as_bytes()).map_err(storage)?;
         record(store, &done)?;
     }
+    if suspects.len() > before && before < MOST_SUSPECTS {
+        let text = serde_json::to_string(&suspects).map_err(|e| SyncError::Storage(e.to_string()))?;
+        store.put(SUSPECTS_FILE, text.as_bytes()).map_err(storage)?;
+    }
     State { uidvalidity: plan.uidvalidity, seen: plan.last, rules_hash: rules_hash.to_string(), ..State::default() }.write(store)?;
     Ok(outcome)
+}
+
+/// The mails the model took for a fraud. A file that is not there or cannot be read is none: the rules work without it.
+#[must_use]
+pub fn suspects(store: &MailStore) -> BTreeSet<String> {
+    store.get(SUSPECTS_FILE).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
 /// Appends to [`APPLIED_FILE`], keeping the last [`MOST_APPLIED`] lines.

@@ -51,6 +51,10 @@ fn a_damaged_file_is_counted_and_the_others_are_listed() {
         errors: vec![String::from("contacts/locked.vcf: denied")],
     }]);
     assert_eq!((book.contacts.len(), book.unread), (1, 2));
+    assert!(book.loaded && !book.complete, "who is missing is not gone");
+    book.take(Vec::new());
+    assert!(!book.complete, "no list came");
+    assert!(book_of(&[]).complete, "an empty list is a list");
 }
 
 #[test]

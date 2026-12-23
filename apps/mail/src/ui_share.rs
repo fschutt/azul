@@ -20,7 +20,7 @@ use azul_appkit::l10n::{t, t_args, Arg};
 use crate::{message, MailApp};
 
 /// The most characters of a name or a title handed over (a longer subject is cut at a character).
-pub(crate) const MAX_NAME_CHARS: usize = 100;
+pub(crate) const MAX_NAME_CHARS: usize = crate::phish::MOST_NAME;
 
 /// The largest file one share carries: the engine's own limit (WP-F: 256 MiB a file).
 pub(crate) const MAX_SHARED_BYTES: usize = 256 * 1024 * 1024;
@@ -60,31 +60,14 @@ pub(crate) enum Handed {
     Refused(String),
 }
 
-/// A name for the receiver to show: the characters a file name may not hold become `_`, no leading
-/// dots, at most [`MAX_NAME_CHARS`] characters; `fallback` where nothing is left.
+/// A name for the receiver to show, as [`crate::phish::saved_name`] writes it; `fallback` where nothing is left.
 #[must_use]
 pub(crate) fn display_name(name: &str, fallback: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let cut: String = cleaned
-        .trim()
-        .trim_start_matches('.')
-        .chars()
-        .take(MAX_NAME_CHARS)
-        .collect();
-    let cut = cut.trim_end();
-    if cut.is_empty() {
+    let name = crate::phish::saved_name(name);
+    if name.is_empty() {
         fallback.to_string()
     } else {
-        cut.to_string()
+        name
     }
 }
 
@@ -100,7 +83,9 @@ fn check_size(len: usize) -> Result<(), Refusal> {
 /// The message itself, as the `.eml` file it is stored as, named after its subject.
 pub(crate) fn message_offer(bytes: Vec<u8>, subject: &str) -> Result<Offer, Refusal> {
     check_size(bytes.len())?;
-    let base = display_name(subject, "message");
+    // a subject has no ending that a cut has to keep
+    let start: String = subject.chars().take(MAX_NAME_CHARS).collect();
+    let base = display_name(&start, "message");
     Ok(Offer {
         name: format!("{base}.eml"),
         mime: String::from("message/rfc822"),

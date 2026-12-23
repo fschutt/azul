@@ -127,6 +127,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             &locks.0,
         ),
         background: keyring,
+        contacts: None,
         store_first: false,
         categorize: false,
         tls_memory: azmail_core::tls::TlsMemory::new(),

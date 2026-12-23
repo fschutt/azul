@@ -118,11 +118,13 @@ pub static COMPANIES: &[Company] = &[
     company("Booking.com", "booking.com", &[], &[], &["looking", "cooking", "boking"], Common),
     company("ADAC", "adac.de", &[], &[], &[], Own),
     // programs, mail, networks
-    company("Microsoft", "microsoft.com", &["Microsoft 365", "Office 365", "Outlook", "Microsoft Outlook"], &["microsoft.de", "microsoftonline.com", "office.com", "office365.com", "microsoft365.com", "windows.com", "xbox.com", "skype.com"], &["macrosoft", "microsort"], Own),
+    company("Microsoft", "microsoft.com", &["Microsoft 365", "Office 365", "Outlook", "Microsoft Outlook", "Microsoft Teams", "OneDrive", "SharePoint"], &["microsoft.de", "onedrive.com", "1drv.ms", "teams.com", "microsoftonline.com", "office.com", "office365.com", "microsoft365.com", "windows.com", "xbox.com", "skype.com"], &["macrosoft", "microsort"], Own),
     company("Apple", "apple.com", &["Apple ID", "iCloud", "iTunes"], &["apple.de", "apple.co", "itunes.com"], &["appel", "apples", "ample", "aple"], Everyday),
     company("Google", "google.com", &["Google Drive", "Gmail", "YouTube"], &["google.de", "google.at", "google.ch", "google.fr", "google.co.uk", "google.com.co", "google.cm", "google-analytics.com", "youtube.com", "youtu.be"], &["goggle", "goole", "googles"], Own),
     company("LinkedIn", "linkedin.com", &[], &[], &[], Own),
     company("Dropbox", "dropbox.com", &[], &["dropboxmail.com"], &[], Own),
+    company("WeTransfer", "wetransfer.com", &[], &["we.tl"], &[], Own),
+    company("MetaMask", "metamask.io", &[], &[], &[], Own),
     company("DocuSign", "docusign.com", &[], &["docusign.net"], &[], Own),
     company("Adobe", "adobe.com", &["Adobe Sign", "Acrobat Sign"], &["adobesign.com", "echosign.com"], &["adobes"], Common),
     company("WhatsApp", "whatsapp.com", &[], &["facebookmail.com", "meta.com"], &[], Own),
@@ -152,7 +154,7 @@ static BESIDE: &[&str] = &[
     "austria", "schweiz", "online", "onlinebanking", "banking", "bank", "security", "sicherheit", "sicherheitsteam", "sicherheitscenter", "sicherheitsabteilung", "center", "zentrale", "abteilung", "the", "inc", "gmbh", "ag", "eg", "se", "kg", "ltd",
     "noreply", "no", "reply", "konto", "account", "accounts", "benachrichtigung", "benachrichtigungen", "notification", "notifications", "mitteilung", "hinweis", "wichtig", "alert", "alerts", "ihr", "ihre", "mein", "meine", "your", "my", "von", "from",
     "de", "com", "rechnung", "rechnungen", "billing", "zahlung", "zahlungen", "payment", "payments", "helpdesk", "portal", "app", "login", "abo", "premium", "paket", "pakete", "paketzustellung", "zustellung", "sendung", "sendungsverfolgung", "s", "pushtan",
-    "phototan", "verification", "verifizierung",
+    "phototan", "verification", "verifizierung", "international", "global", "express", "notice", "mail", "document", "documents", "files", "file",
 ];
 
 /// `text` without signs and spaces, in the letters an eye reads.

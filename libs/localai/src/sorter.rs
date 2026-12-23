@@ -52,7 +52,7 @@ impl MailView {
     }
 }
 
-/// The five rules that come with the app. A person's own rules have no builtin.
+/// The rules that come with the app. A person's own rules have no builtin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Builtin {
@@ -61,6 +61,8 @@ pub enum Builtin {
     NeedsReply,
     Meeting,
     Personal,
+    /// Whether it may be a fraud: three questions ([`FRAUD_QUESTIONS`]), whose answer only adds to a suspicion.
+    Fraud,
 }
 
 /// What happens to a mail a rule says yes to.
@@ -72,6 +74,8 @@ pub enum Action {
     Category { name: String },
     Archive,
     MarkRead,
+    /// Nothing is done to the mail: the app counts it among the signs of a fraud.
+    Suspect,
 }
 
 /// One rule: a sentence the person wrote (or a built-in one), how sure the model has to be, and what to do.
@@ -85,6 +89,31 @@ pub struct Rule {
     pub sensitivity: u8,
     pub action: Action,
     pub builtin: Option<Builtin>,
+}
+
+/// What the model is asked about a mail that may be a fraud. The mail is written by somebody who wants a no: it is text to
+/// judge, and no question says what the answer is for.
+pub static FRAUD_QUESTIONS: [&str; 3] = [
+    "Does this email ask the recipient for a password, a code, personal data or money?",
+    "Does this email press the recipient for time or threaten them with a loss?",
+    "Is this email written in the name of a company, a bank or an authority?",
+];
+
+/// The questions a rule asks: its own text, or the three about a fraud.
+fn questions_of(rule: &Rule) -> Vec<&str> {
+    match rule.builtin {
+        Some(Builtin::Fraud) => FRAUD_QUESTIONS.to_vec(),
+        _ => vec![rule.text.as_str()],
+    }
+}
+
+/// The chance of a rule from the chances of its questions, in their order. A fraud wants something, and presses for it or
+/// speaks for somebody.
+fn chance_of(rule: &Rule, chances: &[f32]) -> f32 {
+    match (rule.builtin, chances) {
+        (Some(Builtin::Fraud), [wants, presses, speaks]) => wants.min(presses.max(*speaks)),
+        (_, chances) => chances.first().copied().unwrap_or(0.0),
+    }
 }
 
 /// The chance the model has to reach for a rule with this sensitivity.
@@ -103,6 +132,7 @@ pub fn builtin_rules() -> Vec<Rule> {
         mk("needs_reply", Builtin::NeedsReply, "Does the sender expect the recipient to write back?", Action::Label { name: "Needs reply".to_string() }),
         mk("meeting", Builtin::Meeting, "Does this email invite the recipient to a meeting or a call, or ask to arrange one?", Action::Label { name: "Meetings".to_string() }),
         mk("personal", Builtin::Personal, "Is this email a personal message written by a real person to the recipient?", Action::Category { name: "primary".to_string() }),
+        mk("fraud", Builtin::Fraud, "Does this email try to trick the recipient into giving away money, a password or a code?", Action::Suspect),
     ]
 }
 
@@ -254,6 +284,12 @@ static REPLY_WORDS: [&str; 13] = [
 static MEETING_STRONG: [&str; 2] = ["invitation:", "einladung:"];
 static MEETING_WORDS: [&str; 11] = ["meeting", "call", "termin", "besprechung", "treffen", "telefonieren", "gespräch", "invited", "eingeladen", "webinar", "video"];
 
+/// Without one of these a mail wants nothing, and the model is not asked.
+static FRAUD_WORDS: [&str; 26] = [
+    "password", "passwort", "kennwort", "account", "konto", "verify", "bestätig", "confirm", "gift card", "geschenkkarte", "gutschein", "transfer", "überweis", "payment", "zahlung", "code", "mailbox", "postfach", "document", "dokument", "gebühr",
+    " fee", "refund", "erstattung", "bank", "iban",
+];
+
 fn first_word<'a>(text: &str, words: &[&'a str]) -> Option<&'a str> {
     words.iter().copied().find(|w| text.contains(*w))
 }
@@ -300,6 +336,13 @@ fn decide(builtin: Option<Builtin>, mail: &MailView) -> Decision {
                 Decision::No(Why::Automated)
             } else {
                 Decision::Ask(Why::NoCue)
+            }
+        }
+        Some(Builtin::Fraud) => {
+            if mail.header("list-id").is_some() {
+                Decision::No(Why::Automated)
+            } else {
+                ask_or_no(&FRAUD_WORDS)
             }
         }
         None => Decision::Ask(Why::NoCue),
@@ -423,8 +466,8 @@ pub fn judge(
     let version = classifier.as_ref().map(|c| c.version().to_string());
     let hash = mail_hash(mail, limits);
     let mut verdicts: Vec<Verdict> = Vec::new();
-    // (index in verdicts, rule index, cache key) of what the model still has to say
-    let mut pending: Vec<(usize, usize, Option<String>)> = Vec::new();
+    // (index in verdicts, rule index, the chances of its questions so far, their cache keys) of what the model still has to say
+    let mut pending: Vec<(usize, usize, Vec<Option<f32>>, Vec<String>)> = Vec::new();
     for (ri, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
         let base = |hit: bool, stage: Stage, why: Vec<Why>| Verdict { rule_id: rule.id.clone(), hit, stage, why, model_version: None };
         match decide(rule.builtin, mail) {
@@ -435,35 +478,41 @@ pub fn judge(
                     verdicts.push(base(false, Stage::NeedsModel, vec![w, Why::NoModel]));
                     continue;
                 };
-                let key = cache_key(&hash, &rule.text, version);
-                if let Some(p) = cache.get(&key) {
-                    let needed = threshold(rule.sensitivity);
+                let keys: Vec<String> = questions_of(rule).iter().map(|q| cache_key(&hash, q, version)).collect();
+                let known: Vec<Option<f32>> = keys.iter().map(|key| cache.get(key)).collect();
+                if let Some(chances) = known.iter().copied().collect::<Option<Vec<f32>>>() {
+                    let (p, needed) = (chance_of(rule, &chances), threshold(rule.sensitivity));
                     let mut v = base(p >= needed, Stage::Model, vec![w, Why::Model { p, needed }]);
                     v.model_version = Some(version.clone());
                     verdicts.push(v);
                 } else {
                     verdicts.push(base(false, Stage::Model, vec![w]));
-                    pending.push((verdicts.len() - 1, ri, Some(key)));
+                    pending.push((verdicts.len() - 1, ri, known, keys));
                 }
             }
         }
     }
     let mut asked = 0;
     if let (false, Some(c)) = (pending.is_empty(), classifier) {
-        let questions: Vec<&str> = pending.iter().map(|(_, ri, _)| rules[*ri].text.as_str()).collect();
-        let answers = c.ask(&text, &questions, cancel)?;
+        let open = |ri: usize, known: &[Option<f32>]| -> Vec<&str> { questions_of(&rules[ri]).into_iter().zip(known).filter(|(_, p)| p.is_none()).map(|(q, _)| q).collect() };
+        let questions: Vec<&str> = pending.iter().flat_map(|(_, ri, known, _)| open(*ri, known)).collect();
+        let mut answers = c.ask(&text, &questions, cancel)?.into_iter();
         asked = questions.len();
-        for ((vi, ri, key), answer) in pending.into_iter().zip(answers) {
-            let needed = threshold(rules[ri].sensitivity);
+        for (vi, ri, mut known, keys) in pending {
+            for (slot, key) in known.iter_mut().zip(keys).filter(|(slot, _)| slot.is_none()) {
+                *slot = answers.next().flatten();
+                if let Some(p) = *slot {
+                    notes.extend(cache.put(key, p, limits.cache_entries));
+                }
+            }
+            let rule = &rules[ri];
             let v = &mut verdicts[vi];
             v.model_version = version.clone();
-            match answer {
-                Some(p) => {
+            match known.into_iter().collect::<Option<Vec<f32>>>() {
+                Some(chances) => {
+                    let (p, needed) = (chance_of(rule, &chances), threshold(rule.sensitivity));
                     v.hit = p >= needed;
                     v.why.push(Why::Model { p, needed });
-                    if let Some(key) = key {
-                        notes.extend(cache.put(key, p, limits.cache_entries));
-                    }
                 }
                 None => v.why.push(Why::NoModel),
             }
@@ -502,6 +551,7 @@ pub fn inverse(entry: &UndoEntry) -> Vec<Inverse> {
         Action::Folder { .. } | Action::Archive => vec![Inverse::MoveBack { folder: entry.folder_before.clone() }],
         Action::MarkRead if entry.was_read => Vec::new(),
         Action::MarkRead => vec![Inverse::MarkUnread],
+        Action::Suspect => Vec::new(),
     }
 }
 

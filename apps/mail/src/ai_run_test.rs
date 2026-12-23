@@ -249,7 +249,7 @@ fn the_sorting_rules_file_is_read_and_written_and_no_file_is_no_rules() {
     write_rules(&root, "acct", &RuleFile::new(rules_on(&["invoice"]))).unwrap();
     let (rules, notes) = read_rules(&root, "acct").unwrap();
     assert!(notes.is_empty());
-    assert_eq!(rules.len(), 5);
+    assert_eq!(rules.len(), 6);
     assert_eq!(rules.iter().filter(|r| r.enabled).count(), 1);
     account_store(&root, "acct").put(RULES_FILE, b"{\"format\":\"other\",\"version\":1,\"rules\":[]}").unwrap();
     assert!(read_rules(&root, "acct").is_err(), "a file of another format says why and nothing runs");

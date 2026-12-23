@@ -212,6 +212,11 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
     if let Mark::Denied(domain) = &mark {
         let text = t_args("azmail-vouch-denied", &[("domain", Arg::from(domain.as_str()))]);
         column.add_child(InfoBar::create(text).with_kind(AlertKind::Warning).with_icon("warning").dom().with_id(ids::DENIED_BAR));
+    } else if open.view.as_ref().is_some_and(|view| view.doubt.is_none()) {
+        // one sentence at a time: a sender nobody can name goes first, then what the domain itself says
+        if let Some(bar) = crate::ui_fraud::bar(open, app) {
+            column.add_child(bar);
+        }
     }
     if let Some(bar) = crate::ui_crypt::bar_dom(open) {
         column.add_child(bar);
@@ -229,7 +234,7 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
         head.add_child(mark);
     }
     head.add_child(Dom::create_span_with_text(sent.as_str()).with_css("flex-shrink: 0;"));
-    column.with_child(head).with_child(ui_main::message_body(s, open, &view))
+    column.with_child(head).with_child(crate::ui_fraud::with_links(ui_main::message_body(s, open, &view), &crate::ui_fraud::pages(s, open), app))
 }
 
 /// A row of a popover: a name and what it says.

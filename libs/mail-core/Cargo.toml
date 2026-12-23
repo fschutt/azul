@@ -25,12 +25,14 @@ azlin-appkit = { path = "../appkit" }
 # The drive every durable write goes through (LocalDrive, S3Drive) and SigV4's helpers (azlin.rs
 # names, store.rs); without the `azul` feature: no libazul.
 azlin-storage = { path = "../storage" }
+# Look-alike domains and where a link goes (phish).
+azlin-lookalike = { path = "../lookalike" }
 # The line of a message on its way back to the user's own mail server (mail_restore.rs).
 azlin-drop = { path = "../drop" }
 # The Azlin token server's API and its address checks (azlin.rs).
 azlin-cloud-kit = { path = "../cloud-kit" }
 # The signature check of a sender's domain (vouch.rs): RSA, Ed25519 and SHA-256 out of the one crypto crate, and the
-# question for the domain's key to this computer's own DNS.
+# question for the domain's key to this computer's own DNS. The keyed fingerprints of bank accounts (phish/iban.rs) too.
 azlin-crypto = { path = "../crypto" }
 azlin-dns = { path = "../dns" }
 # UTC dates for the files, local dates for the list (message.rs).

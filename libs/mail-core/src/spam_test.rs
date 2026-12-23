@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The host the mail is fetched from.
+const SERVER: &str = "imap.example.org";
+
 fn mail(from: &str, headers: &[(&str, &str)]) -> Facts {
     let mut f = Facts {
         from: from.to_string(),
@@ -21,9 +24,10 @@ fn a_message_the_domain_disowns_and_the_server_flags_is_spam_with_its_reasons() 
     let c = check(
         &mail(
             "prize@example.net",
-            &[("x-spam-status", "Yes, score=7.2"), ("x-spam-score", "7.2"), ("authentication-results", "mx; spf=fail; dkim=none; dmarc=fail")],
+            &[("x-spam-status", "Yes, score=7.2"), ("x-spam-score", "7.2"), ("authentication-results", "mx.example.org; spf=fail; dkim=none; dmarc=fail")],
         ),
         &Learned::default(),
+        SERVER,
     );
     assert_eq!(c.verdict, Verdict::Spam);
     assert!(c.reasons.contains(&Reason::DmarcFail) && c.reasons.contains(&Reason::ServerMarked), "{c:?}");
@@ -32,13 +36,14 @@ fn a_message_the_domain_disowns_and_the_server_flags_is_spam_with_its_reasons() 
 }
 
 #[test]
-fn a_message_the_domain_vouches_for_in_junk_is_mail_and_goes_back() {
+fn a_message_the_server_scored_low_is_mail_and_goes_back() {
     let c = check(
         &mail(
             "ben@example.net",
-            &[("x-spam-status", "No"), ("x-spam-score", "-1.5"), ("authentication-results", "mx; spf=pass; dkim=pass; dmarc=pass")],
+            &[("x-spam-status", "No"), ("x-spam-score", "-1.5"), ("authentication-results", "mx.example.org; spf=pass; dkim=pass; dmarc=pass")],
         ),
         &Learned::default(),
+        SERVER,
     );
     assert_eq!(c.verdict, Verdict::Ham);
     assert_eq!(suggest(true, &c), Some(Suggestion::ToInbox));
@@ -47,7 +52,7 @@ fn a_message_the_domain_vouches_for_in_junk_is_mail_and_goes_back() {
 
 #[test]
 fn a_message_that_nothing_speaks_for_is_left_where_the_server_put_it() {
-    let c = check(&mail("someone@example.net", &[]), &Learned::default());
+    let c = check(&mail("someone@example.net", &[]), &Learned::default(), SERVER);
     assert_eq!((c.verdict, c.points), (Verdict::Ham, 0));
     assert!(c.reasons.is_empty());
     assert_eq!(suggest(true, &c), None, "in Junk with no reason to take it out");
@@ -56,7 +61,7 @@ fn a_message_that_nothing_speaks_for_is_left_where_the_server_put_it() {
 
 #[test]
 fn a_borderline_message_is_unsure_and_nothing_is_suggested() {
-    let c = check(&mail("x@example.net", &[("x-spam-score", "5.5"), ("authentication-results", "mx; spf=softfail")]), &Learned::default());
+    let c = check(&mail("x@example.net", &[("x-spam-score", "5.5"), ("authentication-results", "mx.example.org; spf=softfail")]), &Learned::default(), SERVER);
     assert_eq!(c.verdict, Verdict::Unsure, "{c:?}");
     assert_eq!((suggest(true, &c), suggest(false, &c)), (None, None));
 }
@@ -64,16 +69,16 @@ fn a_borderline_message_is_unsure_and_nothing_is_suggested() {
 #[test]
 fn what_the_person_said_before_wins_over_the_server() {
     let mut learned = Learned::default();
-    let flagged = mail("ben@example.net", &[("x-spam-status", "Yes"), ("x-spam-score", "11"), ("authentication-results", "dmarc=fail")]);
-    assert_eq!(check(&flagged, &learned).verdict, Verdict::Spam);
+    let flagged = mail("ben@example.net", &[("x-spam-status", "Yes"), ("x-spam-score", "11"), ("authentication-results", "mx.example.org; dmarc=fail")]);
+    assert_eq!(check(&flagged, &learned, SERVER).verdict, Verdict::Spam);
     learned.moved("Ben@Example.net", false);
-    let c = check(&flagged, &learned);
+    let c = check(&flagged, &learned, SERVER);
     assert_eq!(c.verdict, Verdict::Ham, "{c:?}");
     assert_eq!(suggest(true, &c), Some(Suggestion::ToInbox));
     // And the other way: a sender moved into Junk is spam, whatever the server thought.
     learned.moved("ben@example.net", true);
     assert!(!learned.allow.contains("ben@example.net") && learned.block.contains("ben@example.net"));
-    assert_eq!(check(&mail("ben@example.net", &[]), &learned).verdict, Verdict::Spam);
+    assert_eq!(check(&mail("ben@example.net", &[]), &learned, SERVER).verdict, Verdict::Spam);
 }
 
 #[test]
@@ -107,8 +112,8 @@ fn a_classifier_is_behind_a_trait_and_the_heuristics_learn_from_the_persons_move
     fn verdict_of(classifier: &dyn SpamClassifier, facts: &Facts) -> Verdict {
         classifier.check(facts).verdict
     }
-    let mut heuristics = Heuristics::default();
-    let flagged = mail("ben@example.net", &[("x-spam-status", "Yes"), ("x-spam-score", "11"), ("authentication-results", "dmarc=fail")]);
+    let mut heuristics = Heuristics { server: SERVER.to_string(), ..Heuristics::default() };
+    let flagged = mail("ben@example.net", &[("x-spam-status", "Yes"), ("x-spam-score", "11"), ("authentication-results", "mx.example.org; dmarc=fail")]);
     assert_eq!(verdict_of(&heuristics, &flagged), Verdict::Spam);
     heuristics.learn(&flagged, false);
     assert_eq!(verdict_of(&heuristics, &flagged), Verdict::Ham);
@@ -128,9 +133,41 @@ fn every_reason_has_a_key_of_its_own() {
         Reason::DmarcFail,
         Reason::SpfFail,
         Reason::DkimFail,
-        Reason::DomainVouches,
     ];
     let keys: BTreeSet<&str> = all.iter().map(|r| r.key()).collect();
     assert_eq!(keys.len(), all.len());
     assert!(keys.iter().all(|k| k.starts_with("azmail-spam-reason-")));
+}
+
+#[test]
+fn what_the_mail_itself_shows_adds_to_the_check() {
+    use crate::phish::{Look, Sign, Warning};
+    let quiet = || Check { verdict: Verdict::Ham, points: 0, reasons: vec![] };
+    assert_eq!(with_signs(quiet(), &Look::default()), quiet());
+    let odd = Look { signs: vec![Sign::Wants, Sign::Presses, Sign::BareLink], points: 3, ..Look::default() };
+    let check = with_signs(quiet(), &odd);
+    assert_eq!((check.verdict, check.points), (Verdict::Unsure, 3));
+    assert_eq!(check.reasons, [Reason::Odd(Sign::Wants), Reason::Odd(Sign::BareLink)], "one sentence is said once");
+    // the person allowed the sender, and the mail pretends to be somebody all the same
+    let allowed = Check { verdict: Verdict::Ham, points: -10, reasons: vec![Reason::SenderAllowed] };
+    assert_eq!(with_signs(allowed.clone(), &odd).verdict, Verdict::Ham);
+    let pretends = Look { warning: Some(Warning::Program { file: "x".into() }), points: 6, ..Look::default() };
+    let check = with_signs(allowed, &pretends);
+    assert_eq!(check.verdict, Verdict::Spam);
+    assert!(check.reasons.contains(&Reason::Pretends));
+}
+
+#[test]
+fn only_the_accounts_own_server_is_believed_and_only_its_no() {
+    let of = |results: &str, server: &str| check(&mail("ben@example.net", &[("authentication-results", results)]), &Learned::default(), server);
+    assert_eq!(of("mx.example.org; dmarc=fail", SERVER).reasons, [Reason::DmarcFail]);
+    for (results, server) in [
+        ("mx.example.org; spf=pass; dkim=pass; dmarc=pass", SERVER),
+        ("mx.stranger.example; dmarc=fail", SERVER),
+        ("mx.stranger.example; dmarc=pass", SERVER),
+        ("mx.example.org; dmarc=fail", ""),
+        ("", SERVER),
+    ] {
+        assert_eq!(of(results, server).reasons, [], "{results} for {server}");
+    }
 }

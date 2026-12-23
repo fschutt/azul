@@ -80,6 +80,8 @@ pub(crate) fn answered(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, ac
             }
             crypt::opened(s, account_id, &mut opened);
             if shown {
+                // what stands inside is looked at like any mail
+                crate::ui_fraud::look_again(s);
                 ui_main::show_own_pictures(s, info, &app);
             }
             if offer == Some(Offer::Changed) {
@@ -417,16 +419,19 @@ pub(crate) fn bar_dom(open: &OpenMessage) -> Option<Dom> {
     Some(column.with_id(ids::CRYPT_BAR))
 }
 
+/// The documents [`body`] shows. `None`: the usual pane shows the message.
+pub(crate) fn documents(open: &OpenMessage) -> Option<&[crypt::Part]> {
+    let shown = open.crypt.as_ref()?;
+    (!shown.is_usual() && !(shown.parts.is_empty() && shown.rules.keep_text)).then_some(&shown.parts[..])
+}
+
 /// The documents of a message that the usual pane does not show: each on a paper of its own, with a line above
 /// that says whether it was encrypted. `None`: the usual pane shows it.
 pub(crate) fn body(s: &MailApp, open: &OpenMessage) -> Option<Dom> {
-    let shown = open.crypt.as_ref()?;
-    if shown.is_usual() || (shown.parts.is_empty() && shown.rules.keep_text) {
-        return None;
-    }
+    let parts = documents(open)?;
     let mut column = Dom::create_div().with_css("display: flex; flex-direction: column; min-width: 0px;");
-    let several = shown.parts.len() > 1;
-    for part in &shown.parts {
+    let several = parts.len() > 1;
+    for part in parts {
         if several {
             let text = match (part.encrypted, part.signed) {
                 (true, true) => "azmail-crypt-part-both",

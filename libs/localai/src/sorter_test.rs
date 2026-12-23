@@ -4,8 +4,8 @@ use crate::{
     ask::{AiError, Classifier},
     limits::Limits,
     sorter::{
-        builtin_rules, cache_key, inverse, judge, mail_hash, rules_hash, threshold, Action, Inverse, MailView, RuleFile, Stage, UndoEntry, VerdictCache, Why,
-        MAX_RULES,
+        builtin_rules, cache_key, inverse, judge, mail_hash, rules_hash, threshold, Action, Builtin, Inverse, MailView, Rule, RuleFile, Stage, UndoEntry, VerdictCache, Why,
+        FRAUD_QUESTIONS, MAX_RULES,
     },
 };
 
@@ -300,4 +300,41 @@ fn a_huge_mail_is_cut_for_the_model_and_the_cut_is_noted() {
     let rules: Vec<_> = all_on().into_iter().filter(|r| r.id == "needs_reply").collect();
     let j = run(&rules, &m, Some(&mut fake), &mut VerdictCache::default()).expect("judged");
     assert!(j.notes.iter().any(|n| n.key == "ai-limit-mail" && n.used == 12_000));
+}
+
+/// Answers each question by its place in the list of the fraud rule.
+struct Three([Option<f32>; 3], usize);
+
+impl Classifier for Three {
+    fn version(&self) -> &str {
+        "three"
+    }
+
+    fn ask(&mut self, _text: &str, questions: &[&str], _cancel: &dyn Fn() -> bool) -> Result<Vec<Option<f32>>, AiError> {
+        self.1 += questions.len();
+        Ok(questions.iter().map(|q| FRAUD_QUESTIONS.iter().position(|known| known == q).and_then(|at| self.0[at])).collect())
+    }
+}
+
+#[test]
+fn a_fraud_wants_something_and_presses_or_speaks_for_somebody() {
+    let rules: Vec<Rule> = builtin_rules().into_iter().filter(|r| r.builtin == Some(Builtin::Fraud)).map(|r| Rule { enabled: true, ..r }).collect();
+    assert_eq!(rules[0].action, Action::Suspect);
+    let m = mail("Your account", "Please confirm your password today.");
+    let hit = |chances: [Option<f32>; 3], cache: &mut VerdictCache| {
+        let mut three = Three(chances, 0);
+        let judged = judge(&rules, &m, Some(&mut three), cache, &Limits::DEFAULT, &|| false).unwrap();
+        (judged.verdicts[0].hit, three.1)
+    };
+    for (chances, wanted) in [([0.9, 0.9, 0.1], true), ([0.9, 0.1, 0.9], true), ([0.9, 0.1, 0.1], false), ([0.1, 0.9, 0.9], false)] {
+        assert_eq!(hit(chances.map(Some), &mut VerdictCache::default()), (wanted, 3), "{chances:?}");
+    }
+    // a question without an answer: no verdict; the two answers are kept, and only the third is asked again
+    let mut cache = VerdictCache::default();
+    assert_eq!(hit([Some(0.9), None, Some(0.9)], &mut cache), (false, 3));
+    assert_eq!(hit([None, Some(0.2), None], &mut cache), (true, 1));
+    assert_eq!(hit([None, None, None], &mut cache), (true, 0));
+    // a list, and a mail that wants nothing, are not asked about
+    let none = |m: &MailView| judge(&rules, m, Some(&mut Three([Some(1.0); 3], 0)), &mut VerdictCache::default(), &Limits::DEFAULT, &|| false).unwrap().asked;
+    assert_eq!((none(&mail("Sunday", "Coffee at four?")), none(&with_header(m.clone(), "list-id", "<a.example>"))), (0, 0));
 }

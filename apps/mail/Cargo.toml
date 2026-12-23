@@ -49,6 +49,8 @@ azlin-mail-core = { path = "../../libs/mail-core", default-features = false }
 azlin-mail-crypt = { path = "../../libs/mail-crypt" }
 # The on-device sorting pass (ai_run.rs): rules, the words first, a model for the rest. No azul types.
 azlin-localai = { path = "../../libs/localai", features = ["loader"] }
+# The QR codes in the pictures of a mail (ui_fraud.rs): their addresses are looked at like its links.
+azlin-qr-read = { path = "../../libs/qr-read" }
 # The same features azul-layout builds chrono with: UTC dates for the files, local dates for the list.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # A sync IMAP client over any Read + Write stream (it runs on an azul Thread). No TLS feature: the
