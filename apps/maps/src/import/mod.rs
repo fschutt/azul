@@ -36,13 +36,15 @@ const MAX_NAMESPACE_REFERENCES: usize = 25_000_000;
 /// inside it, so ten thousand names at the top and a million elements with one each are gigabytes. An
 /// honest file declares a handful of names, on as many elements as it likes.
 fn parse_xml(text: &str) -> Result<Document<'_>, String> {
-    let mut declarations = 0_usize;
-    let mut names = BTreeSet::new();
-    for after in text.split("xmlns").skip(1) {
-        declarations += 1;
-        names.extend(after.split(|c: char| c == '=' || c.is_whitespace()).next());
-    }
-    if declarations.saturating_mul(names.len()) > MAX_NAMESPACE_REFERENCES {
+    let declarations = text.matches("xmlns").count();
+    // XML has these four spaces and one of them before each attribute: any other character is one of a name.
+    let names: BTreeSet<&str> = text
+        .split([' ', '\t', '\n', '\r'])
+        .filter_map(|word| word.strip_prefix("xmlns"))
+        .map(|name| name.split('=').next().unwrap_or(name))
+        .collect();
+    // And one name for `p:xmlns="u"`, which counts as the declaration without a name.
+    if declarations.saturating_mul(names.len() + 1) > MAX_NAMESPACE_REFERENCES {
         return Err("it declares too many XML namespaces".to_string());
     }
     Document::parse(text).map_err(|e| format!("not XML: {e}"))
