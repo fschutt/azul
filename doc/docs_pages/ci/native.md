@@ -1,0 +1,91 @@
+# Native jobs
+
+## What it is
+
+The jobs of your workflows run in WASM. `azci run ci:push --native` runs them as programs of Linux instead, for the few that need it. Each one gets an empty Ubuntu of its own, closed on all sides.
+
+## What needs it
+
+| Work | Why |
+|---|---|
+| Programs for x86-64 that your build made and your tests start | A guest runs WASM |
+| Tests with a window, a GPU or a graphics library | The guest has no screen and no graphics driver |
+| Browsers, and tests that drive one | A browser is a program of the system with a sandbox of its own |
+| Crates whose compile takes more than 4 GiB of memory | A wasm32 guest ends there |
+| Tests of the kernel: Landlock, seccomp, KVM | They ask the kernel of the machine itself |
+
+Everything else belongs into WASM. `azci check` names the reason for every job that cannot go there.
+
+## How it works
+
+azci makes the box itself, without root and without a container program. The job is the only user in it and has none of the rights of an administrator. It sees the checkout, the compile cache and the door of azci to the network, and it reaches the hosts that `azci.json` or its workflow names.
+
+The box is made anew for each job and removed behind it. The build folders that cargo marks stay in the place of the job for the next commit. `apt-get install` and `sudo` work inside and change nothing outside.
+
+A box is small: 2 processors, 4 GB of memory, 10 GB of disk, 500,000 files, 512 processes, 50 MB of log and 60 minutes. A job over a limit ends red, and the log says which one it was. All boxes together take at most half of the memory and three quarters of the processors of the machine. A box that does not fit beside the others waits.
+
+## Set up
+
+1. Let azci make boxes. Once on a machine, by its administrator:
+
+```bash
+sudo ~/.local/bin/azci native box
+```
+
+It says each change: a profile of AppArmor for this azci (Ubuntu 24.04 and newer need one), and services that go on when nobody is logged in.
+
+2. Put the repository on the list of the machine:
+
+```bash
+azci native allow repo alice/shop
+```
+
+3. Run the jobs of a push:
+
+```bash
+azci run ci:push --native
+```
+
+## Use it
+
+One command in a box, with the files of this folder:
+
+```bash
+azci run --native -- 'cargo test'
+```
+
+A job that needs more than a small box has a line in `azci.json`. It counts when the owner of the machine has approved it with `azci config approve`:
+
+```json
+{
+  "version": 1,
+  "native": { "cpus": 6, "memory": 7, "disk": 14, "minutes": 240 }
+}
+```
+
+`AZCI_PLACE` in the `env:` of a job names its place. Jobs of one place take turns and share its build folders.
+
+## Reference
+
+- `azci native allow repo OWNER/NAME`, `azci native forbid repo OWNER/NAME`, `azci native list`
+- `AZCI_NATIVE_MOST`: the most that this machine gives one box, for example `cpus=6 memory=7168`.
+- `AZCI_NATIVE_NICE`: how far native jobs give way, 0 to 19.
+- `AZCI_DISK_MAX_MB`: what the places of the jobs and the compile cache may hold. The place that was used longest ago goes first.
+
+## Limits
+
+- Boxes are made on Linux for x86-64, with a kernel from 5.12 on and cgroups of version 2.
+- `azci run --native -- COMMAND` works in your checkout itself. A repository inside of it that is no submodule and no worktree of it runs nothing natively, and azci names each one that a command made or changed.
+- The profile of AppArmor counts for the path of azci: keep that folder writable for yourself only.
+- A box has one user. A program that changes the owner of a file hears yes, and the file stays as it is.
+- Pull requests from other repositories run in WASM.
+
+## Works with
+
+- [Workflows](/ci/docs/workflows): the files that both lanes run.
+- [azci.json](/ci/docs/azci-json): the hosts and the larger box.
+- [Cache](/ci/docs/cache): compiles go from job to job.
+
+## More
+
+Back to the [WASM CI documentation](/ci/docs).

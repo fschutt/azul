@@ -67,6 +67,7 @@ Run the CI files of your repository the same way: `azci check` says which jobs c
 - [Workflows](/ci/docs/workflows): run your GitHub workflow files, check and plan them first.
 - [azci.json](/ci/docs/azci-json): the hosts, the secrets and the pages of the jobs of a repository.
 - [Machines](/ci/docs/machines): add machines, join them into a network, spread jobs over them.
+- [Native jobs](/ci/docs/native): the few jobs that need Linux itself, each in a closed box.
 - [Cache](/ci/docs/cache): unchanged jobs, the compile cache, the shared cache and its signed entries.
 - [Tools](/ci/docs/tools): the tool store, patched tools, a store of your own.
 - [Secrets](/ci/docs/secrets): give a job only the secrets it names.
