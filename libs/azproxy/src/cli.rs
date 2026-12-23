@@ -3913,6 +3913,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "access" => crate::visitor::command::run(&parsed, env, out, err),
         "deploy-key" => crate::deploykey::command::run(&parsed, env, out, err),
         "line" => crate::line::command::run(&parsed, env, out),
+        "mail" => crate::outside::command::run(&parsed, env, out),
+        "hosts" => crate::outside::hosts_command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
         "refresh" => crate::refresh::run(&parsed, env, out),
         "numbers" => {

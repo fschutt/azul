@@ -338,6 +338,14 @@ impl Counts {
         found.is_some_and(|(window, most)| window.at(rate.per_s.max(1).saturating_mul(1_000), now_ms).wait_s(0, most, now_ms) > 0)
     }
 
+    /// Whether not one more fits into `rate`.
+    #[must_use]
+    pub fn is_full(&self, what: &str, who: &Who, rate: Rate, now_ms: u64) -> bool {
+        let state = self.state();
+        let window = state.windows.get(&(what.to_string(), who.clone())).or_else(|| state.windows.get(&(what.to_string(), Who::Rest)));
+        window.is_some_and(|window| window.at(rate.per_s.max(1).saturating_mul(1_000), now_ms).wait_s(1, rate.most, now_ms) > 0)
+    }
+
     /// Takes one more of `what` for each of `limits`; `None` when one of them has its most.
     #[must_use]
     pub fn hold(self: &Arc<Self>, what: &'static str, limits: &[(Who, usize)]) -> Option<Hold> {

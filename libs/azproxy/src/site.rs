@@ -326,6 +326,15 @@ fn read_header(dir: &Path) -> Result<Header, Failure> {
     Ok(Header { meta, generated, suite, build_id, site_id, signer })
 }
 
+/// The signed settings of the version in `dir`, read without its files.
+///
+/// # Errors
+///
+/// A config failure (78) for a folder that holds no whole version, and (74) for a file that cannot be read.
+pub(crate) fn meta_in(dir: &Path) -> Result<SiteMeta, Failure> {
+    read_header(dir).map(|header| header.meta)
+}
+
 /// What tells one version from another, read without reading its files: the number, the root, the site id and the signed end.
 /// A rule that compares versions (the switch to a newer one, the floor) needs this and not the bytes of the version.
 #[derive(Clone, Debug, PartialEq, Eq)]

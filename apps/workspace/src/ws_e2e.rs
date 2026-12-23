@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 365] = [
+pub(crate) static SCENES: [&str; 367] = [
     "overview",
     "servers",
     "server-detail",
@@ -386,6 +386,8 @@ pub(crate) static SCENES: [&str; 365] = [
     "site-versions",
     "site-versions-back",
     "site-health",
+    "site-health-advanced",
+    "site-health-test-mail",
     "databases-advanced",
     "first-start",
     "fleet-empty",

@@ -329,17 +329,22 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     Ok(Made { relay, target, about, visitors: note, offers })
 }
 
-/// The password of the app of the site, made once and kept, so that an app that runs goes on when the proxy starts again.
+/// The password of the app of the site at the door of its database.
 fn app_password(root: &Path, host: &str) -> Result<Zeroizing<String>, String> {
+    made_secret(root, host, APP_SECRET)
+}
+
+/// A secret of the proxy itself for a site, made once and kept, so that an app that runs goes on when the proxy starts again.
+pub(crate) fn made_secret(root: &Path, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
     let secrets = root.join("secrets");
-    if secrets.join(host).join(APP_SECRET).is_file() {
-        let bytes = Zeroizing::new(store::secret_read(&secrets, host, APP_SECRET).map_err(|failure| failure.message)?);
+    if secrets.join(host).join(name).is_file() {
+        let bytes = Zeroizing::new(store::secret_read(&secrets, host, name).map_err(|failure| failure.message)?);
         if let Some(text) = std::str::from_utf8(&bytes).ok().map(str::trim).filter(|text| text.len() >= 32) {
             return Ok(Zeroizing::new(text.to_string()));
         }
     }
     let fresh = Zeroizing::new(crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?);
-    write_secret(root, host, APP_SECRET, fresh.as_bytes()).map_err(|failure| failure.message)?;
+    write_secret(root, host, name, fresh.as_bytes()).map_err(|failure| failure.message)?;
     Ok(fresh)
 }
 

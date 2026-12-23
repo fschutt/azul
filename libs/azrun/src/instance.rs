@@ -30,13 +30,14 @@ use crate::{
     cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
     dbdoor::DbDoor,
-    engine::{self, Engine, Line},
+    engine::{self, Engine, Line, NoLine},
     gate::Gate,
     http,
     jobs::{JobStand, LastRun},
     limits::Limits,
     logs::Logs,
     mounts::{self, MountPath},
+    outside::Outside,
     phpwire::{self, FULL_HEADER, PROBE_HEADER},
     plan::Plan,
     ports::PortPool,
@@ -189,8 +190,8 @@ pub struct Instance {
     pub(crate) no_room: AtomicBool,
     /// Somebody waits for a moment without a request to have the process started anew.
     waits_for_rest: AtomicBool,
-    /// The port to the database of the site; it closes with the instance. The jobs of the version use it too.
-    _door: Option<DbDoor>,
+    /// The ports to the database of the site and to its other ways out; they close with the instance. The jobs of the version use them too.
+    _doors: Vec<DbDoor>,
     inner: Mutex<Live>,
     changed: Condvar,
     inflight: Mutex<usize>,
@@ -277,14 +278,13 @@ impl Instance {
 
     /// [`Instance::start`] for an app that may have workers, or not.
     pub(crate) fn start_as(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool) -> Result<Arc<Instance>, String> {
-        let door = match &mut plan.relay {
-            Some(relay) => {
-                let door = DbDoor::open(&ctx.ports, &relay.socket)?;
-                relay.port = Some(door.port());
-                Some(door)
-            }
-            None => None,
-        };
+        let mut doors = Vec::new();
+        let ways = plan.relay.iter_mut().map(|relay| (&relay.socket, &mut relay.port)).chain(plan.outside.iter_mut().flat_map(Outside::doors).map(|door| (&door.socket, &mut door.port)));
+        for (socket, port) in ways {
+            let door = DbDoor::open(&ctx.ports, socket)?;
+            *port = Some(door.port());
+            doors.push(door);
+        }
         let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
@@ -307,7 +307,7 @@ impl Instance {
             workers: Arc::default(),
             no_room: AtomicBool::new(false),
             waits_for_rest: AtomicBool::new(false),
-            _door: door,
+            _doors: doors,
             inner: Mutex::new(live),
             changed: Condvar::new(),
             inflight: Mutex::new(0),
@@ -634,7 +634,7 @@ impl Instance {
     /// # Errors
     ///
     /// A sentence from the engine line.
-    pub fn job_line(&self, command: &[String]) -> Result<Line, String> {
+    pub fn job_line(&self, command: &[String]) -> Result<Line, NoLine> {
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, None, command)
     }
 
@@ -679,6 +679,8 @@ impl Instance {
         if let Some(relay) = &self.plan.relay {
             value["relay"] = json!(relay.id());
         }
+        // Null for an app without them: the proxy knows then that this runner passes them on.
+        value["outside"] = json!(self.plan.outside.as_ref().map(Outside::id));
         if let State::Failed(why) = &live.state {
             value["reason"] = json!(why);
         }
@@ -760,18 +762,26 @@ impl Instance {
             };
             let port = lease.port();
             let line = match engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(port), &self.plan.run.command) {
-                Ok(line) => line,
-                Err(error) => {
-                    self.fail(format!("cannot start: {error}"));
+                Ok(line) => Ok(line),
+                Err(NoLine::Wrong(why)) => {
+                    self.fail(format!("cannot start: {why}"));
                     return;
                 }
+                // A full disk is a failed start like another one: it is tried again.
+                Err(NoLine::Unwritten(why)) => Err(format!("cannot start: {why}")),
             };
             self.clear_stale_locks();
-            self.room_for_the_first();
-            self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
+            if let Ok(line) = &line {
+                self.room_for_the_first();
+                self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
+            }
             let started = Instant::now();
-            let place = self.place_of_a_process(self.allowance.start_cap);
-            let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, place, &self.ctx.caps) {
+            let spawned = line.and_then(|line| {
+                let place = self.place_of_a_process(self.allowance.start_cap);
+                child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, place, &self.ctx.caps).map_err(|error| format!("the engine cannot be started: {error}"))
+            });
+            let was_spawned = spawned.is_ok();
+            let outcome = match spawned {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
                     {
@@ -811,7 +821,7 @@ impl Instance {
                         }
                     }
                 }
-                Err(error) => format!("the engine cannot be started: {error}"),
+                Err(why) => why,
             };
             drop(lease);
             let was_ready_long = started.elapsed() > Duration::from_secs(limits.ran_well_seconds);
@@ -833,7 +843,11 @@ impl Instance {
             };
             self.changed.notify_all();
             if anew {
-                // The app did nothing wrong, and somebody waits for it.
+                // The app did nothing wrong, and somebody waits for it. What cannot even be started (a full disk) is not tried without a pause.
+                if !was_spawned && self.pause(Duration::from_millis(500)) {
+                    self.finish(State::Stopped);
+                    return;
+                }
                 continue;
             }
             let now = Instant::now();

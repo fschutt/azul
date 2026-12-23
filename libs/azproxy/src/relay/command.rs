@@ -123,20 +123,20 @@ pub(crate) fn as_owner(root: &Path, user: Option<u32>) -> Result<(), Failure> {
     }
 }
 
-/// The bytes of `--file PATH`, or of the standard input.
-fn secret_input(parsed: &Parsed, env: &Env) -> Result<Zeroizing<Vec<u8>>, Failure> {
+/// The bytes of `--file PATH`, or of the standard input. `what` names the command.
+pub(crate) fn secret_input(parsed: &Parsed, env: &Env, what: &str) -> Result<Zeroizing<Vec<u8>>, Failure> {
     let cap = usize::try_from(MAX_SECRET_BYTES).unwrap_or(usize::MAX);
     let raw = Zeroizing::new(if let Some(path) = parsed.value("file") {
         perm::read_capped(Path::new(path), MAX_SECRET_BYTES)?
     } else if let Some(input) = &env.stdin {
         input.read(cap).map_err(|error| Failure::io("stdin", &error))?
     } else {
-        return Err(Failure::usage("set --secret: give the value on the standard input or with --file PATH"));
+        return Err(Failure::usage(format!("{what}: give the value on the standard input or with --file PATH")));
     });
     let text = raw.strip_suffix(b"\n").unwrap_or(&raw);
     let text = text.strip_suffix(b"\r").unwrap_or(text);
     if text.is_empty() {
-        return Err(Failure::usage("set --secret: the value is empty"));
+        return Err(Failure::usage(format!("{what}: the value is empty")));
     }
     Ok(Zeroizing::new(text.to_vec()))
 }
@@ -164,7 +164,7 @@ pub fn set_secret(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     not_the_apps(name)?;
     #[cfg(feature = "install")]
     if let Some(servers) = super::remote::servers_of(parsed)? {
-        let value = secret_input(parsed, env)?;
+        let value = secret_input(parsed, env, "set --secret")?;
         let home = crate::cli::home_of(env)?;
         let done = super::remote::set_secret(&crate::cli::CliSsh::of(env), &home, &servers, host, name, &value)?;
         let left: Vec<String> = super::remote::local_leftovers(&home).into_iter().filter(|(site, _)| site == host).map(|(_, name)| name).collect();
@@ -180,16 +180,23 @@ pub fn set_secret(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
 
 fn set_secret_here(parsed: &Parsed, env: &Env, host: &str, name: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let root = root_of(parsed, "set --secret")?;
-    write_secret(&root, host, name, &secret_input(parsed, env)?)?;
+    write_secret(&root, host, name, &secret_input(parsed, env, "set --secret")?)?;
     changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::SECRET, site: host, name, more: "" });
     told(parsed, out, &format!("secret {name} written for {host}"), Vec::new())
 }
 
-/// Refuses the name under which the proxy keeps the password that it makes for the app: a password of the owner there would be handed to the
-/// app, or written over.
+/// The names under which the proxy keeps what it makes itself for a site, and the login of its mail server, begin with this.
+static OWN: &str = "AZL_";
+
+/// Whether a secret of this name is the proxy's own. An app never gets it by asking for the name.
+pub(crate) fn is_own(name: &str) -> bool {
+    name.get(..OWN.len()).is_some_and(|head| head.eq_ignore_ascii_case(OWN))
+}
+
+/// Refuses the names of the proxy's own secrets: a password of the owner there would be handed to the app, or written over.
 pub(super) fn not_the_apps(name: &str) -> Result<(), Failure> {
-    if name == APP_SECRET {
-        return Err(Failure::usage(format!("{APP_SECRET} is the name of the password that the proxy makes for the app: take another one, such as DB_PASSWORD")));
+    if is_own(name) {
+        return Err(Failure::usage(format!("the names that begin with {OWN} are for the secrets that the proxy makes itself: take another one, such as DB_PASSWORD")));
     }
     Ok(())
 }
@@ -542,7 +549,7 @@ fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Resu
 }
 
 /// The answer of a command, which is JSON between two programs, as lines for a person.
-pub(super) fn answer_text(value: &Value) -> String {
+pub(crate) fn answer_text(value: &Value) -> String {
     let word = |row: &Value, name: &str| match &row[name] {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),

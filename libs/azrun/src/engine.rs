@@ -3,8 +3,8 @@
 //! The line has the shape of the line azci starts a guest with: `wasmer run --cranelift --net --volume HOST:GUEST ... --cwd DIR
 //! --env K=V ... PACKAGE --entrypoint PROGRAM -- ARGS`. `--net` opens the network of the host to the guest; the unit of the service
 //! has no network but the loopback, and that is what makes the flag safe there. A secret is never a word of the line (a command line
-//! can be read by every user of the machine): it is a file under `/run/secrets` of the guest and a variable of the engine's own
-//! environment.
+//! can be read by every user of the machine): it is a file under `/run/secrets` of the guest, and the variables that hold one are in a file of
+//! the run folder that only the user of the runner reads and the engine takes them from (`--env-file`).
 //!
 //! [`Engine::Direct`] runs the command of `[run]` as a program of the machine itself, with no sandbox. It exists for the tests of
 //! this crate and for a person who tries a plan on a machine that has no engine; `azrun serve` accepts it only with
@@ -64,22 +64,52 @@ fn uses_secret(text: &str) -> bool {
     text.contains("${secret:")
 }
 
+/// Why there is no line that starts an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum NoLine {
+    /// Another try comes to the same end.
+    Wrong(String),
+    /// The disk did not take the file of the variables: there may be room at the next try.
+    Unwritten(String),
+}
+
+impl std::fmt::Display for NoLine {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoLine::Wrong(why) | NoLine::Unwritten(why) => out.write_str(why),
+        }
+    }
+}
+
+impl From<String> for NoLine {
+    fn from(why: String) -> NoLine {
+        NoLine::Wrong(why)
+    }
+}
+
+impl From<&str> for NoLine {
+    fn from(why: &str) -> NoLine {
+        NoLine::Wrong(why.to_string())
+    }
+}
+
 /// The line that starts `command` (the command of `[run]`, or of a job) for this plan. `port` is `None` for a job. `secrets_dir` is
 /// the folder with one 0400 file for each secret; `run_dir` is the home of the process (its `HOME` and temporary folder).
 ///
 /// # Errors
 ///
 /// A sentence for a placeholder that cannot be filled, a package that is not in the tools folder, a mount that is not usable, or a
-/// system that gives no random bytes for the tag of the engine.
-pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, port: Option<u16>, command: &[String]) -> Result<Line, String> {
+/// system that gives no random bytes for the tag of the engine; [`NoLine::Unwritten`] when the disk takes no file.
+pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Path, run_dir: &Path, port: Option<u16>, command: &[String]) -> Result<Line, NoLine> {
     if command.is_empty() {
-        return Err("the command is empty".to_string());
+        return Err("the command is empty".into());
     }
     let mut words = Vec::new();
     for word in command {
         words.push(expand(word, &plan.host, port, &[])?);
     }
-    // Plain variables go on the line as --env; the ones that hold a secret go into the environment of the process.
+    // Plain variables go on the line as --env; the ones that hold a secret go into the file that the engine reads.
     let mut plain: Vec<(String, String)> = Vec::new();
     let mut hidden: Vec<(String, String)> = Vec::new();
     for (name, value) in &plan.run.env {
@@ -97,11 +127,18 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
     if let Some(relay) = &plan.relay {
         let port = relay.port.ok_or("the port to the database is not open")?;
         database_names(&mut plain, &mut hidden, relay, port);
-        if crate::phpwire::has_guest_folder(engine) {
-            words = crate::phpwire::with_prepend(words, plan, secrets_dir);
-        }
     }
     if crate::phpwire::has_guest_folder(engine) {
+        words = crate::phpwire::with_prepend(words, plan, secrets_dir);
+    }
+    if let Some(outside) = &plan.outside {
+        crate::outside::names(&mut plain, &mut hidden, outside)?;
+    }
+    if crate::phpwire::has_guest_folder(engine) {
+        // What is no PHP and uses OpenSSL finds the authorities here; a version that names a file of its own keeps it.
+        if plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some()) && !plan.run.env.iter().any(|(name, _)| name == "SSL_CERT_FILE") {
+            plain.push(("SSL_CERT_FILE".to_string(), format!("/run/secrets/{}", crate::outside::AUTHORITIES_FILE)));
+        }
         words = crate::phpwire::tuned(words, plan, run_dir, port.is_some());
     }
     match engine {
@@ -129,11 +166,15 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 argv.push("--env".to_string());
                 argv.push(format!("{name}={value}"));
             }
+            if !hidden.is_empty() {
+                argv.push("--env-file".to_string());
+                argv.push(env_file(run_dir, &hidden, port).map_err(NoLine::Unwritten)?.display().to_string());
+            }
             match &plan.run.program {
                 Program::Package { sha256, .. } => {
                     let file = package_file(tools, sha256);
                     if !file.is_file() {
-                        return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", sha256, file.display()));
+                        return Err(format!("the runtime {} is not in the tools folder ({} is missing): the proxy fetches it at adopt time", sha256, file.display()).into());
                     }
                     argv.push(file.display().to_string());
                     argv.push("--entrypoint".to_string());
@@ -144,7 +185,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
                 Program::Module(path) => {
                     let file = plan.tree.join(path.strip_prefix("files/").unwrap_or(path));
                     if !file.is_file() {
-                        return Err(format!("the program {path} is not in the tree of the version"));
+                        return Err(format!("the program {path} is not in the tree of the version").into());
                     }
                     argv.push(file.display().to_string());
                     argv.push("--".to_string());
@@ -153,16 +194,63 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             let mut env = base_env(run_dir);
             env.push(("WASMER_CACHE_DIR".to_string(), cache.display().to_string()));
-            env.extend(hidden);
-            // a fresh tag for each process of the engine, in its own environment only: a variable of the plan with the same name
-            // does not replace it
+            // a fresh tag for each process of the engine, in its own environment only: what the guest gets stands on the line and in the file
             let tag = new_tag()?;
-            env.retain(|(name, _)| name != TAG_ENV);
             env.push((TAG_ENV.to_string(), tag.clone()));
             let walls = walls::of(program, tools, cache, plan, mounts, run_dir, port);
             Ok(Line { argv, env, cwd: Some(run_dir.to_path_buf()), panic_tag: Some(tag), walls: Some(walls) })
         }
     }
+}
+
+/// The files of [`env_file`]: the one of the server and the one of the jobs.
+static ENV_FILES: [&str; 2] = ["env-server", "env-job"];
+
+/// Takes the files with the secrets of an ended version away; its next start writes them again.
+pub fn forget_env(run_dir: &Path) {
+    for name in ENV_FILES {
+        // drop: a version without secrets has none of them, and one that stays is as closed as it was before
+        let _ = std::fs::remove_file(run_dir.join(name));
+    }
+}
+
+/// Writes the variables that hold a secret into a file of the run folder, for the engine to give them to the guest. The server and a job have
+/// a file each: the variables with the port of the server are not in the one of a job.
+fn env_file(run_dir: &Path, hidden: &[(String, String)], port: Option<u16>) -> Result<PathBuf, String> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut text = String::new();
+    for (name, value) in hidden {
+        text.push_str(&format!("{name}=\"{}\"\n", quoted(value)));
+    }
+    let file = run_dir.join(ENV_FILES[usize::from(port.is_none())]);
+    // The next start of an app that ended needs no room on the disk.
+    if std::fs::read(&file).is_ok_and(|have| have == text.as_bytes()) {
+        return Ok(file);
+    }
+    // Jobs start side by side: each writes a file of its own, and the last one to take the name has the same text as the others.
+    let fresh = run_dir.join(format!("env-{}", new_tag()?));
+    let say = |error: std::io::Error| format!("{}: {error}", file.display());
+    std::fs::create_dir_all(run_dir).map_err(say)?;
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o400).open(&fresh).and_then(|mut to| to.write_all(text.as_bytes())).and_then(|()| std::fs::rename(&fresh, &file));
+    if let Err(error) = written {
+        // drop: the first error is the one to tell, and the folder goes with the version
+        let _ = std::fs::remove_file(&fresh);
+        return Err(say(error));
+    }
+    Ok(file)
+}
+
+/// A value between the double quotes of such a file. The signs that mean something there are the ones of a shell.
+fn quoted(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for letter in value.chars() {
+        match letter {
+            '\n' => out.push_str("\\n"),
+            '\\' | '"' | '$' => out.extend(['\\', letter]),
+            letter => out.push(letter),
+        }
+    }
+    out
 }
 
 /// Adds the names of the database that belong to the runner, and gives the usual ones of the version the values of the relay.

@@ -14,7 +14,7 @@ use azworkspace_core::{admin_model::Action, vm::model::ProviderId, words::Words}
 use crate::{
     ws::{Field, Ws}, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
-    ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
+    ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_outside::OutAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
     ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_team::TeamAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
@@ -100,9 +100,9 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Networks(NetworksAct::Sheet(_) | NetworksAct::Create(_) | NetworksAct::Member { .. } | NetworksAct::PageNetwork { .. } | NetworksAct::Enter) => servers(NETWORKS),
         Act::Databases(DatabasesAct::Back) => Need::Person,
         Act::Databases(_) => servers(DATABASES),
-        Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look)) => Need::Person,
+        Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look) | SiteAct::Out(OutAct::Toggle | OutAct::Look)) => Need::Person,
         Act::Site(SiteAct::Adv(_)) => servers(DATABASES),
-        Act::Site(SiteAct::Refresh) => servers(PAGES),
+        Act::Site(SiteAct::Refresh | SiteAct::Out(OutAct::Save | OutAct::Off | OutAct::Test)) => servers(PAGES),
         Act::Site(SiteAct::Keys(KeysAct::Look | KeysAct::CopyShown)) => Need::Person,
         Act::Site(SiteAct::Keys(_)) => servers(PAGES),
         Act::Deploy(DeployAct::Look | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,

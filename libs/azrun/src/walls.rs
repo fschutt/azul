@@ -6,7 +6,8 @@
 //! - **Reads:** its version, its runtime and the libraries of the system.
 //! - **Writes:** the folders that it keeps, the one of its process, and the compiled code of the engine, which all apps share.
 //! - **Unix sockets:** none with a name. A pair of joined ones is given.
-//! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to that and to the door of its database.
+//! - **Ports (from Landlock 4, Linux 6.7):** it listens on its own port, and connects to that and to the doors of its
+//!   database and of its other ways out.
 //!
 //! What stays open: the compiled code is one folder for all apps, so what a broken engine writes there another app may run; and before Linux 6.12
 //! a process may send signals to others of the same user.
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use azlin_sdt::sitemeta_run::Program;
 
-use crate::{engine::package_file, mounts::MountPath, plan::Plan};
+use crate::{engine::package_file, mounts::MountPath, outside::Outside, plan::Plan};
 
 /// The walls of one process.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,8 +70,8 @@ pub fn of(program: &Path, tools: &Path, cache: &Path, plan: &Plan, mounts: &[Mou
         if mount.persist.is_some() { write.push(mount.host.clone()) } else { read.push(mount.host.clone()) }
     }
     read.dedup();
-    let door = plan.relay.as_ref().and_then(|relay| relay.port);
-    Walls { run: vec![program.to_path_buf()], read, write, bind: port.into_iter().collect(), connect: port.into_iter().chain(door).collect() }
+    let doors = plan.relay.as_ref().and_then(|relay| relay.port).into_iter().chain(plan.outside.iter().flat_map(Outside::ports));
+    Walls { run: vec![program.to_path_buf()], read, write, bind: port.into_iter().collect(), connect: port.into_iter().chain(doors).collect() }
 }
 
 /// What the kernel keeps each app of a runner to.

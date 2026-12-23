@@ -35,6 +35,7 @@ fn every_ask_has_words_and_any_host_is_said() {
     }
     assert!(function.contains(&t("azworkspace-asks-who-anyone")) && !function.contains("anon,"));
     assert!(words(Group::Outgoing, &["server", "https://api.example.net:443", "checkout"], None).contains("https://api.example.net:443"));
+    assert!(words(Group::Outgoing, &["app", "api.example.net"], None).contains("api.example.net"));
     let line = words(Group::Outgoing, &["tcp", "whois.example.net:43", "user", "whois"], None);
     assert!(line.contains("whois.example.net:43") && line.contains("tcp") && line.contains(&t("azworkspace-asks-who-user")));
     let mail = words(Group::Outgoing, &["mail", "self, shop@example.org", "3 per 3600 s", "200 per 86400 s"], None);

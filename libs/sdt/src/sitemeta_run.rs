@@ -8,6 +8,7 @@ use crate::{
     error::Result,
     rd::{problem, Rd},
     sitemeta::{duration, rate},
+    sitemeta_web::{parse_reach, Reach, Scheme},
     tomlite::Value,
 };
 
@@ -96,6 +97,8 @@ pub struct Run {
     /// The proxy asks the database ahead for a person who is signed in.
     pub ask_ahead: bool,
     pub server: bool,
+    /// The hosts outside of the sandbox that the app reaches, each at port 443. The proxy connects to them for it, and to no other.
+    pub reach: Vec<String>,
     pub secrets: Vec<String>,
     pub env: Vec<(String, String)>,
     pub limits: RunLimits,
@@ -208,13 +211,14 @@ pub struct LimitRule {
     pub app_only: bool,
 }
 
-pub(crate) static RUN_KEYS: [(&str, &str); 14] = [
+pub(crate) static RUN_KEYS: [(&str, &str); 15] = [
     ("runtime", "runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-...\" }"),
     ("module", "module = \"files/app.wasm\""),
     ("command", "command = [\"php\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\"]"),
     ("port", "port = \"auto\""),
     ("workdir", "workdir = \"/app\""),
     ("network", "network = \"loopback\""),
+    ("reach", "reach = [\"https://api.stripe.com\"]"),
     ("overlap", "overlap = false"),
     ("server", "server = true"),
     ("ask_ahead", "ask_ahead = false"),
@@ -414,9 +418,10 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     }
     if let Some(network) = rd.str_opt("network")? {
         if network != "loopback" {
-            return Err(rd.fail("sdt-toml-value", "network", format!("network = {network:?} is not read: the value of version 1 is \"loopback\" (the app reaches no other host)")));
+            return Err(rd.fail("sdt-toml-value", "network", format!("network = {network:?} is not read: the value of version 1 is \"loopback\" (the app reaches the hosts of reach, through the proxy, and no other)")));
         }
     }
+    let reach = parse_hosts(rd)?;
     let overlap = rd.bool_opt("overlap")?.unwrap_or(false);
     let ask_ahead = rd.bool_opt("ask_ahead")?.unwrap_or(true);
     let secrets = rd.strs_opt("secrets", 64, 64)?.unwrap_or_default();
@@ -435,7 +440,25 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     if workdir != "/" && !mounts.iter().any(|mount| workdir == mount.guest || workdir.starts_with(&format!("{}/", mount.guest.trim_end_matches('/')))) {
         return Err(rd.fail("sdt-toml-value", "workdir", format!("workdir {workdir} lies in no mount: it is a folder inside one of the guest paths of [[run.mount]]")));
     }
-    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, server, secrets, env, limits, mounts, jobs })
+    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, server, reach, secrets, env, limits, mounts, jobs })
+}
+
+/// The hosts of `reach` in `[run]`: HTTPS at port 443, each once.
+fn parse_hosts(rd: &Rd<'_>) -> Result<Vec<String>> {
+    let mut hosts: Vec<String> = Vec::new();
+    for Reach { scheme, host, port } in parse_reach(rd)? {
+        if scheme != Scheme::Https || port != 443 {
+            return Err(rd.fail("sdt-toml-value", "reach", format!("{host}:{port} in reach: the app of a site reaches hosts by HTTPS at port 443 (example: reach = [\"https://api.stripe.com\"]). Mail goes through the mail server of the site (azproxy mail), a database through the relay")));
+        }
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return Err(rd.fail("sdt-toml-value", "reach", format!("{host} in reach is an address: write the name of the host (example: reach = [\"https://api.stripe.com\"])")));
+        }
+        if hosts.contains(&host) {
+            return Err(rd.fail("sdt-toml-value", "reach", format!("{host} is listed twice in reach")));
+        }
+        hosts.push(host);
+    }
+    Ok(hosts)
 }
 
 fn parse_env(rd: &Rd<'_>, secrets: &[String]) -> Result<Vec<(String, String)>> {

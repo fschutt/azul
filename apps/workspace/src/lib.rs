@@ -154,6 +154,8 @@ mod ws_advdb_ui;
 mod ws_host_site;
 mod ws_sign_out;
 mod ws_site;
+mod ws_outside;
+mod ws_outside_ui;
 mod ws_site_backend;
 mod ws_site_keys;
 mod ws_site_keys_ui;

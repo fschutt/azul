@@ -1,6 +1,7 @@
-//! WordPress on the database of the relay, without a change of its files. PHP reads one more file before each script
+//! WordPress on the database of the relay and with the mail of the owner, without a change of its files. PHP reads one more file before each script
 //! (`auto_prepend_file`): it defines `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` before `wp-config.php` does, and a constant that is
-//! defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step aside. The file stands beside the
+//! defined keeps its value. `DB_ENGINE = mysql` tells the SQLite plugin, where a site has it, to step aside. The same file leads `wp_mail` to
+//! the mail door, and says at the pages for updates that an update is a new version. It stands beside the
 //! secrets of the app, so it is written new at each start and is part of no version.
 //!
 //! Every app gets `AZL_DB_HOST`, `AZL_DB_NAME`, `AZL_DB_USER` and the secret `AZL_DB_PASSWORD`, whatever it is written in; this module is
@@ -18,7 +19,7 @@ use std::{fs, path::Path};
 
 use azlin_sdt::sitemeta_run::MountSource;
 
-use crate::{engine::Engine, plan::Plan};
+use crate::{engine::Engine, outside::AUTHORITIES_FILE, plan::Plan};
 
 /// The name of the file in the folder of the secrets.
 pub static PREPEND_FILE: &str = "azl-prepend.php";
@@ -32,6 +33,8 @@ pub static FULL_HEADER: &str = "X-Azrun-Cache";
 static CACHE_FILE: &str = "php-cache";
 /// The setting of PHP for the size of that cache.
 static CACHE_SIZE: &str = "opcache.memory_consumption";
+/// The settings of PHP for the file of certificate authorities, one for its curl and one for its streams.
+static AUTHORITIES: [&str; 2] = ["curl.cainfo", "openssl.cafile"];
 /// The MiB that PHP takes by itself for its cache of compiled files, and the most that it gets.
 const CACHE_MB: (u64, u64) = (128, 512);
 /// The most bytes read of a settings file of PHP.
@@ -49,6 +52,12 @@ fn runs_php(plan: &Plan) -> bool {
     plan.run.command.first().is_some_and(|word| word == "php")
 }
 
+/// Whether the plugins and themes are the ones of the version: no folder of them is one that the site keeps, where WordPress could write.
+fn has_fixed_program(plan: &Plan) -> bool {
+    let kept = |guest: &str| ["wp-content", "plugins", "themes"].iter().any(|name| Path::new(guest).ends_with(name));
+    !plan.run.mounts.iter().any(|mount| matches!(mount.source, MountSource::Persist { .. }) && kept(&mount.guest))
+}
+
 /// The folder of the PHP sessions as the guest sees it, for an app with workers: the next request of a visitor may go to another one.
 pub static SESSIONS: &str = "/run/sessions";
 
@@ -57,7 +66,9 @@ pub static SESSIONS: &str = "/run/sessions";
 /// process, and any other app has the one it was made for.
 #[must_use]
 pub fn may_have_workers(plan: &Plan) -> bool {
-    prepend_for(plan).is_some()
+    // An app without a relay has the file of the runner as well, for its mail.
+    plan.relay.is_some()
+        && prepend_for(plan).is_some()
         && match settings(&plan.run.command, plan).map(|found| found.sessions(plan)) {
             Some(Sessions::InTheirFolder | Sessions::WhereTheVersionSays) => true,
             Some(Sessions::OfEachProcess) | None => false,
@@ -83,19 +94,42 @@ pub fn is_from_a_person(request: &crate::http::Request) -> bool {
         || request.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("cookie")).flat_map(|(_, value)| value.split(';')).any(|cookie| PEOPLE.iter().any(|name| cookie.trim_start().starts_with(name)))
 }
 
-/// The file for this version; `None` for an app that is not WordPress.
+/// The file for this version; `None` for an app that is not WordPress, and for one that has no way out of its sandbox.
 #[must_use]
 pub fn prepend_for(plan: &Plan) -> Option<String> {
-    if plan.relay.is_none() || !runs_php(plan) || !is_wordpress(&plan.tree) {
+    if (plan.relay.is_none() && plan.outside.is_none()) || !runs_php(plan) || !is_wordpress(&plan.tree) {
         return None;
     }
+    let mut text = HEAD.to_string();
+    let has_hosts = plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some());
+    let parts = [plan.relay.is_some().then_some(DATABASE), plan.outside.is_some().then_some(MAIL), has_hosts.then_some(HOSTS), has_fixed_program(plan).then_some(PROGRAM)];
+    for part in parts.into_iter().flatten() {
+        text.push_str(part.trim_start_matches("<?php\n"));
+    }
     let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
-    Some(format!("{TEXT}{chain}"))
+    Some(format!("{text}{chain}"))
 }
 
-static TEXT: &str = r"<?php
-// Written by the app runner for this start. The database of the site is behind the relay of the proxy: these values stand before the ones
-// of wp-config.php, and a constant that is defined keeps its value.
+static MAIL: &str = include_str!("wordpress_mail.php");
+static HOSTS: &str = include_str!("wordpress_hosts.php");
+static PROGRAM: &str = include_str!("wordpress_program.php");
+
+static HEAD: &str = r"<?php
+// Written by the app runner for this start. A constant that is defined here keeps its value: it stands before the one of wp-config.php.
+(static function (): void {
+    if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
+        if ($cache['cache_full']) {
+            header('X-Azrun-Cache: full');
+        }
+    }
+    // wp-config.php defines the same names again, and PHP warns about each at every request. Every other message goes its usual way.
+    set_error_handler(static function (int $level, string $text): bool {
+        return preg_match('/^Constant (DB_(ENGINE|HOST|NAME|USER|PASSWORD)|DISALLOW_FILE_MODS|AUTOMATIC_UPDATER_DISABLED|WP_AUTO_UPDATE_CORE|WP_PROXY_(HOST|PORT|USERNAME|PASSWORD|BYPASS_HOSTS)|WP_HTTP_BLOCK_EXTERNAL|WP_ACCESSIBLE_HOSTS) already defined/', $text) === 1;
+    }, E_WARNING | E_NOTICE);
+})();
+";
+
+static DATABASE: &str = r"// The database of the site is behind the relay of the proxy.
 (static function (): void {
     $password = @file_get_contents('/run/secrets/AZL_DB_PASSWORD');
     $values = [
@@ -109,15 +143,6 @@ static TEXT: &str = r"<?php
     foreach ($values as $name => $value) {
         defined($name) || define($name, $value);
     }
-    if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
-        if ($cache['cache_full']) {
-            header('X-Azrun-Cache: full');
-        }
-    }
-    // wp-config.php defines the same names again, and PHP warns about each at every request. Every other message goes its usual way.
-    set_error_handler(static function (int $level, string $text): bool {
-        return preg_match('/^Constant DB_(ENGINE|HOST|NAME|USER|PASSWORD) already defined/', $text) === 1;
-    }, E_WARNING | E_NOTICE);
 })();
 ";
 
@@ -126,7 +151,7 @@ static TEXT: &str = r"<?php
 struct Settings {
     prepend: Option<String>,
     basedir: Option<String>,
-    /// The settings of the cache of compiled files and of the sessions that it names.
+    /// The settings among the ones of [`of_the_server`] that it names.
     named: Vec<String>,
 }
 
@@ -169,7 +194,7 @@ fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
 /// Whether the runner has a value of its own for settings of this kind, where the version has none. Sessions in files, as every `php.ini` has
 /// them, are not a place yet: the folder is.
 fn of_the_server(name: &str, value: &str) -> bool {
-    name.starts_with("opcache.") || name == "session.save_path" || (name == "session.save_handler" && !value.eq_ignore_ascii_case("files"))
+    name.starts_with("opcache.") || AUTHORITIES.contains(&name) || name == "session.save_path" || (name == "session.save_handler" && !value.eq_ignore_ascii_case("files"))
 }
 
 /// The last value of each setting, as PHP takes it.
@@ -195,6 +220,14 @@ fn read_settings(text: &str) -> Settings {
 #[must_use]
 pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> Vec<String> {
     if words.first().is_none_or(|word| word != "php") || !secrets_dir.join(PREPEND_FILE).is_file() {
+        return words;
+    }
+    // A command with folders or a first file of its own takes the last word of each. Without a database behind the relay it runs without this
+    // file: its mail is not set up for it, and its pages are there.
+    let names = |setting: &str| ["open_basedir=", "auto_prepend_file="].iter().any(|name| setting.trim_start().starts_with(name));
+    // `-d NAME=...` and `-dNAME=...`.
+    let has_own = words.iter().enumerate().any(|(at, word)| word.strip_prefix("-d").is_some_and(|rest| names(if rest.is_empty() { words.get(at + 1).map_or("", String::as_str) } else { rest })));
+    if plan.relay.is_none() && (has_own || settings(&words, plan).is_none()) {
         return words;
     }
     let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];
@@ -257,11 +290,14 @@ pub fn tuned(mut words: Vec<String>, plan: &Plan, run_dir: &Path, serves: bool) 
     if found.basedir.as_ref().is_some_and(|dirs| covers_all(dirs, plan)) {
         own.push("open_basedir=".to_string());
     }
+    let named = |name: &str| found.named.iter().any(|named| named == name);
+    if plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some()) {
+        own.extend(AUTHORITIES.into_iter().filter(|name| !named(name)).map(|name| format!("{name}={GUEST_SECRETS}/{AUTHORITIES_FILE}")));
+    }
     if serves && may_have_workers(plan) && found.sessions(plan) == Sessions::InTheirFolder {
         own.push(format!("session.save_path={SESSIONS}"));
     }
     if serves {
-        let named = |name: &str| found.named.iter().any(|named| named == name);
         // The strings are kept inside the cache: PHP does not start when they do not fit into the size that a version names.
         if !named(CACHE_SIZE) {
             let cache = cache_mb(plan, run_dir);

@@ -264,6 +264,98 @@
         "op": "take_screenshot"
       },
       {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-toggle"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-outside-form"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-health-advanced"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-stand"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-form"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-hosts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-password"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-save"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-off"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-test"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-last"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Advanced, opened: the mail server of the site, the test mail and the last mails"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-health-test-mail"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-outside-told"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The test mail: what the mail server answered to each server"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
         "op": "set_mode",
         "mode": "dark"
       },

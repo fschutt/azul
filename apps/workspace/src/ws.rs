@@ -363,6 +363,8 @@ pub(crate) enum Field {
     Databases(crate::ws_databases::DatabaseField),
     /// A text of the advanced part of the databases (a password among them).
     Adv(crate::ws_advdb::AdvField),
+    /// A text of the mail server of a site (its password: in memory only, cleared when the servers have it).
+    Out(crate::ws_outside::OutField),
     /// The form of a new deploy key.
     SiteKeys(crate::ws_site_keys::KeyField),
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
@@ -469,7 +471,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the databases are kept by their screen (`Ws::draft`)
-            Field::Databases(_) | Field::Adv(_) => "",
+            Field::Databases(_) | Field::Adv(_) | Field::Out(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
             Field::Runners(_) | Field::Ssh(_) => "",
             // the texts of the pages are kept by their screen (`Ws::draft`)
@@ -532,7 +534,7 @@ impl Drafts {
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the databases are kept by their screen (`Ws::keep_draft`)
-            Field::Databases(_) | Field::Adv(_) => return,
+            Field::Databases(_) | Field::Adv(_) | Field::Out(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
             Field::Runners(_) | Field::Ssh(_) => return,
             // the texts of the pages are kept by their screen (`Ws::keep_draft`)
@@ -1038,6 +1040,7 @@ impl Ws {
         self.databases_ui.clear_secret();
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();
+        self.site_ui.out.forget();
         self.vm.session = None;
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();

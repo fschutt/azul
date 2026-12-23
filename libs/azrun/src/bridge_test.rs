@@ -250,7 +250,7 @@ fn the_calls_of_the_proxy_announce_switch_restart_and_stop_and_the_sentence_of_a
     let link = link(&running);
     assert!(link.alive());
     let dir = crate::testkit::version_dir(&running.rig, 2, "memory_mb = 64", "", "");
-    let call = Announce { site: "blog.test".to_string(), version: 2, dir, mode: crate::plan::Mode::Candidate, secrets: vec![("APP_SECRET".to_string(), "abc".to_string())], relay: None };
+    let call = Announce { site: "blog.test".to_string(), version: 2, dir, mode: crate::plan::Mode::Candidate, secrets: vec![("APP_SECRET".to_string(), "abc".to_string())], relay: None, outside: None };
     assert_eq!(link.announce(&call).unwrap()["mode"], "candidate");
     running.runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
     assert_eq!(link.switch("blog.test", 2).unwrap()["version"], 2);

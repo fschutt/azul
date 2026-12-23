@@ -1352,6 +1352,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
         Field::Adv(_) => None,
+        Field::Out(crate::ws_outside::OutField::To) => Some(Act::Site(crate::ws_site::SiteAct::Out(crate::ws_outside::OutAct::Test))),
+        Field::Out(_) => Some(Act::Site(crate::ws_site::SiteAct::Out(crate::ws_outside::OutAct::Save))),
         Field::SiteKeys(_) => Some(Act::Site(crate::ws_site::SiteAct::Keys(crate::ws_site_keys::KeysAct::Make))),
         Field::Requests(crate::ws_requests::RequestField::Reason) => Some(Act::Requests(crate::ws_requests::RequestsAct::Refuse)),
         Field::Requests(_) => Some(Act::Requests(crate::ws_requests::RequestsAct::Take)),

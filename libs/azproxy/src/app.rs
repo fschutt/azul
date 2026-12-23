@@ -21,7 +21,7 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     os::unix::fs::{chown, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::Ordering, Arc},
     time::{Duration, Instant},
 };
 
@@ -243,6 +243,10 @@ pub(crate) fn secrets_of(root: &Path, host: &str, names: &[String], relay: Optio
         if name.is_empty() || name.contains(['/', '\\', '\0']) || name.starts_with('.') {
             return Err(format!("the secret {name:?} is no name of a file"));
         }
+        // The password for the relay is the app's own; the key of the doors and the login of the mail server are not.
+        if crate::relay::command::is_own(name) && name != crate::relay::command::APP_SECRET {
+            return Err(format!("the secret {name} is one of the proxy itself: give the app another name"));
+        }
         // The password of the database is for the relay alone. An app that asks for it by the usual name, or by the one the relay reads,
         // gets the password for the relay; one whose database is not reached through it gets none.
         let of_the_relay = held.names.contains(name);
@@ -316,10 +320,39 @@ struct Known {
     own_folders: Option<bool>,
     /// The database it was started with ([`RelayLink::id`]).
     relay: Option<String>,
+    outside: Ways,
     /// The folder of the version that it runs from; `None` from a runner of an earlier version.
     dir: Option<PathBuf>,
     /// How its jobs stand; `None` from a runner of an earlier version.
     jobs: Option<Vec<serde_json::Value>>,
+}
+
+/// The other ways out that the runner started a version with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Ways {
+    /// A runner of an earlier version, which passes none on.
+    NotSaid,
+    Without,
+    /// [`azrun::outside::Outside::id`].
+    With(String),
+}
+
+impl Ways {
+    fn read(entry: &serde_json::Value) -> Ways {
+        match entry.get("outside") {
+            None => Ways::NotSaid,
+            Some(id) => id.as_str().map_or(Ways::Without, |id| Ways::With(id.to_string())),
+        }
+    }
+
+    /// Whether an app in this state starts again for the ways out that there are now. One that is starting without any goes on first.
+    fn is_old(&self, state: &str, now: &azrun::outside::Outside) -> bool {
+        match self {
+            Ways::NotSaid => false,
+            Ways::Without => state == "ready",
+            Ways::With(had) => *had != now.id(),
+        }
+    }
 }
 
 /// Which runner this is: the file of its socket, which each start of a runner makes anew. `None` while there is none.
@@ -593,6 +626,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
             own_folders: entry["own_folders"].as_bool(),
             relay: entry["relay"].as_str().map(str::to_string),
+            outside: Ways::read(entry),
             dir: entry["dir"].as_str().map(PathBuf::from),
             jobs: entry["jobs"].as_array().cloned(),
         })
@@ -675,6 +709,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     let relay = relay_for(store, shared)?;
     let wanted_relay = relay.as_ref().map(RelayLink::id);
     let Has { versions: running, live, next } = known(link, &host)?;
+    shared.answering.store(live.unwrap_or(0), Ordering::Relaxed);
     // Before a version is announced: one that is called live goes live by itself when it is ready, and its jobs after the start wait too.
     if shared.is_paused() {
         link.pause_jobs(&host, crate::peers::hub::PAUSE_SECONDS, Duration::from_secs(5)).map_err(|note| format!("app runner: {note}"))?;
@@ -696,16 +731,22 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
             done.lines.push(format!("app: another version {version} of {host} is stopped: its files are not the ones of this one"));
             continue;
         }
-        let other = have.is_some_and(|known| known.relay != wanted_relay);
+        // An app whose door has no key (the disk is full) runs without it.
+        let outside = crate::outside::link(store, &host, version, crate::outside::hosts_of(site));
+        let other_ways = have.is_some_and(|known| outside.as_ref().is_ok_and(|now| known.outside.is_old(&known.state, now)));
+        let other_database = have.is_some_and(|known| known.relay != wanted_relay);
+        let other = other_database || other_ways;
         if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
             // It was started with another database, or before there was one: its environment is fixed, so it starts again.
             link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
             done.starting = true;
-            // What is in memory was made from the other database.
-            shared.everything_changed(|| {
-                shared.kept.purge();
-            });
-            done.lines.push(format!("app: version {version} of {host} starts again: its database is another one"));
+            if other_database {
+                // What is in memory was made from the other database.
+                shared.everything_changed(|| {
+                    shared.kept.purge();
+                });
+            }
+            done.lines.push(format!("app: version {version} of {host} starts again: {} another one", if other_database { "its database is" } else { "the way to its mail and its hosts is" }));
             continue;
         }
         // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
@@ -756,7 +797,10 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         let secrets = secrets_of(store.proxy_root(), &host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
-        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone() };
+        if let Err(why) = &outside {
+            done.lines.push(format!("app: version {version} of {host} starts without a way to its mail and its hosts: {why}"));
+        }
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone(), outside: outside.ok() };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);
@@ -793,6 +837,7 @@ fn release(store: &Store, shared: &Shared) -> Result<Done, String> {
     }
     let running = known(&Link::new(socket.clone()), &host)?.versions;
     stop_unshown(&Link::new(socket), &host, &running, &BTreeSet::new(), &mut done.lines)?;
+    shared.answering.store(0, Ordering::Relaxed);
     Ok(done)
 }
 

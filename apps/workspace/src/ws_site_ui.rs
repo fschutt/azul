@@ -162,6 +162,9 @@ pub(crate) fn page(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
             _ => children.extend(monitor(day, f, width)),
         },
     }
+    if view == View::SiteHealth {
+        children.push(crate::ws_outside_ui::part(st, &shown, model, f, app));
+    }
     frame_page(id, children)
 }
 

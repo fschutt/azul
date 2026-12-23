@@ -125,13 +125,13 @@ pub struct Outside {
     pub database: Option<Connect>,
 }
 
-fn mail_tls(host: &str) -> Result<Arc<ClientConfig>, String> {
+pub(crate) fn mail_tls(host: &str) -> Result<Arc<ClientConfig>, String> {
     crate::relay::mysql::build_tls_config(&crate::relay::backend::TlsMode::VerifySystem, host, "the owner of the site entered this mail server, and it may not take a post-quantum key exchange yet").map_err(|error| error.to_string())
 }
 
 impl Default for Outside {
     fn default() -> Outside {
-        Outside { provider: Arc::new(idp::transport), mail: Arc::new(|server, to, text| mail::send(server, to, text, &|| mail_tls(&server.host))), database: None }
+        Outside { provider: Arc::new(idp::transport), mail: Arc::new(|server, to, text| mail::send(server, to, text, &|| mail_tls(&server.host)).map(|_| ()).map_err(|fault| fault.to_string())), database: None }
     }
 }
 
