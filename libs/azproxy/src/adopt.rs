@@ -55,7 +55,6 @@ use crate::{
     site::{decode, index_memory, Live, Site, ETAG_BYTES},
     status::{load_publisher, save_publisher, Seen},
     store::{version_name, Store},
-    sync::Outcome,
 };
 
 /// The bytes of an ETag: the first 16 bytes of a digest, as base64url.
@@ -74,6 +73,33 @@ pub enum Already {
     /// Another server of the network has this version live, or the author serves it to himself. Then a database in a file ([`crate::app_database`])
     /// holds nothing back.
     Lives,
+}
+
+/// What a look found. A look makes one of these and hands it on at once, so the size of the largest
+/// variant costs nothing worth a box.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum Outcome {
+    /// There is no file at the place.
+    Missing,
+    /// The file is the one the last look saw, or the live version again.
+    Unchanged,
+    /// The file changed while it was read.
+    Busy,
+    /// A new version is live.
+    Switched(Site),
+    /// A new version was checked and kept, and is not live: the site is in the mode staged.
+    Staged(Site),
+    /// The file was refused: the sentence says why.
+    Refused(String),
+    /// The link answered that the page is gone (404 or 410): the status of the answer and the words the server wrote in
+    /// its body (shown, never acted on).
+    Gone(u16, String),
+}
+
+/// Why a version that was taken is not live.
+pub(crate) fn staged_words(store: &Store, site: &Site) -> String {
+    format!("version {} is not live: {}", site.version, crate::app_database::holds(store, site.meta.as_deref()))
 }
 
 /// Everything taking a file needs.

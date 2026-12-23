@@ -91,6 +91,7 @@ pub mod keychain;
 pub mod lan;
 pub mod limits;
 pub mod line;
+pub mod line_command;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
@@ -103,6 +104,7 @@ pub mod mesh;
 pub mod networks;
 pub mod netsite;
 pub mod numbers;
+pub mod numbers_command;
 pub mod orderer;
 pub mod outage;
 pub mod outcome;

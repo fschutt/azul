@@ -74,7 +74,7 @@ pub const QUIET: Duration = Duration::from_millis(25);
 /// The longest an upload may take, whatever its size.
 const LONGEST: Duration = Duration::from_secs(3_600);
 /// How long an answer waits for the pages that the server makes before it goes live with a version. The other side is patient for longer.
-const MAKES_PAGES: Duration = Duration::from_secs(crate::kept::deploy::MOST_WAIT.as_secs() + 20);
+const MAKES_PAGES: Duration = Duration::from_secs(crate::shows::MOST_WAIT.as_secs() + 20);
 /// The seconds that the door stays shut after a start when no other server answers.
 pub const LONGEST_SILENCE: u64 = 600;
 /// The most lines for the log that wait.

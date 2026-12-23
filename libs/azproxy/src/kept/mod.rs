@@ -896,7 +896,7 @@ impl Kept {
 
     /// The app ran this statement while it answered nobody.
     pub fn ran_by_itself(&self, sql: &str) {
-        if marks::shows(sql) {
+        if crate::sqlgate::effect::shows(sql) {
             self.by_itself.store(true, Ordering::SeqCst);
         }
     }

@@ -18,14 +18,18 @@ use crate::{
     args::Parsed,
     changes::{self, Change},
     cli::{say, Env},
-    line::mail::{self, Letter},
     outcome::{self as rows, Cause, Left, Reason},
     relay::{
         audit,
         command::{answer_text, root_of, said, secret_input, site_of},
     },
     store::Store,
-    visitor::{access::mail_address, mail::Handing, mail_tls},
+    visitor::{
+        access::mail_address,
+        letter::{self, Letter},
+        mail::Handing,
+        mail_tls,
+    },
 };
 
 /// The mails that `status` shows, and the most of them.
@@ -206,7 +210,7 @@ pub fn test(stand: &Stand, host: &str, to: &str, now: u64) -> Result<Outcome, Fa
     let mut id = [0u8; 16];
     OsRng.fill(&mut id).map_err(|_| Failure::new(exit::FAILED, "mail-test", "the system gives no random bytes"))?;
     let letter = Letter { to: vec![to.to_string()], subject: format!("Test: {host}"), text: Some(format!("Test: {host}\n")), html: None, reply_to: None };
-    let text = mail::write(&letter, to, &settings.server.from, host, &azlin_sdt::text::hex(&id), now);
+    let text = letter::write(&letter, to, &settings.server.from, host, &azlin_sdt::text::hex(&id), now);
     let sent = Handing::open(&settings.server, &|| mail_tls(&settings.server.host)).and_then(|mut handing| {
         handing.recipient(to)?;
         handing.text()?;

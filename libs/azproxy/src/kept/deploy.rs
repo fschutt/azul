@@ -28,10 +28,8 @@ use super::{
     rules::Rules,
     End, Id, Kept,
 };
-use crate::site::Site;
+use crate::{shows::MOST_WAIT, site::Site};
 
-/// How long the pages of a version may take before it goes live without the rest, and how long its app may take to start.
-pub const MOST_WAIT: Duration = Duration::from_secs(180);
 const MOST_RENDERING: Duration = Duration::from_secs(120);
 /// The most lists that a sitemap leads to.
 const MOST_SITEMAPS: usize = 5;
