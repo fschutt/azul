@@ -84,6 +84,29 @@ impl DbDelivery {
     }
 }
 
+/// What a site does with its database, as its own `azproxy.json` says it. Of two servers the greater word is what suits both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SiteNeed {
+    /// It only reads.
+    Reads,
+    /// Its file does not say it.
+    NotSaid,
+    Writes,
+}
+
+impl SiteNeed {
+    /// From the word that `azproxy site list --json` has for a site (`services.database`). A site without a part that uses a database, a word
+    /// that is not known here and a proxy that does not say it yet are all not said.
+    #[must_use]
+    pub fn of_word(word: Option<&str>) -> SiteNeed {
+        match word {
+            Some("reads") => SiteNeed::Reads,
+            Some("writes") => SiteNeed::Writes,
+            Some(_) | None => SiteNeed::NotSaid,
+        }
+    }
+}
+
 /// Plan for binding a database to a page site via `azproxy relay bind`.
 ///
 /// `url` must never contain an embedded password or token.
@@ -316,6 +339,13 @@ impl AuditFormat {
 pub trait DatabasesBackend: Send + Sync {
     /// Whether this backend is the in-memory sample stand-in.
     fn is_sample(&self) -> bool;
+
+    /// What the site `host` does with its database, as its own file on the servers says it.
+    ///
+    /// # Errors
+    ///
+    /// [`DatabasesError::Unreachable`], [`DatabasesError::Refused`] for a site that no server has, or [`DatabasesError::Failed`].
+    fn need(&self, host: &str) -> Result<SiteNeed, DatabasesError>;
 
     /// Binds a database URL and optional secret name to a page site via `azproxy relay bind`.
     ///
