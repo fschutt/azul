@@ -420,9 +420,12 @@ fn mount_file(instance: &Instance, request: &Request) -> Option<MountFile> {
     let varies = matches!(kind, "image/jpeg" | "image/png");
     if let Some(accept) = request.header("Accept").filter(|_| varies) {
         let forms = FORMS.iter().filter(|(_, kind)| azlin_sdt::text::accepts(accept, kind)).filter_map(|&(folder, kind)| Some((kind, plain_file(base, &format!("{FORMS_DIR}/{folder}/{relative}"))?)));
-        // A form that is older than the picture is the form of the picture that was there before.
-        let newer = |form: &fs::Metadata| form.modified().ok().zip(opened.modified().ok()).is_some_and(|(form, picture)| form >= picture);
-        if let Some((form_kind, form)) = forms.filter(|(_, (_, form))| form.len() > 0 && form.len() < opened.len() && newer(form)).min_by_key(|(_, (_, form))| form.len()) {
+        // The site gives a form the time of the picture it read. Another time is the one of the picture that was there before, also when that
+        // one is newer: a picture that is put back keeps its old time.
+        let second = |file: &fs::Metadata| file.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs());
+        let picture = second(&opened);
+        let same = |form: &fs::Metadata| picture.is_some() && second(form) == picture;
+        if let Some((form_kind, form)) = forms.filter(|(_, (_, form))| form.len() > 0 && form.len() < opened.len() && same(form)).min_by_key(|(_, (_, form))| form.len()) {
             (kind, (file, opened)) = (form_kind, form);
         }
     }
