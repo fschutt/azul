@@ -289,9 +289,15 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
         if parsed.has("allow-found") {
             return Err(Failure::usage("package: --allow-found goes with a folder that has an azproxy.json, where it writes the files; for this one give --allow PATH"));
         }
+        if parsed.has("optimize") {
+            return Err(Failure::usage("package: --optimize goes with a folder that has an azproxy.json, where it writes what is made smaller"));
+        }
         return crate::package::repo_command(parsed, env, &home, &limits, (from.as_str(), to.map(String::as_str)), out, err);
     }
     let Some(to) = to else { return Err(Failure::usage("package: give the file to write: azproxy package FOLDER FILE.sdt")) };
+    if parsed.has("optimize") && !Path::new(from).is_dir() {
+        return Err(Failure::usage("package: --optimize goes with a folder, where it writes into azproxy.json"));
+    }
     for flag in ["overlay", "sql", "dry-run", "no-history", "fix-history", "lenient"] {
         if parsed.has(flag) {
             return Err(Failure::usage(format!("package: --{flag} goes with a folder that has no azproxy.json (azproxy package REPO --site HOST)")));
@@ -309,6 +315,9 @@ pub fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mu
     let valid_days = file_valid_days(parsed)?;
     if parsed.has("allow-found") {
         allow_found(Path::new(from), &allow, &limits.sdt, err)?;
+    }
+    if let Some(words) = parsed.value("optimize") {
+        optimize(Path::new(from), words, &limits.sdt, err)?;
     }
     let built = package_folder(&home, &FolderRequest { folder: Path::new(from), out: Path::new(to), version, allow: &allow, now: env.now, valid_days, php: PhpRequest { runtime: parsed.value("php-runtime").map(Path::new), public: &secret_ok, agreed: parsed.value("public-code") } }, &limits.sdt, &mut OsRng)?;
     for note in &built.notes {
@@ -331,6 +340,36 @@ pub(crate) fn allow_found(folder: &Path, allow: &[String], limits: &SdtLimits, e
     if rest.is_empty() {
         return Ok(());
     }
+    let paths: Vec<String> = rest.iter().map(|one| one.path.clone()).collect();
+    rewrite(folder, limits, err, |base| sitefill::allow(base, &paths, PROGRAM_VERSION))?;
+    for one in &rest {
+        let _ = writeln!(err, "azproxy: package.allow of {} names {}", sitefile::FILE, one.text());
+    }
+    Ok(())
+}
+
+/// The words of `--optimize`: `pictures`, `texts`, `copies` with commas between them, or `all`, or `none`.
+fn parts_of(words: &str) -> Result<Vec<sitefill::Part>, Failure> {
+    match words {
+        "all" => Ok(sitefill::Part::ALL.to_vec()),
+        "none" => Ok(Vec::new()),
+        words => {
+            if let Some(word) = words.split(',').find(|word| !sitefill::Part::ALL.iter().any(|part| part.word() == *word)) {
+                return Err(Failure::usage(format!("--optimize: {word:?} is not known here: give all, none, or some of pictures, texts and copies (example: --optimize pictures,copies)")));
+            }
+            Ok(sitefill::Part::ALL.into_iter().filter(|part| words.split(',').any(|word| word == part.word())).collect())
+        }
+    }
+}
+
+/// `--optimize LIST`: what the packager makes smaller is written into `optimize` of the folder's `azproxy.json`, for this build and the later ones.
+pub(crate) fn optimize(folder: &Path, words: &str, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
+    let parts = parts_of(words)?;
+    rewrite(folder, limits, err, |base| sitefill::optimize(base, &parts, PROGRAM_VERSION))
+}
+
+/// Changes the `azproxy.json` of a folder: the new text is written beside it and takes its place in one step. A text that stays as it is is not written.
+fn rewrite(folder: &Path, limits: &SdtLimits, err: &mut dyn Write, change: impl FnOnce(&str) -> azlin_sdt::error::Result<String>) -> Result<(), Failure> {
     let path = folder.join(sitefile::FILE);
     // A folder with the file of before gets its azproxy.json now, as every other run gives it.
     if let Some(text) = sitefile::read(folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?.made {
@@ -338,15 +377,13 @@ pub(crate) fn allow_found(folder: &Path, allow: &[String], limits: &SdtLimits, e
         let _ = writeln!(err, "azproxy: {}", sitefile::made_text(&path));
     }
     let base = fs::read_to_string(&path).map_err(|error| Failure::new(exit::IO, "sdt-io", format!("{} cannot be read: {error}", path.display())))?;
-    let paths: Vec<String> = rest.iter().map(|one| one.path.clone()).collect();
-    let text = sitefill::allow(&base, &paths, PROGRAM_VERSION).map_err(|error| failure(&error))?;
+    let text = change(&base).map_err(|error| failure(&error))?;
+    if text == base {
+        return Ok(());
+    }
     let mut part = PartFile::create(&path, &mut OsRng).map_err(|error| failure(&error))?;
     part.write_all(text.as_bytes()).map_err(|error| Failure::new(exit::IO, "sdt-io", format!("{} cannot be written: {error}", path.display())))?;
-    part.commit().map_err(|error| failure(&error))?;
-    for one in &rest {
-        let _ = writeln!(err, "azproxy: package.allow of {} names {}", sitefile::FILE, one.text());
-    }
-    Ok(())
+    part.commit().map_err(|error| failure(&error))
 }
 
 /// The number of the new file of a migration: one above the old file and one above every build of the hosts that this computer knows,
