@@ -423,6 +423,7 @@ fn escape_closes_a_dialog_before_the_edit_under_it() {
 
 #[test]
 fn a_report_says_who_wrote_what_where_and_why() {
+    let _words = crate::l10n::in_english();
     let app = sample_app();
     let (message, sender, text) = {
         let log = app.current_log().expect("an open conversation");
