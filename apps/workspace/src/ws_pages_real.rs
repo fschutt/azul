@@ -9,7 +9,7 @@
 //! key of the records) are azproxy's, in the keyring of its own service; no key is ever made here. Every call blocks: only a job
 //! makes it.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, net::IpAddr, path::Path};
 
 use azproxy::{
     outcome::{Answer, Cause, Left, Sent},
@@ -17,13 +17,19 @@ use azproxy::{
 };
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
+    new_site::{DomainLook, MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, OrderEnd, OrderWait, PasswordPlan},
     page_file::{PageFile, PushPlan, PushStep},
     pages_approve::ApprovePlan,
     pages_standing::{AskAgainPlan, StandingRead, StandingSite},
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PageTrouble, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
+    stalwart_plan::Secret,
     words::Words,
+};
+use azproxy::{
+    firstrun::{Do, For, Silence, Stage, Why},
+    firstrun_order::{new_password, End},
 };
 use serde_json::Value;
 
@@ -68,6 +74,12 @@ impl AzproxyPages {
         self.azproxy.keychain_with_key(&failed).map_err(PagesError::Refused)
     }
 
+    /// A strong password, made here.
+    fn password(&self) -> Result<Secret, PagesError> {
+        let text = new_password().map_err(|failure| PagesError::Failed(failure.message))?;
+        Ok(Secret::new(&text))
+    }
+
     /// The members of the network `name`, as azproxy keeps them.
     fn members(&self, name: &str) -> Result<Vec<String>, PagesError> {
         let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
@@ -81,6 +93,70 @@ impl AzproxyPages {
         let ran = self.azproxy.run(keychain, args, None);
         let delivery = delivery_of(&ran, &members)?;
         Ok((delivery, ran))
+    }
+}
+
+/// What azproxy said, for a sentence: the last line of what it wrote, or why it ended.
+fn said(ran: &Ran) -> String {
+    let text = String::from_utf8_lossy(&ran.out);
+    let last = text.lines().rev().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("Next: "));
+    let why = last.filter(|_| ran.why.starts_with("exit ")).unwrap_or(&ran.why);
+    why.chars().take(300).collect()
+}
+
+/// Whether two texts of `setup.json` need the same files in the package: the language and the kind of the database decide.
+pub(crate) fn same_parts(one: &str, other: &str) -> bool {
+    let parts = |text: &str| serde_json::from_str::<Value>(text).ok().map(|value| (value.get("language").cloned(), value.get("database").cloned()));
+    parts(one).is_some_and(|one| Some(one) == parts(other))
+}
+
+/// What `azproxy site setup --json` and `azproxy site password --json` answered: how the order ended, or the words of its failure.
+pub(crate) fn order_end(ran: &Ran, host: &str, what: Do) -> Result<OrderEnd, PagesError> {
+    let Some(end) = End::read(&String::from_utf8_lossy(&ran.out), host, what) else {
+        // It ended before the order was given.
+        return Err(if ran.status == TRY_LATER { PagesError::Unreachable } else { PagesError::Failed(said(ran)) });
+    };
+    let failed = |why: &str| PagesError::Refused(Words::new("azworkspace-newsite-setup-failed").arg("why", why));
+    match end.stage {
+        Stage::Done => Ok(OrderEnd::Done),
+        Stage::WasThere => Ok(OrderEnd::WasThere),
+        Stage::Runs => Ok(OrderEnd::Runs),
+        Stage::Waits(For::Database) => Ok(OrderEnd::Waits(OrderWait::Database)),
+        Stage::Waits(For::Order | For::Delivery | For::Version | For::Runner | For::Look | For::OtherServer) => Ok(OrderEnd::Waits(OrderWait::Server)),
+        Stage::NoAnswer(Silence::MaybeDone) => Ok(OrderEnd::NoAnswer),
+        Stage::NoAnswer(Silence::NotSent) => Err(PagesError::Unreachable),
+        Stage::NotKnown => Ok(OrderEnd::NotKnown),
+        Stage::Refused(Why::Step | Why::Call | Why::Seal) => Err(failed(if end.said.is_empty() { azproxy::firstrun_order::sentence(what, end.stage) } else { &end.said })),
+        Stage::Refused(Why::Foreign) => Err(PagesError::Refused(Words::new("azworkspace-newsite-setup-foreign"))),
+        Stage::Refused(Why::TooOld) => Err(PagesError::Refused(Words::new("azworkspace-newsite-setup-too-old"))),
+        Stage::Refused(Why::NoStep) => Err(PagesError::Refused(Words::new("azworkspace-newsite-setup-no-step"))),
+    }
+}
+
+/// Takes a file away; one that is not there is as wanted.
+fn gone(path: &Path) -> Result<(), PagesError> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(PagesError::Failed(format!("{}: {error}", path.display()))),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// The addresses of a server of a site, as far as this computer knows them.
+pub(crate) enum ServerAt {
+    Known(Vec<IpAddr>),
+    NotKnown,
+}
+
+/// Where the domain of a site leads: `found` is what DNS says of it.
+pub(crate) fn domain_look(found: &Result<Vec<IpAddr>, String>, servers: &[ServerAt]) -> DomainLook {
+    let is_here = |address: &IpAddr| servers.iter().any(|server| matches!(server, ServerAt::Known(all) if all.contains(address)));
+    match found {
+        Err(_) => DomainLook::NotFound,
+        Ok(found) if found.is_empty() => DomainLook::NotFound,
+        Ok(found) if found.iter().any(is_here) => DomainLook::Here,
+        // It may lead to the one whose address is not known.
+        Ok(_) if servers.is_empty() || servers.iter().any(|server| matches!(server, ServerAt::NotKnown)) => DomainLook::NotLooked,
+        Ok(found) => DomainLook::Elsewhere(found.iter().take(4).map(ToString::to_string).collect()),
     }
 }
 
@@ -317,6 +393,66 @@ impl PagesBackend for AzproxyPages {
             }
             sending.join().unwrap_or_else(|_| Err(PagesError::Failed("the push ended early".to_string())))
         })
+    }
+
+    fn make_site(&self, plan: &MakePlan, secrets: &MakeSecrets, on: &(dyn Fn(MakeStep) + Sync)) -> Result<MadeSite, PagesError> {
+        let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        let folder = self.azproxy.sites_dir().ok_or_else(|| PagesError::Failed("no home folder".to_string()))?;
+        let (dir, file) = (folder.join(&plan.host), folder.join(format!("{}.sdt", plan.host)));
+        let (dir_text, file_text) = (dir.to_string_lossy().to_string(), file.to_string_lossy().to_string());
+        let run = |args: Vec<String>, input: Option<&Secret>| -> Result<Ran, PagesError> { Ok(self.azproxy.run(self.keychain()?, &args, input)) };
+        let must = |ran: Ran| if ran.status == 0 { Ok(ran) } else { Err(PagesError::Failed(said(&ran))) };
+        on(MakeStep::Files);
+        let values = dir.join("setup.json");
+        // A file that is there is the one of an earlier try: it goes on where that one stopped. A site that somebody else put there is left alone.
+        let tried = file.is_file();
+        let whole = tried && std::fs::read_to_string(&values).is_ok_and(|text| same_parts(&text, &plan.setup_json()));
+        if !whole {
+            let taken = !tried && self.read_sites(&plan.network)?.into_iter().any(|site| site.host == plan.host && site.proxies.iter().any(|proxy| proxy.live.is_some() || !proxy.staged.is_empty()));
+            if taken {
+                return Err(PagesError::Refused(Words::new("azworkspace-newsite-taken").arg("host", &plan.host)));
+            }
+            gone(&file)?;
+            must(run(plan.init_args(&dir_text), None)?)?;
+            must(self.azproxy.run(self.keychain_with_key()?, &plan.package_args(&dir_text, &file_text), None))?;
+        }
+        std::fs::write(&values, plan.setup_json()).map_err(|error| PagesError::Failed(format!("{}: {error}", values.display())))?;
+        on(MakeStep::Servers);
+        let made = self.read_file(&file_text)?;
+        let sent = run(plan.deploy_args(&file_text), None)?;
+        let delivery = delivery_of(&sent, &plan.proxies)?;
+        on(MakeStep::Database);
+        let [secret, bind, check] = plan.database_args();
+        let silent = |ran: Ran| if ran.status == 0 { Ok(()) } else { Err(PagesError::Refused(Words::new("azworkspace-newsite-database-silent").arg("why", said(&ran)))) };
+        silent(run(secret, Some(&secrets.database))?)?;
+        silent(run(bind, None)?)?;
+        silent(run(check, None)?)?;
+        on(MakeStep::Setup);
+        let live = run(plan.live_args(made.version), None)?;
+        // a server that is off hears of the version from the others; the end of the setup says whether one of them has it
+        if live.status != 0 && live.status != LATER {
+            return Err(PagesError::Failed(said(&live)));
+        }
+        let password = self.password()?;
+        let ran = run(plan.setup_args(&values.to_string_lossy()), Some(&password))?;
+        let end = order_end(&ran, &plan.host, Do::Setup)?;
+        let lookup = azproxy::unknown::system_lookup();
+        let servers: Vec<ServerAt> = plan.proxies.iter().map(|name| {
+            let Some(at) = home.record(name).ok().and_then(|record| Some(record.login.split_once('@')?.1.to_string())) else { return ServerAt::NotKnown };
+            match at.parse::<IpAddr>() {
+                Ok(address) => ServerAt::Known(vec![address]),
+                Err(_) => lookup(&at).map_or(ServerAt::NotKnown, ServerAt::Known),
+            }
+        }).collect();
+        let domain = domain_look(&lookup(&plan.host), &servers);
+        Ok(MadeSite { file: made, delivery, end, password, domain })
+    }
+
+    fn new_password(&self, plan: &PasswordPlan) -> Result<MadePassword, PagesError> {
+        let password = self.password()?;
+        let ran = self.azproxy.run(self.keychain()?, &plan.args(), Some(&password));
+        // an order that is not over holds its password: it is shown, with what it waits for
+        order_end(&ran, &plan.host, Do::Password).map(|end| MadePassword { end, password })
     }
 
     fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {
