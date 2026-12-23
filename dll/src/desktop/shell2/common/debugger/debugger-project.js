@@ -305,7 +305,7 @@
             used[key] = true;
             return path;
         }
-        var own = (tests || []).map(function (t) { return t && t.path ? take(t.path) : null; });
+        var own = (tests || []).map(function (t) { return t && typeof t.path === 'string' && roleOf(t.path) === 'test' ? take(t.path) : null; });
         return own.map(function (path, i) {
             var base = 'tests/' + slug(tests[i] && tests[i].name, 'test');
             for (var n = 1; !path; n++) path = take(base + (n > 1 ? '-' + n : '') + '.json');
@@ -331,7 +331,13 @@
     /** Project tests replace browser tests of the same name (keeping their id). */
     function mergeTests(current, loaded) {
         var out = (current || []).slice();
-        placesOf(out, loaded || []).forEach(function (at, i) {
+        var places = placesOf(out, loaded || []);
+        // (a test of another project can come from a file of the same name)
+        out = out.map(function (own, i) {
+            var taken = own.path && places.indexOf(i) < 0 && loaded.some(function (t) { return t.path === own.path; });
+            return taken ? Object.assign({}, own, { path: undefined }) : own;
+        });
+        places.forEach(function (at, i) {
             var t = loaded[i];
             if (at < 0) out.push(Object.assign({}, t, { id: Date.now() + i + Math.random() }));
             else if (!sameTest(out[at], t)) out[at] = Object.assign({}, t, { id: out[at].id });
@@ -348,6 +354,11 @@
             Object.keys(value).sort().forEach(function (k) { sorted[k] = value[k]; });
             return sorted;
         });
+    }
+
+    /** Where the file `path` is after `from` (a file or a folder) was renamed or moved to `to`. */
+    function movedPath(path, from, to) {
+        return path === from || path.indexOf(from + '/') === 0 ? to + path.slice(from.length) : path;
     }
 
     /** The tests and snapshots of the page that those of a project (`tests`, `snapshots`) would replace with something else. */
@@ -496,7 +507,7 @@
         flattenTree: flattenTree, findEntry: findEntry, hasPath: hasPath, parentPath: parentPath,
         baseName: baseName, ancestorsOf: ancestorsOf, joinPath: joinPath, renamedPath: renamedPath,
         isValidName: isValidName, slug: slug, testFile: testFile, testFromFile: testFromFile,
-        testPaths: testPaths, mergeTests: mergeTests, lostByLoading: lostByLoading,
+        testPaths: testPaths, mergeTests: mergeTests, movedPath: movedPath, lostByLoading: lostByLoading,
         tabFile: tabFile, pageFiles: pageFiles, rustNotSaved: rustNotSaved, knownAfterLoad: knownAfterLoad, knownAfterSave: knownAfterSave, snapshotPath: snapshotPath,
         snapshotFile: snapshotFile, snapshotFromFile: snapshotFromFile,
         newFileTemplate: newFileTemplate, iconOf: iconOf,
@@ -724,6 +735,7 @@
                     t.lang = languageOf(t.path);
                 }
             });
+            testsFollow(path, to);
             if (S.expanded.has(path)) S.expanded.add(to);
             await refreshTree();
             select(to, 'tree');
@@ -750,6 +762,15 @@
         } catch (err) { report('Delete', err); }
     }
 
+    /** The tests of the page follow their files. */
+    function testsFollow(from, to) {
+        (app.state.tests || []).forEach(function (t) { if (typeof t.path === 'string') t.path = movedPath(t.path, from, to); });
+        var known = {};
+        Object.keys(S.known).forEach(function (path) { known[movedPath(path, from, to)] = S.known[path]; });
+        S.known = known;
+        if (app.handlers.save) app.handlers.save();
+    }
+
     async function movePath(path, dir) {
         var to = joinPath(dir, baseName(path));
         if (to === path || dir === path || dir.indexOf(path + '/') === 0) return;
@@ -761,6 +782,7 @@
                     t.path = to + t.path.slice(path.length);
                 }
             });
+            testsFollow(path, to);
             S.expanded.add(dir);
             await refreshTree();
             select(to, 'tree');
