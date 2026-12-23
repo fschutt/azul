@@ -746,7 +746,7 @@ fn leave_here(relay: Option<&str>, home: &Home, have: &Current) -> Result<(Vec<S
                             format!("{keeper} has not taken this machine out ({why}); on the machine that holds the owner key, azci network remove {} takes it out of {name}", have.this_name)
                         } else {
                             // it may join the same network now, under a new name beside the old one
-                            format!("the keys that this machine had in {name} are gone, so its entry with them stays there: on the machine that holds the owner key, azci network remove takes that OLDER entry out")
+                            format!("the keys that this machine had in {name} are gone, so it could tell nobody: if its OLDER entry is still there, azci network remove takes it out on the machine that holds the owner key")
                         };
                         (Told::NotTold { why, end: other.end() }, line)
                     }
@@ -769,18 +769,18 @@ fn leave_here(relay: Option<&str>, home: &Home, have: &Current) -> Result<(Vec<S
 /// of the network that it joins next.
 fn leave_rest(home: &Home, why: String) -> Result<(Vec<String>, Told), String> {
     let owner = home.owner_key_file();
-    // the keys go first and the owner key last, as in `forget_files`: a leave that broke off is done again, and knows that this is the machine with that key
+    // The keys go first and the owner key last: a leave that broke off is done again, and knows that this is the machine with that key.
     let gone = keys::forget(home)?;
     forget_rest(home)?;
     let (told, line) = if owner.is_file() {
-        let kept = match keys::load_owner(home) {
-            Ok(Some(owner)) => format!("owner-{}.key", members::network_id(&owner.verify).chars().take(members::SHORT_ID).collect::<String>()),
-            // a key that cannot be read is kept all the same
-            Ok(None) | Err(_) => format!("{}{}.key", keys::DAMAGED_OWNER, now_s()),
+        let (kept, unread) = match keys::load_owner(home).and_then(|key| key.ok_or_else(|| "it is gone".to_string())) {
+            Ok(key) => (format!("owner-{}.key", members::network_id(&key.verify).chars().take(members::SHORT_ID).collect::<String>()), String::new()),
+            // it is kept all the same: a keyring that is closed now may open later
+            Err(why) => (format!("{}{}.key", keys::UNREAD_OWNER, now_s()), format!(" (it could not be read: {why})")),
         };
         let kept = home.dir.join(kept);
         std::fs::rename(&owner, &kept).map_err(|e| format!("{}: {e}", owner.display()))?;
-        (Told::NobodyToTell, format!("the owner key of the network is kept in {}; the other machines keep their list", kept.display()))
+        (Told::NobodyToTell, format!("the owner key of the network is kept in {}{unread}; the other machines keep their list", kept.display()))
     } else {
         let line = format!("nobody was told that this machine left ({why}); on the machine that holds the owner key, azci network shows it, and azci network remove takes it out");
         (Told::NotTold { why, end: End::NotDone }, line)
@@ -801,16 +801,21 @@ struct Leaving {
 /// Takes this machine out of its network, whatever is left of it here. `None`: it is in none.
 fn leave_any(relay: Option<&str>, home: &Home) -> Result<Option<Leaving>, String> {
     let unnamed = |why: &str| leave_rest(home, format!("{} {why}", home.network_file().display())).map(|(lines, told)| Some(Leaving { lines, told, network: None }));
-    // a damaged file: this is the word that every message about it names, so it has to work with one
-    if members::Network::open(home).is_err() {
-        return unnamed("cannot be read");
-    }
-    if let Some(have) = current(home)? {
+    let have = match members::Network::open(home) {
+        // a damaged file: this is the word that every message about it names, so it has to work with one
+        Err(_) => return unnamed("cannot be read"),
+        Ok(None) => None,
+        // keys of this machine that cannot be read do not hold it in its network
+        Ok(Some(network)) => current(home).unwrap_or_else(|why| Some(Current::NoList { name: network.name.clone(), id: network.short_id(), why })),
+    };
+    if let Some(have) = have {
         let (lines, told) = leave_here(relay, home, &have)?;
         return Ok(Some(Leaving { lines, told, network: Some((have.name().to_string(), have.id().to_string())) }));
     }
     match Unnamed::of(home)? {
         Unnamed::Rest => unnamed("is gone"),
+        // a leave that broke off before its last step, or a network that was never made whole
+        Unnamed::Nothing if home.owner_key_file().is_file() => unnamed("is gone"),
         Unnamed::Nothing => {
             // the public keys of the members alone are no network
             forget_rest(home)?;
@@ -1052,9 +1057,10 @@ fn answered_with_the_id(answer: &str, id: &str) -> bool {
 /// The network that this machine is in, for [`joining`]. A damaged file with its name counts as a lost one on a machine that has the owner key and the list:
 /// they make it again (`named_again`), or say why not.
 fn before_joining(home: &Home) -> Result<Option<Current>, String> {
-    match current(home) {
+    match members::Network::open(home) {
         Err(_) if home.owner_key_file().is_file() && home.members_file().is_file() => Ok(None),
-        known @ (Ok(_) | Err(_)) => known,
+        // also the error of a key that cannot be read: that one is not mended by naming the network again
+        Ok(_) | Err(_) => current(home),
     }
 }
 

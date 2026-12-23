@@ -188,14 +188,31 @@ fn a_network_whose_files_are_damaged_is_left_with_one_word() {
     assert_eq!((told, network), (Told::NobodyToTell, None));
     assert!(lines[0].contains("is kept in"), "{lines:?}");
     assert!(![home.network_file(), home.key_file(), home.owner_key_file(), home.members_file()].iter().any(|file| file.exists()));
-    let kept: Vec<String> = std::fs::read_dir(&home.dir).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).filter(|name| name.starts_with(keys::DAMAGED_OWNER)).collect();
+    let kept: Vec<String> = std::fs::read_dir(&home.dir).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).filter(|name| name.starts_with(keys::UNREAD_OWNER)).collect();
     let [kept] = kept.as_slice() else { panic!("one owner key was here: {kept:?}") };
     assert_eq!(std::fs::read_to_string(home.dir.join(kept)).unwrap(), "half a key");
+    assert!(lines[0].contains("could not be read"), "{lines:?}");
     assert!(leave_any(None, &home).unwrap().is_none(), "it is in no network now");
+    // a leave that broke off before its last step is done again
+    std::fs::rename(home.dir.join(kept), home.owner_key_file()).unwrap();
+    assert_eq!(leave_any(None, &home).unwrap().unwrap().told, Told::NobodyToTell);
+    assert!(!home.owner_key_file().exists());
     // and it makes one again
     let owner = keys::create_owner(&home).unwrap();
     let _ = members::found(&home, &owner, &keys::load_or_create(&home).unwrap(), "pc", "home").unwrap();
     assert_eq!(summary(&home).unwrap().unwrap().name, "home");
+}
+
+/// Its own key file is damaged, and the one with the name is not: joining says what is wrong, and leaving works.
+#[test]
+fn a_machine_whose_own_keys_cannot_be_read_says_so_and_leaves() {
+    let home = home_in("network-damaged-key", "home");
+    std::fs::write(home.key_file(), "half a key").unwrap();
+    let why = before_joining(&home).map(|_| ()).unwrap_err();
+    assert_eq!(why, current(&home).map(|_| ()).unwrap_err(), "the error of the key, not advice about the network");
+    let Leaving { told, network, .. } = leave_any(None, &home).unwrap().unwrap();
+    assert_eq!((told, network.map(|(name, _)| name)), (Told::NobodyToTell, Some("home".to_string())));
+    assert!(![home.network_file(), home.key_file(), home.owner_key_file(), home.members_file()].iter().any(|file| file.exists()));
 }
 
 /// The owner key and the list are here, so a damaged file with the name costs nobody the network.
