@@ -36,7 +36,39 @@ pub struct Written {
     pub host: String,
 }
 
-/// The failure for a project that gets no workflow.
+/// Why nothing was written.
+#[derive(Debug)]
+#[must_use]
+pub enum NoWorkflow {
+    /// The project cannot have a workflow as it is.
+    Cannot(Cannot),
+    /// The folder, its `azproxy.json` or the host does not fit; what azproxy says.
+    Refused(Failure),
+}
+
+impl From<Failure> for NoWorkflow {
+    fn from(failure: Failure) -> NoWorkflow {
+        NoWorkflow::Refused(failure)
+    }
+}
+
+impl From<Cannot> for NoWorkflow {
+    fn from(cannot: Cannot) -> NoWorkflow {
+        NoWorkflow::Cannot(cannot)
+    }
+}
+
+impl NoWorkflow {
+    /// The failure of the command.
+    #[must_use]
+    pub fn failure(self) -> Failure {
+        match self {
+            NoWorkflow::Cannot(cannot) => failure_of(&cannot),
+            NoWorkflow::Refused(failure) => failure,
+        }
+    }
+}
+
 fn failure_of(cannot: &Cannot) -> Failure {
     let code = match cannot {
         Cannot::NoTool { .. } | Cannot::NoInstaller(_) => "workflow-no-tool",
@@ -50,8 +82,8 @@ fn failure_of(cannot: &Cannot) -> Failure {
 }
 
 /// `dir` from the top of the repository, in the folder `below`; `.` is that folder itself.
-fn in_repository(below: &str, dir: &str) -> Result<String, Failure> {
-    walk::join(below, dir).ok_or_else(|| failure_of(&Cannot::Name(dir.to_string())))
+fn in_repository(below: &str, dir: &str) -> Result<String, Cannot> {
+    walk::join(below, dir).ok_or_else(|| Cannot::Name(dir.to_string()))
 }
 
 /// Writes the workflow of the project in `folder`, and its `azproxy.json` when it has none. `err` says what that file could not take over.
@@ -60,12 +92,12 @@ fn in_repository(below: &str, dir: &str) -> Result<String, Failure> {
 ///
 /// A refusal (2) for a folder that is not recognised, whose tool azci does not have, that is in no repository or has a workflow of this name already;
 /// a usage failure (64) without a host for a project that has no `azproxy.json`; an IO failure (74).
-pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Written, Failure> {
+pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Written, NoWorkflow> {
     let shown = folder.display().to_string();
-    let repository = workflow::repository(folder).map_err(|cannot| failure_of(&cannot))?;
+    let repository = workflow::repository(folder)?;
     let there = repository.top.join(workflow::PATH);
     if fs::symlink_metadata(&there).is_ok() {
-        return Err(failure_of(&Cannot::IsThere(there)));
+        return Err(Cannot::IsThere(there).into());
     }
     let tree = project::tree_of(folder, LOOK_WALK)?;
     let site = if sitefile::present(folder) {
@@ -76,21 +108,21 @@ pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
     };
     let found: Recognised = match (&site, project::look_in(&tree)) {
         (Some(meta), _) if meta.site.kind == SiteKind::Wasix => {
-            return Err(refused("workflow-not-static", format!("{shown} is a site that runs on the server, and the workflow is for pages that a tool makes")));
+            return Err(refused("workflow-not-static", format!("{shown} is a site that runs on the server, and the workflow is for pages that a tool makes")).into());
         }
         (Some(_), _) | (None, Look::HasSiteFile) => recognise(&tree),
-        (None, Look::Php(name)) => return Err(refused("workflow-not-static", format!("{shown} is {name}, and the workflow is for pages that a tool makes"))),
+        (None, Look::Php(name)) => return Err(refused("workflow-not-static", format!("{shown} is {name}, and the workflow is for pages that a tool makes")).into()),
         (None, Look::Web(found)) => found,
     };
     let made_of = project::chosen(&tree, &shown, found, wanted)?;
     let place = match &site {
-        Some(meta) => walk::join("", &meta.package.root).ok_or_else(|| failure_of(&Cannot::Name(meta.package.root.clone())))?,
+        Some(meta) => walk::join("", &meta.package.root).ok_or_else(|| Cannot::Name(meta.package.root.clone()))?,
         None => project::place_of(&shown, &made_of, wanted)?,
     };
     let host = match &site {
         Some(meta) => match wanted.host {
             Some(host) if !meta.site.hosts.iter().any(|own| own == host) => {
-                return Err(Failure::usage(format!("{}: the hosts of {shown} are in its azproxy.json, and {host} is none of them", wanted.verb)));
+                return Err(Failure::usage(format!("{}: the hosts of {shown} are in its azproxy.json, and {host} is none of them", wanted.verb)).into());
             }
             Some(host) => host.to_string(),
             None => meta.site.hosts.first().cloned().unwrap_or_default(),
@@ -98,7 +130,7 @@ pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
         None => project::new_host(&shown, &made_of, wanted)?.to_string(),
     };
     let project_folder = in_repository(&repository.below, &made_of.folder)?;
-    let needs = installs::read(&repository.top, &project_folder, made_of.framework).map_err(|cannot| failure_of(&cannot))?;
+    let needs = installs::read(&repository.top, &project_folder, made_of.framework)?;
     let build = Build {
         framework: made_of.framework,
         script: made_of.script,
@@ -110,11 +142,11 @@ pub fn write(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
         branch: repository.branch,
     };
     // What has no workflow gets no azproxy.json either.
-    workflow::text(&build).map_err(|cannot| failure_of(&cannot))?;
+    workflow::text(&build)?;
     if site.is_none() {
         project::write_file(&tree, &made_of, &host, &place, rng, err)?;
     }
-    let path = workflow::write(&repository.top, &build).map_err(|cannot| failure_of(&cannot))?;
+    let path = workflow::write(&repository.top, &build)?;
     Ok(Written { path, project: made_of.text(), host })
 }
 
@@ -131,7 +163,7 @@ pub fn command(parsed: &Parsed, out: &mut dyn Write, err: &mut dyn Write) -> Res
         _ => return Err(Failure::usage("workflow: the word is write: azproxy workflow write [FOLDER] --site HOST")),
     };
     let wanted = Wanted::of(parsed, "workflow write", parsed.value("site"))?;
-    let written = write(Path::new(folder), &wanted, &Limits::default().sdt, &mut OsRng, err)?;
+    let written = write(Path::new(folder), &wanted, &Limits::default().sdt, &mut OsRng, err).map_err(NoWorkflow::failure)?;
     say(out, &format!("wrote {}: {}\nNext: commit it, then azci run ci:push --pages-to NETWORK/{}\n", written.path.display(), written.project, written.host))?;
     Ok(exit::OK)
 }

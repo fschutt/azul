@@ -12,7 +12,10 @@ fn run(dir: &TempDir, below: &str, host: Option<&str>) -> Result<(Written, Strin
     let wanted = Wanted { verb: "workflow write", host, framework: None, output: None };
     match write(&dir.path().join(below), &wanted, &SdtLimits::default(), &mut OsRng, &mut err) {
         Ok(written) => Ok((written, String::from_utf8(err).unwrap())),
-        Err(failure) => Err((failure.code.to_string(), failure.message)),
+        Err(no) => {
+            let failure = no.failure();
+            Err((failure.code.to_string(), failure.message))
+        }
     }
 }
 
