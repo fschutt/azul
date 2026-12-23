@@ -316,6 +316,8 @@ pub struct Parts {
     pub plain: Arc<[u8]>,
     pub gzip: Option<Arc<[u8]>>,
     pub br: Option<Arc<[u8]>>,
+    /// The quality of br that the packed forms were made with, 0 before [`Parts::pack`].
+    pub quality: u32,
 }
 
 fn clean(name: &str, value: &str) -> bool {
@@ -336,7 +338,7 @@ impl Parts {
         let same = before.digest == self.digest();
         if same {
             self.plain = Arc::clone(&before.parts.plain);
-            (self.br, self.gzip) = (before.parts.br.clone(), before.parts.gzip.clone());
+            (self.br, self.gzip, self.quality) = (before.parts.br.clone(), before.parts.gzip.clone(), before.parts.quality);
         }
         same
     }
@@ -392,6 +394,7 @@ impl Parts {
 
     /// Makes the packed forms, when the body is one that gets smaller. A form that is not smaller is not kept. `quality` is the one of br.
     pub fn pack(&mut self, quality: u32) {
+        self.quality = quality;
         if self.plain.len() < SHORTEST_PACKED || !packs(&self.content_type) {
             return;
         }
