@@ -48,9 +48,9 @@ fn argv(plan: &Plan, dir: &Path, command: &[String]) -> (String, Vec<(String, St
 #[test]
 fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
     let scratch = Scratch::new("wp");
-    let plan = plan_in(scratch.path(), true, "; settings\nopen_basedir = /app/wp-includes\nauto_prepend_file = /app/old prepend.php\n");
+    let plan = plan_in(scratch.path(), true, "; settings\nopen_basedir = /app:/data\nauto_prepend_file = /app/old prepend.php\n");
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
-    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app/wp-includes:/run/secrets -c /app/azrun.ini -S 127.0.0.1:20001"), "{words}");
+    assert!(words.contains("--entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -d auto_prepend_file=/run/secrets/azl-prepend.php -d open_basedir=/app:/data:/run/secrets -c /app/azrun.ini -S 127.0.0.1:20001"), "{words}");
     assert!(words.contains("--env AZL_DB_HOST=127.0.0.1:20009") && words.contains("--env AZL_DB_NAME=wp") && words.contains("--env AZL_DB_USER=azl") && words.contains("--env AZL_CLIENT_JS=/_azl/client.js"), "{words}");
     assert!(!words.contains("the-password-of-the-app"), "the password is no word of the line: {words}");
     assert!(env.iter().any(|(name, value)| name == "AZL_DB_PASSWORD" && value == "the-password-of-the-app"));
@@ -67,7 +67,7 @@ fn wordpress_reads_its_database_from_the_relay_and_no_file_of_it_changes() {
 #[test]
 fn another_app_gets_the_address_and_its_settings_stay() {
     let scratch = Scratch::new("app");
-    let plan = plan_in(scratch.path(), false, "open_basedir = /app/wp-includes\n");
+    let plan = plan_in(scratch.path(), false, "open_basedir = /app\n");
     let (words, _) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(!words.contains("auto_prepend_file") && !words.contains("open_basedir") && words.contains("AZL_DB_HOST=127.0.0.1:20009"), "{words}");
     let mut without = plan_in(scratch.path(), true, "");
@@ -98,11 +98,11 @@ fn php_gets_a_cache_that_holds_a_shop_and_no_second_list_of_the_folders() {
     let own = words("opcache.memory_consumption = 300\n", 1024, true);
     assert!(!own.contains("memory_consumption") && own.contains("interned_strings_buffer=48"), "{own}");
     assert!(words("", 8192, true).contains("memory_consumption=512") && words("", 128, true).contains("memory_consumption=128"));
-    // A list that keeps PHP out of a folder of the app, or a folder that only begins with the same letters, is no repetition of the mounts.
-    for narrow in ["open_basedir = /app/wp-includes\n", "open_basedir = /ap\n", "open_basedir = :\n"] {
+    // A list that keeps PHP out of a folder of the app or of the secrets, or a folder that only begins with the same letters, is no repetition.
+    for narrow in ["open_basedir = /app:/data\n", "open_basedir = /app/wp-includes:/data:/run\n", "open_basedir = /ap:/data:/run\n", "open_basedir = :\n"] {
         assert!(!words(narrow, 1024, true).contains("open_basedir"), "{narrow}");
     }
-    let job = words("open_basedir = /app:/data\n", 1024, false);
+    let job = words("open_basedir = /app:/data:/run/secrets/\n", 1024, false);
     assert!(job.starts_with("php -d open_basedir= -c "), "a job runs each file once: {job}");
     let plan = plan_in(scratch.path(), true, "");
     assert_eq!(tuned(vec!["tool".to_string()], &plan, true), ["tool"]);

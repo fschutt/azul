@@ -117,22 +117,21 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
         return words;
     }
     let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];
-    // A list that covers every folder is taken away by `tuned`.
-    if let Some(basedir) = settings(plan).basedir.filter(|dirs| !covers_all(dirs, plan)).filter(|dirs| !names(dirs, GUEST_SECRETS)) {
+    if let Some(basedir) = settings(plan).basedir.filter(|dirs| !covers(dirs, GUEST_SECRETS)) {
         own.extend(["-d".to_string(), format!("open_basedir={basedir}:{GUEST_SECRETS}")]);
     }
     words.splice(1..1, own);
     words
 }
 
-/// Whether the list of `open_basedir` names this folder itself.
-fn names(dirs: &str, folder: &str) -> bool {
-    dirs.split(':').any(|dir| dir.trim_end_matches('/') == folder)
+/// Whether the list of `open_basedir` lets PHP into this folder.
+fn covers(dirs: &str, folder: &str) -> bool {
+    dirs.split(':').any(|dir| !dir.is_empty() && Path::new(folder).starts_with(dir))
 }
 
 /// Whether the list of `open_basedir` lets PHP into every folder that the sandbox shows the app, so that it forbids nothing there.
 fn covers_all(dirs: &str, plan: &Plan) -> bool {
-    plan.run.mounts.iter().all(|mount| dirs.split(':').any(|dir| !dir.is_empty() && Path::new(&mount.guest).starts_with(dir)))
+    covers(dirs, GUEST_SECRETS) && plan.run.mounts.iter().all(|mount| covers(dirs, &mount.guest))
 }
 
 /// The MiB of the cache of compiled files for an app that may hold `memory_mb`: a quarter, and no less than PHP takes by itself. The engine takes
