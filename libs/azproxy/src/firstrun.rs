@@ -16,7 +16,7 @@ use azrun::{
     bridge::{Handed, Link},
     setup::Order,
 };
-pub use azrun::setup::{Do, For, Silence, Stage, Why};
+pub use azrun::words::{Do, For, Silence, Stage, Why};
 use azul_crypto::Rng;
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;

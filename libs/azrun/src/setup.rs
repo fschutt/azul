@@ -28,6 +28,7 @@ use crate::{
     instance::{Instance, State},
     jobs,
     plan::host_ok,
+    words::{Do, For, Silence, Stage, Why},
 };
 
 /// The site is set up; for an order: by this run, or by one before it.
@@ -56,29 +57,6 @@ const MOST_DOUBLINGS: u32 = 6;
 const LOOKS: [u64; 5] = [2, 4, 8, 15, 30];
 /// What a step gets on top of its own time before another server may take the work over.
 const LEASE_MARGIN: u64 = 300;
-
-/// What the owner orders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Do {
-    Setup,
-    /// A new password for an admin who is there.
-    Password,
-}
-
-impl Do {
-    #[must_use]
-    pub fn word(self) -> &'static str {
-        match self {
-            Do::Setup => "setup",
-            Do::Password => "password",
-        }
-    }
-
-    #[must_use]
-    pub fn from_word(word: &str) -> Option<Do> {
-        [Do::Setup, Do::Password].into_iter().find(|what| what.word() == word)
-    }
-}
 
 /// An order of the owner with its values.
 #[derive(Clone, PartialEq, Eq)]
@@ -157,134 +135,6 @@ impl Order {
 
 fn object(pairs: &[(String, String)]) -> Value {
     Value::Object(pairs.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect::<Map<_, _>>())
-}
-
-/// How an order stands, or how it ended: the same type in the runner, in the proxy, on the owner's computer and in its window. Between
-/// programs it is one word ([`Stage::word`]).
-#[must_use]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    /// It has not begun.
-    Waits(For),
-    Runs,
-    /// This order did it.
-    Done,
-    /// The site was set up before, and nothing was changed.
-    WasThere,
-    /// Nothing more comes of it, and it did not happen.
-    Refused(Why),
-    /// Nobody can say whether it happened.
-    NoAnswer(Silence),
-    /// A word that this program does not know, from a newer one: never a good end.
-    NotKnown,
-}
-
-/// What an order waits for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum For {
-    /// The site is empty, and nobody has ordered its setup.
-    Order,
-    /// The records that somebody carries to the servers.
-    Delivery,
-    /// The version that takes it: it starts, or it is not there yet.
-    Version,
-    /// The runner of the server, which does not take calls now.
-    Runner,
-    /// The database that the owner connects.
-    Database,
-    /// The look at the site: its step cannot say now how the site stands (the database is off).
-    Look,
-    /// Another server, which is at it.
-    OtherServer,
-}
-
-/// Why an order was refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
-    /// The step of the package said no.
-    Step,
-    /// The database holds something that is no site that works.
-    Foreign,
-    /// The runner refused the call.
-    Call,
-    /// It is over a day old.
-    TooOld,
-    /// It was sealed to another server, or cannot be read.
-    Seal,
-    /// The version has no setup step.
-    NoStep,
-}
-
-/// What a silence leaves open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Silence {
-    /// No server got the order.
-    NotSent,
-    /// The order was under way: it may have happened.
-    MaybeDone,
-}
-
-/// Every stage but the one without a word of its own.
-static STAGES: [Stage; 18] = [
-    Stage::Waits(For::Order),
-    Stage::Waits(For::Delivery),
-    Stage::Waits(For::Version),
-    Stage::Waits(For::Runner),
-    Stage::Waits(For::Database),
-    Stage::Waits(For::Look),
-    Stage::Waits(For::OtherServer),
-    Stage::Runs,
-    Stage::Done,
-    Stage::WasThere,
-    Stage::Refused(Why::Step),
-    Stage::Refused(Why::Foreign),
-    Stage::Refused(Why::Call),
-    Stage::Refused(Why::TooOld),
-    Stage::Refused(Why::Seal),
-    Stage::Refused(Why::NoStep),
-    Stage::NoAnswer(Silence::NotSent),
-    Stage::NoAnswer(Silence::MaybeDone),
-];
-
-impl Stage {
-    #[must_use]
-    pub fn word(self) -> &'static str {
-        match self {
-            Stage::Waits(For::Order) => "waits-order",
-            Stage::Waits(For::Delivery) => "waits-delivery",
-            Stage::Waits(For::Version) => "waits-version",
-            Stage::Waits(For::Runner) => "waits-runner",
-            Stage::Waits(For::Database) => "waits-database",
-            Stage::Waits(For::Look) => "waits-look",
-            Stage::Waits(For::OtherServer) => "waits-other-server",
-            Stage::Runs => "runs",
-            Stage::Done => "done",
-            Stage::WasThere => "was-there",
-            Stage::Refused(Why::Step) => "refused-step",
-            Stage::Refused(Why::Foreign) => "refused-foreign",
-            Stage::Refused(Why::Call) => "refused-call",
-            Stage::Refused(Why::TooOld) => "refused-too-old",
-            Stage::Refused(Why::Seal) => "refused-seal",
-            Stage::Refused(Why::NoStep) => "refused-no-step",
-            Stage::NoAnswer(Silence::NotSent) => "no-answer-not-sent",
-            Stage::NoAnswer(Silence::MaybeDone) => "no-answer-maybe-done",
-            Stage::NotKnown => "not-known",
-        }
-    }
-
-    /// The stage of a word; one that this program does not know is [`Stage::NotKnown`].
-    pub fn from_word(word: &str) -> Stage {
-        STAGES.iter().copied().find(|stage| stage.word() == word).unwrap_or(Stage::NotKnown)
-    }
-
-    /// Whether nothing more comes of the order. What is not known may still go on.
-    #[must_use]
-    pub fn is_over(self) -> bool {
-        match self {
-            Stage::Done | Stage::WasThere | Stage::Refused(_) | Stage::NoAnswer(_) => true,
-            Stage::Waits(_) | Stage::Runs | Stage::NotKnown => false,
-        }
-    }
 }
 
 /// What the state of a version says about its setup.

@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use std::io::{self, Read, Write};
 
-/// `WatchdogSec` of the units. The question is asked six times in it, so one slow answer ends nothing.
-pub const SECONDS: u64 = 90;
+use crate::unit::WATCHDOG_SECONDS;
 
 /// Where systemd wants the word, and how often: from the environment that it gives a service with a watchdog.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,7 +63,7 @@ impl Watched {
             if alive() {
                 self.say();
             } else {
-                note(&format!("a question of this program to itself had no answer: when that goes on for {SECONDS} s, systemd starts it again"));
+                note(&format!("a question of this program to itself had no answer: when that goes on for {WATCHDOG_SECONDS} s, systemd starts it again"));
             }
             while Instant::now() < next && !stop.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(100).min(self.every));

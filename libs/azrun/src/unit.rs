@@ -48,6 +48,8 @@ pub fn memory_lines(percent: u64, total_mib: Option<u64>) -> String {
     format!("MemoryHigh={}%\nMemoryMax={percent}%", percent * 9 / 10)
 }
 
+/// `WatchdogSec` of the units. The question is asked six times in it, so one slow answer ends nothing.
+pub const WATCHDOG_SECONDS: u64 = 90;
 /// Where the program is installed.
 pub static BINARY_PATH: &str = "/usr/local/bin/azrun";
 /// The state folder of the default instance of the proxy.
@@ -192,7 +194,7 @@ NotifyAccess=main
 [Install]
 WantedBy=multi-user.target
 ",
-        watchdog = crate::watchdog::SECONDS,
+        watchdog = WATCHDOG_SECONDS,
         memory = memory_lines(percent, total_mib),
         runtime_name = runtime.trim_start_matches("/run/")
     ))

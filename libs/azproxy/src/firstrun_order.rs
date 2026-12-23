@@ -14,7 +14,7 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::sitemeta_run::Setup;
-use azrun::setup::Do;
+use azrun::words::Do;
 use azul_crypto::Rng;
 use serde_json::Value;
 use zeroize::Zeroizing;

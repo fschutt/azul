@@ -7,7 +7,11 @@ use std::{
     time::Duration,
 };
 
-use azrun::{bridge::Link, cap::Standing, unit::Names, walls::Kept};
+use azrun::{
+    bridge::Link,
+    unit::Names,
+    words::{Kept, Standing},
+};
 
 use crate::{config::DEFAULT_ROOT, store::Store};
 
