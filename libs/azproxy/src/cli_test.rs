@@ -975,7 +975,7 @@ mod cert_acme {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let status = super::bring_certificates(&orders, "new1", &order, &mut out, &mut err).unwrap();
-        assert_eq!((status, asked.into_inner().as_slice()), (75, ["a.test fra1".to_string(), "b.test fra1".to_string(), "c.test fra1".to_string()].as_slice()));
+        assert_eq!((status, asked.into_inner().as_slice()), (End::NotKnown, ["a.test fra1".to_string(), "b.test fra1".to_string(), "c.test fra1".to_string()].as_slice()));
         assert_eq!(String::from_utf8(out).unwrap(), "a.test: done\nb.test: its certificate was not brought to new1: the server new1 has no token\nc.test: done\n");
         assert_eq!(String::from_utf8(err).unwrap(), "what the command said about b.test\n", "the words of a command that worked are not shown");
     }
@@ -1828,6 +1828,7 @@ fn a_folder_is_deployed_to_a_proxy_on_this_computer_and_each_later_version_gets_
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
+    let _server = crate::fixtures::visited(&root);
     let home = Home::new(env.home.clone().unwrap());
 
     // the first version is live for everybody, and the site is in the mode staged from then on
@@ -1857,10 +1858,6 @@ fn a_folder_is_deployed_to_a_proxy_on_this_computer_and_each_later_version_gets_
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("pages.test: v2 is live for everybody\n"), "{out}");
     assert_eq!(builds::read(&home, "pages.test").unwrap().len(), 2);
-    // A running proxy makes the version of a share of 100 the live one (rollout::make_live); none runs in this test, so it is done here.
-    let proxy_site = crate::store::Store::new(root.clone()).site("pages.test").unwrap();
-    let newest = proxy_site.versions().pop().unwrap();
-    proxy_site.set_current(&newest).unwrap();
 
     // the file that is already live goes out again without a record: nothing changes
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", dir.path().join("lib/../home/builds/pages.test.sdt").display(), root.display()));
@@ -1884,6 +1881,7 @@ fn a_first_version_with_first_staged_in_azproxy_json_is_kept_back_until_a_share_
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
+    let _server = crate::fixtures::visited(&root);
     with_key(&site, "deploy", "{ \"first\": \"staged\" }");
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");
@@ -1900,6 +1898,7 @@ fn first_staged_keeps_each_version_back_until_one_has_been_live() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
+    let _server = crate::fixtures::visited(&root);
     with_key(&site, "deploy", "{ \"first\": \"staged\" }");
     let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
     assert_eq!(code, 0, "{err}");
@@ -1929,6 +1928,7 @@ fn the_share_of_azproxy_json_is_used_when_percent_is_not_given_and_the_flag_wins
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
+    let _server = crate::fixtures::visited(&root);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
     with_key(&site, "deploy", "{ \"percent\": 10 }");
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
@@ -1941,23 +1941,42 @@ fn the_share_of_azproxy_json_is_used_when_percent_is_not_given_and_the_flag_wins
     assert!(out.contains("pages.test: v3 is live for everybody"), "{out}");
 }
 
+/// The server has the record and goes on with the version before: that is all that is known, and it is no version that is live.
+#[test]
+fn a_share_that_the_server_took_and_does_not_give_is_not_called_live() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, site) = local_proxy(&dir, &env);
+    assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
+    let store = Store::new(&root).site("pages.test").unwrap();
+    let first = crate::site::Site::load(&store.current().unwrap().unwrap()).unwrap();
+    let mut stuck = crate::serving::Holder::take(&store).unwrap();
+    stuck.tell(crate::serving::Gives { live: Some((first.version, first.root)), ..crate::serving::Gives::default() });
+    std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
+    let (code, out, err) = go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display()));
+    assert_eq!(code, 75, "{out}{err}");
+    assert!(out.contains("not known yet: it took the order and still gives v1") && !out.contains("is live for everybody"), "{out}");
+    drop(stuck);
+    let (code, out, err) = go(&env, &format!("deploy --percent 100 --site pages.test --version 2 --root {}", root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("no server runs there now") && !out.contains("is live for everybody"), "{out}");
+}
+
 /// The words of a rollback are read in the middle of an incident: they say that everybody is back only when it is so.
 #[test]
 fn a_rollback_that_the_server_refuses_does_not_say_that_everybody_is_back() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
+    let _server = crate::fixtures::visited(&root);
     assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
     assert_eq!(go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display())).0, 0);
-    // No proxy runs here that would follow the plan: version 2 is made live as its loop does it.
-    let store = Store::new(&root).site("pages.test").unwrap();
-    store.set_current(&store.versions()[1]).unwrap();
     // In the mode auto a proxy takes no rollout record.
     assert_eq!(go(&env, &format!("site mode pages.test auto --root {}", root.display())).0, 0);
     let (code, out, err) = go(&env, &format!("rollback --site pages.test --root {}", root.display()));
     assert_eq!(code, 2, "{out}{err}");
-    assert!(out.contains("record-mode") && out.contains("pages.test: not done on every server"), "{out}");
+    assert!(out.contains("record-mode") && err.contains("the proxy refused"), "{out}{err}");
     assert!(!out.contains("everybody is back"), "{out}");
     let (code, out, err) = go(&env, &format!("deploy --percent 100 --site pages.test --version 2 --root {}", root.display()));
     assert_eq!(code, 2, "{out}{err}");
@@ -2169,7 +2188,7 @@ mod deploy_acme {
         let (limits, mut out, mut err) = (Limits::default(), Vec::new(), Vec::new());
         let status = order_certificate_with(&job(&bed, &limits), &target(&bed, lacking()), &|_, _, _, _| panic!("the name points nowhere: no order is made"), &mut out, &mut err).unwrap();
         let (out, err) = texts(out, err);
-        assert_eq!(status, 0);
+        assert_eq!(status, 1, "a certificate was asked for, and there is none");
         assert!(err.is_empty(), "{err}");
         assert!(out.starts_with("away.example.test: the certificate is not ordered yet. away.example.test is 198.51.100.7, and the servers are web1 192.0.2.10. Point the name at one of them"), "{out}");
         assert!(out.contains(", then run it again\n") && out.ends_with("Next: azproxy cert away.example.test --acme --proxy web1 --accept-terms\n"), "{out}");
@@ -2202,14 +2221,14 @@ mod deploy_acme {
     }
 
     #[test]
-    fn an_order_that_fails_says_the_version_is_on_the_servers_and_gives_the_exit_code_of_the_order() {
+    fn an_order_that_fails_says_the_version_is_on_the_servers_and_is_not_done() {
         let bed = bed(HOST, "--proxy web1 --acme --accept-terms");
         let limits = Limits::default();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let failing = |_: acme_owner::Scope<'_>, _: &acme_owner::Ask<'_>, _: &mut dyn Write, _: &mut dyn Write| Err(Failure::new(exit::REFUSED, "acme-not-ready", "cert: 1 of 1 server cannot answer the authority"));
         let status = order_certificate_with(&job(&bed, &limits), &target(&bed, lacking()), &failing, &mut out, &mut err).unwrap();
         let (out, err) = texts(out, err);
-        assert_eq!(status, exit::REFUSED);
+        assert_eq!(status, 1);
         assert_eq!(err, "azproxy: www.example.test: version 7 is on the servers and the certificate was not ordered: cert: 1 of 1 server cannot answer the authority\n");
         assert_eq!(out, "Next: azproxy cert www.example.test --acme --proxy web1 --accept-terms\n");
     }

@@ -723,7 +723,7 @@ fn going_back_is_to_the_old_version_of_the_share_that_is_on_else_to_the_kept_ver
     site.rollout = Some(RolloutInfo { percent: 25, new_version: Some(4), new_root: format!("{:064x}", 4), old_version: Some(3), old_root: Some(format!("{:064x}", 3)) });
     let back = site.way_back().unwrap();
     assert_eq!((back.from_number, back.to_number), (Some(4), Some(3)));
-    assert_eq!(back.words("a.test"), "a.test: everybody is back on v3. v4 stays on the servers and nobody sees it.");
+    assert_eq!(back.words(&crate::outcome::Answers::ask(&["a"], |_| crate::outcome::Answer::Done(())).all_done().unwrap(), "a.test"), "a.test: everybody is back on v3. v4 stays on the servers and nobody sees it.");
     // after 100 the new version is live and the old one is the kept version below it
     let mut done = staged_site();
     done.live = Some(VersionRef { version: 4, root: format!("{:064x}", 4) });

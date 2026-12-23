@@ -208,6 +208,7 @@ fn proxy_here(dir: &TempDir) -> (Env, std::path::PathBuf, std::path::PathBuf) {
 fn the_tools_deploy_roll_out_and_roll_back_on_a_proxy_of_this_computer_and_print_no_secret() {
     let dir = TempDir::new("azproxy-mcp");
     let (env, root, site) = proxy_here(&dir);
+    let _visitors = crate::fixtures::visited(&root);
     let here = Here { env: &env };
     let server = Server { program: &here, root: Some(root.display().to_string()) };
     let mut said = String::new();
@@ -232,8 +233,6 @@ fn the_tools_deploy_roll_out_and_roll_back_on_a_proxy_of_this_computer_and_print
     go("azproxy_status", json!({}));
     assert!(go("azproxy_rollout", json!({ "site": "pages.test", "percent": 100, "confirm": true })).contains("live for everybody"));
     assert_eq!(share(), Some(100));
-    // A running proxy makes the version of a share of 100 the live one; none runs in this test, so it is done here.
-    store.set_current(&store.versions().pop().unwrap()).unwrap();
     assert!(one(&server, "azproxy_rollback", json!({ "site": "pages.test" })).0.starts_with("Nothing was changed."));
     assert_eq!(share(), Some(100));
     go("azproxy_rollback", json!({ "site": "pages.test", "confirm": true }));

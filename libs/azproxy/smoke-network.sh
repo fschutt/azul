@@ -217,7 +217,7 @@ has 'added ghost' "$base/add-ghost.log"
 printf '<h1>c two</h1>' > "$base/c/index.html"
 if "$azproxy" deploy "$base/c" --network main --site c.test --version 2 > "$base/deploy-c2.log" 2>&1; then echo "FAIL: a deploy with an unreachable proxy exited 0"; cat "$base/deploy-c2.log"; exit 1; fi
 cat "$base/deploy-c2.log"
-has 'network main: 2 of 3 proxies took the file; it did not work for ghost' "$base/deploy-c2.log"
+has 'network main: 2 of 3 proxies took the file; not reached, nothing was sent: ghost' "$base/deploy-c2.log"
 has 'azproxy: ghost: ' "$base/deploy-c2.log"
 wait_both c.test '<h1>c one</h1>' '<h1>c two</h1>' 30
 "$azproxy" network remove main ghost 2>&1 | tee "$base/remove-ghost.log"

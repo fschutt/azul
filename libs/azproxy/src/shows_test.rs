@@ -122,3 +122,129 @@ fn a_server_that_did_not_take_the_order_is_not_asked_and_keeps_its_row() {
     assert_eq!(answers.rows()[0].1, Answer::Done(()), "a file that waits needs no running server");
     assert!(matches!(&answers.rows()[1].1, Answer::Refused(reason) if reason.why == Cause::MemoryFull));
 }
+
+/// The commands themselves, for the servers of a network behind an ssh.
+#[cfg(feature = "install")]
+mod commands {
+    use std::sync::{Arc, Mutex};
+
+    use azlin_sdt::network::Network;
+    use azul_storage::testing::TempDir;
+    use azworkspace_core::{
+        ssh::{pin, HostKey, Output, SshTransport, Target},
+        words::{Outcome, Words},
+    };
+
+    use super::*;
+    use crate::{
+        cli::{self, Env, OwnSsh},
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+    };
+
+    /// How a server behaves when a command comes.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mood {
+        Takes,
+        Refuses,
+        /// It is not there.
+        Off,
+        /// The line breaks after the command went out.
+        Breaks,
+    }
+
+    struct Net {
+        key: Scripted,
+        /// Its mood, and the site that it lists.
+        servers: Vec<(&'static str, Mood, SiteInfo)>,
+        /// The servers that got a record.
+        ordered: Mutex<Vec<String>>,
+    }
+
+    impl SshTransport for Net {
+        fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+            Ok(self.key.key.clone())
+        }
+        fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<Output> {
+            let (name, mood, site) = self.servers.iter().find(|(name, _, _)| *name == target.user).unwrap();
+            if script.contains("AZ-JSON=") {
+                let listing = Listing { proxies: vec![super::server(name, Ok(vec![site.clone()]))] };
+                return output(0, &format!("AZ-RC=0\nAZ-JSON={}\n", serde_json::to_string(&listing.to_json()).unwrap()), "");
+            }
+            if !script.contains("records.txt") {
+                return output(1, "", "AZ-ERROR=not-installed\n");
+            }
+            self.ordered.lock().unwrap().push((*name).to_string());
+            match mood {
+                Mood::Takes => output(0, "AZ-RC=0\nAZ-LINE=applied\n", ""),
+                Mood::Refuses => output(0, "AZ-RC=2\nAZ-LINE=refused: no\n", ""),
+                Mood::Off => Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host).arg("user", &target.user)),
+                Mood::Breaks => Err(Words::new("azworkspace-ssh-failed").arg("host", &target.host).arg("user", &target.user)),
+            }
+        }
+        fn copy_file(&self, _target: &Target, _local: &std::path::Path, _remote: &str, _timeout: Duration) -> Outcome<()> {
+            Ok(())
+        }
+    }
+
+    /// Runs `line` for a network of `servers`: the status, the text, and the rows that a program reads.
+    fn go(line: &str, servers: Vec<(&'static str, Mood, SiteInfo)>) -> (i32, String, Vec<(String, &'static str)>) {
+        let dir = TempDir::new("azproxy-shows");
+        let home = Home::new(dir.path().join("home"));
+        let mut network = Network::new("main").unwrap();
+        for (number, (name, _, _)) in (1u8..).zip(&servers) {
+            home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![number; 32], version: "azproxy 0.3.2".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+            network.add(name).unwrap();
+        }
+        std::fs::create_dir_all(home.networks_dir()).unwrap();
+        home.save_network(&network).unwrap();
+        home.control_keys(true).unwrap();
+        let net = Net { key: Scripted::new(1), servers, ordered: Mutex::default() };
+        pin(&home.known_hosts(), &net.key.key).unwrap();
+        let env = Env { home: Some(home.dir().to_path_buf()), now: 1_800_000_000, ssh: Some(OwnSsh(Arc::new(net))), patience: QUICK, ..Env::default() };
+        let args: Vec<String> = line.split_whitespace().map(ToString::to_string).collect();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = cli::run(&args, &env, &mut out, &mut err);
+        let rows = env.heard.rows().iter().map(|(name, answer)| (name.clone(), answer.word())).collect();
+        (status, String::from_utf8(out).unwrap() + &String::from_utf8(err).unwrap(), rows)
+    }
+
+    fn rows(of: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
+        of.iter().map(|(name, word)| ((*name).to_string(), *word)).collect()
+    }
+
+    const BACK: &str = "rollback --site a.test --network main";
+
+    #[test]
+    fn everybody_is_back_only_when_every_server_was_seen_to_give_the_old_version() {
+        let good = || row(Some(live(4)), 5, &[4]);
+        let (status, text, heard) = go(BACK, vec![("a", Mood::Takes, good()), ("b", Mood::Takes, good())]);
+        assert_eq!((status, heard), (0, rows(&[("a", "done"), ("b", "done")])), "{text}");
+        assert!(text.contains("everybody is back on v4"), "{text}");
+        // b takes the record and shows v5 still.
+        let (status, text, heard) = go(BACK, vec![("a", Mood::Takes, good()), ("b", Mood::Takes, row(Some(live(5)), 5, &[4]))]);
+        assert_eq!((status, heard), (75, rows(&[("a", "done"), ("b", "partly")])), "{text}");
+        assert!(!text.contains("everybody is back") && text.contains("done on a, and not on every server") && text.contains("still gives v5"), "{text}");
+    }
+
+    #[test]
+    fn each_end_of_a_server_has_its_row_and_the_status_says_the_worst() {
+        let good = || row(Some(live(4)), 5, &[4]);
+        for (mood, word, code) in [(Mood::Refuses, "refused", 1), (Mood::Off, "not-reached", 75), (Mood::Breaks, "no-answer", 75)] {
+            let (status, text, heard) = go(BACK, vec![("a", Mood::Takes, good()), ("b", mood, good())]);
+            assert_eq!((status, heard), (code, rows(&[("a", "done"), ("b", word)])), "{text}");
+            assert!(!text.contains("everybody is back"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_preview_link_that_one_server_still_opens_is_not_called_taken_back() {
+        let site = || row(Some(live(4)), 5, &[4]);
+        let revoke = "preview --revoke --site a.test --network main";
+        let (status, text, _) = go(revoke, vec![("a", Mood::Takes, site()), ("b", Mood::Takes, site())]);
+        assert!(status == 0 && text.contains("every preview link of a.test is taken back"), "{text}");
+        let (status, text, heard) = go(revoke, vec![("a", Mood::Takes, site()), ("b", Mood::Off, site())]);
+        assert_eq!((status, heard), (75, rows(&[("a", "done"), ("b", "not-reached")])), "{text}");
+        assert!(!text.contains("is taken back") && text.contains("still opens on the servers that did not take it back"), "{text}");
+    }
+}

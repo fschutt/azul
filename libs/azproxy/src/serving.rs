@@ -60,6 +60,15 @@ impl Gives {
     }
 }
 
+impl Gives {
+    /// What the picture in the memory of a server gives.
+    #[must_use]
+    pub fn of(shared: &crate::server::Shared) -> Gives {
+        let named = |site: &std::sync::Arc<crate::site::Site>| (site.version, site.root);
+        Gives { live: shared.get().as_ref().map(named), next: shared.kept.next().map(|(next, _)| named(&next)), share: shared.picture().split.as_ref().map(|split| (split.percent, split.new.root, split.old.root)) }
+    }
+}
+
 /// The server's end: the locked file, and what it says.
 #[derive(Debug)]
 pub struct Holder {

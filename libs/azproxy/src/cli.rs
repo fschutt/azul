@@ -704,7 +704,7 @@ fn live_for_everybody(_proof: &AllDone, host: &str, version: &str, more: &str) -
 fn share_words(proof: &AllDone, host: &str, percent: u8, new: &str, old: &str) -> String {
     match percent {
         100 => live_for_everybody(proof, host, new, ""),
-        0 => format!("{host}: {new} is on the servers and nobody sees it; everybody sees {old}\n"),
+        0 => format!("{host}: {new} is on the servers and nobody sees it yet; everybody still sees {old}\n"),
         _ => format!("{host}: {new} to {percent} of every 100 visitors, {old} to the rest\n"),
     }
 }
@@ -860,7 +860,7 @@ fn order_certificate(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &
 fn not_ordered(host: &str, version: u64, again: &str, failure: &Failure, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let _ = writeln!(err, "azproxy: {host}: version {version} is on the servers and the certificate was not ordered: {}", failure.message);
     next_line(out, again)?;
-    Ok(failure.exit)
+    Ok(outcome::failed::<()>(failure).end().code())
 }
 
 fn order_certificate_with(job: &Job<'_>, target: &Target, ordering: CertificateOrder<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -887,7 +887,7 @@ fn order_certificate_with(job: &Job<'_>, target: &Target, ordering: CertificateO
         }
         crate::mesh::CertificateStep::NotPointing(words) => {
             // The version is live and the certificate that was asked for is not there.
-            say(out, &format!("{host}: no certificate was ordered: {words}, then run it again\n"))?;
+            say(out, &format!("{host}: {words}, then run it again\n"))?;
             next_line(out, &again)?;
             Ok(End::NotDone.code())
         }
@@ -2749,7 +2749,9 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
         not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, &home, &seen, sent.told, out)?;
         return Ok(seen.end().code());
     };
-    say(out, &share_words(&proof, &host, percent, &version_word(new_number), &version_word(old_number)))?;
+    let (new_name, old_name) = (version_word(new_number), version_word(old_number));
+    let words = if percent == 0 { format!("{host}: everybody is back on {old_name}. {new_name} stays on the servers and nobody sees it.\n") } else { share_words(&proof, &host, percent, &new_name, &old_name) };
+    say(out, &words)?;
     let scope = scope_words(told);
     match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > percent) {
         Some(step) if percent > 0 => next_line(out, &format!("azproxy deploy --percent {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,

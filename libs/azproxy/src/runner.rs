@@ -260,8 +260,7 @@ impl Runner<'_> {
         let mut serving = crate::serving::Holder::take(self.store);
         let mut tell = |shared: &Shared| {
             if let Some(holder) = serving.as_mut() {
-                let named = |site: &Arc<Site>| (site.version, site.root);
-                holder.tell(crate::serving::Gives { live: shared.get().as_ref().map(named), next: shared.kept.next().map(|(next, _)| named(&next)), share: shared.picture().split.as_ref().map(|split| (split.percent, split.new.root, split.old.root)) });
+                holder.tell(crate::serving::Gives::of(shared));
             }
         };
         tell(self.shared);
