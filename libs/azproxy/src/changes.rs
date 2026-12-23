@@ -402,12 +402,13 @@ pub fn fetch(ssh: &dyn azworkspace_core::ssh::SshTransport, home: &crate::home::
         words.extend(["--site", site]);
     }
     let of = |name: &str| {
-        let value = crate::relay::remote::ask(ssh, home, name, &words, None)?;
-        let log = Log::of_json(&value).ok_or_else(|| Failure::new(exit::FAILED, "changes", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")))?;
-        Ok(Log { server: name.to_string(), ..log })
+        crate::relay::remote::shown(ssh, home, name, &words).then(|value| {
+            let log = Log::of_json(&value).ok_or_else(|| Failure::new(exit::FAILED, "changes", format!("the answer of {name} is not the one of this command: update it (azproxy update {name})")));
+            outcome::of(log.map(|log| Log { server: name.to_string(), ..log }))
+        })
     };
     Ok(Answers::ask(&crate::relay::remote::names_of(home, servers)?, |name| {
-        outcome::of(of(name)).then(|log| {
+        of(name).then(|log| {
             let left = log.broken.iter().map(|why| outcome::Left::Undone(outcome::Reason::new(outcome::Cause::LogBroken, format!("the log was changed by somebody else: {why}")))).collect();
             Answer::with_left(log, left)
         })

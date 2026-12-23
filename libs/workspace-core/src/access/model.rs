@@ -232,6 +232,10 @@ pub enum Hand {
     Provider { name: String },
     /// The password of a database.
     Database { name: String },
+    /// A secret that runners may see.
+    RunnerSecret { name: String },
+    /// The place of a shared workspace, where the person could write.
+    SharedPlace,
     /// A server that takes passwords.
     ServerPassword { server: Id },
     /// A site whose visitors are not in a list.
@@ -271,6 +275,8 @@ impl Hand {
             Hand::BucketKey { bucket } => Words::new("azworkspace-access-hand-bucket").arg("name", bucket),
             Hand::Provider { name } => Words::new("azworkspace-access-hand-provider").arg("name", name),
             Hand::Database { name } => Words::new("azworkspace-access-hand-database").arg("name", name),
+            Hand::RunnerSecret { name } => Words::new("azworkspace-access-hand-runner-secret").arg("name", name),
+            Hand::SharedPlace => Words::new("azworkspace-access-hand-shared-place"),
             Hand::ServerPassword { .. } => Words::new("azworkspace-access-hand-server-password"),
             Hand::SiteSignIn { host, mode } => Words::new("azworkspace-access-hand-site").arg("host", host).arg("mode", mode),
             Hand::Rooms => Words::new("azworkspace-access-hand-rooms"),

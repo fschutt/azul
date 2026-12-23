@@ -130,8 +130,15 @@ fn a_change_that_may_have_arrived_is_neither_taken_nor_missed() {
     };
     assert_eq!(key(vec![answer("web1", "true"), lost("web2")]), "azworkspace-databases-unsure");
     assert_eq!(key(vec![lost("web1")]), "azworkspace-databases-unsure");
-    let open = Answer::Partly { did: serde_json::json!(true), left: vec![Left::Open(why("the password may be one of the secrets that stay"))] };
+    let open = Answer::Partly { did: serde_json::json!(true), left: vec![Left::Open(why("it takes it at its next look"))] };
     assert_eq!(key(vec![("web1".to_string(), open)]), "azworkspace-databases-unsure");
+    // It is off the database, and what may be left of it is said with the names, whatever the other servers did: a second try does not say it.
+    let left = vec![Left::Undone(Reason::new(Cause::SecretsStay, "the password may be one of the secrets that stay: WP_SECRET"))];
+    let stays = Answer::Partly { did: serde_json::json!({"ok": true, "secrets": ["WP_SECRET"]}), left };
+    match all_of(vec![("web1".to_string(), stays), lost("web2")]) {
+        Err(DatabasesError::Refused(words)) => assert!(words.key == "azworkspace-databases-password-may-stay" && words.to_string().contains("web1") && words.to_string().contains("WP_SECRET"), "{words}"),
+        other => panic!("{other:?}"),
+    }
     match delivery_of(vec![lost("web1"), failed("web2", "the disk is full")]) {
         Err(DatabasesError::Refused(words)) => assert_eq!(words.key, "azworkspace-databases-unsure"),
         other => panic!("{other:?}"),

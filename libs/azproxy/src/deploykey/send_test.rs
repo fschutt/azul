@@ -257,7 +257,35 @@ fn the_certificate_is_checked_for_the_name_of_the_site_whatever_address_is_asked
 }
 
 fn said(answers: &[(May, u64, u8)]) -> Vec<(At, Answer)> {
-    answers.iter().enumerate().map(|(at, (may, next, site))| (At { address: SocketAddr::from(([203, 0, 113, at as u8], 443)), plain: false }, Answer { may: *may, next: *next, site_id: [*site; 16] })).collect()
+    answers.iter().enumerate().map(|(at, (may, next, site))| (At { address: SocketAddr::from(([203, 0, 113, at as u8], 443)), plain: false }, Answer { server: format!("{at:032x}"), may: *may, next: *next, site_id: [*site; 16] })).collect()
+}
+
+/// A server with an IPv4 and an IPv6 address is asked at both, and is one server.
+#[test]
+fn two_addresses_of_one_server_are_one_row_and_one_upload() {
+    let at = |last: u8| At { address: SocketAddr::from(([203, 0, 113, last], 443)), plain: false };
+    let answer = |server: u8, next: u64| Answer { server: format!("{server:032x}"), may: May::Live, next, site_id: [1; 16] };
+    let one = by_server(vec![(at(1), answer(1, 7)), (at(2), answer(1, 7)), (at(3), answer(2, 7))]);
+    assert_eq!(one.iter().map(|(at, _)| at.clone()).collect::<Vec<_>>(), [at(1), at(3)]);
+    // One that was taken over says that it is the other one, and something else: it does not take its vote.
+    let two = by_server(vec![(at(1), answer(1, 90_000)), (at(2), answer(1, 7))]);
+    assert_eq!(two.len(), 2);
+    assert!(agree(two).is_err());
+}
+
+/// The ticket is not sent to the server a second time, and the job is green.
+#[test]
+fn a_job_is_green_when_the_one_server_has_two_addresses() {
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Live).to_text().to_string();
+    let docs = folder(&bed, "<h1>two ways</h1>");
+    served(&[&bed.proxy], &|addresses| {
+        let at = format!("http://{}", addresses[0]);
+        let (code, out, err) = azproxy(&bed, &["deploy", docs.to_str().unwrap(), "--key-env", "KEY", "--at", &at, "--at", &at, "--json"], &[("KEY", &secret)]);
+        let said: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!((code, said["servers"].as_array().map(Vec::len), said["did"].as_str()), (0, Some(1), Some("live")), "{out}{err}");
+    });
+    assert_eq!((live_on(&bed.site), take::uses(&bed.site).len()), (2, 1));
 }
 
 #[test]

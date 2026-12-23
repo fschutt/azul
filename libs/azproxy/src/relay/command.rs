@@ -701,8 +701,12 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
                 return done(out, format!("{host} has no database any more"));
             }
             let text = format!("{host} has no database any more; its other secrets stay: {}", left.join(", "));
-            let open = unsure.then(|| Left::Open(Reason::new(Cause::SecretsStay, "its configuration was damaged, so the password may be one of the secrets that stay")));
-            told(parsed, out, &text, open.into_iter().collect())
+            // The configuration is gone, so nobody finds it out later: the owner looks at the secrets now.
+            let stay = unsure.then(|| Left::Undone(Reason::new(Cause::SecretsStay, format!("its configuration was damaged, so the password may be one of the secrets that stay: {}", left.join(", ")))));
+            let parts: Vec<Left> = stay.into_iter().collect();
+            let value = with_left(json!({ "ok": true, "message": text, "secrets": left }), &parts);
+            say(out, &if parsed.has("json") { format!("{value}\n") } else { answer_text(&value) })?;
+            Ok(Answer::with_left((), parts).end().code())
         }
         "check" => {
             let cfg = config_of(&relay_dir)?;

@@ -146,6 +146,15 @@ fn asked(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str], input:
     }
 }
 
+/// [`ask`] for a command that shows something: its JSON is what the server has. A server that does not show it says so by itself.
+pub(crate) fn shown(ssh: &dyn SshTransport, home: &Home, name: &str, words: &[&str]) -> Answer<Value> {
+    match ask(ssh, home, name, words, None) {
+        Ok(value) if value["ok"] == false => outcome::of_value(value),
+        Ok(value) => Answer::Done(value),
+        Err(failure) => outcome::failed(&failure),
+    }
+}
+
 pub(crate) fn names_of(home: &Home, servers: &Servers) -> Result<Vec<String>, Failure> {
     match servers {
         Servers::Proxy(name) => home.record(name).map(|_| vec![name.clone()]),

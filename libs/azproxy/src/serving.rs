@@ -181,6 +181,19 @@ pub fn wait_for(store: &Store, version: u64, wait: Duration) -> Taken {
     }
 }
 
+/// As [`wait_for`] with `soon`, and a server that makes the pages of the version first is waited for too, at most `ready`: it goes live with it by
+/// itself.
+#[must_use]
+pub fn wait_ready(store: &Store, version: u64, soon: Duration, ready: Duration) -> Taken {
+    let until = Instant::now() + ready;
+    loop {
+        match wait_for(store, version, soon) {
+            Taken::Prepares if Instant::now() < until => thread::sleep(Duration::from_millis(200)),
+            taken @ (Taken::Answers | Taken::NoServer | Taken::Prepares | Taken::NotYet) => return taken,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "serving_test.rs"]
 mod tests;
