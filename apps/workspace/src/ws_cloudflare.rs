@@ -3,9 +3,10 @@
 //! works, the domain is in the account), then the lines are added. A line of the user's own that is
 //! in the way is left alone unless the user says to replace it.
 //!
-//! The key is in the field and in the one job that uses it, and nowhere else: not in
-//! `workspace.json`, not in a log, not on a command line. The client, the plan and the writing are
-//! the core crate's (`cloudflare`, `providers`, `dns_writer`). This file holds what the page knows and draws it.
+//! A pasted key is in the field and in the one job that uses it, and nowhere else. For Cloudflare the field may stay empty: the
+//! job takes the token that is saved for the zone (`ws_zone`, `ws_connect`). A key is not in `workspace.json`, not in a log, not on
+//! a command line. The client, the plan and the writing are the core crate's (`cloudflare`, `providers`, `dns_writer`). This file
+//! holds what the page knows and draws it.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -24,7 +25,7 @@ use azworkspace_core::{
     words::Words,
 };
 
-use azul_storage::transport::Transport;
+use azul_storage::{keyring::KeyringStore, transport::Transport};
 
 use crate::{
     ws::{DomainView, Field, Ws},
@@ -32,6 +33,7 @@ use crate::{
     ws_connect::pasted_fields,
     ws_move_dns::KeyDraft,
     ws_look::{self, button, controls, dot, heading, idle_button, muted, plain, primary, secret_field},
+    ws_zone::{self, LoadEnd},
 };
 
 /// Where the lines of one domain stand at the company that keeps its names.
@@ -129,6 +131,7 @@ pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
         return;
     }
     ws.drafts.cf_token = PastedKey::None;
+    ws.zone_ui.forget();
     if let Some(name) = before {
         check_again(ws, &name);
     }
@@ -169,8 +172,30 @@ pub(crate) fn name_company(ws: &mut Ws, company: Company) {
     }
 }
 
-/// The company that keeps the names of `domain` and the key pasted for the two, as a secret, or why there is none to send.
-pub(crate) fn token(ws: &Ws, domain: &str) -> Result<(Company, Secret), Words> {
+/// Where the key for a call comes from.
+#[derive(Clone, Debug)]
+pub(crate) enum KeyFrom {
+    /// The field.
+    Typed(Secret),
+    /// The field is empty: the token that "Advanced" or "Connect" of a page saved for the zone. The job reads it.
+    Saved,
+}
+
+impl KeyFrom {
+    /// The key itself. Blocking: a worker calls it.
+    pub(crate) fn read(self, keyring: &dyn KeyringStore, domain: &str) -> Result<Secret, Words> {
+        match self {
+            KeyFrom::Typed(key) => Ok(key),
+            KeyFrom::Saved => match ws_zone::load(keyring, domain)? {
+                LoadEnd::Found(kept) => Ok(kept.token),
+                LoadEnd::Nothing => Err(Words::new("azworkspace-cf-no-token")),
+            },
+        }
+    }
+}
+
+/// The company that keeps the names of `domain` and where its key comes from, or why there is none to send.
+pub(crate) fn token(ws: &Ws, domain: &str) -> Result<(Company, KeyFrom), Words> {
     let Some(company) = company_of(ws, domain) else {
         return Err(Words::new("azworkspace-cf-no-company").arg("domain", domain));
     };
@@ -182,13 +207,14 @@ pub(crate) fn token(ws: &Ws, domain: &str) -> Result<(Company, Secret), Words> {
             }
             SavedKey::new(id, &pasted_fields(id, text)?)?;
         }
+        Company::Cloudflare if text.is_empty() => return Ok((company, KeyFrom::Saved)),
         Company::Cloudflare => {
-            if text.is_empty() || text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
+            if text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
                 return Err(Words::new("azworkspace-cf-token-shape"));
             }
         }
     }
-    Ok((company, Secret::new(text)))
+    Ok((company, KeyFrom::Typed(Secret::new(text))))
 }
 
 /// The company that keeps the names of this domain, when the app can write its lines: the name
@@ -276,7 +302,11 @@ fn line(id: &str, level: Level, text: &str) -> Dom {
 
 /// What to paste and where the company makes it, and the field for it.
 fn key_part(ws: &Ws, app: &RefAny, owner: &KeyFor) -> Vec<Dom> {
-    let field = |label: &str| secret_field(app, Field::CfToken(owner.clone()), ws.drafts.cf_token.text_for(owner), label, "azworkspace-cf-key-placeholder", "workspace-cf-token", "gap: 3px; max-width: 420px;");
+    let placeholder = match owner.company {
+        Company::Cloudflare => "azworkspace-cf-key-placeholder-saved",
+        Company::Other(_) => "azworkspace-cf-key-placeholder",
+    };
+    let field = |label: &str| secret_field(app, Field::CfToken(owner.clone()), ws.drafts.cf_token.text_for(owner), label, placeholder, "workspace-cf-token", "gap: 3px; max-width: 420px;");
     let Company::Other(id) = owner.company else {
         return vec![muted(&t("azworkspace-cf-where")), field("azworkspace-cf-key")];
     };

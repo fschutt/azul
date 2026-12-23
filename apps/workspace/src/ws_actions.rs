@@ -192,6 +192,8 @@ pub(crate) enum Act {
     Login(crate::ws_login::LoginAct),
     /// A button of "Connect" of a page.
     PageConnect(crate::ws_connect::ConnectAct),
+    /// "Advanced" of a domain at Cloudflare: the token, the records of the zone.
+    Zone(crate::ws_zone::ZoneAct),
     /// A button of the requests of the people who send a page.
     Requests(crate::ws_requests::RequestsAct),
     // ---- the first setup ----
@@ -879,6 +881,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Fleet(act) => crate::ws_host_fleet::reduce(ws, act, &mut out),
         Act::Login(act) => crate::ws_host_login::reduce(ws, act, &mut out),
         Act::PageConnect(act) => crate::ws_host_connect::reduce(ws, act, &mut out),
+        Act::Zone(act) => crate::ws_host_zone::reduce(ws, act, &mut out),
         Act::Requests(act) => crate::ws_host_requests::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
@@ -1343,6 +1346,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PageConnect(crate::ws_connect::ConnectField::ProviderKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::SaveKey)),
         Field::PageConnect(crate::ws_connect::ConnectField::OwnerKey) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::ImportKey)),
         Field::PageConnect(_) => Some(Act::PageConnect(crate::ws_connect::ConnectAct::Enter)),
+        Field::Zone(field) => Some(Act::Zone(crate::ws_zone::ZoneAct::Enter(*field))),
         Field::Adv(_) => None,
         Field::Out(crate::ws_outside::OutField::To) => Some(Act::Site(crate::ws_site::SiteAct::Out(crate::ws_outside::OutAct::Test))),
         Field::Out(_) => Some(Act::Site(crate::ws_site::SiteAct::Out(crate::ws_outside::OutAct::Save))),

@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 362] = [
+pub(crate) static SCENES: [&str; 369] = [
     "overview",
     "servers",
     "server-detail",
@@ -73,6 +73,13 @@ pub(crate) static SCENES: [&str; 362] = [
     "names-certificate",
     "names-certificate-asked",
     "names-certificate-done",
+    "zone-closed",
+    "zone-token",
+    "zone-checked",
+    "zone-records",
+    "sheet-zone-add",
+    "sheet-zone-edit",
+    "sheet-zone-delete",
     "advanced-table",
     "advanced-zone",
     "mail-people",
@@ -443,6 +450,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::SiteKeys(crate::ws_site_keys::KeySheet::Shown) => "site-key-shown",
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
+        Sheet::Zone(sheet) => crate::ws_zone::name(sheet),
         Sheet::Requests(_) => "page-request",
         Sheet::Recovery => "recovery",
         Sheet::ForgetAccount => "forget-account",
@@ -829,7 +837,7 @@ fn look(ws: &mut Ws, domain: &str, found: usize, seconds_ago: u64) {
 }
 
 /// Discovers every domain of the workspace.
-fn discover_all(ws: &mut Ws) {
+pub(crate) fn discover_all(ws: &mut Ws) {
     let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
     for name in names {
         discover(ws, &name);
@@ -1442,6 +1450,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_move_dns::is_scene(other) => crate::ws_e2e_move_dns::scene(ws, other)?,
         other if crate::ws_e2e_buy::is_scene(other) => crate::ws_e2e_buy::scene(ws, other)?,
         other if crate::ws_e2e_site::is_scene(other) => crate::ws_e2e_site::scene(ws, other)?,
+        other if crate::ws_e2e_zone::is_scene(other) => crate::ws_e2e_zone::scene(ws, other)?,
         other if crate::ws_e2e_net::is_scene(other) => crate::ws_e2e_net::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {

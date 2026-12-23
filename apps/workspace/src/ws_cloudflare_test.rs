@@ -51,12 +51,16 @@ fn paste(ws: &mut Ws, domain: &str, text: &str) {
 #[test]
 fn a_key_is_one_word_of_a_sane_length() {
     let mut ws = window();
-    for bad in ["", "   ", "two words", "a\nb", &"x".repeat(300)] {
+    for bad in ["two words", "a\nb", &"x".repeat(300)] {
         paste(&mut ws, CASE_CONNECT, bad);
         assert!(token(&ws, CASE_CONNECT).is_err(), "{bad:?}");
     }
     paste(&mut ws, CASE_CONNECT, &format!("  {SAMPLE_CF_TOKEN}  "));
-    assert_eq!(token(&ws, CASE_CONNECT).map(|(company, key)| (company, key.expose().to_string())), Ok((Company::Cloudflare, SAMPLE_CF_TOKEN.to_string())));
+    assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Typed(key))) if key.expose() == SAMPLE_CF_TOKEN));
+    for empty in ["", "   "] {
+        paste(&mut ws, CASE_CONNECT, empty);
+        assert!(matches!(token(&ws, CASE_CONNECT), Ok((Company::Cloudflare, KeyFrom::Saved))), "the saved token is taken");
+    }
 }
 
 #[test]
@@ -107,11 +111,15 @@ fn a_key_the_account_does_not_know_is_said_in_words_and_the_page_stays_calm() {
 }
 
 #[test]
-fn nothing_runs_without_a_key_and_the_card_says_so() {
+fn with_no_key_in_the_field_the_saved_token_is_taken_and_without_one_the_card_says_so() {
     let mut ws = window();
-    assert!(reduce(&mut ws, Act::CfCheck(CASE_CONNECT.to_string())).is_empty());
-    assert!(matches!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Problem(_)));
-    assert!(reduce(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false }).is_empty());
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    assert!(matches!(&ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Problem(words) if words.key == "azworkspace-cf-no-token"));
+    ws.services.keyring.set(&azworkspace_core::connect::zone_token_entry(CASE_CONNECT), SAMPLE_CF_TOKEN).expect("the keyring of the sample");
+    press(&mut ws, Act::CfCheck(CASE_CONNECT.to_string()));
+    assert!(matches!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Ready { .. }));
+    press(&mut ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: false });
+    assert!(matches!(ws.domain_view_of(CASE_CONNECT).expect("a view").cf, Cf::Done(_)));
     assert_eq!(ws.running, 0);
 }
 

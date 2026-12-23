@@ -373,6 +373,8 @@ pub(crate) enum Field {
     Ssh(crate::ws_sshagent::SshField),
     /// A text of "Connect" of a page (the host name, the Cloudflare token: in memory only, the source).
     PageConnect(crate::ws_connect::ConnectField),
+    /// A text of "Advanced" of a domain (the Cloudflare token: in memory only; the fields of one DNS record).
+    Zone(crate::ws_zone::ZoneField),
     /// A text of the requests (the folder, the name of the admin, the reason of a refusal).
     Requests(crate::ws_requests::RequestField),
 }
@@ -465,7 +467,7 @@ impl Drafts {
             Field::Secrets(field) => self.secrets.get(*field),
             Field::Deploy(_) | Field::SiteKeys(_) => "",
             // the texts of "Connect" are kept by its screen (`Ws::draft`)
-            Field::PageConnect(_) => "",
+            Field::PageConnect(_) | Field::Zone(_) => "",
             // the texts of the requests are kept by their screen (`Ws::draft`)
             Field::Requests(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
@@ -528,7 +530,7 @@ impl Drafts {
             }
             Field::Deploy(_) | Field::SiteKeys(_) => return,
             // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
-            Field::PageConnect(_) => return,
+            Field::PageConnect(_) | Field::Zone(_) => return,
             // the texts of the requests are kept by their screen (`Ws::keep_draft`)
             Field::Requests(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
@@ -687,6 +689,8 @@ pub(crate) enum Sheet {
     Mesh(crate::ws_mesh::MeshSheet),
     /// "Connect" of a page: the host name, the way the records are written, the servers, the progress.
     PageConnect(crate::ws_connect::ConnectSheet),
+    /// One DNS record of a domain: add, edit, delete.
+    Zone(crate::ws_zone::ZoneSheet),
     /// "What this page asks for": the request that is open.
     Requests(crate::ws_requests::RequestSheet),
 }
@@ -908,6 +912,8 @@ pub(crate) struct Ws {
     pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
     /// "Connect" of a page while its sheets are open (the token in memory only).
     pub(crate) connect_ui: crate::ws_connect::ConnectUi,
+    /// "Advanced" of the domain that is open: the token and the records of its zone.
+    pub(crate) zone_ui: crate::ws_zone::ZoneUi,
     /// The requests of the people who send a page.
     pub(crate) requests_ui: crate::ws_requests::RequestsUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
@@ -1035,6 +1041,7 @@ impl Ws {
         crate::ws_host_login::nobody_waits(self);
         crate::ws_accounts::closed(self);
         self.connect_ui.forget();
+        self.zone_ui.forget();
         self.databases_ui.clear_secret();
         self.deploy_ui.forget_links();
         self.site_ui.keys.closed();
@@ -1216,6 +1223,7 @@ impl Ws {
             file_ui: crate::ws_openfile::FileUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
             connect_ui: crate::ws_connect::ConnectUi::default(),
+            zone_ui: crate::ws_zone::ZoneUi::default(),
             requests_ui: crate::ws_requests::RequestsUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),
@@ -1267,6 +1275,8 @@ impl Ws {
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
         crate::ws_host_connect::closed(self);
+        // the token and the records of a domain are in memory only while its page is open
+        self.zone_ui.forget();
         self.sheet = Sheet::None;
         self.onboarding_open = false;
     }
