@@ -131,7 +131,7 @@ fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_aske
     std::fs::write(blog.join("hugo.toml"), "title = 'Blog'\n").unwrap();
     let path = blog.display().to_string();
     assert_eq!(pages.look_folder(&path).unwrap(), FolderLook::Sites(vec![FolderSite { framework: Framework::Hugo, name: "Hugo".to_string(), output: OutputFolder::Named("public".to_string()), pages: SitePages::NotMade }]));
-    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "blog.example.org".to_string() }, version: 1, staged: false };
+    let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "blog.example.org".to_string() }, version: 1, staged: false, smaller: None };
     let before = keyring.counts();
     match pages.deploy(&plan, &DeploySource::Project { folder: path.clone(), framework: Framework::Hugo, output: OutputFolder::Named("public".to_string()) }) {
         Err(PagesError::Refused(words)) => assert_eq!(words.key, "azworkspace-pages-deploy-not-built"),
@@ -369,7 +369,7 @@ fn the_file_goes_only_to_servers_that_took_the_approval() {
 
 #[test]
 fn the_end_of_a_setup_is_the_tag_of_azproxy_and_a_strange_one_is_not_good() {
-    let ran = |status: i32, out: &str, why: &str| Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string() };
+    let ran = |status: i32, out: &str, why: &str| Ran { status, rows: Vec::new(), out: Zeroizing::new(out.as_bytes().to_vec()), why: why.to_string(), notes: Vec::new() };
     let said = |stage: &str, said: &str| {
         let out = format!("vps1: took it\n{}\n", serde_json::json!({ "site": "shop.example.org", "do": "setup", "setup": stage, "said": said }));
         order_end(&ran(1, &out, "exit 1"), "shop.example.org", Do::Setup)
