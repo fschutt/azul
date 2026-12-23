@@ -163,6 +163,7 @@ pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     let mut own: Vec<(&str, String)> = plan.relay.iter().map(|relay| (crate::engine::DB_PASSWORD_ENV, relay.password.clone())).collect();
     own.extend(plan.outside.iter().flat_map(crate::outside::Outside::files));
     own.extend(crate::phpwire::prepend_for(plan).map(|text| (crate::phpwire::PREPEND_FILE, text)));
+    own.extend(crate::phprouter::router_for(plan).map(|text| (crate::phprouter::ROUTER_FILE, text)));
     for (name, value) in own {
         let file = dir.join(name);
         let _ = fs::remove_file(&file);

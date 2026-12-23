@@ -5,13 +5,20 @@
 //
 // $azSite: deny, preview (patterns of sdt.toml), access ([folder, regular expression or null, deny|allow|noscripts], in the order of
 // the .htaccess files), forbid ([folder, regular expression, whether it is for every path that it does not fit, whether it is for the whole
-// path and not for the one inside the folder]), scripts (the only scripts to run; empty: all), pages, fronts.
+// path and not for the one inside the folder]), scripts (the only scripts to run; empty: all), pages, fronts, escapes (whether the site counts
+// on magic_quotes_gpc: azrun-start.php escapes what a visitor sends, and no script runs before it did).
 
 $azSay = static function (int $code): bool {
     http_response_code($code);
     header('Content-Type: text/plain; charset=utf-8');
     echo $code, "\n";
     return true;
+};
+
+$azUnsafe = $azSite['escapes'] && !defined('AZL_COMPAT_ESCAPES');
+$azStop = static function () use ($azSay): bool {
+    error_log('azproxy: azrun-start.php did not run before this request, and this site needs it: it escapes what a visitor sends (magic_quotes_gpc). No script was run.');
+    return $azSay(500);
 };
 
 $azTarget = (string) $_SERVER['REQUEST_URI'];
@@ -149,7 +156,10 @@ if ($azDenied) {
 $azScript = $azSite['pages'][$azClean] ?? $azSite['pages'][rtrim($azClean, '/')] ?? null;
 if ($azScript === null && $azIsScript($azFile)) {
     if (str_ends_with($azFile, '.php') && $azRest === '' && $azClean === $azPath) {
-        unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
+        if ($azUnsafe) {
+            return $azStop();
+        }
+        unset($azSay, $azUnsafe, $azStop, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
         return false;
     }
     $azScript = $azFile;
@@ -159,7 +169,9 @@ if ($azScript === null && $azIsScript($azFile)) {
             $azScript = $azName;
             $azRest = '';
             if ($azWhat !== null) {
-                $_GET[$azWhat] = $_REQUEST[$azWhat] = ltrim((string) substr($azClean, strlen($azDir)), '/');
+                // Apache wrote it into the address before PHP escaped what stands there; the start file did that already.
+                $azPart = ltrim((string) substr($azClean, strlen($azDir)), '/');
+                $_GET[$azWhat] = $_REQUEST[$azWhat] = $azSite['escapes'] ? addslashes($azPart) : $azPart;
             }
             break;
         }
@@ -174,8 +186,11 @@ if ($azScript === null) {
         // Neither a file nor a page: without this the server runs the index.php of a folder above.
         return $azSay($azFolder ? 403 : 404);
     }
-    unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
+    unset($azSay, $azUnsafe, $azStop, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
     return false;
+}
+if ($azUnsafe) {
+    return $azStop();
 }
 $_SERVER['SCRIPT_NAME'] = $azScript;
 $_SERVER['PHP_SELF'] = $azScript . $azRest;
@@ -186,6 +201,6 @@ if ($azRest !== '') {
     $_SERVER['PATH_INFO'] = $azRest;
 }
 chdir(dirname($_SERVER['SCRIPT_FILENAME']));
-unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
+unset($azSay, $azUnsafe, $azStop, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
 require $_SERVER['SCRIPT_FILENAME'];
 return true;

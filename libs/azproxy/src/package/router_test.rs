@@ -36,18 +36,22 @@ impl Server {
             return None;
         }
         let root = outcome.build_dir.join("app").join(docroot);
-        // A port that is free now can be taken by another test before PHP has it: then PHP ends at once, and another one is tried.
-        let server = (0..10).find_map(|_| Server::on_a_port(&root)).expect("php -S gets no port");
-        Some(server)
+        Some(Server::with(&root, &root.join(ROUTER_NAME)))
     }
 
-    fn on_a_port(root: &std::path::Path) -> Option<Server> {
+    /// Serves the folder with this router.
+    fn with(root: &Path, router: &Path) -> Server {
+        // A port that is free now can be taken by another test before PHP has it: then PHP ends at once, and another one is tried.
+        (0..10).find_map(|_| Server::on_a_port(root, router)).expect("php -S gets no port")
+    }
+
+    fn on_a_port(root: &Path, router: &Path) -> Option<Server> {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // Without the settings of the build: they name /app, which is the folder in the app runner only.
         let child = Command::new("php")
             .args(["-n", "-d", "display_errors=1", "-S", &format!("127.0.0.1:{port}"), "-t"])
             .arg(root)
-            .arg(root.join(ROUTER_NAME))
+            .arg(router)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -68,10 +72,14 @@ impl Server {
 
     /// The status, the head and the body of the answer to `GET path`, sent as it is.
     fn get(&self, path: &str) -> (u16, String, String) {
+        self.ask(&format!("GET {path} HTTP/1.1\r\nHost: old.example.test\r\nConnection: close\r\n\r\n"))
+    }
+
+    fn ask(&self, request: &str) -> (u16, String, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         // In one piece: the PHP server does not read a head that comes in small ones, and the app runner sends it whole.
-        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: old.example.test\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).unwrap();
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -328,6 +336,44 @@ fn a_laravel_with_a_router_of_its_own_gets_the_one_of_the_build() {
     let Some(server) = Server::start(&outcome, "public") else { return };
     check(&server, &[("/", 200, "RAN /index.php"), ("/shop/1", 200, "RAN /index.php"), ("/css/a.css", 200, "CSS"), ("/other.php", 403, ""), ("/uploads/a.php", 403, ""), ("/uploads//a.php/x", 403, "")]);
     assert!(Path::new(&outcome.build_dir).join("app/azrun-route.php").is_file());
+}
+
+/// A site from the days of `magic_quotes_gpc` puts a visitor's text into its SQL as it comes. It arrives escaped once, wherever it stands, and
+/// no script runs in a request that the start file did not see.
+#[test]
+fn a_site_that_counts_on_magic_quotes_runs_no_script_without_them() {
+    let say = "<?php echo json_encode([$_GET, $_POST, $_COOKIE, $_REQUEST, array_map(static fn ($file) => $file['name'], $_FILES)]);";
+    let rules = "php_flag magic_quotes_gpc on\nRewriteEngine on\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^(.*)$ index.php?url=$1 [QSA,L]\n";
+    let (outcome, _repo) = build("router-quotes", &[("index.php", say), ("plain.php", say), ("note.txt", "TEXT"), (".htaccess", rules)]);
+    let app = outcome.build_dir.join("app");
+    let Some(without) = Server::start(&outcome, "") else { return };
+    check(&without, &[("/note.txt", 200, "TEXT"), ("/", 500, "500\n"), ("/a/b", 500, "500\n"), ("/plain.php", 500, "500\n"), ("/plain.php/x", 500, "500\n")]);
+    // As the app runner starts it: the start file, then the router, both at the top.
+    let front = app.join("front.php");
+    fs::write(&front, format!("<?php\nrequire '{0}/azrun-start.php';\nreturn require '{0}/{ROUTER_NAME}';\n", app.display())).unwrap();
+    let with = Server::with(&app, &front);
+    let body = "--b\r\nContent-Disposition: form-data; name=\"p[k'k]\"\r\n\r\np'p\r\n--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f'f.txt\"\r\n\r\nx\r\n--b--\r\n";
+    let post = |path: &str| format!("POST {path}?g=g%27g HTTP/1.1\r\nHost: old.example.test\r\nCookie: c=c%27c\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap_or_else(|error| panic!("{error}: {text}"));
+    let seen = |url: Option<&str>| {
+        let mut get = json(r#"{"g": "g\\'g"}"#);
+        let mut all = json(r#"{"g": "g\\'g", "p": {"k\\'k": "p\\'p"}, "c": "c\\'c"}"#);
+        if let Some(url) = url {
+            get["url"] = url.into();
+            all["url"] = url.into();
+        }
+        serde_json::json!([get, { "p": { "k\\'k": "p\\'p" } }, { "c": "c\\'c" }, all, { "f": "f\\'f.txt" }])
+    };
+    for (path, url) in [("/it%27s/here", Some("it\\'s/here")), ("/plain.php", None)] {
+        let (code, _, text) = with.ask(&post(path));
+        assert_eq!((code, json(&text)), (200, seen(url)), "{path}");
+    }
+    check(&with, &[("/note.txt", 200, "TEXT")]);
+    // A site that never asked for it gets the text as it came.
+    let (outcome, _repo) = build("router-no-quotes", &[("index.php", SAY), (".htaccess", rules.split_once('\n').unwrap().1)]);
+    if let Some(server) = Server::start(&outcome, "") {
+        check(&server, &[("/it%27s", 200, "RAN /index.php rest= url=it's left=")]);
+    }
 }
 
 #[test]

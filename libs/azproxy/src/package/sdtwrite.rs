@@ -257,9 +257,9 @@ pub const ROUTE_LIBRARY_NAME: &str = "azrun-route.php";
 pub static ROUTE_LIBRARY: &str = include_str!("../../compat/azrun-route.php");
 
 /// The router for the PHP built-in server: the rules of the site as data. `routes` are the ones of the `azproxy.json` that is packed, so the
-/// router and the proxy refuse the same paths.
+/// router and the proxy refuse the same paths. `escapes`: the start file escapes what a visitor sends, and the router runs no script without it.
 #[must_use]
-pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str) -> String {
+pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str, escapes: bool) -> String {
     let texts = |items: &[String]| items.iter().map(|item| php_string(item)).collect::<Vec<_>>().join(", ");
     let or_null = |text: Option<&str>| text.map_or_else(|| "null".to_string(), php_string);
     let mut fronts = rules.fronts.clone();
@@ -289,6 +289,7 @@ $azSite = [
     ],
     'fronts' => [{}
     ],
+    'escapes' => {escapes},
 ];
 return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
 ",
