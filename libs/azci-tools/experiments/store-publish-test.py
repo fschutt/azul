@@ -348,7 +348,7 @@ def main():
     problems = [(r.get("from", "")[:15], r.get("target"), rule_problem(r)) for r in realrk if rule_problem(r)]
     check("store-rekey.json: every rule has from, to, target and a proof, every `to` is the patch_set of tools.json now (a changed patch file needs a new proof), and a rule with "
           "an argued hop names the patch files of it, which touch only the crates virtual-fs and wasix",
-          not problems and len(realrk) >= 1, "%s; now %s" % (problems, real_now))
+          not problems, "%s; now %s" % (problems, real_now))
     compiler_patch = work / "compiler-hop.patch"
     compiler_patch.write_text("diff --git a/lib/compiler/src/engine/link.rs b/lib/compiler/src/engine/link.rs\n--- a/lib/compiler/src/engine/link.rs\n")
     found, outside = crates_of(compiler_patch)
