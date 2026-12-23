@@ -7,7 +7,11 @@ use std::path::Path;
 use azdrive_cli::tools::{exit::Failure, perm};
 use serde_json::{json, Value};
 
-use crate::{store::Store, strict::Lines};
+use crate::{
+    app_jobs::{self, JobState, Weight},
+    store::Store,
+    strict::Lines,
+};
 
 pub const HEADER: &str = "azproxy-service 1";
 /// The most characters of a note.
@@ -123,31 +127,38 @@ pub struct Services {
     pub access: Option<ServiceState>,
     /// The server functions.
     pub functions: Option<ServiceState>,
+    /// The jobs of the app; none for an app without jobs.
+    pub jobs: Vec<JobState>,
 }
 
 impl Services {
     #[must_use]
     pub fn load(store: &Store) -> Services {
-        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()) }
+        Services { app: ServiceState::load(&store.app_state_file()), relay: ServiceState::load(&store.relay_state_file()), access: ServiceState::load(&store.access_state_file()), functions: ServiceState::load(&store.functions_state_file()), jobs: app_jobs::load(&store.jobs_state_file()) }
     }
 
-    /// Each service that failed, as a sentence for the problem of the site.
+    /// The jobs whose last run asks for somebody to look.
+    pub fn troubled_jobs(&self) -> impl Iterator<Item = &JobState> {
+        self.jobs.iter().filter(|job| job.end.weight() == Weight::Trouble)
+    }
+
+    /// Each service and each job that failed, as a sentence for the problem of the site.
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let say = |name: &str, state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| format!("{name}: {}", state.note));
-        say("the app does not answer", &self.app).into_iter().chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).chain(say("the server functions", &self.functions)).collect()
+        say("the app does not answer", &self.app).into_iter().chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).chain(say("the server functions", &self.functions)).chain(self.troubled_jobs().map(|job| format!("the job {}: {}", job.name, job.sentence()))).collect()
     }
 
     #[must_use]
     pub fn to_json(&self) -> Value {
-        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json) })
+        json!({ "app": self.app.as_ref().map(ServiceState::to_json), "relay": self.relay.as_ref().map(ServiceState::to_json), "access": self.access.as_ref().map(ServiceState::to_json), "functions": self.functions.as_ref().map(ServiceState::to_json), "jobs": self.jobs.iter().map(JobState::to_json).collect::<Vec<_>>() })
     }
 
     /// Reads what [`Services::to_json`] wrote; nothing from a proxy of an earlier version.
     #[must_use]
     pub fn from_json(value: Option<&Value>) -> Services {
         let one = |name: &str| value.and_then(|value| value.get(name)).and_then(ServiceState::from_json);
-        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions") }
+        Services { app: one("app"), relay: one("relay"), access: one("access"), functions: one("functions"), jobs: app_jobs::rows_of(value.and_then(|value| value.get("jobs"))) }
     }
 }
 

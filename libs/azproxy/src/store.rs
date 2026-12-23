@@ -162,6 +162,12 @@ impl Store {
         self.state_dir().join("app.txt")
     }
 
+    /// How the jobs of the app of the site stand ([`crate::app_jobs`]).
+    #[must_use]
+    pub fn jobs_state_file(&self) -> PathBuf {
+        self.state_dir().join("jobs.txt")
+    }
+
     /// The preview links that the running proxy has loaded ([`crate::rollout::loaded_previews`]).
     #[must_use]
     pub fn loaded_previews_file(&self) -> PathBuf {

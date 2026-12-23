@@ -35,6 +35,72 @@ impl JobResult {
     }
 }
 
+/// How the last run of a job of a live version ended. Its word goes over the link of the runner ([`Instance::view`]) to the proxy.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastRun {
+    /// It did not run since this version started: its time has not come.
+    NotYet,
+    /// Another server of the network runs it and knows how it ended.
+    Elsewhere,
+    /// It ended with 0.
+    Done,
+    /// It ended with another code, or its engine did.
+    Failed,
+    /// It was ended because it ran over its time.
+    OverTime,
+    /// It never began: the site was busy, the engine did not start, or a job before it failed.
+    NotStarted,
+    /// The runner has no thread for the jobs of this version: none of them runs.
+    NoClock,
+}
+
+impl LastRun {
+    pub const ALL: [LastRun; 7] = [LastRun::NotYet, LastRun::Elsewhere, LastRun::Done, LastRun::Failed, LastRun::OverTime, LastRun::NotStarted, LastRun::NoClock];
+
+    pub fn of(result: &JobResult) -> LastRun {
+        if result.skipped {
+            LastRun::NotStarted
+        } else if result.timed_out {
+            LastRun::OverTime
+        } else if result.code == Some(0) {
+            LastRun::Done
+        } else {
+            LastRun::Failed
+        }
+    }
+
+    /// The word in the state of the runner and in the state file of the proxy.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            LastRun::NotYet => "not-yet",
+            LastRun::Elsewhere => "elsewhere",
+            LastRun::Done => "done",
+            LastRun::Failed => "failed",
+            LastRun::OverTime => "over-time",
+            LastRun::NotStarted => "not-started",
+            LastRun::NoClock => "no-clock",
+        }
+    }
+
+    /// The one with this word; `None` is a word that this version does not know, and never a good answer.
+    #[must_use]
+    pub fn of_word(word: &str) -> Option<LastRun> {
+        LastRun::ALL.into_iter().find(|last| last.word() == word)
+    }
+}
+
+/// How a job of a live version stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobStand {
+    pub last: LastRun,
+    /// What the run said about its end, without a secret.
+    pub note: String,
+    /// Since when each run ended like the last one.
+    pub since: Instant,
+}
+
 /// The places a job takes at the gate: all of them when a folder is exclusive.
 #[must_use]
 pub fn places_of(instance: &Instance) -> usize {
@@ -153,7 +219,13 @@ impl Schedule {
     pub fn start(instance: &Arc<Instance>, kill_after: Duration, paused_until: Option<Instant>) -> Arc<Schedule> {
         let schedule = Arc::new(Schedule { stopped: Mutex::new(false), held_until: Mutex::new(None), paused_until: Mutex::new(paused_until), wake: Condvar::new() });
         let (thread_schedule, thread_instance) = (Arc::clone(&schedule), Arc::clone(instance));
-        let _ = thread::Builder::new().name(format!("azrun-jobs-v{}", instance.plan.version)).spawn(move || thread_schedule.run(&thread_instance, kill_after));
+        if let Err(error) = thread::Builder::new().name(format!("azrun-jobs-v{}", instance.plan.version)).spawn(move || thread_schedule.run(&thread_instance, kill_after)) {
+            let note = format!("the thread of the jobs cannot be started: {error}");
+            instance.logs().line("job", &note);
+            for job in instance.plan.run.jobs.iter().filter(|job| job.when != When::BeforeSwitch) {
+                instance.job_stands(&job.name, LastRun::NoClock, &note);
+            }
+        }
         schedule
     }
 
@@ -200,9 +272,18 @@ impl Schedule {
             }
             drop(self.wake.wait_timeout(stopped, Duration::from_millis(500)));
         }
-        for result in run_all(instance, &When::AfterStart, kill_after, &cancelled) {
-            if !result.ok() {
-                instance.logs().line("job", &format!("{}: the after-start jobs stop here", result.name));
+        let results = run_all(instance, &When::AfterStart, kill_after, &cancelled);
+        if self.is_stopped() {
+            // the version ends: a job that was cut off with it did not fail
+            return;
+        }
+        for result in &results {
+            instance.job_stands(&result.name, LastRun::of(result), &result.note);
+        }
+        if let Some(failed) = results.last().filter(|result| !result.ok()) {
+            instance.logs().line("job", &format!("{}: the after-start jobs stop here", failed.name));
+            for job in instance.plan.run.jobs.iter().filter(|job| job.when == When::AfterStart).skip(results.len()) {
+                instance.job_stands(&job.name, LastRun::NotStarted, &format!("the job {} before it did not end with 0", failed.name));
             }
         }
         let mut next: Vec<(Instant, &Job)> = instance.plan.run.jobs.iter().filter_map(|job| if let When::Every(seconds) = job.when { Some((Instant::now() + Duration::from_secs(seconds), job)) } else { None }).collect();
@@ -220,8 +301,14 @@ impl Schedule {
                 }
             }
             let job = next[at].1;
-            if !self.is_held() && !self.is_paused() {
-                let _ = run_job(instance, job, kill_after, &cancelled);
+            if self.is_held() {
+                instance.job_stands(&job.name, LastRun::Elsewhere, "");
+            } else if !self.is_paused() {
+                let result = run_job(instance, job, kill_after, &cancelled);
+                if self.is_stopped() {
+                    return;
+                }
+                instance.job_stands(&job.name, LastRun::of(&result), &result.note);
             }
             if let When::Every(seconds) = job.when {
                 next[at].0 = Instant::now() + Duration::from_secs(seconds);
