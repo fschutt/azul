@@ -167,7 +167,7 @@ fn halved(bytes: &[u8]) -> bool {
 fn png_turned(bytes: &[u8]) -> bool {
     let mut at = 8;
     while let Some(head) = bytes.get(at..at + 8) {
-        let end = at + 8 + u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let Some(end) = (at + 8).checked_add(u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize).filter(|&end| end <= bytes.len()) else { return false };
         if &head[4..] == b"eXIf" {
             return bytes.get(at + 8..end).is_some_and(|exif| orientation(exif) != 1);
         }
