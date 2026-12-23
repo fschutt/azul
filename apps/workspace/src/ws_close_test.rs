@@ -61,6 +61,8 @@ fn each_answer_does_what_its_button_says() {
     answered(&mut closing, &Held::Work, CloseGuardEventKind::Cancel);
     assert_eq!(closing, Closing::default());
     answered(&mut closing, &Held::Work, CloseGuardEventKind::Save);
+    answered(&mut closing, &Held::Work, CloseGuardEventKind::Ask);
+    assert!(closing.after, "the cross once more does not take back what was pressed");
     let mut m = manager();
     busy(&mut m, "azworkspace-busy-install");
     m.closing = closing;

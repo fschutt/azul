@@ -175,7 +175,7 @@ fn when_the_disk_is_full_nothing_is_taken_away() {
     w.press(Act::Access(AccessAct::Successor(anna)));
     w.press(Act::Access(AccessAct::Remove(ben)));
     assert!(w.world.opens(&shell(), "ben key"));
-    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-model-save-failed"));
+    assert!(matches!(&w.ws.access_ui.last_save, LastSave::Failed { why, .. } if why.key == "azworkspace-model-save-failed"));
     // the timer writes first, and starts nothing while that fails
     for _ in 0..3 {
         w.press(Act::Access(AccessAct::Tick));

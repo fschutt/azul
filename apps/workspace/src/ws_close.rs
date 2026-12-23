@@ -182,7 +182,8 @@ fn asks(held: &Held) -> bool {
 pub(crate) fn answered(closing: &mut Closing, held: &Held, kind: CloseGuardEventKind) {
     closing.asking = kind == CloseGuardEventKind::Ask && asks(held);
     match kind {
-        CloseGuardEventKind::Ask => closing.after = !asks(held),
+        // Pressed again while "When it is done" stands: that stays until "Stay".
+        CloseGuardEventKind::Ask => closing.after |= !asks(held),
         CloseGuardEventKind::Save => closing.after = true,
         CloseGuardEventKind::Discard => closing.now = true,
         CloseGuardEventKind::Cancel => closing.after = false,
