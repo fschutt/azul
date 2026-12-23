@@ -438,6 +438,7 @@ pub fn says(folder: &Path, limits: &SdtLimits) -> Result<Says, Failure> {
 /// The values in `path`. A file that is missing or broken says nothing: the person types them.
 fn values_of(path: &Path) -> SetupValues {
     let bytes = azlin_sdt::source::read_plain_file(path, None, MAX_SETUP).unwrap_or_default();
+    // drop: the form shows the empty fields, the person fills them in, and the site is made of what is typed
     let values: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let text = |key: &str| values.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
     SetupValues { title: text("title"), language: text("language") }
