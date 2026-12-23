@@ -211,7 +211,10 @@ fn search_for(service: &str, key: &str) -> ItemSearchOptions {
     let mut search = ItemSearchOptions::new();
     search.class(ItemClass::generic_password()).service(service).account(key);
     if let Some(group) = team_group(service) {
-        search.ignore_legacy_keychains().access_group(group);
+        // iOS has no other keychain than the team's.
+        #[cfg(target_os = "macos")]
+        search.ignore_legacy_keychains();
+        search.access_group(group);
     }
     search
 }

@@ -249,6 +249,17 @@ fn a_header_that_is_cut_off_says_so() {
 }
 
 #[test]
+fn a_text_without_an_empty_line_before_it_stands_in_the_header() {
+    let holds = |raw: &str| Head::read(raw.as_bytes()).holds_text();
+    for raw in ["no mail", " folded", "From: a@b.example\r\npay here", "From: a@b.example\r\npay here: now\r\n"] {
+        assert!(holds(raw), "{raw:?}");
+    }
+    for raw in ["", "From: a@b.example\r\n", "From: a@b.example\r\n\r\npay here", "From a@b.example Wed Sep 30\r\nFrom: a@b.example\r\n"] {
+        assert!(!holds(raw), "{raw:?}");
+    }
+}
+
+#[test]
 fn the_message_for_a_less_strict_reader_has_no_unclear_field() {
     let raw = b"From: news@shop.example\r\nReply-To: a@shop.example\r\nReply -To: b@shop.example\r\nno colon\r\nTo: ada@example.org\r\nContent-Type: text/plain\r\n\r\nText";
     let head = Head::read(raw);

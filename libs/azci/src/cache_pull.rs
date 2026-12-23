@@ -1,10 +1,10 @@
 //! `azci cache pull`: copies the entries of the shared cache that this machine lacks into its cache folder, so that the first build
 //! on the machine finds them here instead of asking the shared cache.
 //!
-//! * The keys come from the list of the host (`/v2/index`: pages of rows with the key, the signer, the crate, the version, the stored
-//!   bytes and the compile time). A key whose signers are all outside the pool list is left out; a key that is kept here is skipped.
+//! * The keys come from the list of the host (`/v2/index`: pages of rows with the key, the signer, the ecosystem, the crate, the version,
+//!   the stored bytes and the compile time). A key whose signers are all outside the pool list is left out; a key that is kept here is skipped.
 //! * Each entry goes through the judgement of a lookup (`ChainStore::find`: signature, signer in the pool list, quorum, the digest of
-//!   every file), so a pull believes an entry by the rules a build does. The files are written first and the entry last, so a pull that
+//!   every file), so a pull believes an entry by the rules a build does; the entry is asked for at the route of its ecosystem. The files are written first and the entry last, so a pull that
 //!   stops leaves whole entries behind, and the next call goes on from what is kept here.
 //! * Requests ride the pooled connections of the helper, at most [`PER_SECOND`] a second for the whole pull, and [`WORKERS`] entries
 //!   are fetched at a time (one by default). An answer of 429 ends the pull with a line; the next call goes on.
@@ -30,6 +30,7 @@ use crate::{
     cache::{self, CacheStore, ChainStore, Entry, LocalStore, POOL_SCOPE},
     cache_helper,
     cache_http::{self, Direct, HttpStore, Remote, Sender},
+    cache_pull_target,
     cache_trust::{self, Trust},
     https::{self, Call, Reply},
     rustc_toolchain,
@@ -70,6 +71,8 @@ const MOST_REFUSAL_LINES: usize = 5;
 pub struct IndexRow {
     pub key: String,
     pub signer: String,
+    /// The ecosystem the entry belongs to: `rust`, `go`, and so on; `rust` when the host names none.
+    pub ecosystem: String,
     pub crate_name: String,
     pub version: String,
     /// The bytes the host stores for the entry.
@@ -102,6 +105,7 @@ pub fn parse_page(body: &[u8]) -> Result<IndexPage, String> {
         page.rows.push(IndexRow {
             key,
             signer,
+            ecosystem: Some(text("ecosystem")).filter(|e| cache::valid_ecosystem(e)).unwrap_or_else(|| cache::RUST.to_string()),
             crate_name: text("crate"),
             version: text("version"),
             bytes: row["bytes"].as_u64().unwrap_or(0),
@@ -168,13 +172,17 @@ pub enum Wanted {
     All,
     /// The (crate, version) pairs of lock files or of a dependency graph.
     Pairs(BTreeSet<(String, String)>),
+    /// What the jobs of a target need: the (crate, version) pairs of `rust`, and every entry of the ecosystems named in `whole`.
+    Targets { pairs: BTreeSet<(String, String)>, whole: BTreeSet<String> },
 }
 
 impl Wanted {
     fn takes(&self, row: &IndexRow) -> bool {
+        let pair = || (crate_key(&row.crate_name), row.version.clone());
         match self {
             Wanted::All => true,
-            Wanted::Pairs(pairs) => pairs.contains(&(crate_key(&row.crate_name), row.version.clone())),
+            Wanted::Pairs(pairs) => row.ecosystem == cache::RUST && pairs.contains(&pair()),
+            Wanted::Targets { pairs, whole } => whole.contains(&row.ecosystem) || (row.ecosystem == cache::RUST && pairs.contains(&pair())),
         }
     }
 }
@@ -223,6 +231,7 @@ pub fn pairs_of_metadata(text: &str, package: &str) -> Result<BTreeSet<(String, 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub key: String,
+    pub ecosystem: String,
     pub crate_name: String,
     pub version: String,
     /// The bytes the host stores for it.
@@ -258,7 +267,7 @@ pub fn plan(rows: &[IndexRow], pool: &BTreeSet<String>, wanted: &Wanted, holds: 
             plan.here += 1;
         } else {
             let first = group.iter().find(|r| pool.contains(&r.signer)).copied().unwrap_or(group[0]);
-            plan.fetch.push(Item { key: key.to_string(), crate_name: first.crate_name.clone(), version: first.version.clone(), bytes: first.bytes, compile_ms: first.compile_ms });
+            plan.fetch.push(Item { key: key.to_string(), ecosystem: first.ecosystem.clone(), crate_name: first.crate_name.clone(), version: first.version.clone(), bytes: first.bytes, compile_ms: first.compile_ms });
         }
     }
     plan.fetch.sort_by(|a, b| b.compile_ms.cmp(&a.compile_ms).then_with(|| a.key.cmp(&b.key)));
@@ -413,14 +422,14 @@ fn mebibytes(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 20)
 }
 
-/// Copies the entries of the list that this folder lacks. `make_chain` makes the stores of one worker (this folder, then the shared cache
-/// in the mode of the pull); a worker makes its own.
+/// Copies the entries of the list that this folder lacks. `make_chain` makes the stores of one worker for one ecosystem (this folder, then
+/// the shared cache in the mode of the pull, at the route of that ecosystem); a worker makes its own, when it first needs one.
 pub fn pull(
     settings: &Settings,
     machine: &Machine,
     index: &dyn IndexSource,
     local: &LocalStore,
-    make_chain: &(dyn Fn() -> Result<ChainStore, String> + Sync),
+    make_chain: &(dyn Fn(&str) -> Result<ChainStore, String> + Sync),
 ) -> Result<Report, String> {
     let started = Instant::now();
     let rows = read_index(index)?;
@@ -456,14 +465,8 @@ pub fn pull(
 }
 
 /// One worker: takes the next entry of the plan until the plan is done or a reason to stop shows.
-fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, folder_start: u64, started: Instant, make_chain: &(dyn Fn() -> Result<ChainStore, String> + Sync)) {
-    let chain = match make_chain() {
-        Ok(chain) => chain,
-        Err(why) => {
-            shared.stop(format!("the stores could not be opened: {why}"));
-            return;
-        }
-    };
+fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, folder_start: u64, started: Instant, make_chain: &(dyn Fn(&str) -> Result<ChainStore, String> + Sync)) {
+    let mut chains: BTreeMap<String, ChainStore> = BTreeMap::new();
     loop {
         if shared.stopped() {
             return;
@@ -499,11 +502,26 @@ fn work(settings: &Settings, machine: &Machine, plan: &Plan, shared: &Shared, fo
         }
         let at = shared.next.fetch_add(1, Ordering::SeqCst);
         let Some(item) = plan.fetch.get(at) else { return };
+        if !chains.contains_key(&item.ecosystem) {
+            match make_chain(&item.ecosystem) {
+                Ok(chain) => {
+                    chains.insert(item.ecosystem.clone(), chain);
+                }
+                Err(why) => {
+                    shared.stop(format!("the stores could not be opened: {why}"));
+                    return;
+                }
+            }
+        }
         let leave = |entry: &Entry| -> Option<String> {
             let (target, rustc) = settings.only.as_ref()?;
-            (entry.target != *target || entry.producer.rustc != *rustc).then(|| format!("{} with {}", entry.target, entry.producer.rustc))
+            if item.ecosystem == cache::RUST {
+                return (entry.target != *target || entry.producer.rustc != *rustc).then(|| format!("{} with {}", entry.target, entry.producer.rustc));
+            }
+            // an entry of another ecosystem names no rustc, and its target is the system and the processor
+            (entry.target != crate::cache_goprog::this_machine()).then(|| entry.target.clone())
         };
-        match chain.find_unless(&item.key, POOL_SCOPE, Some(&leave)) {
+        match chains[&item.ecosystem].find_unless(&item.key, POOL_SCOPE, Some(&leave)) {
             Ok(Some(found)) => {
                 let plain: u64 = if found.entry.bad { 0 } else { found.entry.outputs.iter().map(|o| o.size).sum() };
                 shared.written.fetch_add(plain + ENTRY_FILE_BYTES, Ordering::SeqCst);
@@ -624,6 +642,10 @@ pub struct Asked {
     pub all: bool,
     pub locks: Vec<String>,
     pub graph: Option<String>,
+    /// `ci:EVENT`, `ci` or a workflow file: what its jobs need is copied.
+    pub target: Option<String>,
+    /// Tool lists that the programs of a target are judged by (`--manifest`).
+    pub manifests: Vec<String>,
     pub max_mb: Option<u64>,
     pub keep_free_mb: u64,
     pub dry: bool,
@@ -638,23 +660,33 @@ pub fn parse_args(args: &[String]) -> Result<Asked, String> {
     let (max, rest) = take_values(&rest, "--max-mb");
     let (keep, rest) = take_values(&rest, "--keep-free-mb");
     let (workers, rest) = take_values(&rest, "--workers");
+    let (manifests, rest) = take_values(&rest, "--manifest");
     let all = rest.iter().any(|a| a == "--all");
     let dry = rest.iter().any(|a| a == "--dry");
     let all_hosts = rest.iter().any(|a| a == "--all-hosts");
-    if let Some(other) = rest.iter().find(|a| !matches!(a.as_str(), "--all" | "--dry" | "--all-hosts")) {
+    if let Some(other) = rest.iter().find(|a| a.starts_with("--") && !matches!(a.as_str(), "--all" | "--dry" | "--all-hosts")) {
         return Err(format!("{other}: not an argument of azci cache pull"));
     }
-    let sources = usize::from(all) + usize::from(!locks.is_empty()) + usize::from(!graphs.is_empty());
+    let targets: Vec<&String> = rest.iter().filter(|a| !a.starts_with("--")).collect();
+    if targets.len() > 1 {
+        return Err("azci cache pull: one target, ci:push, ci:pr, ci or a workflow file".to_string());
+    }
+    let sources = usize::from(all) + usize::from(!locks.is_empty()) + usize::from(!graphs.is_empty()) + targets.len();
     if sources != 1 {
-        return Err("azci cache pull: say what to copy with one of --all, --lock FILE or --graph PACKAGE".to_string());
+        return Err("azci cache pull: say what to copy with one of --all, --lock FILE, --graph PACKAGE or a target (ci:push, ci:pr, ci or a workflow file)".to_string());
     }
     if graphs.len() > 1 {
         return Err("azci cache pull: one --graph PACKAGE".to_string());
+    }
+    if !manifests.is_empty() && targets.is_empty() {
+        return Err("azci cache pull: --manifest names the tool list that a target is judged by".to_string());
     }
     Ok(Asked {
         all,
         locks,
         graph: graphs.into_iter().next(),
+        target: targets.first().map(|t| t.to_string()),
+        manifests,
         max_mb: max.last().map(|t| number(t, "--max-mb")).transpose()?,
         keep_free_mb: keep.last().map(|t| number(t, "--keep-free-mb")).transpose()?.unwrap_or(DEFAULT_KEEP_FREE_MB),
         dry,
@@ -746,7 +778,20 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
     let (_, args) = take_values(args, "--dir");
     let asked = parse_args(&args)?;
     let cargo = get("CARGO").filter(|p| !p.is_empty()).unwrap_or_else(|| "cargo".to_string());
-    let wanted = wanted_of(&asked, &cargo)?;
+    // a target is read like `azci check` reads it: its jobs say which ecosystems, crates and tools are needed
+    let (wanted, needs) = match &asked.target {
+        Some(word) => {
+            let chosen = cache_pull_target::choose(word, None)?;
+            let catalogue = crate::check::catalogue_of(&asked.manifests)?;
+            crate::check::require_tool_list(&catalogue)?;
+            let needs = cache_pull_target::walk(&chosen, &catalogue, &mut *crate::step_plan::open_cache())?;
+            for line in needs.lines(word) {
+                crate::say(&line);
+            }
+            (needs.wanted(), Some(needs))
+        }
+        None => (wanted_of(&asked, &cargo)?, None),
+    };
     let release = cache_trust::release_key().ok();
     let Some(remote) = cache_http::remote_from(&get, release.is_some()) else {
         return Err("the shared cache is off: AZCI_CACHE_REMOTE names the address that pull copies from".to_string());
@@ -778,9 +823,9 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         workers: asked.workers,
         only: if asked.all_hosts { None } else { host_of(&get) },
     };
-    let make_chain = || -> Result<ChainStore, String> {
+    let make_chain = |ecosystem: &str| -> Result<ChainStore, String> {
         let chain_local = LocalStore::open(dir, limit_bytes)?;
-        let http = HttpStore::new(remote.clone(), dir, true, release.clone(), false).for_pull().with_sender(paced(&remote));
+        let http = HttpStore::new(remote.clone(), dir, true, release.clone(), false).for_pull().for_ecosystem(ecosystem).with_sender(paced(&remote));
         let peers: Vec<Box<dyn CacheStore>> = vec![Box::new(http)];
         Ok(ChainStore::new(chain_local, peers, true).with_trust(Trust::from_get(&get, dir)))
     };
@@ -798,7 +843,16 @@ pub fn command(dir: &Path, limit_bytes: u64, env: &[(String, String)], args: &[S
         crate::say(&toolchain_line(&get, dir));
     }
     crate::say(&format!("pull: {} requests to the shared cache", requests.load(Ordering::Relaxed)));
-    Ok(0)
+    let Some(needs) = needs else { return Ok(0) };
+    let bring = |names: &[String]| -> Result<usize, String> {
+        let store = crate::job::Store::open_default()?;
+        crate::tool_use::fetch_for_job(&store, names, &mut crate::secrets::Wanted::default()).map(|tools| tools.len())
+    };
+    let tools = cache_pull_target::bring_tools(&needs, settings.dry, &bring);
+    for line in tools.line().iter().chain(needs.steps.iter()) {
+        crate::say(line);
+    }
+    Ok(tools.code())
 }
 
 #[cfg(test)]

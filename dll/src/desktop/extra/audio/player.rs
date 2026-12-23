@@ -985,7 +985,7 @@ mod handle_tests {
 
     /// Headless synthetic output that advances playback in real time without audio hardware.
     fn synthetic(config: AudioConfig) -> AudioSink {
-        AudioSink::open_as(config, MockDevice::Synthetic)
+        AudioSink::open_as(config, "", MockDevice::Synthetic)
     }
 
     /// `seconds` of a 8 kHz mono tone, as a WAV file.

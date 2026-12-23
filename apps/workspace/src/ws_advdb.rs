@@ -21,6 +21,8 @@ pub(crate) struct Held {
     pub(crate) address: String,
     pub(crate) settings: Vec<Setting>,
     pub(crate) secret_columns: String,
+    /// Nobody writes to the database but the servers of the network.
+    pub(crate) only_ours: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub(crate) enum AdvAct {
     /// Opens or closes the part.
     Toggle,
     Look,
+    /// Whether only the servers of the network write.
+    OnlyOurs,
     SaveSettings,
 }
 
@@ -46,6 +50,7 @@ pub(crate) struct AdvUi {
     pub(crate) held: Option<Held>,
     pub(crate) columns: String,
     pub(crate) numbers: Vec<String>,
+    pub(crate) only_ours: bool,
 }
 
 impl AdvUi {
@@ -69,7 +74,7 @@ impl AdvUi {
 
     /// Whether numbers or columns were typed that are not on the servers.
     fn has_new_settings(&self) -> bool {
-        self.held.as_ref().is_some_and(|held| self.columns != held.secret_columns || held.settings.iter().zip(&self.numbers).any(|(setting, text)| setting.value.to_string() != *text))
+        self.held.as_ref().is_some_and(|held| self.columns != held.secret_columns || self.only_ours != held.only_ours || held.settings.iter().zip(&self.numbers).any(|(setting, text)| setting.value.to_string() != *text))
     }
 
     /// Takes what the servers hold. What a person typed stays when `keep` says so.
@@ -77,6 +82,7 @@ impl AdvUi {
         if !keep {
             self.numbers = held.settings.iter().map(|setting| setting.value.to_string()).collect();
             self.columns.clone_from(&held.secret_columns);
+            self.only_ours = held.only_ours;
         }
         self.held = Some(held);
     }
@@ -116,7 +122,11 @@ pub(crate) fn update(st: &mut AdvUi, act: AdvAct, may: bool) -> Result<Option<Ad
             Ok((st.open && st.held.is_none()).then_some(AdvCall::Look))
         }
         AdvAct::Look => Ok(Some(AdvCall::Look)),
-        AdvAct::SaveSettings if !may => Err(Words::new("azworkspace-databases-not-allowed")),
+        AdvAct::OnlyOurs | AdvAct::SaveSettings if !may => Err(Words::new("azworkspace-databases-not-allowed")),
+        AdvAct::OnlyOurs => {
+            st.only_ours = !st.only_ours;
+            Ok(None)
+        }
         AdvAct::SaveSettings => {
             let held = st.held.clone().unwrap_or_default();
             let mut words = Vec::new();
@@ -132,6 +142,9 @@ pub(crate) fn update(st: &mut AdvUi, act: AdvAct, may: bool) -> Result<Option<Ad
             if columns != held.secret_columns {
                 words.push(format!("secret_columns={columns}"));
             }
+            if st.only_ours != held.only_ours {
+                words.push(format!("only_our_writes={}", if st.only_ours { "on" } else { "off" }));
+            }
             Ok((!words.is_empty()).then_some(AdvCall::Settings(words)))
         }
     }
@@ -144,7 +157,7 @@ fn first(said: &[Said]) -> Result<&Value, Words> {
 }
 
 /// The servers that missed a call.
-fn missed(said: &[Said]) -> Option<Words> {
+pub(crate) fn missed(said: &[Said]) -> Option<Words> {
     let names: Vec<&str> = said.iter().filter(|one| one.result.is_err()).map(|one| one.server.as_str()).collect();
     let why = said.iter().find_map(|one| one.result.as_ref().err())?;
     Some(Words::new("azworkspace-advdb-missed").arg("servers", names.join(", ")).arg("why", why.as_str()))
@@ -162,6 +175,7 @@ fn look(backend: &dyn SiteBackend, network: &str, host: &str) -> Result<Held, Wo
         address: answer["address"].as_str().unwrap_or("").to_string(),
         settings: answer["settings"].as_array().into_iter().flatten().take(64).map(|row| Setting { name: row["name"].as_str().unwrap_or("").to_string(), value: number(row, "value"), least: number(row, "least"), most: number(row, "most") }).collect(),
         secret_columns: answer["secret_columns"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(","),
+        only_ours: answer["only_our_writes"].as_bool().unwrap_or(false),
     })
 }
 

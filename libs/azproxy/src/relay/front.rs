@@ -40,7 +40,7 @@ use super::{
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ends_silently, Answers},
+    answers::{ends_silently, rows::LONGEST_TEXT, Answers},
     sqlgate::{allowlist::Kind, tokens::Token},
 };
 
@@ -87,6 +87,8 @@ impl Default for Patience {
 }
 /// How long a database connection rests for the next connection of the app.
 const REST_MOST: Duration = Duration::from_secs(30);
+/// The same for the one of the regular check, which comes every 30 seconds.
+const REST_FOR_CHECK: Duration = Duration::from_secs(75);
 /// How long it may rest without being asked whether it still answers.
 const REST_UNASKED: Duration = Duration::from_secs(5);
 /// A packet of this length goes on in the next one.
@@ -177,6 +179,8 @@ pub struct Target {
     failed: AtomicBool,
     /// Called with the text of each statement that writes.
     wrote: Box<dyn Fn(&str) + Send + Sync>,
+    /// Called when somebody wrote past every proxy.
+    foreign: Option<Box<dyn Fn() + Send + Sync>>,
     /// Called with the time of each command, for the counters of the site.
     took: Option<Box<dyn Fn(Duration) + Send + Sync>>,
     /// The answers that are kept for the pages.
@@ -224,7 +228,7 @@ fn collation(charset: u8) -> Option<&'static str> {
 impl Target {
     #[must_use]
     pub fn new(dialer: Dialer, read_only: bool, most: usize, wait: Duration, wrote: Box<dyn Fn(&str) + Send + Sync>) -> Target {
-        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), wrote, took: None, answers: None }
+        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), wrote, foreign: None, took: None, answers: None }
     }
 
     /// The same target, which gives the time of each command to `took`.
@@ -238,6 +242,13 @@ impl Target {
     #[must_use]
     pub fn answering(mut self, answers: Arc<Answers>) -> Target {
         self.answers = Some(answers);
+        self
+    }
+
+    /// The same target, which calls `foreign` when somebody wrote past every proxy: the pages of the site are old then, whatever the app is at.
+    #[must_use]
+    pub fn noticing(mut self, foreign: Box<dyn Fn() + Send + Sync>) -> Target {
+        self.foreign = Some(foreign);
         self
     }
 
@@ -305,6 +316,14 @@ impl Target {
 
     pub(super) fn wrote(&self, sql: &str) {
         (self.wrote)(sql);
+    }
+
+    /// Somebody wrote past every proxy; `texts` say which tables.
+    pub(super) fn wrote_past(&self, texts: &[String]) {
+        texts.iter().for_each(|text| self.wrote(text));
+        if let Some(foreign) = self.foreign.as_ref().filter(|_| !texts.is_empty()) {
+            foreign();
+        }
     }
 
     pub(super) fn took(&self, time: Duration) {
@@ -500,6 +519,23 @@ impl Target {
         drop(old);
     }
 
+    /// Asks something on a connection without the settings of any page. `ask` says whether the connection is as it was.
+    pub(super) fn ask_plain<T>(self: &Arc<Target>, ask: &mut dyn FnMut(&mut MySqlConn) -> Result<(T, bool), RelayError>) -> Result<T, RelayError> {
+        let login = Login { flags: 0, charset: UTF8MB4, deprecate_eof: false };
+        let mut used = self.take(login)?;
+        let mut conn = used.conn.take().ok_or_else(|| RelayError::Io("no connection".to_string()))?;
+        let (said, is_clean) = ask(&mut conn)?;
+        if conn.is_dirty() {
+            // A part of the answer was not read: it closes.
+            drop(conn);
+        } else if is_clean {
+            self.rest_as(login, Vec::new(), conn, REST_FOR_CHECK);
+        } else {
+            self.rest(login, conn);
+        }
+        Ok(said)
+    }
+
     /// Signs in to the database, or asks a connection that rests.
     ///
     /// # Errors
@@ -507,8 +543,8 @@ impl Target {
     /// Why the database cannot be used.
     pub fn check(self: &Arc<Target>) -> Result<(), RelayError> {
         let login = Login { flags: 0, charset: UTF8MB4, deprecate_eof: false };
-        let mut used = match self.take(login) {
-            Ok(used) => used,
+        let Taken { mut used, is_sure, .. } = match self.take_as(login, &[]) {
+            Ok(taken) => taken,
             // The app has every place: that says nothing against the database. It answers when it takes one more, or says why not.
             Err(RelayError::Busy { .. }) => return self.dialer.dial(login).map(|_| ()).or_else(|error| if matches!(error, RelayError::Backend(_)) { Ok(()) } else { Err(error) }),
             // A database that is full says so, and the connections that it has go on.
@@ -516,8 +552,11 @@ impl Target {
             Err(error) => return Err(error),
         };
         let mut conn = used.conn.take().ok_or_else(|| RelayError::Io("no connection".to_string()))?;
-        conn.ping()?;
-        self.rest(login, conn);
+        if !is_sure {
+            conn.ping()?;
+        }
+        // Nothing was said on it, so it is as new, and it rests until the next check.
+        self.rest_as(login, Vec::new(), conn, REST_FOR_CHECK);
         Ok(())
     }
 }
@@ -1030,7 +1069,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             out.flush()?;
             continue;
         }
-        let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(4096)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write || ends_silently(text));
+        let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(LONGEST_TEXT + 1)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write || ends_silently(text));
         match (command, &writes) {
             (COM_STMT_PREPARE, Some(text)) if prepared.len() < MAX_PREPARED_WRITES => prepared.push(text.clone()),
             // More than anybody prepares: an empty text names no table, and every answer goes.

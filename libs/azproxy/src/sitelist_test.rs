@@ -642,7 +642,8 @@ fn the_way_back_from_a_version_that_is_held_back_is_the_one_that_visitors_get() 
     drop(holder);
     let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
     assert_eq!(info.rollout.as_ref().map(|rollout| rollout.percent), Some(100), "no server runs: the files say how it stands");
-    assert_eq!(info.monitor.gives, None, "and nobody gets anything from it");
+    assert_eq!(info.monitor.gives, Runs::NoServer, "and nobody gets anything from it");
+    assert_eq!(SiteInfo::from_json(&info.to_json()).unwrap().monitor.gives, Runs::NoServer);
 }
 
 /// What the running server gives travels to the computer of the owner whole, or not at all.
@@ -657,13 +658,18 @@ fn what_a_server_gives_travels_in_the_list() {
         let gives = crate::serving::Gives { live: Some((1, one)), next: None, share };
         holder.tell(gives);
         let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
-        assert_eq!(info.monitor.gives, Some(gives));
+        assert_eq!(info.monitor.gives, Runs::Gives(gives));
         assert_eq!(SiteInfo::from_json(&info.to_json()).as_ref(), Some(info));
         assert!(info.holds(&one) && info.holds(&two) && !info.holds(&[9; 32]));
     }
     let mut json = collect(&bench.proxy, NOW, None).unwrap()[0].to_json();
     json["gives"]["share"]["new"] = serde_json::json!("no root");
-    assert_eq!(SiteInfo::from_json(&json).unwrap().monitor.gives, None, "half of it would be another state");
+    assert_eq!(SiteInfo::from_json(&json).unwrap().monitor.gives, Runs::NotSaid, "half of it would be another state");
+    // an azproxy of an earlier version has no such field: that is no server that does not run
+    json.as_object_mut().unwrap().remove("gives");
+    let old = SiteInfo::from_json(&json).unwrap();
+    assert_eq!(old.monitor.gives, Runs::NotSaid);
+    assert_eq!(SiteInfo::from_json(&old.to_json()).unwrap().monitor.gives, Runs::NotSaid);
 }
 
 #[test]

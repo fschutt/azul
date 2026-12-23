@@ -15,7 +15,7 @@ use azlin_sdt::text::hex;
 
 use crate::{
     outcome::{Answer, Answers, Cause, Left, Reason},
-    sitelist::{Listing, SiteInfo},
+    sitelist::{Listing, Runs, SiteInfo},
 };
 
 /// What the visitors of a site are to get.
@@ -59,6 +59,8 @@ enum Look {
     Waits(Reason),
     /// It does not come by itself.
     Never(Reason),
+    /// The server does not say it, however often it is asked.
+    Unsaid(Reason),
 }
 
 /// The words for the version with the root `root`.
@@ -68,7 +70,7 @@ fn name_of(row: &SiteInfo, want: &Want<'_>, root: &[u8; 32]) -> String {
     let of_rollout = row.rollout.iter().flat_map(|rollout| [(rollout.new_version, Some(&rollout.new_root)), (rollout.old_version, rollout.old_root.as_ref())]);
     let of_rollout = of_rollout.filter_map(|(version, root)| Some((version?, root?.as_str())));
     let named = row.live.iter().chain(&row.staged).chain(&row.older).map(|one| (one.version, one.root.as_str())).chain(of_rollout);
-    let given = row.monitor.gives.iter().flat_map(|gives| gives.live.iter().chain(&gives.next)).find(|(_, have)| have == root).map(|(version, _)| *version);
+    let given = row.monitor.gives.gives().into_iter().flat_map(|gives| gives.live.iter().chain(&gives.next)).find(|(_, have)| have == root).map(|(version, _)| *version);
     told.or(given).or_else(|| named.into_iter().find(|(_, have)| *have == digits).map(|(version, _)| version)).map_or_else(|| format!("the version {}", &digits[..12]), |version| format!("v{version}"))
 }
 
@@ -79,8 +81,11 @@ fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
     if want.everybody.is_none() && want.share.is_none() {
         return if missing.is_empty() { Look::There } else { Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server", missing.join(", ")))) };
     }
-    let Some(gives) = &row.monitor.gives else {
-        return Look::Never(Reason::new(Cause::NoServer, "azproxy does not run there, so nobody gets anything from this server until it is started"));
+    let gives = match &row.monitor.gives {
+        Runs::Gives(gives) => gives,
+        Runs::NoServer => return Look::Never(Reason::new(Cause::NoServer, "azproxy does not run there, so nobody gets anything from this server until it is started")),
+        Runs::NotSaid if missing.is_empty() => return Look::Unsaid(Reason::new(Cause::NotSeen, "it took the order, and its azproxy is too old to say what visitors get (azproxy update)")),
+        Runs::NotSaid => return Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server", missing.join(", ")))),
     };
     let live = gives.live.as_ref().map(|(_, root)| root);
     let fits = match (&want.everybody, &want.share) {
@@ -93,6 +98,10 @@ fn look_at(row: Option<&SiteInfo>, want: &Want<'_>) -> Look {
     let now = live.map_or_else(|| "nothing".to_string(), |root| name_of(row, want, root));
     if !missing.is_empty() {
         return Look::Never(Reason::new(Cause::VersionMissing, format!("{} is not on this server, so it goes on with {now}", missing.join(", "))));
+    }
+    let waits_for_a_share = |root: &[u8; 32]| row.mode == "staged" && row.rollout.is_none() && row.staged.iter().any(|one| one.root == hex(root));
+    if let Some(root) = want.everybody.as_ref().filter(|root| waits_for_a_share(root)) {
+        return Look::Never(Reason::new(Cause::NotYet, format!("the site is in the mode staged there, so {} waits for a share and visitors get {now} (azproxy deploy --percent 100 --site {})", name_of(row, want, root), want.host)));
     }
     match (&gives.next, &want.everybody) {
         (Some((_, next)), Some(root)) if next == root => Look::AtWork(Reason::new(Cause::Preparing, format!("it makes {} ready and goes live with it then; until then visitors get {now}", name_of(row, want, root)))),
@@ -124,6 +133,7 @@ pub fn settle(answers: Answers<()>, want: &Want<'_>, patience: &Patience, ask: &
             match row.map(|sites| look_at(sites.iter().find(|info| info.host == want.host), want)) {
                 Ok(Look::There) => found.push((server, Answer::Done(()))),
                 Ok(Look::Never(reason)) => found.push((server, Answer::Partly { did: (), left: vec![Left::Undone(reason)] })),
+                Ok(Look::Unsaid(reason)) => found.push((server, Answer::Partly { did: (), left: vec![Left::Open(reason)] })),
                 Ok(Look::Waits(reason)) => late.push((server, Answer::Partly { did: (), left: vec![Left::Open(reason)] })),
                 Ok(Look::AtWork(reason)) => {
                     most = patience.ready;
@@ -161,6 +171,13 @@ pub fn words_of(host: &str, answers: &Answers<()>) -> String {
         }
     }
     text
+}
+
+/// What is said beside a version that is live: the servers that do not hold the next one back, each with the reason. Nothing when all of them do.
+#[must_use]
+pub fn not_held_back(host: &str, staged: &Answers<()>) -> String {
+    let rows: String = staged.rows().iter().filter_map(|(server, answer)| Some(format!("  {server}: {}\n", answer.trouble()?))).collect();
+    if rows.is_empty() { rows } else { format!("{host}: the next version goes live at once on some servers:\n{rows}") }
 }
 
 /// The status of a site that is only in a folder of this computer where no server runs: it is in place, and nobody gets it yet.

@@ -668,13 +668,14 @@ impl Work {
                     socket.readable = false;
                     return Stay::Yes;
                 }
-                Ok(Came::Bytes(0)) | Err(_) => return Stay::Gone,
+                Ok(Came::End) | Err(_) => return Stay::Gone,
                 // Records without a text in them cost work as others do: they use up the turn.
                 Ok(Came::NoText) => {
                     *left = left.saturating_sub(PIECE);
                     socket.work += 1;
                 }
-                Ok(Came::Bytes(count)) => {
+                // Whether more is there or not: the system says it once, so this goes on until a read says `Nothing`.
+                Ok(Came::Text(count, _)) => {
                     *left -= count;
                     socket.work += 1;
                     socket.heard = Instant::now();

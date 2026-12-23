@@ -29,6 +29,7 @@ use azul_crypto::{
 
 use crate::{
     adopt::lock_adoption,
+    app_database::Holds,
     http,
     limits::Limits,
     plan::{self, Mode, Plan, HASH_BYTES},
@@ -442,6 +443,13 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
                 split = Some(Split { new, old, percent });
             }
             _ => return Some(waiting_note(&missing)),
+        }
+    }
+    // A record can come before its version, so what [`crate::control`] asks is asked again here.
+    if let Some(new) = split.as_ref().map(|split| &split.new).or(live.as_ref()).filter(|new| shared.get().is_none_or(|have| have.root != new.root)) {
+        match crate::app_database::holds(store, new.meta.as_deref()) {
+            Holds::Nothing => {}
+            holds @ Holds::NoAddress { .. } => return Some(format!("version {} is not live: {holds}", new.version)),
         }
     }
     if let Some(site) = &live {

@@ -343,23 +343,22 @@ fn deploy_scope(home: &Home, parsed: &Parsed, host: &str) -> Result<(Parsed, Opt
 
 /// Switches the site to the mode staged on each of `aims`, so that the next version is kept back until a share says who sees it. The version that
 /// is live stays live. A server that did not take the record has the site all the same, so its row is done in part.
-fn stage_site(env: &Env, home: &Home, aims: &[Aim], site: &str, err: &mut dyn Write) -> Result<Answers<()>, Failure> {
-    let keys = control_keys(home, err)?;
+fn stage_site(env: &Env, home: &Home, keys: &crate::keychain::HeldControl, aims: &[Aim], site: &str, err: &mut dyn Write) -> Answers<()> {
     let labels: Vec<&str> = aims.iter().map(|aim| aim.label.as_str()).collect();
     let mut left = aims.iter();
-    Ok(Answers::ask(&labels, |_| {
+    Answers::ask(&labels, |_| {
         let Some(aim) = left.next() else { return Answer::NotAsked(Reason::new(Cause::NotForIt, "the record is not for this server")) };
         let body = Body::Page { host: site.to_string(), state: PageState::Staged };
         // What it says step by step is said when it does not work.
         let mut sink: Vec<u8> = Vec::new();
-        let answer = outcome::of(send_records_to(&keys, None, env, aim, home, vec![body], false, &mut sink, err));
+        let answer = outcome::of(send_records_to(keys, None, env, aim, home, vec![body], false, &mut sink, err));
         let words = |trouble: Option<String>| Reason::new(Cause::NotHeldBack, format!("the site does not hold new versions back there, because the mode staged was not set ({})", trouble.unwrap_or_default()));
         match (answer.end(), answer.trouble()) {
             (End::Done, _) => Answer::Done(()),
             (End::NotDone, trouble) => Answer::Partly { did: (), left: vec![Left::Undone(words(trouble))] },
             (End::NotKnown, trouble) => Answer::Partly { did: (), left: vec![Left::Open(words(trouble))] },
         }
-    }))
+    })
 }
 
 /// What a deploy looks at first: the folder (its `azproxy.json`) or the file (opened, nothing sent yet).
@@ -493,6 +492,8 @@ struct Job<'a> {
     build: [u8; 32],
     percent: Option<u8>,
     first_staged: bool,
+    /// The app would keep its database in a file on the server ([`crate::app_database`]).
+    on_a_file: bool,
     folder: Option<PathBuf>,
 }
 
@@ -600,7 +601,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
             (PathBuf::from(path), None, generated.version, opened.build_id)
         }
     };
-    let job = Job { parsed, env, home: &home, limits: &limits, file: &file, version, build, percent, first_staged, folder };
+    let job = Job { parsed, env, home: &home, limits: &limits, file: &file, version, build, percent, first_staged, on_a_file: crate::app_database::is_in_a_file(meta), folder };
     // The sites of one file: what is not known of one of them wins, then what is not done.
     let mut whole = exit::OK;
     for target in &targets {
@@ -619,7 +620,7 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
 /// # Errors
 ///
 /// What is wrong before a server is asked, and every failure of a folder of this computer (`--root`).
-fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<Answers<()>, Failure> {
+fn push_all(job: &Job<'_>, target: &Target, put: push::Put, out: &mut dyn Write, err: &mut dyn Write) -> Result<Answers<()>, Failure> {
     let host = target.host.as_str();
     let scoped = &target.scoped;
     let file = job.file.display().to_string();
@@ -627,10 +628,10 @@ fn push_all(job: &Job<'_>, target: &Target, staged: bool, out: &mut dyn Write, e
     if let Some(root) = scoped.value("root") {
         let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
         let store = pick_site(&proxy, Some(host), true, job.limits)?;
-        push::accept_report(&store, job.limits, job.env.now, job.file, staged, out)?;
+        push::accept_report(&store, job.limits, job.env.now, job.file, put, out)?;
         return Ok(Answers::ask(&[proxy.root().display().to_string()], |_| Answer::Done(())));
     }
-    let push = |name: &str, out: &mut dyn Write, err: &mut dyn Write| outcome::of(push_proxy(name, Some(host), &file, job.limits, &limit_args, staged, job.env, out, err));
+    let push = |name: &str, out: &mut dyn Write, err: &mut dyn Write| outcome::of(push_proxy(name, Some(host), &file, job.limits, &limit_args, put, job.env, out, err));
     if let Some(name) = scoped.value("proxy") {
         job.home.record(name)?;
         let answers = Answers::ask(&[name], |name| push(name, out, err));
@@ -677,7 +678,10 @@ fn look(parsed: &Parsed, env: &Env, home: &Home, answers: Answers<()>, want: &sh
             None => listing_of(env, home, names, want.host),
         }?;
         let sites = listing.proxies.iter().filter_map(|proxy| proxy.sites.as_ref().ok()).flatten();
-        door = if sites.filter(|info| info.host == want.host).any(|info| info.paused.is_some()) { Door::Paused } else { Door::Open };
+        // A later look asks only the servers that are not ready: one that was seen paused stays paused.
+        if sites.filter(|info| info.host == want.host).any(|info| info.paused.is_some()) {
+            door = Door::Paused;
+        }
         Ok(listing)
     });
     (seen, door)
@@ -757,11 +761,20 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     // A rollout record with a share counts as live: the servers apply it on their next look, so the version is live from then on.
     let nothing_live = !target.held.as_ref().is_some_and(|row| row.live.is_some() || row.rollout.as_ref().is_some_and(|rollout| rollout.percent > 0));
     let staged_first = job.first_staged && (target.standing == folders::Staging::New || (target.standing == folders::Staging::Staged && nothing_live));
-    let pushed = push_all(job, target, staged_first, out, err)?;
+    // The servers hold it back as well. It is said here, so that nobody reads that the version is live.
+    let is_new = target.standing == folders::Staging::New || target.held.is_some();
+    let waits = job.on_a_file && is_new && nothing_live && !target.held.as_ref().is_some_and(|row| row.services.relay.is_some());
+    let kept = staged_first || waits;
+    // The records that come after the file need the control key and the servers: what cannot be read here is said before anything is sent.
+    let (keys, mut aims) = match target.standing {
+        folders::Staging::New | folders::Staging::Staged if !kept => (Some(control_keys(job.home, err)?), aims_of("deploy", scoped, job.home)?),
+        folders::Staging::New | folders::Staging::Staged | folders::Staging::Auto => (None, Vec::new()),
+    };
+    let pushed = push_all(job, target, if kept { push::Put::Staged } else { push::Put::AsSet }, out, err)?;
     let took: Vec<String> = pushed.split().done.into_iter().map(|(server, ())| server.to_string()).collect();
     // A server that is off does not hold a new version back from the visitors of the others: it hears of the release when it is there again
     // ([`crate::released`]). Only for a site that has been live: a first version waits until every server has it.
-    let goes_on = !took.is_empty() && target.standing == folders::Staging::Staged && !staged_first;
+    let goes_on = !took.is_empty() && target.standing == folders::Staging::Staged && !kept;
     if pushed.all_done().is_none() && !goes_on {
         job.env.heard.note(&pushed);
         next_line(out, &format!("azproxy status{scope}   (then deploy again: a server that has the file takes it as it is)"))?;
@@ -771,11 +784,30 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
     let numbers = [(job.version, job.build)];
     let everybody = wanted(host, 100, job.build, None, &numbers);
     let settled = |answers: Answers<()>, want: &shows::Want<'_>| if idle.is_some() { (answers, Door::Open) } else { look(scoped, job.env, job.home, answers, want) };
-    let mut aims = aims_of("deploy", scoped, job.home)?;
     aims.retain(|aim| took.contains(&aim.label));
+    let stage = |err: &mut dyn Write| match &keys {
+        Some(keys) => stage_site(job.env, job.home, keys, &aims, host, err),
+        None => Answers::ask(&took, |_| Answer::NotAsked(Reason::new(Cause::NotHeldBack, "the mode staged was not asked for"))),
+    };
     let mut standing = target.standing;
     let seen = match target.standing {
-        folders::Staging::New | folders::Staging::Staged if staged_first => {
+        _ if waits => {
+            standing = folders::Staging::Staged;
+            let (seen, _) = settled(pushed, &shows::Want { everybody: None, kept: Some(job.build), ..everybody });
+            match seen.all_done() {
+                Some(_proof) => say(out, &format!("{host}: {version} is on every server and stays a preview: its app keeps its database in a file on one server, which is for trying out, and the site has no database address\n"))?,
+                None => say(out, &shows::words_of(host, &seen))?,
+            }
+            next_line(out, &format!("azproxy set --site {host} --secret DB_PASSWORD{scope} < FILE"))?;
+            next_line(out, &crate::app_database::advice(host, &scope))?;
+            next_line(out, &format!("azproxy deploy --percent 100 --site {host}{scope}"))?;
+            if staged_first {
+                seen
+            } else {
+                seen.then(|_, ()| Answer::Partly { did: (), left: vec![Left::Undone(Reason::new(Cause::NeedsDatabase, "the version stays a preview there: its app keeps its database in a file, and the site has no database address"))] })
+            }
+        }
+        _ if staged_first => {
             standing = folders::Staging::Staged;
             let (seen, _) = settled(pushed, &shows::Want { everybody: None, kept: Some(job.build), ..everybody });
             match seen.all_done() {
@@ -792,18 +824,23 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             // The first version goes live at once. From then on the site is kept in the mode staged: a new version waits on the
             // servers until a share names who sees it, and the version that is live keeps answering. A site that its owner set
             // to auto is left as it is.
-            let staged = stage_site(job.env, job.home, &aims, host, err)?;
-            if staged.all_done().is_some() {
-                standing = folders::Staging::Staged;
-            }
+            let staged = stage(err);
             let held_back = staged.all_done();
-            let (seen, door) = settled(pushed, &everybody);
-            let seen = shows::joined(seen, &staged);
-            match (idle, seen.all_done()) {
+            let more = match held_back {
+                Some(_) => {
+                    standing = folders::Staging::Staged;
+                    ". From now on the site is in the mode staged: a new version is put on the servers and gets the share that --percent says"
+                }
+                None => "",
+            };
+            let (live, door) = settled(pushed, &everybody);
+            match (idle, live.all_done()) {
                 (Some(root), _) => say(out, &shows::only_in_a_folder(host, root))?,
-                (None, Some(proof)) => say(out, &live_for_everybody(&proof, door, host, &version, ". From now on the site is in the mode staged: a new version is put on the servers and gets the share that --percent says"))?,
-                (None, None) => say(out, &shows::words_of(host, &seen))?,
+                (None, Some(proof)) => say(out, &live_for_everybody(&proof, door, host, &version, more))?,
+                (None, None) => say(out, &shows::words_of(host, &live))?,
             }
+            say(out, &shows::not_held_back(host, &staged))?;
+            let seen = shows::joined(live, &staged);
             match held_back {
                 Some(_proof) => next_line(out, &format!("azproxy site list{scope}"))?,
                 None => next_line(out, &format!("azproxy site mode {host} staged{scope}"))?,
@@ -823,7 +860,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
         folders::Staging::Staged => {
             // A server that gets the site for the first time took the version live, in the mode auto. It holds new versions back as the others
             // do from now on, and gets the share with them.
-            let pushed = if target.newcomer { shows::joined(pushed, &stage_site(job.env, job.home, &aims, host, err)?) } else { pushed };
+            let pushed = if target.newcomer { shows::joined(pushed, &stage(err)) } else { pushed };
             let live = target.held.as_ref().and_then(|row| row.live.clone());
             let live_root = live.as_ref().and_then(|one| azlin_sdt::text::unhex::<32>(&one.root));
             if share == 100 && live_root == Some(job.build) && !target.newcomer {
@@ -1737,7 +1774,11 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     // The certificates come after all the sites: one with several names is proven by the sites of all of them.
     let mut orders: Vec<(String, String)> = Vec::new();
     let approved = |host: &str| crate::approval::remembered(home, host);
-    for step in crate::bring::plan(&listing, new, network, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build))) {
+    for (server, why) in crate::bring::unread(&listing, new) {
+        say(out, &format!("{server} did not say which sites it has, so one that only {server} has is not brought to {new}: {why}\n"))?;
+        whole = whole.and(End::NotKnown);
+    }
+    for step in crate::bring::plan(&listing, new, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build))) {
         // What the commands inside say goes to the error output only when the step fails.
         let mut quiet: Vec<u8> = Vec::new();
         let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
@@ -1753,7 +1794,10 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             (_, Err(failure), _) => Err(Failure { message: format!("{new} did not take the approval of its versions: {}", failure.message), ..failure }),
             (_, Ok(()), Err(failure)) => Err(failure),
             (Step::Have { host, version, .. }, Ok(()), Ok(())) => Ok(format!("{host}: version {version} is live on {new} already")),
-            (Step::Skip { host, why }, Ok(()), Ok(())) => Ok(format!("{host}: not brought to {new}: {why}")),
+            (Step::Skip { host, why }, Ok(()), Ok(())) => {
+                whole = whole.and(why.end());
+                Ok(format!("{host}: not brought to {new}: {}", why.words(host, network)))
+            }
             (Step::Follow { host, link, from }, Ok(()), Ok(())) => bring_settings(home, ssh, env, from, new, host, err)
                 .and_then(|end| {
                     whole = whole.and(end);
@@ -1764,15 +1808,16 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             (Step::Push { host, file, version, from, staged, shares, .. }, Ok(()), Ok(())) => {
                 let given = bring_settings(home, ssh, env, from, new, host, err).map(|end| whole = whole.and(end));
                 // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
-                let pushed = given.and_then(|()| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
-                    if *staged {
-                        // The site is there either way: what is left is a line of its own.
-                        let answers = stage_site(env, home, &aims, host, err)?;
-                        outcome::say_troubles(&answers, err);
-                        whole = whole.and(answers.end());
-                        return Ok(answers.all_done().is_some());
-                    }
-                    Ok(false)
+                // A control key that cannot be read is said before the file goes over, not after it.
+                let keys = given.and_then(|()| if *staged { control_keys(home, err).map(Some) } else { Ok(None) });
+                let pushed = keys.and_then(|keys| {
+                    push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], push::Put::Known, env, &mut quiet, err)?;
+                    let Some(keys) = keys else { return Ok(false) };
+                    // The site is there either way: what is left is a line of its own.
+                    let answers = stage_site(env, home, &keys, &aims, host, err);
+                    outcome::say_troubles(&answers, err);
+                    whole = whole.and(answers.end());
+                    Ok(answers.all_done().is_some())
                 });
                 if pushed.is_ok() {
                     whole = whole.and(match crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
@@ -2123,16 +2168,16 @@ fn follow_proxy(_name: &str, _site: Option<&str>, _bundle: &connect::Bundle, _en
 
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], staged: bool, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], put: push::Put, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
     let home = home_of(env)?;
     let ssh = CliSsh::of(env);
     let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
-    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, staged, &mut azul_crypto::rng::OsRng, out, err).map(|_pushed| ())
+    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, put, &mut azul_crypto::rng::OsRng, out, err).map(|_pushed| ())
 }
 
 #[cfg(not(feature = "install"))]
 #[allow(clippy::too_many_arguments)]
-fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _staged: bool, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<(), Failure> {
+fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _put: push::Put, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<(), Failure> {
     Err(no_ssh())
 }
 
@@ -2141,7 +2186,12 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     let (config, proxy) = resolve(parsed)?;
     let limits = limits_of(parsed, &config)?;
     let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
-    push::accept_report(&store, &limits, env.now, Path::new(file), parsed.has("staged"), out)?;
+    let put = match (parsed.has("staged"), parsed.has("live-elsewhere")) {
+        (true, _) => push::Put::Staged,
+        (false, true) => push::Put::Known,
+        (false, false) => push::Put::AsSet,
+    };
+    push::accept_report(&store, &limits, env.now, Path::new(file), put, out)?;
     Ok(exit::OK)
 }
 
@@ -2627,6 +2677,7 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
                 let _ = writeln!(err, "azproxy: {name} did not hear that the pause of {host} is over: {trouble}");
             }
         }
+        env.heard.note(&told);
         whole = whole.and(told.end());
     }
     // Its deploy keys are over, on the servers with the folder and here, also when one of the servers did not hear of it. Is the site on other
@@ -2962,10 +3013,10 @@ fn previews_loaded(env: &Env, home: &Home, answers: Answers<()>, host: &str, lin
                 Err(why) => Some(Left::Open(Reason::new(Cause::NotSeen, format!("it took the link and did not say whether it loaded the version: {why}")))),
                 Ok(None) => Some(Left::Undone(Reason::new(Cause::NoSite, format!("this server has no site {host}")))),
                 Ok(Some(info)) => match (&info.monitor.gives, info.previews.loaded) {
-                    (None, _) => Some(Left::Undone(Reason::new(Cause::NoServer, "azproxy does not run there"))),
-                    (Some(_), None) => Some(Left::Open(Reason::new(Cause::NotSeen, "it does not say whether it loaded the version"))),
-                    (Some(_), Some(loaded)) if loaded < links => Some(Left::Open(Reason::new(Cause::Preparing, "it still loads the version"))),
-                    (Some(_), Some(_)) => None,
+                    (sitelist::Runs::NoServer, _) => Some(Left::Undone(Reason::new(Cause::NoServer, "azproxy does not run there"))),
+                    (sitelist::Runs::Gives(_) | sitelist::Runs::NotSaid, None) => Some(Left::Open(Reason::new(Cause::NotSeen, "it does not say whether it loaded the version"))),
+                    (sitelist::Runs::Gives(_) | sitelist::Runs::NotSaid, Some(loaded)) if loaded < links => Some(Left::Open(Reason::new(Cause::Preparing, "it still loads the version"))),
+                    (sitelist::Runs::Gives(_) | sitelist::Runs::NotSaid, Some(_)) => None,
                 },
             }
         };
@@ -3567,6 +3618,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "deploy-key" => crate::deploykey::command::run(&parsed, env, out, err),
         "line" => crate::line::command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
+        "refresh" => crate::refresh::run(&parsed, env, out),
         "numbers" => crate::numbers::command::run(&parsed, env, out),
         "changes" => changes::run(&parsed, env, out),
         "package" => packager::package_command(&parsed, env, out, err),

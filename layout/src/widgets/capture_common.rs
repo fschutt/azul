@@ -563,15 +563,51 @@ pub fn screen_backend() -> Option<CaptureVTable> {
 /// [`CaptureVTable`] but yields interleaved `f32` audio rather than RGBA video.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioCaptureVTable {
-    /// Open the default mic at `sample_rate` x `channels`. Opaque handle, or
-    /// `0` on failure.
-    pub open: fn(sample_rate: u32, channels: u16) -> u64,
-    /// Block for the next chunk, writing interleaved `f32` into `out` (resized).
-    /// Returns the frame count (`out.len() / channels`), or `0` on error / EOF
-    /// (the worker then stops + closes).
-    pub read: fn(handle: u64, out: &mut Vec<f32>) -> u32,
+    /// Open the mic called `device` (a name of `AudioDeviceList.inputs`; empty:
+    /// the system's own) at `sample_rate` x `channels`: an opaque handle, or why
+    /// not. One that is gone is no failure: the system's own is opened.
+    pub open: fn(sample_rate: u32, channels: u16, device: &str) -> Result<u64, MicClosed>,
+    /// Block for the next chunk, writing interleaved `f32` into `out` (resized),
+    /// in the rate and the channels asked for.
+    pub read: fn(handle: u64, out: &mut Vec<f32>) -> AudioRead,
     /// Close + free the source.
     pub close: fn(handle: u64),
+}
+
+/// Why a microphone does not open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MicClosed {
+    /// The person or the system does not allow it: only they can change that.
+    NotAllowed,
+    /// There is no microphone.
+    NoDevice,
+    /// It is there and does not open: the system's words.
+    Refused(String),
+    /// This run has no devices and did not ask for a synthetic microphone.
+    NotInThisRun,
+}
+
+impl core::fmt::Display for MicClosed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotAllowed => f.write_str("it is not allowed"),
+            Self::NoDevice => f.write_str("there is none"),
+            Self::Refused(why) => f.write_str(why),
+            Self::NotInThisRun => f.write_str("this run has no devices"),
+        }
+    }
+}
+
+/// What one read of an open microphone brought.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum AudioRead {
+    /// This many frames (`out.len() / channels`).
+    Frames(u32),
+    /// Nothing yet: a headset can take seconds to wake up.
+    NothingYet,
+    /// The device is gone, or it broke: nothing comes any more.
+    Gone,
 }
 
 static MIC_BACKEND: std::sync::OnceLock<AudioCaptureVTable> = std::sync::OnceLock::new();
@@ -633,13 +669,13 @@ const fn unavailable_read(_handle: u64, _out: &mut Vec<u8>) -> CaptureRead {
     CaptureRead::Ended
 }
 
-fn unavailable_mic_open(_sample_rate: u32, _channels: u16) -> u64 {
+fn unavailable_mic_open(_sample_rate: u32, _channels: u16, _device: &str) -> Result<u64, MicClosed> {
     mock::record_unavailable_device(DeviceKind::Microphone);
-    UNAVAILABLE_HANDLE
+    Err(MicClosed::NotInThisRun)
 }
 
-const fn unavailable_mic_read(_handle: u64, _out: &mut Vec<f32>) -> u32 {
-    0
+const fn unavailable_mic_read(_handle: u64, _out: &mut Vec<f32>) -> AudioRead {
+    AudioRead::Gone
 }
 
 const fn unavailable_close(_handle: u64) {}
@@ -1226,21 +1262,21 @@ struct TestToneState {
 }
 
 #[allow(clippy::cast_precision_loss)] // a sample rate is far below 2^24
-fn test_tone_open(sample_rate: u32, channels: u16) -> u64 {
-    Box::into_raw(Box::new(TestToneState {
+fn test_tone_open(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
+    Ok(Box::into_raw(Box::new(TestToneState {
         channels,
         frames: (sample_rate as usize / 50).max(1),
         step: 2.0 * core::f32::consts::PI * TEST_TONE_HZ / sample_rate as f32,
         phase: 0.0,
         started: false,
-    })) as u64
+    })) as u64)
 }
 
-fn test_tone_read(handle: u64, out: &mut Vec<f32>) -> u32 {
+fn test_tone_read(handle: u64, out: &mut Vec<f32>) -> AudioRead {
     // SAFETY: `handle` is a `Box<TestToneState>` from `test_tone_open`, alive
     // until `test_tone_close`; the worker never reads after close.
     let Some(state) = (unsafe { (handle as *mut TestToneState).as_mut() }) else {
-        return 0;
+        return AudioRead::Gone;
     };
     if state.started {
         std::thread::sleep(TEST_TONE_CHUNK);
@@ -1258,7 +1294,7 @@ fn test_tone_read(handle: u64, out: &mut Vec<f32>) -> u32 {
             out.push(sample);
         }
     }
-    u32::try_from(state.frames).unwrap_or(u32::MAX)
+    AudioRead::Frames(u32::try_from(state.frames).unwrap_or(u32::MAX))
 }
 
 fn test_tone_close(handle: u64) {
@@ -2911,23 +2947,26 @@ mod autotest_generated {
         }
     }
 
-    fn mic_open(sample_rate: u32, channels: u16) -> u64 {
-        u64::from(sample_rate) * 2 + u64::from(channels)
+    fn mic_open(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
+        Ok(u64::from(sample_rate) * 2 + u64::from(channels))
     }
-    fn mic_read(handle: u64, out: &mut Vec<f32>) -> u32 {
+    fn mic_read(handle: u64, out: &mut Vec<f32>) -> AudioRead {
         out.clear();
         // NaN / inf / subnormal samples must survive the vtable boundary untouched.
         out.extend_from_slice(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0]);
-        (handle % 3) as u32
+        match handle % 3 {
+            0 => AudioRead::Gone,
+            frames => AudioRead::Frames(frames as u32),
+        }
     }
     fn mic_close(_handle: u64) {}
 
-    fn mic_open_other(sample_rate: u32, channels: u16) -> u64 {
-        u64::from(sample_rate) ^ u64::from(channels)
+    fn mic_open_other(sample_rate: u32, channels: u16, _device: &str) -> Result<u64, MicClosed> {
+        Ok(u64::from(sample_rate) ^ u64::from(channels))
     }
-    fn mic_read_other(_handle: u64, out: &mut Vec<f32>) -> u32 {
+    fn mic_read_other(_handle: u64, out: &mut Vec<f32>) -> AudioRead {
         out.push(1.0);
-        0
+        AudioRead::Gone
     }
     fn mic_close_other(_handle: u64) {
         let _ = core::hint::black_box(2_u8);
@@ -2957,12 +2996,12 @@ mod autotest_generated {
             );
 
             // Boundary sample rates / channel counts must go through untouched.
-            assert_eq!((vt.open)(0, 0), 0);
-            assert_eq!((vt.open)(u32::MAX, u16::MAX), mic_open(u32::MAX, u16::MAX));
+            assert_eq!((vt.open)(0, 0, ""), Ok(0));
+            assert_eq!((vt.open)(u32::MAX, u16::MAX, ""), mic_open(u32::MAX, u16::MAX, ""));
 
             let mut samples = Vec::new();
             let frames = (vt.read)(4, &mut samples);
-            assert_eq!(frames, 1, "the frame count must be the vtable's, verbatim");
+            assert_eq!(frames, AudioRead::Frames(1), "the frame count must be the vtable's, verbatim");
             assert_eq!(samples.len(), 4);
             assert!(samples[0].is_nan(), "a NaN sample must not be normalised");
             assert_eq!(samples[1], f32::INFINITY);
@@ -2972,8 +3011,7 @@ mod autotest_generated {
                 "-0.0 must keep its sign bit"
             );
 
-            // `0` is the documented EOF/error return.
-            assert_eq!((vt.read)(3, &mut samples), 0);
+            assert_eq!((vt.read)(3, &mut samples), AudioRead::Gone);
             (vt.close)(u64::MAX);
         }
     }
@@ -2982,7 +3020,7 @@ mod autotest_generated {
 #[cfg(test)]
 mod headless_device_tests {
     use super::{
-        gated_backend, test_tone_vtable, CaptureRead, MockDevice, UNAVAILABLE_CAMERA,
+        gated_backend, test_tone_vtable, AudioRead, CaptureRead, MicClosed, MockDevice, UNAVAILABLE_CAMERA,
         UNAVAILABLE_HANDLE, UNAVAILABLE_MIC, UNAVAILABLE_SCREEN,
     };
 
@@ -3026,7 +3064,8 @@ mod headless_device_tests {
             (source.close)(UNAVAILABLE_HANDLE);
         }
         let mut samples = Vec::new();
-        assert_eq!((UNAVAILABLE_MIC.read)(UNAVAILABLE_HANDLE, &mut samples), 0);
+        assert_eq!((UNAVAILABLE_MIC.open)(48_000, 1, ""), Err(MicClosed::NotInThisRun));
+        assert_eq!((UNAVAILABLE_MIC.read)(UNAVAILABLE_HANDLE, &mut samples), AudioRead::Gone);
         assert!(samples.is_empty());
         (UNAVAILABLE_MIC.close)(UNAVAILABLE_HANDLE);
     }
@@ -3037,10 +3076,10 @@ mod headless_device_tests {
     #[test]
     fn the_synthetic_microphone_is_a_440_hz_tone_in_20_ms_chunks() {
         let tone = test_tone_vtable();
-        let handle = (tone.open)(8_000, 2);
+        let handle = (tone.open)(8_000, 2, "").expect("a tone always opens");
         assert_ne!(handle, 0);
         let mut samples = Vec::new();
-        assert_eq!((tone.read)(handle, &mut samples), 160, "20 ms at 8 kHz");
+        assert_eq!((tone.read)(handle, &mut samples), AudioRead::Frames(160), "20 ms at 8 kHz");
         assert_eq!(samples.len(), 320, "two channels, interleaved");
         assert_eq!(samples[0], 0.0, "the tone starts at phase 0");
         assert!(samples.iter().all(|s| s.is_finite() && s.abs() <= 0.2));

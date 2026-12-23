@@ -37,6 +37,10 @@ pub(crate) trait SiteBackend: Send + Sync {
     fn changes(&self, network: &str, host: Option<&str>) -> Result<Seen, Words>;
     /// `azproxy relay WORDS --site HOST --network NETWORK --json`.
     fn relay(&self, network: &str, host: &str, words: &[&str]) -> Result<Vec<Said>, Words>;
+    /// Makes every page of the site again on every server of `network`.
+    fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
     /// The deploy keys of a site, and the versions of them that wait for a yes.
     fn deploy_keys(&self, _network: &str, _host: &str) -> Result<ws_site_keys::Seen, Words> {
         Err(Words::new("azworkspace-pages-backend-unreachable"))
@@ -74,13 +78,23 @@ impl AzproxySite {
 }
 
 /// The servers that did not do all of it, or of which it is not known.
-fn missed_of(rows: &[(String, azproxy::outcome::Answer<()>)]) -> Vec<String> {
+pub(crate) fn missed_of(rows: &[(String, azproxy::outcome::Answer<()>)]) -> Vec<String> {
     use azproxy::outcome::Answer;
     let missed = |answer: &Answer<()>| match answer {
         Answer::Done(()) => false,
         Answer::Partly { .. } | Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { .. } | Answer::NotKnown(_) | Answer::NotAsked(_) => true,
     };
     rows.iter().filter(|(_, answer)| missed(answer)).map(|(server, _)| server.clone()).take(64).collect()
+}
+
+/// The answers of `azproxy refresh ... --network NAME --json`.
+fn each_said(out: &[u8]) -> Option<Vec<Said>> {
+    let value: Value = serde_json::from_slice(out).ok()?;
+    let row = |row: &Value| Said {
+        server: row["proxy"].as_str().unwrap_or("").to_string(),
+        result: row["error"].as_str().map_or_else(|| Ok(row["answer"].clone()), |why| Err(why.chars().take(300).collect())),
+    };
+    Some(value.as_array()?.iter().take(64).map(row).collect())
 }
 
 /// The answers of `azproxy relay ... --network NAME --json`.
@@ -135,6 +149,11 @@ impl SiteBackend for AzproxySite {
         let line: Vec<&str> = std::iter::once("relay").chain(words.iter().copied()).chain(["--site", host, "--network", network, "--json"]).collect();
         let ran = self.call(&line)?;
         said_of(&ran.out).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn refresh(&self, network: &str, host: &str) -> Result<Vec<Said>, Words> {
+        let ran = self.call(&["refresh", "--site", host, "--network", network, "--json"])?;
+        each_said(&ran.out).ok_or_else(|| failed(&ran.why))
     }
 
     fn deploy_keys(&self, network: &str, host: &str) -> Result<ws_site_keys::Seen, Words> {
@@ -225,6 +244,10 @@ impl SiteBackend for SampleSite {
         Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(azproxy::relay::settings::to_json(&config)) }).to_vec())
     }
 
+    fn refresh(&self, _network: &str, _host: &str) -> Result<Vec<Said>, Words> {
+        Ok(["pages-1", "pages-2"].map(|server| Said { server: server.to_string(), result: Ok(Value::Null) }).to_vec())
+    }
+
     fn deploy_keys(&self, _network: &str, _host: &str) -> Result<ws_site_keys::Seen, Words> {
         Ok(self.keys.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
@@ -257,3 +280,7 @@ impl SiteBackend for SampleSite {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "ws_site_backend_test.rs"]
+mod ws_site_backend_test;

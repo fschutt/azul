@@ -1797,6 +1797,38 @@ fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
 }
 
 #[test]
+fn a_new_site_on_a_database_in_a_file_stays_a_preview_and_the_deploy_says_so() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, _) = local_proxy(&dir, &env);
+    std::fs::write(root.join("azrun.sock"), b"").unwrap();
+    let app = dir.path().join("shop");
+    assert_eq!(go(&env, &format!("template init laravel {}", app.display())).0, 0);
+    std::fs::create_dir_all(app.join("public")).unwrap();
+    std::fs::write(app.join("public/index.php"), "<?php echo 1;").unwrap();
+    let file = app.join("azproxy.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let deploy = |first: &str| {
+        std::fs::write(&file, text.replace("\"first\": \"staged\"", first)).unwrap();
+        go(&env, &format!("deploy {} --root {}", app.display(), root.display()))
+    };
+    for (first, status) in [("\"first\": \"live\"", 1), ("\"first\": \"staged\"", 0)] {
+        let (code, out, err) = deploy(first);
+        assert_eq!(code, status, "{first}: {out} {err}");
+        assert!(out.contains("stays a preview") && !out.contains("is live for everybody"), "{out}");
+        assert!(out.contains("Next: azproxy relay bind --site shop.example.org --root ") && out.contains("Next: azproxy deploy --percent 100 --site shop.example.org --root "), "{out}");
+    }
+    let (code, out, err) = go(&env, &format!("deploy --percent 100 --site shop.example.org --root {}", root.display()));
+    assert!(code == 2 && format!("{out}{err}").contains("no database address"), "{code}: {out} {err}");
+    let site = crate::store::Store::new(&root).site("shop.example.org").unwrap();
+    assert!(site.current().unwrap().is_none());
+    let config = crate::relay::store::RelayConfig { address: Some("mysql://shop@db.example.net:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..Default::default() };
+    crate::relay::store::save_config(&site.relay_dir(), &config).unwrap();
+    let (code, out, err) = go(&env, &format!("deploy --percent 100 --site shop.example.org --root {}", root.display()));
+    assert_eq!(code, 0, "{out} {err}");
+}
+
+#[test]
 fn a_deploy_that_cannot_be_what_was_asked_is_refused_before_anything_is_built_or_sent() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
@@ -2002,6 +2034,21 @@ fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
     assert!(out.contains("pages.test: the site is paused; when it goes on (azproxy site go-on pages.test --network NAME): v2 is live for everybody\n"), "{out}");
 }
 
+/// The mode staged comes after the file and needs the control key: without it nothing goes out, instead of a version that is live beside a
+/// failure about a key.
+#[test]
+fn a_first_deploy_without_a_control_key_sends_nothing() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    assert_eq!(go(&env, &format!("keygen --root {}", root.display())).0, 0);
+    let site = static_site(&env, &dir, "pages.test");
+    let (code, out, err) = go(&env, &format!("deploy {} --root {}", site.display(), root.display()));
+    assert_ne!(code, 0, "{out}{err}");
+    assert_eq!(Store::new(&root).site("pages.test").unwrap().current().unwrap(), None, "{out}{err}");
+    assert!(!out.contains("is live"), "{out}");
+}
+
 /// The words of a rollback are read in the middle of an incident: they say that everybody is back only when it is so.
 #[test]
 fn a_rollback_that_the_server_refuses_does_not_say_that_everybody_is_back() {
@@ -2201,7 +2248,7 @@ mod deploy_acme {
     }
 
     fn job<'a>(bed: &'a Bed, limits: &'a Limits) -> Job<'a> {
-        Job { parsed: &bed.parsed, env: &bed.env, home: &bed.home, limits, file: Path::new("site.sdt"), version: 7, build: [0; 32], percent: None, first_staged: false, folder: None }
+        Job { parsed: &bed.parsed, env: &bed.env, home: &bed.home, limits, file: Path::new("site.sdt"), version: 7, build: [0; 32], percent: None, first_staged: false, on_a_file: false, folder: None }
     }
 
     fn lacking() -> Option<CertificateRound> {

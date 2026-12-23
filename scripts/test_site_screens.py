@@ -236,9 +236,9 @@ class Data(unittest.TestCase):
         navigation = float(__import__("re").search(r"const ANDROID_NAVIGATION: f32 = ([0-9.]+);", source).group(1))
         mobile = ss.load()["platform"]["mobile"]
         self.assertEqual(mobile["preset"], "pixel8")
-        # A picture under the bars keeps the band of the status bar: the app draws its own strip there.
-        top = 0 if mobile.get("under_bars") else status
-        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (top, navigation))
+        # A picture under the bars keeps both bands: the app draws its own strip at the top and its last row at the foot.
+        bands = (0, 0) if mobile.get("under_bars") else (status, navigation)
+        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), bands)
 
     def test_under_bars_goes_to_the_preset_step_and_only_when_it_is_asked_for(self):
         m = small(broken('preset = "pixel8"\ncrop_top = 6', 'preset = "pixel8"\nunder_bars = true\ncrop_top = 0'))
@@ -464,6 +464,8 @@ class StandInService(unittest.TestCase):
         self.assertEqual(out[0]["args"], ["--worker", "http://127.0.0.1:9", "--name", "Alex"])
         self.assertEqual(out[1]["args"], ["--sample"])
         self.assertEqual(plan[0]["args"][1], "{service}")
+        self.assertEqual(out[0]["env"], {"AZ_E2E_ALLOW_HTTP": "http://127.0.0.1:*"}, "a scripted run answers no other request")
+        self.assertEqual(out[1]["env"], {})
 
 
 class DataFolder(unittest.TestCase):
@@ -483,6 +485,20 @@ class DataFolder(unittest.TestCase):
             self.assertFalse((pathlib.Path(parent) / "Azlin").exists())
             with ss.data_folder() as again:
                 self.assertEqual(list(pathlib.Path(again).iterdir()), [])
+
+    def test_a_scene_in_the_documents_has_its_data_there_and_leaves_a_folder_it_did_not_make(self):
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.dict(os.environ, {ss.DATA_PARENT_ENV: home + "/parent", "HOME": home}):
+            place = pathlib.Path(home) / "Documents" / "Azlin"
+            with ss.data_folder(documents=True) as folder:
+                self.assertEqual(folder, str(place))
+                self.assertTrue(place.is_dir())
+            self.assertFalse(place.exists())
+            place.mkdir()
+            (place / "mine.txt").write_text("x")
+            with self.assertRaises(FileExistsError):
+                with ss.data_folder(documents=True):
+                    pass
+            self.assertTrue((place / "mine.txt").is_file())
 
     def test_a_worker_of_a_pool_has_a_folder_of_its_own(self):
         names = []
@@ -665,12 +681,13 @@ class Scenarios(unittest.TestCase):
             "dpi": 192,
             "app_state": {"place": "home", "entries": [{"name": "fake.txt"}]},
         })
-        # a phone scene sets the preset (the window's environment) over the state, then settles; the picture is the only other step
+        # a phone scene sets the preset (the window's environment) over the state, then settles; a moment for what the state asks for in the background, and the picture
         self.assertEqual(scenario["steps"], [
             {"op": "set_display_preset", "preset": "pixel8"},
             {"op": "wait_frame"},
             {"op": "wait_frame"},
             {"op": "wait_settled", "timeout_ms": 3000},
+            {"op": "wait", "ms": 1500, "real": True},
             {"op": "take_screenshot"},
         ])
 
@@ -680,7 +697,7 @@ class Scenarios(unittest.TestCase):
         app = m["app"][0]
         scenario = ss.scenario(m, app, app["scene"][1])[0]
         self.assertEqual(scenario["setup"]["app_state"], {"place": "home"})
-        self.assertEqual(scenario["steps"], [{"op": "take_screenshot"}])
+        self.assertEqual([s["op"] for s in scenario["steps"]], ["wait", "take_screenshot"])
 
     def test_an_app_state_scene_can_name_a_json_file_of_the_repository(self):
         text = SMALL.replace(
@@ -1772,6 +1789,27 @@ class HeroPictures(unittest.TestCase):
         self.assertIsNone(problem)
         with Image.open(ss.ROOT / "doc/storage_pages/img/overview.webp") as raw:
             self.assertEqual(got.size, raw.size)
+
+
+class German(unittest.TestCase):
+    """The second run: the same scenes with the apps in German, the pictures beside the English ones."""
+
+    def test_a_german_run_starts_the_apps_in_german_and_names_the_files(self):
+        data = small()
+        m = ss.in_language(data, "de")
+        for _, scene in ss.scenes_of(m, heroes=True):
+            self.assertEqual(scene["env"]["LC_ALL"], "de_DE.UTF-8")
+            self.assertTrue(scene["file"].endswith(".de.webp"), scene["file"])
+        self.assertFalse(any(s["file"].endswith(".de.webp") for _, s in ss.scenes_of(data)), "the English data stays")
+        with self.assertRaises(ss.DataError):
+            ss.in_language(data, "xx")
+
+    def test_a_word_of_the_app_has_its_german_and_the_sample_content_has_not(self):
+        step = {"op": "click", "text": "HOME", "text_de": "START"}
+        self.assertEqual(ss.spoken(step), {"op": "click", "text": "HOME"})
+        self.assertEqual(ss.spoken(step, "de"), {"op": "click", "text": "START"})
+        self.assertEqual(ss.spoken({"op": "click", "text": "Rent"}, "de"), {"op": "click", "text": "Rent"})
+        self.assertEqual(ss.lint_step({"op": "click", "text_de": "START"}, ({"click": {}}, set())), ["a text in another language needs the English `text` beside it"])
 
 
 class HeroJob(unittest.TestCase):

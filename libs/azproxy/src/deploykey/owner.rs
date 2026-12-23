@@ -527,6 +527,40 @@ mod remote {
         Ok(Read { held, servers, over, unknown })
     }
 
+    /// What a change signs.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Signs {
+        Asked,
+        /// The list as it is, once more: the key is off it already, and a server still has a list with it.
+        ListAgain,
+    }
+
+    /// How the key `word` is stopped. The owner says it again when a server did not hear of it the first time: then the key is on no newest list any
+    /// more, and still opens that server.
+    ///
+    /// # Errors
+    ///
+    /// `deploy-unsure` (75) when nobody who answered has the key and a server is silent.
+    fn stop_of(read: &Read, word: &str, site: &str) -> Result<Signs, Failure> {
+        // A key that is over and still on a list is signed off by any change.
+        if read.over.iter().any(|(name, _)| name == word) {
+            return Ok(Signs::ListAgain);
+        }
+        let has = |keys: &Option<Keys>| keys.as_ref().is_some_and(|keys| !keys.named(word).is_empty());
+        if has(&read.held) {
+            return Ok(Signs::Asked);
+        }
+        let split = read.servers.split();
+        if split.done.iter().any(|(_, holding)| has(&holding.keys)) {
+            return Ok(Signs::ListAgain);
+        }
+        let silent: Vec<&str> = split.others.iter().copied().chain(read.unknown.iter().map(|id| id.get(..12).unwrap_or(id))).collect();
+        if silent.is_empty() {
+            return Ok(Signs::Asked);
+        }
+        Err(Failure::new(exit::TRY_LATER, "deploy-unsure", format!("no server that answered has a deploy key {word:?} of {site}, and this is not known of {}: a key that was stopped works there until the server hears of it. Run the command again when it answers", silent.join(", "))))
+    }
+
     /// Changes the keys of `site` on `servers`: the members of a network, or the one server that has it. The ones that say that they do not have
     /// the site are passed by; one that does not answer is on the list and is named in the report.
     ///
@@ -552,9 +586,15 @@ mod remote {
         for (name, who) in &read.over {
             let _ = writeln!(err, "azproxy: the deploy key {name} is off the list now: it was stopped, says {who}");
         }
-        // A key that is over and still on a list is signed off by any change, and that is what was asked for.
-        let signs_off = matches!(change, Change::Stop(word) if read.over.iter().any(|(name, _)| name == word));
-        let keys = next(site, &ids, read.held.as_ref(), if signs_off { &Change::Servers } else { change }, now)?;
+        let signs = match change {
+            Change::Stop(word) => stop_of(&read, word, site)?,
+            Change::Add { .. } | Change::Rotate { .. } | Change::Yes(_) | Change::Servers => Signs::Asked,
+        };
+        let next_change = match signs {
+            Signs::Asked => change,
+            Signs::ListAgain => &Change::Servers,
+        };
+        let keys = next(site, &ids, read.held.as_ref(), next_change, now)?;
         let text = list::sign(&keys, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
         // Before it goes out: a stop that reaches no server is still what the next change starts from.
         let path = note_file(home, site);

@@ -851,7 +851,7 @@ fn pushed(dir: &TempDir, keys: &crate::fixtures::Keyset, host: &str, hosts: &str
     let (bytes, _) = container_with(keys, &text, SITE, number, &[("index.php", b"<?php echo 1;")]);
     let file = dir.path().join(format!("{host}-{number}.sdt"));
     fs::write(&file, bytes).unwrap();
-    crate::push::accept(&site, &Limits::default(), 1_800_000_100, &file, false)
+    crate::push::accept(&site, &Limits::default(), 1_800_000_100, &file, crate::push::Put::AsSet)
 }
 
 fn shared_of(dir: &TempDir, host: &str) -> (Store, Shared) {

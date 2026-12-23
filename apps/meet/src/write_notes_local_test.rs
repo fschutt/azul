@@ -9,7 +9,7 @@ use azul_localai::{
     summary::Source,
 };
 
-use crate::write_notes::{write_notes_checked, write_notes_here, Failure, KeptWriter};
+use crate::write_notes::{write_notes_checked, write_notes_here, write_with, Failure, KeptWriter};
 
 const TRANSCRIPT: &str = concat!(
     r#"{"t0_us":1000000,"t1_us":4000000,"speaker":"Dana","text":"We will ship the new release on Friday after the final review."}"#,
@@ -47,6 +47,13 @@ fn with_no_writer_installed_the_key_sentences_are_written_and_nothing_is_said_of
     assert_eq!(problem, None);
     assert!(out.markdown.contains("Key sentences extracted without AI generation"), "{}", out.markdown);
     drop(fs::remove_dir_all(models));
+}
+
+#[test]
+fn a_run_with_no_model_writes_the_key_sentences_and_names_no_problem() {
+    let _words = crate::l10n::in_english();
+    let (out, problem) = write_with(None, "Launch", TRANSCRIPT, None, &|| false).expect("notes");
+    assert_eq!((out.source, problem), (Source::Extractive, None));
 }
 
 #[test]

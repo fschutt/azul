@@ -11,6 +11,43 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The codes of the languages of the site besides English.
+pub fn released_languages() -> anyhow::Result<Vec<String>> {
+    let languages = crate::l10n::langs::Languages::parse(&crate::l10n::langs::languages_text())
+        .map_err(|problems| anyhow::anyhow!("doc/l10n/languages.toml: {}", problems.join("; ")))?;
+    Ok(languages.released().iter().map(|l| l.code.clone()).collect())
+}
+
+/// The address or the name of the file of a picture in another language: `a/b.webp` is `a/b.de.webp` in German.
+/// `None` for an address with no ending, with a query, or of a file that is in that language already.
+pub fn language_file(name: &str, code: &str) -> Option<String> {
+    let (stem, ending) = name.rsplit_once('.')?;
+    if stem.is_empty() || ending.is_empty() || ending.contains(['/', '?', '#']) || stem.ends_with(&format!(".{code}")) {
+        return None;
+    }
+    Some(format!("{stem}.{code}.{ending}"))
+}
+
+/// The files of `dir` that show the pictures `english` in the languages `codes`, with what is wrong: such a file is a WebP
+/// picture of the size of the English one and within `max_bytes`. `english` are the file names with their pixel sizes.
+pub fn language_files(dir: &Path, english: &[(String, (u32, u32))], codes: &[String], max_bytes: impl Fn(&str) -> u64) -> (Vec<String>, Vec<String>) {
+    let (mut files, mut problems) = (Vec::new(), Vec::new());
+    for (name, size) in english {
+        for file in codes.iter().filter_map(|code| language_file(name, code)) {
+            let Ok(bytes) = fs::read(dir.join(&file)) else { continue };
+            let found = super::site_screens::webp_dimensions(&bytes);
+            if found != Some(*size) {
+                problems.push(format!("{file}: the size is {found:?}, the English picture is {size:?}"));
+            }
+            if bytes.len() as u64 > max_bytes(name) {
+                problems.push(format!("{file}: {} bytes, the budget of the picture is {}", bytes.len(), max_bytes(name)));
+            }
+            files.push(file);
+        }
+    }
+    (files, problems)
+}
+
 /// Every HTML file below `dir`, in the order of their paths. A folder that cannot be read has no pages.
 pub fn html_pages(dir: &Path) -> Vec<PathBuf> {
     walkdir::WalkDir::new(dir)

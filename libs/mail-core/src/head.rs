@@ -53,6 +53,8 @@ pub struct Head<'a> {
     ended: bool,
     /// Nothing was left out and nothing has to be written differently.
     plain: bool,
+    /// A line that is no field was left out.
+    left_out: bool,
     /// The names out of [`SHOWN`] that programs read differently.
     unclear: Vec<&'static str>,
     /// What stands behind everything that some program could read as a `From`.
@@ -90,7 +92,7 @@ impl<'a> Head<'a> {
     /// Reads the header of a message's bytes.
     #[must_use]
     pub fn read(bytes: &'a [u8]) -> Head<'a> {
-        let mut head = Head { fields: Vec::new(), body: bytes.len(), ended: false, plain: true, unclear: Vec::new(), senders: Vec::new() };
+        let mut head = Head { fields: Vec::new(), body: bytes.len(), ended: false, plain: true, left_out: false, unclear: Vec::new(), senders: Vec::new() };
         let mut open = Open::Nothing;
         // Where the last field and its value start.
         let (mut field_at, mut value_at) = (0, 0);
@@ -150,7 +152,7 @@ impl<'a> Head<'a> {
                     Open::LeftOut if line.contains(&b'@') => head.note(line, false),
                     Open::LeftOut => {}
                     Open::Nothing => {
-                        head.plain = false;
+                        (head.plain, head.left_out) = (false, true);
                         head.note(line, false);
                         // `From` on one line and `: ...` on the next.
                         head.note(&bytes[junk_at..at], false);
@@ -165,7 +167,7 @@ impl<'a> Head<'a> {
                 continue;
             }
             let Some(colon) = line.iter().position(|b| *b == b':') else {
-                head.plain = false;
+                (head.plain, head.left_out) = (false, true);
                 broken = true;
                 (open, junk_at) = (Open::Nothing, start);
                 continue;
@@ -190,7 +192,7 @@ impl<'a> Head<'a> {
                 head.fields.push(Field { name, value: &bytes[value_at..at], raw: &bytes[field_at..at] });
                 open = Open::Field;
             } else {
-                head.plain = false;
+                (head.plain, head.left_out) = (false, true);
                 open = Open::LeftOut;
             }
         }
@@ -265,6 +267,13 @@ impl<'a> Head<'a> {
     #[must_use]
     pub fn is_ended(&self) -> bool {
         self.ended
+    }
+
+    /// Whether the message's text stands in the header: no empty line ends it, and a line of it is no field. Read by this
+    /// header, the message has no text; some programs show one.
+    #[must_use]
+    pub fn holds_text(&self) -> bool {
+        !self.ended && self.left_out
     }
 
     /// Whether another header says the same: the same sender, and the same fields unclear.

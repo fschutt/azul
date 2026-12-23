@@ -155,6 +155,7 @@ mod on_servers {
     use super::*;
     use crate::{
         deploykey::{owner, take},
+        outcome::End,
         store::Store,
         visitor::wiring::{
             owner_side::{owner as network, Ssh},
@@ -202,6 +203,26 @@ mod on_servers {
         // The next change starts from the newest list of all, not from the one of b.
         change(&add("Forgejo"), net.now() + 2).unwrap();
         assert_eq!(keys_on(&ssh, "b", net.now()), names(&["Forgejo"]));
+    }
+
+    /// The owner runs the stop again because a server did not hear of it. The newest list has no such key any more, and the server that is behind has.
+    #[test]
+    fn a_stop_that_is_said_again_reaches_the_server_that_missed_it() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        let stop = |now: u64| owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &Change::Stop("GitHub".to_string()), now, &mut OsRng, &mut Vec::new());
+        owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+        ssh.off.lock().unwrap().push("b".to_string());
+        assert_eq!(others(&stop(net.now() + 1).unwrap()), names(&["b"]));
+        // b is silent still: that it has no such key is not known.
+        let unsure = stop(net.now() + 2).unwrap_err();
+        assert_eq!((unsure.exit, unsure.code.as_str()), (75, "deploy-unsure"));
+        ssh.off.lock().unwrap().clear();
+        assert_eq!(keys_on(&ssh, "b", net.now()), names(&["GitHub"]));
+        assert!(stop(net.now() + 3).unwrap().answers.all_done().is_some());
+        assert!(keys_on(&ssh, "b", net.now()).is_empty());
+        // Everybody answered, and nobody has it.
+        assert_eq!(stop(net.now() + 4).unwrap_err().code, "deploy-no-key");
     }
 
     #[test]

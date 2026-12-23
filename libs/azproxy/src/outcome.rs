@@ -27,6 +27,10 @@ pub enum Cause {
     PinBudget,
     /// The site needs more memory than the server gives it.
     MemoryFull,
+    /// The azproxy of the server is older than this record.
+    Unsupported,
+    /// The app of the version would keep its database in a file, and the site has no database address ([`crate::app_database`]).
+    NeedsDatabase,
     /// The server has no such site.
     NoSite,
     /// The version that a record names is not on the server.
@@ -61,6 +65,8 @@ impl Cause {
             SSH_LOST => Cause::Net(Net::LinkLost),
             "pin-budget-exceeded" => Cause::PinBudget,
             "memory-full" => Cause::MemoryFull,
+            "record-unsupported" => Cause::Unsupported,
+            "site-needs-database" => Cause::NeedsDatabase,
             "server-busy" => Cause::Busy,
             other => Cause::Unlisted(other.to_string()),
         }
@@ -81,6 +87,8 @@ impl answer::Cause for Cause {
             Cause::Net(net) => answer::Cause::word(net),
             Cause::PinBudget => "pin-budget-exceeded",
             Cause::MemoryFull => "memory-full",
+            Cause::Unsupported => "record-unsupported",
+            Cause::NeedsDatabase => crate::app_database::NEEDS_ONE,
             Cause::NoSite => "no-site",
             Cause::VersionMissing => "version-missing",
             Cause::NoServer => "no-server",

@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     account,
     categories::{self, Category},
+    kept::{self, Kept},
     rules::Facts,
     store::{self, state_key, DriveFolder, FolderState, IndexEntry, MailStore},
     sync::{self, SyncError},
@@ -49,6 +50,19 @@ pub const APPLIED_FILE: &str = "ai-applied.jsonl";
 pub const SUSPECTS_FILE: &str = "ai-suspects.json";
 /// The most of them that are kept.
 const MOST_SUSPECTS: usize = 5_000;
+
+/// What [`SUSPECTS_FILE`] holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Suspects {
+    /// The mails by their own bytes ([`crate::vouch::identity`]).
+    pub mails: BTreeSet<String>,
+}
+
+impl kept::Contents for Suspects {
+    const FILE: &'static str = SUSPECTS_FILE;
+    const VERSION: u64 = 1;
+}
+
 /// The folder the pass looks at: where mail arrives.
 pub const FOLDER: &str = "inbox";
 /// The most lines of [`APPLIED_FILE`]: the oldest go first.
@@ -310,17 +324,22 @@ fn storage(e: std::io::Error) -> SyncError {
     SyncError::Storage(e.to_string())
 }
 
+fn unusable(why: kept::Unusable) -> SyncError {
+    SyncError::Storage(why.to_string())
+}
+
 /// Carries out the labels and the categories of the plan in the message files and the index, records them, and writes the state.
 ///
 /// # Errors
 ///
-/// A file, the index or the state cannot be written.
+/// A file, the index or the state cannot be written, or the list of suspects is there and cannot be used: then nothing is changed.
 pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome, SyncError> {
     let mut outcome = Outcome { looked_at: plan.looked_at, suggested: plan.suggestions().len() as u64, ..Outcome::default() };
+    let marks_suspects = plan.hits.values().flatten().any(|hit| matches!(hit.action, AiAction::Suspect));
+    let mut suspects = if marks_suspects { suspects(store).or_empty().map_err(unusable)? } else { Suspects::default() };
+    let before = suspects.mails.len();
     let mut index = sync::read_index(store, FOLDER)?;
     let mut done: Vec<Applied> = Vec::new();
-    let mut suspects = suspects(store);
-    let before = suspects.len();
     for (uid, hits) in &plan.hits {
         let Some(entry) = index.get_mut(uid) else { continue };
         let Ok(mut bytes) = store.get(&entry.path) else { continue };
@@ -366,7 +385,7 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
                     });
                 }
                 AiAction::Suspect => {
-                    suspects.insert(crate::vouch::identity(&bytes));
+                    suspects.mails.insert(crate::vouch::identity(&bytes));
                 }
                 AiAction::Folder { .. } | AiAction::Archive | AiAction::MarkRead => {}
             }
@@ -381,18 +400,16 @@ pub fn apply(store: &MailStore, plan: &Plan, rules_hash: &str) -> Result<Outcome
         store.put(&store::index_key(FOLDER), store::index_to_jsonl(&lines).as_bytes()).map_err(storage)?;
         record(store, &done)?;
     }
-    if suspects.len() > before && before < MOST_SUSPECTS {
-        let text = serde_json::to_string(&suspects).map_err(|e| SyncError::Storage(e.to_string()))?;
-        store.put(SUSPECTS_FILE, text.as_bytes()).map_err(storage)?;
+    if suspects.mails.len() > before && before < MOST_SUSPECTS {
+        kept::write(store, &suspects).map_err(|e| SyncError::Storage(e.to_string()))?;
     }
     State { uidvalidity: plan.uidvalidity, seen: plan.last, rules_hash: rules_hash.to_string(), ..State::default() }.write(store)?;
     Ok(outcome)
 }
 
-/// The mails the model took for a fraud. A file that is not there or cannot be read is none: the rules work without it.
-#[must_use]
-pub fn suspects(store: &MailStore) -> BTreeSet<String> {
-    store.get(SUSPECTS_FILE).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+/// The mails the model took for a fraud.
+pub fn suspects(store: &MailStore) -> Kept<Suspects> {
+    kept::read(store)
 }
 
 /// Appends to [`APPLIED_FILE`], keeping the last [`MOST_APPLIED`] lines.
@@ -491,6 +508,10 @@ pub fn after_sync(
             State { uidvalidity: now.0, seen: now.1, rules_hash: String::new(), ..State::default() }.write(store)?;
         }
         return Ok(Outcome::default());
+    }
+    // before the model is asked: what it says about a fraud could not be kept
+    if rules.iter().any(|r| r.enabled && matches!(r.action, AiAction::Suspect)) {
+        suspects(store).or_empty().map_err(unusable)?;
     }
     let mut cache = read_cache(store, limits);
     let (result, partial) = plan_partial(store, rules, &state, classifier, &mut cache, limits, cancel);

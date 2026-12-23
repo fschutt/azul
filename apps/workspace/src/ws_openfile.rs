@@ -281,7 +281,8 @@ pub(crate) fn apply(st: &mut FileUi, model: &mut Workspace, f: &Facts<'_>, answe
                     }
                     let words = match (delivery.missed.is_empty(), delivery.unsure.is_empty()) {
                         (true, true) => Words::new("azworkspace-file-pushed").arg("host", &host).arg("version", file.version),
-                        (false, _) => Words::new("azworkspace-file-missed").arg("servers", delivery.missed.join(", ")),
+                        (false, true) => Words::new("azworkspace-file-missed").arg("servers", delivery.missed.join(", ")),
+                        (false, false) => Words::new("azworkspace-file-missed-and-may-have").arg("servers", delivery.missed.join(", ")).arg("unsure", delivery.unsure.join(", ")),
                         (true, false) => Words::new("azworkspace-file-may-have").arg("servers", delivery.unsure.join(", ")),
                     };
                     cmds.push(Cmd::Log(at, words.clone()));

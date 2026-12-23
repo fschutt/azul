@@ -222,3 +222,13 @@ fn a_slow_answer_does_not_make_the_page_due_at_once() {
     st.answered("a.example", 30, 1_090);
     assert!(!st.is_due("a.example", 1_091) && st.is_due("a.example", 1_150));
 }
+
+#[test]
+fn show_changes_now_reaches_every_server_and_ends_with_a_word() {
+    let (model, first, _) = two_sites();
+    let (stage, mut st) = (stage(&model), SiteUi::default());
+    let cmds = update(&mut st, &model, &stage.facts(), SiteAct::Refresh);
+    let asked = job(&cmds).unwrap();
+    assert!(matches!(asked.call, Call::Refresh) && asked.site.host == first.host);
+    assert_eq!(key(&apply(&mut st, &model, run(asked))).as_deref(), Some("azworkspace-site-refreshed"));
+}

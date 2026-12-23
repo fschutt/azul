@@ -252,17 +252,16 @@ fn camera_microphone_and_speech_ask_once_and_never_stand_in_for_a_refusal() {
     }
 
     let mic = rust_code("dll/src/desktop/extra/audio/aaudio.rs");
-    let open = body(&mic, "pubfnmic_open(rate:u32,channels:u16)->u64{");
+    let open = body(&mic, "pubfnmic_open(rate:u32,channels:u16,_device:&str)->Result<u64,MicClosed>{");
     let ask = open.find("permission::android::ensure(Capability::Microphone").expect("the tile asks for the microphone");
     let stream = open.find("open_stream(rate,channels,AAUDIO_DIRECTION_INPUT)").expect("and only then opens the stream");
     assert!(ask < stream);
-    assert!(!open.contains("return0") && !open.contains("=>0"), "never the handle 0 (the 440 Hz test tone)");
-    assert!(count(open, "NOT_OPENED") >= 2, "a refusal and a failed stream both open nothing");
-    let read = body(&mic, "pubfnmic_read(handle:u64,out:&mutVec<f32>)->u32{");
-    assert!(read.contains("ifhandle<=NOT_OPENED{return0;}"));
+    assert!(open.contains("returnErr(MicClosed::NotAllowed);"), "a refusal is an answer of its own");
+    assert!(open.contains(".map_err(MicClosed::Refused)?"), "and so is a stream that does not open");
+    let read = body(&mic, "pubfnmic_read(handle:u64,out:&mutVec<f32>)->AudioRead{");
     assert!(read.contains("Patience::new()") && read.contains("Action::Retry=>{}") && read.contains("Action::Reopen=>"));
     let close = body(&mic, "pubfnmic_close(handle:u64){");
-    assert!(close.contains("ifhandle>NOT_OPENED{") && close.contains("!m.stream.is_null()"));
+    assert!(close.contains("ifhandle!=0{") && close.contains("!m.stream.is_null()"));
 
     let speech = rust_code("dll/src/desktop/extra/speech/android.rs");
     let listen = body(&speech, "pubfnlisten(language:&str,timeout_ms:u32)->SpeechHeard{");

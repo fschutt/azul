@@ -196,6 +196,8 @@ pub struct RelayConfig {
     /// Whether PHP in the browser may name an approved statement by its text as well (`/_azl/line` only). Such a text is looked up and never
     /// run, but whoever tries can find out whether a text is one of the approved ones.
     pub browser_text: bool,
+    /// Nobody writes to the database but the apps of this network: it is not asked whether somebody else did.
+    pub only_our_writes: bool,
 }
 
 impl Default for RelayConfig {
@@ -229,6 +231,7 @@ impl Default for RelayConfig {
             audit_max_mb: 16,
             browser: BrowserAccess::Read,
             browser_text: false,
+            only_our_writes: false,
         }
     }
 }
@@ -248,6 +251,7 @@ impl RelayConfig {
         }
         out.push_str(&format!("browser = {}\n", toml_string(self.browser.word())));
         out.push_str(&format!("browser_text = {}\n", self.browser_text));
+        out.push_str(&format!("only_our_writes = {}\n", self.only_our_writes));
         if let Some(tok) = &self.token_secret_name {
             out.push_str(&format!("token_secret_name = {}\n", toml_string(tok)));
         }
@@ -314,6 +318,9 @@ impl RelayConfig {
         }
         if let Some(b) = get_bool(&table, "browser_text") {
             cfg.browser_text = b;
+        }
+        if let Some(b) = get_bool(&table, "only_our_writes") {
+            cfg.only_our_writes = b;
         }
         if let Some(s) = get_str(&table, "token_secret_name") {
             if !valid_secret_name(s) {
