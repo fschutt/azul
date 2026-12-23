@@ -1087,6 +1087,7 @@ pub fn perform_fragment_layout_from<T: ParsedFontTrait>(
         items: positioned_items,
         overflow: OverflowInfo {
             line_clamped,
+            blank_lines: BlankLineStarts::of(fragment_constraints),
             ..OverflowInfo::default()
         },
     };

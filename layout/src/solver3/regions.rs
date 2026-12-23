@@ -2049,6 +2049,7 @@ fn shift_layout(layout: &UnifiedLayout, dx: f32, dy: f32) -> UnifiedLayout {
     }
     moved.overflow.unclipped_bounds.x += dx;
     moved.overflow.unclipped_bounds.y += dy;
+    moved.overflow.blank_lines = moved.overflow.blank_lines.moved(dx);
     moved
 }
 
