@@ -95,6 +95,8 @@ pub struct Zone {
     pub name_servers: Vec<String>,
     pub account_id: String,
     pub account_name: String,
+    /// What the token may do in this zone, in Cloudflare's names (`#zone:read`, `#dns_records:edit`). [`crate::cf_access`] reads them.
+    pub permissions: Vec<String>,
 }
 
 /// One DNS record as Cloudflare holds it.
@@ -146,6 +148,46 @@ pub struct Written {
     pub conflicts: Vec<String>,
 }
 
+/// Why a call did not do what it asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Fault {
+    /// The address may not be called: nothing was sent.
+    NotSent,
+    /// Nothing came back: the call may or may not have reached Cloudflare.
+    NoAnswer,
+    /// Too many calls: nothing was done.
+    RateLimited { seconds: u64 },
+    /// An answer that is not the envelope of the API.
+    Unreadable { status: u16 },
+    /// The token is not taken, or it lacks the right.
+    Denied { code: u64 },
+    /// Cloudflare says no, in its own words.
+    Refused { status: u16, code: u64, message: String },
+}
+
+impl Fault {
+    /// Whether a call that writes may have written although this came back.
+    pub(crate) fn may_have_written(&self) -> bool {
+        match self {
+            Fault::NoAnswer => true,
+            Fault::Unreadable { status } | Fault::Refused { status, .. } => *status >= 500 || (200..300).contains(status),
+            Fault::NotSent | Fault::RateLimited { .. } | Fault::Denied { .. } => false,
+        }
+    }
+
+    /// The words for a person.
+    pub(crate) fn words(self) -> Words {
+        match self {
+            Fault::NotSent => Words::new("azworkspace-cf-url-refused"),
+            Fault::NoAnswer => Words::new("azworkspace-cf-unreachable"),
+            Fault::RateLimited { seconds } => Words::new("azworkspace-cf-rate-limited").arg("seconds", seconds),
+            Fault::Unreadable { status } => Words::new("azworkspace-cf-answer-unreadable").arg("status", status),
+            Fault::Denied { code } => Words::new("azworkspace-cf-token-denied").arg("code", code),
+            Fault::Refused { code, message, .. } => Words::new("azworkspace-cf-error").arg("code", code).arg("message", message),
+        }
+    }
+}
+
 /// The client: a transport, a token and the base address.
 pub struct Cloudflare<'a> {
     transport: &'a dyn Transport,
@@ -178,9 +220,19 @@ impl<'a> Cloudflare<'a> {
     /// address is refused) or nothing came back (`azworkspace-cf-unreachable`: the call may or may
     /// not have reached Cloudflare). The registrar needs this to tell "refused" from "not known".
     pub(crate) fn send_raw(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, extra: &[(&str, &str)]) -> Outcome<HttpReply> {
+        self.send(method, path, query, body, extra).map_err(Fault::words)
+    }
+
+    /// One call and its JSON, or why there is none.
+    pub(crate) fn ask(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Result<Value, Fault> {
+        let reply = self.send(method, path, query, body, &[])?;
+        self.judge(&reply)
+    }
+
+    fn send(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, extra: &[(&str, &str)]) -> Result<HttpReply, Fault> {
         let mut url = format!("{}{path}", self.endpoints.cloudflare_api);
         if !self.endpoints.allows(&url) {
-            return Err(Words::new("azworkspace-cf-url-refused"));
+            return Err(Fault::NotSent);
         }
         if !query.is_empty() {
             let pairs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", crate::domain_connect::percent_encode(v))).collect();
@@ -200,7 +252,7 @@ impl<'a> Cloudflare<'a> {
             content_type: if body.is_some() { "application/json".to_string() } else { String::new() },
             limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(30)), answer: ExpectedBody::Json { max: self.limits.web_answer_bytes as u64 } },
         };
-        self.transport.send(&call).map_err(|_| Words::new("azworkspace-cf-unreachable"))
+        self.transport.send(&call).map_err(|_| Fault::NoAnswer)
     }
 
     /// One call with a body that is not JSON (a form: the import of a zone file). Sent and not
@@ -234,23 +286,28 @@ impl<'a> Cloudflare<'a> {
     /// Reads an answer: the `success` flag, the first error, and the status codes that mean a
     /// refused token or a rate limit.
     pub(crate) fn read(&self, reply: &HttpReply) -> Outcome<Value> {
-        let secret = [self.token.expose()];
+        self.judge(reply).map_err(Fault::words)
+    }
+
+    /// [`Cloudflare::read`], with the reason of a refusal as a value.
+    fn judge(&self, reply: &HttpReply) -> Result<Value, Fault> {
         if reply.status == 429 {
-            let wait = reply.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).min(3600);
-            return Err(Words::new("azworkspace-cf-rate-limited").arg("seconds", wait));
+            let seconds = reply.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).min(3600);
+            return Err(Fault::RateLimited { seconds });
         }
-        let value: Value = serde_json::from_slice(&reply.body).map_err(|_| Words::new("azworkspace-cf-answer-unreadable").arg("status", reply.status))?;
+        let value: Value = serde_json::from_slice(&reply.body).map_err(|_| Fault::Unreadable { status: reply.status })?;
         if value.get("success").and_then(Value::as_bool) == Some(true) && (200..300).contains(&reply.status) {
             return Ok(value);
         }
         let first = value.get("errors").and_then(Value::as_array).and_then(|e| e.first());
         let code = first.and_then(|e| e.get("code")).and_then(Value::as_u64).unwrap_or(0);
         let message = first.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("");
-        if matches!(reply.status, 401 | 403) || matches!(code, 1000 | 9103 | 9109 | 10000) {
-            return Err(Words::new("azworkspace-cf-token-denied").arg("code", code));
+        // 6003: a text that has not the form of a token
+        if matches!(reply.status, 401 | 403) || matches!(code, 1000 | 6003 | 9103 | 9109 | 10000) {
+            return Err(Fault::Denied { code });
         }
         let (message, _) = crate::limits::cap_text(&redact_hex_runs(message), 160, "azworkspace-limit-name");
-        Err(Words::new("azworkspace-cf-error").arg("code", code).arg("message", message).redacted(&secret))
+        Err(Fault::Refused { status: reply.status, code, message: self.redact_secret(&message) })
     }
 
     /// Asks Cloudflare whether the token works (`GET /user/tokens/verify`). An account-owned token
@@ -276,13 +333,17 @@ impl<'a> Cloudflare<'a> {
     ///
     /// The token cannot list zones (it needs "Zone: Read"), or Cloudflare cannot be reached.
     pub fn zones(&self, name: Option<&str>) -> Outcome<Vec<Zone>> {
+        self.zones_asked(name).map_err(Fault::words)
+    }
+
+    fn zones_asked(&self, name: Option<&str>) -> Result<Vec<Zone>, Fault> {
         let mut out = Vec::new();
         for page in 1..=MAX_ZONE_PAGES {
             let mut query = vec![("per_page", "50".to_string()), ("page", page.to_string())];
             if let Some(name) = name {
                 query.push(("name", name.to_string()));
             }
-            let value = self.call(Method::Get, "/zones", &query, None)?;
+            let value = self.ask(Method::Get, "/zones", &query, None)?;
             let items = value.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
             let count = items.len();
             out.extend(items.iter().filter_map(zone_of));
@@ -302,11 +363,16 @@ impl<'a> Cloudflare<'a> {
     ///
     /// As [`Cloudflare::zones`]. `Ok(None)` when no zone of this token holds the name.
     pub fn find_zone(&self, domain: &str) -> Outcome<Option<Zone>> {
+        self.zone_holding(domain).map_err(Fault::words)
+    }
+
+    /// [`Cloudflare::find_zone`], with the reason of a refusal as a value.
+    pub(crate) fn zone_holding(&self, domain: &str) -> Result<Option<Zone>, Fault> {
         let name = domain.trim().trim_end_matches('.').to_ascii_lowercase();
         let labels: Vec<&str> = name.split('.').collect();
         for start in 0..labels.len().saturating_sub(1) {
             let candidate = labels[start..].join(".");
-            if let Some(zone) = self.zones(Some(&candidate))?.into_iter().find(|z| z.name == candidate) {
+            if let Some(zone) = self.zones_asked(Some(&candidate))?.into_iter().find(|z| z.name == candidate) {
                 return Ok(Some(zone));
             }
         }
@@ -320,12 +386,16 @@ impl<'a> Cloudflare<'a> {
     /// The token cannot read the zone's records, the zone has too many (`azworkspace-cf-too-many`),
     /// or Cloudflare cannot be reached.
     pub fn records(&self, zone_id: &str) -> Outcome<Vec<CfRecord>> {
+        Ok(self.record_values(zone_id)?.iter().filter_map(record_of).collect())
+    }
+
+    /// The records of [`Cloudflare::records`] as Cloudflare answers them.
+    pub(crate) fn record_values(&self, zone_id: &str) -> Outcome<Vec<Value>> {
         let mut out = Vec::new();
         for page in 1..=MAX_RECORD_PAGES {
             let query = [("per_page", "100".to_string()), ("page", page.to_string())];
             let value = self.call(Method::Get, &format!("/zones/{}/dns_records", safe_id(zone_id)?), &query, None)?;
-            let items = value.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
-            out.extend(items.iter().filter_map(record_of));
+            out.extend(value.get("result").and_then(Value::as_array).cloned().unwrap_or_default());
             let total_pages = value.get("result_info").and_then(|i| i.get("total_pages")).and_then(Value::as_u64).unwrap_or(1);
             if u64::from(page) >= total_pages {
                 return Ok(out);
@@ -466,6 +536,7 @@ pub(crate) fn zone_of(value: &Value) -> Option<Zone> {
             .unwrap_or_default(),
         account_id: value.get("account").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or_default().to_string(),
         account_name: value.get("account").and_then(|a| a.get("name")).and_then(Value::as_str).unwrap_or_default().to_string(),
+        permissions: value.get("permissions").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
     })
 }
 

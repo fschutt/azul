@@ -108,6 +108,8 @@ pub mod accounts_here;
 pub mod account_passkey;
 pub mod admin_model;
 pub mod advanced;
+pub mod cf_access;
+pub mod cf_records;
 pub mod checks;
 pub mod cloudflare;
 pub mod cloudflare_edge;
