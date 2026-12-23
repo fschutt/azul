@@ -28,7 +28,7 @@ use azworkspace_core::{
 use azul_storage::{keyring::KeyringStore, transport::Transport};
 
 use crate::{
-    ws::{DomainView, Field, Ws},
+    ws::{DomainView, Field, Sheet, Ws},
     ws_actions::{current_domain, Act},
     ws_connect::pasted_fields,
     ws_move_dns::KeyDraft,
@@ -131,10 +131,29 @@ pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
         return;
     }
     ws.drafts.cf_token = PastedKey::None;
-    ws.zone_ui.forget();
+    leave_zone(ws);
     if let Some(name) = before {
         check_again(ws, &name);
     }
+}
+
+/// "Advanced" of a domain is closed: its token and its records are forgotten, and its sheet goes.
+pub(crate) fn leave_zone(ws: &mut Ws) {
+    ws.zone_ui.forget();
+    if matches!(ws.sheet, Sheet::Zone(_)) {
+        ws.sheet = Sheet::None;
+    }
+}
+
+/// Keeps what is typed for `owner`. Another key than the one that was checked is checked before anything is written with it, and so is the
+/// saved one that is taken when the field is empty.
+pub(crate) fn type_key(ws: &mut Ws, owner: &KeyFor, text: &str) {
+    if ws.drafts.cf_token.text_for(owner) != text {
+        if let Some(view) = ws.domains.iter_mut().find(|view| view.name == owner.domain) {
+            view.cf = Cf::Idle;
+        }
+    }
+    ws.drafts.cf_token = PastedKey::typed(owner, text);
 }
 
 /// Another company keeps the names of `domain` now: nothing the old one said is on the card, neither its lines in the way nor the button that
@@ -146,6 +165,12 @@ pub(crate) fn company_changed(ws: &mut Ws, domain: &str) {
         PastedKey::For(..) | PastedKey::None => {}
     }
     ws.domain_view(domain).cf = Cf::Idle;
+    if ws.zone_ui.open.as_deref() == Some(domain) {
+        match company_of(ws, domain) {
+            Some(Company::Other(_)) => leave_zone(ws),
+            Some(Company::Cloudflare) | None => {}
+        }
+    }
 }
 
 /// Puts the answer of `company` on the card, unless another one keeps the names by now.
@@ -172,8 +197,23 @@ pub(crate) fn name_company(ws: &mut Ws, company: Company) {
     }
 }
 
+/// Whether the key that "Add DNS records" would take now was checked.
+pub(crate) fn may_write(ws: &Ws, domain: &str) -> bool {
+    match ws.domain_view_of(domain).map(|view| &view.cf) {
+        Some(Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_)) => true,
+        Some(Cf::Idle | Cf::Problem(_)) | None => false,
+    }
+}
+
+/// Puts the end of a check on the card, unless another key stands in the field by now.
+pub(crate) fn check_ended(ws: &mut Ws, domain: &str, company: Company, key: &KeyFrom, cf: Cf) {
+    if token(ws, domain).is_ok_and(|(_, now)| now == *key) {
+        said(ws, domain, company, cf);
+    }
+}
+
 /// Where the key for a call comes from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum KeyFrom {
     /// The field.
     Typed(Secret),

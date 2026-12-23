@@ -5,7 +5,8 @@
 //! - A record that a person adds carries no comment of Azlin, so no other part of the app takes it for one of its own.
 //! - A change sends the name and the value of the person and the TTL and the proxy switch the record has. Everything else of the
 //!   record is not sent.
-//! - When no answer comes to a call that writes, the end is `Unsure`: the list has to be read again.
+//! - A second address at a name sends every other visitor there: it is written only when the person has seen the first one.
+//! - When no clear answer comes to a call that writes, the end is `Unsure`: the list has to be read again.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -54,6 +55,14 @@ impl RecordKind {
     #[must_use]
     pub fn of(label: &str) -> Option<RecordKind> {
         RecordKind::ALL.into_iter().find(|kind| kind.label() == label)
+    }
+
+    /// Whether the value is the address of a server.
+    fn is_address(self) -> bool {
+        match self {
+            RecordKind::A | RecordKind::Aaaa => true,
+            RecordKind::Cname | RecordKind::Txt | RecordKind::Mx => false,
+        }
     }
 
     /// Whether an answer of this kind is an address, which Cloudflare can hide behind its proxy.
@@ -166,6 +175,18 @@ fn labels_ok(name: &str) -> bool {
     !name.is_empty() && name.len() <= 253 && name.split('.').all(|l| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') && !l.starts_with('-') && !l.ends_with('-'))
 }
 
+/// `name` is the zone or a name in it.
+fn inside(name: &str, zone: &str) -> bool {
+    name == zone || name.strip_suffix(zone).is_some_and(|front| front.ends_with('.'))
+}
+
+/// Whether [`full_name`] puts the zone behind what was typed: not behind `@`, and not behind a whole name.
+#[must_use]
+pub fn zone_is_added(typed: &str, zone: &str) -> bool {
+    let typed = typed.trim().to_ascii_lowercase();
+    typed != "@" && !typed.ends_with('.') && !inside(&typed, zone)
+}
+
 /// The whole name of what was typed: `wp` in the zone `example.org` is `wp.example.org`, `@` is the zone.
 ///
 /// # Errors
@@ -176,12 +197,11 @@ pub fn full_name(typed: &str, zone: &str) -> Result<String, DraftFault> {
     if typed.is_empty() {
         return Err(DraftFault::NameEmpty);
     }
-    let inside = |name: &str| name == zone || name.strip_suffix(zone).is_some_and(|front| front.ends_with('.'));
     let name = match typed.strip_suffix('.') {
         _ if typed == "@" => zone.to_string(),
-        Some(whole) if inside(whole) => whole.to_string(),
+        Some(whole) if inside(whole, zone) => whole.to_string(),
         Some(_) => return Err(DraftFault::NameOutside),
-        None if inside(&typed) => typed,
+        None if inside(&typed, zone) => typed,
         None => format!("{typed}.{zone}"),
     };
     let checked = name.strip_prefix("*.").unwrap_or(&name);
@@ -204,12 +224,36 @@ fn host_value(typed: &str) -> Result<String, DraftFault> {
 }
 
 impl RecordDraft {
-    /// The fields as a record of `zone`.
+    /// The fields as a new record of `zone`.
     ///
     /// # Errors
     ///
     /// The first field that is wrong.
     pub fn read(&self, zone: &str) -> Result<NewRecord, DraftFault> {
+        self.read_with(zone, |typed| txt_text(typed))
+    }
+
+    /// The fields as what the record `shown` is changed to. A text that was not touched stays as it is, with the space and the
+    /// quotes that belong to it.
+    ///
+    /// # Errors
+    ///
+    /// The first field that is wrong.
+    pub fn read_change(&self, zone: &str, shown: &ZoneRecord) -> Result<NewRecord, DraftFault> {
+        let before = shown.value();
+        self.read_with(zone, |typed| {
+            if typed == before {
+                before.clone()
+            } else if before.starts_with('"') {
+                typed.trim().to_string()
+            } else {
+                txt_text(typed)
+            }
+        })
+    }
+
+    /// `text_of`: the value of a TXT record that the field stands for.
+    fn read_with(&self, zone: &str, text_of: impl Fn(&str) -> String) -> Result<NewRecord, DraftFault> {
         let name = full_name(&self.name, zone)?;
         let typed = self.value.trim();
         if typed.is_empty() {
@@ -220,7 +264,7 @@ impl RecordDraft {
             RecordKind::Aaaa => typed.parse::<Ipv6Addr>().map_err(|_| DraftFault::NotIpv6)?.to_string(),
             RecordKind::Cname | RecordKind::Mx => host_value(typed)?,
             RecordKind::Txt => {
-                let text = txt_text(typed);
+                let text = text_of(&self.value);
                 if text.is_empty() {
                     return Err(DraftFault::ValueEmpty);
                 }
@@ -317,6 +361,15 @@ impl NewRecord {
             .cloned()
             .collect()
     }
+
+    /// The other addresses of the same kind at this name, when one of them is not in `agreed`.
+    fn beside<'l>(&self, list: impl Iterator<Item = &'l ZoneRecord>, agreed: &[ZoneRecord]) -> Vec<ZoneRecord> {
+        if !self.kind.is_address() {
+            return Vec::new();
+        }
+        let there: Vec<ZoneRecord> = list.filter(|r| r.record.name == self.name && RecordKind::of(&r.record.kind) == Some(self.kind)).cloned().collect();
+        if there.iter().all(|r| agreed.contains(r)) { Vec::new() } else { there }
+    }
 }
 
 /// How "Add" ended.
@@ -328,7 +381,11 @@ pub enum AddEnd {
     AlreadyThere(ZoneRecord),
     /// These records do not allow it at this name: nothing was sent.
     Blocked(Vec<ZoneRecord>),
-    /// No answer came: it may have been added.
+    /// These addresses stand at this name already, and the person has not agreed to a second one beside them: nothing was sent.
+    Beside(Vec<ZoneRecord>),
+    /// The token may not add records: nothing was added.
+    MayNot,
+    /// No clear answer came: it may have been added.
     Unsure,
 }
 
@@ -345,9 +402,13 @@ pub enum ChangeEnd {
     ChangedElsewhere(ZoneRecord),
     /// These records do not allow it at this name: nothing was sent.
     Blocked(Vec<ZoneRecord>),
+    /// These addresses stand at the new name already, and the person has not agreed to a second one beside them: nothing was sent.
+    Beside(Vec<ZoneRecord>),
     /// The record belongs to a service of Cloudflare: nothing was sent.
     OfCloudflare,
-    /// No answer came: it may have been changed.
+    /// The token may not change records: nothing was changed.
+    MayNot,
+    /// No clear answer came: it may have been changed.
     Unsure,
 }
 
@@ -359,6 +420,9 @@ pub enum DeleteEnd {
     Gone,
     ChangedElsewhere(ZoneRecord),
     OfCloudflare,
+    /// The token may not delete records: it is still there.
+    MayNot,
+    /// No clear answer came: it may be deleted.
     Unsure,
 }
 
@@ -376,12 +440,13 @@ pub fn list(cf: &Cloudflare<'_>, zone_id: &str) -> Outcome<Vec<ZoneRecord>> {
     Ok(records)
 }
 
-/// Adds one record, with the automatic TTL and without the proxy.
+/// Adds one record, with the automatic TTL and without the proxy. `agreed`: the addresses at its name that the person has seen and
+/// wants to keep beside it.
 ///
 /// # Errors
 ///
 /// Cloudflare refuses it in its own words, or cannot be reached before anything was sent.
-pub fn add(cf: &Cloudflare<'_>, zone_id: &str, wanted: &NewRecord) -> Outcome<AddEnd> {
+pub fn add(cf: &Cloudflare<'_>, zone_id: &str, wanted: &NewRecord, agreed: &[ZoneRecord]) -> Outcome<AddEnd> {
     let there = list(cf, zone_id)?;
     if let Some(same) = there.iter().find(|r| wanted.is(r)) {
         return Ok(AddEnd::AlreadyThere(same.clone()));
@@ -390,8 +455,13 @@ pub fn add(cf: &Cloudflare<'_>, zone_id: &str, wanted: &NewRecord) -> Outcome<Ad
     if !blocked.is_empty() {
         return Ok(AddEnd::Blocked(blocked));
     }
+    let beside = wanted.beside(there.iter(), agreed);
+    if !beside.is_empty() {
+        return Ok(AddEnd::Beside(beside));
+    }
     match cf.ask(Method::Post, &format!("/zones/{}/dns_records", safe_id(zone_id)?), &[], Some(&wanted.body(1, false))) {
         Ok(value) => Ok(value.get("result").and_then(ZoneRecord::of).map_or(AddEnd::Unsure, AddEnd::Added)),
+        Err(Fault::Denied { .. }) => Ok(AddEnd::MayNot),
         Err(why) if why.may_have_written() => Ok(AddEnd::Unsure),
         Err(why) => Err(why.words()),
     }
@@ -432,20 +502,25 @@ fn is_gone(why: &Fault) -> bool {
     }
 }
 
-/// Changes the record `shown` to `wanted`. Its TTL and its proxy switch stay.
+/// Changes the record `shown` to `wanted`. Its TTL and its proxy switch stay. `agreed`: as in [`add`], for a record that gets another name.
 ///
 /// # Errors
 ///
 /// As [`add`].
-pub fn change(cf: &Cloudflare<'_>, zone_id: &str, shown: &ZoneRecord, wanted: &NewRecord) -> Outcome<ChangeEnd> {
+pub fn change(cf: &Cloudflare<'_>, zone_id: &str, shown: &ZoneRecord, wanted: &NewRecord, agreed: &[ZoneRecord]) -> Outcome<ChangeEnd> {
     if wanted.is(shown) {
         return Ok(ChangeEnd::Same);
     }
     if wanted.name != shown.record.name {
         let there = list(cf, zone_id)?;
-        let blocked = wanted.blocked_by(there.iter().filter(|r| r.record.id != shown.record.id));
+        let others = || there.iter().filter(|r| r.record.id != shown.record.id);
+        let blocked = wanted.blocked_by(others());
         if !blocked.is_empty() {
             return Ok(ChangeEnd::Blocked(blocked));
+        }
+        let beside = wanted.beside(others(), agreed);
+        if !beside.is_empty() {
+            return Ok(ChangeEnd::Beside(beside));
         }
     }
     match look_again(cf, zone_id, shown)? {
@@ -454,9 +529,15 @@ pub fn change(cf: &Cloudflare<'_>, zone_id: &str, shown: &ZoneRecord, wanted: &N
         Now::Other(now) => return Ok(ChangeEnd::ChangedElsewhere(now)),
         Now::OfCloudflare => return Ok(ChangeEnd::OfCloudflare),
     }
-    match cf.ask(Method::Patch, &record_path(zone_id, shown)?, &[], Some(&wanted.body(shown.record.ttl, shown.record.proxied))) {
+    let mut body = wanted.body(shown.record.ttl, shown.record.proxied);
+    // a text that was not touched goes back in the letters it came in
+    if wanted.kind == RecordKind::Txt && wanted.value == shown.value() {
+        body["content"] = json!(shown.record.content);
+    }
+    match cf.ask(Method::Patch, &record_path(zone_id, shown)?, &[], Some(&body)) {
         Ok(value) => Ok(value.get("result").and_then(ZoneRecord::of).map_or(ChangeEnd::Unsure, ChangeEnd::Changed)),
         Err(why) if is_gone(&why) => Ok(ChangeEnd::Gone),
+        Err(Fault::Denied { .. }) => Ok(ChangeEnd::MayNot),
         Err(why) if why.may_have_written() => Ok(ChangeEnd::Unsure),
         Err(why) => Err(why.words()),
     }
@@ -474,9 +555,10 @@ pub fn delete(cf: &Cloudflare<'_>, zone_id: &str, shown: &ZoneRecord) -> Outcome
         Now::Other(now) => return Ok(DeleteEnd::ChangedElsewhere(now)),
         Now::OfCloudflare => return Ok(DeleteEnd::OfCloudflare),
     }
-    match cf.ask(Method::Delete, &record_path(zone_id, shown)?, &[], None) {
-        Ok(_) => Ok(DeleteEnd::Deleted),
+    match cf.ask_delete(&record_path(zone_id, shown)?, &shown.record.id) {
+        Ok(()) => Ok(DeleteEnd::Deleted),
         Err(why) if is_gone(&why) => Ok(DeleteEnd::Gone),
+        Err(Fault::Denied { .. }) => Ok(DeleteEnd::MayNot),
         Err(why) if why.may_have_written() => Ok(DeleteEnd::Unsure),
         Err(why) => Err(why.words()),
     }

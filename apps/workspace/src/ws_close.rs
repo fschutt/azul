@@ -152,7 +152,7 @@ pub(crate) fn due(m: &mut Manager) -> bool {
         Held::Unsaved(_) => true,
         Held::Nothing => false,
     };
-    let to_read = unsaved || crate::ws_sheet::is_open(&m.ws) || m.ws.notice.as_ref().is_some_and(|words| !went_well(&words.key)) || m.wizard.progress.failed > 0 || m.apps_failed;
+    let to_read = unsaved || crate::ws_sheet::is_open(&m.ws) || m.ws.zone_ui.to_read() || m.ws.notice.as_ref().is_some_and(|words| !went_well(&words.key)) || m.wizard.progress.failed > 0 || m.apps_failed;
     if to_read {
         m.closing.after = false;
     }

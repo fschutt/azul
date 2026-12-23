@@ -13,11 +13,14 @@
 
 use std::{fmt, net::IpAddr, sync::Arc};
 
-use azul_storage::{keyring::KeyringStore, transport::Transport};
+use azul_storage::{
+    keyring::{KeyringError, KeyringStore},
+    transport::Transport,
+};
 use azworkspace_core::{
     admin_model::Workspace,
     cf_access::{check_token, token_of, Right, TokenCheck, TokenText, ZoneSeen},
-    cf_records::{self, AddEnd, ChangeEnd, DeleteEnd, NewRecord, RecordDraft, RecordKind, ZoneRecord},
+    cf_records::{self, AddEnd, ChangeEnd, DeleteEnd, DraftFault, NewRecord, RecordDraft, RecordKind, ZoneRecord},
     cloudflare::{Cloudflare, Endpoints, Zone},
     connect::zone_token_entry,
     limits::Limits,
@@ -95,10 +98,25 @@ pub(crate) enum Records {
 pub(crate) enum Doing {
     #[default]
     Nothing,
-    Keychain,
+    /// The saved token is read from the keychain.
+    Opening,
+    /// The keychain is written.
+    Keeping,
     Checking,
     Reading,
+    /// A record is written at Cloudflare.
     Writing,
+}
+
+/// How the last button ended, for the part to show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Said {
+    #[default]
+    Nothing,
+    /// It was done.
+    Done(Words),
+    /// It was not done, or nobody knows: a person has to read it.
+    NotDone(Words),
 }
 
 /// What the screen holds.
@@ -112,9 +130,8 @@ pub(crate) struct ZoneUi {
     pub(crate) checked: Checked,
     pub(crate) records: Records,
     pub(crate) doing: Doing,
-    /// How the last button ended, for the part to show.
-    pub(crate) said: Option<Words>,
-    /// Addresses of the same kind that stand at the name of the new record already: "Add" asks once more.
+    pub(crate) said: Said,
+    /// Addresses of the same kind that stand at the name of the record in the sheet already: its button asks once more.
     pub(crate) beside: Vec<ZoneRecord>,
     pub(crate) token: Zeroizing<String>,
     pub(crate) draft: RecordDraft,
@@ -190,6 +207,22 @@ impl ZoneUi {
         }
     }
 
+    /// Whether the keychain or a record is being written: the part stays open until its end is told.
+    pub(crate) fn holds(&self) -> bool {
+        match self.doing {
+            Doing::Keeping | Doing::Writing => true,
+            Doing::Nothing | Doing::Opening | Doing::Checking | Doing::Reading => false,
+        }
+    }
+
+    /// Whether something stands here that a person has to read before the window goes.
+    pub(crate) fn to_read(&self) -> bool {
+        match self.said {
+            Said::NotDone(_) => true,
+            Said::Nothing | Said::Done(_) => false,
+        }
+    }
+
     /// Whether the saved token may change records, as far as it is known.
     pub(crate) fn may_change(&self) -> bool {
         match &self.checked {
@@ -199,6 +232,7 @@ impl ZoneUi {
     }
 
     /// The records of the zone at `name`.
+    #[cfg(test)]
     pub(crate) fn at_name(&self, name: &str) -> Vec<&ZoneRecord> {
         match &self.records {
             Records::Shown(list) => list.iter().filter(|r| r.record.name == name).collect(),
@@ -244,11 +278,13 @@ pub(crate) enum Work {
     Load { domain: String },
     CheckTyped { domain: String, token: Secret },
     CheckSaved { domain: String, token: Secret },
-    Keep { zone: String, token: Secret },
+    /// Saves the token of `zone`. The one it replaces stood under `before`: it goes when that is a longer name.
+    Keep { zone: String, token: Secret, before: Option<String> },
     Remove { zone: String },
     List { zone: String, token: Secret },
-    Add { zone: String, token: Secret, wanted: NewRecord },
-    Change { zone: String, token: Secret, shown: ZoneRecord, wanted: NewRecord },
+    /// `agreed`: the addresses at its name that the person has seen.
+    Add { zone: String, token: Secret, wanted: NewRecord, agreed: Vec<ZoneRecord> },
+    Change { zone: String, token: Secret, shown: ZoneRecord, wanted: NewRecord, agreed: Vec<ZoneRecord> },
     Delete { zone: String, token: Secret, shown: ZoneRecord },
 }
 
@@ -299,10 +335,13 @@ impl Answer {
             Answer::Kept(Err(words)) | Answer::Removed(Err(words)) | Answer::Added(_, Err(words)) | Answer::Changed(Err(words)) | Answer::Deleted(_, Err(words)) => Some(words),
             Answer::Added(wanted, Ok(AddEnd::Unsure)) => Some(Words::new("azworkspace-zone-unsure").arg("record", new_line(&wanted))),
             Answer::Added(_, Ok(AddEnd::Blocked(records))) | Answer::Changed(Ok(ChangeEnd::Blocked(records))) => Some(blocked(&records)),
+            Answer::Added(_, Ok(AddEnd::Beside(records))) | Answer::Changed(Ok(ChangeEnd::Beside(records))) => Some(beside_left(&records)),
+            Answer::Added(_, Ok(AddEnd::MayNot)) | Answer::Changed(Ok(ChangeEnd::MayNot)) | Answer::Deleted(_, Ok(DeleteEnd::MayNot)) => Some(may_not()),
             Answer::Changed(Ok(ChangeEnd::Gone)) => Some(Words::new("azworkspace-zone-gone")),
             Answer::Changed(Ok(ChangeEnd::ChangedElsewhere(now))) | Answer::Deleted(_, Ok(DeleteEnd::ChangedElsewhere(now))) => Some(Words::new("azworkspace-zone-elsewhere").arg("record", line_of(&now))),
             Answer::Changed(Ok(ChangeEnd::OfCloudflare)) | Answer::Deleted(_, Ok(DeleteEnd::OfCloudflare)) => Some(Words::new("azworkspace-zone-of-cloudflare")),
-            Answer::Changed(Ok(ChangeEnd::Unsure)) | Answer::Deleted(_, Ok(DeleteEnd::Unsure)) => Some(Words::new("azworkspace-zone-unsure-change")),
+            Answer::Changed(Ok(ChangeEnd::Unsure)) => Some(Words::new("azworkspace-zone-unsure-change")),
+            Answer::Deleted(shown, Ok(DeleteEnd::Unsure)) => Some(unsure_delete(&shown)),
             Answer::Kept(Ok(_))
             | Answer::Removed(Ok(()))
             | Answer::Added(_, Ok(AddEnd::Added(_) | AddEnd::AlreadyThere(_)))
@@ -329,8 +368,16 @@ fn zones_over(domain: &str) -> Vec<String> {
     (0..labels.len().saturating_sub(1)).map(|start| labels[start..].join(".").to_ascii_lowercase()).collect()
 }
 
-fn no_keychain(why: &impl fmt::Display) -> Words {
-    Words::new("azworkspace-zone-keychain").arg("why", why)
+/// Why the keychain did not do what was asked, for a person.
+pub(crate) fn no_keychain(why: KeyringError) -> Words {
+    match why {
+        KeyringError::Closed | KeyringError::Denied => Words::new("azworkspace-zone-keychain-denied"),
+        KeyringError::WrongPassword => Words::new("azworkspace-login-wrong-password"),
+        KeyringError::LockedOut => Words::new("azworkspace-login-locked-out"),
+        KeyringError::Unavailable => Words::new("azworkspace-zone-keychain-missing"),
+        KeyringError::NotAsked | KeyringError::Deferred => Words::new("azworkspace-zone-keychain-not-asked"),
+        KeyringError::Failed(said) => Words::new("azworkspace-zone-keychain").arg("why", said),
+    }
 }
 
 /// The saved token for the zone of `domain`. A saved text that cannot be a token counts as none.
@@ -340,12 +387,23 @@ fn no_keychain(why: &impl fmt::Display) -> Words {
 /// The keychain does not answer.
 pub(crate) fn load(keyring: &dyn KeyringStore, domain: &str) -> Result<LoadEnd, Words> {
     for zone in zones_over(domain) {
-        let text = keyring.get(&zone_token_entry(&zone)).map_err(|why| no_keychain(&why))?.map(Zeroizing::new);
+        let text = keyring.get(&zone_token_entry(&zone)).map_err(no_keychain)?.map(Zeroizing::new);
         if let Some(Ok(token)) = text.as_ref().map(|text| token_of(text)) {
             return Ok(LoadEnd::Found(Kept { token: Secret::new(token), zone }));
         }
     }
     Ok(LoadEnd::Nothing)
+}
+
+/// Saves `token` for `zone`. A token saved under a longer name would be found before it ([`load`]), so the replaced one goes then. One of a
+/// shorter name stays: it is the token of another domain. When the old one cannot be deleted the end is an error and it is still the one in
+/// use: "Save" can be pressed again.
+fn keep(keyring: &dyn KeyringStore, zone: String, token: Secret, before: Option<String>) -> Result<Kept, Words> {
+    keyring.set(&zone_token_entry(&zone), token.expose()).map_err(no_keychain)?;
+    if let Some(old) = before.filter(|old| old.len() > zone.len()) {
+        keyring.delete(&zone_token_entry(&old)).map_err(no_keychain)?;
+    }
+    Ok(Kept { zone, token })
 }
 
 /// Runs `job`. Blocking: a worker calls it.
@@ -356,14 +414,14 @@ pub(crate) fn run(job: Job) -> Answer {
         Work::Load { domain } => Answer::Loaded(load(world.keyring.as_ref(), &domain)),
         Work::CheckTyped { domain, token } => Answer::CheckedTyped(check_token(&cf(&token), &domain), token),
         Work::CheckSaved { domain, token } => Answer::CheckedSaved(check_token(&cf(&token), &domain)),
-        Work::Keep { zone, token } => Answer::Kept(world.keyring.set(&zone_token_entry(&zone), token.expose()).map_err(|why| no_keychain(&why)).map(|()| Kept { zone, token })),
-        Work::Remove { zone } => Answer::Removed(world.keyring.delete(&zone_token_entry(&zone)).map_err(|why| no_keychain(&why))),
+        Work::Keep { zone, token, before } => Answer::Kept(keep(world.keyring.as_ref(), zone, token, before)),
+        Work::Remove { zone } => Answer::Removed(world.keyring.delete(&zone_token_entry(&zone)).map_err(no_keychain)),
         Work::List { zone, token } => Answer::Listed(cf_records::list(&cf(&token), &zone)),
-        Work::Add { zone, token, wanted } => {
-            let end = cf_records::add(&cf(&token), &zone, &wanted);
+        Work::Add { zone, token, wanted, agreed } => {
+            let end = cf_records::add(&cf(&token), &zone, &wanted, &agreed);
             Answer::Added(wanted, end)
         }
-        Work::Change { zone, token, shown, wanted } => Answer::Changed(cf_records::change(&cf(&token), &zone, &shown, &wanted)),
+        Work::Change { zone, token, shown, wanted, agreed } => Answer::Changed(cf_records::change(&cf(&token), &zone, &shown, &wanted, &agreed)),
         Work::Delete { zone, token, shown } => {
             let end = cf_records::delete(&cf(&token), &zone, &shown);
             Answer::Deleted(shown, end)
@@ -427,10 +485,12 @@ pub(crate) fn servers_for(model: &Workspace, kind: RecordKind) -> Vec<(String, I
 
 fn job(st: &mut ZoneUi, work: Work, cmds: &mut Vec<Cmd>) {
     let (doing, busy) = match &work {
-        Work::Load { .. } | Work::Keep { .. } | Work::Remove { .. } => (Doing::Keychain, "azworkspace-busy-zone-key"),
+        Work::Load { .. } => (Doing::Opening, "azworkspace-busy-zone-key"),
+        Work::Keep { .. } | Work::Remove { .. } => (Doing::Keeping, "azworkspace-busy-zone-key"),
         Work::CheckTyped { .. } | Work::CheckSaved { .. } => (Doing::Checking, "azworkspace-busy-zone-check"),
         Work::List { .. } => (Doing::Reading, "azworkspace-busy-zone-list"),
-        Work::Add { .. } | Work::Change { .. } | Work::Delete { .. } => (Doing::Writing, "azworkspace-busy-zone-write"),
+        Work::Add { .. } | Work::Change { .. } => (Doing::Writing, "azworkspace-busy-zone-write"),
+        Work::Delete { .. } => (Doing::Writing, "azworkspace-busy-zone-delete"),
     };
     st.doing = doing;
     cmds.push(Cmd::Out(Out::Job { busy, work }));
@@ -456,7 +516,6 @@ fn open(st: &mut ZoneUi, domain: String, cmds: &mut Vec<Cmd>) {
 /// "Check token": the typed one when the field is on show, else the saved one.
 fn check(st: &mut ZoneUi, cmds: &mut Vec<Cmd>) {
     let Some(domain) = st.open.clone() else { return };
-    st.said = None;
     let work = match &st.saved {
         Saved::NotRead => Work::Load { domain },
         Saved::There(kept) => Work::CheckSaved { domain, token: kept.token.clone() },
@@ -476,9 +535,9 @@ fn check(st: &mut ZoneUi, cmds: &mut Vec<Cmd>) {
     job(st, work, cmds);
 }
 
-/// The new record of the sheet, or the words of its first wrong field.
-fn read_draft(st: &ZoneUi, zone: &str, cmds: &mut Vec<Cmd>) -> Option<NewRecord> {
-    match st.draft.read(zone) {
+/// The record of the sheet, or the words of its first wrong field.
+fn good(read: Result<NewRecord, DraftFault>, cmds: &mut Vec<Cmd>) -> Option<NewRecord> {
+    match read {
         Ok(wanted) => Some(wanted),
         Err(fault) => {
             say_in_sheet(fault.words(), cmds);
@@ -489,27 +548,22 @@ fn read_draft(st: &ZoneUi, zone: &str, cmds: &mut Vec<Cmd>) -> Option<NewRecord>
 
 fn add(st: &mut ZoneUi, cmds: &mut Vec<Cmd>) {
     let Some((zone, token)) = st.at().map(|(zone, token)| (zone.clone(), token.clone())) else { return };
-    let Some(wanted) = read_draft(st, &zone.name, cmds) else { return };
-    // a second address at a name sends every other visitor there: the person has to want that
-    if st.beside.is_empty() {
-        let beside: Vec<ZoneRecord> = match wanted.kind {
-            RecordKind::A | RecordKind::Aaaa => st.at_name(&wanted.name).into_iter().filter(|there| there.record.kind == wanted.kind.label() && !wanted.is(there)).cloned().collect(),
-            RecordKind::Cname | RecordKind::Txt | RecordKind::Mx => Vec::new(),
-        };
-        if !beside.is_empty() {
-            st.beside = beside;
-            return;
-        }
-    }
+    let Some(wanted) = good(st.draft.read(&zone.name), cmds) else { return };
+    let agreed = st.beside.clone();
     cmds.push(Cmd::Unfocus);
-    job(st, Work::Add { zone: zone.id, token, wanted }, cmds);
+    cmds.push(Cmd::Notice(None));
+    job(st, Work::Add { zone: zone.id, token, wanted, agreed }, cmds);
 }
 
-/// What the buttons do. While a job runs only "Advanced" and the ways out of a sheet do something.
+/// What the buttons do. While a job runs only "Advanced" and the ways out of a sheet do something, and while the keychain or a record is
+/// written "Advanced" waits too.
 pub(crate) fn update(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, act: ZoneAct) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     let act = match act {
         ZoneAct::Toggle(domain) => {
+            if st.holds() {
+                return cmds;
+            }
             if st.open.as_deref() == Some(domain.as_str()) {
                 st.forget();
             } else {
@@ -524,12 +578,20 @@ pub(crate) fn update(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, act: ZoneAct) -
     }
     match act {
         ZoneAct::Toggle(_) => {}
-        ZoneAct::Check | ZoneAct::Enter(ZoneField::Token) => check(st, &mut cmds),
+        ZoneAct::Check | ZoneAct::Enter(ZoneField::Token) => {
+            st.said = Said::Nothing;
+            check(st, &mut cmds);
+        }
         ZoneAct::Save => {
             if let Checked::Typed(found, token) = &st.checked {
                 if let Some(zone) = found.usable_zone().map(|zone| zone.name.clone()) {
                     let token = token.clone();
-                    job(st, Work::Keep { zone, token }, &mut cmds);
+                    let before = match &st.saved {
+                        Saved::There(kept) | Saved::Replacing(kept) => Some(kept.zone.clone()),
+                        Saved::NotRead | Saved::Missing | Saved::Unreadable(_) => None,
+                    };
+                    st.said = Said::Nothing;
+                    job(st, Work::Keep { zone, token, before }, &mut cmds);
                 }
             }
         }
@@ -537,7 +599,7 @@ pub(crate) fn update(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, act: ZoneAct) -
             if let Saved::There(kept) = &st.saved {
                 st.saved = Saved::Replacing(kept.clone());
                 st.checked = Checked::NotYet;
-                st.said = None;
+                st.said = Said::Nothing;
             }
         }
         ZoneAct::KeepSaved => {
@@ -545,6 +607,7 @@ pub(crate) fn update(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, act: ZoneAct) -
                 st.saved = Saved::There(kept.clone());
                 st.token = Zeroizing::new(String::new());
                 st.checked = Checked::NotYet;
+                st.said = Said::Nothing;
                 check(st, &mut cmds);
             }
         }
@@ -555,14 +618,14 @@ pub(crate) fn update(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, act: ZoneAct) -
             }
         }
         ZoneAct::Look => {
-            st.said = None;
+            st.said = Said::Nothing;
             read_list(st, &mut cmds);
         }
         ZoneAct::Sheet(next) => {
             if st.at().is_none() {
                 return cmds;
             }
-            st.said = None;
+            st.said = Said::Nothing;
             st.beside.clear();
             match &next {
                 ZoneSheet::Add => st.draft = RecordDraft::default(),
@@ -588,9 +651,11 @@ pub(crate) fn update(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, act: ZoneAct) -
         ZoneAct::Change => {
             let Some(ZoneSheet::Edit(shown)) = sheet else { return cmds };
             let Some((zone, token)) = st.at().map(|(zone, token)| (zone.clone(), token.clone())) else { return cmds };
-            let Some(wanted) = read_draft(st, &zone.name, &mut cmds) else { return cmds };
+            let Some(wanted) = good(st.draft.read_change(&zone.name, shown), &mut cmds) else { return cmds };
+            let agreed = st.beside.clone();
             cmds.push(Cmd::Unfocus);
-            job(st, Work::Change { zone: zone.id, token, shown: (**shown).clone(), wanted }, &mut cmds);
+            cmds.push(Cmd::Notice(None));
+            job(st, Work::Change { zone: zone.id, token, shown: (**shown).clone(), wanted, agreed }, &mut cmds);
         }
         ZoneAct::Delete => {
             let Some(ZoneSheet::Delete(shown)) = sheet else { return cmds };
@@ -608,9 +673,16 @@ pub(crate) fn update(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, act: ZoneAct) -
     cmds
 }
 
+/// Cloudflare did a change, or refused one for the token: the row of that right says it from now on.
+fn right_is(st: &mut ZoneUi, right: Right) {
+    if let Checked::OfSaved(TokenCheck::Active { zone: ZoneSeen::Found { change, .. }, .. }) = &mut st.checked {
+        *change = right;
+    }
+}
+
 /// The records are read again after a write: the list is what Cloudflare has, not what was asked for.
-fn after_write(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, said: Words, cmds: &mut Vec<Cmd>) {
-    st.said = Some(said);
+fn after_write(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, said: Said, cmds: &mut Vec<Cmd>) {
+    st.said = said;
     st.beside.clear();
     if sheet.is_some() {
         cmds.push(Cmd::Close);
@@ -623,8 +695,29 @@ fn not_written(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, words: Words, cmds: &
     if sheet.is_some() {
         say_in_sheet(words, cmds);
     } else {
-        st.said = Some(words);
+        st.said = Said::NotDone(words);
     }
+}
+
+/// These addresses stand at the name: the sheet asks. A sheet that was closed meanwhile was the answer, and the part says that nothing was done.
+fn ask_beside(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, records: Vec<ZoneRecord>) {
+    if sheet.is_some() {
+        st.beside = records;
+    } else {
+        st.said = Said::NotDone(beside_left(&records));
+    }
+}
+
+fn beside_left(records: &[ZoneRecord]) -> Words {
+    Words::new("azworkspace-zone-beside-left").arg("records", lines(records))
+}
+
+fn may_not() -> Words {
+    Words::new("azworkspace-zone-may-not")
+}
+
+fn unsure_delete(shown: &ZoneRecord) -> Words {
+    Words::new("azworkspace-zone-unsure-delete").arg("record", line_of(shown))
 }
 
 fn blocked(records: &[ZoneRecord]) -> Words {
@@ -667,39 +760,66 @@ pub(crate) fn apply(st: &mut ZoneUi, sheet: Option<&ZoneSheet>, answer: Answer) 
             st.saved = Saved::There(kept);
             read_list(st, &mut cmds);
         }
-        Answer::Kept(Err(words)) => st.said = Some(words),
+        Answer::Kept(Err(words)) => st.said = Said::NotDone(words),
         Answer::Removed(Ok(())) => {
-            st.saved = Saved::Missing;
+            st.saved = Saved::NotRead;
             st.checked = Checked::NotYet;
             st.records = Records::NotRead;
-            st.said = Some(Words::new("azworkspace-zone-token-removed"));
+            st.said = Said::Done(Words::new("azworkspace-zone-token-removed"));
+            // a token of the domain over it may be there too
+            if let Some(domain) = st.open.clone() {
+                job(st, Work::Load { domain }, &mut cmds);
+            }
         }
-        Answer::Removed(Err(words)) => st.said = Some(words),
+        Answer::Removed(Err(words)) => st.said = Said::NotDone(words),
         Answer::Listed(Ok(list)) => st.records = Records::Shown(list),
         Answer::Listed(Err(words)) => st.records = Records::Failed(words),
         Answer::Added(wanted, end) => match end {
-            Ok(AddEnd::Added(record)) => after_write(st, sheet, Words::new("azworkspace-zone-did-add").arg("record", line_of(&record)), &mut cmds),
-            Ok(AddEnd::AlreadyThere(record)) => after_write(st, sheet, Words::new("azworkspace-zone-did-there").arg("record", line_of(&record)), &mut cmds),
-            Ok(AddEnd::Unsure) => after_write(st, sheet, Words::new("azworkspace-zone-unsure").arg("record", new_line(&wanted)), &mut cmds),
+            Ok(AddEnd::Added(record)) => {
+                right_is(st, Right::Yes);
+                after_write(st, sheet, Said::Done(Words::new("azworkspace-zone-did-add").arg("record", line_of(&record))), &mut cmds);
+            }
+            Ok(AddEnd::AlreadyThere(record)) => after_write(st, sheet, Said::Done(Words::new("azworkspace-zone-did-there").arg("record", line_of(&record))), &mut cmds),
+            Ok(AddEnd::Unsure) => after_write(st, sheet, Said::NotDone(Words::new("azworkspace-zone-unsure").arg("record", new_line(&wanted))), &mut cmds),
             Ok(AddEnd::Blocked(records)) => not_written(st, sheet, blocked(&records), &mut cmds),
+            Ok(AddEnd::Beside(records)) => ask_beside(st, sheet, records),
+            Ok(AddEnd::MayNot) => {
+                right_is(st, Right::No);
+                not_written(st, sheet, may_not(), &mut cmds);
+            }
             Err(words) => not_written(st, sheet, words, &mut cmds),
         },
         Answer::Changed(end) => match end {
-            Ok(ChangeEnd::Changed(record)) => after_write(st, sheet, Words::new("azworkspace-zone-did-change").arg("record", line_of(&record)), &mut cmds),
+            Ok(ChangeEnd::Changed(record)) => {
+                right_is(st, Right::Yes);
+                after_write(st, sheet, Said::Done(Words::new("azworkspace-zone-did-change").arg("record", line_of(&record))), &mut cmds);
+            }
             Ok(ChangeEnd::Same) => not_written(st, sheet, Words::new("azworkspace-zone-did-same"), &mut cmds),
-            Ok(ChangeEnd::Gone) => after_write(st, sheet, Words::new("azworkspace-zone-gone"), &mut cmds),
-            Ok(ChangeEnd::ChangedElsewhere(now)) => after_write(st, sheet, Words::new("azworkspace-zone-elsewhere").arg("record", line_of(&now)), &mut cmds),
-            Ok(ChangeEnd::OfCloudflare) => after_write(st, sheet, Words::new("azworkspace-zone-of-cloudflare"), &mut cmds),
-            Ok(ChangeEnd::Unsure) => after_write(st, sheet, Words::new("azworkspace-zone-unsure-change"), &mut cmds),
+            Ok(ChangeEnd::Gone) => after_write(st, sheet, Said::NotDone(Words::new("azworkspace-zone-gone")), &mut cmds),
+            Ok(ChangeEnd::ChangedElsewhere(now)) => after_write(st, sheet, Said::NotDone(Words::new("azworkspace-zone-elsewhere").arg("record", line_of(&now))), &mut cmds),
+            Ok(ChangeEnd::OfCloudflare) => after_write(st, sheet, Said::NotDone(Words::new("azworkspace-zone-of-cloudflare")), &mut cmds),
+            Ok(ChangeEnd::Unsure) => after_write(st, sheet, Said::NotDone(Words::new("azworkspace-zone-unsure-change")), &mut cmds),
             Ok(ChangeEnd::Blocked(records)) => not_written(st, sheet, blocked(&records), &mut cmds),
+            Ok(ChangeEnd::Beside(records)) => ask_beside(st, sheet, records),
+            Ok(ChangeEnd::MayNot) => {
+                right_is(st, Right::No);
+                not_written(st, sheet, may_not(), &mut cmds);
+            }
             Err(words) => not_written(st, sheet, words, &mut cmds),
         },
         Answer::Deleted(shown, end) => match end {
-            Ok(DeleteEnd::Deleted) => after_write(st, sheet, Words::new("azworkspace-zone-did-delete").arg("record", line_of(&shown)), &mut cmds),
-            Ok(DeleteEnd::Gone) => after_write(st, sheet, Words::new("azworkspace-zone-gone"), &mut cmds),
-            Ok(DeleteEnd::ChangedElsewhere(now)) => after_write(st, sheet, Words::new("azworkspace-zone-elsewhere").arg("record", line_of(&now)), &mut cmds),
-            Ok(DeleteEnd::OfCloudflare) => after_write(st, sheet, Words::new("azworkspace-zone-of-cloudflare"), &mut cmds),
-            Ok(DeleteEnd::Unsure) => after_write(st, sheet, Words::new("azworkspace-zone-unsure-change"), &mut cmds),
+            Ok(DeleteEnd::Deleted) => {
+                right_is(st, Right::Yes);
+                after_write(st, sheet, Said::Done(Words::new("azworkspace-zone-did-delete").arg("record", line_of(&shown))), &mut cmds);
+            }
+            Ok(DeleteEnd::Gone) => after_write(st, sheet, Said::Done(Words::new("azworkspace-zone-gone")), &mut cmds),
+            Ok(DeleteEnd::ChangedElsewhere(now)) => after_write(st, sheet, Said::NotDone(Words::new("azworkspace-zone-elsewhere").arg("record", line_of(&now))), &mut cmds),
+            Ok(DeleteEnd::OfCloudflare) => after_write(st, sheet, Said::NotDone(Words::new("azworkspace-zone-of-cloudflare")), &mut cmds),
+            Ok(DeleteEnd::MayNot) => {
+                right_is(st, Right::No);
+                not_written(st, sheet, may_not(), &mut cmds);
+            }
+            Ok(DeleteEnd::Unsure) => after_write(st, sheet, Said::NotDone(unsure_delete(&shown)), &mut cmds),
             Err(words) => not_written(st, sheet, words, &mut cmds),
         },
     }

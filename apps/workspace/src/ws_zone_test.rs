@@ -82,7 +82,10 @@ impl Bench {
     }
 
     fn said(&self) -> &str {
-        self.ws.zone_ui.said.as_ref().map_or("", |words| words.key.as_str())
+        match &self.ws.zone_ui.said {
+            Said::Nothing => "",
+            Said::Done(words) | Said::NotDone(words) => words.key.as_str(),
+        }
     }
 
     fn notice(&self) -> &str {
@@ -244,6 +247,85 @@ fn an_answer_that_is_lost_leads_to_the_list_and_not_to_a_second_try() {
     b.sim.lose_answers(1);
     b.add(RecordKind::A, "wp", "203.0.113.10");
     assert_eq!((b.said(), b.list().len()), ("azworkspace-zone-unsure", 2));
+    assert!(b.ws.zone_ui.to_read(), "the window does not go before somebody has read it");
+}
+
+#[test]
+fn a_text_that_is_too_long_is_said_and_never_cut() {
+    let mut b = Bench::saved();
+    let long = "x".repeat(cf_records::MAX_TXT_BYTES + 1);
+    b.go(ZoneAct::Sheet(ZoneSheet::Add));
+    b.go(ZoneAct::Kind(RecordKind::Txt));
+    b.type_in(ZoneField::Name, "wp");
+    assert!(crate::ws_actions::field_cap(&b.ws, &Field::Zone(ZoneField::Value)) > long.len(), "the window keeps all of it");
+    b.type_in(ZoneField::Value, &long);
+    b.go(ZoneAct::Add);
+    assert_eq!((b.notice(), b.list().len()), ("azworkspace-zone-fault-long", 1));
+}
+
+#[test]
+fn the_first_change_shows_the_right_to_change() {
+    let change = |b: &Bench| match &b.ws.zone_ui.checked {
+        Checked::OfSaved(TokenCheck::Active { zone: ZoneSeen::Found { change, .. }, .. }) => *change,
+        other => panic!("no saved token: {other:?}"),
+    };
+    let mut b = bench();
+    b.sim.say_nothing_about_dns();
+    b.go(ZoneAct::Toggle(ZONE.to_string()));
+    b.check(GOOD);
+    b.go(ZoneAct::Save);
+    assert_eq!(change(&b), Right::NotKnown);
+    b.add(RecordKind::A, "wp", "203.0.113.10");
+    assert_eq!(change(&b), Right::Yes);
+
+    let mut b = bench();
+    b.sim.say_nothing_about_dns();
+    b.go(ZoneAct::Toggle(ZONE.to_string()));
+    b.check(READER);
+    b.go(ZoneAct::Save);
+    b.add(RecordKind::A, "wp", "203.0.113.10");
+    assert_eq!((b.notice(), change(&b)), ("azworkspace-zone-may-not", Right::No));
+}
+
+#[test]
+fn the_part_stays_open_while_a_record_is_written() {
+    let mut b = Bench::saved();
+    b.go(ZoneAct::Sheet(ZoneSheet::Add));
+    b.type_in(ZoneField::Name, "wp");
+    b.type_in(ZoneField::Value, "203.0.113.10");
+    let mut out = Vec::new();
+    crate::ws_host_zone::reduce(&mut b.ws, ZoneAct::Add, &mut out);
+    assert!(b.ws.zone_ui.holds());
+    b.go(ZoneAct::Toggle(ZONE.to_string()));
+    assert_eq!(b.ws.zone_ui.open.as_deref(), Some(ZONE));
+}
+
+#[test]
+fn a_replaced_token_of_a_longer_name_does_not_stay_in_the_way() {
+    let b = Bench::saved();
+    let keyring = b.ws.services.keyring.as_ref();
+    keyring.set(&zone_token_entry("shop.example.org"), READER).expect("the keyring in memory");
+    let kept = keep(keyring, ZONE.to_string(), Secret::new(GOOD), Some("shop.example.org".to_string()));
+    assert!(matches!(kept, Ok(kept) if kept.zone == ZONE));
+    assert!(matches!(load(keyring, "shop.example.org"), Ok(LoadEnd::Found(kept)) if kept.zone == ZONE));
+}
+
+#[test]
+fn the_token_of_the_domain_over_it_stays_when_a_domain_gets_its_own() {
+    let b = Bench::saved();
+    let keyring = b.ws.services.keyring.as_ref();
+    let kept = keep(keyring, "shop.example.org".to_string(), Secret::new(READER), Some(ZONE.to_string()));
+    assert!(matches!(kept, Ok(kept) if kept.zone == "shop.example.org"));
+    assert_eq!(b.entry().as_deref(), Some(GOOD));
+}
+
+#[test]
+fn a_domain_that_goes_or_moves_to_another_company_closes_the_part() {
+    let mut b = Bench::saved();
+    // opened from the list at the side: no domain was picked
+    b.ws.domain_open = None;
+    press(&mut b.ws, Act::RemoveDomain(ZONE.to_string()));
+    assert!(b.ws.zone_ui.open.is_none() && b.ws.zone_ui.at().is_none());
 }
 
 #[test]

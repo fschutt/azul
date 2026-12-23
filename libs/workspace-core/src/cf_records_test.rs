@@ -68,3 +68,63 @@ fn an_alias_stands_beside_no_address() {
     assert_eq!(blocked(RecordKind::Cname, "www.example.org"), 1);
     assert_eq!(blocked(RecordKind::Cname, "new.example.org"), 0);
 }
+
+#[test]
+fn quotes_around_a_part_of_a_text_belong_to_the_text() {
+    let read = |value: &str| draft(RecordKind::Txt, "wp", value).read("example.org").map(|r| r.value);
+    assert_eq!(read("\"foo\" bar"), Ok("\"foo\" bar".to_string()));
+    assert_eq!(read("\"foo\" \"bar\""), Ok("foobar".to_string()));
+    assert_eq!(read("\"foo"), Ok("\"foo".to_string()), "no second quote: nothing is cut off");
+}
+
+#[test]
+fn a_text_that_was_not_touched_stays_as_it_is() {
+    for text in ["\"abc\" def", "\"abc\"", " space around ", "plain"] {
+        let sent = NewRecord { kind: RecordKind::Txt, name: "wp.example.org".to_string(), value: text.to_string(), priority: None }.content();
+        let shown = there("TXT", "wp.example.org", &sent, None);
+        let fields = RecordDraft::of(&shown).expect("a text can be changed");
+        assert_eq!(fields.value, text);
+        let read = fields.read_change("example.org", &shown).expect("a good record");
+        assert!(read.is(&shown), "{text:?} is read as {:?}", read.value);
+    }
+    let quoted = there("TXT", "wp.example.org", "\"\\\"abc\\\"\"", None);
+    let change = |shown: &ZoneRecord, value: &str| RecordDraft { value: value.to_string(), ..RecordDraft::of(shown).expect("a text") }.read_change("example.org", shown).map(|r| r.value);
+    assert_eq!(change(&quoted, "\"abcd\""), Ok("\"abcd\"".to_string()), "its quotes are part of it");
+    assert_eq!(change(&there("TXT", "wp.example.org", "\"old\"", None), "\"new\""), Ok("new".to_string()), "pasted as it stands in a zone file");
+}
+
+#[test]
+fn the_zone_stands_behind_a_short_name_only() {
+    for (typed, added) in [("wp", true), ("", true), ("notexample.org", true), ("@", false), (" @ ", false), ("example.org", false), ("WP.example.org", false), ("wp.example.org.", false)] {
+        assert_eq!(zone_is_added(typed, "example.org"), added, "{typed:?}");
+    }
+}
+
+/// Answers every call with one body.
+struct Always(u16, &'static str);
+
+impl azul_storage::transport::Transport for Always {
+    fn send(&self, call: &azul_storage::transport::HttpCall) -> Result<azul_storage::transport::HttpReply, String> {
+        let shown = r#"{"success":true,"result":{"id":"1","type":"A","name":"wp.example.org","content":"203.0.113.7","ttl":300,"proxied":false}}"#;
+        let (status, body) = if call.method == Method::Delete { (self.0, self.1) } else { (200, shown) };
+        Ok(azul_storage::transport::HttpReply { status, headers: Vec::new(), body: body.as_bytes().to_vec() })
+    }
+}
+
+#[test]
+fn a_deleted_record_is_told_with_the_flag_and_without() {
+    let shown = there("A", "wp.example.org", "203.0.113.7", None);
+    for (status, body, end) in [
+        (200, r#"{"success":true,"result":{"id":"1"}}"#, DeleteEnd::Deleted),
+        (200, r#"{"result":{"id":"1"}}"#, DeleteEnd::Deleted),
+        (200, r#"{"result":{"id":"2"}}"#, DeleteEnd::Unsure),
+        (200, r#"{"success":false,"result":{"id":"1"}}"#, DeleteEnd::Unsure),
+        (502, "<html>", DeleteEnd::Unsure),
+        (403, r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}"#, DeleteEnd::MayNot),
+        (404, r#"{"success":false,"errors":[{"code":81044,"message":"Record does not exist."}]}"#, DeleteEnd::Gone),
+    ] {
+        let net = Always(status, body);
+        let cf = Cloudflare::new(&net, crate::stalwart_plan::Secret::new("a-token"), crate::cloudflare::Endpoints::production(), crate::limits::Limits::default());
+        assert_eq!(delete(&cf, "z1", &shown), Ok(end), "{status} {body}");
+    }
+}

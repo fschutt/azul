@@ -13,7 +13,7 @@ use azul_storage::transport::Method;
 use serde_json::Value;
 
 use crate::{
-    cloudflare::{safe_id, Cloudflare, Fault, Zone},
+    cloudflare::{safe_id, AccountSays, Cloudflare, Fault, Zone},
     timing::unix_from_iso,
     words::Outcome,
 };
@@ -139,6 +139,18 @@ fn verified(value: &Value) -> Verified {
     }
 }
 
+/// The answer to a text that has not the form of a token.
+const NOT_THE_FORM: u64 = 6003;
+
+/// Cloudflare does not take the token for this question.
+fn not_taken(why: &Fault) -> bool {
+    match why {
+        Fault::Denied { .. } => true,
+        Fault::Refused { code, .. } => *code == NOT_THE_FORM,
+        Fault::NotSent | Fault::NoAnswer | Fault::RateLimited { .. } | Fault::Unreadable { .. } => false,
+    }
+}
+
 /// What the token of `cf` may do with the DNS records of `domain`. Only questions are sent, nothing is written.
 ///
 /// # Errors
@@ -147,7 +159,7 @@ fn verified(value: &Value) -> Verified {
 pub fn check_token(cf: &Cloudflare<'_>, domain: &str) -> Outcome<TokenCheck> {
     let known = match cf.ask(Method::Get, "/user/tokens/verify", &[], None) {
         Ok(value) => Some(verified(&value)),
-        Err(Fault::Denied { .. }) => None,
+        Err(why) if not_taken(&why) => None,
         Err(why) => return Err(why.words()),
     };
     if let Some(Verified::Inactive(why)) = known {
@@ -155,7 +167,7 @@ pub fn check_token(cf: &Cloudflare<'_>, domain: &str) -> Outcome<TokenCheck> {
     }
     let held = match cf.zone_holding(domain) {
         Ok(zone) => zone,
-        Err(Fault::Denied { .. }) => None,
+        Err(why) if not_taken(&why) => None,
         Err(why) => return Err(why.words()),
     };
     let until = match (known, &held) {
@@ -173,7 +185,7 @@ pub fn check_token(cf: &Cloudflare<'_>, domain: &str) -> Outcome<TokenCheck> {
     };
     let read = match cf.ask(Method::Get, &format!("/zones/{}/dns_records", safe_id(&zone.id)?), &[("per_page", "5".to_string())], None) {
         Ok(_) => Right::Yes,
-        Err(Fault::Denied { .. }) => Right::No,
+        Err(why) if not_taken(&why) => Right::No,
         Err(why) => return Err(why.words()),
     };
     let change = right_to_change(&zone.permissions, read);
@@ -184,12 +196,10 @@ pub fn check_token(cf: &Cloudflare<'_>, domain: &str) -> Outcome<TokenCheck> {
 /// The state of a token that belongs to the account `account`. An account that does not say it leaves the end open: the token
 /// has just listed a zone, so it works.
 fn account_token(cf: &Cloudflare<'_>, account: &str) -> Outcome<Verified> {
-    let Ok(account) = safe_id(account) else { return Ok(Verified::Active(ValidUntil::NoEnd)) };
-    match cf.ask(Method::Get, &format!("/accounts/{account}/tokens/verify"), &[], None) {
-        Ok(value) => Ok(verified(&value)),
-        Err(Fault::Denied { .. } | Fault::Refused { .. } | Fault::Unreadable { .. }) => Ok(Verified::Active(ValidUntil::NoEnd)),
-        Err(why @ (Fault::NotSent | Fault::NoAnswer | Fault::RateLimited { .. })) => Err(why.words()),
-    }
+    Ok(match cf.verify_at(account).map_err(Fault::words)? {
+        AccountSays::This(value) => verified(&value),
+        AccountSays::Nothing => Verified::Active(ValidUntil::NoEnd),
+    })
 }
 
 /// How many zones the token lists besides the one that is needed.
