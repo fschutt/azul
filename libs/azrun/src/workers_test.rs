@@ -151,13 +151,13 @@ fn the_app_with_the_most_workers_gives_one_back_when_another_needs_the_memory() 
     }
     let id = poor.enter(9, 128).unwrap();
     poor.with(id, |worker| worker.ready = true);
-    assert!(!crews.give_back(3), "nobody has more than three");
-    assert!(crews.give_back(2));
+    assert_eq!(crews.give_back(3), GivesBack::Nobody, "nobody has more than three");
+    assert_eq!(crews.give_back(2), GivesBack::One);
     assert_eq!((rich.count(), poor.count()), (2, 1));
-    assert!(rich.lock().list[2].leaves.as_ref().is_some_and(|(_, at_once)| !at_once), "the last one ends, after its answer");
-    assert!(!crews.give_back(1) && crews.any_leaves(), "one at a time");
-    rich.gone(3, false);
-    assert!(!crews.any_leaves() && crews.give_back(1));
+    assert_eq!(rich.lock().list[2].leaves, Some((Why::AnotherAppNeedsMemory, When::AfterItsAnswer)), "the last one ends");
+    assert_eq!(crews.give_back(1), GivesBack::OnTheWay, "one at a time");
+    rich.gone(3, Why::AnotherAppNeedsMemory);
+    assert_eq!(crews.give_back(1), GivesBack::One);
     assert!(!rich.wants_more(5, 8), "it does not take back at once what it gave");
     drop(rich);
     crews.join(&poor);
@@ -181,4 +181,22 @@ fn a_site_gets_no_more_processes_than_its_own_memory_allows() {
     other.join().unwrap();
     assert!(instance.view()["held_mib"].as_u64().unwrap() < 256);
     stop(&instance);
+}
+
+#[test]
+fn what_ends_at_once_is_not_put_off_and_a_start_that_failed_makes_the_next_one_wait() {
+    let workers = Workers::default();
+    let id = workers.enter(1, 128).unwrap();
+    workers.with(id, |worker| {
+        worker.leave(Why::SiteMemory, When::AfterItsAnswer);
+        worker.leave(Why::RequestOverTime, When::AtOnce);
+        worker.leave(Why::OwnMemory { held_mib: 2, limit_mib: 1 }, When::AfterItsAnswer);
+        worker.leave(Why::VersionStops, When::AtOnce);
+    });
+    assert_eq!(workers.lock().list[0].leaves, Some((Why::RequestOverTime, When::AtOnce)));
+    workers.gone(id, Why::RequestOverTime);
+    assert!(workers.lock().not_before.is_none());
+    for (why, was_ready, waits) in [(Why::EndedItself, true, false), (Why::EndedItself, false, true), (Why::NeverHealthy, false, true), (Why::NotStarted, false, true), (Why::NothingToDo, true, false)] {
+        assert_eq!(why.is_no_start(was_ready), waits, "{why} {was_ready}");
+    }
 }

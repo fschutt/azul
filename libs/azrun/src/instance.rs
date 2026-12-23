@@ -292,10 +292,10 @@ impl Instance {
 
     /// The process that held a request over its time ends and is started again: a thread of PHP cannot be interrupted.
     pub fn over_time(&self, reached: &Reached) {
-        let why = "a request ran over its time";
+        let why = crate::workers::Why::RequestOverTime;
         match reached {
             Reached::Worker(hold) if !hold.is_first() => self.workers.end_now(hold, why),
-            _ => self.restart(why),
+            Reached::Worker(_) | Reached::Only(_) => self.restart(&why.to_string()),
         }
     }
 

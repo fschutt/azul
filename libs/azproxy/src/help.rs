@@ -14,7 +14,7 @@ const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: 
 
 const INSTANCE_HELP: &str = "an instance name: from 1 to 24 lower case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row";
 
-static INSTALL_FLAGS: [Flag; 24] = [
+static INSTALL_FLAGS: [Flag; 25] = [
     Flag { name: "ssh", value: Some("USER@HOST[:PORT]"), help: "the server to install on (this or --server)" },
     Flag { name: "server", value: Some("NAME"), help: "a server of the list that AzWorkspace keeps in the folder of azproxy (servers/NAME): the login, the ssh port, the host key and the key come from it, and the proxy is called after it; a flag you give wins" },
     Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (default: the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)" },

@@ -381,32 +381,73 @@ impl Walls {
     }
 }
 
-/// What the apps of this server hold of the memory they may take together. `None` without a runner, or with one that has no limit.
+/// What the apps of this server hold of the memory they may take together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
-pub fn memory_of_runner(root: &Path) -> Option<String> {
-    memory_line(&state_of_runner(root)?)
+pub enum RunnerMemory {
+    Holds { held_mib: u64, most_mib: u64, more_processes: usize },
+    /// The runner has no limit: a person started it, not the service.
+    NoLimit,
+    NoAnswer,
+    /// This server runs no apps.
+    NoRunner,
+}
+
+pub fn memory_of_runner(root: &Path) -> RunnerMemory {
+    if !socket_for(root).exists() {
+        return RunnerMemory::NoRunner;
+    }
+    state_of_runner(root).as_ref().map_or(RunnerMemory::NoAnswer, runner_memory)
 }
 
 /// What all processes of the app of one site hold together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AppMemory {
+pub struct Held {
     pub held_mib: u64,
     /// The site's own limit for all its processes (`site_memory_mb`); `None` for a site that has none.
     pub limit_mib: Option<u64>,
     pub processes: u64,
 }
 
+/// The memory of the app of a site, as the runner tells it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum AppMemory {
+    Holds(Held),
+    /// No process of the app is there: it sleeps, it starts, or it failed.
+    NoProcess,
+    /// The runner has no such site.
+    NotAtRunner,
+    /// The runner did not answer, or not within two seconds.
+    NoAnswer,
+    /// The answer cannot be read: another program, or another version of it.
+    NotKnown,
+}
+
 impl AppMemory {
     #[must_use]
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({ "held_mib": self.held_mib, "limit_mib": self.limit_mib, "processes": self.processes })
+    pub fn to_json(self) -> serde_json::Value {
+        match self {
+            AppMemory::Holds(Held { held_mib, limit_mib, processes }) => serde_json::json!({ "is": "holds", "held_mib": held_mib, "limit_mib": limit_mib, "processes": processes }),
+            AppMemory::NoProcess => serde_json::json!({ "is": "no-process" }),
+            AppMemory::NotAtRunner => serde_json::json!({ "is": "not-at-runner" }),
+            AppMemory::NoAnswer => serde_json::json!({ "is": "no-answer" }),
+            AppMemory::NotKnown => serde_json::json!({ "is": "not-known" }),
+        }
     }
 
-    /// Reads what [`AppMemory::to_json`] wrote; `None` from a server of an earlier version, or without an app.
-    #[must_use]
-    pub fn from_json(value: Option<&serde_json::Value>) -> Option<AppMemory> {
-        let value = value?;
-        Some(AppMemory { held_mib: value["held_mib"].as_u64()?, limit_mib: value["limit_mib"].as_u64(), processes: value["processes"].as_u64()? })
+    /// Reads what [`AppMemory::to_json`] wrote. A word that this program does not know is [`AppMemory::NotKnown`].
+    pub fn from_json(value: &serde_json::Value) -> AppMemory {
+        match value["is"].as_str() {
+            Some("holds") => match (value["held_mib"].as_u64(), value["processes"].as_u64()) {
+                (Some(held_mib), Some(processes)) => AppMemory::Holds(Held { held_mib, limit_mib: value["limit_mib"].as_u64(), processes }),
+                (None, _) | (_, None) => AppMemory::NotKnown,
+            },
+            Some("no-process") => AppMemory::NoProcess,
+            Some("not-at-runner") => AppMemory::NotAtRunner,
+            Some("no-answer") => AppMemory::NoAnswer,
+            Some(_) | None => AppMemory::NotKnown,
+        }
     }
 }
 
@@ -416,29 +457,33 @@ pub fn state_of_runner(root: &Path) -> Option<serde_json::Value> {
     Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()
 }
 
-/// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts. `None`
-/// when none has one, and from a runner of an earlier version.
-#[must_use]
-pub fn memory_of_site(state: &serde_json::Value, host: &str) -> Option<AppMemory> {
-    let versions = state["sites"][host]["versions"].as_array()?;
-    let mut sum = AppMemory::default();
+/// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts.
+pub fn memory_of_site(state: Option<&serde_json::Value>, host: &str) -> AppMemory {
+    let Some(state) = state else { return AppMemory::NoAnswer };
+    let Some(sites) = state["sites"].as_object() else { return AppMemory::NotKnown };
+    let Some(site) = sites.get(host) else { return AppMemory::NotAtRunner };
+    let Some(versions) = site["versions"].as_array() else { return AppMemory::NotKnown };
+    let mut sum = Held::default();
     for version in versions {
         let first = u64::from(version["pid"].is_u64());
         let more = version["workers"].as_array().map_or(0, |workers| workers.iter().filter(|worker| worker["pid"].is_u64()).count() as u64);
         if first + more > 0 {
-            sum.held_mib += version["held_mib"].as_u64()?;
+            let Some(held) = version["held_mib"].as_u64() else { return AppMemory::NotKnown };
+            sum.held_mib += held;
             sum.processes += first + more;
         }
     }
-    sum.limit_mib = versions.iter().find(|version| version["version"] == state["sites"][host]["live"]).and_then(|version| version["site_memory_mb"].as_u64());
-    (sum.processes > 0).then_some(sum)
+    if sum.processes == 0 {
+        return AppMemory::NoProcess;
+    }
+    sum.limit_mib = versions.iter().find(|version| version["version"] == site["live"]).and_then(|version| version["site_memory_mb"].as_u64());
+    AppMemory::Holds(sum)
 }
 
-fn memory_line(state: &serde_json::Value) -> Option<String> {
-    let (held, most) = (state["memory"]["held"].as_u64()?, state["memory"]["most"].as_u64()?);
-    let workers: usize = state["sites"].as_object()?.values().filter_map(|site| site["versions"].as_array()).flatten().filter_map(|version| version["workers"].as_array()).map(Vec::len).sum();
-    let more = if workers == 0 { String::new() } else { format!(", {workers} more process{} at work for the requests of now", if workers == 1 { "" } else { "es" }) };
-    Some(format!("{held} of {most} MiB{more} (another share: azproxy install --runner --runner-memory PERCENT)"))
+fn runner_memory(state: &serde_json::Value) -> RunnerMemory {
+    let (Some(held_mib), Some(most_mib)) = (state["memory"]["held"].as_u64(), state["memory"]["most"].as_u64()) else { return RunnerMemory::NoLimit };
+    let more_processes = state["sites"].as_object().into_iter().flat_map(|sites| sites.values()).filter_map(|site| site["versions"].as_array()).flatten().filter_map(|version| version["workers"].as_array()).map(Vec::len).sum();
+    RunnerMemory::Holds { held_mib, most_mib, more_processes }
 }
 
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.

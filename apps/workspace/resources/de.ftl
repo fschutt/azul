@@ -4504,6 +4504,10 @@ azworkspace-site-app-memory-now = { $memory }, { $count ->
     [one] { $count } Prozess
    *[other] { $count } Prozesse
 }
+azworkspace-site-app-memory-no-process = Kein Prozess läuft
+azworkspace-site-app-memory-not-started = Auf diesem Server nicht gestartet
+azworkspace-site-app-memory-no-answer = Der App-Runner antwortet nicht
+azworkspace-site-app-memory-not-known = Nicht bekannt
 azworkspace-site-free = Frei gehalten
 azworkspace-site-certificate = Zertifikat
 azworkspace-site-days = { $days } Tage

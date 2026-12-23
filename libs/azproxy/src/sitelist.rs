@@ -217,6 +217,7 @@ pub struct Monitor {
     pub traffic: Option<Value>,
     pub rolled_back: Option<Value>,
     pub http2: crate::http2::Said,
+    /// `None` for a site without an app.
     pub app_memory: Option<crate::app::AppMemory>,
 }
 
@@ -344,7 +345,8 @@ pub fn collect(proxy: &Store, now: u64, only: Option<&str>) -> Result<Vec<SiteIn
         let mut info = collect_site(&store, host, now, pinned.contains(host), mem);
         info.monitor.traffic = crate::traffic::Report::load(&store).map(|report| report.to_json(only.is_some()));
         if info.services.app.is_some() {
-            info.monitor.app_memory = runner.get_or_insert_with(|| crate::app::state_of_runner(proxy.proxy_root())).as_ref().and_then(|state| crate::app::memory_of_site(state, host));
+            let state = runner.get_or_insert_with(|| crate::app::state_of_runner(proxy.proxy_root()));
+            info.monitor.app_memory = Some(crate::app::memory_of_site(state.as_ref(), host));
         }
         infos.push(info);
     }
@@ -528,7 +530,7 @@ impl SiteInfo {
             "traffic": self.monitor.traffic,
             "rolled_back": self.monitor.rolled_back,
             "http2": self.monitor.http2.word(),
-            "app_memory": self.monitor.app_memory.map(|memory| memory.to_json()),
+            "app_memory": self.monitor.app_memory.map(crate::app::AppMemory::to_json),
         })
     }
 
@@ -564,7 +566,7 @@ impl SiteInfo {
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
             app_cache_bytes: value.get("app_cache_bytes").and_then(Value::as_u64).unwrap_or(0),
             services: crate::service_state::Services::from_json(value.get("services")),
-            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)), app_memory: crate::app::AppMemory::from_json(value.get("app_memory")) },
+            monitor: Monitor { gives: Runs::from_json(value.get("gives")), traffic: value.get("traffic").filter(|row| row.is_object()).cloned(), rolled_back: value.get("rolled_back").filter(|row| row.is_object()).cloned(), http2: crate::http2::Said::of_word(value.get("http2").and_then(Value::as_str)), app_memory: value.get("app_memory").filter(|memory| memory.is_object()).map(crate::app::AppMemory::from_json) },
         })
     }
 

@@ -1372,13 +1372,12 @@ fn walls_that_nobody_can_tell_are_never_good_ones() {
 }
 
 #[test]
-fn the_status_says_what_the_apps_hold_of_their_memory() {
-    let state = |memory: serde_json::Value, workers: serde_json::Value| serde_json::json!({ "memory": memory, "sites": { "a.test": { "versions": [{ "workers": workers }, {}] } } });
-    let of = serde_json::json!({ "held": 700, "most": 9581 });
-    assert_eq!(memory_line(&state(of.clone(), serde_json::json!([]))).unwrap(), "700 of 9581 MiB (another share: azproxy install --runner --runner-memory PERCENT)");
-    assert!(memory_line(&state(of.clone(), serde_json::json!([{}, {}]))).unwrap().starts_with("700 of 9581 MiB, 2 more processes at work"));
-    assert!(memory_line(&state(of, serde_json::json!([{}]))).unwrap().contains("1 more process at work"));
-    assert_eq!(memory_line(&state(serde_json::Value::Null, serde_json::json!([]))), None, "a runner of an earlier version, or one that a person started");
+fn the_apps_hold_a_part_of_their_memory_or_have_no_limit() {
+    let state = |memory: serde_json::Value| serde_json::json!({ "memory": memory, "sites": { "a.test": { "versions": [{ "workers": [{}, {}] }, {}] }, "b.test": { "versions": [{ "workers": [{}] }] } } });
+    assert_eq!(runner_memory(&state(serde_json::json!({ "held": 700, "most": 9581 }))), RunnerMemory::Holds { held_mib: 700, most_mib: 9581, more_processes: 3 });
+    assert_eq!(runner_memory(&state(serde_json::Value::Null)), RunnerMemory::NoLimit);
+    let dir = TempDir::new("no-runner");
+    assert_eq!(memory_of_runner(dir.path()), RunnerMemory::NoRunner);
 }
 
 #[test]
@@ -1390,13 +1389,15 @@ fn the_memory_of_a_site_is_the_sum_of_all_its_processes() {
             { "version": 4, "pid": 14, "held_mib": 300, "site_memory_mb": null }] },
         "old.example.org": { "live": 1, "versions": [{ "version": 1, "pid": 15 }] },
         "asleep.example.org": { "live": 1, "versions": [{ "version": 1, "pid": null, "held_mib": 0 }] } } });
-    let shop = memory_of_site(&state, "shop.example.org").unwrap();
-    assert_eq!(shop, AppMemory { held_mib: 1200, limit_mib: Some(2048), processes: 4 });
-    assert_eq!(AppMemory::from_json(Some(&shop.to_json())), Some(shop));
-    let open = AppMemory { limit_mib: None, ..shop };
-    assert_eq!(AppMemory::from_json(Some(&open.to_json())), Some(open));
-    for host in ["old.example.org", "asleep.example.org", "other.example.org"] {
-        assert_eq!(memory_of_site(&state, host), None, "{host}");
+    let of = |host: &str| memory_of_site(Some(&state), host);
+    assert_eq!(of("shop.example.org"), AppMemory::Holds(Held { held_mib: 1200, limit_mib: Some(2048), processes: 4 }));
+    assert_eq!([of("old.example.org"), of("asleep.example.org"), of("other.example.org")], [AppMemory::NotKnown, AppMemory::NoProcess, AppMemory::NotAtRunner]);
+    assert_eq!([memory_of_site(None, "shop.example.org"), memory_of_site(Some(&serde_json::json!({})), "shop.example.org")], [AppMemory::NoAnswer, AppMemory::NotKnown]);
+    let open = AppMemory::Holds(Held { held_mib: 5, limit_mib: None, processes: 1 });
+    for memory in [of("shop.example.org"), open, AppMemory::NoProcess, AppMemory::NotAtRunner, AppMemory::NoAnswer, AppMemory::NotKnown] {
+        assert_eq!(AppMemory::from_json(&memory.to_json()), memory);
     }
-    assert_eq!((AppMemory::from_json(None), AppMemory::from_json(Some(&serde_json::Value::Null))), (None, None));
+    for strange in [serde_json::json!({ "is": "rests" }), serde_json::json!({}), serde_json::json!({ "is": "holds", "held_mib": 5 })] {
+        assert_eq!(AppMemory::from_json(&strange), AppMemory::NotKnown, "{strange}");
+    }
 }

@@ -285,13 +285,22 @@ fn service_fact(label: &str, service: &azworkspace_core::site_day::Service) -> D
 }
 
 /// `1312 MB, 3 processes`, or `1312 MB of 2048 MB, 3 processes` for a site with a limit for all of them.
-fn app_memory_text(memory: &AppMemory) -> String {
-    let held = size_text(memory.held_bytes);
-    let of = match memory.limit_bytes {
-        Some(limit) => t_args("azworkspace-site-memory-of", &[("used", Arg::from(held)), ("total", Arg::from(size_text(limit)))]),
-        None => held,
+fn app_memory_fact(memory: &AppMemory) -> Dom {
+    let (level, text) = match *memory {
+        AppMemory::Holds { held_bytes, limit_bytes, processes } => {
+            let held = size_text(held_bytes);
+            let of = match limit_bytes {
+                Some(limit) => t_args("azworkspace-site-memory-of", &[("used", Arg::from(held)), ("total", Arg::from(size_text(limit)))]),
+                None => held,
+            };
+            (None, t_args("azworkspace-site-app-memory-now", &[("memory", Arg::from(of)), ("count", Arg::from(processes))]))
+        }
+        AppMemory::NoProcess => (None, t("azworkspace-site-app-memory-no-process")),
+        AppMemory::NotAtRunner => (Some(Level::Warn), t("azworkspace-site-app-memory-not-started")),
+        AppMemory::NoAnswer => (Some(Level::Warn), t("azworkspace-site-app-memory-no-answer")),
+        AppMemory::NotKnown => (Some(Level::Warn), t("azworkspace-site-app-memory-not-known")),
     };
-    t_args("azworkspace-site-app-memory-now", &[("memory", Arg::from(of)), ("count", Arg::from(memory.processes))])
+    fact(level, "azworkspace-site-app-memory", &text)
 }
 
 fn server_card(server: &ServerDay, at: usize, now: u64) -> Dom {
@@ -308,7 +317,7 @@ fn server_card(server: &ServerDay, at: usize, now: u64) -> Dom {
         rows.push(service_fact("azworkspace-site-app", app));
     }
     if let Some(memory) = &server.app_memory {
-        rows.push(fact(None, "azworkspace-site-app-memory", &app_memory_text(memory)));
+        rows.push(app_memory_fact(memory));
     }
     if let Some(relay) = &server.relay {
         rows.push(service_fact("azworkspace-site-database", relay));

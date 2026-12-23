@@ -82,12 +82,22 @@ pub struct Service {
 }
 
 /// What all processes of the app of a site hold together on one server.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AppMemory {
-    pub held_bytes: u64,
-    /// The limit that the site has for all of them; `None` for a site without one.
-    pub limit_bytes: Option<u64>,
-    pub processes: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppMemory {
+    Holds {
+        held_bytes: u64,
+        /// The limit that the site has for all of them; `None` for a site without one.
+        limit_bytes: Option<u64>,
+        processes: u64,
+    },
+    /// The app sleeps, starts, or failed.
+    NoProcess,
+    /// The app runner of the server has no such site.
+    NotAtRunner,
+    /// The app runner did not answer.
+    NoAnswer,
+    /// The server says something that this program does not know.
+    NotKnown,
 }
 
 /// One server of the network.
@@ -118,7 +128,7 @@ pub struct ServerDay {
     pub certificate: Certificate,
     pub app: Option<Service>,
     pub relay: Option<Service>,
-    /// `None` for a site without an app, and from a server of an earlier version.
+    /// `None` for a site without an app.
     pub app_memory: Option<AppMemory>,
 }
 
@@ -157,7 +167,16 @@ fn service(value: Option<&Value>) -> Option<Service> {
 fn app_memory(value: Option<&Value>) -> Option<AppMemory> {
     let value = value.filter(|value| value.is_object())?;
     let mib = |key: &str| value.get(key).and_then(Value::as_u64).map(|mib| mib.saturating_mul(1 << 20));
-    Some(AppMemory { held_bytes: mib("held_mib")?, limit_bytes: mib("limit_mib"), processes: number(value, "processes") })
+    Some(match value["is"].as_str() {
+        Some("holds") => match (mib("held_mib"), value["processes"].as_u64()) {
+            (Some(held_bytes), Some(processes)) => AppMemory::Holds { held_bytes, limit_bytes: mib("limit_mib"), processes },
+            (None, _) | (_, None) => AppMemory::NotKnown,
+        },
+        Some("no-process") => AppMemory::NoProcess,
+        Some("not-at-runner") => AppMemory::NotAtRunner,
+        Some("no-answer") => AppMemory::NoAnswer,
+        Some(_) | None => AppMemory::NotKnown,
+    })
 }
 
 fn certificate(value: Option<&Value>) -> Certificate {
@@ -391,7 +410,7 @@ impl SiteDay {
                 certificate: Certificate::Days(61),
                 app: Some(Service { state: "ready".to_string(), since: now - 86_400, note: String::new() }),
                 relay: Some(Service { state: "ready".to_string(), since: now - 86_400, note: String::new() }),
-                app_memory: Some(AppMemory { held_bytes: (1_280 + tilt * 32) << 20, limit_bytes: None, processes: 3 }),
+                app_memory: Some(AppMemory::Holds { held_bytes: (1_280 + tilt * 32) << 20, limit_bytes: None, processes: 3 }),
             }
         };
         SiteDay { host: host.to_string(), servers: vec![server("pages-1", 1), server("pages-2", 4)] }

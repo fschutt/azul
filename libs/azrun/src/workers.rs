@@ -14,6 +14,7 @@
 //! runs in the sandbox, with the memory limit, of its first process.
 
 use std::{
+    fmt,
     io::Write,
     net::{Ipv4Addr, SocketAddr, TcpStream},
     sync::{atomic::Ordering, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
@@ -32,6 +33,73 @@ const FIRST_MIB: u64 = 768;
 const ROOM_WITHIN: Duration = Duration::from_secs(15);
 /// The first process in the list of who works.
 const FIRST: u64 = 0;
+
+/// Why a worker ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    NothingToDo,
+    /// The first process has a larger cache of compiled files now.
+    LargerCache,
+    AnotherAppNeedsMemory,
+    /// All processes of the site hold more than its `site_memory_mb`.
+    SiteMemory,
+    /// This process holds more than `memory_mb`.
+    OwnMemory { held_mib: u64, limit_mib: u64 },
+    RequestOverTime,
+    VersionStops,
+    /// The process ended without being told to.
+    EndedItself,
+    NeverHealthy,
+    /// There was no process: the engine could not be started.
+    NotStarted,
+}
+
+impl Why {
+    /// Whether the next worker is tried after a while only. A worker that worked and ended by itself is replaced at once.
+    fn is_no_start(self, was_ready: bool) -> bool {
+        match self {
+            Why::NeverHealthy | Why::NotStarted => true,
+            Why::EndedItself => !was_ready,
+            Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::VersionStops => false,
+        }
+    }
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Why::NothingToDo => f.write_str("it had nothing to do"),
+            Why::LargerCache => f.write_str("it gets a larger cache of compiled files"),
+            Why::AnotherAppNeedsMemory => f.write_str("another app needs its memory"),
+            Why::SiteMemory => f.write_str("the site is over its site_memory_mb"),
+            Why::OwnMemory { held_mib, limit_mib } => write!(f, "it held {held_mib} MiB and the limit is {limit_mib}"),
+            Why::RequestOverTime => f.write_str("a request ran over its time"),
+            Why::VersionStops => f.write_str("the version stops"),
+            Why::EndedItself => f.write_str("the process ended on its own"),
+            Why::NeverHealthy => f.write_str("it did not get healthy"),
+            Why::NotStarted => f.write_str("the engine cannot be started"),
+        }
+    }
+}
+
+/// When a worker ends that was told to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum When {
+    AfterItsAnswer,
+    AtOnce,
+}
+
+/// What came of asking the apps for a worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum GivesBack {
+    /// One ends when it has answered.
+    One,
+    /// One is ending already.
+    OnTheWay,
+    /// No app has more than was asked for.
+    Nobody,
+}
 
 /// The processes of one app, and who of them works.
 #[derive(Debug, Default)]
@@ -60,10 +128,21 @@ struct Worker {
     cache_mb: u64,
     pid: Option<u32>,
     ready: bool,
+    /// It was ready once.
+    came_up: bool,
     works: bool,
     rested_since: Instant,
-    /// It takes no more requests and ends, for this reason; at once, or when it has answered.
-    leaves: Option<(String, bool)>,
+    /// It takes no more requests and ends.
+    leaves: Option<(Why, When)>,
+}
+
+impl Worker {
+    /// Tells the worker to end. Once it has to end at once, nothing puts that off.
+    fn leave(&mut self, why: Why, when: When) {
+        if self.leaves.is_none_or(|(_, before)| before < when) {
+            self.leaves = Some((why, when));
+        }
+    }
 }
 
 /// The process that makes a page now. It is free for the next request when this is dropped.
@@ -120,10 +199,10 @@ impl Crews {
         self.all.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).any(|one| one.lock().list.iter().any(|worker| worker.leaves.is_some()))
     }
 
-    /// The app with the most workers gives one back, when it has more than `more_than`. False when none has, or one is on its way out already.
-    pub fn give_back(&self, more_than: usize) -> bool {
+    /// The app with the most workers gives one back, when it has more than `more_than`.
+    pub fn give_back(&self, more_than: usize) -> GivesBack {
         let all: Vec<Arc<Workers>> = self.all.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
-        all.into_iter().map(|one| (one.count(), one)).filter(|(count, _)| *count > more_than).max_by_key(|(count, _)| *count).is_some_and(|(_, one)| one.let_one_go("another app needs its memory"))
+        all.into_iter().map(|one| (one.count(), one)).filter(|(count, _)| *count > more_than).max_by_key(|(count, _)| *count).map_or_else(|| if self.any_leaves() { GivesBack::OnTheWay } else { GivesBack::Nobody }, |(_, one)| one.let_one_go(Why::AnotherAppNeedsMemory))
     }
 }
 
@@ -133,18 +212,18 @@ impl Workers {
         self.lock().list.iter().filter(|worker| worker.leaves.is_none()).count()
     }
 
-    /// The worker that came last ends when it has answered. False when one is ending already.
-    fn let_one_go(&self, why: &str) -> bool {
+    /// The worker that came last ends when it has answered.
+    fn let_one_go(&self, why: Why) -> GivesBack {
         let mut team = self.lock();
         if team.list.iter().any(|worker| worker.leaves.is_some()) {
-            return false;
+            return GivesBack::OnTheWay;
         }
-        let Some(last) = team.list.last_mut() else { return false };
-        last.leaves = Some((why.to_string(), false));
+        let Some(last) = team.list.last_mut() else { return GivesBack::Nobody };
+        last.leave(why, When::AfterItsAnswer);
         team.not_before = Some(Instant::now() + AFTER_A_FAILURE);
         drop(team);
         self.changed.notify_all();
-        true
+        GivesBack::One
     }
 
     fn lock(&self) -> MutexGuard<'_, Team> {
@@ -198,9 +277,9 @@ impl Workers {
     }
 
     /// The process of this request ends at once: it held the request over its time.
-    pub fn end_now(&self, hold: &Hold, why: &str) {
+    pub fn end_now(&self, hold: &Hold, why: Why) {
         if let Some(worker) = self.lock().list.iter_mut().find(|worker| worker.id == hold.id) {
-            worker.leaves = Some((why.to_string(), true));
+            worker.leave(why, When::AtOnce);
         }
         self.changed.notify_all();
     }
@@ -208,7 +287,7 @@ impl Workers {
     /// The workers that started with a smaller cache of compiled files than the first process has now end when they have answered.
     pub fn renew_below(&self, cache_mb: u64) {
         for worker in self.lock().list.iter_mut().filter(|worker| worker.cache_mb < cache_mb && worker.leaves.is_none()) {
-            worker.leaves = Some(("it gets a larger cache of compiled files".to_string(), false));
+            worker.leave(Why::LargerCache, When::AfterItsAnswer);
         }
         self.changed.notify_all();
     }
@@ -219,7 +298,7 @@ impl Workers {
         let mut team = self.lock();
         team.closed = true;
         for worker in &mut team.list {
-            worker.leaves = Some(("the version stops".to_string(), true));
+            worker.leave(Why::VersionStops, When::AtOnce);
         }
         self.changed.notify_all();
         while !team.list.is_empty() {
@@ -252,7 +331,7 @@ impl Workers {
         }
         team.next += 1;
         let id = team.next;
-        team.list.push(Worker { id, port, cache_mb, pid: None, ready: false, works: false, rested_since: Instant::now(), leaves: None });
+        team.list.push(Worker { id, port, cache_mb, pid: None, ready: false, came_up: false, works: false, rested_since: Instant::now(), leaves: None });
         Some(id)
     }
 
@@ -264,10 +343,11 @@ impl Workers {
         result
     }
 
-    fn gone(&self, id: u64, failed: bool) {
+    fn gone(&self, id: u64, why: Why) {
         let mut team = self.lock();
+        let was_ready = team.list.iter().any(|worker| worker.id == id && worker.came_up);
         team.list.retain(|worker| worker.id != id);
-        if failed {
+        if why.is_no_start(was_ready) {
             team.not_before = Some(Instant::now() + AFTER_A_FAILURE);
         }
         drop(team);
@@ -320,9 +400,12 @@ impl Instance {
         // Where nobody can say what is free, the first process stays alone.
         if room::free_mib().is_none_or(|free| free < needs) {
             // Whoever has two more than this app gives one back, so that the apps get equal parts of what there is.
-            self.ctx.crews.give_back(self.workers.count() + 1);
+            let more = match self.ctx.crews.give_back(self.workers.count() + 1) {
+                GivesBack::One | GivesBack::OnTheWay => "; another app gives one back",
+                GivesBack::Nobody => "",
+            };
             if !self.no_room.swap(true, Ordering::Relaxed) {
-                self.note(&format!("requests wait, and there is no memory for one more worker (it needs {needs} MiB)"));
+                self.note(&format!("requests wait, and there is no memory for one more worker (it needs {needs} MiB){more}"));
             }
             return;
         }
@@ -331,12 +414,14 @@ impl Instance {
         let Some(id) = self.workers.enter(lease.port(), phpwire::cache_mb(&self.plan, &self.run_dir)) else { return };
         let this = Arc::clone(self);
         let started = thread::Builder::new().name(format!("azrun-worker-v{}-{id}", self.plan.version)).spawn(move || {
-            let failed = this.work(id, lease.port());
+            let why = this.work(id, lease.port());
+            this.note(&format!("worker {id} ended: {why}"));
             drop(lease);
-            this.workers.gone(id, failed);
+            this.workers.gone(id, why);
         });
-        if started.is_err() {
-            self.workers.gone(id, true);
+        if let Err(error) = started {
+            self.note(&format!("worker {id}: the system gives no thread for it: {error}"));
+            self.workers.gone(id, Why::NotStarted);
         }
     }
 
@@ -350,63 +435,60 @@ impl Instance {
     pub(crate) fn room_for_the_first(&self) {
         let until = Instant::now() + ROOM_WITHIN;
         while room::free_mib().is_some_and(|free| free < self.plan.run.limits.memory_mb.min(FIRST_MIB)) && Instant::now() < until {
-            if !self.ctx.crews.give_back(0) && !self.ctx.crews.any_leaves() {
-                return;
+            match self.ctx.crews.give_back(0) {
+                GivesBack::One | GivesBack::OnTheWay => thread::sleep(Duration::from_millis(200)),
+                GivesBack::Nobody => return,
             }
-            thread::sleep(Duration::from_millis(200));
         }
     }
 
-    /// The life of one worker. True when it did not come up.
-    fn work(self: &Arc<Instance>, id: u64, port: u16) -> bool {
+    /// The life of one worker, and why it ended.
+    fn work(self: &Arc<Instance>, id: u64, port: u16) -> Why {
         let (plan, limits) = (&self.plan, &self.ctx.limits);
         let began = Instant::now();
         let line = match engine::line(&self.ctx.engine, plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(port), &plan.run.command) {
             Ok(line) => line,
             Err(error) => {
                 self.note(&format!("worker {id}: cannot start: {error}"));
-                return true;
+                return Why::NotStarted;
             }
         };
         let mut spawned = match child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes) {
             Ok(spawned) => spawned.noted_in(&self.run_dir),
             Err(error) => {
                 self.note(&format!("worker {id}: the engine cannot be started: {error}"));
-                return true;
+                return Why::NotStarted;
             }
         };
         let pid = spawned.pid();
         self.workers.with(id, |worker| worker.pid = Some(pid));
-        let leaves = || self.workers.with(id, |worker| worker.leaves.clone().map(|(why, now)| (why, now || !worker.works))).flatten();
+        let leaves = || self.workers.with(id, |worker| worker.leaves.map(|(why, when)| (why, if worker.works { when } else { When::AtOnce }))).flatten();
         let start_by = began + Duration::from_secs(plan.run.limits.start_seconds);
-        let mut failed = true;
-        let why = loop {
+        let never = loop {
             if let Some((why, _)) = leaves() {
-                failed = false;
-                break why;
+                break Some(why);
             }
             if !matches!(spawned.try_wait(), Ok(None)) {
-                break "the process ended on its own".to_string();
+                break Some(Why::EndedItself);
             }
             if crate::instance::probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
                 if let Err(error) = warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds)) {
                     self.note(&format!("worker {id}: the front page gave no answer, its files are compiled at the first request: {error}"));
                 }
-                failed = false;
-                break String::new();
+                break None;
             }
             if Instant::now() >= start_by {
-                break "it did not get healthy".to_string();
+                break Some(Why::NeverHealthy);
             }
             self.workers.nap(Duration::from_millis(250));
         };
-        if !why.is_empty() {
+        if let Some(why) = never {
             spawned.end(Duration::from_secs(limits.kill_after_seconds));
-            self.note(&format!("worker {id}: {why}"));
-            return failed;
+            return why;
         }
         self.workers.with(id, |worker| {
             worker.ready = true;
+            worker.came_up = true;
             worker.rested_since = Instant::now();
         });
         self.site.gate.add_place();
@@ -414,11 +496,11 @@ impl Instance {
         let memory_kib = plan.run.limits.memory_mb * 1024;
         let (mut next_memory, mut over_since) = (Instant::now(), None::<Instant>);
         let why = loop {
-            if let Some((why, true)) = leaves() {
+            if let Some((why, When::AtOnce)) = leaves() {
                 break why;
             }
             if !matches!(spawned.try_wait(), Ok(None)) {
-                break "the process ended on its own".to_string();
+                break Why::EndedItself;
             }
             let now = Instant::now();
             if now >= next_memory {
@@ -428,19 +510,22 @@ impl Instance {
                         let held = now.duration_since(*over_since.get_or_insert(now));
                         if held >= Duration::from_secs(limits.memory_grace_seconds) {
                             // It answers first, but not for longer than a request may take.
-                            let at_once = held >= Duration::from_secs(limits.memory_grace_seconds + plan.run.limits.request_seconds + 5);
-                            self.workers.with(id, |worker| worker.leaves = Some((format!("it held {} MiB and the limit is {}", rss / 1024, plan.run.limits.memory_mb), at_once)));
+                            let when = if held >= Duration::from_secs(limits.memory_grace_seconds + plan.run.limits.request_seconds + 5) { When::AtOnce } else { When::AfterItsAnswer };
+                            self.workers.with(id, |worker| worker.leave(Why::OwnMemory { held_mib: rss / 1024, limit_mib: plan.run.limits.memory_mb }, when));
                         }
                     }
                     None => over_since = None,
                 }
                 let first = self.first_kib();
                 if plan.run.limits.site_memory_mb.is_some_and(|all| self.held_mib(first) > all) {
-                    self.workers.let_one_go("the site is over its site_memory_mb");
+                    // One at a time: the next look asks again.
+                    match self.workers.let_one_go(Why::SiteMemory) {
+                        GivesBack::One | GivesBack::OnTheWay | GivesBack::Nobody => {}
+                    }
                 }
                 self.workers.with(id, |worker| {
                     if !worker.works && worker.leaves.is_none() && worker.rested_since.elapsed() >= Duration::from_secs(limits.worker_rest_seconds) {
-                        worker.leaves = Some(("it had nothing to do".to_string(), false));
+                        worker.leave(Why::NothingToDo, When::AfterItsAnswer);
                     }
                 });
             }
@@ -450,8 +535,7 @@ impl Instance {
         self.workers.with(id, |worker| worker.ready = false);
         self.site.gate.take_place();
         spawned.end(Duration::from_secs(limits.kill_after_seconds));
-        self.note(&format!("worker {id} ended: {why}"));
-        false
+        why
     }
 }
 

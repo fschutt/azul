@@ -17,6 +17,7 @@ use azlin_sdt::{text::hex, BridgeKey, Suite};
 use azul_crypto::rng::OsRng;
 
 use crate::{
+    app::RunnerMemory,
     certs::{CertStatus, State as CertState},
     config::Config,
     limits::Limits,
@@ -313,8 +314,18 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     if let Some(walls) = crate::app::Walls::ask(proxy.proxy_root()).line() {
         say(out, &format!("app walls     {walls}"))?;
     }
-    if let Some(memory) = crate::app::memory_of_runner(proxy.proxy_root()) {
-        say(out, &format!("app memory    {memory}"))?;
+    match crate::app::memory_of_runner(proxy.proxy_root()) {
+        RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
+            let more = match more_processes {
+                0 => String::new(),
+                1 => ", 1 more process at work for the requests of now".to_string(),
+                many => format!(", {many} more processes at work for the requests of now"),
+            };
+            say(out, &format!("app memory    {held_mib} of {most_mib} MiB{more} (another share: azproxy install --runner --runner-memory PERCENT)"))?;
+        }
+        RunnerMemory::NoLimit => say(out, "app memory    no limit for all apps together: the app runner was not started by its service")?,
+        RunnerMemory::NoAnswer => say(out, "app memory    not known: the app runner does not answer")?,
+        RunnerMemory::NoRunner => {}
     }
     if let Some(count) = crate::status::Connections::load_fresh(proxy, now) {
         let busiest = count.addresses.first().map_or_else(String::new, |(address, held)| if limits.per_address_is_off() { format!("; the address with the most is {address} with {held} (no cap for one address: setting per-address)") } else { format!("; the address with the most is {address} with {held} (at most {} for one address, setting per-address)", limits.per_address) });
