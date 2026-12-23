@@ -8,6 +8,8 @@ A job gets only the secrets it names. You store secrets with `azci secret`, and 
 
 A secret has a scope: a runner, an environment, a repository or the organization. When two scopes hold the same name, the narrowest wins: runner, environment, repository, organization. A job on this machine is the runner `local`. A job on a node is the runner with the name of the node.
 
+The values are in the keyring of the computer, so `azci secret set` needs an azci with a window. A build for a server has no keyring: a job there gets its secrets from the machine that sends it.
+
 A secret goes to another machine of your network sealed to a key that the machine makes for that one job. It stays in memory there and reaches the step over its standard input. The log shows `***` in its place.
 
 With `--store NAME`, the secrets come from that store for this run only. A tool also gets the variables it reads from that store, such as `GH_TOKEN` for `gh`.

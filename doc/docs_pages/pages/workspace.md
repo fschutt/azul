@@ -6,12 +6,9 @@ The Pages section of AzWorkspace lists the pages of your company, shows how each
 
 ## How it works
 
-A page is a `.sdt` file that you copied into the folder `~/.azlin/pages`. A page is served in one of two modes:
+A page is a `.sdt` file that you copied into the folder `~/.azlin/pages`. Your own servers serve it under your address. They keep the files in memory, ready to send.
 
-- Link: the page is served from its share link. It has no machine and no address of its own.
-- Proxy: your own servers serve the page under your address. They keep the files in memory, ready to send.
-
-The section has seven sub-pages, each a row in the sidebar: Pages, Pages VMs, Share links, Requests, Monitor, Versions and Health. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
+Each sub-page is a row in the sidebar: Pages, Web servers, Requests, Visitors, Load, Monitor, Versions, Health, Changes and Deploy keys. On a phone the list is the page, and the open page is a bottom sheet. A button that cannot work now is dim, and one line says why. Every sheet shows the command of the program that does the same.
 
 The page says what the servers hold from the last look. Check now asks the servers again. Every call to the servers is followed by a look, so the page shows what the servers hold and not what the window hoped for.
 
@@ -21,11 +18,9 @@ The page says what the servers hold from the last look. Check now asks the serve
 
 2. In Pages choose Add a page. Type the file name, for example `Site.sdt`, and a name for the page. The name is optional, and the name of the file is used when you leave it empty. The file name must end in `.sdt` and must have no folder path.
 
-3. For a Link page, open the page, choose Share link, and paste the whole link. The key after the `#` is kept in the key store of this device. The page shows only the end of the key.
+3. Add a Pages VM on the sub-page Pages VMs, the way you added the mail server. Then open the page, choose Set the address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS lines for it, with a Copy the lines button. Put them in the DNS of your domain.
 
-4. For a Proxy page, add a Pages VM on the sub-page Pages VMs, the way you added the mail server. Then open the page, choose Set the address, and type the address that visitors type, such as `www.example.org`. The page shows the DNS lines for it, with a Copy the lines button. Put them in the DNS of your domain.
-
-5. Put a version on the servers: open the page and choose Deploy. Choose A folder or A .sdt file and type the path. The first version goes live right away. For a later version choose Keep it back until I roll it out, and the servers hold the version while visitors keep the live one.
+4. Put a version on the servers: open the page and choose Deploy. Choose A folder or A .sdt file and type the path. The first version goes live right away. For a later version choose Keep it back until I roll it out, and the servers hold the version while visitors keep the live one.
 
 <!-- scene: pages-workspace-rollout -->
 <!-- scene: pages-workspace-monitor -->
@@ -38,11 +33,11 @@ Preview a version. Choose Preview, pick the version and how long the link lasts.
 
 Roll back. Choose Roll back and confirm. Every server goes back at once, and the newer version stays on the servers.
 
-Read the state of the row. A page shows one of these: Served, Served from its share link, Paused, No share link yet, No address yet, No Pages VM yet, a VM that does not answer, a certificate that has ended or ends in N days, Waiting for the first version, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
+Read the state of the row. A page shows one of these: Served, No address yet, No Pages VM yet, a VM that does not answer, a certificate that has ended or ends in N days, Waiting for the first version, `waiting v15`, a rollout, or `problem`. A line says whether the servers agree, for example `3 of 3 servers agree`, or which servers differ.
 
 Make a version live by hand in Versions: choose Make live on a version. All versions lists the versions of the page.
 
-Pause a page with Pause and serve it again with Serve again. Rename or Remove it. Remove takes the page out of the list and leaves the file in your folder.
+Rename or Remove a page. "Take it offline" takes it off its servers and out of the list, and the address stops answering. The list keeps a page that a server still has, and names the server. "Only from the list" asks no server. The file stays in your folder.
 
 Group servers into a network. A page is served by one or more networks. Each network holds the servers that serve the same sites. A page gets its servers from its networks.
 
@@ -109,7 +104,6 @@ Commands behind the buttons:
 Rules of the forms:
 
 - A name is required to be unique in the list. An address belongs to one page. An address is a host name such as `www.example.org`.
-- A share link starts with `https://`, has no user name, no space, no `?` before the `#`, and a key after the `#`.
 - A preview lasts from 1 minute to 7 days.
 - A rollout reaches 1 to 100 percent of the visitors.
 - A site holds at most 8 preview links at once. End one first.
@@ -117,7 +111,6 @@ Rules of the forms:
 
 ## Limits
 
-- A Link page has no address and no Pages VM. A Proxy page has no share link. Switching the mode clears what the other mode held.
 - The workspace holds a limited number of pages, and a page a limited number of Pages VMs and networks. A sentence names the limit when it is reached.
 - A preview link is shown while its sheet is open. Make another one for a later look.
 - Admins and owners change pages. Other roles see them.
