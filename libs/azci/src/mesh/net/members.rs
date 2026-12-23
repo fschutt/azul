@@ -569,6 +569,12 @@ pub fn accept_first(home: &Home, network: &str, owner: &VerifyKeys, text: &str) 
     Ok((made, view))
 }
 
+/// Writes the file that names the network again, on the machine that holds the owner key, when the list that is here is of `network` and signed with that key.
+pub fn name_again(home: &Home, owner: &Owner, network: &str) -> Result<(), String> {
+    let made = Network::at(home, network, owner.verify.clone());
+    made.now().and_then(|_| made.write())
+}
+
 /// Takes the list of the members away from this machine. Another program of it that is about to write a newer one does not bring it back.
 pub fn leave(home: &Home) -> Result<Left, String> {
     // without the file that names the network no program of this machine writes a list for it

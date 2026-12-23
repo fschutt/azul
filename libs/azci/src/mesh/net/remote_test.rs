@@ -61,4 +61,10 @@ fn a_follower_that_cannot_start_says_it_in_the_job() {
     let _alone = crate::fsio::lock_file_for(&followed.dir.join("follow.lock"), Duration::ZERO).unwrap().unwrap();
     cannot_follow(&followed, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
     assert!(!remote::ended(&followed));
+
+    // the job has passed meanwhile
+    let passed = job(Some("b0x"));
+    end(&passed, Status::Passed, Some(0), None);
+    cannot_follow(&passed, "the key cannot be read".to_string(), Duration::ZERO).unwrap();
+    assert_eq!(passed.state().status, Status::Passed);
 }

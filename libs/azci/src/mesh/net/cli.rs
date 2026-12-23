@@ -184,6 +184,11 @@ fn found_here(home: &Home, identity: &Identity, name: &str) -> Result<Owner, Str
     if home.owner_key_file().is_file() {
         return Err(format!("{} exists, but this machine has no list of members; move the file away to found a new mesh", home.owner_key_file().display()));
     }
+    // before the key is made: a machine with an owner key counts as the owner
+    match network::Unnamed::of(home)? {
+        network::Unnamed::Nothing => {}
+        network::Unnamed::Rest => return Err(network::name_lost(home)),
+    }
     let owner = keys::create_owner(home)?;
     members::found(home, &owner, identity, name, names::DEFAULT_NAME)?;
     Ok(owner)

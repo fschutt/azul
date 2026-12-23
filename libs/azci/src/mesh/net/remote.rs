@@ -81,6 +81,10 @@ fn ready_to_follow(store: &Store, job: &Job) -> Result<(Setup, tokio::runtime::R
 /// A follower that could not start (this machine cannot read its own key, for example) says it in the job, unless another one follows the job already.
 fn cannot_follow(job: &Job, why: String, alone_wait: Duration) -> Result<(), String> {
     let Some(_alone) = crate::fsio::lock_file_for(&job.dir.join("follow.lock"), alone_wait)? else { return Ok(()) };
+    // the follower that had the lock may have written the end of the job meanwhile
+    if remote::ended(job) {
+        return Ok(());
+    }
     let mut record = remote::read(job).ok_or_else(|| format!("job {} runs on no member of the mesh", job.code))?;
     cannot_ask(job, &mut record, why);
     Ok(())

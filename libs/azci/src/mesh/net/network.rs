@@ -96,8 +96,25 @@ impl Unnamed {
     }
 }
 
+/// A machine that lost the name of its network and still holds the owner key is in it again when a person types the name: its key signed the list that is
+/// here, and nobody else has to let it in. A key that does not fit the list stops the joining: with it in its place the machine would count as an owner.
+fn named_again(home: &Home, network: &str, typed_id: Option<&str>) -> Result<Summary, String> {
+    let path = home.owner_key_file();
+    let not_of_it = |why: String| format!("{} holds the owner key of an earlier network, and it does not make this machine a part of {network}: {why}. To join the {network} of another machine, move that file away first", path.display());
+    let owner = keys::load_owner(home)?.ok_or_else(|| format!("{} is gone", path.display()))?;
+    let id = members::network_id(&owner.verify);
+    if typed_id.is_some_and(|typed| !id.starts_with(typed) || typed.len() < members::SHORT_ID) {
+        return Err(not_of_it("the network of that key has another id".to_string()));
+    }
+    if !home.members_file().is_file() {
+        return Err(not_of_it("the list of its members is not here".to_string()));
+    }
+    members::name_again(home, &owner, network).map_err(not_of_it)?;
+    summary(home)?.ok_or_else(|| client::NO_NETWORK.to_string())
+}
+
 /// The sentence for [`Unnamed::Rest`].
-fn name_lost(home: &Home) -> String {
+pub(super) fn name_lost(home: &Home) -> String {
     format!("the file that names the network is gone ({}), and other files of the network are here, so no job runs here: azci join NAME joins it again, azci leave takes them away", home.network_file().display())
 }
 
@@ -683,7 +700,7 @@ fn leave_rest(home: &Home) -> Result<(Vec<String>, Told), String> {
     let why = format!("{} is gone", home.network_file().display());
     let mut lines = Vec::new();
     let told = if home.owner_key_file().is_file() {
-        lines.push(format!("the owner key of the network stays in {}; move the file away before this machine makes another network", home.owner_key_file().display()));
+        lines.push(format!("the owner key of the network stays in {}, and the other machines keep their list; move the file away before this machine makes or joins another network", home.owner_key_file().display()));
         Told::NobodyToTell
     } else {
         lines.push(format!("nobody was told that this machine left ({why}); on the machine that holds the owner key, azci network shows it, and azci network remove takes it out"));
@@ -972,7 +989,9 @@ pub fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     match &current {
         Some(Current::Listed(have)) if have.name == network && typed_id.as_deref().is_none_or(|id| id == have.id) => return already_in(store, mode, have, json_out),
         // one that has no list any more joins its own network like another one: it gets a new list and new keys
-        Some(Current::Listed(_) | Current::NoList { .. }) | None => {}
+        Some(Current::Listed(_) | Current::NoList { .. }) => {}
+        None if home.owner_key_file().is_file() => return already_in(store, mode, &named_again(&home, &network, typed_id.as_deref())?, json_out),
+        None => {}
     }
     // a machine that moves gets new keys: the network that it leaves names the ones of now as taken out for ever, and so may the other one
     let identity = match &current {
