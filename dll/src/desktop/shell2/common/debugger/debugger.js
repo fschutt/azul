@@ -3149,6 +3149,7 @@ const app = {
                 { code: code },
                 {
                     onSave: async function(newCode) {
+                        if (newCode === code) { app.widgets.SourceEditor.close(); return; }
                         try {
                             var res = await app.api.post({
                                 op: 'update_component_render_fn',
@@ -3158,6 +3159,7 @@ const app = {
                             });
                             if (res.status === 'ok') {
                                 app.log('render_fn saved for ' + component.tag, 'info');
+                                if (window.azProject) window.azProject.lookForRust();
                                 app.widgets.SourceEditor.close();
                                 // Refresh preview
                                 var previewEl = document.getElementById('component-preview-widget');
