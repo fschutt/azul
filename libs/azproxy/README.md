@@ -518,9 +518,8 @@ keyring, with azul linked into the program (`keyring-static`), one file with not
 makes it for this computer, named for `make-manifest.sh`. So the command line and AzWorkspace on one computer use the same
 entry: AzWorkspace reads `io.azlin.azproxy`/`owner-key` and `control-key` too, and moves `owner.key` and `control.key` of the
 folder of azproxy into the keyring the same way. The build for a server stays `--no-default-features`, its keys files
-(`libs/deliver/build-server-binaries.sh` does that). `keyring` (azul linked at run time, `AZ_LINK_PATH`) is for the tests
-below. Neither is a default feature: a default feature would link azul into `cargo test -p azlin-azproxy` of the workflow
-`server-tools.yml`.
+(`build-servers.sh` does that). `keyring` (azul linked at run time, `AZ_LINK_PATH`) is for the tests
+below. Neither is a default feature: a default feature would link azul into `cargo test -p azlin-azproxy`.
 
 The feature has been compiled on a runner (`cargo check --features keyring`). Its two tests (`keychain_test.rs`, behind
 `#[cfg(feature = "keyring")]`) run in one runner step only: `cargo build -p azul-dll --features build-dll` (with the
