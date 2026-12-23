@@ -292,6 +292,31 @@ struct Known {
     dir: Option<PathBuf>,
 }
 
+/// Which runner this is: the file of its socket, which each start of a runner makes anew. `None` while there is none.
+#[must_use]
+pub fn runner_mark(root: &Path) -> Option<(u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(socket_for(root)).ok().map(|socket| (socket.ino(), socket.ctime(), socket.ctime_nsec()))
+}
+
+/// The version that a runner says, for the status of a server; with a word when its kernel keeps no walls around the apps.
+#[must_use]
+pub fn runner_name(state: &Value) -> Option<String> {
+    let version = state["version"].as_str()?;
+    Some(if state["walls"].as_str() == Some("none") { format!("{version} without Landlock") } else { version.to_string() })
+}
+
+/// What the kernel keeps the apps of this server from, as the runner says it. `None` without a runner, or with one of an earlier version.
+#[must_use]
+pub fn walls_of_runner(root: &Path) -> Option<String> {
+    let state = Link::new(socket_for(root)).state_within(Duration::from_secs(2)).ok()?;
+    Some(match state["walls"].as_str()? {
+        "none" => "of the engine only: this kernel has no Landlock (Linux 5.13 or newer has it)".to_string(),
+        "files" => "the kernel keeps each app to its own files (from Linux 6.7 on to its own ports too)".to_string(),
+        kept => format!("the kernel keeps each app to its own {kept}"),
+    })
+}
+
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
 fn takes_a_database(link: &Link) -> Result<bool, String> {
     link.state(None).map(|value| value["relay_links"].as_bool() == Some(true)).map_err(|note| format!("app runner: {note}"))

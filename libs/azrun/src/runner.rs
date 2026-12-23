@@ -140,6 +140,12 @@ impl Runner {
         *locked(&self.no_functions) = Some(why.to_string());
     }
 
+    /// What the kernel keeps an app from: "none", "files" or "files and ports". Without a sandbox there are no walls.
+    #[must_use]
+    pub fn walls(&self) -> &'static str {
+        if self.ctx.engine == Engine::Direct { "none" } else { crate::walls::kept(crate::sys::landlock_version()) }
+    }
+
     /// Why this runner runs no server functions; `None` when it does. The engine for them is in the program with the feature `sandbox`; without
     /// a sandbox at all none is needed.
     fn why_no_functions(&self) -> Option<String> {
@@ -521,6 +527,8 @@ impl Runner {
             "no_functions": self.why_no_functions(),
             "functions": functions,
             "version": crate::VERSION,
+            // What the kernel keeps an app from ([`crate::walls`]): "none", "files" or "files and ports".
+            "walls": self.walls(),
             "ports": { "first": self.ctx.limits.port_first, "last": self.ctx.limits.port_last, "leased": self.ctx.ports.leased() },
             "sites": list,
         }))

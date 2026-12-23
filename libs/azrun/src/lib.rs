@@ -44,6 +44,7 @@ pub mod runner;
 pub mod server;
 pub mod sys;
 pub mod unit;
+pub mod walls;
 #[cfg(test)]
 #[path = "testkit_test.rs"]
 pub(crate) mod testkit;

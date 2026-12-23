@@ -2,7 +2,7 @@
 
 ## What it is
 
-Most sites are static files. A site of the kind `php` runs a PHP app, such as WordPress or Laravel, on the app runner of the proxy. A site of the kind `wasix` runs another program there. The app runs in a sandbox with the loopback network and no other. The proxy answers the files of the site itself, sends every other request to the app, and keeps answers of the app for visitors who are not logged in.
+Most sites are static files. A site of the kind `php` runs a PHP app, such as WordPress or Laravel, on the app runner of the proxy. A site of the kind `wasix` runs another program there. The app runs in a sandbox with the loopback network and no other. Around the sandbox the kernel keeps walls of its own (Landlock): the process of an app reads its version, its runtime and the system libraries, writes to its own folders, and from Linux 6.7 on uses its own port and the one of its database. `azproxy status` says which walls a server has. The proxy answers the files of the site itself, sends every other request to the app, and keeps answers of the app for visitors who are not logged in.
 
 ## How it works
 

@@ -57,7 +57,7 @@ fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[Stri
 ///
 /// # Errors
 ///
-/// The error of the system when the program cannot be started.
+/// The error of the system when the program cannot be started, or when its walls cannot be set by a kernel that has them.
 pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize) -> io::Result<Spawned> {
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
     let mut command = Command::new(program);
@@ -67,7 +67,8 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
             command.current_dir(cwd);
         }
     }
-    sys::own_group(&mut command);
+    let rules = line.walls.as_ref().map_or(Ok(None), sys::rules)?;
+    sys::own_group(&mut command, rules);
     let mut child = command.spawn()?;
     let mut readers = Vec::new();
     let watch = line.panic_tag.clone().map(Watch::new);

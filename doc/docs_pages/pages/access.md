@@ -88,7 +88,7 @@ Show a staged version to a colleague for two hours:
 azproxy preview --minutes 120
 ```
 
-Send the link `https://www.example.org/?azp-preview=TOKEN` to the colleague. The token is made on your computer and printed once. The proxy keeps only a hash of it. A link that is over, taken back or not ready yet shows a page that says so, and never the live site. The preview of an app works on copies of its folders; a database outside the servers is the same one for the preview and the live site.
+Send the link `https://www.example.org/?azp-preview=TOKEN` to the colleague. The token is made on your computer and printed once. The proxy keeps only a hash of it. A link that is over, taken back or not ready yet shows a page that says so, and never the live site. The preview of an app works on copies of its folders; a database outside the servers is the same one for the preview and the live site. With `"preview": "ro"` for the uploads, as in the WordPress template, a preview shows the pictures of the live site and cannot take them away: one that you delete in the preview is gone from its media library, and its address still shows the live picture.
 
 Take the links back:
 

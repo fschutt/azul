@@ -505,7 +505,7 @@ impl Hub {
             return;
         }
         let states: BTreeMap<String, AppState> = answer.as_ref().and_then(|value| value["sites"].as_object()).map(|sites| sites.iter().map(|(name, site)| (name.clone(), AppState::read(site))).collect()).unwrap_or_default();
-        *self.runner_version.write().unwrap_or_else(PoisonError::into_inner) = answer.as_ref().and_then(|value| value["version"].as_str()).map(str::to_string);
+        *self.runner_version.write().unwrap_or_else(PoisonError::into_inner) = answer.as_ref().and_then(crate::app::runner_name);
         let mut apps = lock(&self.apps);
         for (name, app) in apps.iter() {
             *app.state.write().unwrap_or_else(PoisonError::into_inner) = states.get(name).cloned().unwrap_or_default();

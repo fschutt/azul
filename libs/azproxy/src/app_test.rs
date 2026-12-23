@@ -1280,3 +1280,28 @@ fn a_server_whose_runner_never_kept_a_folder_has_no_files_of_an_app() {
     fs::create_dir(dir.path().join("mounts/blog.example.org")).unwrap();
     assert!(has_folders(dir.path()), "it may have files, whether it runs or not");
 }
+
+#[test]
+fn each_start_of_a_runner_has_a_mark_of_its_own() {
+    let dir = TempDir::new("runner-mark");
+    let socket = socket_for(dir.path());
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    assert_eq!(runner_mark(dir.path()), None);
+    let first = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mark = runner_mark(dir.path());
+    assert!(mark.is_some() && runner_mark(dir.path()) == mark);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::remove_file(&socket).unwrap();
+    let _second = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert!(runner_mark(dir.path()).is_some() && runner_mark(dir.path()) != mark);
+    drop(first);
+}
+
+#[test]
+fn the_status_names_a_runner_whose_kernel_keeps_no_walls() {
+    let name = |state| runner_name(&state);
+    assert_eq!(name(serde_json::json!({ "version": "0.1.0", "walls": "files and ports" })).as_deref(), Some("0.1.0"));
+    assert_eq!(name(serde_json::json!({ "version": "0.1.0" })).as_deref(), Some("0.1.0"), "one of an earlier version says nothing of it");
+    assert_eq!(name(serde_json::json!({ "version": "0.1.0", "walls": "none" })).as_deref(), Some("0.1.0 without Landlock"));
+    assert_eq!(name(serde_json::json!({})), None);
+}
