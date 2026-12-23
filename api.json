@@ -172430,6 +172430,9 @@
                             "The collapsed rail of a desktop shows one account button, which opens the sidebar."
                         ],
                         "external": "azul_layout::widgets::sidebar::SidebarUser",
+                        "custom_impls": [
+                            "Default"
+                        ],
                         "derive": [
                             "Debug",
                             "Clone",
@@ -279209,16 +279212,14 @@
                             "- An armed E2E mock store answers with the scenario's passkey (the `mock` op's `passkey` key)."
                         ],
                         "external": "azul_dll::unified::passkey::Passkey",
-                        "custom_impls": [
-                            "Default"
-                        ],
                         "derive": [
                             "Debug",
                             "Copy",
                             "Clone",
                             "PartialEq",
                             "Eq",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "struct_fields": [
                             {
@@ -279348,7 +279349,8 @@
                             "Clone",
                             "PartialEq",
                             "Eq",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "struct_fields": [
                             {
@@ -279902,7 +279904,8 @@
                             "Eq",
                             "PartialOrd",
                             "Ord",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "enum_fields": [
                             {
@@ -279938,7 +279941,8 @@
                             "Eq",
                             "PartialOrd",
                             "Ord",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "enum_fields": [
                             {
@@ -279974,7 +279978,8 @@
                             "Eq",
                             "PartialOrd",
                             "Ord",
-                            "Hash"
+                            "Hash",
+                            "Default"
                         ],
                         "enum_fields": [
                             {
