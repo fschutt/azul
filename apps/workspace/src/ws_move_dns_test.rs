@@ -125,6 +125,13 @@ fn a_text_that_cannot_be_a_key_is_refused_before_anything_is_sent() {
 }
 
 #[test]
+fn a_refused_token_is_told_what_the_move_needs() {
+    let told = move_words(Words::new("azworkspace-cf-token-denied").arg("code", 403));
+    assert_eq!((told.key.as_str(), told.get("code")), ("azworkspace-move-token-denied", Some("403")));
+    assert_eq!(move_words(Words::new("azworkspace-cf-token-shape")).key, "azworkspace-cf-token-shape", "any other reason stays");
+}
+
+#[test]
 fn a_wrong_key_makes_no_zone_and_is_kept_nowhere() {
     let (mut ws, world) = window();
     open(&mut ws);

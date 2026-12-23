@@ -271,7 +271,7 @@ fn a_page_that_does_not_say_it_waits_for_a_choice_and_a_choice_is_for_its_page()
     fake.fail_next(DatabasesError::Unreachable);
     reduce(&mut m.ws, DatabasesAct::PickHost("b.example.org".to_string()), &mut out);
     run_jobs(&mut m.ws, &mut out);
-    assert!(form(&m.ws).contains("Could not reach the proxy server"));
+    assert!(form(&m.ws).contains("Could not reach the server"));
     // a choice does not wait for the question, and its answer changes nothing any more
     fake.seed_need("c.example.org", SiteNeed::Reads);
     let mut late = pick(&mut m.ws, bind, "c.example.org");
