@@ -177,10 +177,12 @@ azchat-restore-no-store = Die Chats werden auf diesem Gerät nicht behalten.
 azchat-backup-why-drive = der Ordner des Team-Laufwerks: { $detail }
 azchat-backup-why-no-folder = der Ordner des Team-Laufwerks fehlt
 azchat-backup-why-store = die Chats auf diesem Gerät: { $detail }
-azchat-backup-why-unread = { $count ->
-    [one] 1 Teil der Chats auf diesem Gerät ist nicht lesbar
-   *[other] { $count } Teile der Chats auf diesem Gerät sind nicht lesbar
+azchat-backup-unread = { $count ->
+    [one] Gesichert, bis auf 1 Teil, der auf diesem Gerät nicht lesbar ist
+   *[other] Gesichert, bis auf { $count } Teile, die auf diesem Gerät nicht lesbar sind
  }
+azchat-backup-unkept = Nicht alle Chats sind auf diesem Gerät gespeichert
+azchat-close-without = Noch einmal schließen, um trotzdem zu beenden.
 azchat-backup-why-key = der Schlüssel passt nicht
 azchat-history-unreadable = Der Sicherungsschlüssel im Schlüsselbund ist nicht lesbar.
 azchat-set-drive-dir = Ordner des Team-Laufwerks

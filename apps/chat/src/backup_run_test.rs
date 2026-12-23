@@ -4,6 +4,7 @@ use azul_chat_core::{
     record::Record,
     space::{Space, SpaceKind},
 };
+use azul_pim::write_queue::MainClose;
 use azul_room_core::{crypto::Identity, entry::Entry};
 use azul_storage::testing::TempDir;
 
@@ -220,7 +221,13 @@ fn a_piece_that_does_not_read_here_is_said_and_the_rest_is_copied() {
     let outcome = copy(&s).unwrap();
     assert!(matches!(outcome, Outcome::Pushed { segments: 2, unread: 1 }));
     ends(&mut s, Work::Push, outcome);
-    assert_eq!(storage(&s), "The backup failed: 1 piece of the chats on this device cannot be read");
+    let words = "Backed up, but for 1 piece that cannot be read on this device";
+    assert_eq!((s.backup.standing(), storage(&s).as_str(), s.notice.as_str()), (Standing::Unread(1), words, words));
+    // it is so with every copy from now on: said once, and the last copy is this one
+    s.notice.clear();
+    let outcome = copy(&s).unwrap();
+    ends(&mut s, Work::Push, outcome);
+    assert!(s.notice.is_empty() && matches!(s.backup.last, LastCopy::Partly { unread: 1, .. }));
 }
 
 /// Every segment under `folder`.
@@ -265,8 +272,17 @@ fn what_cannot_be_written_waits_and_is_tried_again() {
     let blocked = Store::open(dir.path().join("file/below"), SealKey::derive(b"dev-a", STORE_PURPOSE).unwrap(), "dev-a").unwrap();
     let whole = s.store.replace(blocked);
     assert!(matches!(s.keep(&room(), &[message(1)]), Kept::Not(_)));
-    assert_eq!(s.backup.standing(), Standing::Behind(1));
+    assert_eq!(s.backup.standing(), Standing::Unkept);
+    // another notice does not take its place, and the window does not go without a word
+    s.notice = String::from("The key is copied.");
+    let said = crate::ui_composer::said(&s);
+    assert!(said.starts_with("The key is copied. The chats could not be saved: "), "{said}");
+    assert_eq!(s.close_step(), MainClose::Tell);
+    assert!(crate::ui_composer::said(&s).ends_with("Close the window again to quit anyway."));
+    assert_eq!(s.close_step(), MainClose::Close);
     s.store = whole;
     s.keep_again();
     assert_eq!((s.backup.unkept, s.store.as_ref().unwrap().load(&room()).unwrap().records.len()), (0, 1));
+    assert_eq!(crate::ui_composer::said(&s), "The key is copied.");
+    assert_eq!(s.close_step(), MainClose::Close);
 }

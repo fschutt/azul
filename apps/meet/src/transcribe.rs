@@ -845,7 +845,7 @@ pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny)
 /// nothing in a run without a data root.
 pub(crate) fn flush(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
     let meeting = s.transcription.meeting().to_string();
-    if meeting.is_empty() || s.reading_history.contains(&meeting) {
+    if meeting.is_empty() || data_tree::is_held_back(s, &meeting) {
         return;
     }
     let Some(text) = s.transcription.take_unsaved() else {
@@ -873,6 +873,11 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
     let s = &mut *guard;
     s.call.popup = None;
     let meeting = data_tree::meeting_name(s);
+    if s.blocked.has_room(&meeting) {
+        // the line of the window says which file does not read
+        eprintln!("[azmeet] {}: the transcript of the earlier visit does not read", s.name);
+        return Update::RefreshDom;
+    }
     if s.reading_history.contains(&meeting) {
         // The lines of the earlier visit are on their way: the new ones follow them, so the button waits a moment.
         eprintln!("[azmeet] {}: the transcript of the earlier visit is being read; try again in a moment", s.name);
