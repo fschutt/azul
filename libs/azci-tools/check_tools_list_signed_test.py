@@ -51,6 +51,20 @@ class CheckToolsListSignedTest(unittest.TestCase):
         ):
             self.assertEqual(mod.off_the_list(name, target), off, (name, target))
 
+    def test_what_is_not_compared_is_counted(self) -> None:
+        tools = [{"name": "azproxy", "version": "1", "target": "server", "digest": "sha384:1"}]
+        rep = mod.compare_store_and_list({"tools": tools, "tables": {"artifacts": {"rows": [ARTIFACT]}}}, SAMPLE_LIST, patch_sets={"sha384:other"})
+        self.assertEqual(rep["manifest_programs_in_store"], 1)
+        held = {"objects": [{"key": ["tools", "azproxy", "1", "server"], "digest": "sha384:1"}, {"key": ["artifacts", *MODULE], "digest": "sha384:999"}]}
+        self.assertEqual(mod.compare_store_and_list(held, SAMPLE_LIST)["manifest_programs_in_store"], 1)
+
+    def test_the_pinned_engines_have_patch_sets(self) -> None:
+        sets = mod.pinned_patch_sets()
+        self.assertTrue(sets)
+        self.assertTrue(all(len(s) == len("sha384:") + 96 for s in sets), sets)
+        with mock.patch.object(mod.json, "loads", return_value={"tools": []}), self.assertRaises(ValueError):
+            mod.pinned_patch_sets()
+
     def test_store_held_format_catches_uploaded_not_signed(self) -> None:
         held = {
             "objects": [
