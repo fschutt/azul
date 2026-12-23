@@ -12,7 +12,7 @@
 //! time: he gets the answers that were asked for this request alone, after it began, and none that is kept.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::{self, BufReader, BufWriter, Write},
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, PoisonError},
@@ -229,7 +229,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             }
         }
     };
-    let written = |text: &str| answers.counted(&tables_of(text)).map_or(Tables::Unknown, Tables::Known);
+    let written = |text: &str| answers.counted(&answers.tables_written(text, tables_of(text))).map_or(Tables::Unknown, Tables::Known);
     let writes_now = |text: &str, is_done: bool| {
         if is_done {
             seen_by_all(&written(text));
@@ -281,7 +281,13 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let flags = login.flags.to_le_bytes();
         let own = [login.charset];
         let key = key_of([&flags[..], &own[..]].into_iter().chain(sets.iter().map(String::as_bytes)).chain([&b"|"[..], text.as_bytes()]));
-        let does = judge::does(&text);
+        let does = match judge::does(&text) {
+            Does::Reads { tables, counts } if !tables.is_empty() => match answers.tables_read(&text, &tables) {
+                Some(tables) => Does::Reads { tables, counts },
+                None => Does::Passes,
+            },
+            does => does,
+        };
         match &does {
             // Without its database the app gets what is kept, and an error for everything else. An answer without rows would say that there are none, and a
             // WordPress without settings offers its installation.
@@ -495,6 +501,7 @@ pub(super) fn attend(target: &Arc<Target>) {
     let Some(answers) = target.answers().cloned() else { return };
     let weak = Arc::downgrade(target);
     let mut look_at = Instant::now();
+    let mut watch = super::watch::Watch::default();
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
@@ -503,12 +510,16 @@ pub(super) fn attend(target: &Arc<Target>) {
         }
         if Instant::now() >= look_at && answers.take_look() {
             let behind = behind(&target).ok();
-            if behind.is_none() {
-                look_at = Instant::now() + LOOK_AGAIN;
-            }
+            // A page may ask for a name that is no table each time.
+            look_at = Instant::now() + LOOK_AGAIN;
             answers.set_behind(behind);
         }
         round(&target, &answers);
+        watch.look(&target, &answers);
+        if answers.is_foreign() {
+            // Which other tables were written nobody knows.
+            target.wrote_past(&[crate::refresh::SOMETHING.to_string()]);
+        }
         drop(target);
         // A write of many statements comes as one round.
         thread::sleep(Duration::from_millis(20));
@@ -600,11 +611,26 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
         let conn = line.used.as_mut().and_then(|used| used.conn.as_mut()).ok_or_else(|| RelayError::Io("the connection is gone".to_string()))?;
         Ok(dialect::lines(&conn.com_query(sql, MOST_NAMES)?.rows)?.into_iter().map(|name| name.to_ascii_lowercase()).collect())
     };
+    let tables = names("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")?;
     let views = names("SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
     let mut more = names("SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
     more.extend(names("SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
+    let mut computed = names("SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = DATABASE() AND (extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%')")?;
+    // A key over the first letters of a value: two that differ behind them meet.
+    computed.extend(names("SELECT DISTINCT table_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0 AND sub_part IS NOT NULL")?);
+    // A key that a row does not have to name, and that numbers no row by itself.
+    let shared = names("SELECT CONCAT(column_name, '|', table_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND column_key <> '' AND extra NOT LIKE '%auto_increment%' AND NOT (is_nullable = 'YES' AND COALESCE(column_default, 'NULL') = 'NULL')")?;
+    let mut unique: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    for one in names("SELECT CONCAT(COALESCE(column_name, ''), '|', table_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0")? {
+        match one.split_once('|') {
+            // A key over an expression.
+            Some(("", table)) => drop(computed.insert(table.to_string())),
+            Some((column, table)) => drop(unique.entry(table.to_string()).or_default().insert(column.to_string(), shared.contains(&one))),
+            None => {}
+        }
+    }
     line.rest(target);
-    Ok(Behind { views, more })
+    Ok(Behind { database: target.database().to_string(), tables, views, more, computed, unique })
 }
 
 /// Asks again what is old, all at the same time as far as there are connections.
@@ -625,7 +651,7 @@ fn round(target: &Arc<Target>, answers: &Answers) {
             let said = if is_down { Ok(None) } else { again(target, &question, &mut line) };
             // The others are given back unasked.
             is_down |= said.is_err();
-            answers.came(&key, tick, said.unwrap_or_default());
+            answers.came_again(&key, tick, said.unwrap_or_default());
         }
         if let Some((line, _)) = line.filter(|_| !is_down) {
             line.rest(target);

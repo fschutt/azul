@@ -40,3 +40,12 @@ fn names_that_are_made_up_fill_no_memory() {
     assert!(written.last(&names(&["never-seen"])) > asked, "over the limit every table counts as written");
     assert!(written.tables.read().unwrap().len() <= MOST_TABLES);
 }
+
+#[test]
+fn an_earlier_note_that_comes_late_does_not_hide_a_later_one() {
+    let mark = Mark::default();
+    let rows = Rows(vec![super::super::rows::Condition { column: "id".to_string(), values: vec!["5".to_string()] }]);
+    mark.note(9, 1, Some(&rows));
+    mark.note(5, 1, Some(&rows));
+    assert!(mark.is_newer(7, Some(&rows)));
+}

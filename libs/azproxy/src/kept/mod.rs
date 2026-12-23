@@ -68,6 +68,8 @@ const REFUSED_SECONDS_CHANGED: u64 = 20;
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
 const MOST_LINKED_NAMES: usize = 16;
+/// How long a page that rests is there for the next visitor.
+const RESTS_SECONDS: u64 = 86_400;
 /// The wait after a render that failed: this, and twice as long each time.
 const BACK_OFF_SECONDS: u64 = 30;
 const LONGEST_BACK_OFF_SECONDS: u64 = 3_600;
@@ -327,6 +329,8 @@ pub struct Kept {
     down: AtomicBool,
     /// The owner paused the site: nothing is given from memory ([`crate::pause`]).
     paused: AtomicBool,
+    /// See [`Kept::set_rests`].
+    rests: AtomicBool,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -348,6 +352,7 @@ impl Default for Kept {
             by_itself: AtomicBool::new(false),
             down: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+            rests: AtomicBool::new(false),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -464,6 +469,18 @@ impl Kept {
             self.marks.all_changed();
         }
         Some(if down { "relay: the database does not answer: visitors get the kept pages with a word about it" } else { "relay: the database answers again: every page is made again" })
+    }
+
+    /// The app of the site has its database behind the relay, so what it writes is known. A page is then made again because of a write, and because of its
+    /// age only when somebody asked for it since it was made: a site that nobody visits asks its database nothing.
+    pub fn set_rests(&self, rests: bool) {
+        self.rests.store(rests, Ordering::Relaxed);
+    }
+
+    /// Whether somebody got a page since `since` (seconds since 1970).
+    #[must_use]
+    pub fn is_visited_since(&self, since: u64) -> bool {
+        self.lock().sets.iter().flat_map(|set| set.pages.iter()).any(|(_, page)| page.copies.iter().any(|copy| copy.asked() >= since))
     }
 
     /// Makes room for the pages of a version that is loaded, once. Returns whether it keeps pages.
@@ -922,12 +939,14 @@ impl Kept {
                     }
                     let state = set.states.get(&(Arc::clone(text), copy.class));
                     let (failures, not_before, started, rush) = state.map_or((0, 0, 0, 0), |state| (state.failures, state.not_before_ms, state.started_ms, state.rush));
-                    if now >= copy.made.gone && failures == 0 {
+                    let rests = copy.made.on_write && self.rests.load(Ordering::Relaxed);
+                    let gone_at = if rests { copy.made.gone.max(copy.made.at.saturating_add(RESTS_SECONDS)) } else { copy.made.gone };
+                    if now >= gone_at && failures == 0 {
                         gone.push((id, copy.class));
                         continue;
                     }
                     let bits = if copy.made.on_write { self.marks.written_since(copy.made.reads, copy.made.tick) } else { 0 };
-                    let over = now >= copy.made.due || copy.is_old();
+                    let over = (now >= copy.made.due && !(rests && !copy.is_wanted())) || copy.is_old();
                     if !over && bits == 0 {
                         continue;
                     }

@@ -15,7 +15,7 @@ fn key(text: &str) -> Key {
 fn answers(most: usize) -> Answers {
     let answers = Answers::new(most);
     assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
-    answers.set_behind(Some(Behind { views: ["sales".to_string()].into(), more: ["orders".to_string()].into() }));
+    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), [("id".to_string(), false), ("name".to_string(), true)].into())].into(), ..Behind::default() }));
     answers
 }
 
@@ -150,7 +150,7 @@ fn an_answer_over_a_view_that_is_known_later_goes() {
     let answers = Answers::new(1 << 20);
     answers.set_behind(Some(Behind::default()));
     keep(&answers, "a", 10, 1);
-    answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), more: HashSet::new() }));
+    answers.set_behind(Some(Behind { views: ["posts".to_string()].into(), ..Behind::default() }));
     assert_eq!(answers.get(&key("a")), None);
 }
 
@@ -194,4 +194,123 @@ fn a_write_that_is_tried_without_the_database_takes_no_page_away_and_one_of_anot
     // The other server still reaches the database.
     answers.heard(&Tables::Known(vec!["posts".to_string()]));
     assert_eq!(answers.get_any(&key("the post")), None);
+}
+
+/// An answer that is asked again and is another one, though no app wrote its table, says that somebody writes past every proxy.
+#[test]
+fn an_answer_that_changed_without_a_write_says_that_somebody_else_wrote() {
+    let answers = answers(1 << 20);
+    let is_foreign = || answers.is_foreign_after(Duration::ZERO);
+    assert_eq!(answers.longest_now(), LONGEST);
+    answers.set_watched(Watched::InTurn);
+    assert_eq!(answers.longest_now(), Duration::from_secs(600), "a change of somebody else is seen after this time at most");
+    keep(&answers, "the post", 10, 1);
+    let again = |bytes: usize| answers.came_again(&key("the post"), answers.written.now(), Some(said(bytes)));
+    again(10);
+    assert!(!is_foreign());
+    // An app wrote: here, or on another server whose word comes a moment later.
+    answers.ran("UPDATE posts SET a = 1");
+    again(11);
+    assert!(!is_foreign());
+    again(12);
+    assert!(!answers.is_foreign(), "the word may be on its way");
+    answers.heard(&Tables::Known(vec!["posts".to_string()]));
+    assert!(!is_foreign());
+    again(12);
+    again(13);
+    assert!(is_foreign());
+    again(14);
+    assert!(!is_foreign(), "one that changes by itself does not say it again and again");
+}
+
+#[test]
+fn every_answer_is_asked_in_turn_while_the_site_has_visitors() {
+    let answers = answers(1 << 20);
+    answers.set_watched(Watched::InTurn);
+    keep(&answers, "the post", 10, 1);
+    let old = |ago: u64| {
+        let mut inner = answers.lock();
+        let entry = inner.entries.get_mut(&key("the post")).unwrap();
+        (entry.at, entry.rounds, entry.asking) = (Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), 9, None);
+    };
+    old(400);
+    assert!(answers.take_old(10).is_empty());
+    old(500);
+    assert_eq!(answers.take_old(10).len(), 1);
+    answers.set_visited(false);
+    old(5_000);
+    answers.lock().entries.get_mut(&key("the post")).unwrap().rounds = 0;
+    assert!(answers.take_old(10).is_empty(), "nobody looks at the site");
+    answers.set_visited(true);
+    assert_eq!(answers.take_old(10).len(), 1);
+}
+
+/// No grammar decides which tables a question reads: each name in it that is a table counts.
+#[test]
+fn every_table_whose_name_stands_in_a_question_counts() {
+    let answers = answers(1 << 20);
+    let of = |text: &str, read: &[&str]| answers.tables_read(text, &read.iter().map(|name| (*name).to_string()).collect::<Vec<_>>());
+    let all = |names: &[&str]| Some(names.iter().map(|name| (*name).to_string()).collect::<Vec<_>>());
+    assert_eq!(of("SELECT a FROM posts WHERE b = 'options'", &["posts"]), all(&["posts"]), "a text is no name");
+    // A place that the reader of the tables did not know: it still counts.
+    assert_eq!(of("SELECT a FROM posts SOMETHING NEW `Options` WHERE x IN (TABLE terms)", &["posts"]), all(&["options", "posts", "terms"]));
+    assert_eq!(of("SELECT a FROM posts, \"terms\"", &["posts"]), all(&["posts", "terms"]));
+    assert_eq!(of("SELECT p.options FROM shop.posts AS p", &["posts"]), all(&["options", "posts"]), "one too many is no harm");
+    assert_eq!((of("SELECT a FROM archive.posts", &["posts"]), of("SELECT a FROM made_now", &["made_now"])), (None, None));
+    assert_eq!(answers.tables_written("INSERT INTO posts SELECT * FROM terms", Tables::Known(vec!["posts".to_string()])), Tables::Known(vec!["posts".to_string(), "terms".to_string()]));
+    assert_eq!(answers.tables_written("CALL p()", Tables::Unknown), Tables::Unknown);
+}
+
+/// WordPress writes one of its settings at a time: the others are as they were.
+#[test]
+fn a_write_to_one_row_leaves_the_answers_about_other_rows_alone() {
+    let answers = answers(1 << 20);
+    let texts = ["SELECT value FROM options WHERE name = 'title'", "SELECT value FROM options WHERE name = 'cron'", "SELECT * FROM options WHERE autoload = 'yes'"];
+    let ask_all = || for text in texts {
+        for _ in 0..2 {
+            answers.put(key(text), question(text), said(10), &["options".to_string()], answers.written.now(), Duration::ZERO);
+        }
+    };
+    let good = || texts.map(|text| answers.get(&key(text)).is_some());
+    ask_all();
+    answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
+    assert_eq!(good(), [true, false, false]);
+    ask_all();
+    answers.ran("INSERT INTO options (name, value) VALUES ('cron', '2') ON DUPLICATE KEY UPDATE value = VALUES(value)");
+    assert_eq!(good(), [true, false, false]);
+    ask_all();
+    answers.ran("UPDATE options SET value = '1'");
+    assert_eq!(good(), [false, false, false]);
+    ask_all();
+    answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
+    answers.ran("COMMIT");
+    assert_eq!(good(), [false, false, false], "what a transaction wrote is seen from now on");
+    ask_all();
+    for number in 0..written::MOST_ROWS + 1 {
+        answers.ran(&format!("UPDATE options SET value = '1' WHERE name = 'n{number}'"));
+    }
+    assert_eq!(good(), [false, false, false], "more than are remembered count for the table");
+}
+
+#[test]
+fn a_database_that_only_we_write_to_is_not_asked_whether_somebody_else_did() {
+    let answers = answers(1 << 20);
+    answers.set_watched(Watched::Ours);
+    assert!(answers.is_only_ours());
+    assert_eq!(answers.longest_now(), Duration::from_secs(86_400));
+}
+
+/// The count of all rows is asked for each time an answer is asked again, also when the page never wanted it.
+#[test]
+fn a_count_that_nobody_had_is_no_change_and_an_answer_that_fails_waits_for_its_turn() {
+    let answers = answers(1 << 20);
+    answers.set_watched(Watched::InTurn);
+    keep(&answers, "the post", 10, 1);
+    let with_count = Said { count: Some(Arc::from(&b"3"[..])), ..said(10) };
+    assert!(!answers.came(&key("the post"), answers.written.now(), Some(with_count.clone())));
+    assert!(answers.came(&key("the post"), answers.written.now(), Some(Said { count: Some(Arc::from(&b"4"[..])), ..with_count })));
+    answers.lock().entries.get_mut(&key("the post")).unwrap().at = Instant::now().checked_sub(Duration::from_secs(500)).unwrap();
+    assert_eq!(answers.take_old(10).len(), 1);
+    answers.came(&key("the post"), answers.written.now(), None);
+    assert!(answers.take_old(10).is_empty(), "not at once again");
 }

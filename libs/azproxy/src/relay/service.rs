@@ -30,7 +30,7 @@ use super::{
     visitor_rules, PackageLimits, Relay,
 };
 use crate::{
-    answers::Answers,
+    answers::{Answers, Watched},
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -44,6 +44,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(30);
 const CHECK_AGAIN: Duration = Duration::from_secs(5);
 /// How often the numbers of the kept answers are written down.
 const COUNT_EVERY: Duration = Duration::from_secs(15);
+/// A site has visitors when somebody got a page in this time.
+const VISITED_SECONDS: u64 = 900;
 /// How often what the audit log sums up is brought to the disk.
 const FLUSH_EVERY: Duration = Duration::from_secs(10);
 
@@ -154,11 +156,17 @@ impl Keeper {
                 let (relay, stop, found) = (Arc::clone(relay), Arc::clone(&stop), Arc::clone(&found));
                 move || {
                     let (mut next_check, mut next_flush) = (Instant::now(), Instant::now() + FLUSH_EVERY);
+                    // A database that answered is not asked while nobody visits the site: who comes, comes with questions of his own.
+                    let mut is_quiet = false;
                     while !stop.load(Ordering::SeqCst) {
                         if target.as_ref().is_some_and(|target| target.take_failed()) {
                             next_check = next_check.min(Instant::now());
+                            is_quiet = false;
                         }
-                        if Instant::now() >= next_check {
+                        if is_quiet && Instant::now() >= next_check {
+                            next_check = Instant::now() + CHECK_EVERY;
+                            is_quiet = relay.answers().is_some_and(|answers| !answers.is_visited());
+                        } else if Instant::now() >= next_check {
                             let check = || target.as_ref().map_or_else(|| relay.check_backend(), Target::check);
                             // A connection that rested ends when the server starts again: a new one says whether it is there.
                             let answer = check().or_else(|error| if matches!(error, super::backend::RelayError::Io(_)) { check() } else { Err(error) }).map_err(|error| error.to_string());
@@ -172,6 +180,7 @@ impl Keeper {
                             if let Some(answers) = relay.answers().filter(|_| target.is_some()) {
                                 answers.set_down(answer.is_err());
                             }
+                            is_quiet = answer.is_ok() && target.is_some() && relay.answers().is_some_and(|answers| !answers.is_visited());
                             *found.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
                         }
                         if Instant::now() >= next_flush {
@@ -288,6 +297,9 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     let offers = cfg.browser != BrowserAccess::Off && list.len() > 0;
     let (read_only, most, mode) = (cfg.who_may_write == WritePolicy::ReadOnly, cfg.pool_max, cfg.mode);
     let answers = Arc::new(Answers::new(crate::answers::cap(crate::answers::server_memory(), Store::new(store.proxy_root()).site_names().len())));
+    if cfg.only_our_writes {
+        answers.set_watched(Watched::Ours);
+    }
     let relay = Arc::new(Relay::new(cfg, list, pool, audit).beside(Arc::clone(&answers)));
     let target = if backend.kind() == BackendKind::MySql && mode == RelayMode::Text {
         let dialer = Dialer::of(&backend).map_err(said)?;
@@ -296,7 +308,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         }
         let (wrote, traffic) = (Arc::clone(&relay), Arc::clone(&shared.traffic));
         let (hub, name) = (shared.hub().map(Arc::downgrade), host.to_string());
-        let kept = Arc::clone(&answers);
+        let (kept, pages) = (Arc::clone(&answers), Arc::clone(&shared.kept));
         let said = move |sql: &str| {
             wrote.app_wrote(sql);
             kept.ran(sql);
@@ -305,7 +317,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
             }
         };
         let target = Target::new(dialer, read_only, most, Duration::from_secs(10), Box::new(said));
-        let target = Arc::new(target.counting(Box::new(move |took| traffic.database(took))).answering(answers));
+        let target = Arc::new(target.counting(Box::new(move |took| traffic.database(took))).answering(answers).noticing(Box::new(move || pages.ran_by_itself(crate::refresh::SOMETHING))));
         super::everybody::attend(&target);
         Some(target)
     } else {
@@ -370,6 +382,7 @@ impl Service {
                 let audit = self.audit.take();
                 *self = Service { audit, ..Service::default() };
                 shared.set_relay(None);
+                shared.kept.set_rests(false);
                 log("relay: the site has no database any more");
             }
             let _ = std::fs::remove_file(store.relay_state_file());
@@ -392,9 +405,13 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
+        shared.kept.set_rests(shared.relay().is_some_and(|relay| relay.app().is_some() && relay.answers().is_some()));
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
+            if let Some(relay) = shared.relay() {
+                relay.answers().into_iter().for_each(|answers| answers.set_visited(shared.kept.is_visited_since(now.saturating_sub(VISITED_SECONDS))));
+            }
             self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words(answers.ahead.counts()))));
         }
         if let Some((_, Some(words))) = self.counted.as_ref().filter(|_| state.word == Word::Ready) {

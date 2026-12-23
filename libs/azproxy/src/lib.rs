@@ -116,6 +116,7 @@ pub mod pull;
 pub mod push;
 pub mod random;
 pub mod records;
+pub mod refresh;
 pub mod relay;
 pub mod released;
 #[cfg(feature = "install")]
