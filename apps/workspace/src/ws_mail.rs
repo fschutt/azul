@@ -17,7 +17,7 @@ use azworkspace_core::{
 use crate::{
     ws::Field,
     ws_actions::Act,
-    ws_lines::{self, mail_state, setup_steps, Line, MailState, Place, StepState},
+    ws_lines::{self, mail_state, setup_steps, Line, MailState, StepState},
     ws_look::{self, button, card, controls, dot, field, grey_dot, heading, line_row, muted, frame_page, plain, primary},
     ws_nav::{Section, View},
     Manager,
@@ -164,7 +164,7 @@ fn setup(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 /// Every line of the mail server and of the names.
 fn health(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let mut rows = Vec::new();
-    for line in lines.iter().filter(|l| !matches!(l.place, Place::Updates | Place::Alerts | Place::Runners | Place::Fleet | Place::People)) {
+    for line in lines.iter().filter(|l| l.place.is_of_mail()) {
         let id = format!("workspace-health-{}", line.id.replace(':', "-"));
         let text = ws_look::say(&line.words);
         let end = line.fix.and_then(ws_lines::fix_label).map(|label| button(app, label, &format!("{id}-fix"), Act::Fix(line.id.clone())));

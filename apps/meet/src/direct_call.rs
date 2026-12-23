@@ -92,6 +92,12 @@ pub(crate) fn on_connected(s: &mut MeetState, handle: u64, node_id: &str) -> Opt
                 .id
                 .as_deref()
                 .is_none_or(|want| want.eq_ignore_ascii_case(node_id));
+        if ours && out.crosses(node_id) {
+            // They called too and are in the call already: nothing rings over there.
+            s.direct.outgoing = None;
+            disconnect(s, handle);
+            return Some(true);
+        }
         if ours {
             out.handle = Some(handle);
             out.id = Some(node_id.to_string());
@@ -135,9 +141,11 @@ pub(crate) fn on_disconnected(s: &mut MeetState, handle: u64) -> bool {
         s.direct.note = Text::key("azmeet-direct-caller-gone");
         changed = true;
     }
-    if s.direct.outgoing.as_ref().is_some_and(|o| o.handle == Some(handle)) {
-        s.direct.outgoing = None;
-        s.direct.note = Text::key("azmeet-direct-no-answer");
+    if let Some(out) = s.direct.outgoing.take_if(|o| o.handle == Some(handle)) {
+        // (who called too, and was accepted here, has not refused this one)
+        if !out.id.as_deref().is_some_and(|id| out.crosses(id)) {
+            s.direct.note = Text::key("azmeet-direct-no-answer");
+        }
         changed = true;
     }
     if let Some(pos) = s.direct.people.iter().position(|(h, _)| *h == handle) {
@@ -230,11 +238,22 @@ fn on_accepted(s: &mut MeetState, handle: u64, name: &str, ticket: String, safet
             outgoing: true,
         },
     );
+    let crossed = out.id.as_deref().is_some_and(|id| out.crosses(id) && s.direct.people.iter().any(|(_, p)| p.id.eq_ignore_ascii_case(id)));
     let person = RosterPeer {
         id: out.id.unwrap_or_default(),
         name,
         ticket,
     };
+    if crossed {
+        // Two who called each other are in the call on both connections: both sides keep the same one.
+        match direct::Stays::of(&own_id(s), &person.id) {
+            direct::Stays::Mine => {}
+            direct::Stays::Theirs => {
+                disconnect(s, handle);
+                return true;
+            }
+        }
+    }
     start_call(s, handle, person, words)
 }
 
@@ -300,6 +319,13 @@ fn start_call(s: &mut MeetState, handle: u64, person: RosterPeer, words: String)
         s.call.words = code_blocks::words_text(&words);
         s.notice = say("azmeet-direct-in-call", &[("words", Arg::from(code_blocks::words_text(&words).as_str()))]);
         s.link_status = String::from("in a direct call");
+    }
+    // They called too, and nobody answered that here: they are in the call now, so nothing asks any more.
+    if let Some(asked) = s.direct.incoming.take_if(|call| call.id.eq_ignore_ascii_case(&person.id)) {
+        // (it can have asked on the connection of this very call: `DirectState::accepted_here`)
+        if asked.handle != handle {
+            disconnect(s, asked.handle);
+        }
     }
     println!("AZMEET_DIRECT_CALL {words} {}", person.name);
     eprintln!("[azmeet] {}: in a direct call with {}", s.name, person.name);
@@ -518,6 +544,7 @@ fn dial(s: &mut MeetState) -> Update {
         words: String::new(),
         words_v1: String::new(),
         since_ms: now_ms(s),
+        accepted_meanwhile: Vec::new(),
     });
     Update::RefreshDom
 }
@@ -548,6 +575,7 @@ pub(crate) extern "C" fn on_accept(mut data: RefAny, mut info: CallbackInfo) -> 
     let Some(call) = s.direct.incoming.take() else {
         return Update::DoNothing;
     };
+    s.direct.accepted_here(call.handle, &call.id);
     // A meeting entered while it rang is left first: this side is in one call.
     let left = if accepts_peers(s) && !s.direct.in_call { leave_meeting(s) } else { None };
     send(

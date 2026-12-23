@@ -23,9 +23,9 @@ use azworkspace_core::{
     mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError, Removed},
     runner_rules::{Rules, RunnerList},
     mesh_fake::FakeMesh,
-    networks::NetworkSync,
+    networks::{MemberChange, NetworkSync},
     ssh::SshTransport,
-    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, SiteReport},
+    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, SiteReport, Synced},
     pages_backend_fake::FakePages,
     runs::{Run, RunStep, RunsBackend, RunsError},
     runs_fake::FakeRuns,
@@ -113,7 +113,7 @@ impl PagesBackend for Unbuilt {
         false
     }
 
-    fn sync_network(&self, _sync: &NetworkSync) -> Result<Delivery, PagesError> {
+    fn sync_network(&self, _sync: &NetworkSync, _change: &MemberChange) -> Result<Synced, PagesError> {
         Err(PagesError::NotBuilt(PAGES))
     }
 

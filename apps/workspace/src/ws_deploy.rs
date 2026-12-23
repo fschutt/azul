@@ -25,9 +25,9 @@ use azlin_sdt::{
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     checks::Level,
-    networks::{NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
+    networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB, MAX_MEMORY_MB, MIN_MEMORY_MB},
     pages::{PageMode, PagesCtx},
-    pages_backend::{Delivery, NetworkRead, PagesBackend},
+    pages_backend::{Delivery, NetworkRead, PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowPlan, PREVIEW_MINUTES},
     secret_stores::Zeroizing,
     words::Words,
@@ -415,7 +415,7 @@ enum Call {
     Remove { page: Id, sites: Vec<SitePlan> },
     Pause { page: Id, sites: Vec<SitePlan>, on: bool },
     Resend { page: Id, plans: Vec<RolloutPlan> },
-    Sync { syncs: Vec<NetworkSync> },
+    Sync { sync: NetworkSync, change: MemberChange },
     Pin { page: Id, plans: Vec<PinPlan>, pinned: bool },
     Memory { plan: MemoryPlan },
     /// Reads what the `azproxy.json` of a folder has made smaller.
@@ -477,9 +477,13 @@ pub(crate) struct Answer {
     pub(crate) folder: Option<FolderState>,
     /// The folder that was read, and what it has made smaller.
     pub(crate) smaller: Option<(String, Vec<Smaller>)>,
+    /// The Pages network that was changed (its name), and what that showed about it.
+    pub(crate) learned: Option<(String, Learned)>,
     pub(crate) links: Vec<ShownLink>,
     /// What the machines held when they were looked at after the call.
     pub(crate) reads: Vec<NetworkRead>,
+    /// Whether the machines know the last change of the networks that were looked at, by the name of the network.
+    pub(crate) sent: Vec<(String, Sent)>,
     /// Why a look could not be made.
     pub(crate) look: Result<(), Words>,
     pub(crate) at: u64,
@@ -487,7 +491,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, smaller: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, notes: Vec::new(), rolled: None, mode: None, pinned: None, memory: None, folder: None, smaller: None, learned: None, links: Vec::new(), reads: Vec::new(), sent: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -632,12 +636,12 @@ pub(crate) fn run(job: Job) -> Answer {
             }
             answer
         }
-        Call::Sync { syncs } => {
-            let answer = Answer::new(What::Sync, None, at);
-            let mut go = true;
-            for sync in &syncs {
-                go = go && got.take(backend.sync_network(sync));
-            }
+        Call::Sync { sync, change } => {
+            let mut answer = Answer::new(What::Sync, None, at);
+            got.take(backend.sync_network(&sync, &change).map(|synced| {
+                answer.learned = Some((sync.name.clone(), synced.learned));
+                synced.delivery
+            }));
             answer
         }
         Call::Pin { page, plans, pinned } => {
@@ -694,7 +698,15 @@ pub(crate) fn run(job: Job) -> Answer {
     answer.result = got.finish();
     let mut first_error: Option<Words> = None;
     for name in &job.looks {
-        match backend.read_sites(name) {
+        let read = backend.read_sites(name);
+        let sent = match backend.sent(name) {
+            Ok(Sent::NotYet(_)) if read == Err(PagesError::Unreachable) => Sent::NotYet(NotYet::Silent),
+            Ok(sent) => sent,
+            // drop: it is asked again at the next look
+            Err(_) => Sent::NotKnown,
+        };
+        answer.sent.push((name.clone(), sent));
+        match read {
             Ok(sites) => answer.reads.push(NetworkRead { network: name.clone(), sites }),
             Err(error) => {
                 first_error.get_or_insert_with(|| error.words());
@@ -719,11 +731,11 @@ pub(crate) enum Out {
 /// What the screen asks of its host.
 pub(crate) type Cmd = screen::Cmd<DeploySheet, Out>;
 
-/// The job that makes the machines of a Pages network match the model, then looks at them.
-pub(crate) fn sync_job(model: &Workspace, backends: &Backends, network: &str) -> Option<Job> {
-    let sync = model.network_sync(network).ok().filter(|s| s.kind == azworkspace_core::networks::NetworkKind::Pages)?;
+/// The job that carries a change of a Pages network to its machines, then looks at them.
+pub(crate) fn sync_job(model: &Workspace, backends: &Backends, network: &str, change: MemberChange) -> Option<Job> {
+    let sync = model.network_sync(network).ok().filter(|s| s.kind == NetworkKind::Pages)?;
     let looks = vec![sync.name.clone()];
-    Some(Job { backend: backends.pages.clone(), call: Call::Sync { syncs: vec![sync] }, looks })
+    Some(Job { backend: backends.pages.clone(), call: Call::Sync { sync, change }, looks })
 }
 
 /// The names of the Pages networks that have a machine: what a look asks about.
@@ -1290,6 +1302,9 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
         st.folder = FolderState::Unseen;
     } else {
         st.looked_at = answer.at;
+        for (network, sent) in &answer.sent {
+            model.note_sent(NetworkKind::Pages, network, *sent);
+        }
     }
     match &answer.result {
         Err(words) => {
@@ -1306,7 +1321,16 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
                 let name_of = |proxy: &str| model.proxy_label(proxy);
                 delivery.words(&name_of)
             };
-            if let Some(words) = missed.or_else(|| done_words(&answer)) {
+            let learned = answer.learned.as_ref().and_then(|(network, learned)| model.learn(NetworkKind::Pages, network, learned, f.limits));
+            // after a change that no machine knows, a machine that was taken out is shown again: no other computer put it in
+            let waits = answer.learned.as_ref().and_then(|(network, _)| answer.sent.iter().find(|(name, _)| name == network)).and_then(|(_, sent)| sent.words());
+            if let Some(words) = &learned {
+                cmds.push(Cmd::Save);
+                if waits.is_none() {
+                    cmds.push(Cmd::Log(answer.at, words.clone()));
+                }
+            }
+            if let Some(words) = waits.or(missed).or(learned).or_else(|| done_words(&answer)) {
                 cmds.push(Cmd::Notice(Some(words)));
             }
         }

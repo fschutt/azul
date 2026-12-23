@@ -245,7 +245,7 @@ for node in one two; do
   number=$((number + 4))
   "$azproxy" keygen --root "$state" > "$base/keygen-$node.txt"
   printf 'azproxy-config 1\nroot %s\nbind 127.0.0.1\nport %s\npoll 5\nhttps-bind 127.0.0.1\nhttps-port %s\nredirect-port %s\n' "$state" "$plain_port" "${https_of[$node]}" "$redirect_port" > "$home/.config/azproxy/azproxy.conf"
-  printf 'azproxy-record 1\nlogin %s@127.0.0.1\nssh-port %s\nkey %s\nbind 127.0.0.1\nport %s\nbridge-public %s\nversion azproxy_0.3.0\nmode user\n' "$(id -un)" "$ssh_port" "$base/key" "$plain_port" "$(sed -n 's/^BRIDGE_PUBLIC=//p' "$base/keygen-$node.txt")" > "$AZPROXY_HOME/proxies/$node"
+  printf 'azproxy-record 1\nlogin %s@127.0.0.1\nssh-port %s\nkey %s\nbind 127.0.0.1\nport %s\nbridge-public %s\nversion azproxy_0.3.0\nlink %s\nmode user\n' "$(id -un)" "$ssh_port" "$base/key" "$plain_port" "$(sed -n 's/^BRIDGE_PUBLIC=//p' "$base/keygen-$node.txt")" "$(sed -n 's/^LINK_ID=//p' "$base/keygen-$node.txt")" > "$AZPROXY_HOME/proxies/$node"
   chmod 600 "$AZPROXY_HOME/proxies/$node"
   printf 'Port %s\nListenAddress 127.0.0.1\nHostKey %s\nAuthorizedKeysFile %s\nPidFile none\nUsePAM no\nStrictModes no\nPasswordAuthentication no\nForceCommand env HOME=%s sh -s\n' "$ssh_port" "$base/host_key" "$base/key.pub" "$home" > "$base/sshd-$node.conf"
   /usr/sbin/sshd -D -e -f "$base/sshd-$node.conf" 2> "$base/sshd-$node.log" &

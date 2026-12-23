@@ -14,7 +14,7 @@ use crate::{
     admin_model::{Id, Install, NewServer, Server, ServerRole, Workspace},
     checks::{Check, Level},
     installs::{Program, ProgramRecord},
-    networks::{valid_name, NetworkKind},
+    networks::{valid_name, Learned, NetworkKind, Sent},
     pages::PagesCtx,
     ssh_keys::KeyRef,
     words::{Outcome, Words},
@@ -67,7 +67,7 @@ pub struct ServerSeen {
     pub nodes: Vec<NodeSeen>,
     /// The version a rollback starts again.
     pub kept: Option<String>,
-    /// The signed server lists it holds: the network and the serial.
+    /// The signed server lists it holds: the network and when the list was signed.
     pub lists: Vec<(String, u64)>,
     /// The addresses of the sites it serves.
     pub sites: Vec<String>,
@@ -240,6 +240,8 @@ pub enum FleetError {
     NeedsNewer,
     /// The server did not answer.
     Unreachable,
+    /// No server of the network answered, so no list was signed: the change waits on this computer.
+    NobodyAnswers,
     /// The call was refused, with its own words.
     Refused(Words),
     /// Anything else; the text is for the activity list.
@@ -255,6 +257,7 @@ impl FleetError {
             FleetError::NoKey => Words::new("azworkspace-fleet-no-key"),
             FleetError::NeedsNewer => Words::new("azworkspace-fleet-needs-newer"),
             FleetError::Unreachable => Words::new("azworkspace-fleet-unreachable"),
+            FleetError::NobodyAnswers => Words::new("azworkspace-networks-unsent-silent"),
             FleetError::Refused(words) => words.clone(),
             FleetError::Failed(_) => Words::new("azworkspace-fleet-failed"),
         }
@@ -355,13 +358,24 @@ pub trait FleetBackend: Send + Sync {
     /// A [`FleetError`].
     fn delete_key_files(&self, files: &[String]) -> Result<(), FleetError>;
 
-    /// Signs the server list of a network anew and gives it to its servers. Answers the serial and the servers that did not
-    /// take it.
+    /// Signs the server list of a network anew and gives it to its servers. `shown`: the servers that the window shows in the network.
     ///
     /// # Errors
     ///
-    /// A [`FleetError`]: there is no list.
-    fn publish_list(&self, network: &str) -> Result<(u64, Vec<String>), FleetError>;
+    /// [`FleetError::NobodyAnswers`], or another [`FleetError`]: there is no list.
+    fn publish_list(&self, network: &str, shown: &[String]) -> Result<ListSent, FleetError>;
+}
+
+/// What became of a server list that was signed and sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListSent {
+    /// When it was signed.
+    pub signed: u64,
+    /// The servers that did not take it.
+    pub missed: Vec<String>,
+    /// Whether a server has it now.
+    pub sent: Sent,
+    pub learned: Learned,
 }
 
 /// What the model keeps for the updates of a network.

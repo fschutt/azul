@@ -418,7 +418,7 @@ fn the_link_is_on_the_sheet_with_a_qr_code_and_a_copy_button_until_the_sheet_is_
     assert_ids(&dom, &["workspace-sheet-close"], &["workspace-preview-link-0", "workspace-preview-copy-0"]);
     let said = said_on(&dom);
     assert!(!said.contains("azp-preview"), "the link is gone");
-    assert!(said.contains("not shown again"));
+    assert!(said.contains("shown only once"));
 }
 
 #[test]

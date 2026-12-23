@@ -7,23 +7,26 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex, PoisonError, RwLock, Weak,
+        Arc, Mutex, OnceLock, PoisonError, RwLock, Weak,
     },
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
 use azdrive_cli::tools::exit::Failure;
-use azlin_sdt::{
-    sitemeta_run::{MountSource, PreviewMode},
-    BridgeKey,
+use azlin_mesh::{
+    door::{Begun, Door},
+    fault::{Fault, Odd},
+    peer::Failed,
+    standing::{Change, Standing},
+    Id, Me, Member, Members,
 };
+use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
 use azrun::{bridge::Link, stands::Stands};
 use azul_crypto::{rng::OsRng, Rng};
 use serde_json::{json, Value};
 
 use super::{
-    answer::Places,
     choose::{self, Fit, Offer},
     files::{Files, Folder},
     health::{self, App, Report, SiteLine, Tells},
@@ -38,8 +41,7 @@ use crate::{
     kept::word::What,
     limits::spread,
     orderer,
-    proxylist::{self, ProxyList},
-    records::fingerprint,
+    proxylist::{self, Kept, ProxyList},
     server::{Clock, Shared},
     site::Site,
     sites::Sites,
@@ -76,13 +78,28 @@ const MOST_NOTES: usize = 100;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Roster {
     pub lists: Vec<ProxyList>,
+    /// The networks whose list is there and cannot be read, and never could be since the start: nobody can say who is in them.
+    pub unread: Vec<String>,
+    /// The networks in `lists` whose file can no longer be read: the list that was read before holds, and no server brings a newer one.
+    pub stale: Vec<String>,
 }
 
 impl Roster {
-    /// Whether the key `id` is another server of `network`.
+    /// Whether the server with this link id is in `network`: the one place that says who may open a link.
+    pub fn member(&self, network: &str, link: &Id) -> Member {
+        if self.lists.iter().any(|list| list.network == network && list.members.iter().any(|member| member.link == *link)) {
+            Member::Yes
+        } else if self.unread.iter().any(|unread| unread == network) {
+            Member::NotKnown
+        } else {
+            Member::No
+        }
+    }
+
+    /// The name inside azproxy (the fingerprint) of the server with this link id.
     #[must_use]
-    pub fn is_member(&self, network: &str, id: &str, own: &str) -> bool {
-        id != own && self.lists.iter().any(|list| list.network == network && list.member(id).is_some())
+    pub fn server(&self, network: &str, link: &Id) -> Option<String> {
+        self.lists.iter().filter(|list| list.network == network).flat_map(|list| &list.members).find(|member| member.link == *link).map(|member| member.id.clone())
     }
 
     /// The other servers of `network` (or of any, for `None`) that have the address `from`.
@@ -95,10 +112,15 @@ impl Roster {
     }
 
     /// Whether the servers run the apps of each other: only a server that is in one network does. A server does not know which network a
-    /// site belongs to, so one in two networks would hand the secrets and the visitors of one to the servers of the other.
+    /// site belongs to, so one in two networks would hand the secrets and the visitors of one to the servers of the other. A list that says
+    /// nothing may be of a second network.
     #[must_use]
     pub fn shares_apps(&self) -> bool {
-        self.lists.len() <= 1
+        self.networks() <= 1
+    }
+
+    fn networks(&self) -> usize {
+        self.lists.len() + self.unread.len()
     }
 
     /// The lists in the folder of the server. For one that is there and cannot be read (no more files may be open, the disk fails) the one of
@@ -109,15 +131,35 @@ impl Roster {
             Ok(networks) => networks,
             Err(failure) => return (before.clone(), Some(failure.message)),
         };
-        let (mut lists, mut trouble) = (Vec::new(), None);
+        let (mut lists, mut unread, mut stale, mut trouble) = (Vec::new(), Vec::new(), Vec::new(), None);
         for network in networks {
-            let list = proxylist::held(store.root(), &network).unwrap_or_else(|failure| {
-                trouble = Some(failure.message);
-                before.lists.iter().find(|list| list.network == network).cloned()
-            });
-            lists.extend(list.filter(|list| list.member(own).is_some()));
+            let why = match proxylist::kept(store.root(), &network) {
+                Ok(Kept::Nothing) => continue,
+                Ok(Kept::List(list)) => {
+                    lists.push(list);
+                    continue;
+                }
+                Ok(Kept::Damaged(why)) => why,
+                Err(failure) => failure.message,
+            };
+            trouble = Some(why);
+            match before.lists.iter().find(|list| list.network == network) {
+                Some(list) => {
+                    lists.push(list.clone());
+                    stale.push(network);
+                }
+                None => unread.push(network),
+            }
         }
-        (Roster { lists }, trouble)
+        lists.retain(|list: &ProxyList| list.member(own).is_some());
+        (Roster { lists, unread, stale }, trouble)
+    }
+
+    /// What the owner reads about the lists that cannot be read.
+    fn problems(&self) -> impl Iterator<Item = String> + '_ {
+        let unread = self.unread.iter().map(|network| format!("the list of the servers of {network} (proxylist/{network}.txt) cannot be read, so this server talks to none of them: send it again (AzWorkspace: Send server list)"));
+        let stale = self.stale.iter().map(|network| format!("the list of the servers of {network} (proxylist/{network}.txt) can no longer be read, so this server goes by the one from before and learns of no change: send it again (AzWorkspace: Send server list)"));
+        unread.chain(stale)
     }
 }
 
@@ -285,13 +327,16 @@ pub enum Step {
 pub struct Hub {
     store: Store,
     clock: Clock,
-    key: BridgeKey,
+    /// Who this server is on the links to the others, and who may open one to it.
+    me: Me,
+    /// Where the others come in: closed until they were asked for a newer list ([`Hub::open_door`]).
+    door: OnceLock<Door>,
     own: String,
     runner: PathBuf,
     boot: u64,
     cores: u32,
     sites: Weak<Sites>,
-    roster: RwLock<Arc<Roster>>,
+    roster: Arc<RwLock<Arc<Roster>>>,
     peers: RwLock<Vec<Arc<Peer>>>,
     apps: Mutex<BTreeMap<String, Arc<LocalApp>>>,
     runner_version: RwLock<Option<String>>,
@@ -323,8 +368,8 @@ pub struct Hub {
     pub(super) numbered: ToldInNumbers,
     /// The servers that did not answer the question for a page, and when: no visitor waits for them for a while.
     pub(super) gave_no_page: Mutex<BTreeMap<String, Instant>>,
-    /// Handshakes of callers that run now.
-    pub(super) handshakes: Places,
+    /// What was said last about the callers of an address that got no link: each is said once.
+    callers: Mutex<BTreeMap<IpAddr, String>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -341,8 +386,11 @@ impl Hub {
     /// The failure of the key of the proxy.
     pub fn new(store: &Store, sites: &Arc<Sites>, clock: &Clock, network_pages: NetworkPages) -> Result<Hub, Failure> {
         let store = Store::new(store.proxy_root());
-        let key = store.bridge_key()?;
-        let own = fingerprint(&key.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))?);
+        let own = crate::control::proxy_fingerprint(&store)?;
+        let roster = Arc::new(RwLock::new(Arc::new(Roster::read(&store, &own, &Roster::default()).0)));
+        let looks = Arc::clone(&roster);
+        let members: Members = Arc::new(move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
+        let me = Me::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), members).map_err(|why| Failure::config("link-key", why.to_string()))?;
         let mut boot = [0u8; 8];
         if OsRng.fill(&mut boot).is_err() {
             boot = clock().to_be_bytes();
@@ -351,10 +399,11 @@ impl Hub {
         let numbered = ToldInNumbers::new(&own, boot);
         let hub = Hub {
             runner: sites.runner().map_or_else(|| crate::app::socket_for(store.root()), std::path::Path::to_path_buf),
-            roster: RwLock::new(Arc::new(Roster::read(&store, &own, &Roster::default()).0)),
+            roster,
             store,
             clock: Arc::clone(clock),
-            key,
+            me,
+            door: OnceLock::new(),
             own,
             boot,
             cores: thread::available_parallelism().map_or(1, |cores| u32::try_from(cores.get()).unwrap_or(1)),
@@ -378,7 +427,7 @@ impl Hub {
             seats: Mutex::default(),
             files: Mutex::default(),
             waits: Mutex::default(),
-            handshakes: Places::default(),
+            callers: Mutex::default(),
         };
         hub.match_peers();
         Ok(hub)
@@ -401,8 +450,40 @@ impl Hub {
     }
 
     #[must_use]
-    pub fn key(&self) -> &BridgeKey {
-        &self.key
+    pub fn me(&self) -> &Me {
+        &self.me
+    }
+
+    /// Where another server comes in; `None` as long as this one has not asked the others for a newer list.
+    #[must_use]
+    pub fn door(&self) -> Option<&Door> {
+        self.door.get()
+    }
+
+    /// The others were asked for a newer list, and what came is taken: from now on they may open links to this server. One that was off may not know that a
+    /// server was taken out, and would let it in.
+    pub fn open_door(&self, asked: usize, answered: usize) {
+        self.look_at_lists();
+        let door = self.door.get_or_init(|| Door::new(Vec::new()));
+        self.doors_for_lists(door, asked, answered);
+    }
+
+    /// The door knows the servers of every list by their addresses.
+    fn doors_for_lists(&self, door: &Door, asked: usize, answered: usize) {
+        for list in &self.roster().lists {
+            let (looks, network) = (Arc::clone(&self.roster), list.network.clone());
+            let server_at = move |address: IpAddr| looks.read().unwrap_or_else(PoisonError::into_inner).lists.iter().filter(|list| list.network == network).flat_map(|list| &list.members).find(|member| member.addresses.iter().any(|have| have.to_canonical() == address)).map(|member| member.link);
+            let looks = Arc::clone(&self.roster);
+            let members: Members = Arc::new(move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
+            door.add(Begun::by_itself(&list.network, members, Arc::new(server_at), asked, answered));
+        }
+    }
+
+    /// Says once why a caller at an address of the signed list got no link, or why his ended.
+    pub(super) fn say_of_caller(&self, from: IpAddr, why: String) {
+        if lock(&self.callers).insert(from, why.clone()).as_ref() != Some(&why) {
+            self.say(format!("a link from {}: {why}", from.to_canonical()));
+        }
     }
 
     #[must_use]
@@ -507,15 +588,14 @@ impl Hub {
         for list in &roster.lists {
             for member in list.members.iter().filter(|member| member.id != self.own) {
                 if !wanted.iter().any(|have| have.id == member.id) {
-                    wanted.push(Peer::new(&member.name, &member.id, &list.network, &member.addresses, member.port));
+                    wanted.push(Peer::new(&list.network, member));
                 }
             }
         }
         let mut peers = self.peers.write().unwrap_or_else(PoisonError::into_inner);
-        let same = |a: &Peer, b: &Peer| a.id == b.id && a.name == b.name && a.network == b.network && a.addresses == b.addresses && a.port == b.port;
         let mut kept: Vec<Arc<Peer>> = Vec::new();
         for want in wanted {
-            match peers.iter().find(|have| same(have, &want)) {
+            match peers.iter().find(|have| have.is_as(&want)) {
                 Some(have) => kept.push(Arc::clone(have)),
                 None => kept.push(Arc::new(want)),
             }
@@ -530,12 +610,20 @@ impl Hub {
     pub fn look_at_lists(&self) -> Option<String> {
         let before = self.roster();
         let (now, trouble) = Roster::read(&self.store, &self.own, &before);
-        if *before != now {
+        let is_same = before.lists == now.lists && before.unread == now.unread;
+        if is_same && before.stale != now.stale {
+            // Nobody joined or left: only the status says something else.
+            *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
+        } else if !is_same {
             let had = self.peers();
             {
                 let _seats = lock(&self.seats);
                 *self.roster.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
                 self.match_peers();
+            }
+            // The owner has given it just now, so there is nobody to ask for a newer one.
+            if let Some(door) = self.door() {
+                self.doors_for_lists(door, 0, 0);
             }
             match self.network_pages {
                 NetworkPages::Own => {}
@@ -1040,7 +1128,7 @@ impl Hub {
         // One that missed its last answer is not waited for: it hears of the change when it answers again.
         let told: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && self.way_to(peer) == Way::Counts && peer.report().is_some_and(|report| report.site(name).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
-            if peer.ask(&self.key, &word, 1024, WORD_TIME).is_err() {
+            if peer.ask(&self.me, &word, 1024, WORD_TIME).is_err() {
                 peer.look_soon();
             }
         };
@@ -1077,7 +1165,7 @@ impl Hub {
     }
 
     fn fetch_secret(&self, peer: &Arc<Peer>, name: &str, secret: &str) -> Result<Secret, String> {
-        let (word, body) = peer.ask(&self.key, &format!("secret {name} {secret}"), 4 * secrets::MOST_VALUE, HEALTH_TIME).map_err(|error| error.to_string())?;
+        let (word, body) = peer.ask(&self.me, &format!("secret {name} {secret}"), 4 * secrets::MOST_VALUE, HEALTH_TIME).map_err(|error| error.to_string())?;
         let got = (word == "ok").then(|| Secret::parse(&String::from_utf8_lossy(&body), secret, self.now())).flatten();
         got.ok_or_else(|| format!("{} did not give the secret {secret} of {name}", peer.name))
     }
@@ -1227,26 +1315,25 @@ impl Hub {
     }
 
     /// Notes how a link to `peer` ended.
-    pub fn note(&self, peer: &Peer, result: Result<(), String>) {
-        let why = result.as_ref().err().cloned().unwrap_or_default();
+    pub fn note(&self, peer: &Peer, result: Result<(), Failed>) {
         match peer.note(result, self.now()) {
-            Some(true) => {
+            Change::Up => {
                 // Of one that numbers its changes it is known what was missed.
                 if self.way_to(peer) == Way::Counts {
                     self.is_back(&peer.id);
                 }
                 self.say(format!("{} answers", peer.name));
             }
-            Some(false) => self.say(format!("{} does not answer: {why}", peer.name)),
-            None => {}
+            Change::Down => self.say(format!("{} is {}", peer.name, peer.standing())),
+            Change::Same => {}
         }
     }
 
     /// Asks one server how it stands.
     pub fn look_at(&self, peer: &Arc<Peer>) {
         let started = Instant::now();
-        let answer = peer.ask_health(&self.key, health::MOST_BYTES, HEALTH_TIME).map_err(|error| error.to_string());
-        let report = answer.and_then(|body| Report::parse(&String::from_utf8_lossy(&body)).ok_or_else(|| "its answer is no report".to_string()));
+        let answer = peer.ask_health(&self.me, health::MOST_BYTES, HEALTH_TIME);
+        let report = answer.and_then(|body| Report::parse(&String::from_utf8_lossy(&body)).ok_or(Failed::NoAnswer(Fault::Odd(Odd::Words))));
         match report {
             Ok(report) => {
                 peer.answer_micros.store(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -1407,13 +1494,14 @@ impl Hub {
             .iter()
             .map(|peer| {
                 let report = peer.report();
-                let (links, idle) = peer.link_counts();
+                let (links, idle, links_opened) = peer.link_counts();
+                let (state, problem) = state_words(&peer.standing());
                 json!({
                     "name": peer.name,
                     "id": peer.id,
                     "network": peer.network,
-                    "state": if peer.is_up() { "up" } else if peer.is_known() { "down" } else { "unknown" },
-                    "problem": peer.problem(),
+                    "state": state,
+                    "problem": problem,
                     "azproxy": report.as_ref().map(|report| report.version.clone()),
                     "azrun": report.as_ref().and_then(|report| report.runner.clone()),
                     "cores": report.as_ref().map(|report| report.cores),
@@ -1421,9 +1509,10 @@ impl Hub {
                     "sites": report.as_ref().map(|report| report.sites.iter().map(site).collect::<Vec<_>>()),
                     "passed": peer.passed.load(Ordering::Relaxed),
                     "failed": peer.failed.load(Ordering::Relaxed),
+                    "failed_why": peer.last_failure().map(|why| why.to_string()),
                     "links": links,
                     "links_idle": idle,
-                    "links_opened": peer.links.load(Ordering::Relaxed),
+                    "links_opened": links_opened,
                     "answer_ms": peer.answer_micros.load(Ordering::Relaxed) as f64 / 1000.0,
                 })
             })
@@ -1433,8 +1522,10 @@ impl Hub {
         problems.extend(self.secrets_to_set());
         problems.extend(lock(&self.walls).problem());
         problems.extend(lock(&self.memory_cap).problem());
+        problems.extend(self.roster().lists.iter().filter(|list| list.member(&self.own).is_some_and(|member| member.link != *self.me.id())).map(|list| format!("the list of {} names another key for the links of this server than it has, so no other server lets it in: run azproxy install for it again", list.network)));
+        problems.extend(self.roster().problems());
         if !self.shares_apps() {
-            problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().lists.len()));
+            problems.push(format!("this server is in {} networks, so it runs its apps by itself: a server takes part with one network only", self.roster().networks()));
         }
         let taken: u64 = lock(&self.apps).values().map(|app| app.taken.load(Ordering::Relaxed)).sum();
         let lists: serde_json::Map<String, Value> = self.roster().lists.iter().map(|list| (list.network.clone(), json!(list.serial))).collect();
@@ -1532,7 +1623,8 @@ impl Hub {
                 }
                 unread = trouble.is_some();
             }
-            let peers = self.peers();
+            // Before the others were asked for a newer list nobody is asked for anything else: a server may have been taken out meanwhile.
+            let peers = if self.door().is_some() { self.peers() } else { Vec::new() };
             watched.retain(|(peer, ended)| {
                 let stays = peers.iter().any(|have| Arc::ptr_eq(have, peer));
                 if !stays {
@@ -1563,8 +1655,20 @@ impl Hub {
         for (peer, ended) in watched {
             ended.store(true, Ordering::SeqCst);
             peer.cut();
-            peer.forget_health();
         }
+    }
+}
+
+/// The state of a server for `azproxy status`, and what is wrong with it; empty for nothing.
+fn state_words(standing: &Standing) -> (&'static str, String) {
+    match standing {
+        Standing::NotAsked => ("unknown", String::new()),
+        Standing::NoWord { why, .. } => (if standing.is_known() { "down" } else { "unknown" }, why.to_string()),
+        Standing::Up { .. } => ("up", String::new()),
+        Standing::Doubtful { why, .. } => ("up", why.to_string()),
+        Standing::Down { why, .. } => ("down", why.to_string()),
+        Standing::Returning { .. } => ("down", "it answers again, and counts as up when it goes on doing so".to_string()),
+        Standing::Removed => ("down", standing.to_string()),
     }
 }
 

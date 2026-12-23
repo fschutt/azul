@@ -432,7 +432,7 @@ azworkspace-install-no-keys = Der Server hat seine Signaturschlüssel noch nicht
 azworkspace-mail-no-domain = Der Server kennt die Domain { $domain } nicht.
 azworkspace-mail-failed = Die Adresse { $address } ließ sich nicht anlegen. { $detail }
 azworkspace-check-reachable = Port { $port } ({ $name }) antwortet von diesem Computer aus.
-azworkspace-check-unreachable = Port { $port } ({ $name }) antwortet von diesem Computer aus nicht. Ein Netz kann ihn sperren. Das heißt nicht, dass der Server ausgefallen ist.
+azworkspace-check-unreachable = Port { $port } ({ $name }) antwortet von diesem Computer aus nicht. Ein Netzwerk kann ihn sperren. Das heißt nicht, dass der Server ausgefallen ist.
 
 ## Der Kopf jedes Eintrags, die Regel für einen schwächeren Schlüsselaustausch
 azworkspace-record-magic = Dieser Eintrag ist von einer Art, die diese App nicht kennt: { $magic }.
@@ -3422,25 +3422,25 @@ azworkspace-kept-delete-other-scope = Ein Geheimnis desselben Namens in einem an
 azworkspace-kept-delete-go = Geheimnis löschen
 
 # Netze, die Programme auf einem Server, das Netz der Runner.
-azworkspace-networks-kind-pages = Pages-Netz
+azworkspace-networks-kind-pages = Pages-Netzwerk
 azworkspace-networks-kind-runners = Runner
-azworkspace-networks-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Netze ändern.
-azworkspace-networks-name-empty = Einen Namen für das Netz eingeben.
+azworkspace-networks-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Netzwerke ändern.
+azworkspace-networks-name-empty = Einen Namen für das Netzwerk eingeben.
 azworkspace-networks-name-invalid = Ein Netzname hat höchstens { $max } Buchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche und beginnt nicht mit einem Punkt oder Bindestrich.
-azworkspace-networks-exists = Ein Netz namens { $name } gibt es schon.
-azworkspace-networks-limit = Es kann höchstens { $max } Netze geben.
-azworkspace-networks-unknown = Netz nicht gefunden
+azworkspace-networks-exists = Ein Netzwerk namens { $name } gibt es schon.
+azworkspace-networks-limit = Es kann höchstens { $max } Netzwerke geben.
+azworkspace-networks-unknown = Netzwerk nicht gefunden
 azworkspace-networks-in-use = { $count ->
-    [one] Das Netz liefert noch eine Seite aus. Zuerst die Seite verschieben.
-   *[other] Das Netz liefert noch { $count } Seiten aus. Zuerst diese verschieben.
+    [one] Das Netzwerk liefert noch eine Seite aus. Zuerst die Seite verschieben.
+   *[other] Das Netzwerk liefert noch { $count } Seiten aus. Zuerst diese verschieben.
 }
-azworkspace-networks-limit-members = Ein Netz nimmt höchstens { $max } Server auf.
+azworkspace-networks-limit-members = Ein Netzwerk nimmt höchstens { $max } Server auf.
 azworkspace-networks-member-needs-program = { $program } ist auf diesem Server noch nicht installiert. Zuerst installieren.
 azworkspace-pages-limit-networks = Eine Seite kann höchstens { $max } Netzwerke nutzen.
 azworkspace-pages-network-needs-proxy = Nur eine Seite auf eigenen Servern kann ein Netzwerk nutzen.
-azworkspace-pages-vm-from-network = Die Server dieser Seite ergeben sich aus ihren Netzen. Stattdessen die Netze ändern.
+azworkspace-pages-vm-from-network = Die Server dieser Seite ergeben sich aus ihren Netzwerken. Stattdessen die Netzwerke ändern.
 azworkspace-pages-rollout-needs-proxy = Nur eine Seite auf eigenen Servern hat Versionen zum Ausrollen.
-azworkspace-pages-rollout-needs-network = Die Seite zuerst in ein Netz mit einem Server legen.
+azworkspace-pages-rollout-needs-network = Die Seite zuerst in ein Netzwerk mit einem Server legen.
 azworkspace-pages-rollout-percent = Geben Sie 1 bis 100 Prozent der Besucher an.
 azworkspace-pages-rollout-no-live = Noch ist keine Version aktiv. Die erste auf 100 Prozent ausrollen.
 azworkspace-pages-rollout-same = Diese Version ist schon die aktive.
@@ -3568,6 +3568,12 @@ azworkspace-networks-remove-note = Entfernt den Server aus diesem Netzwerk. Der 
 azworkspace-networks-remove-go = Server entfernen
 azworkspace-networks-served-by = Ausgeliefert von
 azworkspace-networks-your-servers = Eigene Server
+azworkspace-networks-learned-joined = Zu diesem Netzwerk gehört auch { $servers }.
+azworkspace-networks-learned-left = { $servers } gehört nicht mehr zu diesem Netzwerk.
+azworkspace-networks-learned-both = Zu diesem Netzwerk gehört auch { $joined }, aber nicht mehr { $left }.
+azworkspace-networks-unsent = Noch nicht gesendet
+azworkspace-networks-unsent-silent = Noch nicht gesendet: Kein Server antwortet
+azworkspace-try-again = Erneut versuchen
 azworkspace-pages-add-your-servers = Ihre Server liefern diese Seite aus.
 azworkspace-pages-network-added = Die Seite nutzt jetzt dieses Netzwerk.
 azworkspace-pages-network-removed = Die Server dieses Netzwerks liefern die Seite weiter aus, bis sie dort entfernt wird. Im Terminal: { $command }
@@ -4687,7 +4693,7 @@ azworkspace-times-slower-was = vorher { $before }, jetzt { $now }, auf { $machin
 azworkspace-times-machines = Maschinen
 
 # Datenbanken: Erweitert
-azworkspace-advdb-nothing = Diese Site hat noch keine Datenbank.
+azworkspace-advdb-nothing = Diese Seite hat noch keine Datenbank.
 azworkspace-advdb-unknown = Noch keine Antwort der Server.
 azworkspace-advdb-running = Eine Änderung dieser Datenbank läuft.
 azworkspace-advdb-several-networks = Diese Seite ist in mehreren Netzwerken. Stellen Sie ihre Datenbank mit azproxy in jedem davon ein.
@@ -4871,7 +4877,7 @@ azworkspace-fleet-other = Kein Release-Build
 azworkspace-fleet-stopped-service = Dienst angehalten
 azworkspace-fleet-outdated-tag = { $program }, alt
 azworkspace-fleet-stopped-tag = { $program }, angehalten
-azworkspace-fleet-list-tag = Serverliste { $serial }
+azworkspace-fleet-list-tag = Serverliste vom { $date }
 azworkspace-fleet-line = { $count ->
     [one] Ein Server ist veraltet.
    *[other] { $count } Server sind veraltet.
@@ -4931,8 +4937,8 @@ azworkspace-fleet-not-known = Es ist nicht bekannt, was jetzt auf { $server } l�
 azworkspace-fleet-no-program = Die Version enthält kein Programm für { $server }.
 azworkspace-fleet-back-done = Vorherige Version wiederhergestellt: { $network }
 azworkspace-fleet-back-failed = Das Zurücksetzen ist auf { $server } fehlgeschlagen.
-azworkspace-fleet-list-done = { $network } hat die Serverliste { $serial }.
-azworkspace-fleet-list-missed = Die Serverliste { $serial } hat { $servers } nicht erreicht.
+azworkspace-fleet-list-done = { $network } hat die Serverliste vom { $date }.
+azworkspace-fleet-list-missed = Die Serverliste vom { $date } hat { $servers } nicht erreicht.
 azworkspace-busy-fleet-look = Server werden geprüft
 azworkspace-busy-fleet-update = Server werden aktualisiert
 azworkspace-busy-fleet-runner = App-Runner wird installiert …
@@ -5239,7 +5245,7 @@ azworkspace-ci-step-count = { $count ->
 azworkspace-ci-start-push-label = Push
 azworkspace-ci-start-pull-request-label = Pull Request
 azworkspace-ci-start-schedule-label = Zeitplan
-azworkspace-ci-start-by-hand-label = Von Hand
+azworkspace-ci-start-by-hand-label = Manueller Start
 azworkspace-ci-start-called-label = Anderer Workflow
 azworkspace-ci-checking-label = Jobs werden geprüft …
 azworkspace-ci-check-failed = Die Jobs konnten nicht geprüft werden: { $why }
@@ -5273,7 +5279,7 @@ azworkspace-ci-why-not-read = { $name } wurde nicht gelesen
 azworkspace-ci-why-packages = braucht die Pakete { $names }
 azworkspace-ci-why-secret = braucht das Geheimnis { $name }
 azworkspace-ci-why-context = braucht { $name } von GitHub
-azworkspace-ci-why-network = { $name } braucht das Netz
+azworkspace-ci-why-network = { $name } braucht das Netzwerk
 azworkspace-ci-why-closed = { $name } greift auf { $hosts } zu
 azworkspace-ci-why-artifact = braucht das Artefakt { $name }
 azworkspace-ci-why-output = braucht { $name } aus einem anderen Job

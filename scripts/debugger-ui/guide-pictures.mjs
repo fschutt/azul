@@ -21,7 +21,7 @@ const PORT = 18000 + Math.floor(Math.random() * 2000);
 const BASE = `http://127.0.0.1:${PORT}`;
 const WIDTH = 1470, HEIGHT = 785;
 
-const CSS = `body { padding: 24px; font-family: sans-serif; }
+const CSS = `body { padding: 24px; font-family: sans-serif; background: #24272b; }
 .form { display: flex; flex-direction: column; gap: 12px; max-width: 320px; }
 button { padding: 8px 16px; }
 `;
@@ -119,7 +119,7 @@ async function main() {
             app.handlers.newTest();
             const t = app.state.tests.find(t => t.id === app.state.activeTestId);
             t.name = 'Sign up'; t.steps = [
-                { op: 'assert_exists', params: { selector: 'input' }, breakpoint: false },
+                { op: 'assert_exists', params: { selector: '.form' }, breakpoint: false },
                 { op: 'click', params: { selector: 'button' }, breakpoint: false },
                 { op: 'wait_frame', params: {}, breakpoint: false },
                 { op: 'assert_text', params: { selector: 'h1', expected: 'Create an account' }, breakpoint: false },

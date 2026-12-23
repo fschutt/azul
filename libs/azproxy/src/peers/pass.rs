@@ -15,6 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_mesh::{
+    fault::{Fault, Odd},
+    peer::{Failed, Lease},
+    record::{Kind, PIECE},
+};
 use azrun::{
     bridge::{self, Link, Relayed, Visit},
     forward::REFUSAL_HEADER,
@@ -24,10 +29,12 @@ use azrun::{
 
 use super::{
     ahead::Heard,
-    channel::{Kind, MOST_QUESTION, PIECE},
     hub::{Hub, Step},
-    peer::{patient, Lease, NoLink, Peer},
+    peer::{patient, Peer},
 };
+
+/// The most bytes of a question, whatever the caps of the servers for the head of a visitor are: both sides know this one.
+pub const MOST_QUESTION: usize = 128 * 1024;
 
 /// The time another server has to say whether it takes a request with a body.
 const GO_TIME: Duration = patient(5000);
@@ -229,9 +236,24 @@ pub fn run_here<R: BufRead>(hub: &Arc<Hub>, app: &str, request: &Request, reader
 enum Stopped {
     Refused(Refused),
     /// There was no link to be had.
-    NoLink(NoLink),
-    /// The link broke; `ran` says that the app there may have seen the request.
-    Broken { ran: bool },
+    NoLink(Failed),
+    /// The link broke.
+    Broken { saw: Saw, why: Fault },
+}
+
+/// Whether the app on the other server may have seen the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saw {
+    No,
+    Maybe,
+}
+
+/// Whether a new link is worth a try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// The link had waited, and may have ended with the server that was there before.
+    NewLink,
+    Stop,
 }
 
 /// How long a part of a body is held back at most: the other side waits for the next record no longer than for a visitor.
@@ -242,6 +264,19 @@ struct Pieces<'a> {
     lease: &'a mut Lease,
     held: Vec<u8>,
     sent: Instant,
+    /// The time each piece has to go out.
+    each: Duration,
+    /// The other side may have a piece: the app starts with the first one.
+    began: bool,
+}
+
+impl Pieces<'_> {
+    fn send(&mut self, piece: &[u8]) -> io::Result<()> {
+        self.began = true;
+        self.lease.link()?.send(Kind::Data, piece, Instant::now() + self.each)?;
+        self.sent = Instant::now();
+        Ok(())
+    }
 }
 
 impl Write for Pieces<'_> {
@@ -250,8 +285,7 @@ impl Write for Pieces<'_> {
         while self.held.len() >= PIECE {
             let rest = self.held.split_off(PIECE);
             let piece = std::mem::replace(&mut self.held, rest);
-            self.lease.channel()?.send(Kind::Data, &piece)?;
-            self.sent = Instant::now();
+            self.send(&piece)?;
         }
         // A visitor with a slow line fills no piece for a long time.
         if self.sent.elapsed() >= HOLD_TIME {
@@ -263,8 +297,7 @@ impl Write for Pieces<'_> {
     fn flush(&mut self) -> io::Result<()> {
         if !self.held.is_empty() {
             let piece = std::mem::take(&mut self.held);
-            self.lease.channel()?.send(Kind::Data, &piece)?;
-            self.sent = Instant::now();
+            self.send(&piece)?;
         }
         Ok(())
     }
@@ -313,84 +346,96 @@ fn refusal_of(reply: &str) -> Option<Refused> {
 }
 
 /// One try to have `peer` run the request, which [`Peer::sent`] has counted: it is counted off here ([`Peer::ended`]), and by the caller for
-/// [`Stopped::NoLink`] and [`Stopped::Broken`]. The answer goes to `writer` as it comes. The second value of an error says that the link had
-/// waited in the pool and may have ended with the server that was there before: a new one is worth a try.
+/// [`Stopped::NoLink`] and [`Stopped::Broken`]. The answer goes to `writer` as it comes.
 #[allow(clippy::too_many_arguments)]
-fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, bool)> {
+fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, Next)> {
     let framing = raw::framing(&request.headers).unwrap_or(Framing::None);
     let offer = framing != Framing::None || !is_safe(&request.method);
     let text = question(app, which, request, signed_in, visit, offer);
     if text.len() > MOST_QUESTION {
         peer.ended(app, None);
-        return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true, app: Stands::NotKnown }), false));
+        return Err((Stopped::Refused(Refused { status: 431, text: "the headers of the request are too long to pass them to another server".to_string(), retry_after: None, again: true, app: Stands::NotKnown }), Next::Stop));
     }
-    let mut lease = peer.lease(hub.key(), fresh).map_err(|why| (Stopped::NoLink(why), false))?;
-    let reused = lease.reused;
+    let mut lease = peer.lease(hub.me(), fresh).map_err(|why| (Stopped::NoLink(why), Next::Stop))?;
+    let waited = if lease.reused { Next::NewLink } else { Next::Stop };
+    let broken = |saw: Saw| move |why: Fault| Stopped::Broken { saw, why };
     let wait = visit.wait + WAY_TIME;
-    let sent = lease.channel().and_then(|channel| {
-        channel.set_write_time(visit.wait)?;
-        channel.send(Kind::Ask, text.as_bytes())
-    });
-    sent.map_err(|_| (Stopped::Broken { ran: false }, reused))?;
+    lease.link().and_then(|link| link.send(Kind::Ask, text.as_bytes(), Instant::now() + visit.wait)).map_err(|why| (broken(Saw::No)(why), waited))?;
     if offer {
-        let reply = lease.channel().and_then(|channel| channel.receive(Instant::now() + GO_TIME)).map_err(|_| (Stopped::Broken { ran: false }, reused))?;
+        let reply = lease.link().and_then(|link| link.receive(Instant::now() + GO_TIME)).map_err(|why| (broken(Saw::No)(why), waited))?;
         let word = String::from_utf8_lossy(&reply.1).to_string();
         if let Some(refused) = refusal_of(&word) {
-            match lease.channel().and_then(|channel| channel.receive(Instant::now() + GO_TIME)) {
+            match lease.link().and_then(|link| link.receive(Instant::now() + GO_TIME)) {
                 Ok((Kind::End, load)) => {
                     peer.ended(app, std::str::from_utf8(&load).ok());
                     lease.done();
                 }
                 _ => peer.ended(app, None),
             }
-            return Err((Stopped::Refused(refused), false));
+            return Err((Stopped::Refused(refused), Next::Stop));
         }
         if (reply.0, word.as_str()) != (Kind::Reply, "go") {
-            return Err((Stopped::Broken { ran: false }, false));
+            return Err((broken(Saw::No)(Fault::Odd(Odd::Words)), Next::Stop));
         }
-        send_body(&mut lease, framing, request, reader, writer, visit).map_err(|stopped| (stopped, false))?;
+        send_body(&mut lease, framing, request, reader, writer, visit).map_err(|stopped| (stopped, Next::Stop))?;
     }
     // From the end of the request on the app there may have seen it.
-    lease.channel().and_then(|channel| channel.send(Kind::End, b"")).map_err(|_| (Stopped::Broken { ran: offer }, reused && !offer))?;
-    let (kind, reply) = lease.channel().and_then(|channel| channel.receive(Instant::now() + wait)).map_err(|_| (Stopped::Broken { ran: true }, reused && !offer))?;
+    let (saw, next) = if offer { (Saw::Maybe, Next::Stop) } else { (Saw::No, waited) };
+    lease.link().and_then(|link| link.send(Kind::End, b"", Instant::now() + visit.wait)).map_err(|why| (broken(saw)(why), next))?;
+    let (kind, reply) = lease.link().and_then(|link| link.receive(Instant::now() + wait)).map_err(|why| (broken(Saw::Maybe)(why), next))?;
     let word = String::from_utf8_lossy(&reply).to_string();
     let refused = refusal_of(&word);
     let status = word.strip_prefix("answer ").and_then(|status| status.parse::<u16>().ok());
     if kind != Kind::Reply || (refused.is_none() && status.is_none()) {
-        return Err((Stopped::Broken { ran: true }, false));
+        return Err((broken(Saw::Maybe)(Fault::Odd(Odd::Words)), Next::Stop));
     }
     let mut bytes = 0u64;
-    let mut visitor_gone = false;
-    let whole = loop {
-        match lease.channel().and_then(|channel| channel.receive(Instant::now() + wait)) {
+    let end = loop {
+        match lease.link().and_then(|link| link.receive(Instant::now() + wait)) {
             Ok((Kind::Data, piece)) if refused.is_none() => {
                 bytes += piece.len() as u64;
                 if writer.write_all(&piece).and_then(|()| writer.flush()).is_err() {
-                    // The visitor went away: the link is closed, and the server there stops writing.
-                    visitor_gone = true;
-                    break false;
+                    // The link is closed, and the server there stops writing.
+                    break End::VisitorGone;
                 }
             }
             Ok((Kind::Data, _)) => {}
             Ok((Kind::End, load)) => {
                 peer.ended(app, std::str::from_utf8(&load).ok());
-                break true;
+                break End::Whole;
             }
-            Ok(_) | Err(_) => break false,
+            Ok((Kind::Ask | Kind::Reply, _)) => break End::Broken(Fault::Odd(Odd::NoAnswer)),
+            Err(why) => break End::Broken(why),
         }
     };
-    // Nothing reached the visitor yet, so a request that only reads can be asked again.
-    let nothing_came = !whole && refused.is_none() && bytes == 0 && !visitor_gone;
-    if whole {
-        lease.done();
-    } else if !nothing_came {
-        peer.ended(app, None);
-    }
+    let whole = match end {
+        End::Whole => {
+            lease.done();
+            true
+        }
+        // Nothing reached the visitor yet, so a request that only reads can be asked again.
+        End::Broken(why) if refused.is_none() && bytes == 0 => return Err((broken(Saw::Maybe)(why), Next::Stop)),
+        End::Broken(why) => {
+            peer.ended(app, None);
+            peer.count_failure(Failed::NoAnswer(why));
+            false
+        }
+        End::VisitorGone => {
+            peer.ended(app, None);
+            false
+        }
+    };
     match refused {
-        Some(refused) => Err((Stopped::Refused(refused), false)),
-        None if nothing_came => Err((Stopped::Broken { ran: true }, false)),
+        Some(refused) => Err((Stopped::Refused(refused), Next::Stop)),
         None => Ok(Relayed { status: status.unwrap_or(200), bytes, refused: false, content: bridge::Content::Made, body_read: true, whole, version: which.number() }),
     }
+}
+
+/// How the body of an answer ended.
+enum End {
+    Whole,
+    VisitorGone,
+    Broken(Fault),
 }
 
 /// Passes the body of the visitor on, in the framing it came with.
@@ -399,7 +444,7 @@ fn send_body<R: BufRead>(lease: &mut Lease, framing: Framing, request: &Request,
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = writer.flush();
     }
-    let mut pieces = Pieces { lease, held: Vec::new(), sent: Instant::now() };
+    let mut pieces = Pieces { lease, held: Vec::new(), sent: Instant::now(), each: visit.wait, began: false };
     let sent = match framing {
         Framing::None => Ok(()),
         Framing::Fixed(length) => copy_body(reader, length, &mut pieces),
@@ -410,7 +455,7 @@ fn send_body<R: BufRead>(lease: &mut Lease, framing: Framing, request: &Request,
     };
     let last = |status: u16, text: &str| Stopped::Refused(Refused { status, text: text.to_string(), retry_after: None, again: false, app: Stands::NotKnown });
     match sent {
-        Ok(()) => pieces.flush().map_err(|_| Stopped::Broken { ran: false }),
+        Ok(()) => pieces.flush().map_err(|error| Stopped::Broken { saw: if pieces.began { Saw::Maybe } else { Saw::No }, why: error.into() }),
         Err(ReadError::BodyTooLarge) => Err(last(413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)))),
         Err(ReadError::Bad(why)) => Err(last(400, why)),
         Err(error) if error.is_timeout() => Err(last(408, "the body of the request did not arrive in time")),
@@ -422,43 +467,51 @@ fn copy_body<R: BufRead>(reader: &mut Once<'_, R>, length: u64, sink: &mut dyn W
     raw::copy_fixed(reader, length, sink)
 }
 
+/// Why another server did not run a request, after all tries.
+enum There {
+    Refused(Refused),
+    NoLink,
+    /// The link broke.
+    Broken(Saw),
+}
+
 /// Has `peer` run the request; a link that waited too long is replaced by a new one once.
 #[allow(clippy::too_many_arguments)]
-fn run_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>) -> Result<Relayed, Stopped> {
+fn run_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>) -> Result<Relayed, There> {
     peer.passed.fetch_add(1, Ordering::Relaxed);
     let mut fresh = false;
     loop {
         peer.sent(app);
-        let (stopped, waited) = match try_there(hub, peer, app, which, request, signed_in, reader, writer, visit, fresh) {
-            Ok(relayed) => {
-                if !relayed.whole {
-                    peer.failed.fetch_add(1, Ordering::Relaxed);
-                }
-                return Ok(relayed);
-            }
+        let (stopped, next) = match try_there(hub, peer, app, which, request, signed_in, reader, writer, visit, fresh) {
+            Ok(relayed) => return Ok(relayed),
             Err(stopped) => stopped,
         };
-        match &stopped {
-            Stopped::Refused(_) => {}
-            Stopped::NoLink(why) => {
+        return Err(match stopped {
+            Stopped::Refused(refused) => There::Refused(refused),
+            // Nobody listens there: that counts against the server.
+            Stopped::NoLink(why @ (Failed::Unreachable(_) | Failed::NoAddress)) => {
                 peer.ended(app, None);
                 peer.failed.fetch_add(1, Ordering::Relaxed);
-                match why {
-                    NoLink::Unreachable(words) => hub.note(peer, Err(words.clone())),
-                    NoLink::NotNow(_) => peer.look_soon(),
-                }
+                hub.note(peer, Err(why));
+                There::NoLink
             }
-            Stopped::Broken { .. } => {
+            Stopped::NoLink(why @ (Failed::Removed | Failed::Busy | Failed::LongQuestion | Failed::NoSocket(_) | Failed::NoLink(_) | Failed::NoAnswer(_) | Failed::Cut { .. })) => {
                 peer.ended(app, None);
-                if waited && !fresh && !reader.used && !peer.is_gone() {
+                peer.count_failure(why);
+                peer.look_soon();
+                There::NoLink
+            }
+            Stopped::Broken { saw, why } => {
+                peer.ended(app, None);
+                if next == Next::NewLink && !fresh && !reader.used && !peer.is_gone() {
                     fresh = true;
                     continue;
                 }
-                peer.failed.fetch_add(1, Ordering::Relaxed);
+                peer.count_failure(Failed::NoAnswer(why));
                 peer.look_soon();
+                There::Broken(saw)
             }
-        }
-        return Err(stopped);
+        });
     }
 }
 
@@ -512,21 +565,21 @@ pub fn run<R: BufRead>(work: &Work<'_>, reader: &mut R, writer: &mut dyn Write) 
             },
             Step::There { peer, exact } => match run_there(hub, &peer, app, if exact { this } else { Which::Live }, request, work.signed_in, &mut reader, writer, visit) {
                 Ok(relayed) => return Ran { relayed, same: exact },
-                Err(Stopped::Refused(refused)) => {
+                Err(There::Refused(refused)) => {
                     let again = refused.again;
                     last_whole = false;
                     last = last.or(refused);
                     again
                 }
-                Err(Stopped::NoLink(_)) => {
+                Err(There::NoLink) => {
                     broke.push(peer);
                     !reader.used
                 }
-                Err(Stopped::Broken { ran }) => {
+                Err(There::Broken(saw)) => {
                     broke.push(peer);
                     last_whole = false;
                     last = Refused { status: 502, text: "the server that ran the app broke off: try again in a moment".to_string(), retry_after: Some(5), again: false, app: Stands::NotKnown };
-                    !reader.used && (!ran || may_run_again(request))
+                    !reader.used && (saw == Saw::No || may_run_again(request))
                 }
             },
         };

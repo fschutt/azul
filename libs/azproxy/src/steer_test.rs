@@ -9,7 +9,7 @@ fn parsed(words: &[&str]) -> Parsed {
 }
 
 fn two() -> ProxyList {
-    let member = |name: &str, byte: u8, addresses: &[&str]| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), addresses: addresses.iter().map(|address| address.parse().unwrap()).collect(), place: None, port: None };
+    let member = |name: &str, byte: u8, addresses: &[&str]| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: addresses.iter().map(|address| address.parse().unwrap()).collect(), place: None, port: None };
     ProxyList { network: "main".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("fra1", 1, &["203.0.113.10", "2001:db8::10"]), member("sfo1", 2, &["198.51.100.7"])] }
 }
 

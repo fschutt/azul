@@ -1424,10 +1424,12 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                     if devices.is_empty() {
                         return row;
                     }
+                    // The drive first, its devices below it: `with_children` would replace the drive.
+                    let mut lines = vec![row];
+                    lines.extend(devices);
                     Dom::create_div()
                         .with_css("display: flex; flex-direction: column;")
-                        .with_child(row)
-                        .with_children(azul::vec::DomVec::from(devices))
+                        .with_children(azul::vec::DomVec::from(lines))
                 })
                 .collect();
             let drives_file = s

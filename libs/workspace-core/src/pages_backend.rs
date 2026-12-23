@@ -22,7 +22,7 @@ use std::fmt;
 use crate::{
     admin_model::{Id, Workspace},
     limits::Limits,
-    networks::{NetworkKind, NetworkSync},
+    networks::{Learned, MemberChange, NetworkKind, NetworkSync, Sent},
     new_site::{MadePassword, MadeSite, MakePlan, MakeSecrets, MakeStep, PasswordPlan},
     page_file::{PageFile, PushPlan, PushStep},
     pages::{Page, PageMode, PageVersion},
@@ -109,6 +109,13 @@ pub struct Delivery {
     pub unsure: Vec<String>,
     /// What azproxy said beside it, a line each: a rule of the folder that is not used, for example.
     pub notes: Vec<String>,
+}
+
+/// What became of a network after a change ([`PagesBackend::sync_network`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Synced {
+    pub delivery: Delivery,
+    pub learned: Learned,
 }
 
 impl Delivery {
@@ -242,13 +249,24 @@ pub trait PagesBackend: Send + Sync {
     /// Whether this is the stand-in: nothing here reaches a machine, and the window says so.
     fn is_sample(&self) -> bool;
 
-    /// Makes the network on the machines match: it is made when it is not there, the members that are missing are added, the ones
-    /// that are not members any more are taken out.
+    /// Carries `change` to the network on the machines, which is made when it is not there. `sync` is what the window shows after the change; where the
+    /// network is another one, because another computer changed it, that is not undone and comes back as [`Synced::learned`]. A machine is taken out only
+    /// by [`MemberChange::Left`]. When no member answers the change waits on this computer ([`PagesBackend::sent`]), and a machine that was taken out is
+    /// still in the network.
     ///
     /// # Errors
     ///
-    /// [`PagesError::Unreachable`] when no member answers.
-    fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError>;
+    /// [`PagesError::Unreachable`] for a machine that this computer has no login for.
+    fn sync_network(&self, sync: &NetworkSync, change: &MemberChange) -> Result<Synced, PagesError>;
+
+    /// Whether the machines of the network `name` know its last change. No machine is asked.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Failed`] when the notes about it cannot be read.
+    fn sent(&self, _name: &str) -> Result<Sent, PagesError> {
+        Ok(Sent::NotKnown)
+    }
 
     /// The networks the machines' side has: their names and members.
     ///

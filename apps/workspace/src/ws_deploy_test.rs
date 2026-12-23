@@ -334,9 +334,55 @@ fn a_network_is_made_to_match_by_a_job_for_pages_networks_only() {
     let (model, stage, _machines) = world();
     let main = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().find(|n| n.name == "main").map(|n| n.id.clone()).expect("main");
     let runners = model.networks_of_kind(azworkspace_core::networks::NetworkKind::Runners)[0].id.clone();
-    assert!(sync_job(&model, &stage.backends, &main).is_some());
-    assert!(sync_job(&model, &stage.backends, &runners).is_none(), "the mesh of the runners is made by the programs themselves");
-    assert!(sync_job(&model, &stage.backends, "net-gone").is_none());
+    assert!(sync_job(&model, &stage.backends, &main, MemberChange::Made).is_some());
+    assert!(sync_job(&model, &stage.backends, &runners, MemberChange::Made).is_none(), "the mesh of the runners is made by the programs themselves");
+    assert!(sync_job(&model, &stage.backends, "net-gone", MemberChange::Made).is_none());
+}
+
+#[test]
+fn a_change_that_another_computer_made_is_shown_and_said_and_not_undone() {
+    let (mut model, stage, machines) = world();
+    let main = model.networks_of_kind(NetworkKind::Pages).iter().find(|n| n.name == "main").map(|n| n.id.clone()).expect("main");
+    let sync = model.network_sync(&main).expect("main");
+    let gone = sync.members[0].clone();
+    machines.sync_network(&sync, &MemberChange::Left(gone.clone())).expect("the other computer took it out");
+    let answer = run(sync_job(&model, &stage.backends, &main, MemberChange::Made).expect("a job"));
+    let cmds = apply(&mut DeployUi::default(), &mut model, &stage.facts(), answer);
+    assert!(!model.network_sync(&main).expect("main").members.contains(&gone));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Notice(Some(words)) if words.key == "azworkspace-networks-learned-left")));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Save)));
+}
+
+/// While no server answers a removal waits on this computer. The server keeps its access, so the window goes on showing it, and says what it waits for.
+#[test]
+fn a_removal_that_no_machine_heard_of_is_not_shown_as_done() {
+    let (mut model, stage, machines) = world();
+    let f = stage.facts();
+    let main = model.networks_of_kind(NetworkKind::Pages).iter().find(|n| n.name == "main").map(|n| n.id.clone()).expect("main");
+    let shown = |model: &Workspace| model.network_sync(&main).expect("main").members;
+    let everybody = |health: Health| shown(&sample_world().0).iter().for_each(|proxy| machines.set_health(proxy, health));
+    let server = model.network(&main).expect("main").members[0].clone();
+    let take_out = |model: &mut Workspace| {
+        let gone = model.set_network_member(&PagesCtx { actor: f.actor, today: f.today, limits: f.limits }, &main, &server, false).expect("allowed").expect("a change");
+        assert!(!shown(model).contains(&gone));
+        let answer = run(sync_job(model, &stage.backends, &main, MemberChange::Left(gone.clone())).expect("a job"));
+        (gone, apply(&mut DeployUi::default(), model, &f, answer))
+    };
+    everybody(Health::Down);
+    let (gone, cmds) = take_out(&mut model);
+    assert_eq!((said(&cmds), model.network(&main).expect("main").sent), (Some("azworkspace-networks-unsent-silent"), Sent::NotYet(NotYet::Silent)));
+    assert!(shown(&model).contains(&gone) && !shape(&cmds).contains(&"log"));
+    let line = |model: &Workspace| crate::ws_lines::lines(model, 0).into_iter().find(|line| line.id == format!("network:{main}:unsent"));
+    let found = line(&model).expect("a line to look at");
+    assert_eq!((found.source.as_str(), found.fix, found.place), ("main", Some(azworkspace_core::checks::Fix::SendAgain), crate::ws_lines::Place::Network(main.clone())));
+    // they answer again, and nobody sent it yet
+    everybody(Health::Up);
+    let looked = run(look_job(&model, &stage.backends).expect("a look"));
+    apply(&mut DeployUi::default(), &mut model, &f, looked);
+    assert_eq!(line(&model).expect("it still waits").words.key, "azworkspace-networks-unsent");
+    let (gone, cmds) = take_out(&mut model);
+    assert_eq!((said(&cmds), line(&model)), (None, None));
+    assert!(!shown(&model).contains(&gone));
 }
 
 #[test]

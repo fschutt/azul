@@ -810,11 +810,12 @@ fn the_documents_stylesheet_is_saved_in_document_json_and_loads_back_into_the_wi
 /// palette of AzBuilder had lost every component.
 #[test]
 fn a_file_does_not_take_the_place_of_the_built_in_components() {
-    let library = |name: &str| {
+    let library = |name: &str, component: &str, replace: bool| {
         serde_json::json!({
             "op": "import_component_library",
+            "replace": replace,
             "library": { "name": name, "version": "1.0", "description": "", "components": [
-                { "name": "mine", "display_name": "Mine" }
+                { "name": component, "display_name": "Mine" }
             ] }
         })
     };
@@ -822,16 +823,24 @@ fn a_file_does_not_take_the_place_of_the_built_in_components() {
         "import_over_the_builtins",
         true,
         vec![
-            library("builtin"),
+            library("builtin", "mine", true),
             serde_json::json!({ "op": "builder_insert", "parent": 0, "component": "div" }),
-            library("mylib"),
-            library("mylib"),
+            library("mylib", "mine", false),
+            /* 3: the file of somebody else, with a library of the same name */
+            library("mylib", "theirs", false),
+            serde_json::json!({ "op": "builder_insert", "parent": 0, "library": "mylib", "component": "mine" }),
+            serde_json::json!({ "op": "builder_insert", "parent": 0, "library": "mylib", "component": "theirs" }),
+            library("mylib", "mine", false),
+            library("mylib", "mine", true),
         ],
     );
     let of = |i: usize| result.steps.iter().find(|s| s.step_index == i).expect("the step ran");
     assert_eq!(of(0).status, "fail", "{}", failures(&result));
     assert!(of(0).error.as_deref().unwrap_or_default().contains("another name"), "{}", failures(&result));
     assert_eq!(of(1).status, "pass", "the built-in div is still there: {}", failures(&result));
-    assert_eq!(of(2).status, "pass", "{}", failures(&result));
-    assert_eq!(of(3).status, "pass", "a library of a file is replaced by its next file: {}", failures(&result));
+    for step in [2, 3, 4, 5, 7] {
+        assert_eq!(of(step).status, "pass", "step {step}: {}", failures(&result));
+    }
+    assert_eq!(of(6).status, "fail", "nothing of the person's own is replaced without a word");
+    assert!(of(6).error.as_deref().unwrap_or_default().contains("already: mine."), "{}", failures(&result));
 }

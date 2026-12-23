@@ -17,7 +17,7 @@ use azul_storage::{
 };
 use azworkspace_core::{
     connect::NO_OWNER_KEY,
-    networks::{NetworkKind, NetworkSync},
+    networks::{self, Learned, MemberChange, NetworkKind, NetworkSync, NotYet},
     pages_approve::ApprovePlan,
     pages_backend::{PagesBackend, PagesError},
     pages_net::{DeployPlan, DeploySource, FolderLook, FolderSite, OutputFolder, PageTrouble, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
@@ -49,6 +49,7 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
                 port: 8080,
                 // a list with one key for two servers is refused
                 bridge_public: vec![nr; 32],
+                link: azproxy::proxylist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
                 version: "v".to_string(),
                 object: None,
                 drive: None,
@@ -84,23 +85,33 @@ fn names(list: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_network_is_made_to_match_in_the_home_of_azproxy_and_read_back() {
+fn a_change_of_a_network_is_made_in_the_home_of_azproxy_and_nothing_else_is() {
     let (_dir, home, _keyring, pages) = bench("pages-real-sync", &["web1", "web2", "web3"]);
-    let made = pages.sync_network(&sync("main", &["web1", "web2", "elsewhere"])).expect("made");
+    let members = || Home::new(home.clone()).network("main").unwrap().members;
+    let joined = |name: &str| MemberChange::Joined(name.to_string());
+    let made = pages.sync_network(&sync("main", &["web1"]), &joined("web1")).expect("made").delivery;
+    assert!(made.notes.iter().any(|note| note.contains("web1 did not say which server list of main it holds")), "{:?}", made.notes);
     // no server answers here: the network is made in the home, and each one is named that has not got the new list
-    assert_eq!((made.done, made.missed), (names(&[]), names(&["web1", "web2", "elsewhere"])), "a machine azproxy has no record of missed it too");
-    assert_eq!(Home::new(home.clone()).network("main").unwrap().members, names(&["web1", "web2"]));
-    let changed = pages.sync_network(&sync("main", &["web2", "web3"])).expect("changed");
-    assert_eq!((changed.done, changed.missed), (names(&[]), names(&["web2", "web3"])));
-    assert_eq!(Home::new(home).network("main").unwrap().members, names(&["web2", "web3"]));
+    assert_eq!((made.done, made.missed, members()), (names(&[]), names(&["web1"]), names(&["web1"])));
+    assert_eq!((pages.sent("main"), pages.sent("never-made")), (Ok(networks::Sent::NotYet(NotYet::Other)), Ok(networks::Sent::Yes)));
+    // the window does not show web1 and web2, which another computer put in: they stay, and the window is told
+    pages.sync_network(&sync("main", &["web1", "web2"]), &joined("web2")).expect("added");
+    let changed = pages.sync_network(&sync("main", &["web3"]), &joined("web3")).expect("added");
+    assert_eq!((changed.delivery.missed, members()), (names(&["web1", "web2", "web3"]), names(&["web1", "web2", "web3"])));
+    assert_eq!(changed.learned, Learned { joined: names(&["web1", "web2"]), left: Vec::new() });
+    let changed = pages.sync_network(&sync("main", &["elsewhere", "web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("taken out");
+    assert_eq!((members(), changed.learned), (names(&["web2", "web3"]), Learned { joined: Vec::new(), left: names(&["elsewhere"]) }));
     assert_eq!(pages.read_networks().unwrap(), vec![sync("main", &["web2", "web3"])]);
-    assert!(matches!(pages.sync_network(&sync("other", &["nobody"])), Err(PagesError::Unreachable)), "no machine of it is known");
+    // it is out already: that is what the person asked for
+    pages.sync_network(&sync("main", &["web2", "web3"]), &MemberChange::Left("web1".to_string())).expect("out as before");
+    assert!(!home.join("lists/main.txt").exists(), "no list was signed while no server answered");
+    assert_eq!(pages.sync_network(&sync("other", &["nobody"]), &joined("nobody")), Err(PagesError::Unreachable), "this computer has no login for it");
 }
 
 #[test]
 fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
     let (_dir, _home, keyring, pages) = bench("pages-real-down", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let before = keyring.counts().1;
     assert!(matches!(pages.read_sites("main"), Err(PagesError::Unreachable)), "{:?}", pages.read_sites("main"));
     assert!(matches!(pages.read_sites("nothing"), Err(PagesError::Failed(_))), "no such network");
@@ -110,7 +121,7 @@ fn a_server_that_does_not_answer_is_unreachable_and_nothing_is_signed() {
 #[test]
 fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
     let (dir, _home, keyring, pages) = bench("pages-real-no-key", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let before = keyring.names();
     let plan = DeployPlan { site: SitePlan { page: "page-1".to_string(), network: "main".to_string(), host: "www.example.org".to_string() }, version: 1, smaller: None, staged: false };
     let folder = DeploySource::Folder(dir.path().join("site").display().to_string());
@@ -124,7 +135,7 @@ fn a_folder_is_not_packed_without_the_owner_key_and_no_key_is_made() {
 #[test]
 fn a_folder_is_read_and_a_site_that_is_not_built_is_refused_before_a_key_is_asked_for() {
     let (dir, _home, keyring, pages) = bench("pages-real-look", &["web1"]);
-    pages.sync_network(&sync("main", &["web1"])).expect("made");
+    pages.sync_network(&sync("main", &["web1"]), &MemberChange::Joined("web1".to_string())).expect("made");
     let sites = dir.path().join("sites");
     let blog = sites.join("blog");
     std::fs::create_dir_all(blog.join("content")).unwrap();

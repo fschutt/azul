@@ -903,6 +903,19 @@ fn the_browser_check_goes_into_the_html_pages_only_and_its_hash_into_the_csp() {
     assert_eq!((today.package.browser_check, today.package.browser_baseline), (true, None));
 }
 
+#[test]
+fn a_page_that_a_service_worker_compares_gets_no_browser_check() {
+    let dir = TempDir::new("sdt-pack");
+    let out_dir = TempDir::new("sdt-pack-out");
+    checked_site(dir.path(), "browser_baseline = [\"es2020\"]", "default-src 'self'");
+    let page = std::fs::read_to_string(dir.path().join("index.html")).unwrap();
+    std::fs::write(dir.path().join("ngsw.json"), r#"{"hashTable":{"/index.html":"0a"}}"#).unwrap();
+    let out = out_dir.path().join("x.sdt");
+    let made = run(dir.path(), &out).unwrap();
+    assert_eq!(entry_text(&out, &made, "files/index.html").unwrap(), page);
+    assert!(made.warnings.iter().any(|line| line.starts_with("no browser check in /index.html: ")), "{:?}", made.warnings);
+}
+
 fn base64_hash(text: &str) -> String {
     format!("sha256-{}", crate::text::base64_std(&azul_crypto::hash::sha256_parts(&[text.as_bytes()])))
 }

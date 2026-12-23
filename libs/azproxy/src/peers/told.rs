@@ -20,10 +20,10 @@ use std::{
 
 use super::{
     changes::{Change, Changes, Heard, What},
-    channel::MOST_QUESTION,
     health::{Report, Tells},
     hub::{Hub, WORD_TIME},
     numbers::{Gap, Seen, Word, MOST_LINES, MOST_LINE_BYTES},
+    pass::MOST_QUESTION,
     peer::{lock, Peer},
     seat::Place,
 };
@@ -246,7 +246,7 @@ impl Hub {
 
     /// Asks `peer` something about the changes, and reads the first word of what it says.
     fn reply_of(&self, peer: &Arc<Peer>, question: &str, most: usize) -> Reply {
-        match peer.ask(self.key(), question, most, WORD_TIME) {
+        match peer.ask(self.me(), question, most, WORD_TIME) {
             Ok((said, body)) => match said.as_str() {
                 "ok" => Reply::Yes(body),
                 _ => Reply::No,

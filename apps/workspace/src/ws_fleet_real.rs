@@ -15,7 +15,8 @@ use azproxy::{
 use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    fleet::{FleetBackend, FleetError, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
+    fleet::{FleetBackend, FleetError, ListSent, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
+    networks::Learned,
     ssh::{pinned_fingerprints, SshTransport},
     words::Words,
 };
@@ -43,6 +44,7 @@ fn error_of(failure: &Failure) -> FleetError {
     let words = |key: &str| FleetError::Refused(Words::new(key));
     match failure.code.as_str() {
         azproxy::outcome::SSH_UNREACHABLE | azproxy::outcome::SSH_LOST => FleetError::Unreachable,
+        "nobody-says" => FleetError::NobodyAnswers,
         "source-unreachable" => FleetError::NoRelease,
         "no-release-key" => FleetError::NoKey,
         "needs-newer" => FleetError::NeedsNewer,
@@ -305,13 +307,15 @@ impl FleetBackend for AzproxyFleet {
         home_import::delete_key_files(&files, &self.keychain()).map_err(|failure| error_of(&failure))
     }
 
-    fn publish_list(&self, network: &str) -> Result<(u64, Vec<String>), FleetError> {
+    fn publish_list(&self, network: &str, shown: &[String]) -> Result<ListSent, FleetError> {
         let home = self.home()?;
-        let found = home.network(network).map_err(|failure| error_of(&failure))?;
+        home.network(network).map_err(|failure| error_of(&failure))?;
         // a list signed with a key that was made just now is taken by no server: there must be one
         home.control_keys(false).map_err(|failure| error_of(&failure))?;
-        let done = azproxy::proxylist::publish_now(self.ssh.as_ref(), &home, &found).map_err(|failure| error_of(&failure))?;
-        Ok((done.list.serial, done.failed.into_iter().map(|(name, _)| name).collect()))
+        let done = azproxy::proxylist::publish_now(self.ssh.as_ref(), &home, network).map_err(|failure| error_of(&failure))?;
+        let learned = Learned::of(shown, &azproxy::proxylist::members(&home, network));
+        let sent = crate::ws_pages_real::sent_of(&home, network).map_err(|failure| error_of(&failure))?;
+        Ok(ListSent { signed: done.list.issued, missed: done.failed.into_iter().map(|(name, _)| name).collect(), sent, learned })
     }
 }
 

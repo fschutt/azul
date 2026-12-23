@@ -447,7 +447,7 @@ mod remote {
         let dir = TempDir::new("azproxy-sitelist-home");
         let home = Home::new(dir.path().join("home"));
         for name in ["one", "two"] {
-            home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+            home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], link: crate::fixtures::link(name.len() as u8), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
         }
         let mut network = azlin_sdt::network::Network::new("main").unwrap();
         network.add("one").unwrap();

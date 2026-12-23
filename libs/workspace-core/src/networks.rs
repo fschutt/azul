@@ -111,6 +111,43 @@ pub struct Network {
     /// Whether the network updates by itself, and the release it does not take.
     #[serde(default, skip_serializing_if = "crate::fleet::UpdateRule::is_default")]
     pub updates: crate::fleet::UpdateRule,
+    /// Whether its servers know the last change. It is about this computer, so it is not saved: a look finds it.
+    #[serde(skip)]
+    pub sent: Sent,
+}
+
+/// Whether the servers of a network know what was changed last about it.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sent {
+    /// Nobody looked yet.
+    #[default]
+    NotKnown,
+    /// One of them does, and tells the others; or nothing was changed.
+    Yes,
+    /// None does. The change waits on this computer, and a server that was taken out keeps its access.
+    NotYet(NotYet),
+}
+
+/// Why no server knows of a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotYet {
+    /// None answers.
+    Silent,
+    /// One answers now, or none was asked since.
+    Other,
+}
+
+impl Sent {
+    /// The words of a change that waits; none when there is nothing to say.
+    #[must_use]
+    pub fn words(self) -> Option<Words> {
+        match self {
+            Sent::NotKnown | Sent::Yes => None,
+            Sent::NotYet(NotYet::Silent) => Some(Words::new("azworkspace-networks-unsent-silent")),
+            Sent::NotYet(NotYet::Other) => Some(Words::new("azworkspace-networks-unsent")),
+        }
+    }
 }
 
 /// The saved networks.
@@ -151,6 +188,35 @@ pub struct NetworkSync {
     pub kind: NetworkKind,
     /// The machines, by the name their program goes by.
     pub members: Vec<String>,
+}
+
+/// What the person changed about a network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberChange {
+    /// The network is new.
+    Made,
+    /// This machine was put in, by the name its program goes by.
+    Joined(String),
+    /// This machine was taken out.
+    Left(String),
+}
+
+/// What a change showed about a network that another computer changed before: the machines, by the names their program goes by.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Learned {
+    /// They are in the network, and this window did not show them there.
+    pub joined: Vec<String>,
+    /// They are in it no more.
+    pub left: Vec<String>,
+}
+
+impl Learned {
+    /// What differs between the machines that the window shows in a network and the ones that are in it.
+    #[must_use]
+    pub fn of(shown: &[String], real: &[String]) -> Learned {
+        let only = |one: &[String], two: &[String]| one.iter().filter(|name| !two.contains(name)).cloned().collect();
+        Learned { joined: only(real, shown), left: only(shown, real) }
+    }
 }
 
 impl NetworkSync {
@@ -348,7 +414,7 @@ impl Workspace {
         }
         let id = format!("net-{}", self.networks.counter);
         self.networks.counter += 1;
-        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new(), memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default() });
+        self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new(), memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default(), sent: Sent::NotKnown });
         self.networks.rev += 1;
         Ok(Added { id, notes: Vec::new() })
     }
@@ -490,7 +556,7 @@ impl Workspace {
                 None if self.networks.list.len() < limits.networks && valid_name(&network.name) => {
                     let id = format!("net-{}", self.networks.counter);
                     self.networks.counter += 1;
-                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members, memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default() });
+                    self.networks.list.push(Network { id, name: network.name.clone(), kind, members, memory_mb: None, surge_headroom_mb: None, updates: crate::fleet::UpdateRule::default(), sent: Sent::NotKnown });
                 }
                 None => {}
             }
@@ -498,6 +564,37 @@ impl Workspace {
         self.resync_pages();
         self.networks.rev += 1;
         unknown
+    }
+
+    /// Takes over what a change showed about the network `name` of a kind ([`Learned`]), and says it. A machine that is no server of this workspace is
+    /// said and not kept. None: nothing was new.
+    pub fn learn(&mut self, kind: NetworkKind, name: &str, learned: &Learned, limits: &Limits) -> Option<Words> {
+        let labels = |names: &[String]| names.iter().map(|name| self.server_of_program(name, kind.program()).map_or_else(|| name.clone(), |server| server.name.clone())).collect::<Vec<_>>().join(", ");
+        let words = match (learned.joined.is_empty(), learned.left.is_empty()) {
+            (true, true) => return None,
+            (false, true) => Words::new("azworkspace-networks-learned-joined").arg("servers", labels(&learned.joined)),
+            (true, false) => Words::new("azworkspace-networks-learned-left").arg("servers", labels(&learned.left)),
+            (false, false) => Words::new("azworkspace-networks-learned-both").arg("joined", labels(&learned.joined)).arg("left", labels(&learned.left)),
+        };
+        let ids = |names: &[String]| names.iter().filter_map(|name| self.server_of_program(name, kind.program()).map(|server| server.id.clone())).collect::<Vec<Id>>();
+        let (joined, left) = (ids(&learned.joined), ids(&learned.left));
+        let network = self.networks.list.iter_mut().find(|network| network.kind == kind && network.name == name)?;
+        network.members.retain(|member| !left.contains(member));
+        for server in joined {
+            if !network.members.contains(&server) && network.members.len() < limits.network_vms {
+                network.members.push(server);
+            }
+        }
+        self.resync_pages();
+        self.networks.rev += 1;
+        Some(words)
+    }
+
+    /// Notes whether the servers of the network `name` of a kind know its last change.
+    pub fn note_sent(&mut self, kind: NetworkKind, name: &str, sent: Sent) {
+        if let Some(network) = self.networks.list.iter_mut().find(|network| network.kind == kind && network.name == name) {
+            network.sent = sent;
+        }
     }
 
     // ---- what follows from a change ----
@@ -542,6 +639,10 @@ impl Workspace {
             let before = network.members.len();
             network.members.retain(|m| m != server);
             changed |= network.members.len() != before;
+            // Nobody is left to send a change to, and a look asks about networks with a server only.
+            if network.members.is_empty() {
+                network.sent = Sent::NotKnown;
+            }
         }
         if changed {
             self.networks.rev += 1;

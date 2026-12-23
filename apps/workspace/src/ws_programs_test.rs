@@ -47,7 +47,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",
             Cmd::Out(Out::Job { .. }) => "job",
-            Cmd::Out(Out::Sync(_)) => "sync",
+            Cmd::Out(Out::Sync(..)) => "sync",
             Cmd::Out(Out::OpenNetworks(_)) => "networks",
             Cmd::Out(Out::Leave(_)) => "leave",
         })

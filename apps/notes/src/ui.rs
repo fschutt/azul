@@ -73,13 +73,16 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let s = &*guard;
     // the frame; File's page (the settings) is its body in place of the note while it is open
     let content = ui_frame::frame(s, &app, &info, look);
-    let area = Dom::create_div()
+    let mut area = Dom::create_div()
         .with_id(ids::NOTES_AREA)
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(content)
         .with_child(overlay_dom(s, &app, look))
-        .with_child(about_modal(s, &app))
-        .with_children(azul::vec::DomVec::from_vec(azlin_together_ui::program::sheet(s, &app).into_iter().collect()));
+        .with_child(about_modal(s, &app));
+    // One more child: `with_children` replaces the ones that are there.
+    if let Some(sheet) = azlin_together_ui::program::sheet(s, &app) {
+        area.add_child(sheet);
+    }
     let column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(area);

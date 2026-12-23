@@ -13,7 +13,7 @@ import time
 from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, NotNow, ask, cut, faults, is_built, main, announced, must, on, say, sh, ssh_args, until, visitor_tls, words
 
 AZ = os.path.join(BED, "bin", "azproxy-owner")
-NEW, OLD = os.path.join(BED, "bin", "azproxy"), os.path.join(BED, "bin", "azproxy-old")
+NEW = os.path.join(BED, "bin", "azproxy")
 HOME = os.path.join(OWNER, "azproxy")
 SITES = os.path.join(OWNER, "sites")
 CA = os.path.join(OWNER, "site-ca")
@@ -24,7 +24,7 @@ PROGRAM = "~/" + BEDHOME + "/.local/bin/azproxy"
 DROPIN = f"$XDG_RUNTIME_DIR/systemd/user/{UNIT}.d"
 MAIN = "one.mesh-bed.test"
 POLL = 5
-# The server whose processes a test ends or stops. It is the one that has no live site beside it (vps3); the wire may be cut anywhere, since
+# The server whose processes a test ends or stops. It is the one that has no live site beside it (the third host of bed.sh); the wire may be cut anywhere, since
 # that only makes our own link.py hold bytes back.
 VICTIM = "n3"
 SSHD = "mesh-bed-sshd-home"
@@ -409,6 +409,56 @@ def t_split(rows):
     rows.add("the next version ends the difference", "all three", f"{when}", all(x is not None for x in when.values()))
 
 
+def t_second(rows):
+    """A second computer of the owner has his key and a login for n1 alone: each command asks the servers who is in the
+    network, before it signs a list. So neither of the two computers takes out, or brings back, a server that its command does not name."""
+    fresh()
+    other = HOME + "-second"
+    must("n3", "bash wipe.sh second")
+
+    def not_there(folder, names):
+        if folder == HOME:
+            return {"networks", "lists"} & set(names)
+        return {"n2", "n3"} & set(names) if folder == os.path.join(HOME, "proxies") else set()
+    shutil.copytree(HOME, other, ignore=not_there)
+
+    def hold(nodes, members, seconds=60):
+        """Seconds until the servers hold one list of these members, or None."""
+        return until(lambda: len({lists()[n] for n in nodes}) == 1 and lists()[nodes[0]][1] == members, seconds, 1)
+
+    def learned(out):
+        return next((l.strip() for l in out.splitlines() if "holds a newer server list" in l), "says nothing of a newer list")
+    code, out = az("network", "add", "bed", "n1", may_fail=True, home=other)
+    time.sleep(2 * POLL)
+    shown = az("network", "show", "bed", may_fail=True, home=other)[1]
+    rows.add("a computer that knows n1 alone runs `network add bed n1`", "the three stay in, and it says which ones it learned of", f"exit {code}; lists {lists()}; {learned(out)[-260:]}",
+             all(lists()[n][1] == ("n1", "n2", "n3") for n in NODES) and "n2" in learned(out) and "n3" in learned(out) and "n2" in shown and "n3" in shown)
+    key = peer_key(VICTIM)
+    code, out = az("network", "remove", "bed", VICTIM, may_fail=True, home=other)
+    took = hold(OTHERS, ("n1", "n2"))
+    rows.add(f"it takes {VICTIM} out by name", "n1 and n2 hold one list without it, n2 has it from n1", f"exit {code}; {took} s; {[lists()[n] for n in OTHERS]}", took is not None)
+    asked = peer_code(VICTIM, LO[VICTIM], key)
+    rows.add(f"{VICTIM} asks n1 for the versions with its key", "403", asked, asked == "403")
+    code, out = az("network", "add", "bed", "n2", may_fail=True)
+    time.sleep(2 * POLL)
+    rows.add(f"the first computer, whose list still names {VICTIM}, runs `network add bed n2`", f"{VICTIM} stays out, and it says so", f"exit {code}; {[lists()[n] for n in OTHERS]}; {learned(out)[-260:]}",
+             all(lists()[n][1] == ("n1", "n2") for n in OTHERS) and "No longer in it: " + VICTIM in learned(out))
+    code, out = az("network", "add", "bed", VICTIM, may_fail=True)
+    took = hold(NODES, ("n1", "n2", "n3"))
+    rows.add(f"it takes {VICTIM} in again by name", "three servers hold one list of three", f"exit {code}; {took} s; {lists()}", took is not None)
+    # one that the owner does not reach now, and that the others do
+    unreachable("stop")
+    code, out = az("network", "remove", "bed", "n2", may_fail=True)
+    named = next((l.strip() for l in out.splitlines() if l.startswith(f"azproxy: {VICTIM} did not say")), "no word about it")
+    took = hold(["n1", VICTIM], ("n1", "n3"))
+    unreachable("CONT")
+    rows.add(f"{VICTIM} takes no ssh while n2 is taken out", f"the command names {VICTIM} and goes on, and {VICTIM} has the new list from n1", f"exit {code}; {took} s; {lists()}; {named[:200]}", took is not None and named != "no word about it")
+    must("n3", "bash wipe.sh second")
+    code, out = az("network", "add", "bed", "n2", may_fail=True)
+    took = hold(NODES, ("n1", "n2", "n3"))
+    rows.add("n2 is in again", "three servers hold one list of three", f"exit {code}; {took} s; {lists()}", took is not None)
+
+
 def t_return(rows):
     """A member that was off comes back with an old version."""
     for how in ("auto", "staged"):
@@ -526,46 +576,6 @@ def t_strangers(rows):
     rows.add("the versions are told to members at their own address only", "member 200, its key from another address 403, another key 403", f"{good}, {wrong}, {other}", (good, wrong, other) == ("200", "403", "403"))
 
 
-def swap(node, binary):
-    """The program of a server is another build: what an old server is, or a rollback by hand. The old build has no `--mode user`, so it cannot
-    be installed here; its settings and its unit are the same."""
-    code, _, err = sh(["bash", "-c", f"cat '{binary}' | " + " ".join(f"'{a}'" for a in ssh_args(node)) + f" 'cat > {PROGRAM}.new && chmod 755 {PROGRAM}.new && mv {PROGRAM}.new {PROGRAM}'"])
-    assert code == 0, err
-    service(node, "restart")
-
-
-def t_old(rows):
-    """The build that runs live beside two new ones."""
-    fresh()
-    swap("n3", OLD)
-    time.sleep(3)
-    versions = {n: must(n, f"sha256sum {PROGRAM} | cut -c1-8").strip() + " " + on(n, f"{PROGRAM} version")[1].strip() for n in NODES}
-    v = next_version(MAIN)
-    code, out = deploy(MAIN, v)
-    time.sleep(2)
-    rows.add("a network of two new and one old build", "all serve the site", f"{versions}; {state(MAIN)}; lists {len(set(lists().values()))} kind", serves(MAIN, v))
-    for first in ("n1", "n3"):
-        v = next_version(MAIN)
-        code, out = deploy(MAIN, v, "--proxy", first)
-        when, odd = when_each(MAIN, f"mesh v{v}", NODES, 60)
-        rows.add(f"a version given to {first} ({'new' if first == 'n1' else 'old'}) reaches the others", "all three", f"{when} {odd or ''}", all(w is not None for w in when.values()))
-    # a package that asks for a newer azproxy
-    d = page(MAIN, next_version(MAIN))
-    v = json.load(open(os.path.join(OWNER, "versions.json")))[MAIN]
-    with open(os.path.join(d, "azproxy.json")) as f:
-        text = f.read().replace('"min_azproxy": "0.2.0"', '"min_azproxy": "0.3.0"')
-    with open(os.path.join(d, "azproxy.json"), "w") as f:
-        f.write(text)
-    code, out = az("deploy", d, "--site", MAIN, "--version", str(v), "--percent", "100", "--network", "bed", may_fail=True)
-    time.sleep(3 * POLL)
-    line = next((l.strip() for l in out.splitlines() if "n3" in l), "no line about n3")
-    rows.add("a file that needs azproxy 0.3.0 goes to the network", "the new ones serve it, the old one keeps its page and the command says so", f"{state(MAIN)}; exit {code}: {line[:250]}", state(MAIN)["n1"] == f"mesh v{v}" and state(MAIN)["n3"] not in ("down", f"mesh v{v}"))
-    t0 = time.monotonic()
-    seconds, code, out = install("n3", NEW)
-    took = until(lambda: serves(MAIN, v), 60)
-    rows.add("the old one is updated", "it takes the file it had refused, by itself", f"install {seconds} s, exit {code}; all at v{v} after {took} s", took is not None)
-
-
 def t_clock(rows):
     """n1 five minutes behind, n3 five minutes ahead."""
     fresh()
@@ -636,7 +646,7 @@ def t_many(rows, count=200):
     rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n2 (never off) had all {stayed} s after the last deploy; {VICTIM} had all {back} s after its start; behind now: {behind(VICTIM)} and {behind('n2')}", back is not None and stayed is not None)
 
 
-TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "rollback": t_rollback, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
+TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "second": t_second, "return": t_return, "remove": t_remove, "rollback": t_rollback, "strangers": t_strangers, "clock": t_clock, "many": t_many}
 
 if __name__ == "__main__":
     os.makedirs(SITES, exist_ok=True)

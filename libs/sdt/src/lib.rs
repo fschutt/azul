@@ -19,6 +19,7 @@ pub mod appdesc_write;
 pub mod asks;
 pub mod browser_check;
 pub mod builds;
+pub mod compared;
 pub mod convert;
 pub mod custody;
 pub mod error;

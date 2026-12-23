@@ -31,11 +31,15 @@ use std::{
 };
 
 use azdrive_cli::tools::perm;
+use azlin_mesh::{
+    fault::Fault,
+    record::{Kind, PIECE},
+};
 use azlin_sdt::{text::hex, Suite};
 use azrun::{client, files::encode, forward::runs_as_code, http as raw};
 
 use super::{
-    channel::{Channel, Kind, PIECE},
+    answer::Asker,
     hub::Hub,
     peer::{lock, patient, Peer},
 };
@@ -399,8 +403,8 @@ impl Files {
         };
         let told: Vec<Arc<Peer>> = hub.partners().into_iter().filter(|peer| peer.is_up() && !peer.is_doubtful() && peer.report().is_some_and(|report| report.runner.is_some() && report.site(app).is_some())).collect();
         let tell = |peer: &Arc<Peer>| {
-            // One that does not take them now finds them at its next comparison.
-            let _ = peer.ask(hub.key(), &word, 1024, WRITE_TIME);
+            // drop: one that does not take them now finds them at its next comparison
+            let _ = peer.ask(hub.me(), &word, 1024, WRITE_TIME);
         };
         thread::scope(|scope| {
             for (at, peer) in told.iter().enumerate().skip(1) {
@@ -446,7 +450,7 @@ impl Files {
         self.look(hub, app, folders)?;
         let mut count = 0;
         for folder in folders {
-            let (word, body) = peer.ask(hub.key(), &format!("files-index {app} {}", folder.name), MOST_INDEX, CALL_TIME).map_err(|error| format!("{}: {error}", peer.name))?;
+            let (word, body) = peer.ask(hub.me(), &format!("files-index {app} {}", folder.name), MOST_INDEX, CALL_TIME).map_err(|error| format!("{}: {error}", peer.name))?;
             if word != "ok" {
                 return Err(format!("{} does not name its files", peer.name));
             }
@@ -562,7 +566,7 @@ impl Files {
                 continue;
             }
             let ours = self.digests(folders);
-            let theirs = peer.ask(hub.key(), &format!("files-digest {app}"), 64 * 1024, CALL_TIME);
+            let theirs = peer.ask(hub.me(), &format!("files-digest {app}"), 64 * 1024, CALL_TIME);
             let result = match theirs {
                 Ok((word, body)) if word == "ok" => {
                     if ours.as_deref() == Some(String::from_utf8_lossy(&body).as_ref()) {
@@ -572,7 +576,7 @@ impl Files {
                         self.pull(hub, peer, app, folders)
                     }
                 }
-                // A server of an earlier version, or one that has not looked yet.
+                // One that has not looked yet.
                 Ok(_) => Ok(0),
                 Err(error) => Err(format!("{}: {error}", peer.name)),
             };
@@ -623,11 +627,11 @@ fn remove(hub: &Hub, app: &str, folder: &Folder, path: &str, was: Option<(u64, u
 /// Fetches one file from `peer` and hands it to the runner of this server as it comes.
 fn fetch(hub: &Hub, peer: &Arc<Peer>, app: &str, folder: &Folder, path: &str, (size, modified): (u64, u64), was: Option<(u64, u64)>) -> Result<(), String> {
     let text = |error: io::Error| error.to_string();
-    let mut lease = peer.lease(hub.key(), false).map_err(|why| why.words().to_string())?;
-    let channel = lease.channel().map_err(text)?;
-    channel.set_write_time(CALL_TIME).map_err(text)?;
-    channel.send(Kind::Ask, format!("file {app} {} {path}", folder.name).as_bytes()).map_err(text)?;
-    let (_, first) = channel.receive(Instant::now() + CALL_TIME).map_err(text)?;
+    let lost = |fault: Fault| fault.to_string();
+    let mut lease = peer.lease(hub.me(), false).map_err(|why| why.to_string())?;
+    let link = lease.link().map_err(lost)?;
+    link.send(Kind::Ask, format!("file {app} {} {path}", folder.name).as_bytes(), Instant::now() + CALL_TIME).map_err(lost)?;
+    let (_, first) = link.receive(Instant::now() + CALL_TIME).map_err(lost)?;
     if first != format!("file {size} {modified}").as_bytes() {
         return Err("it changed again on the other server".to_string());
     }
@@ -640,7 +644,7 @@ fn fetch(hub: &Hub, peer: &Arc<Peer>, app: &str, folder: &Folder, path: &str, (s
     // A runner that refuses the file says why and closes: its words are worth more than the broken pipe.
     let mut sent = Ok(());
     loop {
-        match channel.receive(Instant::now() + CALL_TIME).map_err(text)? {
+        match link.receive(Instant::now() + CALL_TIME).map_err(lost)? {
             (Kind::Data, piece) if piece.len() as u64 <= left => {
                 left -= piece.len() as u64;
                 if sent.is_ok() {
@@ -667,27 +671,26 @@ fn fetch(hub: &Hub, peer: &Arc<Peer>, app: &str, folder: &Folder, path: &str, (s
 /// # Errors
 ///
 /// The error of the link. A file that is not there is an answer that says so.
-pub fn send(hub: &Hub, channel: &mut Channel, app: &str, folder: &str, path: &str) -> io::Result<()> {
+pub(super) fn send(hub: &Hub, asker: &mut Asker, app: &str, folder: &str, path: &str) -> Result<(), Fault> {
     let opened = path_ok(path).then(|| open(hub, app, folder, path)).flatten();
     let Some((size, modified, mut reader)) = opened else {
-        channel.send(Kind::Reply, b"none")?;
-        return channel.send(Kind::End, b"");
+        return asker.say("none", b"", "");
     };
-    channel.send(Kind::Reply, format!("file {size} {modified}").as_bytes())?;
+    asker.send(Kind::Reply, format!("file {size} {modified}").as_bytes())?;
     let mut buffer = vec![0u8; PIECE];
     let mut left = size;
     while left > 0 {
         let want = buffer.len().min(usize::try_from(left).unwrap_or(usize::MAX));
         // A file that ends early breaks the link, so the other side does not take a part for the whole.
         match reader.read(&mut buffer[..want])? {
-            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            0 => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
             count => {
-                channel.send(Kind::Data, &buffer[..count])?;
+                asker.send(Kind::Data, &buffer[..count])?;
                 left -= count as u64;
             }
         }
     }
-    channel.send(Kind::End, b"")
+    asker.send(Kind::End, b"")
 }
 
 fn open(hub: &Hub, app: &str, folder: &str, path: &str) -> Option<(u64, u64, BufReader<UnixStream>)> {

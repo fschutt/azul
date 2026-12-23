@@ -16,12 +16,12 @@ use azlin_sdt::framework::Framework;
 
 use crate::{
     admin_model::Workspace,
-    networks::{NetworkKind, NetworkSync, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
+    networks::{Learned, MemberChange, NetworkKind, NetworkSync, NotYet, Sent, DEFAULT_MEMORY_MB, DEFAULT_SURGE_HEADROOM_MB},
     new_site::{DomainLook, MadePassword, MadeSite, OrderEnd, MakePlan, MakeSecrets, MakeStep, PasswordPlan, SiteBinding},
     page_file::{PageFile, PushPlan, PushStep},
     pages::PageMode,
     pages_approve::ApprovePlan,
-    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
+    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport, Synced},
     pages_net::{version_number, DeployPlan, DeploySource, FolderLook, FolderSite, MemoryPlan, ModePlan, OutputFolder, PinPlan, PreviewPlan, RolloutPlan, SitePages, SitePlan, Smaller, WorkflowFile, WorkflowPlan},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
@@ -85,6 +85,8 @@ struct World {
     now: u64,
     token: u32,
     networks: BTreeMap<String, Vec<String>>,
+    /// The networks with a change that no machine knows of.
+    waits: BTreeSet<String>,
     machines: BTreeMap<String, Machine>,
     fail: Option<PagesError>,
     calls: Vec<String>,
@@ -367,17 +369,36 @@ impl PagesBackend for FakePages {
         Ok(MadePassword { end: OrderEnd::Done, password: Secret::new(SAMPLE_PASSWORD) })
     }
 
-    fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError> {
+    fn sync_network(&self, sync: &NetworkSync, change: &MemberChange) -> Result<Synced, PagesError> {
         let mut world = self.world();
         world.start(format!("sync {} ({})", sync.name, sync.members.join(" ")))?;
-        world.networks.insert(sync.name.clone(), sync.members.clone());
-        for name in &sync.members {
+        let before = world.networks.get(&sync.name).cloned().unwrap_or_default();
+        let members = world.networks.entry(sync.name.clone()).or_insert_with(|| sync.members.clone());
+        match change {
+            MemberChange::Made => {}
+            MemberChange::Joined(name) if members.contains(name) => {}
+            MemberChange::Joined(name) => members.push(name.clone()),
+            MemberChange::Left(name) => members.retain(|member| member != name),
+        }
+        let members = members.clone();
+        for name in &members {
             world.machines.entry(name.clone()).or_default();
         }
-        if sync.members.is_empty() {
-            return Ok(Delivery::default());
+        let mut all = members.clone();
+        all.extend(before.into_iter().filter(|name| !members.contains(name)));
+        if !all.is_empty() && all.iter().all(|name| world.machines.get(name).is_some_and(|machine| machine.health == Health::Down)) {
+            // nobody knows of it, so a machine that was taken out is still in
+            world.networks.insert(sync.name.clone(), all.clone());
+            world.waits.insert(sync.name.clone());
+            return Ok(Synced { delivery: Delivery { missed: members, ..Delivery::default() }, learned: Learned::of(&sync.members, &all) });
         }
-        world.fan_out(&sync.name, |_, _| Ok(()))
+        world.waits.remove(&sync.name);
+        let delivery = if members.is_empty() { Delivery::default() } else { world.fan_out(&sync.name, |_, _| Ok(()))? };
+        Ok(Synced { delivery, learned: Learned::of(&sync.members, &members) })
+    }
+
+    fn sent(&self, name: &str) -> Result<Sent, PagesError> {
+        Ok(if self.world().waits.contains(name) { Sent::NotYet(NotYet::Other) } else { Sent::Yes })
     }
 
     fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {

@@ -97,7 +97,7 @@ MOST_RATE, MOST_SECONDS = 10, 25
 
 def announced(rate, seconds):
     """A test with visitors: announced less than an hour ago (`bed.sh announce`), at most 10 visitors a second for 25 seconds, at the proxies
-    of the bed and never at a live site. More than that is for vps3 alone, after asking. Returns the load of the hosts, for the result."""
+    of the bed and never at a live site. More than that only after asking. Returns the load of the hosts, for the result."""
     if rate > MOST_RATE or seconds > MOST_SECONDS:
         raise NotNow(f"{rate} visitors a second for {seconds} s is over the {MOST_RATE} for {MOST_SECONDS} s that are allowed")
     path = os.path.join(BED, "announced")

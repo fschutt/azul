@@ -47,7 +47,7 @@ case ${1:-} in
     [ -d /home/azbuild/mesh-bed/owner/sites ] && rm -r /home/azbuild/mesh-bed/owner/sites
     [ -f /home/azbuild/mesh-bed/owner/versions.json ] && rm /home/azbuild/mesh-bed/owner/versions.json
     gone /home/azbuild/mesh-bed/owner/azproxy ;;
-  second) # on n3: the second computer of the owner (test split)
+  second) # on n3: the second computer of the owner (tests split and second)
     [ -d /home/azbuild/mesh-bed/owner/azproxy-second ] && rm -r /home/azbuild/mesh-bed/owner/azproxy-second
     gone /home/azbuild/mesh-bed/owner/azproxy-second ;;
   all) # the end: the whole folder of the bed
