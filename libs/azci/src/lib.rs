@@ -171,6 +171,7 @@ mod own_box;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod own_filter;
 mod own_box_setup;
+mod own_end;
 mod own_jail;
 mod own_lane;
 mod own_limits;

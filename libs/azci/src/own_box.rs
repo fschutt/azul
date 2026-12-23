@@ -24,7 +24,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{apt_index, fsio, own_jail::{self, How, Mount, Plan, Request}, own_limits::{self, Limits}, private, system};
+use crate::{
+    apt_index, fsio,
+    own_end::{Answer, BoxEnd, Has, Left, Limit, Lost, NoAnswer, NoBox, NotStarted},
+    own_jail::{self, How, Mount, Plan, Request},
+    own_limits::{self, Limits},
+    private,
+    system::{self, Ended},
+};
 
 /// The folder of the images and of the files of the boxes, below the store.
 pub const FOLDER: &str = "box";
@@ -35,6 +42,8 @@ const IMAGE_WAIT: Duration = Duration::from_secs(2400);
 const IMAGE_SECONDS: u64 = 2400;
 /// How long the box may take to say whether it has a program.
 const HAS_WAIT: Duration = Duration::from_secs(10);
+/// How long the azci that waits for a step may take to end when it is asked to.
+const GRACE: Duration = Duration::from_secs(3);
 /// How long a box may take to stand.
 const START_WAIT: Duration = Duration::from_secs(120);
 const MOST_BASE_BYTES: u64 = 256 << 20;
@@ -172,6 +181,26 @@ struct Raised {
     steps: std::cell::Cell<u32>,
 }
 
+/// A step that no box has heard of yet: the program that asks for it, and the file where that says how it ended.
+pub struct Step {
+    pub command: Command,
+    told: PathBuf,
+}
+
+impl Step {
+    /// How it ended, when the program that asked for it came to its end by itself.
+    fn answer(&self, asker: Ended) -> BoxEnd {
+        let told = fsio::read_text_capped(&self.told, 64 << 10);
+        // drop: it goes with the folder of the box, and no step has the name again
+        let _ = fs::remove_file(&self.told);
+        match (told, asker) {
+            (Ok(text), _) => Answer::read(text.as_bytes()).into(),
+            (Err(_), Ended::Signal(signal)) => BoxEnd::NoAnswer(NoAnswer::Asker(signal)),
+            (Err(_), Ended::Code(_) | Ended::Limit | Ended::Unknown) => BoxEnd::NoAnswer(NoAnswer::NotKnown),
+        }
+    }
+}
+
 impl Raised {
     /// Makes the box `name` out of `layers` and waits until it stands. `own`: its folder, with the programs of azci in `programs`.
     fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, door: Option<(&Path, &str)>) -> Result<Raised, String> {
@@ -215,35 +244,89 @@ impl Raised {
     }
 
     /// The command that asks the box for a step. What the step gets stands in a file for this user only, never in the list of the processes.
-    fn step(&self, request: &Request) -> Command {
+    fn step(&self, step: own_jail::Step) -> Step {
         let number = self.steps.get();
         self.steps.set(number + 1);
-        let file = self.own.join(format!("step-{number}.json"));
+        let (file, told) = (self.own.join(format!("step-{number}.json")), self.own.join(format!("step-{number}.end")));
         // a file that is not there is an error of the step: this says why
-        if let Err(why) = serde_json::to_string(request).map_err(std::io::Error::from).and_then(|text| private::write(&file, text)) {
+        if let Err(why) = serde_json::to_string(&Request::Step(step)).map_err(std::io::Error::from).and_then(|text| private::write(&file, text)) {
             eprintln!("AzCI: {}: {why}", file.display());
         }
         let mut command = Command::new(std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azci")));
-        command.arg(own_jail::STEP).arg(&self.socket).arg(file);
-        command
+        command.arg(own_jail::STEP).arg(&self.socket).arg(file).arg(&told).stdin(Stdio::null());
+        Step { command, told }
+    }
+
+    /// Runs a step in the box, which is awake, and says how it ended. `time`: how long it may take, and the limit that this is. `started` gets the process
+    /// group of the program that asks for it, `cancelled` is asked while it runs. What azci had to end is gone with every program of the job. The box
+    /// rests after it, or it is ended: azci reads the files of the job next.
+    fn run(&self, mut step: Step, time: (Duration, Limit), watch: &std::cell::RefCell<own_limits::Watch>, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
+        let killed = self.killed_for_memory();
+        let ended = system::run_watched(&mut step.command, time.0, GRACE, started, &|| cancelled() || watch.borrow_mut().over().is_some());
+        let end = match ended {
+            Err(e) => BoxEnd::NotStarted(NotStarted::NotAsked(e.to_string())),
+            Ok(Ended::Limit) if cancelled() => BoxEnd::Cancelled,
+            Ok(Ended::Limit) => BoxEnd::Limit(watch.borrow_mut().over().unwrap_or(time.1)),
+            Ok(ended) => step.answer(ended),
+        };
+        let end = match end {
+            // a shell passes on the end of its program as a code of its own
+            BoxEnd::Code(_) | BoxEnd::Signal(_) if self.killed_for_memory() > killed => BoxEnd::Limit(Limit::Memory { megabytes: watch.borrow().limits.memory }),
+            end => end,
+        };
+        match &end {
+            // only the program that asked for it has ended: those of the step are still there
+            BoxEnd::Limit(_) | BoxEnd::Cancelled | BoxEnd::NoAnswer(_) => self.end_all(),
+            BoxEnd::Passed | BoxEnd::Code(_) | BoxEnd::Signal(_) | BoxEnd::NotStarted(_) => {}
+        }
+        match (end, self.rest()) {
+            // a step whose box did not last to its end has not passed, whatever its code says
+            (BoxEnd::Passed, Err(lost)) => BoxEnd::NoAnswer(NoAnswer::Box(lost)),
+            (end, _) => end,
+        }
+    }
+
+    /// Ends every program of the job, and leaves the box.
+    fn end_all(&self) {
+        match own_jail::end_all(&self.socket) {
+            Ok(Left::Nothing) => {}
+            Ok(Left::Programs) => eprintln!("AzCI: the programs of the step go on until the box ends"),
+            Err(why) => eprintln!("AzCI: the programs of the step go on until the box ends: {why}"),
+        }
+    }
+
+    /// Stops everything in the box. One that does not come to rest is ended: between two steps azci reads and writes files in the folders of the job, and a
+    /// program that still ran could put a link there between the look at a file and its opening.
+    fn rest(&self) -> Result<(), Lost> {
+        self.freeze(true).inspect_err(|_| {
+            if gone(&self.name) == Left::Programs {
+                eprintln!("AzCI: the box {} does not end", self.name);
+            }
+        })
+    }
+
+    /// How many programs of the box the kernel has ended because it had all of its memory. A box that is gone has none more.
+    fn killed_for_memory(&self) -> u64 {
+        let events = fs::read_to_string(scope_of(&self.name).join("memory.events")).unwrap_or_default();
+        events.lines().find_map(|line| line.strip_prefix("oom_kill ")).and_then(|count| count.trim().parse().ok()).unwrap_or(0)
     }
 
     /// Stops everything in the box, or lets it go on.
-    fn freeze(&self, rests: bool) -> Result<(), String> {
+    fn freeze(&self, rests: bool) -> Result<(), Lost> {
         let scope = scope_of(&self.name);
-        let said = |e: std::io::Error| format!("the box of the job is gone or does not answer: {e}");
+        let said = |e: std::io::Error| if is_gone(&e) { Lost::Gone } else { Lost::NoAnswer(e.to_string()) };
         fs::write(scope.join("cgroup.freeze"), if rests { "1" } else { "0" }).map_err(said)?;
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             let events = fs::read_to_string(scope.join("cgroup.events")).map_err(said)?;
             if !events.contains("populated 1") {
-                return Err("the box of the job is gone".to_string());
+                return Err(Lost::Gone);
             }
             if events.contains(if rests { "frozen 1" } else { "frozen 0" }) {
                 return Ok(());
             }
             if Instant::now() > until {
-                return Err("the box of the job does not come to rest".to_string());
+                return Err(Lost::GoesOn);
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -256,13 +339,13 @@ impl Raised {
     }
 
     /// Ends it. It rests until it is gone: no program of the job runs once more.
-    fn end(&mut self) -> bool {
-        let taken = gone(&self.name);
+    fn end(&mut self) -> Left {
+        let left = gone(&self.name);
         let _ = self.first.kill();
         let _ = self.first.wait();
         // drop: the folder of the sockets is this user's own, and a box of this name takes the file away before it listens
         let _ = fs::remove_file(&self.socket);
-        taken
+        left
     }
 }
 
@@ -281,28 +364,26 @@ fn open_to_read(folders: &[PathBuf]) -> Result<(), String> {
 pub const TRY: &str = "__box-try";
 
 /// Whether this machine can make the box of a native job, else why not. Without one it runs no native job.
-pub fn possible(store: &Path) -> Result<(), String> {
-    let no = |why: String| format!("a native job runs in a closed box, and {why}");
+pub fn possible(store: &Path) -> Result<(), NoBox> {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return Err(no("azci makes one on Linux on x86-64 only".to_string()));
+        return Err(NoBox::System);
     }
-    // the program of a test is not azci
     if cfg!(test) {
-        return Err(no("the program of a test makes none".to_string()));
+        return Err(NoBox::Test);
     }
     let folder = store.join(FOLDER);
     private::make_folder(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
     if !Path::new("/sys/fs/cgroup/cgroup.controllers").is_file() {
-        return Err(no("its limits need cgroups of version 2".to_string()));
+        return Err(NoBox::Cgroups);
     }
-    own_limits::slice().map_err(&no)?;
+    own_limits::slice().map_err(NoBox::Limits)?;
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut tried = Command::new(&own);
-    let said = tried.arg(TRY).stdin(Stdio::null()).output().map_err(|e| no(e.to_string()))?;
+    let said = tried.arg(TRY).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if said.status.success() {
         return Ok(());
     }
-    Err(no(format!("{}. The administrator of the machine changes that once: sudo {} native box", last_lines(&String::from_utf8_lossy(&said.stderr)), own.display())))
+    Err(NoBox::Closed { why: last_lines(&String::from_utf8_lossy(&said.stderr)), program: own })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -364,25 +445,25 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &str) -> Result
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
                 let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
-                let request = Request { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), end: false, most: most_printed(IMAGE_LIMITS) };
-                let mut command = raised.step(&request);
-                command.stdin(Stdio::null()).stdout(out).stderr(errors);
+                let request = own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
+                let mut step = raised.step(request);
+                step.command.stdout(out).stderr(errors);
                 // the packages are the words of a job: what they put into the box counts as what a job writes
                 let writes = own_limits::Writes { boxes: folder.to_path_buf(), own: raised.writes(), ..own_limits::Writes::default() };
                 let watch = std::cell::RefCell::new(own_limits::Watch::new(IMAGE_LIMITS, writes, log.clone()));
-                let ended = system::run_watched(&mut command, Duration::from_secs(IMAGE_SECONDS), Duration::from_secs(10), &mut |_| {}, &|| watch.borrow_mut().over().is_some()).map_err(|e| e.to_string())?;
-                match (ended, watch.into_inner().over()) {
-                    (system::Ended::Code(0), None) => Ok(()),
-                    (_, Some(why)) => Err(why),
-                    _ => Err(last_lines(&fsio::read_text_capped(&log, 4 << 20).unwrap_or_default())),
+                let end = raised.run(step, (Duration::from_secs(IMAGE_SECONDS), Limit::StepTime { seconds: IMAGE_SECONDS }), &watch, &mut |_| {}, &|| false);
+                match (end.stopped(), &end) {
+                    (Some(why), _) => Err(why),
+                    (None, BoxEnd::Passed) => watch.into_inner().over().map_or(Ok(()), |limit| Err(limit.to_string())),
+                    (None, _) => Err(last_lines(&fsio::read_text_capped(&log, 4 << 20).unwrap_or_default())),
                 }
             })();
-            let taken = raised.end();
+            let left = raised.end();
             ended.map_err(|why: String| {
                 let kept = folder.join("failed-image.txt");
                 if fs::rename(&log, &kept).is_ok() { format!("{why} (all of it: {})", kept.display()) } else { why }
             })?;
-            if !taken {
+            if left == Left::Programs {
                 return Err("the box of the layer does not end".to_string());
             }
             fs::remove_dir(part).and_then(|()| fs::rename(own.join("box/up"), part)).map_err(|e| fsio::io_error(part, &e))
@@ -477,9 +558,15 @@ fn image_for(folder: &Path, needs: &Needs, say: &mut dyn FnMut(&str)) -> Result<
     }
 }
 
-/// Takes a box away with everything that runs in it, and says whether it is gone. One that is not there is. On a machine whose disk is busy the
-/// kernel can take a minute to end it.
-fn gone(name: &str) -> bool {
+/// Whether the kernel says that a control group is not there any more.
+fn is_gone(e: &std::io::Error) -> bool {
+    const NO_DEVICE: i32 = 19;
+    e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(NO_DEVICE)
+}
+
+/// Takes a box away with everything that runs in it, and says what is left of it. On a machine whose disk is busy the kernel can take a minute to
+/// end it.
+fn gone(name: &str) -> Left {
     let scope = scope_of(name);
     let until = Instant::now() + Duration::from_secs(60);
     loop {
@@ -487,9 +574,9 @@ fn gone(name: &str) -> bool {
         // drop: whether they are gone is what the next lines ask, again and again
         let _ = fs::write(scope.join("cgroup.kill"), "1");
         match fs::read_to_string(scope.join("cgroup.events")) {
-            Err(e) => return e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(19),
-            Ok(events) if events.contains("populated 0") => return true,
-            Ok(_) if Instant::now() > until => return false,
+            Err(e) => return if is_gone(&e) { Left::Nothing } else { Left::Programs },
+            Ok(events) if events.contains("populated 0") => return Left::Nothing,
+            Ok(_) if Instant::now() > until => return Left::Programs,
             Ok(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
@@ -500,10 +587,11 @@ pub fn name_of(job: &Path) -> String {
     format!("azci-{}", job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()))
 }
 
-/// Whether the box `name` of an earlier job is gone from this machine; one that stands is taken away.
-pub fn gone_from(name: &str) -> bool {
+/// Takes the box `name` of an earlier job away when it still stands, and says what is left of it.
+pub fn gone_from(name: &str) -> Left {
+    // no box has another name
     let plain = name.strip_prefix("azci-").is_some_and(|code| code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    !plain || gone(name)
+    if plain { gone(name) } else { Left::Nothing }
 }
 
 /// Removes what the job with the folder `job` wrote there: its files that go, and those that it and azci handed each other. Its box is gone.
@@ -553,7 +641,7 @@ fn sweep(folder: &Path) {
         let lock = entry.path().with_extension("lock");
         if fsio::lock_file(&lock).is_ok_and(|held| held.is_some()) {
             // a job can hold its first process, and then the box outlives an azci that was killed
-            if gone(&entry.file_name().to_string_lossy()) {
+            if gone(&entry.file_name().to_string_lossy()) == Left::Nothing {
                 if let (Some(store), Some(code)) = (folder.parent(), entry.file_name().to_str().and_then(|name| name.strip_prefix("azci-"))) {
                     cleared(&store.join("jobs").join(code));
                 }
@@ -649,7 +737,7 @@ fn own_programs(folder: &Path, rustup: Option<&Path>) -> Result<(), String> {
 
 impl Sealed {
     /// Makes the box of a job and waits until it stands. `door`: the address of the door of azci, the only way out of the box.
-    pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, String> {
+    pub fn start(outside: &Outside, needs: &Needs, door: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<Sealed, NoBox> {
         possible(outside.store)?;
         let folder = outside.store.join(FOLDER);
         let runs = folder.join("run");
@@ -692,7 +780,7 @@ impl Sealed {
             // jobs write in this folder: a name that is taken stays as it is, also when a job put a link there that leads out of the folder
             let settings = toolchains.join("settings.toml");
             match private::create_new(&settings).and_then(|mut file| file.write_all(b"version = \"12\"\ndefault_toolchain = \"stable\"\nprofile = \"minimal\"\n")) {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(fsio::io_error(&settings, &e)),
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(fsio::io_error(&settings, &e).into()),
                 _ => {}
             }
         }
@@ -715,7 +803,7 @@ impl Sealed {
                 // one that was never fetched is an empty folder, and stays one
                 let (folder, absent) = (outside.files.join(&at), submodules.contains(&(at.clone(), false)));
                 if fs::symlink_metadata(&folder).is_ok_and(|meta| !meta.is_dir()) {
-                    return Err(format!("{}: a submodule belongs there, and it is no folder", folder.display()));
+                    return Err(NoBox::Made(format!("{}: a submodule belongs there, and it is no folder", folder.display())));
                 }
                 fs::create_dir_all(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
                 mounts.push((folder, format!("{checkout}/{}", at.display()), if absent { "ro" } else { "rw" }));
@@ -741,7 +829,8 @@ impl Sealed {
         mounts.extend(needs.node.clone().map(|folder| (folder, NODE.to_string(), "ro")));
         mounts.push((outside.cache.clone(), CACHE.to_string(), if outside.keeps { "rw" } else { "O" }));
         let limits = outside.limits;
-        let files = canonical(outside.files)?;
+        // the folder of a person was looked at without a link in its path: one that is there now has come since, and opening it fails
+        let files = if outside.persons { outside.files.to_path_buf() } else { canonical(outside.files)? };
         let mounts = mounts.into_iter().map(|(from, to, how)| {
             let how = match how { "rw" => How::Write, "ro" => How::Read, _ => How::Over };
             // below the checkout an earlier job can have left links: that part of the path is not followed here
@@ -764,7 +853,7 @@ impl Sealed {
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
         let made = Sealed { raised, seen, names: Vec::new(), begin: String::new(), node: needs.node.is_some(), limits, began: Instant::now(), watch, _room: room };
-        made.rest()?;
+        made.raised.rest().map_err(NoBox::Lost)?;
         say(&format!("the job runs in an empty Ubuntu {} of its own, made in {} s", release_of(&needs.label).folder, began.elapsed().as_secs()));
         let names = [(outside.files, checkout.as_str()), (outside.temporary, TEMPORARY), (made.seen.as_path(), SEEN)].iter().map(|(from, to)| (from.display().to_string(), (*to).to_string())).collect();
         let own = [outside.files.to_path_buf(), outside.temporary.to_path_buf(), made.seen.clone()].into_iter().chain(made.raised.writes()).collect();
@@ -778,51 +867,36 @@ impl Sealed {
         self
     }
 
-    /// Looks while a step runs whether the job is over its limits: one for all steps, so that many small ones count together.
-    pub fn watch(&self) -> &std::cell::RefCell<own_limits::Watch> {
-        &self.watch
+    /// Runs a step that [`Sealed::step`] made for at most `limit`, less when the job has less time left, and says how it ended. The box rests before
+    /// and after it; what earlier steps left running runs beside it. `started` gets a process group that ends the step when it is ended, and `cancelled` is
+    /// asked while it runs.
+    pub fn run(&self, step: Step, limit: Duration, started: &mut dyn FnMut(u32), cancelled: &dyn Fn() -> bool) -> BoxEnd {
+        if let Err(lost) = self.raised.freeze(false) {
+            return NotStarted::NoBox(NoBox::Lost(lost)).into();
+        }
+        let left = Duration::from_secs(self.limits.minutes * 60).saturating_sub(self.began.elapsed());
+        let time = if left < limit { (left, Limit::JobTime { minutes: self.limits.minutes }) } else { (limit, Limit::StepTime { seconds: limit.as_secs() }) };
+        self.raised.run(step, time, &self.watch, started, cancelled)
     }
 
-    /// The time that the job still has.
-    pub fn left(&self) -> Duration {
-        Duration::from_secs(self.limits.minutes * 60).saturating_sub(self.began.elapsed())
-    }
-
-    /// The command that runs `script` in bash in the folder where the steps begin. The box has to be awake.
-    pub fn step(&self, script: &str, variables: &[(String, String)]) -> Command {
+    /// The step that runs `script` in bash in the folder where the steps begin.
+    pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
         let variables = translated(variables, &self.names, self.node).into_iter().chain([memory]).collect();
-        self.raised.step(&Request { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), end: false, most: most_printed(self.limits) })
+        self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), most: most_printed(self.limits) })
     }
 
-    /// Ends every program of the job, and leaves the box: called when a step was over its limit or was cancelled.
-    pub fn end_all(&self) {
-        if let Err(why) = own_jail::end_all(&self.raised.socket) {
-            eprintln!("AzCI: the programs of the step go on until the box ends: {why}");
-        }
-    }
-
-    /// Stops everything in the box. Between two steps azci reads and writes files in the folders of the job: a program that still ran could put
-    /// a link there between the look at a file and its opening.
-    pub fn rest(&self) -> Result<(), String> {
-        self.raised.freeze(true)
-    }
-
-    /// Lets it go on: a step begins, and what earlier ones left running runs beside it.
-    pub fn wake(&self) -> Result<(), String> {
-        self.raised.freeze(false)
-    }
-
-    /// Whether the box, which rests, has the program.
-    pub fn has(&self, program: &str) -> bool {
+    /// Whether the box has the program.
+    pub fn has(&self, program: &str) -> Has {
         // bash is a file of the job by now, and what it does counts as what a step does
-        let mut command = self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &[]);
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let ended = self.wake().is_ok().then(|| system::run_watched(&mut command, HAS_WAIT, Duration::from_secs(1), &mut |_| {}, &|| self.watch.borrow_mut().over().is_some()).ok()).flatten();
-        if matches!(ended, Some(system::Ended::Limit)) {
-            self.end_all();
+        let mut step = self.step(&format!("command -v {} > /dev/null", crate::shell::quote(program)), &[]);
+        step.command.stdout(Stdio::null()).stderr(Stdio::null());
+        match self.run(step, HAS_WAIT, &mut |_| {}, &|| false) {
+            BoxEnd::Passed => Has::Yes,
+            // what bash says of a program that it does not find
+            BoxEnd::Code(code) if code == std::num::NonZeroU8::MIN => Has::No,
+            end => Has::NotKnown(end),
         }
-        self.rest().is_ok() && matches!(ended, Some(system::Ended::Code(0)))
     }
 
     /// The text of a file that the steps wrote for azci. A link there is none of theirs.
@@ -846,7 +920,7 @@ fn most_printed(limits: Limits) -> u64 {
 impl Drop for Sealed {
     fn drop(&mut self) {
         // the folder of a box that stays is what tells the next job to take it away
-        if self.raised.end() {
+        if self.raised.end() == Left::Nothing {
             away(&self.raised.own);
             if let Some(job) = self.seen.parent() {
                 cleared(job);
@@ -859,17 +933,12 @@ impl Drop for Sealed {
 
 /// What git needs besides the files of the job: the objects that a place takes from the clone, or the repository of a linked worktree.
 fn repository_of(files: &Path) -> Vec<PathBuf> {
-    let own = files.join(".git");
-    let mut found: Vec<PathBuf> = Vec::new();
-    if own.is_dir() {
-        let list = fsio::read_text_capped(&own.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
-        // a folder of objects and no other: the list is a file, and what it names is there to be read in the box
-        found.extend(list.lines().map(PathBuf::from).filter(|path| path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file()));
-    } else if let Some(folder) = crate::own_lane::common_folder(files) {
-        found.push(folder);
-    }
-    found.retain(|path| path.is_absolute() && path.is_dir());
-    found
+    let Some(common) = crate::own_lane::common_folder(files) else { return Vec::new() };
+    let list = fsio::read_text_capped(&common.join("objects/info/alternates"), 64 << 10).unwrap_or_default();
+    // a folder of objects and no other: the list is a file, and what it names is there to be read in the box
+    let objects = list.lines().map(PathBuf::from).filter(|path| path.ends_with("objects") && path.join("pack").is_dir() && path.with_file_name("HEAD").is_file());
+    let beside = (!files.join(".git").is_dir()).then(|| common.clone());
+    beside.into_iter().chain(objects).filter(|path| path.is_absolute() && path.is_dir()).collect()
 }
 
 /// The variables of this machine that say nothing in a box.

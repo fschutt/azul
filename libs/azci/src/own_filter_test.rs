@@ -83,6 +83,8 @@ fn a_process_a_socket_and_a_terminal_are_looked_at() {
         assert_eq!((ask("socketpair", [1, 1, 0]), ask("socketpair", [30, 1, 0]), ask("socketpair", [1 << 32 | 30, 1, 0])), (OPEN, NO_SUCH_SOCKET, NO_SUCH_SOCKET));
         assert_eq!(ask("fallocate", [3, 0, 0]), NOT_ON_THIS_DISK);
         assert_eq!(ask("ioctl", [0, 0x5423, 0]), REFUSED);
+        // a file that is reserved whole, by the older names of the call
+        assert_eq!([0x4030_5828, 0x4030_582A, 0x4030_5839].map(|kind| ask("ioctl", [0, kind, 0])), [NOT_ON_THIS_DISK; 3]);
         assert_eq!((ask("personality", [0, 0, 0]), ask("personality", [0x40000, 0, 0])), (OPEN, REFUSED));
         assert_eq!((ask("ioctl", [0, 0x5401, 0]), ask("ioctl", [0, 0x5412, 0]), ask("ioctl", [0, 0x541C | 1 << 32, 0])), (OPEN, REFUSED, REFUSED));
     }

@@ -74,6 +74,8 @@ static PERSONALITIES: [u32; 5] = [0, 8, 0x2_0000, 0x2_0008, 0xFFFF_FFFF];
 /// `TIOCSTI` and `TIOCLINUX`: words typed into a terminal in the name of its person. `TIOCSETD`: another driver of the kernel for a terminal, and the
 /// old ones among them had holes.
 static TYPING: [u32; 3] = [0x5412, 0x541C, 0x5423];
+/// `FS_IOC_RESVSP`, `FS_IOC_RESVSP64` and `FS_IOC_ZERO_RANGE`: `fallocate` under older names.
+static RESERVING: [u32; 3] = [0x4030_5828, 0x4030_582A, 0x4030_5839];
 
 /// The numbers of the calls of one part of the list.
 pub fn calls(part: &str, machine: Machine) -> Vec<(&'static str, u32)> {
@@ -135,6 +137,7 @@ fn asked(name: &str) -> Vec<Step> {
         "ioctl" => {
             out.push(argument(1));
             TYPING.iter().for_each(|kind| out.extend(when(*kind, &[answer(REFUSED)])));
+            RESERVING.iter().for_each(|kind| out.extend(when(*kind, &[answer(NOT_ON_THIS_DISK)])));
             out.push(answer(OPEN));
         }
         // a name that nobody has a rule for stays closed

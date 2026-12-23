@@ -174,10 +174,15 @@ one "a command sees the changes that are not committed" 0 'echo new > ../uncommi
 cd ..
 # a repository that a job made in the checkout, with a list of objects that names a folder of the person
 one "a command that makes a repository" 0 'git init -q made && git -C made remote add origin https://github.com/alice/shop'
-says "$(grep -q "the command made a repository in $W/repo/made" "$W/command.txt" && echo yes)" "azci names the repository that a command made"
+says "$(grep -q "the command made or changed the repository in $W/repo/made" "$W/command.txt" && echo yes)" "azci names the repository that a command made"
 echo "$W/served" > made/.git/objects/info/alternates; cd made
 if "$AZCI" run --native --attach -- "cat $W/served/index.html" > "$W/command.txt" 2>&1; then says no "nothing runs from it"; else says "$(grep -q 'could have made it' "$W/command.txt" && echo yes)" "nothing runs from it"; fi
-cd ..; rm -rf "$W/repo/made"
+# the same one says that its files are another checkout of the person, and then that it is a part of the outer repository
+git -C .. worktree add -q --detach "$W/other"
+refused() { if "$AZCI" run --native --attach -- 'touch reached' > "$W/command.txt" 2>&1; then says no "$1"; else says "$(grep -q 'nothing runs natively from it' "$W/command.txt" && [ ! -e "$W/other/reached" ] && [ ! -e reached ] && echo yes)" "$1"; fi; }
+git config core.worktree "$W/other"; refused "a repository whose files are said to lie elsewhere runs nothing"
+git config --unset core.worktree; echo "$W/repo/.git" > .git/commondir; refused "a folder that says it is a part of the outer repository runs nothing"
+cd ..; git worktree remove --force "$W/other"; rm -rf "$W/repo/made"
 # a submodule that was never fetched: a repository that the job puts there is one that the next git status looks into
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),third/never"; mkdir -p third/never
 one "a repository in the folder of a submodule" 0 '! mkdir third/never/.git 2>/dev/null && ! mv third third2 2>/dev/null'

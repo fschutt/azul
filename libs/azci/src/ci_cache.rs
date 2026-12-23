@@ -89,7 +89,7 @@ impl Tree {
 
     pub fn read(root: &Path) -> Result<Tree, String> {
         let git = |args: &[&str]| -> Result<Vec<u8>, String> {
-            let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("git: {e}"))?;
+            let out = crate::own_lane::git_that_looks(root).args(args).output().map_err(|e| format!("git: {e}"))?;
             if out.status.success() {
                 Ok(out.stdout)
             } else {

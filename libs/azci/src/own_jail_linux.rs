@@ -19,23 +19,12 @@ use std::{
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize};
+use crate::{own_end::{Answer, Emptied, Left}, own_filter};
 
-use crate::own_filter;
-
-use super::{Plan, How, Mount, Request, STEP};
+use super::{Plan, How, Mount, Request, Step, STEP};
 
 /// The handle by which the first process gets the socket of the steps.
 const LISTENER: RawFd = 3;
-/// What azci says when it could not start a step at all.
-pub const NOT_STARTED: u8 = 125;
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Answer {
-    code: u8,
-    #[serde(default)]
-    why: String,
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // the kernel
@@ -268,10 +257,13 @@ fn alone(root: &Path) -> Done {
     for (name, text) in [("setgroups", "deny".to_string()), ("uid_map", format!("0 {uid} 1\n")), ("gid_map", format!("0 {gid} 1\n"))] {
         fs::write(format!("/proc/self/{name}"), text).map_err(|e| format!("this machine lets azci make no box: {name}: {e}"))?;
     }
-    for (name, most) in [("max_inotify_instances", "64"), ("max_inotify_watches", "65536")] {
+    // of the watches of files an eighth of what the machine gives a user, so that some boxes together leave the person the larger part
+    for (name, most) in [("max_inotify_instances", 24), ("max_inotify_watches", 65536)] {
         let file = Path::new("/proc/sys/user").join(name);
         if file.exists() {
-            fs::write(&file, most).map_err(|e| format!("{}: {e}", file.display()))?;
+            let all = fs::read_to_string(Path::new("/proc/sys/fs/inotify").join(name.replacen("inotify_", "user_", 1))).ok().and_then(|text| text.trim().parse::<u64>().ok());
+            let part = all.map_or(most, |all| (all / 8).clamp(1, most));
+            fs::write(&file, part.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
         }
     }
     let all = libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWNET | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS | libc::CLONE_NEWCGROUP;
@@ -483,9 +475,14 @@ pub fn serve() -> Result<(), String> {
         for asked in listener.incoming().flatten() {
             let (running, under) = (running.clone(), under.clone());
             std::thread::spawn(move || {
-                let answer = serve_one(&asked, &running, under.as_deref()).unwrap_or_else(|why| Answer { code: NOT_STARTED, why });
+                let answer = match received(&asked).and_then(|(text, handles)| Ok((serde_json::from_slice(&text).map_err(|e| e.to_string())?, handles))) {
+                    Ok((Request::Step(step), handles)) => serde_json::to_vec(&serve_one(step, handles, &running, under.as_deref())),
+                    Ok((Request::EndAll, _)) => serde_json::to_vec(&empty()),
+                    Err(why) => serde_json::to_vec(&Answer::NotAsked { why }),
+                };
+                // an answer that cannot be written is none, and whoever asked reads it as that
                 // drop: whoever asked is gone, and with it everybody who wants the answer
-                let _ = (&asked).write_all(serde_json::to_string(&answer).unwrap_or_default().as_bytes());
+                let _ = (&asked).write_all(&answer.unwrap_or_default());
             });
         }
     });
@@ -520,23 +517,24 @@ fn reap(running: &Running) {
     }
 }
 
-fn serve_one(asked: &UnixStream, running: &Running, under: Option<&OwnedFd>) -> Done<Answer> {
-    let (text, handles) = received(asked)?;
-    let request: Request = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
-    if request.end {
-        // -1 is every process of the box but this one
-        for _ in 0..50 {
-            // SAFETY: plain numbers.
-            if unsafe { libc::kill(-1, libc::SIGKILL) } != 0 {
-                return Ok(Answer::default());
-            }
-            std::thread::sleep(Duration::from_millis(20));
+/// Ends every process of the box but this one.
+fn empty() -> Emptied {
+    for _ in 0..50 {
+        // SAFETY: plain numbers; -1 is every process that this one sees but itself.
+        if unsafe { libc::kill(-1, libc::SIGKILL) } != 0 {
+            return Emptied::Nothing;
         }
-        return Err("the programs of the step do not end".to_string());
+        std::thread::sleep(Duration::from_millis(20));
     }
-    let [out, errors]: [OwnedFd; 2] = handles.try_into().map_err(|_| "the pipes of the step are missing")?;
-    let mut command = Command::new(request.words.first().ok_or("the step has no words")?);
-    command.args(&request.words[1..]).env_clear().envs(request.variables).current_dir(&request.folder);
+    Emptied::Programs
+}
+
+/// Starts a step and waits for its end.
+fn serve_one(step: Step, handles: Vec<OwnedFd>, running: &Running, under: Option<&OwnedFd>) -> Answer {
+    let Ok([out, errors]) = <[OwnedFd; 2]>::try_from(handles) else { return Answer::NotAsked { why: "the pipes of the step are missing".to_string() } };
+    let Some((program, words)) = step.words.split_first() else { return Answer::NotAsked { why: "the step has no words".to_string() } };
+    let mut command = Command::new(program);
+    command.args(words).env_clear().envs(step.variables).current_dir(&step.folder);
     command.stdin(std::process::Stdio::null()).stdout(out).stderr(errors);
     let rules = under.map(AsRawFd::as_raw_fd);
     // SAFETY: between the fork and the start of the program only these system calls are made.
@@ -561,11 +559,15 @@ fn serve_one(asked: &UnixStream, running: &Running, under: Option<&OwnedFd>) -> 
     // the pipes go with it: nobody here holds an end of them
     drop(command);
     if let Err(e) = started {
-        return Ok(Answer { code: 127, why: format!("{}: {e}", request.words[0]) });
+        return Answer::NoProgram { program: program.clone(), why: e.to_string() };
     }
-    let status = std::process::ExitStatus::from_raw(told.recv().map_err(|_| "the step is lost")?);
-    let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-    Ok(Answer { code: u8::try_from(code & 0xFF).unwrap_or(u8::MAX), why: String::new() })
+    // the sender goes only with the list of the steps, which lives as long as this process
+    let Ok(status) = told.recv().map(std::process::ExitStatus::from_raw) else { return Answer::NotKnown };
+    match (status.code().map(|code| code.to_le_bytes()[0]), status.signal()) {
+        (Some(code), _) => std::num::NonZeroU8::new(code).map_or(Answer::Passed, |code| Answer::Code { code }),
+        (None, Some(signal)) => Answer::Signal { signal },
+        (None, None) => Answer::NotKnown,
+    }
 }
 
 /// The rules of Landlock for every step, where the kernel has them without breaking a move of a file into another folder (version 2): no devices are made. What
@@ -677,25 +679,39 @@ fn pipe() -> Done<[OwnedFd; 2]> {
     }
 }
 
-/// `azci __box-step SOCKET FILE`: asks the box for the step that is written in the file, passes on what it prints, and ends as it ends.
+/// `azci __box-step SOCKET FILE TOLD`: asks the box for the step that is written in the file, passes on what it prints, and writes how it ended into the
+/// file TOLD. Its own exit code says only whether it could write that.
 pub fn step(args: &[String]) -> Result<u8, String> {
-    let [socket, file] = args else { return Err(format!("{STEP} SOCKET FILE")) };
-    let text = crate::fsio::read_text_capped(Path::new(file), MOST_REQUEST as u64)?;
-    let _ = fs::remove_file(file);
-    Ok(ask(Path::new(socket), text.as_bytes()).unwrap_or_else(|why| {
-        eprintln!("AzCI: the step did not start: {why}");
-        NOT_STARTED
-    }))
+    let [socket, file, told] = args else { return Err(format!("{STEP} SOCKET FILE TOLD")) };
+    let answer = asked_for(Path::new(file)).and_then(|(step, text)| begun(Path::new(socket), &text).map(|begun| (step, begun)));
+    let answer = answer.map_or_else(|why| Answer::NotAsked { why }, |(step, (box_, out, errors))| followed(&box_, &out, &errors, step.most));
+    crate::private::write(Path::new(told), serde_json::to_string(&answer).map_err(|e| e.to_string())?).map_err(|e| crate::fsio::io_error(Path::new(told), &e))?;
+    Ok(0)
 }
 
-fn ask(socket: &Path, text: &[u8]) -> Done<u8> {
+/// The step in the file, with the text that goes to the box. The file goes.
+fn asked_for(file: &Path) -> Done<(Step, String)> {
+    let text = crate::fsio::read_text_capped(file, MOST_REQUEST as u64)?;
+    // drop: it goes with the folder of the box, which only this user reads
+    let _ = fs::remove_file(file);
+    match serde_json::from_str(&text).map_err(|e| e.to_string())? {
+        Request::Step(step) => Ok((step, text)),
+        Request::EndAll => Err("the file holds no step".to_string()),
+    }
+}
+
+/// Hands the step to the box: the socket that its answer comes from, and what it prints. An error here means that the box has not begun it.
+fn begun(socket: &Path, text: &str) -> Done<(UnixStream, OwnedFd, OwnedFd)> {
     let box_ = UnixStream::connect(socket).map_err(|e| format!("the box does not answer: {e}"))?;
     let ([out, to_out], [errors, to_errors]) = (pipe()?, pipe()?);
-    send(&box_, text, &[to_out.as_raw_fd(), to_errors.as_raw_fd()])?;
-    drop((to_out, to_errors));
+    send(&box_, text.as_bytes(), &[to_out.as_raw_fd(), to_errors.as_raw_fd()])?;
+    Ok((box_, out, errors))
+}
+
+/// Passes on what the step prints until the box says how it ended. `left`: the bytes that it may print.
+fn followed(box_: &UnixStream, out: &OwnedFd, errors: &OwnedFd, mut left: u64) -> Answer {
     let mut said = Vec::new();
     // a program can print faster than azci looks at the size of the log
-    let mut left = serde_json::from_slice::<Request>(text).map_err(|e| e.to_string())?.most;
     let mut print = |at: usize, bytes: &[u8]| {
         let most = usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len());
         if most > 0 {
@@ -712,7 +728,7 @@ fn ask(socket: &Path, text: &[u8]) -> Done<u8> {
         let mut asked: Vec<libc::pollfd> = open.iter().map(|fd| libc::pollfd { fd: fd.unwrap_or(-1), events: libc::POLLIN, revents: 0 }).collect();
         // SAFETY: the list and its length belong together.
         if unsafe { libc::poll(asked.as_mut_ptr(), asked.len() as _, -1) } < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted { continue } else { return Err("poll".to_string()) }
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted { continue } else { return Answer::NotKnown }
         }
         // what was printed goes before the answer
         for at in [1, 2, 0] {
@@ -727,7 +743,7 @@ fn ask(socket: &Path, text: &[u8]) -> Done<u8> {
         }
     }
     // the step has ended. What it left running can hold the pipes: what is in them now is still told
-    for (at, end) in [(1, &out), (2, &errors)] {
+    for (at, end) in [(1, out), (2, errors)] {
         // SAFETY: a flag of a handle of this process.
         unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
         loop {
@@ -737,11 +753,7 @@ fn ask(socket: &Path, text: &[u8]) -> Done<u8> {
             }
         }
     }
-    let answer: Answer = serde_json::from_slice(&said).map_err(|_| "the box ended before the step did".to_string())?;
-    if !answer.why.is_empty() {
-        eprintln!("AzCI: {}", answer.why);
-    }
-    Ok(answer.code)
+    if said.is_empty() { Answer::BoxGone } else { Answer::read(&said) }
 }
 
 fn read_from(fd: RawFd, buffer: &mut [u8]) -> usize {
@@ -754,14 +766,18 @@ fn print(at: usize, bytes: &[u8]) {
 }
 
 /// Ends every program of the job in the box behind `socket`, and leaves the box.
-pub fn end_all(socket: &Path) -> Result<(), String> {
+pub fn end_all(socket: &Path) -> Result<Left, String> {
     let asked = UnixStream::connect(socket).map_err(|e| e.to_string())?;
     asked.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
-    let text = serde_json::to_vec(&Request { end: true, ..Request::default() }).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec(&Request::EndAll).map_err(|e| e.to_string())?;
     send(&asked, &text, &[])?;
     let mut said = Vec::new();
     (&asked).read_to_end(&mut said).map_err(|e| e.to_string())?;
-    serde_json::from_slice::<Answer>(&said).map_err(|e| e.to_string()).and_then(|answer| if answer.why.is_empty() { Ok(()) } else { Err(answer.why) })
+    match serde_json::from_slice::<Emptied>(&said).map_err(|e| e.to_string())? {
+        Emptied::Nothing => Ok(Left::Nothing),
+        Emptied::Programs => Ok(Left::Programs),
+        Emptied::NotKnown => Err("the box gave no answer that this azci knows".to_string()),
+    }
 }
 
 

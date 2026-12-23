@@ -78,17 +78,21 @@ pub struct Plan {
     pub first: Vec<String>,
 }
 
+/// What the first process of a box is asked.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Request {
+    Step(Step),
+    /// Every program of the job ends.
+    EndAll,
+}
+
 /// What a step is.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Request {
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
     pub words: Vec<String>,
     pub variables: Vec<(String, String)>,
     pub folder: String,
-    /// Not a step: every program of the job ends.
-    #[serde(default)]
-    pub end: bool,
     /// The bytes that it may print. The rest is read and left out.
-    #[serde(default)]
     pub most: u64,
 }
 
@@ -101,6 +105,7 @@ pub use walls::{end_all, enter, has_no_namespaces, is_bound, serve, step, try_it
 /// No other system has these walls, and [`crate::own_box::possible`] refuses native jobs there.
 #[cfg(not(target_os = "linux"))]
 mod nowhere {
+    use crate::own_end::Left;
     const NO: &str = "a box needs Linux";
     pub fn enter(_: &[String]) -> Result<u8, String> {
         Err(NO.to_string())
@@ -114,7 +119,7 @@ mod nowhere {
     pub fn serve() -> Result<(), String> {
         Err(NO.to_string())
     }
-    pub fn end_all(_: &std::path::Path) -> Result<(), String> {
+    pub fn end_all(_: &std::path::Path) -> Result<Left, String> {
         Err(NO.to_string())
     }
     pub fn is_bound(_: u64) -> bool {

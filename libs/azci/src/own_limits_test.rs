@@ -41,7 +41,7 @@ fn a_box_waits_for_room_and_an_azci_that_is_gone_holds_none() {
     let second = room(&base, "two", some(4), &|| false, &mut |_| {}).unwrap();
     let mut said = Vec::new();
     let why = room(&base, "three", some(1), &|| true, &mut |line| said.push(line.to_string())).err().unwrap();
-    assert!(why.contains("cancelled"), "{why}");
+    assert_eq!(why, NoBox::Cancelled);
     drop(second);
     let third = room(&base, "three", some(1), &|| true, &mut |_| {}).unwrap();
     drop((first, third));
@@ -77,11 +77,11 @@ fn files_and_log_over_the_limit_are_a_reason() {
     // a machine whose own disk is nearly full says that first
     if free(&base).unwrap().0 > FLOOR_MB {
         assert_eq!(over(small), None);
-        assert!(over(small.with("log=1").unwrap()).unwrap().contains("log"));
-        assert!(over(small.with("disk=2").unwrap()).unwrap().contains("3 MB, over the 2 MB"));
-        assert!(over(small.with("files=1").unwrap()).unwrap().contains("2 files"));
+        assert_eq!(over(small.with("log=1").unwrap()), Some(Limit::Log { megabytes: 1 }));
+        assert_eq!(over(small.with("disk=2").unwrap()), Some(Limit::Disk { takes: 3, most: 2 }));
+        assert_eq!(over(small.with("files=1").unwrap()), Some(Limit::Files { has: 2, most: 1 }));
     }
-    assert!(disk_has_room(&base, small.with("disk=99999999").unwrap(), &base).unwrap_err().contains("MB free"));
+    assert!(matches!(disk_has_room(&base, small.with("disk=99999999").unwrap(), &base), Err(NoBox::Disk { needs: 99_999_999.., .. })));
 }
 
 #[test]

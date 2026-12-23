@@ -1,0 +1,348 @@
+//! How a step of a native job ended: one variant for each end that there is, and its cause as an enum too.
+//!
+//! What ended a step decides what may be said of it. One that gave a code ran to its end, one that a limit ended did a part, and of one whose box is gone
+//! nobody knows what it did. The sentences for a person are made here from the variant, and no program reads them back. Between the box and azci
+//! outside goes [`Answer`]: a word of it that this azci does not know is "not known", never "passed".
+
+use std::{fmt, num::NonZeroU8, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::system;
+
+/// How a step of a native job ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use = "nothing else says whether the step has passed"]
+pub enum BoxEnd {
+    /// It ran to its end and gave 0.
+    Passed,
+    /// It ran to its end and gave this code.
+    Code(NonZeroU8),
+    /// This signal ended it, and azci had not sent it.
+    Signal(i32),
+    /// It took more than it may, and was ended.
+    Limit(Limit),
+    /// Somebody asked for the end of the job.
+    Cancelled,
+    /// No program of it ran.
+    NotStarted(NotStarted),
+    /// It was started, and nobody knows how it ended: it can have done all of its work, a part, or nothing.
+    NoAnswer(NoAnswer),
+}
+
+/// What a step or its job had too much of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Limit {
+    StepTime { seconds: u64 },
+    JobTime { minutes: u64 },
+    /// The kernel ended a program of the step for it.
+    Memory { megabytes: u64 },
+    Log { megabytes: u64 },
+    Disk { takes: u64, most: u64 },
+    Files { has: u64, most: u64 },
+    /// The machine itself has hardly any room, whoever took it.
+    MachineFull { megabytes: u64, percent_of_files: u64 },
+    /// What azci cannot count is over the limit.
+    NotCounted(String),
+}
+
+/// Why no program of a step ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotStarted {
+    Refused(Refused),
+    NoBox(NoBox),
+    /// The box has no such program.
+    NoProgram { program: String, why: String },
+    /// The box never heard of the step.
+    NotAsked(String),
+    /// Something else that azci makes for the job first.
+    NotReady(String),
+}
+
+/// Why the jobs of a repository do not run on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// azci runs as root.
+    Root,
+    NoRepository { remote: String },
+    /// `note`: why the list could not be read whole.
+    NotListed { repo: String, note: Option<String> },
+    /// A job can have made it.
+    OfAJob { made: PathBuf, inside: PathBuf },
+    /// The repository at `made` says that its files, or its history, lie somewhere else.
+    PointsAway { made: PathBuf, to: PathBuf },
+    NoCheckout(String),
+}
+
+/// Why a job has no box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoBox {
+    /// Another system or another processor.
+    System,
+    /// The program of a test is not azci.
+    Test,
+    Cgroups,
+    /// The limits of all jobs together could not be set.
+    Limits(String),
+    /// The administrator of the machine has to open it once for this program.
+    Closed { why: String, program: PathBuf },
+    /// The free megabytes of the disk, and what is needed.
+    Disk { free: u64, needs: u64 },
+    FewFiles { percent: u64 },
+    /// The job was cancelled while it waited for room beside the others.
+    Cancelled,
+    /// It stood, and is no more what it was.
+    Lost(Lost),
+    /// Something went wrong while it was made.
+    Made(String),
+}
+
+/// What happened to a box that stood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// No program is left in it.
+    Gone,
+    /// It cannot be asked.
+    NoAnswer(String),
+    /// Its programs go on although azci stopped them.
+    GoesOn,
+}
+
+/// Why nobody knows how a step ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoAnswer {
+    Box(Lost),
+    /// The azci that waited for the answer was ended by this signal.
+    Asker(i32),
+    /// The answer is not one that this azci knows.
+    NotKnown,
+}
+
+/// Whether a box has a program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Has {
+    Yes,
+    No,
+    NotKnown(BoxEnd),
+}
+
+/// Whether all programs of a box are gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "a box that stands still writes to its folders"]
+pub enum Left {
+    Nothing,
+    Programs,
+}
+
+/// What the first process of a box says about a step, and the azci that asked it to the one that waits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "end", rename_all = "kebab-case")]
+pub enum Answer {
+    Passed,
+    Code { code: NonZeroU8 },
+    Signal { signal: i32 },
+    NoProgram { program: String, why: String },
+    NotAsked { why: String },
+    /// The box took the step and went before it answered.
+    BoxGone,
+    #[serde(other)]
+    NotKnown,
+}
+
+/// What it says when it was asked to end all programs of the job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "left", rename_all = "kebab-case")]
+pub enum Emptied {
+    Nothing,
+    Programs,
+    #[serde(other)]
+    NotKnown,
+}
+
+impl Answer {
+    /// The answer in a text of the box. One that is cut or strange is not known.
+    pub fn read(text: &[u8]) -> Answer {
+        serde_json::from_slice(text).unwrap_or(Answer::NotKnown)
+    }
+}
+
+impl From<Answer> for BoxEnd {
+    fn from(answer: Answer) -> BoxEnd {
+        match answer {
+            Answer::Passed => BoxEnd::Passed,
+            Answer::Code { code } => BoxEnd::Code(code),
+            Answer::Signal { signal } => BoxEnd::Signal(signal),
+            Answer::NoProgram { program, why } => BoxEnd::NotStarted(NotStarted::NoProgram { program, why }),
+            Answer::NotAsked { why } => BoxEnd::NotStarted(NotStarted::NotAsked(why)),
+            Answer::BoxGone => BoxEnd::NoAnswer(NoAnswer::Box(Lost::Gone)),
+            Answer::NotKnown => BoxEnd::NoAnswer(NoAnswer::NotKnown),
+        }
+    }
+}
+
+impl From<NotStarted> for BoxEnd {
+    fn from(why: NotStarted) -> BoxEnd {
+        match why {
+            NotStarted::NoBox(NoBox::Cancelled) => BoxEnd::Cancelled,
+            why => BoxEnd::NotStarted(why),
+        }
+    }
+}
+
+impl From<NoBox> for NotStarted {
+    fn from(why: NoBox) -> NotStarted {
+        NotStarted::NoBox(why)
+    }
+}
+
+impl From<Refused> for NotStarted {
+    fn from(why: Refused) -> NotStarted {
+        NotStarted::Refused(why)
+    }
+}
+
+/// Files and folders of the job that could not be made.
+impl From<String> for NotStarted {
+    fn from(why: String) -> NotStarted {
+        NotStarted::NotReady(why)
+    }
+}
+
+impl From<String> for NoBox {
+    fn from(why: String) -> NoBox {
+        NoBox::Made(why)
+    }
+}
+
+impl From<&str> for NoBox {
+    fn from(why: &str) -> NoBox {
+        NoBox::Made(why.to_string())
+    }
+}
+
+/// The command line says it as text.
+impl From<Refused> for String {
+    fn from(why: Refused) -> String {
+        why.to_string()
+    }
+}
+
+impl BoxEnd {
+    /// The code that the report of a step shows: that of its program, and for the ends that azci or the kernel made the one that `timeout`, a shell and
+    /// a cancelled command have for them.
+    pub fn exit(&self) -> Option<i32> {
+        match self {
+            BoxEnd::Passed => Some(0),
+            BoxEnd::Code(code) => Some(i32::from(code.get())),
+            BoxEnd::Limit(Limit::Memory { .. }) => Some(137),
+            BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => Some(system::LIMIT_EXIT),
+            BoxEnd::Cancelled => Some(130),
+            BoxEnd::NotStarted(_) => Some(127),
+            BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => None,
+        }
+    }
+
+    /// What ended the step when it was not the step itself.
+    pub fn stopped(&self) -> Option<String> {
+        match self {
+            BoxEnd::Passed | BoxEnd::Code(_) => None,
+            BoxEnd::Signal(signal) => Some(format!("signal {} ended it", system::signal_text(*signal))),
+            BoxEnd::Limit(limit) => Some(limit.to_string()),
+            BoxEnd::Cancelled => Some("it was cancelled".to_string()),
+            BoxEnd::NotStarted(why) => Some(why.to_string()),
+            BoxEnd::NoAnswer(why) => Some(why.to_string()),
+        }
+    }
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Limit::StepTime { seconds } => write!(f, "the step limit of {seconds} s ended it"),
+            Limit::JobTime { minutes } => write!(f, "the {minutes} minutes that a native job has are over"),
+            Limit::Memory { megabytes } => write!(f, "a program was ended because the job had the {megabytes} MB of memory that it may take"),
+            Limit::Log { megabytes } => write!(f, "the job was ended: its log is over the {megabytes} MB that a native job may print"),
+            Limit::Disk { takes, most } => write!(f, "the job was ended: its files take {takes} MB, over the {most} MB that it may take"),
+            Limit::Files { has, most } => write!(f, "the job was ended: it has {has} files, over the {most} that it may have"),
+            Limit::MachineFull { megabytes, percent_of_files } => {
+                write!(f, "the disk is nearly full ({megabytes} MB and {percent_of_files} percent of its files are free): the job was ended before the files of the others broke")
+            }
+            Limit::NotCounted(why) => write!(f, "the job was ended: its files cannot be counted: {why}"),
+        }
+    }
+}
+
+impl fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotStarted::Refused(why) => why.fmt(f),
+            NotStarted::NoBox(why) => why.fmt(f),
+            NotStarted::NoProgram { program, why } => write!(f, "{program}: {why}"),
+            NotStarted::NotAsked(why) => write!(f, "the step did not reach its box: {why}"),
+            NotStarted::NotReady(why) => f.write_str(why),
+        }
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::Root => f.write_str("a native job does not start as root: run azci as a user of its own on this machine"),
+            Refused::NoRepository { remote } => write!(f, "--native runs the jobs of a repository on the list of this machine, and the remote {remote} of this checkout names none on github.com"),
+            Refused::NotListed { repo, note } => {
+                let note = note.as_ref().map(|note| format!(" ({note})")).unwrap_or_default();
+                write!(f, "{repo} is not on the list of this machine{note}. Its jobs run natively after: azci native allow repo {repo}")
+            }
+            Refused::OfAJob { made, inside } => {
+                write!(f, "{} is a repository inside of {} and no submodule or worktree of it: a job there could have made it, so nothing runs natively from it", made.display(), inside.display())
+            }
+            Refused::PointsAway { made, to } => {
+                write!(f, "the repository at {} says that it belongs to {}: a job could have made it, so nothing runs natively from it", made.display(), to.display())
+            }
+            Refused::NoCheckout(why) => f.write_str(why),
+        }
+    }
+}
+
+impl fmt::Display for NoBox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const CLOSED: &str = "a native job runs in a closed box, and";
+        match self {
+            NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 only"),
+            NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
+            NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
+            NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),
+            NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box", program.display()),
+            NoBox::Disk { free, needs } => write!(f, "the disk has {free} MB free, and a native job needs {needs} MB: what it may still take and what stays free beside it"),
+            NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),
+            NoBox::Cancelled => f.write_str("the job was cancelled while it waited for room on this machine"),
+            NoBox::Lost(why) => why.fmt(f),
+            NoBox::Made(why) => f.write_str(why),
+        }
+    }
+}
+
+impl fmt::Display for Lost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Lost::Gone => f.write_str("the box of the job is gone"),
+            Lost::NoAnswer(why) => write!(f, "the box of the job does not answer: {why}"),
+            Lost::GoesOn => f.write_str("the box of the job did not come to rest, and was ended"),
+        }
+    }
+}
+
+impl fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoAnswer::Box(why) => write!(f, "{why}: how the step ended is not known"),
+            NoAnswer::Asker(signal) => write!(f, "signal {} ended the azci that waited for the step: how it ended is not known", system::signal_text(*signal)),
+            NoAnswer::NotKnown => f.write_str("the box gave no answer that this azci knows: how the step ended is not known"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "own_end_test.rs"]
+mod tests;

@@ -55,6 +55,8 @@ fn only_a_folder_of_objects_is_read_beside_the_checkout() {
     fs::write(base.join("clone/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
     fs::create_dir_all(base.join("keys/objects")).unwrap();
     fs::create_dir_all(base.join("place/.git/objects/info")).unwrap();
+    fs::create_dir_all(base.join("place/.git/refs")).unwrap();
+    fs::write(base.join("place/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
     let list = [base.join("clone/.git/objects"), base.join("keys"), base.join("keys/objects"), base.join("clone/.git")].map(|path| path.display().to_string()).join("\n");
     fs::write(base.join("place/.git/objects/info/alternates"), list + "\n../relative/objects\n").unwrap();
     assert_eq!(repository_of(&base.join("place")), [base.join("clone/.git/objects")]);
