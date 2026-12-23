@@ -1138,3 +1138,25 @@ pub fn relay_config_summary(relay_dir: &Path) -> Json {
         "statements_disabled": disabled_count,
     })
 }
+
+/// The list of statements in the package of a version, as text; empty for one that cannot be read, `None` for a package without one.
+pub(crate) fn list_in(site: &crate::site::Site) -> Option<String> {
+    let file = site.get("_azl/statements.toml")?;
+    let mut text = String::new();
+    let read = site.open(file).and_then(|file| std::io::Read::read_to_string(&mut std::io::Read::take(file, 1024 * 1024), &mut text));
+    Some(if read.is_ok() { text } else { String::new() })
+}
+
+/// A secret of the proxy itself for a site, made once and kept, so that an app that runs goes on when the proxy starts again.
+pub(crate) fn made_secret(root: &Path, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
+    let secrets = root.join("secrets");
+    if secrets.join(host).join(name).is_file() {
+        let bytes = Zeroizing::new(secret_read(&secrets, host, name).map_err(|failure| failure.message)?);
+        if let Some(text) = std::str::from_utf8(&bytes).ok().map(str::trim).filter(|text| text.len() >= 32) {
+            return Ok(Zeroizing::new(text.to_string()));
+        }
+    }
+    let fresh = Zeroizing::new(crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?);
+    secret_write(&secrets, host, name, fresh.as_bytes()).map_err(|failure| failure.message)?;
+    Ok(fresh)
+}

@@ -73,7 +73,7 @@ pub fn of(site: &Site) -> Option<String> {
             continue;
         }
         // The list of the statements is for the proxy.
-        if crate::relay::route::is_own(&path) {
+        if crate::relay::is_own(&path) {
             continue;
         }
         if (file.size > MAX_FILE_BYTES && !framework && !crate::webclient::is_file(&path)) || (files.len() >= MAX_FILES && !framework) {

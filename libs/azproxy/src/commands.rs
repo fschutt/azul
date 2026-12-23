@@ -17,11 +17,11 @@ use azlin_sdt::{text::hex, BridgeKey, Suite};
 use azul_crypto::rng::OsRng;
 
 use crate::{
-    app::RunnerMemory,
     certs::{CertStatus, State as CertState},
     config::Config,
     limits::Limits,
     place::Source,
+    runner_says::RunnerMemory,
     status::{Status, State},
     store::Store,
     unit,
@@ -326,13 +326,13 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         )?;
     }
     say(out, &format!("disk          {}", crate::deploykey::room::describe(proxy, limits)))?;
-    if let Some(walls) = crate::app::Walls::ask(proxy.proxy_root()).line() {
+    if let Some(walls) = crate::runner_says::Walls::ask(proxy.proxy_root()).line() {
         say(out, &format!("app walls     {walls}"))?;
     }
-    if let Some(cap) = crate::app::MemoryCap::ask(proxy.proxy_root()).line() {
+    if let Some(cap) = crate::runner_says::MemoryCap::ask(proxy.proxy_root()).line() {
         say(out, &format!("memory cap    {cap}"))?;
     }
-    match crate::app::memory_of_runner(proxy.proxy_root()) {
+    match crate::runner_says::memory_of_runner(proxy.proxy_root()) {
         RunnerMemory::Holds { held_mib, most_mib, more_processes } => {
             let more = match more_processes {
                 0 => String::new(),

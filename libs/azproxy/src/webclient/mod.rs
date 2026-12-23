@@ -268,7 +268,7 @@ fn version_for(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) 
 /// another proxy) the request is an ordinary one, and the script finds by the hash that it got another file.
 fn named_version(shared: &Shared, request: &Request, version: &str, now: u64) -> Option<Arc<Site>> {
     // What else lies in the folder of the proxy (the list of statements) is for the proxy, in this version as in the live one.
-    if shared.desk.told().switch != Switch::On || crate::relay::route::is_own(&request.path) {
+    if shared.desk.told().switch != Switch::On || crate::relay::is_own(&request.path) {
         return None;
     }
     let site = shared.open_to_visitors(now).into_iter().find(|site| site.client().is_some_and(|client| client.version == version))?;

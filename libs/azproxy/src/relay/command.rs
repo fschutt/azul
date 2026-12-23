@@ -729,7 +729,7 @@ fn here(parsed: &Parsed, env: &Env, sub: &str, host: &str, out: &mut dyn Write) 
             let (manifest, text) = pair_of(parsed, env)?;
             // The versions that are on this server go on asking for their own statements: until the next one is live, and after a rollback.
             let versions = site.versions().into_iter().filter_map(|name| crate::site::Site::load(&site.versions_dir().join(name)).ok());
-            let listed = versions.filter_map(|version| super::service::list_in(&version)).flat_map(|text| store::handles_in(&text)).collect();
+            let listed = versions.filter_map(|version| store::list_in(&version)).flat_map(|text| store::handles_in(&text)).collect();
             let (count, kept) = store::push_keeping(&relay_dir, manifest.as_bytes(), text.as_bytes(), &listed).map_err(refused)?;
             note(changes::what::STATEMENTS, &count.to_string(), "");
             let kept = if kept == 0 { String::new() } else { format!(", {kept} of them for versions that are still here") };

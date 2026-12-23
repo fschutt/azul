@@ -181,7 +181,7 @@ fn a_version_that_is_held_back_and_that_nobody_names_any_more_is_let_go() {
     staged(None);
     let two = push(2);
     // An app could run here, and the new version has pages to make.
-    let socket = crate::app::socket_for(setup.store.proxy_root());
+    let socket = crate::runner_says::socket_for(setup.store.proxy_root());
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     std::fs::write(&socket, b"").unwrap();
     let site = Arc::new(Site::load(&setup.store.version_dir(&two).unwrap()).unwrap());

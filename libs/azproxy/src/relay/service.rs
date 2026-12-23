@@ -23,17 +23,16 @@ use super::{
     audit::AuditLog,
     backend::{BackendConfig, BackendKind},
     build_pool_with,
-    command::{write_secret, APP_SECRET, CA_FILE},
+    command::{APP_SECRET, CA_FILE},
     front::{Front, Target, APP_USER},
     mysql::Dialer,
     store::{self, BrowserAccess, RelayConfig, RelayMode, WritePolicy},
     visitor_rules, PackageLimits, Relay,
 };
 use crate::{
-    answers::{Answers, OwnersWord},
+    answers::{Answers, Hears, OwnersWord},
     config::NetworkPages,
     kept::{Rests, RESTS_IN_TURN_SECONDS, RESTS_SECONDS},
-    peers::told::Hears,
     server::Shared,
     service_state::{ServiceState, Word},
     site::Site,
@@ -330,21 +329,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
 
 /// The password of the app of the site at the door of its database.
 fn app_password(root: &Path, host: &str) -> Result<Zeroizing<String>, String> {
-    made_secret(root, host, APP_SECRET)
-}
-
-/// A secret of the proxy itself for a site, made once and kept, so that an app that runs goes on when the proxy starts again.
-pub(crate) fn made_secret(root: &Path, host: &str, name: &str) -> Result<Zeroizing<String>, String> {
-    let secrets = root.join("secrets");
-    if secrets.join(host).join(name).is_file() {
-        let bytes = Zeroizing::new(store::secret_read(&secrets, host, name).map_err(|failure| failure.message)?);
-        if let Some(text) = std::str::from_utf8(&bytes).ok().map(str::trim).filter(|text| text.len() >= 32) {
-            return Ok(Zeroizing::new(text.to_string()));
-        }
-    }
-    let fresh = Zeroizing::new(crate::random::hex_token(&mut azul_crypto::rng::OsRng, 32).map_err(|failure| failure.message)?);
-    write_secret(root, host, name, fresh.as_bytes()).map_err(|failure| failure.message)?;
-    Ok(fresh)
+    store::made_secret(root, host, APP_SECRET)
 }
 
 fn pause(tries: u32) -> Duration {
@@ -356,7 +341,7 @@ fn pause(tries: u32) -> Duration {
 fn offered_by(live: &[Arc<Site>], previews: &[Arc<Site>]) -> Option<HashSet<String>> {
     let (mut found, mut any) = (HashSet::new(), false);
     for (site, shown) in live.iter().map(|site| (site, true)).chain(previews.iter().map(|site| (site, false))) {
-        match list_in(site) {
+        match store::list_in(site) {
             // A list that cannot be read offers nothing: refusing is the safe side.
             Some(text) => {
                 any = true;
@@ -367,14 +352,6 @@ fn offered_by(live: &[Arc<Site>], previews: &[Arc<Site>]) -> Option<HashSet<Stri
         }
     }
     any.then_some(found)
-}
-
-/// The list of statements in the package of a version, as text; empty for one that cannot be read, `None` for a package without one.
-pub(super) fn list_in(site: &Site) -> Option<String> {
-    let file = site.get("_azl/statements.toml")?;
-    let mut text = String::new();
-    let read = site.open(file).and_then(|file| std::io::Read::read_to_string(&mut std::io::Read::take(file, 1024 * 1024), &mut text));
-    Some(if read.is_ok() { text } else { String::new() })
 }
 
 impl Service {

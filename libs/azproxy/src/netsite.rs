@@ -482,7 +482,7 @@ pub fn waits_for_first(site: &Store) -> bool {
 ///
 /// # Errors
 ///
-/// The refusal of [`crate::sites::room_for`]; an IO failure (74), also for a text or a mark that cannot be read: nothing was changed then.
+/// The refusal of [`crate::store::room_for`]; an IO failure (74), also for a text or a mark that cannot be read: nothing was changed then.
 pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Option<String>, Failure> {
     let mut texts = held_everywhere(store.root(), host)?;
     if texts.iter().any(|text| !text.gone) {
@@ -507,7 +507,7 @@ pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Op
     };
     // A site that is here without a version and without a publisher was begun and not finished: the power may have gone.
     if !there || (load_publisher(&site)?.is_none() && live_of(&site).is_none()) {
-        crate::sites::room_for(store, host, limits)?;
+        crate::store::room_for(store, host, limits)?;
         // First what the site may take, then the site.
         if let Some(build) = text.approval.as_ref() {
             if approval::load(store, host)?.is_none() {
