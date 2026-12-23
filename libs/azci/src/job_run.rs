@@ -83,8 +83,9 @@ pub enum Act {
     Checkout { sparse: Vec<String>, whole: bool, unknown: Option<String> },
     /// `actions/checkout` of another repository, or into a folder: fetched from GitHub without a login.
     CheckoutOther(repo_steps::Other),
-    /// An action that sets a program up (`actions/setup-python`): the tools of the store that stand in for it, and the version it asks for.
-    StandIn { action: String, tools: &'static [&'static str], asked: String },
+    /// An action that sets a program up (`actions/setup-python`): its inputs, the tools of the store that stand in for it, and the version it asks
+    /// for in words.
+    StandIn { action: String, with: std::collections::BTreeMap<String, String>, tools: &'static [&'static str], asked: String },
     /// The workflow leaves it out, and why.
     Skip(String),
     /// azci does it in a way of its own that needs nothing here: why, and the outputs of the step.
@@ -422,7 +423,7 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
     if !tools.is_empty() {
         let versions = with.iter().filter(|(name, value)| name.ends_with("-version") && !value.trim().is_empty());
         let asked = versions.map(|(name, value)| format!("{name} {}", value.trim())).collect::<Vec<_>>().join(", ");
-        return Act::StandIn { action: action.to_string(), tools, asked };
+        return Act::StandIn { action: action.to_string(), with: with.clone(), tools, asked };
     }
     let judgement = step_class::judge_action(action);
     if judgement.class == Some(Class::Publisher) {

@@ -527,19 +527,28 @@ pub fn of(root: &Path) -> Result<Option<File>, String> {
 
 /// The file as a commit of the repository has it; `None` when the commit has none.
 pub fn at_commit(root: &Path, commit: &str) -> Result<Option<File>, String> {
+    blob_at(root, commit, NAME, LARGEST)?.map(|text| read(&text)).transpose()
+}
+
+/// The text of the file `name` (from the top of the repository) as a commit has it, at most `most` bytes; `None` when the commit has none. A commit
+/// that git cannot read is an error, and so is a link, a folder or a submodule of that name.
+pub fn blob_at(root: &Path, commit: &str, name: &str, most: u64) -> Result<Option<String>, String> {
     let repository = crate::git::Repository::at(root)?;
     // of a commit that is there: one that is not says nothing about its files
     repository.out(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?;
-    // an empty list is the answer for a commit without it; a path by its whole way, also from a folder below the top
-    if repository.out(&["ls-tree", "-z", "--full-tree", commit, "--", NAME])?.is_empty() {
-        return Ok(None);
+    // `100644 blob <id> <size>TAB<name>`, by its whole way, also from a folder below the top; an empty list is the answer for a commit without it
+    let row = repository.out(&["ls-tree", "-l", "-z", "--full-tree", commit, "--", name])?;
+    let row = String::from_utf8_lossy(&row);
+    let Some((facts, _)) = row.split_once('\t') else { return Ok(None) };
+    let facts: Vec<&str> = facts.split_whitespace().collect();
+    let [mode, "blob", id, size] = facts.as_slice() else { return Err(format!("{name} of {commit} is not a file")) };
+    if !mode.starts_with("100") {
+        return Err(format!("{name} of {commit} is not a file"));
     }
-    let object = format!("{commit}:{NAME}");
-    if repository.line(&["cat-file", "-s", &object])?.parse::<u64>().map_or(true, |size| size > LARGEST) {
-        return Err(format!("{NAME} is larger than {LARGEST} bytes"));
+    if size.parse::<u64>().map_or(true, |size| size > most) {
+        return Err(format!("{name} is larger than {most} bytes"));
     }
-    let text = repository.out(&["cat-file", "blob", &object]).map_err(|_| format!("{NAME} of {commit} is not a file"))?;
-    read(&String::from_utf8(text).map_err(|_| format!("{NAME} is not text"))?).map(Some)
+    String::from_utf8(repository.out(&["cat-file", "blob", id])?).map(Some).map_err(|_| format!("{name} is not text"))
 }
 
 /// What counts: the file with the lines that were approved.
