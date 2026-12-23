@@ -284,6 +284,7 @@ pub fn package_with(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits
 fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys: Option<&OwnerKeys>, ledger: &mut dyn pack::Ledger, rng: &mut dyn Rng) -> Result<Built, Failure> {
     // The folder is looked at before the owner's keys are asked for: a folder that has no azproxy.json needs no key.
     let site = sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
+    crate::package::closed::look(request.folder, &site.meta, limits)?;
     let halves = crate::package::functions::prepare(request.folder, &site.meta)?;
     let kit = if site.meta.web.php_in_browser() { php_kit(home, request.php.runtime)? } else { None };
     let statements = if kit.is_some() { statements_shown(request.folder)? } else { Vec::new() };
