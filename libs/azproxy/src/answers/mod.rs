@@ -31,7 +31,7 @@ use crate::sqlgate::{
 };
 
 /// How old an answer may be at most while the database answers and nobody looks for writes that went past every proxy.
-pub const LONGEST: Duration = Duration::from_secs(300);
+const LONGEST: Duration = Duration::from_secs(300);
 /// The same where every answer is asked again in turn, so that a change of somebody else is seen after this time at most.
 const LONGEST_IN_TURN: Duration = Duration::from_secs(600);
 /// The same where only the apps of the network write: each write is known, and this is for what nobody thought of.
@@ -50,6 +50,8 @@ const SEEN: usize = 16 * 1024;
 /// written every second, and nearly every answer is the same after it: without an end the background would ask more than the pages do.
 /// The second one is soon too, for a write is told before and after it, and the first asking may fall in between.
 static PAUSES: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(10), Duration::from_secs(60)];
+/// How soon an answer that got none is asked for in its turn again.
+const TURN_PAUSE: Duration = Duration::from_secs(60);
 /// A wait for an answer that is asked again right now.
 const MOST_WAIT: Duration = Duration::from_secs(2);
 /// The most tables that are told to the other servers by their names.
@@ -156,8 +158,8 @@ pub struct Behind {
     pub more: HashSet<String>,
     /// Tables with a column that the database computes: which rows a write leaves is not in its text.
     pub computed: HashSet<String>,
-    /// The columns of the keys whose value a table has once only.
-    pub unique: HashMap<String, HashSet<String>>,
+    /// The columns of the keys whose value a table has once only, and whether a row that names none gets one that others may have too.
+    pub unique: HashMap<String, HashMap<String, bool>>,
 }
 
 #[derive(Default)]
@@ -289,9 +291,8 @@ impl Answers {
         if entry.is_odd { LONGEST } else { self.longest_now() }
     }
 
-    /// How old an answer, and a page that is made of answers, may be now.
-    #[must_use]
-    pub fn longest_now(&self) -> Duration {
+    /// How old an answer may be now.
+    fn longest_now(&self) -> Duration {
         match self.watched.load(Ordering::Relaxed) {
             1 | 2 => LONGEST_IN_TURN,
             3 => LONGEST_OURS,
@@ -671,7 +672,8 @@ impl Answers {
             .iter()
             .filter(|(_, entry)| {
                 let is_late = is_visited && now.duration_since(entry.at) > self.longest(entry) * 4 / 5;
-                if in_turn && is_late && !entry.is_odd && entry.asking.is_none() && !self.is_written(entry, entry.tick) {
+                let is_rested = entry.last_round.is_none_or(|at| now.duration_since(at) >= TURN_PAUSE);
+                if in_turn && is_late && is_rested && !entry.is_odd && entry.asking.is_none() && !self.is_written(entry, entry.tick) {
                     return true;
                 }
                 let is_old = self.is_written(entry, entry.tick) || (is_late && entry.rounds == 0);
@@ -699,11 +701,14 @@ impl Answers {
             entry.asking = None;
             if let Some(said) = said.filter(|said| tick >= entry.tick && said.bytes() <= MOST_ANSWER) {
                 self.again.fetch_add(1, Ordering::Relaxed);
-                is_new = said != entry.said;
+                // The count is asked for every time, and the page may never have wanted it.
+                is_new = said.rows != entry.said.rows || said.count.as_ref().zip(entry.said.count.as_ref()).is_some_and(|(now, before)| now != before);
+                let has_more = said.count.is_some() && entry.said.count.is_none();
                 let before = entry.size();
-                if is_new {
+                if is_new || has_more {
                     entry.said = said;
-                } else {
+                }
+                if !is_new {
                     self.same.fetch_add(1, Ordering::Relaxed);
                 }
                 (entry.tick, entry.at) = (tick, Instant::now());

@@ -33,6 +33,11 @@ fn the_conditions_that_every_row_has_to_meet_name_the_rows() {
         ("SELECT * FROM t JOIN u ON t.a = u.a WHERE a = 1", None),
         ("SELECT * FROM t WHERE a = 1 UNION SELECT * FROM t", None),
         ("SELECT * FROM t", None),
+        ("SELECT b.x FROM t a, t b WHERE a.id = 1 AND b.parent = a.id", None),
+        ("SELECT * FROM t WHERE CASE WHEN x > 1 AND a = 'b' AND y > 1 THEN 1 ELSE 0 END", None),
+        ("SELECT * FROM t WHERE a = 1234567890123456", None),
+        ("SELECT * FROM t WHERE a = 'cut off", None),
+        ("SELECT * FROM t WHERE a = 'cut off Ж", None),
     ] {
         assert_eq!(read(text), rows, "{text}");
     }
@@ -40,7 +45,7 @@ fn the_conditions_that_every_row_has_to_meet_name_the_rows() {
 
 #[test]
 fn a_write_names_its_rows_when_none_comes_from_or_goes_to_others() {
-    let unique: HashSet<String> = ["option_id", "option_name"].map(str::to_string).into();
+    let unique: HashMap<String, bool> = [("option_id".to_string(), false), ("option_name".to_string(), true)].into();
     for (text, rows) in [
         ("UPDATE `wp_postmeta` SET `meta_value` = '1:1' WHERE `post_id` = 6 AND `meta_key` = '_edit_lock'", of(&[("post_id", &["6"]), ("meta_key", &["_edit_lock"])])),
         ("UPDATE wp_options SET option_name = 'b' WHERE option_name = 'a' AND autoload = 'no'", of(&[("autoload", &["no"])])),
@@ -62,10 +67,22 @@ fn a_write_names_its_rows_when_none_comes_from_or_goes_to_others() {
         ("INSERT INTO t SET a = 'x'", None),
         ("UPDATE t /*!, u */ SET a = 1 WHERE b = 1", None),
         ("TRUNCATE t", None),
+        ("UPDATE t a, t b SET b.x = 1 WHERE a.id = 5 AND b.parent = a.id", None),
+        ("DELETE b FROM t a, t b WHERE a.id = 5", None),
+        ("INSERT INTO wp_options (option_name) VALUES ('a') ON DUPLICATE KEY UPDATE option_name = 'b'", None),
+        ("INSERT INTO wp_options (option_name) VALUES ('a') ON DUPLICATE KEY UPDATE option_name = VALUES(option_name) + 1", None),
+        ("INSERT INTO wp_options (option_name) VALUES ('a') ON DUPLICATE KEY UPDATE n = 1, option_name = VALUES(option_name), m = 2", of(&[("option_name", &["a"])])),
+        ("INSERT INTO wp_postmeta (post_id, meta_key, meta_value) VALUES (5, 'x', 'Ж\u{fffd}", None),
     ] {
         assert_eq!(written(text, Some(&unique)), rows, "{text}");
     }
     assert_eq!(written("REPLACE INTO t (a) VALUES ('x')", None), None, "nobody knows the keys");
+    let slug: HashMap<String, bool> = [("name".to_string(), true), ("slug".to_string(), true)].into();
+    assert_eq!(written("REPLACE INTO t (name, v) VALUES ('a', 1)", Some(&slug)), None, "the slug is empty, and another row has none either");
+    let long = |bytes: usize| format!("DELETE FROM t WHERE a = 1{}", " ".repeat(bytes - 25));
+    assert_eq!((written(&long(LONGEST_TEXT - 1), None), written(&long(LONGEST_TEXT), None)), (of(&[("a", &["1"])]), None), "the rest of it may be missing");
+    let many = |count: usize| format!("DELETE FROM t WHERE a IN ({})", vec!["1"; count].join(","));
+    assert!(written(&many(MOST_VALUES), None).is_some() && written(&many(MOST_VALUES + 1), None).is_none());
 }
 
 #[test]
@@ -73,4 +90,5 @@ fn two_sets_of_rows_are_apart_when_a_column_would_need_two_values() {
     let rows = |text: &str| read(&format!("SELECT a FROM t WHERE {text}")).unwrap();
     assert!(rows("n = 'a'").is_apart_from(&rows("n = 'b' AND x = 1")) && rows("n IN (1, 2)").is_apart_from(&rows("n = 3")));
     assert!(!rows("n = 'a'").is_apart_from(&rows("n = 'A'")) && !rows("n = 'a'").is_apart_from(&rows("x = 'b'")) && !rows("n IN (1, 2)").is_apart_from(&rows("n IN (2, 3)")));
+    assert!(!rows("n = 1").is_apart_from(&rows("n = 'pending'")), "the first word of an ENUM");
 }

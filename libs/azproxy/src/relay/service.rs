@@ -308,7 +308,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         }
         let (wrote, traffic) = (Arc::clone(&relay), Arc::clone(&shared.traffic));
         let (hub, name) = (shared.hub().map(Arc::downgrade), host.to_string());
-        let kept = Arc::clone(&answers);
+        let (kept, pages) = (Arc::clone(&answers), Arc::clone(&shared.kept));
         let said = move |sql: &str| {
             wrote.app_wrote(sql);
             kept.ran(sql);
@@ -317,7 +317,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
             }
         };
         let target = Target::new(dialer, read_only, most, Duration::from_secs(10), Box::new(said));
-        let target = Arc::new(target.counting(Box::new(move |took| traffic.database(took))).answering(answers));
+        let target = Arc::new(target.counting(Box::new(move |took| traffic.database(took))).answering(answers).noticing(Box::new(move || pages.ran_by_itself(crate::refresh::SOMETHING))));
         super::everybody::attend(&target);
         Some(target)
     } else {
@@ -382,6 +382,7 @@ impl Service {
                 let audit = self.audit.take();
                 *self = Service { audit, ..Service::default() };
                 shared.set_relay(None);
+                shared.kept.set_rests(false);
                 log("relay: the site has no database any more");
             }
             let _ = std::fs::remove_file(store.relay_state_file());
@@ -404,10 +405,7 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
-        if let Some(relay) = shared.relay() {
-            // Without answers of its own a site has no table that anybody hears of.
-            shared.kept.set_longest(relay.answers().map_or(crate::answers::LONGEST, |answers| answers.longest_now()));
-        }
+        shared.kept.set_rests(shared.relay().is_some_and(|relay| relay.app().is_some() && relay.answers().is_some()));
         shared.kept.set_down(crate::app::is_away(shared)).into_iter().for_each(&mut *log);
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {

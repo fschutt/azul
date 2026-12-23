@@ -40,7 +40,7 @@ use super::{
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::{ends_silently, Answers},
+    answers::{ends_silently, rows::LONGEST_TEXT, Answers},
     sqlgate::{allowlist::Kind, tokens::Token},
 };
 
@@ -179,6 +179,8 @@ pub struct Target {
     failed: AtomicBool,
     /// Called with the text of each statement that writes.
     wrote: Box<dyn Fn(&str) + Send + Sync>,
+    /// Called when somebody wrote past every proxy.
+    foreign: Option<Box<dyn Fn() + Send + Sync>>,
     /// Called with the time of each command, for the counters of the site.
     took: Option<Box<dyn Fn(Duration) + Send + Sync>>,
     /// The answers that are kept for the pages.
@@ -226,7 +228,7 @@ fn collation(charset: u8) -> Option<&'static str> {
 impl Target {
     #[must_use]
     pub fn new(dialer: Dialer, read_only: bool, most: usize, wait: Duration, wrote: Box<dyn Fn(&str) + Send + Sync>) -> Target {
-        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), wrote, took: None, answers: None }
+        Target { dialer, read_only, most: most.clamp(1, 64), wait, patience: Patience::default(), pool: Mutex::default(), free: Condvar::new(), version: Mutex::new(None), failed: AtomicBool::new(false), wrote, foreign: None, took: None, answers: None }
     }
 
     /// The same target, which gives the time of each command to `took`.
@@ -240,6 +242,13 @@ impl Target {
     #[must_use]
     pub fn answering(mut self, answers: Arc<Answers>) -> Target {
         self.answers = Some(answers);
+        self
+    }
+
+    /// The same target, which calls `foreign` when somebody wrote past every proxy: the pages of the site are old then, whatever the app is at.
+    #[must_use]
+    pub fn noticing(mut self, foreign: Box<dyn Fn() + Send + Sync>) -> Target {
+        self.foreign = Some(foreign);
         self
     }
 
@@ -307,6 +316,14 @@ impl Target {
 
     pub(super) fn wrote(&self, sql: &str) {
         (self.wrote)(sql);
+    }
+
+    /// Somebody wrote past every proxy; `texts` say which tables.
+    pub(super) fn wrote_past(&self, texts: &[String]) {
+        texts.iter().for_each(|text| self.wrote(text));
+        if let Some(foreign) = self.foreign.as_ref().filter(|_| !texts.is_empty()) {
+            foreign();
+        }
     }
 
     pub(super) fn took(&self, time: Duration) {
@@ -1049,7 +1066,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             out.flush()?;
             continue;
         }
-        let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(4096)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write || ends_silently(text));
+        let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(LONGEST_TEXT + 1)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write || ends_silently(text));
         match (command, &writes) {
             (COM_STMT_PREPARE, Some(text)) if prepared.len() < MAX_PREPARED_WRITES => prepared.push(text.clone()),
             // More than anybody prepares: an empty text names no table, and every answer goes.

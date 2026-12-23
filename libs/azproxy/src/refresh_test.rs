@@ -4,7 +4,6 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    answers::{Answers, Watched},
     cli::Vars,
     kept::bed,
     keychain::Keychain,
@@ -41,12 +40,4 @@ fn the_command_makes_every_page_old_once_and_a_start_of_the_proxy_does_not() {
     look(&mut refresh);
     assert!(is_old());
     assert_eq!(lines.len(), 1);
-}
-
-#[test]
-fn a_database_that_only_we_write_to_is_not_asked_whether_somebody_else_did() {
-    let answers = Answers::new(1 << 20);
-    answers.set_watched(Watched::Ours);
-    assert!(answers.is_only_ours());
-    assert_eq!(answers.longest_now(), Duration::from_secs(86_400));
 }

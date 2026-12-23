@@ -75,14 +75,19 @@ impl Watch {
             if !is_clean {
                 let _ = conn.com_query(FRESH, 1);
             }
-            Ok((Some(times(dialect::lines(&conn.com_query(TIMES, MOST_TABLES)?.rows)?)), is_clean))
+            let all = conn.com_query(TIMES, MOST_TABLES)?;
+            if all.truncated {
+                // Which ones are missing may be others the next time, and the connection still has them.
+                return Err(RelayError::BadConfig("more tables than are looked at".to_string()));
+            }
+            Ok((Some(times(dialect::lines(&all.rows)?)), is_clean))
         }) };
         match asked {
             Err(RelayError::Busy { .. } | RelayError::Io(_) | RelayError::Timeout(_)) => {}
             Ok(Some(now)) if now.values().any(|time| time != "-") => {
                 if let Some(before) = &self.seen {
                     let found = foreign(before, &now, |name| answers.written.last(&[Arc::from(name)]) > before.tick);
-                    word_of(&found).iter().for_each(|text| target.wrote(text));
+                    target.wrote_past(&word_of(&found));
                 }
                 self.seen = Some(Seen { tick, times: now });
                 answers.set_watched(Watched::Told);

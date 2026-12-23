@@ -68,8 +68,8 @@ const REFUSED_SECONDS_CHANGED: u64 = 20;
 const MOST_REFUSED: usize = 4_096;
 const MOST_LINKED_PATHS: usize = 1_024;
 const MOST_LINKED_NAMES: usize = 16;
-/// The longest time between two renders of a page that stays the same, while nobody looks for writes that go past the proxy.
-pub(crate) const LONGEST_SECONDS: u64 = 300;
+/// How long a page that rests is there for the next visitor.
+const RESTS_SECONDS: u64 = 86_400;
 /// The wait after a render that failed: this, and twice as long each time.
 const BACK_OFF_SECONDS: u64 = 30;
 const LONGEST_BACK_OFF_SECONDS: u64 = 3_600;
@@ -327,8 +327,8 @@ pub struct Kept {
     by_itself: AtomicBool,
     /// The database of the app does not answer: the pages stay as they are, and each is given with a word about it ([`crate::outage`]).
     down: AtomicBool,
-    /// The longest time in seconds between two renders of a page that stays the same.
-    longest: AtomicU64,
+    /// See [`Kept::set_rests`].
+    rests: AtomicBool,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -349,7 +349,7 @@ impl Default for Kept {
             told: AtomicBool::new(false),
             by_itself: AtomicBool::new(false),
             down: AtomicBool::new(false),
-            longest: AtomicU64::new(LONGEST_SECONDS),
+            rests: AtomicBool::new(false),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -460,19 +460,16 @@ impl Kept {
         Some(if down { "relay: the database does not answer: visitors get the kept pages with a word about it" } else { "relay: the database answers again: every page is made again" })
     }
 
-    /// How long a page that is made of tables may stay when nobody says that one of them was written.
-    pub fn set_longest(&self, longest: std::time::Duration) {
-        self.longest.store(longest.as_secs(), Ordering::Relaxed);
+    /// The app of the site has its database behind the relay, so what it writes is known. A page is then made again because of a write, and because of its
+    /// age only when somebody asked for it since it was made: a site that nobody visits asks its database nothing.
+    pub fn set_rests(&self, rests: bool) {
+        self.rests.store(rests, Ordering::Relaxed);
     }
 
     /// Whether somebody got a page since `since` (seconds since 1970).
     #[must_use]
     pub fn is_visited_since(&self, since: u64) -> bool {
         self.lock().sets.iter().flat_map(|set| set.pages.iter()).any(|(_, page)| page.copies.iter().any(|copy| copy.asked() >= since))
-    }
-
-    pub(crate) fn longest(&self) -> u64 {
-        self.longest.load(Ordering::Relaxed)
     }
 
     /// Makes room for the pages of a version that is loaded, once. Returns whether it keeps pages.
@@ -930,14 +927,14 @@ impl Kept {
                     }
                     let state = set.states.get(&(Arc::clone(text), copy.class));
                     let (failures, not_before, started, rush) = state.map_or((0, 0, 0, 0), |state| (state.failures, state.not_before_ms, state.started_ms, state.rush));
-                    if now >= copy.made.gone && failures == 0 {
+                    let rests = copy.made.on_write && self.rests.load(Ordering::Relaxed);
+                    let gone_at = if rests { copy.made.gone.max(copy.made.at.saturating_add(RESTS_SECONDS)) } else { copy.made.gone };
+                    if now >= gone_at && failures == 0 {
                         gone.push((id, copy.class));
                         continue;
                     }
                     let bits = if copy.made.on_write { self.marks.written_since(copy.made.reads, copy.made.tick) } else { 0 };
-                    // A page that is made of tables, and that nobody asked for since, waits for a write or for the next visitor: the database is not asked for nobody.
-                    let rests = copy.made.on_write && !copy.made.reads.is_none() && self.is_told() && !copy.is_wanted();
-                    let over = (now >= copy.made.due && !rests) || copy.is_old();
+                    let over = (now >= copy.made.due && !(rests && !copy.is_wanted())) || copy.is_old();
                     if !over && bits == 0 {
                         continue;
                     }

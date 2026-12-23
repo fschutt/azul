@@ -15,7 +15,7 @@ fn key(text: &str) -> Key {
 fn answers(most: usize) -> Answers {
     let answers = Answers::new(most);
     assert!(!answers.may_keep(&[]), "nothing is known of the tables yet");
-    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), ["id", "name"].map(str::to_string).into())].into(), ..Behind::default() }));
+    answers.set_behind(Some(Behind { database: "shop".to_string(), tables: ["posts", "options", "sales", "orders", "terms"].map(str::to_string).into(), views: ["sales".to_string()].into(), more: ["orders".to_string()].into(), unique: [("options".to_string(), [("id".to_string(), false), ("name".to_string(), true)].into())].into(), ..Behind::default() }));
     answers
 }
 
@@ -290,4 +290,27 @@ fn a_write_to_one_row_leaves_the_answers_about_other_rows_alone() {
         answers.ran(&format!("UPDATE options SET value = '1' WHERE name = 'n{number}'"));
     }
     assert_eq!(good(), [false, false, false], "more than are remembered count for the table");
+}
+
+#[test]
+fn a_database_that_only_we_write_to_is_not_asked_whether_somebody_else_did() {
+    let answers = answers(1 << 20);
+    answers.set_watched(Watched::Ours);
+    assert!(answers.is_only_ours());
+    assert_eq!(answers.longest_now(), Duration::from_secs(86_400));
+}
+
+/// The count of all rows is asked for each time an answer is asked again, also when the page never wanted it.
+#[test]
+fn a_count_that_nobody_had_is_no_change_and_an_answer_that_fails_waits_for_its_turn() {
+    let answers = answers(1 << 20);
+    answers.set_watched(Watched::InTurn);
+    keep(&answers, "the post", 10, 1);
+    let with_count = Said { count: Some(Arc::from(&b"3"[..])), ..said(10) };
+    assert!(!answers.came(&key("the post"), answers.written.now(), Some(with_count.clone())));
+    assert!(answers.came(&key("the post"), answers.written.now(), Some(Said { count: Some(Arc::from(&b"4"[..])), ..with_count })));
+    answers.lock().entries.get_mut(&key("the post")).unwrap().at = Instant::now().checked_sub(Duration::from_secs(500)).unwrap();
+    assert_eq!(answers.take_old(10).len(), 1);
+    answers.came(&key("the post"), answers.written.now(), None);
+    assert!(answers.take_old(10).is_empty(), "not at once again");
 }

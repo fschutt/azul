@@ -510,16 +510,15 @@ pub(super) fn attend(target: &Arc<Target>) {
         }
         if Instant::now() >= look_at && answers.take_look() {
             let behind = behind(&target).ok();
-            if behind.is_none() {
-                look_at = Instant::now() + LOOK_AGAIN;
-            }
+            // A page may ask for a name that is no table each time.
+            look_at = Instant::now() + LOOK_AGAIN;
             answers.set_behind(behind);
         }
         round(&target, &answers);
         watch.look(&target, &answers);
         if answers.is_foreign() {
             // Which other tables were written nobody knows.
-            target.wrote(crate::refresh::SOMETHING);
+            target.wrote_past(&[crate::refresh::SOMETHING.to_string()]);
         }
         drop(target);
         // A write of many statements comes as one round.
@@ -616,11 +615,18 @@ fn behind(target: &Arc<Target>) -> Result<Behind, RelayError> {
     let views = names("SELECT table_name FROM information_schema.views WHERE table_schema = DATABASE()")?;
     let mut more = names("SELECT event_object_table FROM information_schema.triggers WHERE trigger_schema = DATABASE()")?;
     more.extend(names("SELECT referenced_table_name FROM information_schema.referential_constraints WHERE constraint_schema = DATABASE() AND NOT (delete_rule IN ('RESTRICT', 'NO ACTION') AND update_rule IN ('RESTRICT', 'NO ACTION'))")?);
-    let computed = names("SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = DATABASE() AND (extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%')")?;
-    let mut unique: HashMap<String, HashSet<String>> = HashMap::new();
-    for one in names("SELECT CONCAT(column_name, '|', table_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0")? {
-        if let Some((column, table)) = one.split_once('|') {
-            unique.entry(table.to_string()).or_default().insert(column.to_string());
+    let mut computed = names("SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = DATABASE() AND (extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%')")?;
+    // A key over the first letters of a value: two that differ behind them meet.
+    computed.extend(names("SELECT DISTINCT table_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0 AND sub_part IS NOT NULL")?);
+    // A key that a row does not have to name, and that numbers no row by itself.
+    let shared = names("SELECT CONCAT(column_name, '|', table_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND column_key <> '' AND extra NOT LIKE '%auto_increment%' AND NOT (is_nullable = 'YES' AND COALESCE(column_default, 'NULL') = 'NULL')")?;
+    let mut unique: HashMap<String, HashMap<String, bool>> = HashMap::new();
+    for one in names("SELECT CONCAT(COALESCE(column_name, ''), '|', table_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND non_unique = 0")? {
+        match one.split_once('|') {
+            // A key over an expression.
+            Some(("", table)) => drop(computed.insert(table.to_string())),
+            Some((column, table)) => drop(unique.entry(table.to_string()).or_default().insert(column.to_string(), shared.contains(&one))),
+            None => {}
         }
     }
     line.rest(target);

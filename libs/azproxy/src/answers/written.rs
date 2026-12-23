@@ -42,9 +42,9 @@ impl Mark {
             None => drop(self.tick.fetch_max(tick, Ordering::SeqCst)),
             Some(rows) => {
                 let mut all = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-                // A write is noted twice, and a clock is written every minute.
-                all.retain(|(_, other)| other != rows);
-                all.push_back((tick, rows.clone()));
+                // A write is noted twice, and a clock is written every minute. Another thread may have noted a later one meanwhile.
+                let have = all.iter().position(|(_, other)| other == rows).and_then(|at| all.remove(at)).map_or(0, |(at, _)| at);
+                all.push_back((tick.max(have), rows.clone()));
                 if let Some((oldest, _)) = (all.len() > MOST_ROWS).then(|| all.pop_front()).flatten() {
                     self.tick.fetch_max(oldest, Ordering::SeqCst);
                 }
