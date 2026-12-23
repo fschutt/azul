@@ -264,10 +264,13 @@ struct Pieces<'a> {
     sent: Instant,
     /// The time each piece has to go out.
     each: Duration,
+    /// The other side may have a piece: the app starts with the first one.
+    began: bool,
 }
 
 impl Pieces<'_> {
     fn send(&mut self, piece: &[u8]) -> io::Result<()> {
+        self.began = true;
         self.lease.link()?.send(Kind::Data, piece, Instant::now() + self.each)?;
         self.sent = Instant::now();
         Ok(())
@@ -439,7 +442,7 @@ fn send_body<R: BufRead>(lease: &mut Lease, framing: Framing, request: &Request,
         let _ = writer.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         let _ = writer.flush();
     }
-    let mut pieces = Pieces { lease, held: Vec::new(), sent: Instant::now(), each: visit.wait };
+    let mut pieces = Pieces { lease, held: Vec::new(), sent: Instant::now(), each: visit.wait, began: false };
     let sent = match framing {
         Framing::None => Ok(()),
         Framing::Fixed(length) => copy_body(reader, length, &mut pieces),
@@ -450,7 +453,7 @@ fn send_body<R: BufRead>(lease: &mut Lease, framing: Framing, request: &Request,
     };
     let last = |status: u16, text: &str| Stopped::Refused(Refused { status, text: text.to_string(), retry_after: None, again: false, app: Stands::NotKnown });
     match sent {
-        Ok(()) => pieces.flush().map_err(|error| Stopped::Broken { saw: Saw::No, why: error.into() }),
+        Ok(()) => pieces.flush().map_err(|error| Stopped::Broken { saw: if pieces.began { Saw::Maybe } else { Saw::No }, why: error.into() }),
         Err(ReadError::BodyTooLarge) => Err(last(413, &format!("the body is over {} MiB, the limit of this site", visit.body_cap / (1024 * 1024)))),
         Err(ReadError::Bad(why)) => Err(last(400, why)),
         Err(error) if error.is_timeout() => Err(last(408, "the body of the request did not arrive in time")),

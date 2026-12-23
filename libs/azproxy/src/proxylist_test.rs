@@ -111,6 +111,27 @@ fn a_server_takes_a_higher_serial_keeps_the_same_and_refuses_older_and_twins() {
 }
 
 #[test]
+fn a_damaged_list_gives_way_to_the_next_one_of_the_owner_and_to_no_other() {
+    let dir = TempDir::new("azproxy-list");
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
+    let store = server(&dir, "a", &public);
+    let two = || vec![member("a", 1), member("b", 2)];
+    perm::make_private_dir(&super::dir(store.root())).unwrap();
+    std::fs::write(file(store.root(), "main"), "azproxy-proxy-list x\n").unwrap();
+    assert!(matches!(kept(store.root(), "main").unwrap(), Kept::Damaged(_)) && held(store.root(), "main").unwrap_err().code == "list-damaged");
+    let foreign = sign(&list(9, two()), &stranger, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &foreign, NOW).unwrap_err().code, "list-signature");
+    assert_eq!(std::fs::read_to_string(file(store.root(), "main")).unwrap(), "azproxy-proxy-list x\n", "it did not move it");
+    let one = sign(&list(1, two()), &secret, NOW, &mut OsRng).unwrap();
+    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::InPlaceOfDamaged { network: "main".to_string(), serial: 1 });
+    assert_eq!(kept(store.root(), "main").unwrap(), Kept::List(list(1, two())));
+    assert_eq!(std::fs::read_to_string(super::dir(store.root()).join("main.damaged")).unwrap(), "azproxy-proxy-list x\n");
+    assert_eq!(networks(store.root()), ["main"], "the one beside it is no list of a network");
+    assert_eq!(accept(&store, &one, NOW).unwrap(), Taken::Same { network: "main".to_string(), serial: 1 });
+}
+
+#[test]
 fn a_server_that_trusts_no_owner_or_gets_a_stranger_list_keeps_nothing() {
     let dir = TempDir::new("azproxy-list");
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
@@ -238,6 +259,64 @@ fn a_list_travels_to_a_server_at_a_private_address() {
     assert_eq!(ListPuller { store: &b, limits: &limits, transport: &peer_transport() }.look(NOW), ["proxy list of main: serial 2 taken (it held 1) from a"]);
     stop.stop();
     running.join().unwrap();
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn the_list_is_signed_anew_when_a_server_has_another_key_and_when_it_is_damaged() {
+    use azlin_sdt::network::Network;
+    use azworkspace_core::ssh::pin;
+
+    use crate::{
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+    };
+    let dir = TempDir::new("azproxy-renew");
+    let home = Home::new(dir.path().join("home"));
+    let record = |name: &str, key: u8, link: LinkId| {
+        home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![key; 32], link, version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+    };
+    record("one", 1, link(1));
+    record("two", 2, link(2));
+    let mut network = Network::new("main").unwrap();
+    network.add("one").unwrap();
+    network.add("two").unwrap();
+    let again = |answers: Vec<_>| {
+        let ssh = Scripted::new(1).answering(answers);
+        std::fs::create_dir_all(home.dir()).unwrap();
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        let resolve = |_: &str| vec!["203.0.113.5".parse().unwrap()];
+        let done = renew(&ssh, &home, &network, resolve, NOW, &mut OsRng, &mut Vec::new());
+        (done, ssh.scripts())
+    };
+    let taken = || output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", "");
+    let (done, scripts) = again(Vec::new());
+    assert!(matches!(done, Renewed::Same) && scripts.is_empty(), "this computer cannot sign: {done:?}");
+    home.control_keys(true).unwrap();
+    let path = home.dir().join("lists/main.txt");
+    // The second one does not take it, so the next look gives it again.
+    let (done, scripts) = again(vec![taken()]);
+    let Renewed::Signed(published) = done else { panic!("{done:?}") };
+    assert_eq!((published.list.serial, published.given, published.failed.len(), scripts.len()), (1, vec!["one".to_string()], 1, 2));
+    assert!(matches!(again(vec![taken(), taken()]).0, Renewed::Signed(published) if published.failed.is_empty() && published.list.serial == 2));
+    let (done, scripts) = again(Vec::new());
+    assert!(matches!(done, Renewed::Same) && scripts.is_empty(), "{done:?}");
+    // One that says the key of another server gets no list signed, and the owner can still take it out.
+    let signed = std::fs::read_to_string(&path).unwrap();
+    record("two", 2, link(1));
+    let (done, scripts) = again(Vec::new());
+    assert!(matches!(&done, Renewed::NotSigned(failure) if failure.code == "twin-key" && failure.message.contains("one and two")) && scripts.is_empty(), "{done:?}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), signed);
+    let mut alone = network.clone();
+    alone.remove("two").unwrap();
+    assert_eq!(build(&home, &alone, |_: &str| Vec::new(), NOW).unwrap().members.len(), 1);
+    // A server that was set up anew has another key.
+    record("two", 2, link(3));
+    assert!(matches!(again(vec![taken(), taken()]).0, Renewed::Signed(published) if published.list.members[1].link == link(3)));
+    // A file here that is no list: its number is not known, so the time takes its place, and the servers take a higher one.
+    std::fs::write(&path, "torn").unwrap();
+    assert!(matches!(again(vec![taken(), taken()]).0, Renewed::Signed(published) if published.list.serial == NOW && published.failed.is_empty()));
+    assert_eq!(std::fs::read_to_string(path.with_extension("damaged")).unwrap(), "torn");
 }
 
 #[cfg(feature = "install")]

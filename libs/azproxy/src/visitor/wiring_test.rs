@@ -390,7 +390,7 @@ pub(crate) mod owner_side {
             if with_site.contains(name) {
                 net.deploy(&proxy, 1);
             }
-            let record = ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: proxy.bridge_public().unwrap(), link: Some(crate::fixtures::link_of(&proxy)), version: "azproxy 0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System };
+            let record = ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: proxy.bridge_public().unwrap(), link: crate::fixtures::link_of(&proxy), version: "azproxy 0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System };
             home.save_record(&record).unwrap();
             servers.push(((*name).to_string(), proxy));
         }

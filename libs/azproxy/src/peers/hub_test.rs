@@ -1485,6 +1485,52 @@ fn a_list_that_nobody_can_read_lets_nobody_in_and_the_one_before_it_stays() {
     assert_eq!(again.roster().member("main", &of_a), Member::NotKnown);
 }
 
+/// Two servers whose list cannot be read since they started. Each has a runner.
+#[test]
+fn servers_with_a_damaged_list_serve_by_themselves_and_talk_when_the_next_one_is_there() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    for node in [&mut a, &mut b] {
+        std::fs::create_dir_all(dir_of(node)).unwrap();
+        std::fs::write(dir_of(node).join("main.txt"), "torn").unwrap();
+        let hub = opened(Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap());
+        node.sites.set_hub(Arc::clone(&hub));
+        node.hub = Some(hub);
+    }
+    look_around(&[&a, &b]);
+    for (node, name, other) in [(&a, "a", &b), (&b, "b", &a)] {
+        assert!(node.hub().look_at_lists().is_some());
+        assert!(node.hub().partners().is_empty() && node.hub().roster().lists.is_empty() && node.hub().may_start_alone(HOST));
+        assert_eq!(node.hub().roster().member("main", &crate::fixtures::link_of(&other.store)), Member::NotKnown);
+        assert!(get(node, "/hello").ends_with(&format!("{name} 0")), "its own app answers");
+        assert!(get(node, "/static/a.css").contains("body{}"));
+        let status = node.hub().status();
+        assert!(status["problems"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("the servers of main (proxylist/main.txt) cannot be read")), "{status}");
+    }
+    list(&[&a, &b], &[&a, &b], 1);
+    look_around(&[&a, &b]);
+    for node in [&a, &b] {
+        assert!(node.hub().partners().len() == 1 && node.hub().partners()[0].is_up());
+        assert!(get(node, "/hello").starts_with("HTTP/1.1 200"));
+        assert!(node.hub().roster().unread.is_empty());
+    }
+}
+
+/// The list of a second network cannot be read: which of the two an app belongs to, nobody knows.
+#[test]
+fn a_server_whose_second_list_says_nothing_gives_nothing_of_its_apps() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    assert!(b.hub().shares_apps() && b.hub().partners().len() == 1);
+    std::fs::write(dir_of(&b).join("test.txt"), "torn").unwrap();
+    b.hub().look_at_lists();
+    assert!(!b.hub().shares_apps() && b.hub().partners().is_empty());
+    assert!(b.hub().status()["problems"].to_string().contains("this server is in 2 networks"), "{}", b.hub().status());
+    assert!(get(&b, "/hello").ends_with("b 0"), "it runs its app itself");
+}
+
 /// Puts `node` into a second network with the same servers.
 fn into_a_second_network(node: &Node) {
     let second = std::fs::read_to_string(dir_of(node).join("main.txt")).unwrap().replace("network main", "network test");

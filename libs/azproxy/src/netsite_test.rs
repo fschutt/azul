@@ -287,7 +287,7 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     let home = crate::home::Home::new(dir.path().join("owner"));
     let owner = home.control_keys(true).unwrap().keys;
     let store = bench(&owner, &owner.verify_keys(), &dir);
-    let record = crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)), version: "azproxy_0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
+    let record = crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: crate::fixtures::link(4), version: "azproxy_0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     let ssh = Reached { key: crate::scripted::Scripted::on("192.0.2.10", 22, 1).key, store: &store, given: Mutex::new(Vec::new()) };
     ssh::pin(&home.known_hosts(), &ssh.key).unwrap();

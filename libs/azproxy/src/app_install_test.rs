@@ -255,7 +255,7 @@ fn signed_release(dir: &TempDir, files: &[(&str, &[u8])], answers: Vec<azworkspa
     std::fs::write(folder.join("manifest.sig"), sign(&Policy::strongest(), &keys, crate::server_program::DOMAIN, text.as_bytes(), &mut OsRng).unwrap().to_bytes()).unwrap();
     let source = ServerSource { base: format!("file://{}", dir.path().join("source").display()), cache: dir.path().join("programs"), release: Some(hex(&keys.verify_keys().to_bytes())), now: NOW };
     let (ssh, home) = (Scripted::new(1).answering(answers), Home::new(dir.path().join("home")));
-    home.save_record(&crate::home::ProxyRecord { name: "a".to_string(), login: "root@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)), version: "azproxy_0.3.1".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }).unwrap();
+    home.save_record(&crate::home::ProxyRecord { name: "a".to_string(), login: "root@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![4; 32], link: crate::fixtures::link(4), version: "azproxy_0.3.1".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::System }).unwrap();
     azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
     let release = crate::server_program::newest(&source).unwrap();
     (home, ssh, source, release)

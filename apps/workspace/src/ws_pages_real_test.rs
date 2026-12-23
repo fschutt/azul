@@ -49,7 +49,7 @@ fn bench(name: &str, proxies: &[&str]) -> (TempDir, PathBuf, Arc<CountingKeyring
                 port: 8080,
                 // a list with one key for two servers is refused
                 bridge_public: vec![nr; 32],
-                link: azproxy::proxylist::LinkId::parse(&format!("{nr:02x}").repeat(48)),
+                link: azproxy::proxylist::LinkId::parse(&format!("{nr:02x}").repeat(48)).expect("96 digits"),
                 version: "v".to_string(),
                 object: None,
                 drive: None,

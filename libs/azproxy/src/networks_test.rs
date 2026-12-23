@@ -7,7 +7,7 @@ fn home_with(names: &[&str]) -> (TempDir, Home) {
     let dir = TempDir::new("azproxy-networks");
     let home = Home::new(dir.path().join("home"));
     for name in names {
-        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], link: Some(crate::fixtures::link(name.len() as u8)), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], link: crate::fixtures::link(name.len() as u8), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     }
     (dir, home)
 }

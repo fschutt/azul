@@ -331,7 +331,7 @@ fn an_older_version_for_everybody_reaches_a_server_when_the_one_that_goes_is_nam
 /// What the computer of the owner knows of the server `a`.
 #[cfg(feature = "install")]
 fn owner_record() -> crate::home::ProxyRecord {
-    crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)), version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
+    crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: crate::fixtures::link(4), version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
 }
 
 /// The servers of the network behind the ssh of the owner: each script is `azproxy apply` with the release that it carries.

@@ -478,16 +478,16 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             move || {
                 let transport = crate::proxylist::peer_transport();
                 let puller = ListPuller { store, limits, transport: &transport };
+                let mut say = |line: &str| {
+                    // drop: nobody reads the log only when the program ends
+                    let _ = tx.send(format!("list: {line}"));
+                };
                 if let Some(hub) = hub {
                     let look = puller.first_look(clock());
-                    look.lines.iter().for_each(|line| {
-                        let _ = tx.send(format!("list: {line}"));
-                    });
+                    look.lines.iter().for_each(|line| say(line));
                     hub.open_door(look.asked, look.answered);
                 }
-                puller.run_and_tell(clock, &flag, &mut |sites, log| uploads.heard(sites).into_iter().for_each(|line| log(&line)), &mut |line| {
-                    let _ = tx.send(format!("list: {line}"));
-                });
+                puller.run_and_tell(clock, &flag, &mut |sites, log| uploads.heard(sites).into_iter().for_each(|line| log(&line)), &mut say);
             }
         });
         // The pages of the apps: made again when their time is up, one thread for the proxy.

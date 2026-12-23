@@ -22,7 +22,7 @@ use crate::{
     home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     install::default_name,
     machines::{networks_of, remove, How},
-    proxylist::{self, ProxyList, MAX_LISTS, MAX_PROXIES},
+    proxylist::{self, Kept, ProxyList, MAX_LISTS, MAX_PROXIES},
     records::MAX_SIGNATURE_HEX,
     remote::{pick, pick_key, trust_host, Remote, SCRIPT_SECONDS},
     server_program::{Part, Release},
@@ -450,7 +450,7 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
         bind: pick(&output, "bind").filter(|text| azlin_sdt::proxy::valid_bind(text)).unwrap_or_else(|| crate::config::DEFAULT_BIND.to_string()),
         port: number("port").unwrap_or(crate::config::DEFAULT_PORT),
         bridge_public,
-        link: Some(link),
+        link,
         version: pick(&output, "VERSION").unwrap_or_default(),
         object: known.as_ref().and_then(|known| known.object.clone()),
         drive: known.as_ref().and_then(|known| known.drive.clone()),
@@ -483,7 +483,7 @@ pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
     let failed = |error: &azlin_sdt::SdtError| proxy_failure(error);
     let there = home.network_names().contains(&list.network);
     let mut network = if there { home.network(&list.network)? } else { Network::new(&list.network).map_err(|error| failed(&error))? };
-    let mine = proxylist::saved(home, &list.network)?.filter(|mine| mine.serial >= list.serial);
+    let mine = proxylist::saved(home, &list.network)?.list().filter(|mine| mine.serial >= list.serial);
     let before = network.members.len();
     for member in &mine.as_ref().unwrap_or(list).members {
         if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {
@@ -512,7 +512,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
             home.save_network(&members)?;
         }
         // a list that was never signed here is known to no server
-        if !members.members.is_empty() && proxylist::saved(home, &network)?.is_some() {
+        if !members.members.is_empty() && proxylist::saved(home, &network)? != Kept::Nothing {
             // without the key of the network nothing is signed, and no other key is made in its place
             if home.control_keys(false).is_err() {
                 missed.extend(members.members);

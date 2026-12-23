@@ -77,7 +77,11 @@ impl Asker {
 pub(crate) fn serve(hub: &Arc<Hub>, stream: TcpStream, from: IpAddr, limits: &Limits) {
     let fault = match open(hub, stream, from, limits) {
         Ok(mut asker) => loop {
-            let answered = asker.link.question(Instant::now() + ANSWERER_WAITS).and_then(|question| answer(hub, &mut asker, &String::from_utf8(question).map_err(|_| Fault::Odd(Odd::Words))?, limits));
+            let answered = asker.link.question(Instant::now() + ANSWERER_WAITS).and_then(|question| {
+                // A newer list may give the key another name.
+                asker.id = hub.roster().server(asker.link.network(), asker.link.peer()).ok_or(Fault::NotMember)?;
+                answer(hub, &mut asker, &String::from_utf8(question).map_err(|_| Fault::Odd(Odd::Words))?, limits)
+            });
             if let Err(fault) = answered {
                 break fault;
             }
