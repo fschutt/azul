@@ -91,7 +91,7 @@ While the database does not answer, visitors see the pages that are kept, with a
 ## Limits
 
 - The runner and the servers run Linux.
-- `memory_mb` is the limit of each process of an app. A WordPress whose database lies outside gets more processes when visitors wait, up to eight and never more than the server has processors. `site_memory_mb` is the limit of all its processes together; without it only the share of the server for all apps counts, 60 percent of its memory (`azproxy install --runner --runner-memory PERCENT`).
+- `memory_mb` is the limit of each process of an app. A WordPress whose database lies outside gets more processes when visitors wait, up to eight, and more than the server has processors only while these are idle. `site_memory_mb` is the limit of all its processes together; without it only the share of the server for all apps counts, 60 percent of its memory (`azproxy install --runner --runner-memory PERCENT`).
 - A WordPress site holds about 450 MiB of memory before the app runs a line. The template sets `"memory_mb": 1024` and `"concurrency": 1`.
 - A template of the kind `php` is written with `azproxy template init`. AzDrive offers the templates of the kinds `static` and `app`.
 

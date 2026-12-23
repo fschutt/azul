@@ -36,7 +36,7 @@ pub struct Limits {
     pub ran_well_seconds: u64,
     /// The seconds between the TERM and the KILL that end an app.
     pub kill_after_seconds: u64,
-    /// The processes of one app at the same moment, never more than the machine has processors ([`crate::workers`]); 1 is the first process alone.
+    /// The processes of one app at the same moment, more than the machine has processors only while these are idle ([`crate::workers`]); 1 is the first process alone.
     pub workers: usize,
     /// The seconds without a request after which a worker ends.
     pub worker_rest_seconds: u64,

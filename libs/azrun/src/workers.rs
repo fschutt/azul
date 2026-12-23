@@ -105,6 +105,7 @@ impl Drop for Hold {
 #[derive(Debug, Default)]
 pub struct Crews {
     all: Mutex<Vec<Weak<Workers>>>,
+    processors: room::Processors,
 }
 
 impl Crews {
@@ -304,13 +305,19 @@ impl Instance {
         }
         let limits = &self.ctx.limits;
         let cores = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        if !self.workers.wants_more(self.site.gate.waiting(), limits.workers.min(cores)) {
+        if !self.workers.wants_more(self.site.gate.waiting(), limits.workers) {
             return;
         }
-        // A worker takes about what the first process holds, and never more than the limit of a process.
+        // More processes than processors only while these are idle: then the processes wait, for the database most of the time.
+        if self.workers.count() + 1 >= cores && !self.ctx.crews.processors.idle().is_some_and(|idle| room::is_idle_enough(idle, cores)) {
+            return;
+        }
+        // A worker takes about what the first process holds, and never more than the limit of a process. A first process that nobody has
+        // looked at yet counts with all that it may take.
         let most = self.plan.run.limits.memory_mb;
-        let one = first_kib.map_or(most, |kib| (kib / 1024).max(256)).min(most);
-        if self.plan.run.limits.site_memory_mb.is_some_and(|all| self.held_mib(first_kib) + one > all) {
+        let first_kib = first_kib.or_else(|| self.first_kib()).unwrap_or(most * 1024);
+        let one = (first_kib / 1024).max(256).min(most);
+        if self.plan.run.limits.site_memory_mb.is_some_and(|all| self.held_mib(Some(first_kib)) + one > all) {
             return;
         }
         let needs = one + limits.room_mb;

@@ -3,6 +3,8 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 /// The MiB of a line `NAME: N kB` of `/proc/meminfo`.
@@ -58,6 +60,57 @@ pub fn of_the_service() -> Option<(u64, u64)> {
     let own = groups().into_iter().next()?;
     let most = limit(&fs::read_to_string(own.join("memory.max")).ok()?)?;
     Some((held(&fs::read_to_string(own.join("memory.stat")).ok()?), most))
+}
+
+/// The time that all processors were idle, and all of their time, in ticks: the first line of `/proc/stat`. A processor that waits for a disk
+/// is idle.
+fn ticks(stat: &str) -> Option<(u64, u64)> {
+    let numbers: Vec<u64> = stat.lines().next()?.strip_prefix("cpu ")?.split_whitespace().take(8).filter_map(|word| word.parse().ok()).collect();
+    (numbers.len() == 8).then(|| (numbers[3] + numbers[4], numbers.iter().sum()))
+}
+
+/// The shortest time between two looks at the processors, and the longest: an older look says nothing about now.
+const LOOK_AFTER: Duration = Duration::from_secs(1);
+const LOOK_WITHIN: Duration = Duration::from_secs(5);
+
+#[derive(Debug)]
+struct Look {
+    at: Instant,
+    ticks: (u64, u64),
+    /// The idle part of the time before this look, in thousandths.
+    idle: Option<u64>,
+}
+
+/// How much of the processors is idle: an app that waits for its database leaves them free, and one more process can use them.
+#[derive(Debug, Default)]
+pub struct Processors {
+    last: Mutex<Option<Look>>,
+}
+
+impl Processors {
+    /// The idle part of the last second or more, in thousandths of all processors. `None` at the first look, and on a system that does not say it.
+    pub fn idle(&self) -> Option<u64> {
+        self.look(Instant::now(), || ticks(&fs::read_to_string("/proc/stat").ok()?))
+    }
+
+    fn look(&self, now: Instant, read: impl FnOnce() -> Option<(u64, u64)>) -> Option<u64> {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = last.as_ref().filter(|look| now.duration_since(look.at) <= LOOK_WITHIN);
+        if let Some(look) = before.filter(|look| now.duration_since(look.at) < LOOK_AFTER) {
+            return look.idle;
+        }
+        let ticks = read()?;
+        let idle = before.and_then(|look| (ticks.0.saturating_sub(look.ticks.0) * 1000).checked_div(ticks.1.saturating_sub(look.ticks.1)));
+        *last = Some(Look { at: now, ticks, idle });
+        idle
+    }
+}
+
+/// Whether `idle` thousandths of `cores` processors are enough for one more process: half a processor, and an eighth of all.
+#[must_use]
+pub fn is_idle_enough(idle: u64, cores: usize) -> bool {
+    let cores = cores as u64;
+    idle * cores >= 500.max(cores * 125)
 }
 
 /// Marks a process as the first that the system ends when the memory of the machine runs out: an app starts again, the proxy must not end.

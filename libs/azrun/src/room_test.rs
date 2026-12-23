@@ -31,3 +31,23 @@ fn a_process_can_be_marked_as_the_first_to_end() {
     assert_eq!(mark.trim(), "1000");
     assert!(free_mib().unwrap() <= total_mib().unwrap());
 }
+
+#[test]
+fn the_idle_part_of_the_processors_is_the_one_since_the_last_look() {
+    assert_eq!(ticks("cpu  10 0 20 60 5 1 2 2 7 7\ncpu0 1 1 1 1 1 1 1 1\n"), Some((65, 100)));
+    assert_eq!((ticks("cpu  1 2 3\n"), ticks("")), (None, None));
+    let (processors, start) = (Processors::default(), Instant::now());
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    assert_eq!(processors.look(at(0), || Some((1_000, 5_000))), None, "one look says nothing");
+    assert_eq!(processors.look(at(200), || unreachable!()), None, "too early for the next one");
+    assert_eq!(processors.look(at(1_200), || Some((1_200, 5_400))), Some(500));
+    assert_eq!(processors.look(at(1_400), || unreachable!()), Some(500));
+    assert_eq!(processors.look(at(60_000), || Some((9_000, 99_000))), None, "the look of a minute ago says nothing about now");
+    assert_eq!(processors.look(at(61_000), || None), None);
+}
+
+#[test]
+fn a_process_more_than_processors_needs_an_eighth_of_them_and_half_a_one() {
+    assert_eq!([is_idle_enough(125, 4), is_idle_enough(124, 4), is_idle_enough(125, 16), is_idle_enough(124, 16)], [true, false, true, false]);
+    assert_eq!([is_idle_enough(250, 2), is_idle_enough(200, 2), is_idle_enough(500, 1), is_idle_enough(0, 8)], [true, false, true, false]);
+}

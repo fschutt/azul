@@ -168,7 +168,7 @@ fn the_app_with_the_most_workers_gives_one_back_when_another_needs_the_memory() 
 #[test]
 fn a_site_gets_no_more_processes_than_its_own_memory_allows() {
     let rig = rig(limits());
-    let instance = start_with(&rig, true, "memory_mb = 300, site_memory_mb = 300");
+    let instance = start_with(&rig, true, "memory_mb = 256, site_memory_mb = 256");
     let held = request(&instance).unwrap();
     let other = {
         let instance = Arc::clone(&instance);
@@ -179,6 +179,6 @@ fn a_site_gets_no_more_processes_than_its_own_memory_allows() {
     assert_eq!(instance.workers.view().len(), 0, "one more process needs 256 MiB at least: {}", instance.view());
     drop(held);
     other.join().unwrap();
-    assert!(instance.view()["held_mib"].as_u64().unwrap() < 300);
+    assert!(instance.view()["held_mib"].as_u64().unwrap() < 256);
     stop(&instance);
 }
