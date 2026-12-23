@@ -35,7 +35,7 @@ impl Machine {
                 let net = Arc::clone(&net);
                 thread::spawn(move || {
                     if let Ok(mut link) = answer(net.me(), stream.unwrap(), Vec::new(), Instant::now() + HANDSHAKE_TIME) {
-                        net.serve(&mut link, ANSWERER_WAITS, &mut |link, _| link.reply(b"app", b"", b"", Instant::now() + LONG));
+                        drop(net.serve(&mut link, ANSWERER_WAITS, &mut |link, _| link.reply(b"app", b"", b"", Instant::now() + LONG)));
                     }
                 });
             }
