@@ -784,7 +784,7 @@
           "LICENSE": "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb"
         }
       },
-      "needed_by": "scripts/*.py, and the python, pip and venv steps of CI jobs: CPython 3.13.18 with sockets, OpenSSL, SQLite, threads and child processes, built by libs/azci-tools/python-wasix/build.sh into a tree that the package mounts at /python. It loads extension modules (.cpython-313-wasm32-wasi.so); one of C++ made with libc++ 21 is untried, the C++ library here is 20. os.fork, _uuid and preexec_fn are missing (uuid works without _uuid). `import readline` does not work: pdb, cmd, the prompt of python -i and pip run without it, there is no history and no completion",
+      "needed_by": "scripts/*.py, and the python, pip and venv steps of CI jobs: CPython 3.13.18 with sockets, OpenSSL, SQLite, threads and child processes, built by libs/azci-tools/python-wasix/build.sh into a tree that the package mounts at /python. It loads extension modules (.cpython-313-wasm32-wasi.so); one of C++ made with libc++ 21 is untried, the C++ library here is 20. os.fork, _uuid and preexec_fn are missing (uuid works without _uuid). `import readline` does not work: pdb, cmd, the prompt of python -i and pip run without it, there is no history and no completion. With engine-24 subprocess.run(..., env={}) hands on the variables of the caller, and a variable that is not UTF-8 ends the program that starts the child (N465, N466)",
       "get": "build",
       "source": {
         "url": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
