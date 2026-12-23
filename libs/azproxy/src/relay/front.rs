@@ -43,11 +43,10 @@ use super::{
 use crate::{
     answers::{
         ends_silently,
-        judge::{self, Does},
         rows::LONGEST_TEXT,
         Answers,
     },
-    kept::marks::{self, Effect},
+    kept::marks::{self, Before},
     sqlgate::{allowlist::Kind, tokens::Token},
 };
 
@@ -1071,8 +1070,8 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
     // The writes this app prepared: one that runs again changes its tables again, and names only its number.
     let mut prepared: Vec<String> = Vec::new();
     let mut words = Translator::new(conn.server());
-    // Something was written since the last `COMMIT`: the next transaction that begins ends the one before, and others see it from then on.
-    let mut is_open = begun.is_some();
+    // What this app wrote since its last `COMMIT`. What it did before it came here is not known.
+    let mut unseen = if begun.is_some() { Unseen::Since(Instant::now()) } else { Unseen::Nothing };
     loop {
         let mut held = Held::of(shared);
         let (last, message) = match begun.take() {
@@ -1102,14 +1101,9 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             continue;
         }
         let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(LONGEST_TEXT + 1)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write || ends_silently(text));
-        let begins_another = is_open && command == COM_QUERY && std::str::from_utf8(&message[1..]).is_ok_and(|text| judge::does(text) == Does::Begins);
-        let writes = if begins_another { Some("COMMIT".to_string()) } else { writes };
-        if let Some(text) = &writes {
-            is_open = match marks::effect(text) {
-                Effect::Commits => false,
-                Effect::Writes(_) | Effect::Reads(_) | Effect::Nothing => true,
-            };
-        }
+        // A transaction that begins ends the one before it without a word.
+        let (writes, now) = unseen.after(command, writes, !prepared.is_empty());
+        unseen = now;
         match (command, &writes) {
             (COM_STMT_PREPARE, Some(text)) if prepared.len() < MAX_PREPARED_WRITES => prepared.push(text.clone()),
             // More than anybody prepares: an empty text names no table, and every answer goes.
@@ -1165,6 +1159,36 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
         out.flush()?;
         if command == COM_RESET_CONNECTION && target.keep_read_only(conn).is_err() {
             return Ok(false);
+        }
+    }
+}
+
+/// What an app wrote that others may not see yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unseen {
+    Nothing,
+    /// The first write was then.
+    Since(Instant),
+}
+
+impl Unseen {
+    /// What `command` makes of it, and the text to tell: the one of the app, or the end of a transaction. `text` is the one of the app when it may
+    /// write, and `has_prepared` says that it prepared one that does.
+    fn after(self, command: u8, text: Option<String>, has_prepared: bool) -> (Option<String>, Unseen) {
+        let more = match self {
+            Unseen::Nothing => Unseen::Since(Instant::now()),
+            Unseen::Since(_) => self,
+        };
+        match (command, &text) {
+            // It names only its number: it may be the write.
+            (COM_STMT_EXECUTE, _) if has_prepared => (text, more),
+            (COM_RESET_CONNECTION, _) => (text, Unseen::Nothing),
+            (COM_QUERY, Some(said)) => match (marks::before(said), self) {
+                (Before::Ends, Unseen::Since(first)) => (Some(marks::end_of(first.elapsed()).to_string()), Unseen::Nothing),
+                (Before::Grows, _) => (text, more),
+                (Before::Ends, Unseen::Nothing) | (Before::Stays, _) => (text, self),
+            },
+            _ => (text, self),
         }
     }
 }

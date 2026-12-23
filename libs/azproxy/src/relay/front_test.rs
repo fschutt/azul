@@ -1104,8 +1104,29 @@ fn a_transaction_that_begins_ends_the_one_before_it() {
         app.query(text, 1);
         rig.wrote.lock().unwrap().clone()
     };
-    assert_eq!(told("START TRANSACTION"), Vec::<String>::new());
+    // Each text is told before the statement and after it.
+    assert_eq!(told("START TRANSACTION"), ["START TRANSACTION"; 2], "nothing was written yet");
     assert_eq!(told("UPDATE t SET a = 1").len(), 2);
-    assert_eq!(told("START TRANSACTION"), ["COMMIT", "COMMIT"], "before and after it");
-    assert_eq!(told("BEGIN"), Vec::<String>::new(), "nothing was written since");
+    assert_eq!(told("START TRANSACTION WITH CONSISTENT SNAPSHOT;"), ["COMMIT"; 2]);
+    assert_eq!(told("BEGIN"), ["BEGIN"; 2], "nothing was written since");
+    assert_eq!(told("UPDATE t SET a = 1").len(), 2);
+    assert_eq!(told("ANALYZE TABLE t"), ["COMMIT"; 2]);
+}
+
+/// What a prepared write wrote is not seen either until its transaction ends, and to prepare a `COMMIT` ends none.
+#[test]
+fn a_prepared_write_is_ended_by_the_next_transaction_too() {
+    let nothing = Unseen::Nothing;
+    let (_, now) = nothing.after(COM_STMT_PREPARE, Some("UPDATE t SET a = ?".to_string()), false);
+    assert_eq!(now, Unseen::Nothing, "it did not run");
+    let (_, now) = now.after(COM_STMT_EXECUTE, None, true);
+    assert_ne!(now, Unseen::Nothing);
+    let (text, now) = now.after(COM_STMT_PREPARE, Some("COMMIT".to_string()), true);
+    assert_eq!((text.as_deref(), now == Unseen::Nothing), (Some("COMMIT"), false));
+    let (text, now) = now.after(COM_QUERY, Some("BEGIN".to_string()), true);
+    assert_eq!((text.as_deref(), now), (Some("COMMIT"), Unseen::Nothing));
+    let old = Unseen::Since(Instant::now().checked_sub(Duration::from_secs(3_600)).unwrap());
+    let (text, now) = old.after(COM_QUERY, Some("COMMIT".to_string()), false);
+    assert_eq!((text.as_deref(), now), (Some(""), Unseen::Nothing), "after an hour nobody knows the tables");
+    assert_eq!(old.after(COM_RESET_CONNECTION, None, false).1, Unseen::Nothing);
 }
