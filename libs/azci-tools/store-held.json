@@ -1670,6 +1670,27 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "5d018d833e01c352b8aeeb6643efc96ee5fd8853",
+    "file_sha256": "dab2978306da1a1f1318b1975da2586e06bbbbe2bddedfd2fe4405458ea0002f",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "1584c2f8bc24a6c4f1f2cb2a2d27bbadc745b173a2a816c805d8439a41aae72a",
+    "job": "FORK-p05"
+   },
+   "digest": "sha384:f2ca8590be3fa8d3390fb8b9694131844cb33b81388d2e06f63d8f9ce03c9baf76a7e16ec207183cbd04aa7cede14f7c",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "cmake",
+    "4.5.1",
+    "wasm32-wasix-e83"
+   ],
+   "label": "cmake 4.5.1",
+   "size": 94315290,
+   "stored": 6492680,
+   "target": "wasm32-wasix-e83"
+  },
+  {
    "digest": "sha384:3a0eec50c20787e33d0c0da964c11302eab54a4904222f4b422647efe858805d97739e350efb6b9546d9cd15a620c622",
    "encoding": "zstd",
    "key": [
@@ -1803,6 +1824,27 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "5d018d833e01c352b8aeeb6643efc96ee5fd8853",
+    "file_sha256": "6aacbe320df6b26cb12628dc166900b21f97a4906a728845648a711c3b68cf54",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "1584c2f8bc24a6c4f1f2cb2a2d27bbadc745b173a2a816c805d8439a41aae72a",
+    "job": "FORK-p05"
+   },
+   "digest": "sha384:97459d3cb313364ed385529215f91547eb1b4202684a28c32604b9bf78436b02f9b3d2626fad0e81f6766ee9e3eaea11",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "gh",
+    "2.106.1",
+    "wasm32-wasix-e83"
+   ],
+   "label": "gh 2.106.1",
+   "size": 77397816,
+   "stored": 11488386,
+   "target": "wasm32-wasix-e83"
+  },
+  {
    "digest": "sha384:6de4f5b835c406c81e0e7fcf3f833aca188d5b22d2fe99343843558d9842bc1fb1b7cecc7900a57912cd888be61ea254",
    "encoding": "zstd",
    "key": [
@@ -1829,6 +1871,27 @@
    "size": 178933045,
    "stored": 28847166,
    "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "5d018d833e01c352b8aeeb6643efc96ee5fd8853",
+    "file_sha256": "319220547e8711b34f76f7bca2d991fca298e1a9b8ef420ed2010f0ed8fd9f11",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "7d6bc7f8ae1974fce67c93ab0d451af98bace33a980aaf985c95798bece18527",
+    "job": "FORK-p06"
+   },
+   "digest": "sha384:5d76202cd2ad1c472ae3c659b8d55356866550a2412e9eadaf8a8fd0c73e1e26b03c4b483585b3b5b0d9f05bd4e908be",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "go",
+    "1.27.5",
+    "wasm32-wasix-e83"
+   ],
+   "label": "go 1.27.5",
+   "size": 296833558,
+   "stored": 34838645,
+   "target": "wasm32-wasix-e83"
   },
   {
    "build": {
@@ -3056,7 +3119,7 @@
    "target": "wasm32-wasix"
   }
  ],
- "plain_bytes": 3689436322,
- "stored_bytes": 1020181081,
+ "plain_bytes": 4157982986,
+ "stored_bytes": 1073000792,
  "upload_run": "local:RSTOOLS3"
 }
