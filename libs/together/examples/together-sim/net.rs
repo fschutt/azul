@@ -249,10 +249,11 @@ impl Net {
 
     pub fn send(&mut self, handle: u64, bytes: &Arc<[u8]>, lasting: bool) {
         let chance = |rng: &mut u64, of: u64| random(rng) % 1000 < of;
-        if chance(&mut self.rng, self.noise.lost) {
+        // (What goes over a stream is late, and neither lost nor doubled.)
+        if !lasting && chance(&mut self.rng, self.noise.lost) {
             return;
         }
-        let times = if chance(&mut self.rng, self.noise.doubled) { 2 } else { 1 };
+        let times = if !lasting && chance(&mut self.rng, self.noise.doubled) { 2 } else { 1 };
         for _ in 0..times {
             let span = self.noise.to.saturating_sub(self.noise.from).max(1);
             let mut wait = self.noise.from + random(&mut self.rng) % span;
