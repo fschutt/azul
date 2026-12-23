@@ -279,7 +279,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let (caps, refused) = Caps::take(&|name| std::env::var(name).ok());
     let _ = writeln!(out, "azrun: memory cap of the apps: {}{}", caps.standing().sentence(), refused.map_or_else(String::new, |error| format!(": {error}")));
     let ports = PortPool::new(limits.port_first, limits.port_last);
-    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, crews: Default::default(), caps });
+    let context = Arc::new(Context { home: home.clone(), engine, limits, ports, crews: Default::default(), caps: Arc::new(caps) });
     let runner = Runner::start(context, if flags.switch("--author-files") { SdtMode::Author } else { SdtMode::Built });
     if let Some(why) = unit::too_old_for_functions(&|name| std::env::var(name).ok()) {
         runner.refuse_functions(&why);

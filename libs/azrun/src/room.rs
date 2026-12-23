@@ -14,8 +14,10 @@ fn field(meminfo: &str, name: &str) -> Option<u64> {
 
 /// The MiB that the programs of a control group hold. The files that the system keeps for them do not count, it gives them back.
 pub(crate) fn held(stat: &str) -> u64 {
-    let bytes: u64 = stat.lines().filter_map(|line| line.split_once(' ')).filter(|(name, _)| matches!(*name, "anon" | "shmem" | "kernel")).filter_map(|(_, value)| value.trim().parse::<u64>().ok()).sum();
-    bytes / (1024 * 1024)
+    let sum = |names: &[&str]| -> u64 { stat.lines().filter_map(|line| line.split_once(' ')).filter(|(name, _)| names.contains(name)).filter_map(|(_, value)| value.trim().parse::<u64>().ok()).sum() };
+    // Before Linux 5.18 the memory of the kernel is told in its parts only.
+    let kernel = if stat.lines().any(|line| line.starts_with("kernel ")) { sum(&["kernel"]) } else { sum(&["kernel_stack", "pagetables", "percpu", "sock", "slab_unreclaimable"]) };
+    (sum(&["anon", "shmem"]) + kernel) / (1024 * 1024)
 }
 
 /// The MiB of a limit; `None` for `max`.
@@ -68,10 +70,18 @@ pub fn of_the_service() -> Option<(u64, u64)> {
     Some((held(&fs::read_to_string(own.join("memory.stat")).ok()?), most))
 }
 
-/// The MiB that all apps together may hold before the system slows them. `None` for a runner without a limit.
+/// What the service of the runner may hold, in MiB: from the first number on the system slows its programs, at the second it ends one. `None` for a
+/// runner without a limit.
+#[derive(Clone, Copy, Debug)]
+pub struct Service {
+    pub slows_mib: Option<u64>,
+    pub most_mib: Option<u64>,
+}
+
 #[must_use]
-pub fn before_it_slows() -> Option<u64> {
-    limit_of(&own_group()?)
+pub fn service() -> Service {
+    let own = own_group();
+    Service { slows_mib: own.as_deref().and_then(limit_of), most_mib: own.and_then(|own| limit(&fs::read_to_string(own.join("memory.max")).ok()?)) }
 }
 
 /// The time that all processors were idle, and all of their time, in ticks: the first line of `/proc/stat`. A processor that waits for a disk

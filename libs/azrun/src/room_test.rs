@@ -5,6 +5,7 @@ fn the_memory_is_read_from_the_words_of_the_system() {
     let text = "MemTotal:       16352256 kB\nMemFree:  1 kB\nMemAvailable:    2097152 kB\n";
     assert_eq!((field(text, "MemTotal"), field(text, "MemAvailable"), field(text, "Mem")), (Some(15_969), Some(2048), None));
     assert_eq!(held("anon 1073741824\nfile 900000000\nkernel 0\nshmem 0\nanon_thp 5000000000\n"), 1024, "the files of the system do not count");
+    assert_eq!(held("anon 1073741824\nkernel_stack 1048576\npagetables 2097152\nslab_unreclaimable 1048576\nslab 9000000000\n"), 1028, "an older kernel names the parts");
     assert_eq!((limit("max\n"), limit("2147483648\n")), (None, Some(2048)));
 }
 

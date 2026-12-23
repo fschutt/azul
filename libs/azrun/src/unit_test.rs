@@ -38,6 +38,7 @@ fn the_unit_gives_the_runner_the_loopback_network_the_jit_and_the_folders_it_nee
         "MemoryMax=60%",
         "Environment=AZRUN_UNIT=3",
         "Delegate=memory pids",
+        "DelegateSubgroup=runner",
         "Restart=on-failure",
         "WatchdogSec=90",
         "NotifyAccess=main",

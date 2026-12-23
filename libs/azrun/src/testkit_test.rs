@@ -208,7 +208,7 @@ pub fn rig(limits: Limits) -> Rig {
 pub fn with_caps(rig: &mut Rig) -> PathBuf {
     let home = rig.scratch.path().join("caps");
     std::fs::create_dir(&home).unwrap();
-    Arc::get_mut(&mut rig.ctx).unwrap().caps = crate::cap::Caps::at(home.clone(), Some(4096));
+    Arc::get_mut(&mut rig.ctx).unwrap().caps = Arc::new(crate::cap::Caps::at(home.clone(), 4096));
     home
 }
 

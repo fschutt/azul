@@ -182,7 +182,7 @@ fn a_worker_that_a_cap_ended_says_so_and_the_first_process_goes_on() {
     let log = rig.site.logs.tail(50);
     assert!(log.iter().any(|line| line.contains("all processes of the app together took more memory than their cap of 4096 MiB")), "{log:?}");
     let view = instance.view();
-    assert_eq!((view["ends_by_a_cap"].as_u64(), &view["pid"], view["restarts"].as_u64()), (Some(1), &pid, Some(0)));
+    assert_eq!((view["ends_for_memory"].as_u64(), &view["pid"], view["restarts"].as_u64()), (Some(1), &pid, Some(0)));
     drop((first, second));
     stop(&instance);
 }
@@ -266,7 +266,7 @@ fn what_ends_at_once_is_not_put_off_and_a_start_that_failed_makes_the_next_one_w
     assert_eq!(workers.lock().list[0].leaves, Some((Why::RequestOverTime, When::AtOnce)));
     workers.gone(id, Why::RequestOverTime);
     assert!(workers.lock().not_before.is_none());
-    for (why, was_ready, waits) in [(Why::EndedItself, true, false), (Why::EndedItself, false, true), (Why::NeverHealthy, false, true), (Why::NotStarted, false, true), (Why::NothingToDo, true, false)] {
+    for (why, was_ready, waits) in [(Why::Ended(End::NotKnown), true, false), (Why::Ended(End::NotKnown), false, true), (Why::NeverHealthy, false, true), (Why::NotStarted, false, true), (Why::NothingToDo, true, false)] {
         assert_eq!(why.is_no_start(was_ready), waits, "{why} {was_ready}");
     }
 }

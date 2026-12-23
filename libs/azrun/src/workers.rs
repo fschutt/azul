@@ -62,13 +62,8 @@ pub enum Why {
     /// It refused the connection of a request.
     NoConnection,
     VersionStops,
-    /// The process ended without being told to.
-    EndedItself,
-    /// The system ended it: it took more than its cap, or all processes of the app together took more than theirs.
-    OwnCap { cap_mib: u64 },
-    AppCap { cap_mib: u64 },
-    /// The system ended it: the memory of the server ran out.
-    NoServerMemory,
+    /// The process ended without being told to: by itself, or the system ended it.
+    Ended(End),
     NeverHealthy,
     /// There was no process: the engine could not be started.
     NotStarted,
@@ -79,8 +74,8 @@ impl Why {
     fn is_no_start(self, was_ready: bool) -> bool {
         match self {
             // Where there is no memory for it, the next one is no better off.
-            Why::NeverHealthy | Why::NotStarted | Why::AppCap { .. } | Why::NoServerMemory => true,
-            Why::EndedItself | Why::OwnCap { .. } => !was_ready,
+            Why::NeverHealthy | Why::NotStarted | Why::Ended(End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory) => true,
+            Why::Ended(End::OwnCap { .. } | End::Status(_) | End::NotKnown | End::CauseNotRead(_)) => !was_ready,
             Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::ServerMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::NoConnection | Why::VersionStops => false,
         }
     }
@@ -98,10 +93,8 @@ impl fmt::Display for Why {
             Why::RequestOverTime => f.write_str("a request ran over its time"),
             Why::NoConnection => f.write_str("it takes no connection"),
             Why::VersionStops => f.write_str("the version stops"),
-            Why::EndedItself => f.write_str("the process ended on its own"),
-            Why::OwnCap { cap_mib } => fmt::Display::fmt(&End::OwnCap { cap_mib: *cap_mib }, f),
-            Why::AppCap { cap_mib } => fmt::Display::fmt(&End::AppCap { cap_mib: *cap_mib }, f),
-            Why::NoServerMemory => fmt::Display::fmt(&End::ServerMemory, f),
+            Why::Ended(how @ (End::OwnCap { .. } | End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory)) => fmt::Display::fmt(how, f),
+            Why::Ended(how @ (End::Status(_) | End::NotKnown | End::CauseNotRead(_))) => write!(f, "the process ended on its own ({how})"),
             Why::NeverHealthy => f.write_str("it did not get healthy"),
             Why::NotStarted => f.write_str("the engine cannot be started"),
         }
@@ -544,14 +537,9 @@ impl Instance {
 
     /// Why a worker ended that nobody told to.
     fn ended(&self, spawned: &Spawned, status: Option<ExitStatus>) -> Why {
-        let how = spawned.how(status);
-        self.count_end(&how);
-        match how {
-            End::OwnCap { cap_mib } => Why::OwnCap { cap_mib },
-            End::AppCap { cap_mib } => Why::AppCap { cap_mib },
-            End::ServerMemory => Why::NoServerMemory,
-            End::Status(_) | End::NotKnown => Why::EndedItself,
-        }
+        let how = spawned.place().how(status);
+        self.count_end(how);
+        Why::Ended(how)
     }
 
     /// The life of one worker, and why it ended.
@@ -566,8 +554,8 @@ impl Instance {
             }
         };
         // The program is compiled by now: the first process has answered.
-        let group = self.group_of_a_process(self.allowance.process_cap);
-        let mut spawned = match child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes, group) {
+        let place = self.place_of_a_process(self.allowance.process_cap);
+        let mut spawned = match child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes, place, &self.ctx.caps) {
             Ok(spawned) => spawned.noted_in(&self.run_dir),
             Err(error) => {
                 self.note(&format!("worker {id}: the engine cannot be started: {error}"));
@@ -582,13 +570,14 @@ impl Instance {
         let leaves = || self.workers.look(id, |worker| worker.leaves.map(|(why, when)| (why, if worker.works { when } else { When::AtOnce }))).flatten();
         let start_by = began + Duration::from_secs(plan.run.limits.start_seconds);
         let never = loop {
-            if let Some((why, _)) = leaves() {
-                break Some(why);
-            }
+            // Before the word to leave: who was told to, and is ended by the system, says so.
             match spawned.try_wait() {
                 Ok(None) => {}
                 Ok(status) => break Some(self.ended(&spawned, status)),
                 Err(_) => break Some(self.ended(&spawned, None)),
+            }
+            if let Some((why, _)) = leaves() {
+                break Some(why);
             }
             if crate::instance::probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
                 let warmed = warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds), &|| leaves().is_none());
@@ -613,17 +602,18 @@ impl Instance {
         let memory_kib = plan.run.limits.memory_mb * 1024;
         let (mut next_memory, mut over_since) = (Instant::now(), None::<Instant>);
         let why = loop {
-            if let Some((why, When::AtOnce)) = leaves() {
-                break why;
-            }
             match spawned.try_wait() {
                 Ok(None) => {}
                 Ok(status) => break self.ended(&spawned, status),
                 Err(_) => break self.ended(&spawned, None),
             }
+            if let Some((why, When::AtOnce)) = leaves() {
+                break why;
+            }
             let now = Instant::now();
             if now >= next_memory {
                 next_memory = now + Duration::from_secs(2);
+                spawned.place().is_there();
                 match spawned.rss_kib().filter(|rss| *rss > memory_kib) {
                     Some(rss) => {
                         let held = now.duration_since(*over_since.get_or_insert(now));

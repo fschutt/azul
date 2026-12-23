@@ -5,13 +5,21 @@ use leave_out::{leave_out, Needs};
 use std::{fs, path::Path, process::Command, time::Duration};
 
 use super::*;
-use crate::{child::spawn, engine::Line, limits::Limits, logs::Logs, sys, testkit::Scratch};
+use crate::{
+    cap::{Caps, Place},
+    child::spawn,
+    engine::Line,
+    limits::Limits,
+    logs::Logs,
+    sys,
+    testkit::Scratch,
+};
 
 /// Runs `script` as an app whose engine is the shell, behind `walls`; what it wrote on its standard output.
 fn run(dir: &Path, walls: Walls, script: &str) -> String {
     let logs = Logs::open(None, &Limits::default());
     let line = Line { argv: ["/bin/sh", "-c", script].map(str::to_string).to_vec(), env: vec![("PATH".to_string(), "/usr/bin:/bin".to_string())], cwd: Some(dir.join("run")), panic_tag: None, walls: Some(walls) };
-    let mut child = spawn(&line, &logs, &[], 4096, None).unwrap();
+    let mut child = spawn(&line, &logs, &[], 4096, Place::NoCaps, &Caps::default()).unwrap();
     let _ = child.wait_for(Duration::from_secs(20), Duration::from_secs(1));
     logs.tail(100).join("\n")
 }

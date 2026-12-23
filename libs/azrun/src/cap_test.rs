@@ -12,26 +12,29 @@ fn limits(memory_mb: u64, site_memory_mb: Option<u64>) -> RunLimits {
 fn a_cap_never_lies_below_the_gentle_limit_that_it_stands_behind() {
     for memory in [64, 512, 1024, 4096] {
         for site in [None, Some(512), Some(4096), Some(40_000)] {
-            for service in [None, Some(900), Some(8000), Some(60_000)] {
-                let of = Allowance::of(&limits(memory, site), service);
-                assert!(of.process < of.process_cap && of.process_cap <= of.start_cap, "{of:?}");
-                assert_eq!(of.site, site.into_iter().chain(service).min(), "{of:?}");
-                assert_eq!(of.app_cap.is_some(), of.site.is_some(), "{of:?}");
-                if let (Some(gentle), Some(cap)) = (of.site, of.app_cap) {
-                    assert!(cap >= gentle && cap >= of.start_cap, "{of:?}");
-                    assert!(service.is_none_or(|service| cap <= service.max(of.start_cap)), "one app never takes what all may take: {of:?}");
+            for service in [None, Some(900), Some(1105), Some(8000), Some(60_000)] {
+                for processors in [1, 4, 64] {
+                    let of = Allowance::of(&limits(memory, site), service, processors);
+                    assert!(of.process <= of.process_cap && of.process_cap <= of.start_cap, "{of:?}");
+                    assert_eq!((of.site, of.app_cap.is_some()), (site.into_iter().chain(service).min(), of.site.is_some()), "{of:?}");
+                    if let (Some(gentle), Some(cap)) = (of.site, of.app_cap) {
+                        assert!(cap >= gentle && cap >= of.start_cap, "{of:?}");
+                    }
+                    // A cap above what all apps may take would never act.
+                    assert!(service.is_none_or(|service| of.app_cap.into_iter().chain([of.start_cap]).all(|cap| cap <= service.max(memory))), "{of:?}");
                 }
             }
         }
     }
-    assert_eq!(Allowance::of(&limits(1024, Some(4096)), Some(17_694)), Allowance { process: 1024, process_cap: 1536, start_cap: 1536, site: Some(4096), app_cap: Some(6144) });
+    assert_eq!(Allowance::of(&limits(1024, Some(4096)), Some(17_694), 4), Allowance { process: 1024, process_cap: 1536, start_cap: 1536, site: Some(4096), app_cap: Some(6144) });
+    assert_eq!(Allowance::of(&limits(512, None), Some(17_694), 16).start_cap, 3072, "a thread for each processor compiles");
 }
 
 #[test]
 fn every_standing_has_a_word_of_its_own_and_says_whether_the_cap_is_in_force() {
     for standing in Standing::ALL {
         assert_eq!(Standing::of_word(standing.word()), Some(standing));
-        assert_eq!(standing.sentence().to_lowercase().starts_with("not in force"), standing != Standing::InForce);
+        assert_eq!(standing.sentence().to_lowercase().starts_with("not in force"), !matches!(standing, Standing::InForce | Standing::LittleRoom));
     }
     assert_eq!(Standing::of_word("in force"), None);
 }
@@ -41,7 +44,9 @@ fn a_runner_that_no_service_or_an_older_one_started_has_no_caps() {
     let of = |set: &[(&str, &str)]| {
         let set: Vec<(String, String)> = set.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
         let (caps, refused) = Caps::take(&|name| set.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone()));
-        assert!(refused.is_none() && caps.app(&caps.allowance(&limits(64, None))).unwrap().is_none());
+        let mut app = None;
+        let place = caps.process(&mut app, &caps.allowance(&limits(64, None)), 96, &|why| panic!("{why}"));
+        assert!(refused.is_none() && app.is_none() && matches!(place, Place::NoCaps));
         caps.standing()
     };
     assert_eq!([of(&[]), of(&[("INVOCATION_ID", "ab")]), of(&[("INVOCATION_ID", "ab"), ("AZRUN_UNIT", "2")])], [Standing::ByHand, Standing::OlderUnit, Standing::OlderUnit]);
@@ -55,50 +60,128 @@ fn the_group_of_the_service_is_made_ready_and_what_an_earlier_run_left_is_gone()
     fs::write(home.join("cgroup.controllers"), "cpu pids\n").unwrap();
     assert_eq!(prepare(home).unwrap_err().0, Standing::NoController);
     fs::write(home.join("cgroup.controllers"), "cpu memory pids\n").unwrap();
-    for left in ["app-3/p-1", "app-3/p-2", "job-4", "other"] {
+    for left in ["app-3/p-1", "app-3/p-2", "job-4", "functions-5", "other"] {
         fs::create_dir_all(home.join(left)).unwrap();
     }
     prepare(home).unwrap();
-    assert!(!home.join("app-3").exists() && !home.join("job-4").exists() && home.join("other").exists());
+    assert!(!home.join("app-3").exists() && !home.join("job-4").exists() && !home.join("functions-5").exists() && home.join("other").exists());
     assert_eq!((fs::read_to_string(home.join("runner/cgroup.procs")).unwrap(), fs::read_to_string(home.join("cgroup.subtree_control")).unwrap()), ("0".to_string(), "+memory".to_string()));
 }
 
 #[cfg(unix)]
 #[test]
-fn the_reason_of_an_end_is_the_cap_that_was_reached() {
+fn the_reason_of_an_end_is_the_limit_that_was_met() {
     use std::os::unix::process::ExitStatusExt;
     let scratch = Scratch::new("cap");
-    let caps = Caps::at(scratch.path().to_path_buf(), Some(4096));
-    let app = caps.app(&caps.allowance(&limits(1024, None))).unwrap().unwrap();
-    let write = |file: &str, text: &str| fs::write(scratch.path().join("app-0").join(file), text).unwrap();
-    assert_eq!(fs::read_to_string(scratch.path().join("app-0/memory.max")).unwrap(), (4096_u64 << 20).to_string());
-    write("memory.events.local", "low 0\noom 2\noom_kill 0\n");
-    let process = app.process(1536).unwrap();
-    assert_eq!([("memory.max", (1536_u64 << 20).to_string()), ("memory.oom.group", "1".to_string())].map(|(file, text)| fs::read_to_string(process.dir.join(file)).unwrap() == text), [true, true]);
+    let write = |file: &str, text: &str| fs::write(scratch.path().join(file), text).unwrap();
+    let read = |file: &str| fs::read_to_string(scratch.path().join(file)).unwrap();
+    let caps = Caps::at(scratch.path().to_path_buf(), 4096);
+    let allowance = caps.allowance(&limits(1024, None));
+    let mut app = Some(caps.app(scratch.path(), &allowance).unwrap());
+    write("memory.events.local", "oom 7\n");
+    write("app-0/memory.events.local", "low 0\noom 2\noom_kill 0\n");
+    let process = caps.process(&mut app, &allowance, 1536, &|why| panic!("{why}"));
+    assert_eq!([read("app-0/memory.max"), read("app-0/p-0/memory.max"), read("app-0/p-0/memory.oom.group")], [(4096_u64 << 20).to_string(), (1536_u64 << 20).to_string(), "1".to_string()]);
     let killed = Some(ExitStatus::from_raw(9));
-    assert_eq!(process.how(killed), End::Status(ExitStatus::from_raw(9)), "a signal of somebody else");
-    write("p-0/memory.events", "low 0\nmax 9\noom 0\noom_kill 0\noom_group_kill 0\n");
-    assert_eq!((process.how(killed), process.how(None)), (End::Status(ExitStatus::from_raw(9)), End::NotKnown));
-    write("p-0/memory.events", "oom 0\noom_kill 1\noom_group_kill 1\n");
-    assert_eq!(process.how(killed), End::ServerMemory, "the app had reached its cap before this process began, and not since");
-    write("memory.events.local", "oom 3\noom_kill 0\n");
+    let signal = End::Status(ExitStatus::from_raw(9));
+    assert_eq!(process.how(killed), End::CauseNotRead(killed), "nothing can be read");
+    write("app-0/p-0/memory.events", "low 0\nmax 9\noom 0\noom_kill 0\noom_group_kill 0\n");
+    assert_eq!((process.how(killed), process.how(None)), (signal, End::NotKnown), "a signal of somebody else");
+    write("app-0/p-0/memory.events", "oom 0\noom_kill 1\noom_group_kill 1\n");
+    assert_eq!(process.how(killed), End::ServerMemory, "both limits above it were met before this process began, and not since");
+    write("memory.events.local", "oom 8\n");
+    assert_eq!(process.how(killed), End::AllAppsCap { cap_mib: 4096 });
+    write("app-0/memory.events.local", "oom 3\noom_kill 0\n");
     assert_eq!(process.how(killed), End::AppCap { cap_mib: 4096 });
-    write("p-0/memory.events", "oom 1\noom_kill 1\n");
+    write("app-0/p-0/memory.events", "oom 1\noom_kill 1\n");
     assert_eq!(process.how(killed), End::OwnCap { cap_mib: 1536 });
-    let job = caps.job(&caps.allowance(&limits(64, None))).unwrap().unwrap();
-    fs::write(job.dir.join("memory.events"), "oom 1\noom_kill 2\n").unwrap();
-    assert_eq!(job.how(killed), End::OwnCap { cap_mib: START_MIB });
+    // A limit that was met while the process stayed is not what ends it later.
+    write("app-0/p-0/memory.events", "oom 0\noom_kill 0\n");
+    process.is_there();
+    write("app-0/p-0/memory.events", "oom 0\noom_kill 1\n");
+    process.is_there();
+    assert_eq!(process.how(killed), End::ServerMemory);
+    write("app-0/memory.events.local", "oom 4\n");
+    process.is_there();
+    assert_eq!(process.how(killed), End::AppCap { cap_mib: 4096 }, "the system has ended it already: nothing is noted any more");
+    let job = caps.job(&caps.allowance(&limits(64, None)), &|why| panic!("{why}"));
+    let of_the_job = fs::read_dir(scratch.path()).unwrap().flatten().find(|entry| entry.file_name().to_str().unwrap().starts_with(JOB)).unwrap().path();
+    fs::write(of_the_job.join("memory.events"), "oom 1\noom_kill 2\n").unwrap();
+    assert_eq!(job.how(killed), End::OwnCap { cap_mib: 1536 });
+}
+
+#[test]
+fn a_process_that_the_system_refuses_a_group_runs_and_the_state_says_so_until_it_ends() {
+    let scratch = Scratch::new("cap");
+    let caps = Caps::at(scratch.path().join("nowhere"), 4096);
+    let allowance = caps.allowance(&limits(64, None));
+    let refused = Mutex::new(Vec::new());
+    let mut app = None;
+    let place = caps.process(&mut app, &allowance, 96, &|why| refused.lock().unwrap().push(why.to_string()));
+    assert!(matches!(place, Place::Without(_)) && refused.lock().unwrap()[0].starts_with("the next process runs without its memory cap: "));
+    assert_eq!((caps.standing(), place.cap_mib()), (Standing::SomeWithout, None));
+    drop(place);
+    assert_eq!(caps.standing(), Standing::InForce);
+    // The next start tries again.
+    fs::create_dir(scratch.path().join("nowhere")).unwrap();
+    assert_eq!(caps.process(&mut app, &allowance, 96, &|why| panic!("{why}")).cap_mib(), Some(96));
+}
+
+#[test]
+fn the_state_says_when_the_limit_of_all_apps_would_be_met_before_the_cap_of_one() {
+    let scratch = Scratch::new("cap");
+    let caps = Caps::at(scratch.path().to_path_buf(), 2048);
+    // What an earlier run left, and could not be removed.
+    fs::create_dir(scratch.path().join("app-0")).unwrap();
+    let app = caps.app(scratch.path(), &caps.allowance(&limits(1024, None))).unwrap();
+    assert!(app.dir.ends_with("app-1"), "a number that is taken is passed over");
+    let holds = |dir: &str, mib: u64| fs::write(scratch.path().join(dir).join("memory.stat"), format!("anon {}\n", mib << 20)).unwrap();
+    holds("app-1", 900);
+    holds("", 900 + 512);
+    assert_eq!(caps.standing(), Standing::InForce);
+    holds("", 900 + 513);
+    assert_eq!(caps.standing(), Standing::LittleRoom);
+    drop(app);
+    assert_eq!(caps.standing(), Standing::InForce, "no app is there");
+    let functions = caps.functions(&|why| panic!("{why}"));
+    assert_eq!(functions.cap_mib(), Some(1536), "the compiler needs more than half of this small service");
+    holds("functions-2", 100);
+    assert_eq!(caps.standing(), Standing::LittleRoom, "the sandboxes, too, could meet the limit of all apps first");
+    drop(functions);
+    assert_eq!(caps.standing(), Standing::InForce);
+}
+
+#[test]
+fn the_cap_of_the_server_functions_ends_one_sandbox_and_each_end_is_told_once() {
+    let scratch = Scratch::new("cap");
+    let caps = Caps::at(scratch.path().to_path_buf(), 8192);
+    let place = caps.functions(&|why| panic!("{why}"));
+    let write = |file: &str, text: &str| fs::write(scratch.path().join(file), text).unwrap();
+    assert_eq!((place.cap_mib(), fs::read_to_string(scratch.path().join("functions-0/memory.oom.group")).unwrap().as_str()), (Some(4096), "0"));
+    write("memory.events.local", "oom 1\n");
+    write("functions-0/memory.events", "oom 0\noom_kill 0\n");
+    place.is_there();
+    assert_eq!(place.one_ended_for_memory(), None);
+    write("functions-0/memory.events", "oom 1\noom_kill 1\n");
+    assert_eq!((place.one_ended_for_memory(), place.one_ended_for_memory()), (Some(End::FunctionsCap { cap_mib: 4096 }), None));
+    // The host itself ends later, for another reason.
+    assert_eq!(place.how(None), End::NotKnown);
+    write("memory.events.local", "oom 2\n");
+    write("functions-0/memory.events", "oom 1\noom_kill 2\n");
+    assert_eq!((place.one_ended_for_memory(), place.one_ended_for_memory()), (Some(End::AllAppsCap { cap_mib: 8192 }), None));
+    write("functions-0/memory.events", "oom 1\noom_kill 3\n");
+    assert_eq!(place.one_ended_for_memory(), Some(End::ServerMemory), "the limit of all apps was not met again");
 }
 
 #[test]
 fn the_cap_of_the_start_goes_down_when_the_process_holds_less_than_the_usual_one() {
     let scratch = Scratch::new("cap");
-    let group = group_of_a_process(scratch.path().join("p"), 1536).unwrap();
+    let group = Place::Capped(group_of_a_process(scratch.path().join("p"), 1536, 512, Ends::Together, Vec::new()).unwrap());
     fs::write(scratch.path().join("p/memory.stat"), format!("anon {}\nfile 5000000000\n", 800_u64 << 20)).unwrap();
-    assert_eq!((group.narrow(768).unwrap(), group.cap_mib()), (Narrowed::HoldsMore, 1536));
-    assert_eq!((group.narrow(1024).unwrap(), group.cap_mib()), (Narrowed::Done, 1024));
+    assert_eq!((group.narrow(768).unwrap(), group.cap_mib()), (Narrowed::HoldsMore, Some(1536)));
+    assert_eq!((group.narrow(1024).unwrap(), group.cap_mib()), (Narrowed::Done, Some(1024)));
     assert_eq!(fs::read_to_string(scratch.path().join("p/memory.max")).unwrap(), (1024_u64 << 20).to_string());
-    assert_eq!((group.narrow(2048).unwrap(), group.cap_mib()), (Narrowed::Done, 1024), "never up");
+    assert_eq!((group.narrow(2048).unwrap(), group.cap_mib()), (Narrowed::Done, Some(1024)), "never up");
 }
 
 #[cfg(unix)]
@@ -119,13 +202,14 @@ fn an_app_that_its_cap_ended_says_so_in_the_log_and_in_the_state_and_starts_anew
     soon("the group", &|| fs::write(home.join("app-0/p-0/memory.stat"), "anon 1048576\n").is_ok());
     instance.wait_ready(Duration::from_secs(30)).unwrap();
     soon("the usual cap", &|| instance.view()["cap_mib"] == 96);
-    assert_eq!((instance.view()["app_cap_mib"].as_u64(), instance.view()["ends_by_a_cap"].as_u64()), (Some(4096), Some(0)));
+    assert_eq!(fs::read_to_string(home.join("app-0/p-0/cgroup.procs")).unwrap(), "0", "the process went into its group before its program began");
+    assert_eq!((instance.view()["app_cap_mib"].as_u64(), instance.view()["ends_for_memory"].as_u64()), (Some(4096), Some(0)));
     fs::write(home.join("app-0/p-0/memory.events"), "oom 1\noom_kill 1\n").unwrap();
     sys::signal_group(u32::try_from(instance.view()["pid"].as_u64().unwrap()).unwrap(), true);
     soon("the next process", &|| instance.view()["restarts"] == 1 && instance.state() == State::Ready);
     let view = instance.view();
     let said = "it took more memory than its cap of 96 MiB, and the system ended it";
-    assert_eq!((view["ends_by_a_cap"].as_u64(), view["last_end"].as_str()), (Some(1), Some(said)), "{view}");
+    assert_eq!((view["ends_for_memory"].as_u64(), view["last_end"].as_str()), (Some(1), Some(said)), "{view}");
     assert!(rig.site.logs.tail(50).iter().any(|line| line.contains(said)), "{:?}", rig.site.logs.tail(50));
     instance.stop();
     assert!(instance.wait_ended(Duration::from_secs(20)));

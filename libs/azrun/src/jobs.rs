@@ -75,11 +75,9 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
     let secrets = instance.plan.secret_values();
     // A job before a switch works for a version that has answered nobody yet.
     let databases = (job.when != When::BeforeSwitch).then(|| mounts::databases(instance.mounts()));
-    let group = instance.ctx.caps.job(&instance.allowance).unwrap_or_else(|error| {
-        logs.line("job", &format!("{name}: runs without its memory cap: {error}"));
-        None
-    });
-    let mut spawned = match child::spawn(&line, logs, &secrets, 8192, group) {
+    let caps = &instance.ctx.caps;
+    let place = caps.job(&instance.allowance, &|refused| logs.line("job", &format!("{name}: {refused}")));
+    let mut spawned = match child::spawn(&line, logs, &secrets, 8192, place, caps) {
         Ok(spawned) => spawned.noted_in(instance.run_dir()),
         Err(error) => {
             logs.line("job", &format!("{name}: the engine cannot be started: {error}"));
@@ -93,8 +91,8 @@ pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancel
                 // the whole error output is read before the job is judged: the line of a host panic may come last
                 spawned.settle();
                 let panic = spawned.host_panic().map(|reason| redact(&reason, &secrets));
-                let how = spawned.how(Some(status));
-                instance.count_end(&how);
+                let how = spawned.place().how(Some(status));
+                instance.count_end(how);
                 break finished(name.clone(), status.code(), how.to_string(), panic);
             }
             Ok(None) => {}

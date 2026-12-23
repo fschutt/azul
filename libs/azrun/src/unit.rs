@@ -194,8 +194,10 @@ LimitCORE=0
 # All apps together. The proxy and the system keep the rest.
 {memory}
 # The runner makes a control group for each app below the one of the service, and
-# one for each process of it, with a hard cap on its memory.
+# one for each process of it, with a hard cap on its memory. It starts in a group
+# of its own (a systemd before 254 leaves that line out, and the runner goes there).
 Delegate=memory pids
+DelegateSubgroup=runner
 # One program that takes too much ends alone, and not the runner with every app.
 OOMPolicy=continue
 # When the memory of the whole server runs out, an app ends first (the runner marks

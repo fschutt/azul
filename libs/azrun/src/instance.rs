@@ -26,7 +26,7 @@ use std::{
 use serde_json::json;
 
 use crate::{
-    cap::{Allowance, AppGroup, Caps, End, Group, Narrowed},
+    cap::{Allowance, AppGroup, Caps, End, Narrowed, Place},
     child::{self, Spawned},
     dbdoor::DbDoor,
     engine::{self, Engine, Line},
@@ -51,7 +51,7 @@ pub struct Context {
     /// The workers of every app of the runner, which share its memory.
     pub crews: Crews,
     /// The hard caps on the memory of the apps.
-    pub caps: Caps,
+    pub caps: Arc<Caps>,
 }
 
 /// What every version of one site shares: its log, its gate and the memory of the site.
@@ -154,8 +154,8 @@ struct Live {
     restarts: u64,
     /// The memory cap of the process in MiB; `None` for one without.
     cap_mib: Option<u64>,
-    /// How often a memory cap ended a process of this version, or a job of it.
-    ends_by_a_cap: u64,
+    /// How often the system ended a process of this version, or a job of it, because of the memory.
+    ends_for_memory: u64,
     /// The process that is there has answered its health path.
     healthy: bool,
     /// [`Instance::start_anew`] is on: the process is about to be another one, and its caller holds the gate until that one is ready.
@@ -174,9 +174,10 @@ pub struct Instance {
     pub(crate) ctx: Arc<Context>,
     pub(crate) site: Arc<SiteShared>,
     pub(crate) mounts: Vec<MountPath>,
-    /// What the version may hold, and the control group with its cap; `None` where the caps are not in force.
+    /// What the version may hold.
     pub(crate) allowance: Allowance,
-    group: Option<AppGroup>,
+    /// The control group of its processes, from the first one on; `None` where the caps are not in force, or while the system refuses it.
+    group: Mutex<Option<AppGroup>>,
     pub(crate) run_dir: PathBuf,
     pub(crate) secrets_dir: PathBuf,
     /// Whether more processes of this version may work beside the first one, and the ones that do.
@@ -287,19 +288,15 @@ impl Instance {
         // The visitors of a version with workers wait for its own processes.
         let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };
         let allowance = ctx.caps.allowance(&plan.run.limits);
-        let group = ctx.caps.app(&allowance).unwrap_or_else(|error| {
-            site.logs.line("runner", &format!("v{}: runs without a memory cap: {error}", plan.version));
-            None
-        });
         let now = Instant::now();
-        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_by_a_cap: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_for_memory: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
         let instance = Arc::new(Instance {
             plan,
             ctx: Arc::clone(ctx),
             site,
             mounts,
             allowance,
-            group,
+            group: Mutex::new(None),
             run_dir,
             secrets_dir,
             many,
@@ -602,15 +599,19 @@ impl Instance {
         });
     }
 
-    /// The control group for one more process of this version; `None` where the caps are not in force.
-    pub(crate) fn group_of_a_process(&self, cap_mib: u64) -> Option<Group> {
-        self.group.as_ref()?.process(cap_mib).map_err(|error| self.note(&format!("the next process runs without its memory cap: {error}"))).ok()
+    /// The place for one more process of this version, with its memory cap.
+    pub(crate) fn place_of_a_process(&self, cap_mib: u64) -> Place {
+        self.ctx.caps.process(&mut self.app_group(), &self.allowance, cap_mib, &|refused| self.note(refused))
     }
 
-    /// Counts the end of a process or a job, when a cap was the reason.
-    pub(crate) fn count_end(&self, how: &End) {
-        if how.is_by_a_cap() {
-            self.lock().ends_by_a_cap += 1;
+    fn app_group(&self) -> std::sync::MutexGuard<'_, Option<AppGroup>> {
+        self.group.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Counts the end of a process or a job, when the memory was the reason.
+    pub(crate) fn count_end(&self, how: End) {
+        if how.is_for_memory() {
+            self.lock().ends_for_memory += 1;
         }
     }
 
@@ -651,8 +652,8 @@ impl Instance {
             "rss_kib": rss,
             "held_mib": held,
             "cap_mib": live.cap_mib,
-            "app_cap_mib": self.group.as_ref().and(self.allowance.app_cap),
-            "ends_by_a_cap": live.ends_by_a_cap,
+            "app_cap_mib": self.app_group().as_ref().and(self.allowance.app_cap),
+            "ends_for_memory": live.ends_for_memory,
             "site_memory_mb": self.plan.run.limits.site_memory_mb,
             "in_flight": self.in_flight(),
             "own_folders": self.on_own_folders(),
@@ -736,15 +737,15 @@ impl Instance {
             self.room_for_the_first();
             self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
             let started = Instant::now();
-            let group = self.group_of_a_process(self.allowance.start_cap);
-            let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, group) {
+            let place = self.place_of_a_process(self.allowance.start_cap);
+            let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, place, &self.ctx.caps) {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
                     {
                         let mut live = self.lock();
                         live.port = Some(port);
                         live.pid = Some(spawned.pid());
-                        live.cap_mib = spawned.cap_mib();
+                        live.cap_mib = spawned.place().cap_mib();
                         live.healthy = false;
                         live.health_misses = 0;
                     }
@@ -762,11 +763,11 @@ impl Instance {
                             return;
                         }
                         Outcome::Exited(text) => {
-                            let how = spawned.how(status);
-                            self.count_end(&how);
+                            let how = spawned.place().how(status);
+                            self.count_end(how);
                             match how {
-                                End::OwnCap { .. } | End::AppCap { .. } | End::ServerMemory => how.to_string(),
-                                End::Status(_) | End::NotKnown => format!("{text} ({how})"),
+                                End::OwnCap { .. } | End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory => how.to_string(),
+                                End::Status(_) | End::NotKnown | End::CauseNotRead(_) => format!("{text} ({how})"),
                             }
                         }
                         Outcome::Restart(text) => text,
@@ -839,6 +840,8 @@ impl Instance {
         live.state = state;
         live.since = Instant::now();
         drop(live);
+        // Its group goes with its last process.
+        *self.app_group() = None;
         self.changed.notify_all();
     }
 
@@ -863,7 +866,7 @@ impl Instance {
         let mut next_memory = Instant::now() + Duration::from_secs(2);
         let memory_kib = plan.run.limits.memory_mb * 1024;
         let mut first_kib = None;
-        let mut wide = spawned.cap_mib().is_some_and(|cap| cap > self.allowance.process_cap);
+        let mut wide = spawned.place().cap_mib().is_some_and(|cap| cap > self.allowance.process_cap);
         loop {
             if self.lock().stopping {
                 return Outcome::Stop;
@@ -934,11 +937,12 @@ impl Instance {
             }
             if now >= next_memory {
                 next_memory = now + Duration::from_secs(2);
+                spawned.place().is_there();
                 if ready && wide {
                     // The process has started: from now on the usual cap counts. While it holds more than that, from its start, the gentle limit has the word.
-                    wide = match spawned.narrow(self.allowance.process_cap) {
+                    wide = match spawned.place().narrow(self.allowance.process_cap) {
                         Ok(Narrowed::Done) => {
-                            self.lock().cap_mib = spawned.cap_mib();
+                            self.lock().cap_mib = spawned.place().cap_mib();
                             false
                         }
                         Ok(Narrowed::HoldsMore) => true,

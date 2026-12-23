@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    cap::{End, Group, Narrowed},
+    cap::{Caps, Group, Place},
     engine::Line,
     host_panic::Watch,
     leftover::Note,
@@ -27,8 +27,8 @@ pub struct Spawned {
     watch: Option<Watch>,
     /// The process as it is written down for the next runner.
     note: Option<Note>,
-    /// The control group with its memory cap; `None` for a process without one.
-    group: Option<Group>,
+    /// The control group with its memory cap, or why there is none.
+    place: Place,
 }
 
 /// Reads a stream into the log, line by line. With `watch`, each line is looked at from its first character for the host panic of
@@ -56,13 +56,13 @@ fn pump(stream: impl Read, logs: &Arc<Logs>, kind: &'static str, secrets: &[Stri
 }
 
 /// Starts the process of `line`. Its standard output and error go to `logs` as the kinds `app` and `app-err`. When the line is the
-/// engine's (it has a panic tag), its error output is also looked at for the host panic of the engine ([`Spawned::host_panic`]). It begins in `group`;
-/// when the system refuses that, it runs without its memory cap, and the log says so.
+/// engine's (it has a panic tag), its error output is also looked at for the host panic of the engine ([`Spawned::host_panic`]). It begins in `place`;
+/// when the system refuses that, it runs without its memory cap, and the log and the state of the runner say so.
 ///
 /// # Errors
 ///
 /// The error of the system when the program cannot be started, or when its walls cannot be set by a kernel that has them.
-pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, group: Option<Group>) -> io::Result<Spawned> {
+pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usize, place: Place, caps: &Caps) -> io::Result<Spawned> {
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
     let start = |group: Option<&Group>| -> io::Result<Child> {
         let mut command = Command::new(program);
@@ -79,18 +79,7 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
         sys::own_group(&mut command, rules);
         command.spawn()
     };
-    let (mut child, group) = match group {
-        None => (start(None)?, None),
-        Some(group) => match start(Some(&group)) {
-            Ok(child) => (child, Some(group)),
-            // The system does not say whether it refused the group or the program. A program that cannot start fails a second time.
-            Err(refused) => {
-                let child = start(None)?;
-                logs.line("runner", &format!("process {} runs without its memory cap: {refused}", child.id()));
-                (child, None)
-            }
-        },
-    };
+    let (mut child, place) = place.start(caps, start, &|refused| logs.line("runner", refused))?;
     if let Err(error) = crate::room::ends_first(child.id(), crate::room::Mark::OfAnApp) {
         logs.line("runner", &format!("process {} is not marked as the first that ends when the memory of the server runs out: {error}", child.id()));
     }
@@ -104,7 +93,7 @@ pub fn spawn(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes: usiz
         let (logs, secrets, watch) = (Arc::clone(logs), secrets.to_vec(), watch.clone());
         readers.push(std::thread::spawn(move || pump(err, &logs, "app-err", &secrets, line_bytes, watch.as_ref())));
     }
-    Ok(Spawned { child, readers, watch, note: None, group })
+    Ok(Spawned { child, readers, watch, note: None, place })
 }
 
 impl Spawned {
@@ -120,24 +109,10 @@ impl Spawned {
         self.child.id()
     }
 
-    /// How the process ended, for one that has ended with `status`.
-    pub fn how(&self, status: Option<ExitStatus>) -> End {
-        self.group.as_ref().map_or_else(|| status.map_or(End::NotKnown, End::Status), |group| group.how(status))
-    }
-
-    /// Its memory cap in MiB, while it has one.
+    /// The control group of the process: its memory cap, and how it ended.
     #[must_use]
-    pub fn cap_mib(&self) -> Option<u64> {
-        self.group.as_ref().map(Group::cap_mib)
-    }
-
-    /// Puts its memory cap lower ([`Group::narrow`]); nothing is to do for a process without one.
-    ///
-    /// # Errors
-    ///
-    /// What the system says.
-    pub fn narrow(&self, cap_mib: u64) -> io::Result<Narrowed> {
-        self.group.as_ref().map_or(Ok(Narrowed::Done), |group| group.narrow(cap_mib))
+    pub fn place(&self) -> &Place {
+        &self.place
     }
 
     /// The exit status when the process has ended.

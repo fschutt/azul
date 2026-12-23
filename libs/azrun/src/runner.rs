@@ -201,7 +201,7 @@ impl Runner {
             Engine::Direct => Arc::new(Direct::new()),
             Engine::Wasmer { tools, cache, .. } => {
                 let program = std::env::current_exe().map_err(|error| ApiError::new(500, format!("azrun does not find itself: {error}")))?;
-                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone()).map_err(|why| ApiError::new(500, why))?)
+                Arc::new(Sandboxes::new(&self.ctx.home, program, tools.clone(), cache.clone(), Arc::clone(&self.ctx.caps)).map_err(|why| ApiError::new(500, why))?)
             }
         };
         let made = Pools::start(
