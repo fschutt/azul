@@ -61,7 +61,7 @@ pub(crate) fn home_with(dir: &TempDir, names: &[&str], keys: &Scripted) -> Home 
     let home = Home::new(dir.path().join("owner"));
     fs::create_dir_all(home.dir()).unwrap();
     for name in names {
-        let record = ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy 0.2.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::User };
+        let record = ProxyRecord { name: (*name).to_string(), login: format!("{name}@example.org"), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)), version: "azproxy 0.2.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: Mode::User };
         home.save_record(&record).unwrap();
     }
     fs::create_dir_all(home.networks_dir()).unwrap();

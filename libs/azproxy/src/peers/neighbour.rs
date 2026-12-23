@@ -8,11 +8,11 @@
 //! it was first for, and no others.
 
 use std::{
-    io,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use azlin_mesh::peer::Failed;
 use azlin_sdt::text::{hex, unhex};
 
 use super::{
@@ -38,7 +38,7 @@ const WAY: Duration = patient(250);
 const REST: Duration = Duration::from_secs(5);
 
 /// How a question ended by its first record.
-fn read(answer: io::Result<(String, Vec<u8>)>) -> Asked {
+fn read(answer: Result<(String, Vec<u8>), Failed>) -> Asked {
     let Ok((word, body)) = answer else { return Asked::NoAnswer };
     match word.as_str() {
         "has" => Asked::Said(Said::HasIt(body)),
@@ -121,7 +121,7 @@ impl Hub {
             How::Has => HAS_WAIT,
             How::Make => MAKE_WAIT,
         };
-        let asked = read(peer.ask(self.key(), &question(host, wanted), wanted.most, wait));
+        let asked = read(peer.ask(self.me(), &question(host, wanted), wanted.most, wait));
         if asked == Asked::NoAnswer {
             lock(&self.gave_no_page).insert(peer.id.clone(), Instant::now());
             peer.look_soon();

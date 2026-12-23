@@ -18,6 +18,21 @@ pub const HOST: &str = "site.example.org";
 /// The version of the program that the files of the tests are made for.
 pub const PROGRAM: &str = env!("CARGO_PKG_VERSION");
 
+/// The id of a server on the links between servers, made of one byte.
+pub fn link(byte: u8) -> azlin_mesh::Id {
+    link_beside(&azlin_sdt::text::hex(&[byte; 16]))
+}
+
+/// The id on the links of the server whose bridge key has the fingerprint `id`, for a test that opens no link.
+pub fn link_beside(id: &str) -> azlin_mesh::Id {
+    azlin_mesh::Id::parse(&id.repeat(3)).unwrap()
+}
+
+/// The id on the links of the server with this state folder.
+pub fn link_of(store: &crate::store::Store) -> azlin_mesh::Id {
+    azlin_mesh::Id::of(&store.link_key().unwrap().verify_keys())
+}
+
 pub struct Keyset {
     pub owner: OwnerKeys,
     pub bridge: BridgeKey,

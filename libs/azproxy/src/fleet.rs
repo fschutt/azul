@@ -370,10 +370,10 @@ BIN={binary}
 CONF={config}
 if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
 # keygen makes a key where there is none, and nothing is made here
-if ! $SUDO test -f "$ROOT/bridge.key"; then echo 'AZ-ERROR=no-key' >&2; exit 45; fi
+if ! $SUDO test -f "$ROOT/bridge.key" || ! $SUDO test -f "$ROOT/link.key"; then echo 'AZ-ERROR=no-key' >&2; exit 45; fi
 echo "VERSION=$("$BIN" version | head -n 1)"
 for K in bind port https-bind redirect-port; do echo "$K=$($SUDO sed -n "s/^$K //p" "$CONF" | head -n 1)"; done
-$AS "$BIN" keygen --root "$ROOT" | grep '^BRIDGE_PUBLIC='
+$AS "$BIN" keygen --root "$ROOT" | grep -E '^(BRIDGE_PUBLIC|LINK_ID)='
 $SUDO cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
 echo
 for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
@@ -422,6 +422,7 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
     let remote = address.remote(ssh, home)?;
     let output = remote.run_ok(&adopt_script(instance), SCRIPT_SECONDS, "reading the proxy")?;
     let bridge_public = pick_key(&output, "BRIDGE_PUBLIC").and_then(|text| azlin_sdt::keys::public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the public key of the proxy"))?;
+    let link = pick_key(&output, "LINK_ID").and_then(|text| azlin_mesh::Id::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the id of its key for the other servers"))?;
     let mine = home.control_keys(false).ok().map(|held| held.keys.verify_keys());
     let networks = lists_in(&output, mine.as_ref(), now);
     let id = crate::records::fingerprint(&bridge_public);
@@ -449,6 +450,7 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
         bind: pick(&output, "bind").filter(|text| azlin_sdt::proxy::valid_bind(text)).unwrap_or_else(|| crate::config::DEFAULT_BIND.to_string()),
         port: number("port").unwrap_or(crate::config::DEFAULT_PORT),
         bridge_public,
+        link: Some(link),
         version: pick(&output, "VERSION").unwrap_or_default(),
         object: known.as_ref().and_then(|known| known.object.clone()),
         drive: known.as_ref().and_then(|known| known.drive.clone()),

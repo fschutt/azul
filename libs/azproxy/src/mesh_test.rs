@@ -11,7 +11,7 @@ fn home_with(names: &[&str]) -> (TempDir, Home) {
     let dir = TempDir::new("azproxy-mesh");
     let home = Home::new(dir.path().join("home"));
     for name in names {
-        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+        home.save_record(&ProxyRecord { name: (*name).to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], link: Some(crate::fixtures::link(7)), version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     }
     (dir, home)
 }
@@ -281,7 +281,7 @@ fn a_name_points_at_the_servers_when_it_has_an_address_of_one_of_them() {
 #[test]
 fn a_login_that_is_an_address_is_not_looked_up() {
     let (_dir, home) = home_with(&[]);
-    home.save_record(&ProxyRecord { name: "direct".to_string(), login: "root@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+    home.save_record(&ProxyRecord { name: "direct".to_string(), login: "root@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![7; 32], link: Some(crate::fixtures::link(7)), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let found = pointing_of(&home, "pages.example.org", &["direct"]);
     assert!(found.points());
     assert_eq!(found.servers, [("direct".to_string(), vec!["192.0.2.10".parse::<IpAddr>().unwrap()])]);

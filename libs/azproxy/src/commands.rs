@@ -31,7 +31,8 @@ fn say(out: &mut dyn Write, line: &str) -> Result<(), Failure> {
     writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error))
 }
 
-/// Makes the proxy's key when there is none, and prints its public half.
+/// Makes the two keys of the proxy that are not there yet, and prints their public halves: the one that names it, and the id of the one for its links to the
+/// other servers.
 ///
 /// # Errors
 ///
@@ -40,16 +41,18 @@ fn say(out: &mut dyn Write, line: &str) -> Result<(), Failure> {
 pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
     let store = Store::new(root);
     perm::make_private_dir(root)?;
-    let (key, state) = if store.bridge_key_file().is_file() {
-        (store.bridge_key()?, "unchanged")
+    let is_new = !store.bridge_key_file().is_file() || !store.link_key_file().is_file();
+    let key = if store.bridge_key_file().is_file() {
+        store.bridge_key()?
     } else {
         let key = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
         perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, false)?;
-        (key, "changed")
+        key
     };
     let public = key.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))?;
     say(out, &format!("BRIDGE_PUBLIC={}", hex(&public)))?;
-    say(out, &format!("AZ-STATE={state}"))
+    say(out, &format!("LINK_ID={}", azlin_mesh::Id::of(&store.link_key()?.verify_keys())))?;
+    say(out, &format!("AZ-STATE={}", if is_new { "changed" } else { "unchanged" }))
 }
 
 /// Prints the unit of the instance `instance` of a proxy that keeps its state in `root`.

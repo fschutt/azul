@@ -1,15 +1,15 @@
-//! The signed proxy list of a network: which servers are in it, the fingerprint of the key of each, its addresses and its place. The
+//! The signed proxy list of a network: which servers are in it, the fingerprint of the key of each, the id of its key for links, its addresses and its place. The
 //! owner's computer writes it at `azproxy install --network NAME` and `azproxy remove NAME`, signs it with the control key and gives it
 //! to every server of the network; each server keeps the list with the highest serial that the owner signed, and asks the other
 //! servers of the list for a newer one every `poll-seconds`, so a list reaches a server that was off when it was given.
 //!
 //! ```text
-//! azproxy-proxy-list 1
+//! azproxy-proxy-list 2
 //! network main
 //! serial 4
 //! issued 1800000000
-//! proxy fra1 id 3f9a0c...(32 hex) addr 203.0.113.10 addr 2001:db8::10 place 50.11,8.68 label Frankfurt
-//! proxy sfo1 id 9b21e4... addr 198.51.100.7 place 37.77,-122.42
+//! proxy fra1 id 3f9a0c...(32 hex) link 51c7...(96 hex) addr 203.0.113.10 addr 2001:db8::10 place 50.11,8.68 label Frankfurt
+//! proxy sfo1 id 9b21e4... link 0d44... addr 198.51.100.7 place 37.77,-122.42
 //! sig HEX
 //! ```
 //!
@@ -39,6 +39,9 @@ use azul_crypto::{
 };
 use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
 
+/// The id of a server on the links between the servers of a network.
+pub use azlin_mesh::Id as LinkId;
+
 use crate::{
     control,
     limits::Limits,
@@ -49,7 +52,7 @@ use crate::{
 };
 
 /// The first line of a list.
-pub const LIST_HEADER: &str = "azproxy-proxy-list 1";
+pub const LIST_HEADER: &str = "azproxy-proxy-list 2";
 /// The domain of the signature: a signature of a list is no signature of a record or a file.
 pub const DOMAIN: &str = "azproxy-proxy-list-1";
 /// The most bytes of a list with its signature.
@@ -64,6 +67,8 @@ pub const MAX_LISTS: usize = 16;
 pub static PATH_PREFIX: &str = "/.well-known/azproxy-list/";
 /// The seconds a peer has to answer.
 pub const PEER_SECONDS: u64 = 10;
+/// How long the first look after a start waits for the peers, which are all asked at once ([`ListPuller::first_look`]).
+const FIRST_LOOK: Duration = Duration::from_secs(2);
 
 /// One server of a list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +77,8 @@ pub struct Member {
     pub name: String,
     /// The fingerprint of the key of the server (`records::fingerprint`, 32 hexadecimal digits).
     pub id: String,
+    /// The id of the key with which it says on a link who it is ([`crate::store::Store::link_key`]).
+    pub link: azlin_mesh::Id,
     /// The addresses the server is reached at.
     pub addresses: Vec<IpAddr>,
     /// Where it was declared to be.
@@ -107,7 +114,7 @@ impl Member {
     /// The line of the member in the list.
     #[must_use]
     pub fn line(&self) -> String {
-        let mut line = format!("proxy {} id {}", self.name, self.id);
+        let mut line = format!("proxy {} id {} link {}", self.name, self.id, self.link);
         for address in &self.addresses {
             line.push_str(&format!(" addr {address}"));
         }
@@ -146,7 +153,11 @@ impl Member {
         if id.len() != crate::records::FINGERPRINT_DIGITS || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(malformed(format!("the id of {name} is {} lower case hexadecimal digits", crate::records::FINGERPRINT_DIGITS)));
         }
-        let mut member = Member { name: name.to_string(), id: id.to_string(), addresses: Vec::new(), place: None, port: None };
+        if words.next() != Some("link") {
+            return Err(malformed(format!("the line of {name} has \"link HEX\" after the id")));
+        }
+        let link = azlin_mesh::Id::parse(words.next().unwrap_or_default()).ok_or_else(|| malformed(format!("the link id of {name} is 96 lower case hexadecimal digits")))?;
+        let mut member = Member { name: name.to_string(), id: id.to_string(), link, addresses: Vec::new(), place: None, port: None };
         let mut place: Option<&str> = None;
         while let Some(key) = words.next() {
             let value = words.next().ok_or_else(|| malformed(format!("the line of {name} ends with {key:?} and no value")))?;
@@ -227,7 +238,7 @@ impl ProxyList {
                     return Err(malformed("the servers are listed once each, in the order of their names"));
                 }
             }
-            if members.iter().any(|other| other.id == member.id) {
+            if members.iter().any(|other| other.id == member.id || other.link == member.link) {
                 return Err(malformed(format!("the id of {} is the id of another server", member.name)));
             }
             members.push(member);
@@ -453,6 +464,14 @@ pub fn peer_transport() -> azdrive_cli::transport::UreqTransport {
     azdrive_cli::transport::UreqTransport::for_links(true)
 }
 
+/// What the first look after a start found ([`ListPuller::first_look`]).
+#[derive(Debug, Default)]
+pub struct FirstLook {
+    pub asked: usize,
+    pub answered: usize,
+    pub lines: Vec<String>,
+}
+
 /// Asks the peers of the lists a server holds for newer ones.
 pub struct ListPuller<'a> {
     pub store: &'a Store,
@@ -462,20 +481,59 @@ pub struct ListPuller<'a> {
 
 impl ListPuller<'_> {
     /// The signed text of the list of `network` that a peer at `address` holds, when it answers with one.
-    fn ask(&self, address: IpAddr, port: Option<u16>, network: &str) -> Option<String> {
+    fn ask(&self, address: IpAddr, port: Option<u16>, network: &str, time: Duration) -> Option<String> {
         let call = HttpCall {
             method: Method::Get,
             url: peer_url(address, port, network),
             headers: Vec::new(),
             body: Vec::new(),
             content_type: String::new(),
-            limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(PEER_SECONDS)), answer: ExpectedBody::Json { max: MAX_LIST_BYTES as u64 } },
+            limits: CallLimits { timeout: RequestTimeout::Overall(time), answer: ExpectedBody::Json { max: MAX_LIST_BYTES as u64 } },
         };
         let reply = self.transport.send(&call).ok()?;
         if reply.status != 200 || reply.body.len() > MAX_LIST_BYTES {
             return None;
         }
         String::from_utf8(reply.body).ok()
+    }
+
+    /// Takes the list that `peer` has answered with when its serial is higher than the one held here. Returns the line about it when it was taken or refused.
+    fn take(&self, network: &str, peer: &str, text: &str, now: u64) -> Option<String> {
+        // Only the serial is read before the signature: a peer that holds the same or an older list costs no check.
+        let serial = split_signed(text).ok().and_then(|(body, _)| body.lines().nth(2).and_then(|line| line.strip_prefix("serial ")).and_then(|serial| serial.parse::<u64>().ok()))?;
+        if serial <= held(self.store.root(), network).ok().flatten().map_or(0, |held| held.serial) {
+            return None;
+        }
+        match accept(self.store, text, now) {
+            Ok(taken @ Taken::New { .. }) => Some(format!("{} from {peer}", taken.line())),
+            Ok(Taken::Same { .. }) => None,
+            Err(failure) => Some(format!("proxy list of {network}: {peer} offered serial {serial}, refused: {}", failure.message)),
+        }
+    }
+
+    /// The look before this server answers the others for the first time ([`crate::peers::hub::Hub::open_door`]): it may have been off while a server was taken out. It asks for the
+    /// lists alone, every address of every peer at once, and takes [`FIRST_LOOK`] at most. Returns how many peers were asked, how many answered, and the lines.
+    #[must_use]
+    pub fn first_look(&self, now: u64) -> FirstLook {
+        let mut look = FirstLook::default();
+        let Ok(own) = control::proxy_fingerprint(self.store) else { return look };
+        let lists: Vec<ProxyList> = networks(self.store.root()).iter().filter_map(|network| held(self.store.root(), network).ok().flatten()).collect();
+        thread::scope(|scope| {
+            let mut asked = Vec::new();
+            for list in &lists {
+                for peer in list.members.iter().filter(|member| member.id != own) {
+                    let threads: Vec<_> = peer.addresses.iter().map(|address| scope.spawn(move || self.ask(*address, peer.port, &list.network, FIRST_LOOK))).collect();
+                    asked.push((list, peer, threads));
+                }
+            }
+            look.asked = asked.len();
+            for (list, peer, threads) in asked {
+                let answers: Vec<String> = threads.into_iter().filter_map(|thread| thread.join().ok().flatten()).collect();
+                look.answered += usize::from(!answers.is_empty());
+                look.lines.extend(answers.iter().filter_map(|text| self.take(&list.network, &peer.name, text, now)));
+            }
+        });
+        look
     }
 
     /// One round: each list the server holds, each peer of it (every member but this server), each address of the peer until one
@@ -494,19 +552,8 @@ impl ListPuller<'_> {
         for network in networks(self.store.root()) {
             let Ok(Some(list)) = held(self.store.root(), &network) else { continue };
             for peer in list.members.iter().filter(|member| member.id != own) {
-                let Some(text) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &network)) else { continue };
-                // Only the serial is read before the signature: a peer that holds the same or an older list costs no check.
-                let offered = split_signed(&text).ok().and_then(|(body, _)| body.lines().nth(2).and_then(|line| line.strip_prefix("serial ")).and_then(|serial| serial.parse::<u64>().ok()));
-                let Some(serial) = offered else { continue };
-                let current = held(self.store.root(), &network).ok().flatten().map_or(0, |held| held.serial);
-                if serial <= current {
-                    continue;
-                }
-                match accept(self.store, &text, now) {
-                    Ok(taken @ Taken::New { .. }) => lines.push(format!("{} from {}", taken.line(), peer.name)),
-                    Ok(Taken::Same { .. }) => {}
-                    Err(failure) => lines.push(format!("proxy list of {network}: {} offered serial {serial}, refused: {}", peer.name, failure.message)),
-                }
+                let Some(text) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &network, Duration::from_secs(PEER_SECONDS))) else { continue };
+                lines.extend(self.take(&network, &peer.name, &text, now));
             }
         }
         // Then the versions: a server that was off takes what the others went live with ([`crate::catchup`]).
@@ -615,7 +662,8 @@ mod owner {
             let (_, host) = crate::home::split_login(&record.login)?;
             let mut addresses: Vec<IpAddr> = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().map_or_else(|_| resolve(host), |address| vec![address]);
             addresses.truncate(MAX_ADDRESSES);
-            members.push(Member { name: name.clone(), id: crate::records::fingerprint(&record.bridge_public), addresses, place: home.place(name)?, port: record.peer_port });
+            let link = record.link.ok_or_else(|| Failure::new(exit::REFUSED, "no-link-key", format!("{name} was installed by a program that knows no links of this kind: run azproxy install {} --name {name} first", record.login)))?;
+            members.push(Member { name: name.clone(), id: crate::records::fingerprint(&record.bridge_public), link, addresses, place: home.place(name)?, port: record.peer_port });
         }
         members.sort_by(|left, right| left.name.cmp(&right.name));
         let serial = saved(home, &network.name)?.map_or(1, |list| list.serial.saturating_add(1));

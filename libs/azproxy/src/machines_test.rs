@@ -11,7 +11,7 @@ fn record(name: &str, login: &str, instance: Option<&str>) -> ProxyRecord {
         key: "/k".into(),
         bind: "127.0.0.1".to_string(),
         port: if instance.is_some() { 8081 } else { 8080 },
-        bridge_public: vec![4; 32],
+        bridge_public: vec![4; 32], link: Some(crate::fixtures::link(4)),
         version: "azproxy_0.1.0".to_string(),
         object: None,
         drive: None,
@@ -268,7 +268,7 @@ mod remote {
     fn answers(changed: &str) -> Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>> {
         vec![
             output(0, "KERNEL=Linux\nARCH=x86_64\nPRIVILEGE=sudo\nSYSTEMD=1\nINSTALLED=\nSTAGE=ok\n", ""),
-            output(0, &format!("BRIDGE_PUBLIC={}\nVERSION=azproxy 0.2.0\nAZ-STATE={changed}\n", "ab".repeat(32)), ""),
+            output(0, &format!("BRIDGE_PUBLIC={}\nLINK_ID={}\nVERSION=azproxy 0.2.0\nAZ-STATE={changed}\n", "ab".repeat(32), "ab".repeat(48)), ""),
             output(0, "SERVICE=active\nBIND=127.0.0.1\nPORT=8080\nHTTP=503\n", ""),
         ]
     }

@@ -89,12 +89,17 @@ fn public() -> Vec<u8> {
 /// What a server says of itself: its key, whom it takes orders from, and the text of a list it holds.
 fn answer(bridge: &[u8], owner: &str, list: &str) -> String {
     let listed: String = list.lines().map(|line| format!("LISTED={line}\n")).collect();
-    format!("VERSION=azproxy 0.2.0\nbind=127.0.0.1\nport=8080\nhttps-bind=0.0.0.0\nredirect-port=80\nBRIDGE_PUBLIC={}\nOWNER={owner}\n\n{listed}", azlin_sdt::text::hex(bridge))
+    format!("VERSION=azproxy 0.2.0\nbind=127.0.0.1\nport=8080\nhttps-bind=0.0.0.0\nredirect-port=80\nBRIDGE_PUBLIC={}\nLINK_ID={}\nOWNER={owner}\n\n{listed}", azlin_sdt::text::hex(bridge), link(bridge))
+}
+
+/// The id of the server with this key on the links between servers.
+fn link(bridge: &[u8]) -> azlin_mesh::Id {
+    crate::fixtures::link_beside(&crate::records::fingerprint(bridge))
 }
 
 fn list_of(members: &[(&str, &[u8], &str)]) -> ProxyList {
-    let members: String = members.iter().map(|(name, bridge, address)| format!("proxy {name} id {} addr {address}\n", crate::records::fingerprint(bridge))).collect();
-    ProxyList::parse_body(&format!("azproxy-proxy-list 1\nnetwork mesh\nserial 4\nissued {NOW}\n{members}")).unwrap()
+    let members: String = members.iter().map(|(name, bridge, address)| format!("proxy {name} id {} link {} addr {address}\n", crate::records::fingerprint(bridge), link(bridge))).collect();
+    ProxyList::parse_body(&format!("azproxy-proxy-list 2\nnetwork mesh\nserial 4\nissued {NOW}\n{members}")).unwrap()
 }
 
 fn address(ssh: &Scripted) -> Address {
