@@ -128,10 +128,11 @@ pub fn hold_or_end(name: &str, root: &Path, app: &str) -> Option<Holder> {
 #[cfg(feature = "azul")]
 pub fn watch(holder: Holder, info: &mut azul::callbacks::CallbackInfo) {
     use azul::{
-        refany::RefAny,
-        task::{Duration as AzDuration, SystemTimeDiff, TimerId},
+        callbacks::RefAny,
+        task::{Timer, TimerId},
+        time::{Duration as AzDuration, SystemTimeDiff},
     };
-    let timer = azul::task::Timer::create(RefAny::new(holder), look, info.get_system_time_fn())
+    let timer = Timer::create(RefAny::new(holder), look, info.get_system_time_fn())
         .with_interval(AzDuration::System(SystemTimeDiff::from_millis(ASKED_EVERY_MS)));
     info.add_timer(TimerId::unique(), timer);
 }
@@ -141,7 +142,7 @@ pub fn watch(holder: Holder, info: &mut azul::callbacks::CallbackInfo) {
 const ASKED_EVERY_MS: u64 = 500;
 
 #[cfg(feature = "azul")]
-extern "C" fn look(mut holder: azul::refany::RefAny, mut info: azul::callbacks::TimerCallbackInfo) -> azul::callbacks::TimerCallbackReturn {
+extern "C" fn look(mut holder: azul::callbacks::RefAny, mut info: azul::callbacks::TimerCallbackInfo) -> azul::callbacks::TimerCallbackReturn {
     if holder.downcast_ref::<Holder>().is_some_and(|holder| holder.is_asked()) {
         info.callback_info.raise_window();
     }
