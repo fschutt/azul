@@ -70,12 +70,17 @@ pub fn tail_of(path: &Path) -> Vec<String> {
 /// The last lines of the part of a log that the program of the job wrote.
 pub fn tail_in(path: &Path, printed: &Printed) -> Vec<String> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = fs::File::open(path) else { return Vec::new() };
-    let within = printed.within(file.metadata().map(|m| m.len()).unwrap_or(0));
-    let from = within.end.saturating_sub(TAIL_BYTES).max(within.start);
-    let _ = file.seek(SeekFrom::Start(from));
-    let mut bytes = Vec::new();
-    let _ = file.take(within.end - from).read_to_end(&mut bytes);
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = fs::File::open(path)?;
+        let within = printed.within(file.metadata()?.len());
+        let from = within.end.saturating_sub(TAIL_BYTES).max(within.start);
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(within.end - from).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    // whether the log could be read is what `said::read_in` answers
+    let Ok(bytes) = read() else { return Vec::new() };
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(TAIL_LINES)..].iter().map(|l| l.to_string()).collect()
