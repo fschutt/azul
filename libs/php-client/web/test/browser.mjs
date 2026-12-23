@@ -69,6 +69,7 @@ export class Browser {
     this.crypto = { subtle: { digest: (name, bytes) => ((this.hashed += bytes.byteLength), globalThis.crypto.subtle.digest(name, bytes)) } };
     this.later = 0; // milliseconds that the clock of the worker is ahead: a minute in no time
     this.faster = 1; // how many times faster the worker waits
+    this.stuck = false; // a tab is busy for good, and the browser does not say which tabs there are
     this.hasty = false; // a page is there as soon as it has come, and not only when the worker is done with everything after it
     this.caches = {
       open: async (name) => {
@@ -133,7 +134,7 @@ export class Browser {
       },
       clients: {
         claim: async () => this.tabs.forEach((tab) => (tab.controlled = true)),
-        matchAll: async ({ includeUncontrolled } = {}) => this.tabs.filter((tab) => tab.open && (tab.controlled || includeUncontrolled)).map((tab) => tab.client),
+        matchAll: async ({ includeUncontrolled } = {}) => (this.stuck ? new Promise(() => {}) : this.tabs.filter((tab) => tab.open && (tab.controlled || includeUncontrolled)).map((tab) => tab.client)),
       },
     };
     worker.context = vm.createContext({ self, caches: this.caches, URL, Request, Response, Headers, Blob, MessageChannel: Channel, fetch: (request, init) => this.network(request, init), crypto: this.crypto, setTimeout: (work, ms, ...rest) => wait(work, ms / this.faster, ...rest), clearTimeout, AbortController, decodeURIComponent, console, TextDecoder, Object, Array, Uint8Array, JSON, Date: { now: () => Date.now() + this.later } });

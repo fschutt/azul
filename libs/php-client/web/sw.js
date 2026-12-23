@@ -30,6 +30,7 @@ const NOW = SITE.now.slice(0, 32);
 const FILES = `azl-files-${SITE.clean}`;
 const STATE = `azl-state-${SITE.clean}`;
 const HOST_WAIT = 150; //     a tab says within this time whether it can run a page
+const TAB_WAIT = 1000; //     and where it is; the browser says within it which tabs there are
 const PAGE_WAIT = 10000; //   a page that takes longer comes from the server
 const EVERY = 60000; //       for this long it counts what the server said about this file
 const AGAIN = 10000; //       and when it was not reached, it is asked anew after this time
@@ -75,8 +76,12 @@ const digest = async (bytes) => hex(await crypto.subtle.digest("SHA-256", bytes)
 const CURRENT = "current"; //   it would give the same one again
 const REPLACED = "replaced"; // it gives another one to this visitor, or refuses
 const UNKNOWN = "unknown"; //   it was not reached, or is in trouble
-let told = { at: 0, word: UNKNOWN };
-let question = null; // { at, answer }: the one that is on its way
+let told = { at: 0, number: 0, word: UNKNOWN }; // `number`: of the question that it answers
+let question = null; // { at, answer }: the last one, while it is on its way
+let questions = 0;
+
+/** What `work` gives, or `none` when it takes longer. */
+const within = (work, wait, none) => Promise.race([work, new Promise((done) => setTimeout(done, wait, none))]);
 
 async function askServer() {
   let word = UNKNOWN;
@@ -101,8 +106,10 @@ async function askServer() {
 function saysNow(event) {
   if (!question || Date.now() - question.at > FRESH) {
     const mine = (question = { at: Date.now() });
+    const number = ++questions;
     mine.answer = askServer().then((word) => {
-      if (question === mine) [told, question] = [{ at: Date.now(), word }, null];
+      if (question === mine) question = null;
+      if (number >= told.number) told = { at: Date.now(), number, word }; // else a later question has its answer already
       return word;
     });
   }
@@ -113,10 +120,11 @@ function saysNow(event) {
 /** Whether the server still names what this file names, as it said it lately, or as it says it now. */
 async function standing(event) {
   if (Math.abs(Date.now() - told.at) < (told.word === UNKNOWN ? AGAIN : EVERY)) return told.word;
-  const word = await Promise.race([saysNow(event), new Promise((done) => setTimeout(done, PATIENCE))]);
+  const before = told;
+  const word = await within(saysNow(event), PATIENCE);
   if (word) return word;
-  told = { at: Date.now(), word: UNKNOWN }; // until the answer comes
-  return UNKNOWN;
+  if (told === before) told = { ...before, at: Date.now(), word: UNKNOWN }; // until the answer comes
+  return told.word;
 }
 
 /** The list of a version, when the server named the version above. */
@@ -290,14 +298,16 @@ const SIGNS = "signs"; //   the server makes it, and it is one that may sign the
 /** The page of a PHP site from the PHP of a tab that shows the same version. Nothing can check such a page, so only a tab that the visitor sees is asked:
  *  one that lies somewhere with the script of a stranger in it does not hand it to the others. */
 async function fromPhp(event, version, list, url, path) {
-  if ((await readJson(WHO))?.server) return SERVER;
-  if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return SERVER; // a file: the server knows whether it is there
-  const all = (await self.clients.matchAll({ type: "window" })).filter((client) => client.visibilityState === "visible");
+  const who = await readJson(WHO);
+  if (who?.server && !who.unsure) return SERVER;
+  // A page that the server makes for a visitor without a session is often the one that signs him in: a link of a mail, the way back from a provider.
+  if (who?.server) return SIGNS;
+  if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return SIGNS; // a file: the server knows whether it is there
+  const open = await within(self.clients.matchAll({ type: "window" }), TAB_WAIT, []); // a tab that is busy for good may hold this up
+  const all = open.filter((client) => client.visibilityState === "visible");
   all.sort((a, b) => Number(b.focused) - Number(a.focused));
-  let asked = false;
   for (const client of all.slice(0, 4)) {
     if ((await versionOf(client.id)) !== version) continue;
-    asked = true;
     const page = await ask(client, { url: url.href, referrer: event.request.referrer });
     if (!page) continue;
     if (page.status >= 400 || !(page.body?.byteLength || page.status >= 300)) break; // the server has a good copy, or its own error page
@@ -306,8 +316,7 @@ async function fromPhp(event, version, list, url, path) {
     headers.set("Azl-From", "browser");
     return new Response(page.body, { status: page.status, headers });
   }
-  // A page that the PHP of the browser left to the server is often the one that signs somebody in (a link of a mail, the way back from a provider).
-  return asked ? SIGNS : SERVER;
+  return SIGNS;
 }
 
 /** The page of a packed app: a file of the version, by its routes. */
@@ -388,7 +397,7 @@ async function goesOn() {
 
 let goes = !SITE.clean; // a worker that was stopped after `install` does not know it any more, and starts clean
 self.addEventListener("install", (event) => {
-  told = { at: Date.now(), word: CURRENT }; // the server has just given it
+  told = { ...told, at: Date.now(), word: CURRENT }; // the server has just given it
   self.skipWaiting();
   event.waitUntil(goesOn().then((yes) => (goes = yes)));
 });
@@ -398,20 +407,16 @@ self.addEventListener("activate", (event) => {
     await self.registration.navigationPreload?.disable(); // any page can switch it on, and nothing here uses it
   };
   // A clean start ends the scripts that still run in open tabs: each tab loads the page again that it shows now, as start.js says, or the one that it began
-  // with. (The event waits for what start.js says and not for the pages: they wait for this event.)
+  // with. The event waits for what start.js says and not for the pages, for these wait for the event.
   const again = async (tab) => {
-    const { origin } = self.location;
-    let page = "/";
-    try {
-      const at = new URL(await answerOf(tab, "where", 1000, tab.url));
-      if (at.origin === origin) page = at.pathname + at.search; // with its # the browser would only scroll
-    } catch {} // no address
-    tab.navigate?.(origin + page).catch(() => {});
+    const site = `${self.location.origin}/`;
+    const at = String(await answerOf(tab, "where", TAB_WAIT, tab.url));
+    tab.navigate?.(at.startsWith(site) ? at.split("#")[0] : site).catch(() => {}); // with its # the browser would only scroll
   };
   const open = async () => {
     if (!goes) await Promise.all((await self.clients.matchAll({ type: "window" })).map(again));
   };
-  event.waitUntil(tidy().catch(() => {}).then(() => self.clients.claim()).then(open));
+  event.waitUntil(tidy().catch(() => {}).then(() => self.clients.claim()).then(() => within(open(), 3 * TAB_WAIT)));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -427,7 +432,7 @@ self.addEventListener("fetch", (event) => {
   const own = url.pathname.startsWith("/_azl/");
   if (own && !/^\/_azl\/(rt|app)\//.test(url.pathname)) return;
   if (request.mode === "navigate" && /[?&]azp-(preview|exit)=/.test(url.search)) {
-    [told, question] = [{ at: 0, word: UNKNOWN }, null]; // the owner changes the version that this browser gets
+    [told, question] = [{ at: 0, number: ++questions, word: UNKNOWN }, null]; // the owner changes the version that this browser gets
     return;
   }
   if (!own && request.mode !== "navigate" && path === null) return;

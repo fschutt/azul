@@ -230,8 +230,13 @@
       sure = false; // nothing starts any more on this page
       return;
     }
-    // The owner has every browser start clean, and this page is from before. The worker of the new number loads the open pages again (sw.js).
-    if (clean !== CLEAN) return void (await newWorker());
+    // The owner has every browser start clean, and this page is from before. The worker of the new number loads the open pages again (sw.js), but one that came
+    // while it began is not among them, and some browsers do not let it.
+    if (clean !== CLEAN) {
+      await newWorker();
+      if (clean > CLEAN) again(`clean ${clean}`);
+      return;
+    }
     // Not when somebody may have signed in or out since this was asked.
     if ((who || server) && (await read("/_azl/who"))?.unsure === who?.unsure) await write("/_azl/who", { server: Boolean(server) });
     settled?.();
