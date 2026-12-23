@@ -1,0 +1,323 @@
+[
+  {
+    "name": "azworkspace_desktop_zone",
+    "description": "\"Advanced\" of a domain at Cloudflare, on a desktop window (1280 x 800, flora): closed, one button; open, the field for the token, which is checked right by right before it can be saved; then the saved token with the DNS records of the domain, and the sheets that add, edit and delete exactly one of them.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "zone-closed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-toggle"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-zone-token"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Advanced of a domain is closed: one button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "zone-token"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-token"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-check"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-save"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-tokens-page"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-zone-records"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-zone-add"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Advanced is open: the field for the Cloudflare token, Check token, Save (waiting for the check)"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "zone-checked"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-row-token"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-row-zone"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-row-read"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-row-change"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-more"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-zone-saved"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-zone-add"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The token was checked: one row for each right, and a line that this token can do more than needed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "zone-records"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-saved"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-replace"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-remove"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-record-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-zone-token"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The token is saved, the field is gone, and the DNS records of the domain are listed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-zone-add"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-value"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-add-go"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Add DNS record: the kind, the name, the address or one of the own servers"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-zone-edit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-now"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-value"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-edit-go"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Edit DNS record: the record as it is, and the fields that change it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-zone-delete"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-delete-line"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-zone-delete-go"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Delete DNS record: which one, and that it cannot be undone"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
