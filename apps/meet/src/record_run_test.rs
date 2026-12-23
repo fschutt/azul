@@ -113,7 +113,7 @@ fn a_yes_that_was_taken_back_is_shown_until_who_records_says_that_the_voice_is_o
     assert_eq!(s.recordings.answer(ben, Answer::No), Some(Word::No(3)));
     let shown = view(&s);
     assert!(shown.inside.is_empty() && !shown.leaving.is_empty(), "{shown:?}");
-    assert_eq!(on_message(&mut s, ben, &encode(Word::Out(3))), Some(true));
+    assert_eq!(on_message(&mut s, ben, &encode(Word::Out(3, crate::record::Stays::Nothing))), Some(true));
     assert!(view(&s).leaving.is_empty());
 }
 
