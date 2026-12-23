@@ -13,7 +13,7 @@ fn field(meminfo: &str, name: &str) -> Option<u64> {
 }
 
 /// The MiB that the programs of a control group hold. The files that the system keeps for them do not count, it gives them back.
-fn held(stat: &str) -> u64 {
+pub(crate) fn held(stat: &str) -> u64 {
     let bytes: u64 = stat.lines().filter_map(|line| line.split_once(' ')).filter(|(name, _)| matches!(*name, "anon" | "shmem" | "kernel")).filter_map(|(_, value)| value.trim().parse::<u64>().ok()).sum();
     bytes / (1024 * 1024)
 }
@@ -29,6 +29,12 @@ fn groups() -> Option<Vec<PathBuf>> {
     let own = text.lines().find_map(|line| line.strip_prefix("0::/")).unwrap_or_default();
     let root = Path::new("/sys/fs/cgroup");
     root.join(own).ancestors().take_while(|dir| dir.starts_with(root) && *dir != root).map(Path::to_path_buf).collect::<Vec<_>>().into()
+}
+
+/// The control group that the runner has from its service, whether it stands in it or already in the one that it made for itself.
+pub(crate) fn own_group() -> Option<PathBuf> {
+    let own = groups()?.into_iter().next()?;
+    Some(if own.ends_with(crate::cap::RUNNER) { own.parent()?.to_path_buf() } else { own })
 }
 
 /// The lower one of the two limits of a group: above `memory.high` its programs are slowed, so that is where the room ends.
@@ -57,9 +63,15 @@ pub fn free_mib() -> Option<u64> {
 /// The MiB that the service holds, and the most that it may: the figures of `azproxy status`. `None` for a runner without a limit.
 #[must_use]
 pub fn of_the_service() -> Option<(u64, u64)> {
-    let own = groups()?.into_iter().next()?;
+    let own = own_group()?;
     let most = limit(&fs::read_to_string(own.join("memory.max")).ok()?)?;
     Some((held(&fs::read_to_string(own.join("memory.stat")).ok()?), most))
+}
+
+/// The MiB that all apps together may hold before the system slows them. `None` for a runner without a limit.
+#[must_use]
+pub fn before_it_slows() -> Option<u64> {
+    limit_of(&own_group()?)
 }
 
 /// The time that all processors were idle, and all of their time, in ticks: the first line of `/proc/stat`. A processor that waits for a disk

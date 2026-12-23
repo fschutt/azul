@@ -19,6 +19,7 @@
 
 pub mod api;
 pub mod bridge;
+pub mod cap;
 pub mod child;
 pub mod cli;
 pub mod client;

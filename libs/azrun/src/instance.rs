@@ -26,6 +26,7 @@ use std::{
 use serde_json::json;
 
 use crate::{
+    cap::{Allowance, AppGroup, Caps, End, Group, Narrowed},
     child::{self, Spawned},
     dbdoor::DbDoor,
     engine::{self, Engine, Line},
@@ -49,6 +50,8 @@ pub struct Context {
     pub ports: Arc<PortPool>,
     /// The workers of every app of the runner, which share its memory.
     pub crews: Crews,
+    /// The hard caps on the memory of the apps.
+    pub caps: Caps,
 }
 
 /// What every version of one site shares: its log, its gate and the memory of the site.
@@ -149,6 +152,10 @@ struct Live {
     port: Option<u16>,
     pid: Option<u32>,
     restarts: u64,
+    /// The memory cap of the process in MiB; `None` for one without.
+    cap_mib: Option<u64>,
+    /// How often a memory cap ended a process of this version, or a job of it.
+    ends_by_a_cap: u64,
     /// The process that is there has answered its health path.
     healthy: bool,
     /// [`Instance::start_anew`] is on: the process is about to be another one, and its caller holds the gate until that one is ready.
@@ -167,6 +174,9 @@ pub struct Instance {
     pub(crate) ctx: Arc<Context>,
     pub(crate) site: Arc<SiteShared>,
     pub(crate) mounts: Vec<MountPath>,
+    /// What the version may hold, and the control group with its cap; `None` where the caps are not in force.
+    pub(crate) allowance: Allowance,
+    group: Option<AppGroup>,
     pub(crate) run_dir: PathBuf,
     pub(crate) secrets_dir: PathBuf,
     /// Whether more processes of this version may work beside the first one, and the ones that do.
@@ -276,13 +286,20 @@ impl Instance {
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         // The visitors of a version with workers wait for its own processes.
         let site = if many { Arc::new(site.with_gate(Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)))) } else { Arc::clone(site) };
+        let allowance = ctx.caps.allowance(&plan.run.limits);
+        let group = ctx.caps.app(&allowance).unwrap_or_else(|error| {
+            site.logs.line("runner", &format!("v{}: runs without a memory cap: {error}", plan.version));
+            None
+        });
         let now = Instant::now();
-        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
+        let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, cap_mib: None, ends_by_a_cap: 0, healthy: false, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
         let instance = Arc::new(Instance {
             plan,
             ctx: Arc::clone(ctx),
             site,
             mounts,
+            allowance,
+            group,
             run_dir,
             secrets_dir,
             many,
@@ -585,6 +602,18 @@ impl Instance {
         });
     }
 
+    /// The control group for one more process of this version; `None` where the caps are not in force.
+    pub(crate) fn group_of_a_process(&self, cap_mib: u64) -> Option<Group> {
+        self.group.as_ref()?.process(cap_mib).map_err(|error| self.note(&format!("the next process runs without its memory cap: {error}"))).ok()
+    }
+
+    /// Counts the end of a process or a job, when a cap was the reason.
+    pub(crate) fn count_end(&self, how: &End) {
+        if how.is_by_a_cap() {
+            self.lock().ends_by_a_cap += 1;
+        }
+    }
+
     /// The line that starts `command` for a job of this version (no port).
     ///
     /// # Errors
@@ -621,6 +650,9 @@ impl Instance {
             "health_misses": live.health_misses,
             "rss_kib": rss,
             "held_mib": held,
+            "cap_mib": live.cap_mib,
+            "app_cap_mib": self.group.as_ref().and(self.allowance.app_cap),
+            "ends_by_a_cap": live.ends_by_a_cap,
             "site_memory_mb": self.plan.run.limits.site_memory_mb,
             "in_flight": self.in_flight(),
             "own_folders": self.on_own_folders(),
@@ -704,13 +736,15 @@ impl Instance {
             self.room_for_the_first();
             self.note(&format!("starting {} on port {port}", line.argv.first().map_or("", String::as_str)));
             let started = Instant::now();
-            let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes) {
+            let group = self.group_of_a_process(self.allowance.start_cap);
+            let outcome = match child::spawn(&line, &self.site.logs, &self.plan.secret_values(), limits.log_line_bytes, group) {
                 Ok(spawned) => {
                     let mut spawned = spawned.noted_in(&self.run_dir);
                     {
                         let mut live = self.lock();
                         live.port = Some(port);
                         live.pid = Some(spawned.pid());
+                        live.cap_mib = spawned.cap_mib();
                         live.healthy = false;
                         live.health_misses = 0;
                     }
@@ -727,7 +761,14 @@ impl Instance {
                             self.finish(State::Stopped);
                             return;
                         }
-                        Outcome::Exited(text) => format!("{text} ({})", child::describe(status)),
+                        Outcome::Exited(text) => {
+                            let how = spawned.how(status);
+                            self.count_end(&how);
+                            match how {
+                                End::OwnCap { .. } | End::AppCap { .. } | End::ServerMemory => how.to_string(),
+                                End::Status(_) | End::NotKnown => format!("{text} ({how})"),
+                            }
+                        }
                         Outcome::Restart(text) => text,
                     }
                 }
@@ -740,6 +781,7 @@ impl Instance {
                 let mut live = self.lock();
                 live.port = None;
                 live.pid = None;
+                live.cap_mib = None;
                 live.last_end = outcome.clone();
                 live.restarts += 1;
                 live.restart_wanted = None;
@@ -793,6 +835,7 @@ impl Instance {
         let mut live = self.lock();
         live.port = None;
         live.pid = None;
+        live.cap_mib = None;
         live.state = state;
         live.since = Instant::now();
         drop(live);
@@ -820,6 +863,7 @@ impl Instance {
         let mut next_memory = Instant::now() + Duration::from_secs(2);
         let memory_kib = plan.run.limits.memory_mb * 1024;
         let mut first_kib = None;
+        let mut wide = spawned.cap_mib().is_some_and(|cap| cap > self.allowance.process_cap);
         loop {
             if self.lock().stopping {
                 return Outcome::Stop;
@@ -890,6 +934,20 @@ impl Instance {
             }
             if now >= next_memory {
                 next_memory = now + Duration::from_secs(2);
+                if ready && wide {
+                    // The process has started: from now on the usual cap counts. While it holds more than that, from its start, the gentle limit has the word.
+                    wide = match spawned.narrow(self.allowance.process_cap) {
+                        Ok(Narrowed::Done) => {
+                            self.lock().cap_mib = spawned.cap_mib();
+                            false
+                        }
+                        Ok(Narrowed::HoldsMore) => true,
+                        Err(error) => {
+                            self.note(&format!("the memory cap stays the one of the start: {error}"));
+                            false
+                        }
+                    };
+                }
                 first_kib = spawned.rss_kib();
                 match first_kib {
                     Some(rss) if rss > memory_kib => {

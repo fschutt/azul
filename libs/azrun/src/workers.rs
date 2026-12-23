@@ -19,12 +19,19 @@ use std::{
     fmt,
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
+    process::ExitStatus,
     sync::{atomic::Ordering, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
     time::{Duration, Instant},
 };
 
-use crate::{child, engine, http, instance::Instance, phpwire, room};
+use crate::{
+    cap::End,
+    child::{self, Spawned},
+    engine, http,
+    instance::Instance,
+    phpwire, room,
+};
 
 /// How long requests wait before one more worker starts.
 const WAITED: Duration = Duration::from_millis(300);
@@ -47,7 +54,7 @@ pub enum Why {
     AnotherAppNeedsMemory,
     /// The server, or the service of the apps, has hardly any memory left.
     ServerMemory,
-    /// All processes of the site hold more than its `site_memory_mb`.
+    /// All processes of the site hold more than they may.
     SiteMemory,
     /// This process holds more than `memory_mb`.
     OwnMemory { held_mib: u64, limit_mib: u64 },
@@ -57,6 +64,11 @@ pub enum Why {
     VersionStops,
     /// The process ended without being told to.
     EndedItself,
+    /// The system ended it: it took more than its cap, or all processes of the app together took more than theirs.
+    OwnCap { cap_mib: u64 },
+    AppCap { cap_mib: u64 },
+    /// The system ended it: the memory of the server ran out.
+    NoServerMemory,
     NeverHealthy,
     /// There was no process: the engine could not be started.
     NotStarted,
@@ -66,8 +78,9 @@ impl Why {
     /// Whether the next worker is tried after a while only. A worker that worked and ended by itself is replaced at once.
     fn is_no_start(self, was_ready: bool) -> bool {
         match self {
-            Why::NeverHealthy | Why::NotStarted => true,
-            Why::EndedItself => !was_ready,
+            // Where there is no memory for it, the next one is no better off.
+            Why::NeverHealthy | Why::NotStarted | Why::AppCap { .. } | Why::NoServerMemory => true,
+            Why::EndedItself | Why::OwnCap { .. } => !was_ready,
             Why::NothingToDo | Why::LargerCache | Why::AnotherAppNeedsMemory | Why::ServerMemory | Why::SiteMemory | Why::OwnMemory { .. } | Why::RequestOverTime | Why::NoConnection | Why::VersionStops => false,
         }
     }
@@ -80,12 +93,15 @@ impl fmt::Display for Why {
             Why::LargerCache => f.write_str("it gets a larger cache of compiled files"),
             Why::AnotherAppNeedsMemory => f.write_str("another app needs its memory"),
             Why::ServerMemory => f.write_str("the memory of the server runs low"),
-            Why::SiteMemory => f.write_str("the site is over its site_memory_mb"),
+            Why::SiteMemory => f.write_str("the processes of the site hold more than they may"),
             Why::OwnMemory { held_mib, limit_mib } => write!(f, "it held {held_mib} MiB and the limit is {limit_mib}"),
             Why::RequestOverTime => f.write_str("a request ran over its time"),
             Why::NoConnection => f.write_str("it takes no connection"),
             Why::VersionStops => f.write_str("the version stops"),
             Why::EndedItself => f.write_str("the process ended on its own"),
+            Why::OwnCap { cap_mib } => fmt::Display::fmt(&End::OwnCap { cap_mib: *cap_mib }, f),
+            Why::AppCap { cap_mib } => fmt::Display::fmt(&End::AppCap { cap_mib: *cap_mib }, f),
+            Why::NoServerMemory => fmt::Display::fmt(&End::ServerMemory, f),
             Why::NeverHealthy => f.write_str("it did not get healthy"),
             Why::NotStarted => f.write_str("the engine cannot be started"),
         }
@@ -477,7 +493,7 @@ impl Instance {
         let most = self.plan.run.limits.memory_mb;
         let first_kib = first_kib.or_else(|| self.first_kib()).unwrap_or(most * 1024);
         let one = (first_kib / 1024).max(256).min(most);
-        if self.plan.run.limits.site_memory_mb.is_some_and(|all| self.site.held_mib(self, first_kib) + one > all) {
+        if self.allowance.site.is_some_and(|all| self.site.held_mib(self, first_kib) + one > all) {
             return;
         }
         let needs = one + limits.room_mb;
@@ -526,6 +542,18 @@ impl Instance {
         }
     }
 
+    /// Why a worker ended that nobody told to.
+    fn ended(&self, spawned: &Spawned, status: Option<ExitStatus>) -> Why {
+        let how = spawned.how(status);
+        self.count_end(&how);
+        match how {
+            End::OwnCap { cap_mib } => Why::OwnCap { cap_mib },
+            End::AppCap { cap_mib } => Why::AppCap { cap_mib },
+            End::ServerMemory => Why::NoServerMemory,
+            End::Status(_) | End::NotKnown => Why::EndedItself,
+        }
+    }
+
     /// The life of one worker, and why it ended.
     fn work(self: &Arc<Instance>, id: u64, port: u16) -> Why {
         let (plan, limits) = (&self.plan, &self.ctx.limits);
@@ -537,7 +565,9 @@ impl Instance {
                 return Why::NotStarted;
             }
         };
-        let mut spawned = match child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes) {
+        // The program is compiled by now: the first process has answered.
+        let group = self.group_of_a_process(self.allowance.process_cap);
+        let mut spawned = match child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes, group) {
             Ok(spawned) => spawned.noted_in(&self.run_dir),
             Err(error) => {
                 self.note(&format!("worker {id}: the engine cannot be started: {error}"));
@@ -555,8 +585,10 @@ impl Instance {
             if let Some((why, _)) = leaves() {
                 break Some(why);
             }
-            if !matches!(spawned.try_wait(), Ok(None)) {
-                break Some(Why::EndedItself);
+            match spawned.try_wait() {
+                Ok(None) => {}
+                Ok(status) => break Some(self.ended(&spawned, status)),
+                Err(_) => break Some(self.ended(&spawned, None)),
             }
             if crate::instance::probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
                 let warmed = warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds), &|| leaves().is_none());
@@ -584,8 +616,10 @@ impl Instance {
             if let Some((why, When::AtOnce)) = leaves() {
                 break why;
             }
-            if !matches!(spawned.try_wait(), Ok(None)) {
-                break Why::EndedItself;
+            match spawned.try_wait() {
+                Ok(None) => {}
+                Ok(status) => break self.ended(&spawned, status),
+                Err(_) => break self.ended(&spawned, None),
             }
             let now = Instant::now();
             if now >= next_memory {
@@ -602,7 +636,7 @@ impl Instance {
                     None => over_since = None,
                 }
                 // One at a time: the next look asks again.
-                if plan.run.limits.site_memory_mb.is_some_and(|all| self.site.held_mib(self, self.first_kib().unwrap_or(0)) > all) {
+                if self.allowance.site.is_some_and(|all| self.site.held_mib(self, self.first_kib().unwrap_or(0)) > all) {
                     match self.workers.let_one_go(Why::SiteMemory) {
                         GivesBack::One | GivesBack::OnTheWay | GivesBack::Nobody => {}
                     }

@@ -163,6 +163,30 @@ fn a_worker_over_its_time_ends_alone_and_the_version_ends_with_all_its_processes
     assert_eq!((instance.workers.view().len(), instance.gate().total(), rig.ctx.ports.leased()), (0, 1, 0));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_worker_that_a_cap_ended_says_so_and_the_first_process_goes_on() {
+    let mut rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
+    if has_fewer_than(2) {
+        return;
+    }
+    let home = crate::testkit::with_caps(&mut rig);
+    let instance = start(&rig, true);
+    let first = request(&instance).unwrap();
+    let second = request(&instance).unwrap();
+    let (pid, worker) = (instance.view()["pid"].clone(), instance.workers.view()[0]["pid"].as_u64().unwrap());
+    std::fs::write(home.join("app-0/memory.events.local"), "oom 1\n").unwrap();
+    std::fs::write(home.join("app-0/p-1/memory.events"), "oom 0\noom_kill 1\n").unwrap();
+    crate::sys::signal_group(u32::try_from(worker).unwrap(), true);
+    soon("the end of the worker", || instance.workers.view().is_empty());
+    let log = rig.site.logs.tail(50);
+    assert!(log.iter().any(|line| line.contains("all processes of the app together took more memory than their cap of 4096 MiB")), "{log:?}");
+    let view = instance.view();
+    assert_eq!((view["ends_by_a_cap"].as_u64(), &view["pid"], view["restarts"].as_u64()), (Some(1), &pid, Some(0)));
+    drop((first, second));
+    stop(&instance);
+}
+
 #[test]
 fn while_the_first_process_is_exchanged_a_worker_answers() {
     let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });

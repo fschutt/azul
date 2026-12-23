@@ -200,8 +200,16 @@ pub fn rig(limits: Limits) -> Rig {
     drop(probe);
     let limits = Limits { port_first: first, port_last: first + 29, ..limits };
     let site = Arc::new(SiteShared::new(Logs::open(None, &limits), Gate::new(1)));
-    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), limits, crews: Default::default() });
+    let ctx = Arc::new(Context { home: scratch.path().join("home"), engine: Engine::Direct, ports: PortPool::new(limits.port_first, limits.port_last), limits, crews: Default::default(), caps: Default::default() });
     Rig { scratch, ctx, site }
+}
+
+/// Gives the apps of a rig memory caps in a folder that no kernel looks at, and returns the folder.
+pub fn with_caps(rig: &mut Rig) -> PathBuf {
+    let home = rig.scratch.path().join("caps");
+    std::fs::create_dir(&home).unwrap();
+    Arc::get_mut(&mut rig.ctx).unwrap().caps = crate::cap::Caps::at(home.clone(), Some(4096));
+    home
 }
 
 pub fn plan(rig: &Rig, version: u64, limits_toml: &str, env_extra: &str) -> Plan {

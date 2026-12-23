@@ -11,14 +11,39 @@ use azlin_sdt::proxy::valid_instance;
 /// The variable by which the runner sees that its service has a unit that is fit for server functions. An update of the program leaves the unit
 /// of the server as it is; an install writes it.
 pub static UNIT_ENV: &str = "AZRUN_UNIT";
-pub static UNIT_NUMBER: &str = "2";
+pub const UNIT_NUMBER: u32 = 3;
+/// The first unit that is fit for server functions, and the first one that hands the control of memory to the runner ([`crate::cap`]).
+pub const FUNCTIONS_SINCE: u32 = 2;
+pub const CAPS_SINCE: u32 = 3;
+
+/// What started this process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Unit {
+    ByHand,
+    /// A service whose unit is from before the numbers.
+    WithoutNumber,
+    Number(u32),
+}
+
+/// Reads it from the environment: the service manager gives every service an `INVOCATION_ID`.
+pub fn unit_of(var: &dyn Fn(&str) -> Option<String>) -> Unit {
+    if var("INVOCATION_ID").is_none() {
+        return Unit::ByHand;
+    }
+    var(UNIT_ENV).and_then(|text| text.parse().ok()).map_or(Unit::WithoutNumber, Unit::Number)
+}
 
 /// Why this process runs no server functions: it is a service whose unit is older than they are. Without `OOMPolicy=continue` one function
 /// that takes too much memory would end the runner and every app with it.
 #[must_use]
 pub fn too_old_for_functions(var: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    // The service manager gives every service an INVOCATION_ID.
-    (var("INVOCATION_ID").is_some() && var(UNIT_ENV).as_deref() != Some(UNIT_NUMBER)).then(|| "the service of the app runner on this server is older than server functions: run azproxy install --runner for it once".to_string())
+    let too_old = match unit_of(var) {
+        Unit::ByHand => false,
+        Unit::WithoutNumber => true,
+        Unit::Number(number) => number < FUNCTIONS_SINCE,
+    };
+    too_old.then(|| "the service of the app runner on this server is older than server functions: run azproxy install --runner for it once".to_string())
 }
 
 /// The share of the memory of the server that the runner and all its apps may take together, in percent, when nobody said another one.
@@ -168,6 +193,9 @@ MemoryDenyWriteExecute=no
 LimitCORE=0
 # All apps together. The proxy and the system keep the rest.
 {memory}
+# The runner makes a control group for each app below the one of the service, and
+# one for each process of it, with a hard cap on its memory.
+Delegate=memory pids
 # One program that takes too much ends alone, and not the runner with every app.
 OOMPolicy=continue
 # When the memory of the whole server runs out, an app ends first (the runner marks
