@@ -507,11 +507,13 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             let signature = fs::read(&rest[1]).map_err(|e| format!("{}: {e}", rest[1]))?;
             let pool = cache_trust::verify_pool_list(&text, &signature, &release, 0)?;
             say(&format!(
-                "pool list verified: serial {}, issued {}, {} signers ({}), signed by the release key {}",
+                "pool list verified: serial {}, issued {}, {} signers ({}), hosts {}, {}, signed by the release key {}",
                 pool.epoch,
                 pool.issued_s,
                 pool.ids().len(),
                 pool.ids().join(" "),
+                Some(pool.host_names().join(" ")).filter(|names| !names.is_empty()).unwrap_or_else(|| "not named".to_string()),
+                pool.quorum.map_or_else(|| format!("no quorum line ({} must agree)", if pool.groups() >= 2 { 2 } else { 1 }), |n| format!("quorum {n}")),
                 release.bundle_id().to_hex()
             ));
             Ok(0)

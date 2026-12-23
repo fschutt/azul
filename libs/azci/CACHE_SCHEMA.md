@@ -83,8 +83,8 @@ that says what the entry is (the JSON is a copy of those fields), each as `name 
 | `verified` | how many times a hit was compiled again and gave the same files (outside the signature, since it changes later) |
 | `bad` | a compile again gave other files (outside the signature) |
 
-A reader believes an entry only when the signature verifies, the key of the signer is in the pool list, enough signers made the
-same files (`AZCI_POOL_QUORUM`, 1 while the owner is the only writer), the scope is `pool`, and every file has the digest it
+A reader believes an entry only when the signature verifies, the key of the signer is in the pool list, enough hosts made the
+same files (`AZCI_POOL_QUORUM`, else the line `quorum N` of the pool list, else 2 as soon as its signers may be on two hosts), the scope is `pool`, and every file has the digest it
 names. All of it is checked before a single file is written. A refusal is one line that names the check and the key id.
 
 ## meta/<namespace>/<day>.jsonl
@@ -119,8 +119,14 @@ azci-cache-pool-list 1 suite 3
 namespace pool
 serial 2
 issued 1781570000
-signer <32 hex digits of the key id> 3 <5,248 hex digits of the public keys>
+lane required
+quorum 1
+signer <32 hex digits of the key id> 3 <5,248 hex digits of the public keys> host <name>
 ```
+
+`lane required` (only entries of the lanes `wasm` and `pin`), `quorum N` and `host <name>` may be missing. A signer without a host counts as
+one more host when a reader decides how many have to agree, and never as one more when it counts who does. `quorum 1` is the only way in which
+one of several signers is enough; an azci before 0.2.1 refuses a list with a quorum line.
 
 One `signer` line for each key, sorted by id; at most 64; all lines end with a line end and the file is plain ASCII, at most
 1 MiB. The signature is the detached signature set of `azlin_sign` (suite 3) over the bytes of the file, in the domain

@@ -4,7 +4,8 @@
 //!
 //! 1. it carries a signature of suite 3 of azlin-crypto (`azul_crypto::sig`: Ed25519 and ML-DSA-87, both must verify),
 //! 2. the signing key is in the pool list, a list the RELEASE key signed (azci reads it and never makes one),
-//! 3. enough keys of the list signed the same result (`AZCI_POOL_QUORUM`, 1 while the owner is the only writer), and
+//! 3. enough hosts of the list signed the same result (`AZCI_POOL_QUORUM`, else the `quorum N` that the signed list says, else 2 as soon as
+//!    the list may be more than one host), and
 //! 4. every file it names has the digest it names.
 //!
 //! All four are checked before a single file is written. A refusal is one line that names the check and the key id, and
@@ -435,9 +436,9 @@ impl Pool {
         pool
     }
 
-    /// How many hosts these signers are for a quorum: the hosts that the list names for them. A signer without one may be a second key of any of
+    /// How many hosts agree when these signers do: the hosts that the list names for them. A signer without one may be a second key of any of
     /// the others, so it is never one more; signers that all have none are one together.
-    pub fn hosts_of<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> usize {
+    pub fn agreeing_hosts<'a>(&self, ids: impl IntoIterator<Item = &'a str>) -> usize {
         let (mut named, mut some) = (BTreeSet::new(), false);
         for id in ids {
             some = true;
@@ -446,9 +447,15 @@ impl Pool {
         named.len().max(usize::from(some))
     }
 
-    /// How many hosts the signers of the list run on ([`Pool::hosts_of`]).
+    /// How many hosts the signers of the list may run on: a signer without a host may be on one of its own. So a list that does not say its
+    /// hosts never needs fewer signers for it.
     pub fn groups(&self) -> usize {
-        self.hosts_of(self.signers.keys().map(String::as_str))
+        self.signers.keys().map(|id| self.hosts.get(id).unwrap_or(id)).collect::<BTreeSet<_>>().len()
+    }
+
+    /// The names of the hosts, for a line that a person reads.
+    pub fn host_names(&self) -> Vec<&str> {
+        self.hosts.values().map(String::as_str).collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     pub fn key(&self, id: &str) -> Option<&VerifyKeys> {
@@ -525,6 +532,10 @@ pub fn pool_list_text_full(serial: u64, issued_s: u64, signers: &[(VerifyKeys, O
             return Err(format!("the signer {id} is named twice"));
         }
     }
+    let named: BTreeSet<&str> = signers.iter().filter_map(|(_, host)| host.as_deref()).collect();
+    if let Some(quorum) = quorum.filter(|n| *n > named.len().max(1)) {
+        return Err(format!("the list names {} hosts, so {quorum} of them can never agree", named.len()));
+    }
     let mut text = format!("{}\nnamespace {POOL_SCOPE}\nserial {serial}\nissued {issued_s}\n", pool_first_line());
     if lane_required {
         text.push_str("lane required\n");
@@ -594,7 +605,7 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
     for line in lines {
         if let Some(number) = line.strip_prefix("quorum ") {
             let said = pool_number(number, "quorum")?;
-            let hosts = usize::try_from(said).ok().filter(|n| (1..=MOST_QUORUM).contains(n)).ok_or_else(|| format!("the pool list has the quorum {said}, it is 1 to {MOST_QUORUM}"))?;
+            let hosts = usize::try_from(said).ok().filter(|n| (1..=MOST_QUORUM).contains(n) && n.to_string() == number).ok_or_else(|| format!("the pool list has the quorum {said}, it is 1 to {MOST_QUORUM}"))?;
             if quorum.replace(hosts).is_some() {
                 return Err("the pool list says its quorum twice".to_string());
             }
@@ -838,7 +849,7 @@ impl Trust {
     }
 
     /// How many hosts must agree for `pool`: `AZCI_POOL_QUORUM` when it is set; else what the signed list says itself (`quorum N`); else 2
-    /// when the list names signers on at least two hosts, else 1.
+    /// when its signers may be on two hosts ([`Pool::groups`]), else 1.
     pub fn quorum_for(&self, pool: &Pool) -> usize {
         self.quorum.or(pool.quorum).unwrap_or_else(|| if pool.groups() >= 2 { 2 } else { 1 })
     }
@@ -907,11 +918,11 @@ impl Trust {
             return Judgement::Disagree(bad, line);
         }
         // signers of one host count once: a host that is taken over signs with every key it holds
-        let signers = pool.hosts_of(good.iter().map(|(id, _)| id.as_str()));
+        let signers = pool.agreeing_hosts(good.iter().map(|(id, _)| id.as_str()));
         let quorum = self.quorum_for(&pool);
         if signers < quorum {
             let ids: Vec<&str> = good.iter().map(|(id, _)| id.as_str()).collect();
-            let detail = format!("{signers} of {quorum} signers agree, which is not enough");
+            let detail = format!("{signers} of {quorum} hosts agree, which is not enough");
             return Judgement::Refused(Self::refusal("quorum", &ids.join(" and "), &detail));
         }
         // the marks outside the signature were written by whoever kept the document; a judged store gives them their start values,

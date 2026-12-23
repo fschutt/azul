@@ -112,7 +112,10 @@ case "$step" in
     mkdir -p "$POOL_DIR"
     if [ "${SIGNED:-}" != 1 ]; then
       need SERIAL
-      "$AZCI" cache pool-list text --serial "$SERIAL" "$POOL_DIR"/key-*.hex > "$POOL_DIR/pool-list"
+      # all the keys are the owner's: one of them is enough, and the signed list says so. The file is called after the host of its key
+      set --
+      for key in "$POOL_DIR"/key-*.hex; do host="${key##*/key-}"; set -- "$@" --host "${host%.hex}" "$key"; done
+      "$AZCI" cache pool-list text --serial "$SERIAL" --quorum 1 "$@" > "$POOL_DIR/pool-list"
       echo "now the release key signs $POOL_DIR/pool-list (the signature goes to $POOL_DIR/pool-list.sig); run this step again with SIGNED=1"
     else
       need URL TOKEN
