@@ -282,10 +282,12 @@ fn every_answer_is_asked_in_turn_while_the_site_has_visitors() {
     let answers = answers(1 << 20);
     answers.set_watched(Watched::InTurn);
     keep(&answers, "the post", 10, 1);
+    // It is so old, and nobody asked it since.
     let old = |ago: u64| {
         let mut inner = answers.lock();
         let entry = inner.entries.get_mut(&key("the post")).unwrap();
-        (entry.at, entry.rounds, entry.asking) = (Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), 9, None);
+        let at = Instant::now().checked_sub(Duration::from_secs(ago)).unwrap();
+        (entry.at, entry.last_round, entry.rounds, entry.asking) = (at, Some(at), 9, None);
     };
     old(400);
     assert!(take_old(&answers).is_empty());
@@ -438,7 +440,7 @@ fn the_last_write_is_known_whoever_wrote() {
         answers.ran(sql);
         assert!(is_quiet(), "{sql}");
     }
-    answers.ran("UPDATE options SET value = '1' WHERE name = 'cron'");
+    answers.ran("UPDATE options SET value = '1' WHERE name = 'title'");
     assert!(!is_quiet());
     long_ago();
     answers.heard(&Tables::Known(vec!["posts".to_string()]));

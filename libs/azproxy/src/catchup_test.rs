@@ -268,7 +268,7 @@ fn a_version_is_not_taken_while_the_settings_of_its_site_do_not_come() {
     }
     impl Transport for Told {
         fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-            self.asked.lock().unwrap().push(call.url.rsplit('/').find(|part| ["live", "access", "file", "pauses", "releases", "release"].contains(part)).unwrap().to_string());
+            self.asked.lock().unwrap().push(call.url.rsplit('/').find(|part| ["live", "sites", "access", "file", "pauses", "releases", "release"].contains(part)).unwrap().to_string());
             let (question, text) = match call.url.rsplit('/').next().unwrap() {
                 "live" => ("live", format!("{HOST} 7\naccess {HOST} 00\n")),
                 "releases" => ("releases", format!("{HOST} {NOW} -\n")),
@@ -284,7 +284,7 @@ fn a_version_is_not_taken_while_the_settings_of_its_site_do_not_come() {
     for look in 0..12 {
         let net = Told { key: b.bridge_public().unwrap(), asked: Mutex::new(Vec::new()) };
         let _ = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW + look * 60);
-        assert_eq!(*net.asked.lock().unwrap(), ["live", "access", "pauses", "releases"], "neither the version nor the release");
+        assert_eq!(*net.asked.lock().unwrap(), ["live", "sites", "access", "pauses", "releases"], "neither the version nor the release");
     }
 }
 
