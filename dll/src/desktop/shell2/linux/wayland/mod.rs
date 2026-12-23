@@ -5130,8 +5130,9 @@ impl WaylandWindow {
         self.handle_process_event_result(result);
     }
 
-    /// The seat no longer advertises a keyboard: its state goes with it.
+    /// The seat no longer advertises a keyboard: what it composes and its state go with it.
     pub(super) fn handle_seat_keyboard_gone(&mut self, seat_id: u64) {
+        self.end_composition(seat_id);
         self.snapshot_window_state_baseline("wayland.seat.keyboard_gone");
         self.seat_keyboards.remove(&seat_id);
         self.common.update_unsynced_state(|ws| {
@@ -9891,7 +9892,7 @@ impl WaylandWindow {
             self.text_input_enabled = false;
             // Clear preedit state
             if let Some(ref mut lw) = self.common.layout_window {
-                lw.text_edit_manager.clear_preedit();
+                lw.ime_cancel();
             }
             log_debug!(
                 LogCategory::Platform,
@@ -10021,8 +10022,38 @@ impl WaylandWindow {
         }
         self.seat_text_input_enabled.remove(&seat_id);
         if let Some(ref mut lw) = self.common.layout_window {
-            lw.text_edit_manager.clear_preedit_for_seat(seat_id);
-            lw.end_seat_preedit_shaping(seat_id);
+            let _was_composing = lw.ime_cancel_for_seat(seat_id);
+        }
+    }
+
+    /// The input method of the seat's keyboard is gone, or the keyboard: what it was composing goes, and the app hears
+    /// of the end.
+    pub(super) fn end_composition(&mut self, seat_id: u64) {
+        let mut was_composing = false;
+        let result = self.process_input_method_step("wayland.end_composition", |lw| {
+            was_composing = lw.ime_cancel_for_seat(seat_id);
+        });
+        self.handle_process_event_result(result);
+        if was_composing {
+            self.request_redraw();
+        }
+    }
+
+    /// The seat is gone: its input method object goes with it, and what waited in it.
+    pub(super) fn drop_seat_text_input(&mut self, seat_id: u64) {
+        self.seat_text_input_pending.remove(&seat_id);
+        self.seat_text_input_enabled.remove(&seat_id);
+        self.seat_ime_rects.remove(&seat_id);
+        let Some(text_input) = self.seat_text_inputs.remove(&seat_id) else {
+            return;
+        };
+        let dead = text_input.cast::<defines::wl_proxy>();
+        self.listener_proxies.retain(|p| *p != dead);
+        type DestroyFn = unsafe extern "C" fn(*mut defines::wl_proxy, u32);
+        unsafe {
+            let destroy: DestroyFn = std::mem::transmute(self.wayland.wl_proxy_marshal);
+            destroy(dead, defines::ZWP_TEXT_INPUT_V3_DESTROY);
+            (self.wayland.wl_proxy_destroy)(dead.cast());
         }
     }
 
@@ -10121,27 +10152,12 @@ impl WaylandWindow {
             let result = self.process_window_events(0);
             self.handle_process_event_result(result);
         }
-        if let Some(ref mut lw) = self.common.layout_window {
-            match pending.preedit_text {
-                Some(preedit) => lw.text_edit_manager.set_preedit_for_seat(
-                    seat_id,
-                    preedit,
-                    pending.preedit_cursor_begin,
-                    pending.preedit_cursor_end,
-                ),
-                None => {
-                    let _ = lw.text_edit_manager.clear_preedit_for_seat(seat_id);
-                }
-            }
-            // Shaped in the element whose text the caret is in.
-            if let Some((dom_id, node_id)) = lw
-                .text_edit_manager
-                .caret_of(seat_id)
-                .and_then(|caret| Some((caret.block.dom(), caret.block.element()?)))
-            {
-                lw.apply_seat_preedit_to_text_cache(seat_id, dom_id, node_id);
-            }
-        }
+        let (begin, end) = (pending.preedit_cursor_begin, pending.preedit_cursor_end);
+        let result = self.process_input_method_step("wayland.seat_text_input_done.preedit", |lw| {
+            // (No text is no composition any more.)
+            lw.ime_set_preedit_for_seat(seat_id, pending.preedit_text.unwrap_or_default(), begin, end);
+        });
+        self.handle_process_event_result(result);
         self.request_redraw();
     }
 

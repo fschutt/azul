@@ -64,6 +64,29 @@ fn a_caret_nobody_named_is_none() {
     assert_eq!((at(-1, -1), at(1, -1), at(0, 0), at(i32::MIN, 2)), (None, Some((1, 1)), Some((0, 0)), None));
 }
 
+/// The end of a composition clears its text before the app hears of the end; the callback that hears reads what was
+/// committed, and nobody after that pass.
+#[test]
+fn the_callback_of_an_end_reads_what_was_committed() {
+    let mut m = TextEditManager::new();
+    let read = |m: &TextEditManager| m.composition_text_of_the_pass().map(String::from);
+    m.set_preedit("ni".into(), 0, 2);
+    m.tell_composition_steps();
+    assert_eq!(read(&m), Some("ni".into()));
+    m.commit_composition("\u{4f60}".into());
+    m.tell_composition_steps();
+    assert_eq!(read(&m), Some("\u{4f60}".into()));
+    m.forget_told_composition_steps();
+    assert_eq!(read(&m), None);
+
+    // One that was called off, and one of another keyboard, have nothing to read here.
+    m.set_preedit("x".into(), 0, 1);
+    m.clear_preedit();
+    m.commit_composition_for_seat(SECOND, "y".into());
+    m.tell_composition_steps();
+    assert_eq!(read(&m), None);
+}
+
 /// Two steps before a pass tells the app: it hears of the beginning, with the newest text.
 #[test]
 fn a_beginning_nobody_heard_of_stays_one() {

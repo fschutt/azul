@@ -5312,6 +5312,7 @@ unsafe extern "system" fn window_proc(
                 (window.win32.user32.DefWindowProcW)(hwnd, msg, wparam, lparam)
             } else if lparam & GCS_COMPSTR != 0 {
                 // Intermediate composition - extract and store it
+                let mut composed = None;
                 if let Some(ref imm32) = window.win32.imm32 {
                     unsafe {
                         // Get IME context
@@ -5342,25 +5343,7 @@ unsafe extern "system" fn window_proc(
                                     // Convert to String and store
                                     let comp_str = String::from_utf16(&buffer).ok();
                                     window.ime_composition = comp_str.clone();
-                                    // Store preedit in cursor manager for inline rendering
-                                    if let Some(ref mut lw) = window.common.layout_window {
-                                        if let Some(ref text) = comp_str {
-                                            lw.text_edit_manager.set_preedit(
-                                                text.clone(),
-                                                0,
-                                                text.len() as i32,
-                                            );
-                                            // Splice composition glyphs into the text cache so the
-                                            // preedit text renders inline.
-                                            if let Some((dom_id, node_id)) = lw
-                                                .text_edit_manager
-                                                .get_editing_dom_id()
-                                                .zip(lw.text_edit_manager.get_editing_node_id())
-                                            {
-                                                lw.apply_preedit_to_text_cache(dom_id, node_id);
-                                            }
-                                        }
-                                    }
+                                    composed = comp_str;
                                     log_trace!(
                                         LogCategory::Input,
                                         "IME Composition: {:?}",
@@ -5375,16 +5358,17 @@ unsafe extern "system" fn window_proc(
                     }
                 }
 
-                // Re-run layout on the existing `StyledDom` and update the OS IME rect so the
-                // candidate window tracks wrapped/growing preedit text.
-                let mut debug_messages = None;
-                if let Err(e) = window.incremental_relayout_dispatching(
-                    crate::desktop::shell2::common::event::IncrementalRelayout::Restyle,
-                    &mut debug_messages,
-                ) {
-                    log_warn!(LogCategory::Layout, "IME preedit relayout failed: {}", e);
-                }
-                window.common.request_relayout_only();
+                // Shown in the text and told to the app; laid out again at least, so that the candidate window
+                // tracks wrapped/growing preedit text.
+                let result = match composed {
+                    Some(text) => window.process_input_method_step("windows.wm_ime_composition", |lw| {
+                        let end = i32::try_from(text.len()).unwrap_or(i32::MAX);
+                        lw.ime_set_preedit(text, 0, end);
+                    }),
+                    None => azul_core::events::ProcessEventResult::DoNothing,
+                };
+                let result = result.max(azul_core::events::ProcessEventResult::ShouldIncrementalRelayout);
+                window.route_main_window_result(hwnd, result);
                 window.update_ime_position_from_cursor();
                 window.sync_ime_position_to_os();
 
@@ -5400,18 +5384,8 @@ unsafe extern "system" fn window_proc(
         WM_IME_ENDCOMPOSITION => {
             // IME composition ended - clear composition preview
             window.ime_composition = None;
-            // Clear preedit in cursor manager
-            if let Some(ref mut lw) = window.common.layout_window {
-                lw.text_edit_manager.clear_preedit();
-                // Restore pre-preedit text cache.
-                if let Some((dom_id, node_id)) = lw
-                    .text_edit_manager
-                    .get_editing_dom_id()
-                    .zip(lw.text_edit_manager.get_editing_node_id())
-                {
-                    lw.apply_preedit_to_text_cache(dom_id, node_id);
-                }
-            }
+            let result = window.process_input_method_step("windows.wm_ime_endcomposition", LayoutWindow::ime_cancel);
+            window.route_main_window_result(hwnd, result);
             // Redraw to clear preedit underline
             (window.win32.user32.InvalidateRect)(hwnd, ptr::null(), 0);
             (window.win32.user32.DefWindowProcW)(hwnd, msg, wparam, lparam)
