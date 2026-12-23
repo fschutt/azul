@@ -112,7 +112,7 @@ n0-future = { version = "0.3", optional = true }
 # The engine of the feature `embedded`: the fork of Wasmer with the patches of the tool store (libs/azci-tools/wasmer-bugs), at one commit of the
 # branch `ci-wip/azci-engine-23`. The same features as the engine of the store, without the ones that need LLVM or V8 at build time (llvm,
 # napi-v8) and without the C API.
-wasmer-cli = { git = "https://github.com/fschutt/wasmer", rev = "488863056b055dfcd3185c8865d2ef45f161edda", default-features = false, features = ["sys", "wat", "cranelift", "singlepass"], optional = true }
+wasmer-cli = { git = "https://github.com/fschutt/wasmer", rev = "da353a4e907fa144d2da43c82e9de89e9754e4e7", default-features = false, features = ["sys", "wat", "cranelift", "singlepass"], optional = true }
 # The SSH layer of AzWorkspace: the transport trait, host-key pinning, and shell quoting (no libazul, no cycle).
 azlin-workspace-core = { path = "../workspace-core", optional = true }
 

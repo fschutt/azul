@@ -1,0 +1,123 @@
+fix(wasix): the end of a program does not end the programs it started
+
+At its end a process sends SIGQUIT to its threads. With somebody waiting for
+the process, the signal went to its children instead, so a daemon ended with
+the program that had started it: pg_ctl start, or any script that leaves a
+server behind.
+
+Fork branch ci-wip/azci-engine-24 at da353a4e907f, commits c28fa5c, da353a4.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after killed-child-with-threads.patch.
+
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index a265ffc..0e7fc8c 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -1468,14 +1468,18 @@ impl WasiEnv {
+                     // Otherwise a pending Sigquit can win the status race and
+                     // make waiters observe a successful exit.
+                     process.terminate(process_exit_code);
+-                    process.signal_process(Signal::Sigquit);
++                    // Only its own threads: a program that somebody waits for
++                    // may have started a daemon, which goes on.
++                    process.signal_own_threads(Signal::Sigquit);
+                     process.disable_atomics();
+                 } else {
+                     // Another thread closes the files and then says how the process ended.
+                     // Until then it has not ended, and this thread must not say it has.
++                    // Not with join(): a process that somebody waits for in its own name
++                    // hands its signals on to its children.
+                     tokio::select! {
+                         _ = timeout => {},
+-                        _ = process.join() => {}
++                        _ = process.finished.await_termination() => {}
+                     }
+                 }
+             })
+diff --git a/lib/wasix/tests/wasm_tests/process/child-of-an-ended-child/main.c b/lib/wasix/tests/wasm_tests/process/child-of-an-ended-child/main.c
+new file mode 100644
+index 0000000..1ce413d
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/child-of-an-ended-child/main.c
+@@ -0,0 +1,37 @@
++//#ExpectedStdout: the middle one ended with 0
++//#ExpectedStdout: the last one lives on
++
++// A program that starts another one and ends, as a daemon is started: the one
++// it leaves behind goes on, also when somebody waits for the one that ended.
++
++#include <stdio.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++int main(void) {
++  setvbuf(stdout, NULL, _IONBF, 0);
++  int p[2];
++  if (pipe(p) != 0) return 2;
++  pid_t middle = fork();
++  if (middle < 0) return 3;
++  if (middle == 0) {
++    pid_t last = fork();
++    if (last < 0) _exit(4);
++    if (last == 0) {
++      close(p[0]);
++      usleep(400000);
++      _exit(write(p[1], "x", 1) != 1);
++    }
++    usleep(100000); // by now the first one waits for this one
++    _exit(0);
++  }
++  close(p[1]);
++  int status = 0;
++  if (waitpid(middle, &status, 0) != middle) return 5;
++  printf("the middle one ended with %d\n",
++         WIFEXITED(status) ? WEXITSTATUS(status) : -1);
++  char c;
++  int lives = read(p[0], &c, 1) == 1;
++  printf("the last one %s\n", lives ? "lives on" : "is gone");
++  return !lives;
++}
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c b/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c
+index 5edac67..1a3ed93 100644
+--- a/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c
++++ b/lib/wasix/tests/wasm_tests/process/kill-child-with-threads/main.c
+@@ -3,7 +3,7 @@
+ 
+ // A child of a fork that has two threads and is killed: its parent is told that a signal
+ // ended it, whichever of the threads ends first. One closes the files of the process, the
+-// other must not say "ended with 0" meanwhile.
++// other must not say "ended with 0" meanwhile. A program that the child has started goes on.
+ #include <pthread.h>
+ #include <signal.h>
+ #include <stdio.h>
+@@ -45,6 +45,31 @@ int main(void) {
+         bad++, printf("child %d, computes %d: waitpid %d, status %x\n", i, computes, (int)ended, status);
+     }
+   }
++  computes = 0;
++  for (int i = 0; i < 8; i++) {
++    int left[2], status = 0;
++    if (pipe(left)) return 4;
++    pid_t child = fork();
++    if (!child) {
++      if (!fork()) {
++        close(left[0]);
++        usleep(900000);
++        _exit(write(left[1], "x", 1) != 1);
++      }
++      close(left[1]);
++      pthread_t thread;
++      if (pthread_create(&thread, NULL, go_on, NULL)) _exit(3);
++      go_on(NULL);
++    }
++    close(left[1]);
++    usleep(300000);
++    kill(child, SIGKILL);
++    waitpid(child, &status, 0);
++    char byte;
++    if (!WIFSIGNALED(status) || read(left[0], &byte, 1) != 1)
++      bad++, printf("child %d with a child: status %x, its child is gone\n", i, status);
++    close(left[0]);
++  }
+   if (bad) return 1;
+   printf("ok");
+   return 0;

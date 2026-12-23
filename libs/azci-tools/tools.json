@@ -711,6 +711,12 @@
           "why": "A program that forked a child with two threads and killed it was told now and then that the child had ended with 0: a killed program counted as one that had passed."
         },
         {
+          "file": "libs/azci-tools/wasmer-bugs/end-leaves-started-programs.patch",
+          "sha384": "cba1bf20de29f3a0e4e727b47c4436387c9f0e4cd884b970a53086a7d62bd553f299b55cfb149ddb73c3772305d78cf9",
+          "upstream": null,
+          "why": "A program that ended while somebody waited for it took the programs with it that it had started: a server that a script or pg_ctl starts was gone at once."
+        },
+        {
           "file": "libs/azci-tools/wasmer-bugs/napi-globals-at-exit.patch",
           "sha384": "1c04c13e16a3b2d12661afe100d8385f0c61637bf8a06688dac969ee61a0cf5ef08f470aecbb0129f3cf4d6c0677f89e",
           "upstream": null,
