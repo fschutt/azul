@@ -108,17 +108,43 @@ fn php_gets_a_cache_that_grows_and_no_second_list_of_the_folders() {
     let job = words("open_basedir = /app:/data:/run/secrets/\n", false);
     assert!(job.starts_with("php -d open_basedir= -c "), "a job runs each file once: {job}");
     assert_eq!(tuned(vec!["tool".to_string()], &plan("", 1024), &run, true), ["tool"]);
-    // A size that the version says itself stays, and so does the one of an app that may hold no more.
-    let own = "opcache.memory_consumption = 300\n";
-    assert_eq!(grow(&plan(own, 1024), &run), None);
-    assert!(!words(own, true).contains("memory_consumption") && words(own, true).contains("interned_strings_buffer=24"));
-    assert_eq!(grow(&plan("", 512), &run), None);
-    // Each size is there for the next start, up to a quarter of what the app may hold.
-    assert_eq!(grow(&plan("", 1024), &run), Some(256));
+    // A size that the version says itself stays, and so does the one of an app that may hold no more. The strings lie inside the cache.
+    let own = "opcache.memory_consumption = 16\n";
+    assert_eq!(grow(&plan(own, 1024), &run, 128), None);
+    assert!(words(own, true).starts_with("php -d opcache.max_accelerated_files=20000 -c "), "{}", words(own, true));
+    assert_eq!(grow(&plan("", 512), &run, 128), None);
+    // Each size is there for the next start, up to a quarter of what the app may hold; asked again before that start it is the same.
+    assert_eq!((grow(&plan("", 1024), &run, 128), grow(&plan("", 1024), &run, 128)), (Some(256), Some(256)));
     assert!(words("", true).contains("memory_consumption=256 -d opcache.interned_strings_buffer=48"));
-    assert_eq!(grow(&plan("", 1024), &run), None);
-    assert_eq!((grow(&plan("", 1400), &run), grow(&plan("", 8192), &run), grow(&plan("", 8192), &run)), (Some(350), Some(512), None));
+    assert_eq!((grow(&plan("", 1024), &run, 256), grow(&plan("", 1400), &run, 256), grow(&plan("", 8192), &run, 350)), (None, Some(350), Some(512)));
     assert!(words("", true).contains("memory_consumption=256"), "the version may hold less now");
+    forget_size(&run);
+    assert_eq!(cache_mb(&plan("", 1024), &run), 128);
+}
+
+/// PHP reads more files than the runner does; what such a file says is not known, so nothing is laid over it.
+#[test]
+fn what_the_runner_cannot_read_stays_as_php_reads_it() {
+    let scratch = Scratch::new("unread");
+    let run = scratch.path().join("run");
+    let wide = "open_basedir = /app:/data:/run\nopcache.memory_consumption = 200\n";
+    let plan = plan_in(scratch.path(), true, wide);
+    let with = |command: &[&str]| tuned(command.iter().map(|word| (*word).to_string()).collect(), &plan, &run, true).join(" ");
+    let known = "php -d open_basedir= -d opcache.max_accelerated_files=20000 -c ";
+    assert_eq!(with(&["php", "-c", "/app/azrun.ini"]), format!("{known}/app/azrun.ini"));
+    assert_eq!(with(&["php", "-c", "azrun.ini"]), format!("{known}azrun.ini"), "a path from the working folder on");
+    for unknown in [&["php", "-c", "/app", "x.php"][..], &["php", "-c", "/etc/php.ini"], &["php", "-c", "/app/../x.ini"], &["php", "-c/app/azrun.ini"], &["php", "-c"]] {
+        assert_eq!(with(unknown), unknown.join(" "));
+    }
+    fs::write(plan.tree.join("latin.ini"), b"; f\xfcr\nopcache.memory_consumption = 200\n").unwrap();
+    assert!(!with(&["php", "-c", "/app/latin.ini"]).contains("memory_consumption"));
+    assert!(!with(&["php", "-d", "opcache.memory_consumption=64", "x.php"]).contains("=128"));
+    // A job reads its own settings file, and a list there that is narrower than the one of the app stays.
+    fs::write(plan.tree.join("job.ini"), "open_basedir = /app/jobs\n").unwrap();
+    let job = tuned(["php", "-c", "/app/job.ini", "job.php"].map(str::to_string).to_vec(), &plan, &run, false);
+    assert_eq!(job.join(" "), "php -c /app/job.ini job.php");
+    fs::write(plan.tree.join("parts.ini"), "open_basedir = /app/jobs\n[PATH=/app]\nopen_basedir = /app:/data:/run\n").unwrap();
+    assert!(!with(&["php", "-c", "/app/parts.ini"]).contains("open_basedir"));
 }
 
 /// The words of the file that WordPress reads and of the runner are the same.

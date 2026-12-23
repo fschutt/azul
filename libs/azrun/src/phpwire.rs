@@ -10,8 +10,9 @@
 //! compiles the rest again at each page (a shop with 21 plugins needs 180 MB for 5,900 files, PHP takes 128 by itself). The engine takes the
 //! whole cache at the start, used or not, so it begins with 128 MB and grows only when it is full: the file of the database says so in the
 //! answer to the health check ([`FULL_HEADER`]), [`grow`] writes down the next size for the version, and the app starts again with it.
-//! `open_basedir` goes when its list lets PHP into every folder that the sandbox shows the app, the secrets too: it forbids nothing then, and
-//! PHP keeps no resolved path as long as it is set. A narrower list stays as it is.
+//! `open_basedir` goes when its list lets PHP into every folder that the sandbox shows the app, the secrets too: then it only repeats the
+//! border of the sandbox, and PHP keeps no resolved path as long as it is set. A narrower list stays as it is, and so does all that a settings
+//! file says which the runner cannot read.
 
 use std::{fs, path::Path};
 
@@ -23,12 +24,14 @@ use crate::{engine::Engine, plan::Plan};
 pub static PREPEND_FILE: &str = "azl-prepend.php";
 /// The folder of the secrets as the guest sees it.
 static GUEST_SECRETS: &str = "/run/secrets";
-/// The health check of the runner has this header. No request of a visitor has it: the headers of the runner stay behind.
+/// The health check of the runner has this header. A visitor who sends it learns nothing: the answer of the app loses the headers of the runner.
 pub static PROBE_HEADER: &str = "X-Azrun-Probe";
 /// The answer to a health check has this header with the value `full` when the cache of compiled files has no room.
 pub static FULL_HEADER: &str = "X-Azrun-Cache";
 /// The file in the folder of a version with the MiB of its cache of compiled files.
 static CACHE_FILE: &str = "php-cache";
+/// The setting of PHP for the size of that cache.
+static CACHE_SIZE: &str = "opcache.memory_consumption";
 /// The MiB that PHP takes by itself for its cache of compiled files, and the most that it gets.
 const CACHE_MB: (u64, u64) = (128, 512);
 /// The most bytes read of a settings file of PHP.
@@ -52,7 +55,7 @@ pub fn prepend_for(plan: &Plan) -> Option<String> {
     if plan.relay.is_none() || !runs_php(plan) || !is_wordpress(&plan.tree) {
         return None;
     }
-    let chain = settings(plan).prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
+    let chain = settings(&plan.run.command, plan).unwrap_or_default().prepend.filter(|path| !path.contains(['\'', '\\'])).map_or_else(String::new, |path| format!("require '{path}';\n"));
     Some(format!("{TEXT}{chain}"))
 }
 
@@ -73,7 +76,7 @@ static TEXT: &str = r"<?php
         defined($name) || define($name, $value);
     }
     if (isset($_SERVER['HTTP_X_AZRUN_PROBE']) && function_exists('opcache_get_status') && ($cache = @opcache_get_status(false))) {
-        if ($cache['cache_full'] || $cache['opcache_statistics']['num_cached_keys'] >= $cache['opcache_statistics']['max_cached_keys']) {
+        if ($cache['cache_full']) {
             header('X-Azrun-Cache: full');
         }
     }
@@ -84,7 +87,7 @@ static TEXT: &str = r"<?php
 })();
 ";
 
-/// What the settings file of the command (`-c FILE`) says that matters here.
+/// What the settings file of a command (`-c FILE`) and its own words (`-d NAME=VALUE`) say that matters here.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Settings {
     prepend: Option<String>,
@@ -93,25 +96,35 @@ struct Settings {
     cache: Vec<String>,
 }
 
-fn settings(plan: &Plan) -> Settings {
-    let words = &plan.run.command;
-    let Some(guest) = words.iter().position(|word| word == "-c").and_then(|at| words.get(at + 1)) else { return Settings::default() };
-    // The path is one of the guest: the folder of the version is mounted somewhere in it.
-    let Some(inside) = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Tree)).find_map(|mount| Path::new(guest).strip_prefix(&mount.guest).ok()) else { return Settings::default() };
-    if inside.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
-        return Settings::default();
+/// The settings of this command. `None` for a settings file that is there for PHP and cannot be read here: nobody knows what it says.
+fn settings(words: &[String], plan: &Plan) -> Option<Settings> {
+    let mut found = Settings::default();
+    if let Some(guest) = words.iter().position(|word| word == "-c").map(|at| words.get(at + 1)) {
+        // The path is one of the guest: the folder of the version is mounted somewhere in it.
+        let guest = Path::new(&plan.run.workdir).join(guest?);
+        let inside = plan.run.mounts.iter().filter(|mount| matches!(mount.source, MountSource::Tree)).find_map(|mount| guest.strip_prefix(&mount.guest).ok())?;
+        if inside.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+            return None;
+        }
+        let path = plan.tree.join(inside);
+        if !fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_INI) {
+            return None;
+        }
+        found = read_settings(&String::from_utf8_lossy(&fs::read(&path).ok()?));
+    } else if words.iter().any(|word| word.starts_with("-c") || word.starts_with("--php-ini")) {
+        return None;
     }
-    let path = plan.tree.join(inside);
-    match fs::metadata(&path) {
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_INI => read_settings(&fs::read_to_string(&path).unwrap_or_default()),
-        _ => Settings::default(),
-    }
+    let own = words.iter().zip(words.iter().skip(1)).filter(|(word, _)| *word == "-d").filter_map(|(_, setting)| setting.split('=').next());
+    found.cache.extend(own.map(str::trim).filter(|name| name.starts_with("opcache.")).map(str::to_string));
+    Some(found)
 }
 
 /// The last value of each setting, as PHP takes it.
 fn read_settings(text: &str) -> Settings {
     let mut found = Settings::default();
-    for line in text.lines() {
+    // What stands under `[PATH=...]` and `[HOST=...]` is for the requests of a web server, and PHP does not take it on a command line.
+    let special = |line: &str| line.trim_start().get(..5).is_some_and(|start| start.eq_ignore_ascii_case("[path") || start.eq_ignore_ascii_case("[host"));
+    for line in text.lines().take_while(|line| !special(line)) {
         let Some((name, value)) = line.split(';').next().and_then(|line| line.split_once('=')) else { continue };
         let value = Some(value.trim().trim_matches('"').to_string()).filter(|value| !value.is_empty());
         match name.trim() {
@@ -132,7 +145,7 @@ pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> 
         return words;
     }
     let mut own = vec!["-d".to_string(), format!("auto_prepend_file={GUEST_SECRETS}/{PREPEND_FILE}")];
-    if let Some(basedir) = settings(plan).basedir.filter(|dirs| !covers(dirs, GUEST_SECRETS)) {
+    if let Some(basedir) = settings(&words, plan).unwrap_or_default().basedir.filter(|dirs| !covers(dirs, GUEST_SECRETS)) {
         own.extend(["-d".to_string(), format!("open_basedir={basedir}:{GUEST_SECRETS}")]);
     }
     words.splice(1..1, own);
@@ -154,42 +167,56 @@ fn most_cache(plan: &Plan) -> u64 {
     (plan.run.limits.memory_mb / 4).clamp(CACHE_MB.0, CACHE_MB.1)
 }
 
-/// The MiB of the cache of compiled files of this version now.
-fn cache_mb(plan: &Plan, run_dir: &Path) -> u64 {
+/// The MiB of the cache of compiled files with which this version starts.
+#[must_use]
+pub fn cache_mb(plan: &Plan, run_dir: &Path) -> u64 {
     let written = fs::read_to_string(run_dir.join(CACHE_FILE)).ok().and_then(|text| text.trim().parse().ok());
     written.unwrap_or(CACHE_MB.0).clamp(CACHE_MB.0, most_cache(plan))
 }
 
-/// Writes down the next size of the cache of compiled files, for the next start of the version. `None` when it is as large as it may be, when
-/// the version says the size itself, or when the size cannot be written.
+/// Writes down the size after `now` of the cache of compiled files, for the next start of the version. `None` when it is as large as it may be,
+/// when the version says the size itself, or when the size cannot be written.
 #[must_use]
-pub fn grow(plan: &Plan, run_dir: &Path) -> Option<u64> {
-    let now = cache_mb(plan, run_dir);
+pub fn grow(plan: &Plan, run_dir: &Path, now: u64) -> Option<u64> {
     let next = (now * 2).min(most_cache(plan));
-    if next <= now || settings(plan).cache.iter().any(|name| name == "opcache.memory_consumption") {
+    if next <= now || settings(&plan.run.command, plan).is_none_or(|found| found.cache.iter().any(|name| name == CACHE_SIZE)) {
         return None;
     }
     fs::write(run_dir.join(CACHE_FILE), next.to_string()).ok()?;
     Some(next)
 }
 
-/// The words of a command of PHP with the settings of a server, where the settings file of the version does not name them. `serves` is false
+/// The version failed: its next start begins with the size that PHP takes by itself.
+pub fn forget_size(run_dir: &Path) {
+    let _ = fs::remove_file(run_dir.join(CACHE_FILE));
+}
+
+/// The words of a command of PHP with the settings of a server, where neither its settings file nor its own words name them. `serves` is false
 /// for a job: it runs each file once.
 #[must_use]
 pub fn tuned(mut words: Vec<String>, plan: &Plan, run_dir: &Path, serves: bool) -> Vec<String> {
     if words.first().is_none_or(|word| word != "php") {
         return words;
     }
-    let found = settings(plan);
+    let Some(found) = settings(&words, plan) else { return words };
     // What the command itself says stands after these words, and PHP takes the last one.
     let mut own = Vec::new();
     if found.basedir.as_ref().is_some_and(|dirs| covers_all(dirs, plan)) {
         own.push("open_basedir=".to_string());
     }
     if serves {
-        let cache = cache_mb(plan, run_dir);
-        let wanted = [("opcache.memory_consumption", cache), ("opcache.interned_strings_buffer", cache * 3 / 16), ("opcache.max_accelerated_files", 20_000)];
-        own.extend(wanted.iter().filter(|(name, _)| !found.cache.iter().any(|named| named == name)).map(|(name, value)| format!("{name}={value}")));
+        let named = |name: &str| found.cache.iter().any(|named| named == name);
+        // The strings are kept inside the cache: PHP does not start when they do not fit into the size that a version names.
+        if !named(CACHE_SIZE) {
+            let cache = cache_mb(plan, run_dir);
+            own.push(format!("{CACHE_SIZE}={cache}"));
+            if !named("opcache.interned_strings_buffer") {
+                own.push(format!("opcache.interned_strings_buffer={}", cache * 3 / 16));
+            }
+        }
+        if !named("opcache.max_accelerated_files") {
+            own.push("opcache.max_accelerated_files=20000".to_string());
+        }
     }
     words.splice(1..1, own.into_iter().flat_map(|setting| ["-d".to_string(), setting]));
     words

@@ -15,7 +15,10 @@ use std::{
     io::Write,
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -104,6 +107,8 @@ pub struct Instance {
     mounts: Vec<MountPath>,
     run_dir: PathBuf,
     secrets_dir: PathBuf,
+    /// Somebody waits for a moment without a request to have the process started anew.
+    waits_for_rest: AtomicBool,
     /// The port to the database of the site; it closes with the instance. The jobs of the version use it too.
     _door: Option<DbDoor>,
     inner: Mutex<Live>,
@@ -185,6 +190,7 @@ impl Instance {
             mounts,
             run_dir,
             secrets_dir,
+            waits_for_rest: AtomicBool::new(false),
             _door: door,
             inner: Mutex::new(live),
             changed: Condvar::new(),
@@ -353,18 +359,25 @@ impl Instance {
         live.anew = false;
     }
 
-    /// [`Instance::start_anew`] at the next moment in which no request and no job is on. Those that come meanwhile wait at the gate.
+    /// [`Instance::start_anew`] at the next moment in which no request and no job is on. Those that come meanwhile wait at the gate. While one
+    /// call waits for that moment the next ones do nothing; when it gave up, the next one tries again.
     fn start_anew_at_rest(self: &Arc<Instance>, why: &str, wait: Duration) {
+        if self.waits_for_rest.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let (this, before, text) = (Arc::clone(self), self.lock().restarts, why.to_string());
         let rest = move || {
-            let Ok(permit) = this.site.gate.acquire(usize::MAX, usize::MAX, wait) else { return };
-            // Somebody else may have had it started anew by now.
-            if this.lock().restarts == before {
-                this.start_anew(&text, crate::jobs::NEW_START);
+            if let Ok(permit) = this.site.gate.acquire(usize::MAX, usize::MAX, wait) {
+                // Somebody else may have had it started anew by now.
+                if this.lock().restarts == before {
+                    this.start_anew(&text, crate::jobs::NEW_START);
+                }
+                drop(permit);
             }
-            drop(permit);
+            this.waits_for_rest.store(false, Ordering::SeqCst);
         };
         if thread::Builder::new().name(format!("azrun-rest-v{}", self.plan.version)).spawn(rest).is_err() {
+            self.waits_for_rest.store(false, Ordering::SeqCst);
             self.restart(why);
         }
     }
@@ -589,6 +602,7 @@ impl Instance {
 
     fn fail(&self, why: String) {
         self.note(&format!("failed: {why}"));
+        phpwire::forget_size(&self.run_dir);
         self.finish(State::Failed(why));
     }
 
@@ -602,7 +616,8 @@ impl Instance {
         let mut next_probe = Instant::now();
         let mut misses = 0u64;
         let mut over_since: Option<Instant> = None;
-        let mut waits_for_rest = false;
+        // The size with which this process has started.
+        let cache_mb = phpwire::cache_mb(plan, &self.run_dir);
         let mut next_memory = Instant::now() + Duration::from_secs(2);
         let memory_kib = plan.run.limits.memory_mb * 1024;
         loop {
@@ -646,9 +661,8 @@ impl Instance {
                         match answer {
                             Ok(said) if plan.health.expect.contains(&said.status) => {
                                 misses = 0;
-                                if said.cache_full && !waits_for_rest {
-                                    if let Some(size) = phpwire::grow(plan, &self.run_dir) {
-                                        waits_for_rest = true;
+                                if said.cache_full {
+                                    if let Some(size) = phpwire::grow(plan, &self.run_dir, cache_mb) {
                                         self.start_anew_at_rest(&format!("the cache of compiled files is full: it gets {size} MiB"), Duration::from_secs(plan.run.limits.request_seconds));
                                     }
                                 }
@@ -679,10 +693,7 @@ impl Instance {
                             if began.elapsed() < Duration::from_secs(self.ctx.limits.ran_well_seconds) || held >= grace + longest + Duration::from_secs(5) {
                                 return Outcome::Restart(why);
                             }
-                            if !waits_for_rest {
-                                waits_for_rest = true;
-                                self.start_anew_at_rest(&why, longest);
-                            }
+                            self.start_anew_at_rest(&why, longest);
                         }
                     }
                     _ => over_since = None,
