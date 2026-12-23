@@ -242,36 +242,57 @@ async fn a_server_that_is_taken_out_while_it_writes_is_refused_on_its_open_link(
     assert_eq!(two.got().len(), 2);
 }
 
-/// A body that is half here when its sender is taken out: the rest of it changes nothing any more.
-#[tokio::test]
-async fn half_a_write_of_a_server_that_is_taken_out_meanwhile_is_not_carried_out() {
-    let [one, two, three] = three(Does::Stores).await;
+/// What a body is made of that a test sends in parts.
+type Part = Result<http_body::Frame<Bytes>, std::convert::Infallible>;
+type Parts = futures::channel::mpsc::UnboundedSender<Part>;
+type InParts = hyper::client::conn::http2::SendRequest<
+    http_body_util::StreamBody<futures::channel::mpsc::UnboundedReceiver<Part>>,
+>;
+
+/// A link from `one` to `two` on which a body goes out when the test says so.
+async fn by_hand(one: &Server, two: &Server) -> InParts {
     let socket = TcpStream::connect(&two.addr).await.unwrap();
     let by = std::time::Instant::now() + Duration::from_secs(10);
     let open = link::call(one.net.me(), socket, net::NETWORK, &two.id, by)
         .await
         .unwrap();
-    let (mut sender, connection) =
+    let (sender, connection) =
         hyper::client::conn::http2::Builder::new(crate::util::panics::GuardedExecutor)
             .handshake(hyper_util::rt::TokioIo::new(open.into_stream()))
             .await
             .unwrap();
     tokio::spawn(connection);
-    let write = |mut sender: hyper::client::conn::http2::SendRequest<_>| {
-        let (parts, body) = futures::channel::mpsc::unbounded();
-        let request = Request::builder()
-            .method(Method::PUT)
-            .uri("http://n2/rpc/piece")
-            .body(http_body_util::StreamBody::new(body))
-            .unwrap();
-        let answer = tokio::spawn(async move { sender.send_request(request).await });
-        (parts, answer)
-    };
-    let part = |bytes: &'static [u8]| {
-        Ok::<_, std::convert::Infallible>(http_body::Frame::data(Bytes::from_static(bytes)))
-    };
+    sender
+}
+
+/// Starts a write whose body the caller sends; the answer comes from the task.
+fn write_in_parts(
+    mut sender: InParts,
+) -> (
+    Parts,
+    tokio::task::JoinHandle<hyper::Result<Response<Incoming>>>,
+) {
+    let (parts, body) = futures::channel::mpsc::unbounded();
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri("http://n2/rpc/piece")
+        .body(http_body_util::StreamBody::new(body))
+        .unwrap();
+    let answer = tokio::spawn(async move { sender.send_request(request).await });
+    (parts, answer)
+}
+
+fn part(bytes: &'static [u8]) -> Part {
+    Ok(http_body::Frame::data(Bytes::from_static(bytes)))
+}
+
+/// A body that is half here when its sender is taken out: the rest of it changes nothing any more.
+#[tokio::test]
+async fn half_a_write_of_a_server_that_is_taken_out_meanwhile_is_not_carried_out() {
+    let [one, two, three] = three(Does::Stores).await;
+    let mut sender = by_hand(&one, &two).await;
     // a member's write in two halves is stored
-    let (parts, answer) = write(sender.clone());
+    let (parts, answer) = write_in_parts(sender.clone());
     parts.unbounded_send(part(b"ha")).unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     parts.unbounded_send(part(b"lf")).unwrap();
@@ -279,7 +300,7 @@ async fn half_a_write_of_a_server_that_is_taken_out_meanwhile_is_not_carried_out
     assert_eq!(answer.await.unwrap().unwrap().status(), StatusCode::OK);
     assert_eq!(two.got(), vec![(Some(1), Bytes::from_static(b"half"))]);
     // the same, taken out between the halves
-    let (parts, answer) = write(sender.clone());
+    let (parts, answer) = write_in_parts(sender.clone());
     parts.unbounded_send(part(b"ha")).unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     two.knows(&[&two, &three]);
@@ -290,6 +311,20 @@ async fn half_a_write_of_a_server_that_is_taken_out_meanwhile_is_not_carried_out
     assert_eq!(two.got().len(), 1, "server 2 never saw the second one");
     tokio::time::sleep(GOODBYE + Duration::from_millis(500)).await;
     assert!(sender.ready().await.is_err(), "and the link is closed");
+}
+
+/// One that is out already hears so from the head of its request: nobody waits for its body, which may be as large as the largest.
+#[tokio::test]
+async fn a_server_that_was_taken_out_is_refused_before_it_has_sent_its_body() {
+    let [one, two, three] = three(Does::Stores).await;
+    let sender = by_hand(&one, &two).await;
+    two.knows(&[&two, &three]);
+    let (parts, answer) = write_in_parts(sender);
+    let answer = tokio::time::timeout(Duration::from_secs(5), answer).await;
+    let refused = answer.expect("it waited for the body").unwrap().unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    drop(parts);
+    assert!(two.got().is_empty());
 }
 
 /// The answer of a server that is taken out of the writer's list before it answers is no proof any more; one that was taken out before
