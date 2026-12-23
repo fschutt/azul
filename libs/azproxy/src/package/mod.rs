@@ -19,6 +19,7 @@ pub mod functions;
 pub mod history;
 pub mod hostfiles;
 pub mod htaccess;
+pub mod installs;
 pub mod outline;
 pub mod phpscan;
 pub mod project;
@@ -33,6 +34,7 @@ pub mod serverside_sets;
 pub mod sitejson;
 pub mod split;
 pub mod walk;
+pub mod workflow;
 
 use std::{
     fs,

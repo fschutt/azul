@@ -234,6 +234,9 @@ fn asked_of<'a>(package: &'a Json, name: &str) -> Option<&'a str> {
     ["dependencies", "devDependencies"].iter().find_map(|key| package.get(key)?.get(name)?.as_str())
 }
 
+/// The lists of Python packages of a project, from its folder; the first one that is there counts.
+pub(super) static PYTHON_LISTS: [&str; 3] = ["requirements.txt", "requirements-docs.txt", "docs/requirements.txt"];
+
 fn has_build_script(package: &Json) -> BuildScript {
     let script = package.get("scripts").and_then(|scripts| scripts.get("build")).and_then(Json::as_str).is_some_and(|line| !line.trim().is_empty());
     if script {
@@ -340,7 +343,7 @@ fn blazor_project(tree: &Tree, dir: &str) -> Option<Option<String>> {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// The folders from the project up to the named one: the lock file of a workspace lies at its top.
-fn upwards(dir: &str) -> Vec<&str> {
+pub(super) fn upwards(dir: &str) -> Vec<&str> {
     let mut dirs = vec![dir];
     let mut at = dir;
     while !at.is_empty() {
@@ -420,7 +423,7 @@ fn python_version(tree: &Tree, dir: &str, name: &str) -> Version {
                 return Version::Locked(version.to_string());
             }
         }
-        for list in ["requirements.txt", "requirements-docs.txt", "docs/requirements.txt"] {
+        for list in PYTHON_LISTS {
             let Some(text) = text_of(tree, &under(at, list)) else { continue };
             for line in text.lines().map(|line| line.split(['#', ';']).next().unwrap_or_default().trim()) {
                 let end = line.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).unwrap_or(line.len());

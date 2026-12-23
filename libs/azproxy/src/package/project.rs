@@ -128,15 +128,15 @@ fn shown_folder(path: String) -> String {
     }
 }
 
-fn refused(code: &'static str, text: String) -> Failure {
+pub(super) fn refused(code: &'static str, text: String) -> Failure {
     Failure::new(exit::REFUSED, code, text)
 }
 
-fn tree_of(folder: &Path, limits: WalkLimits) -> Result<Tree, Failure> {
+pub(super) fn tree_of(folder: &Path, limits: WalkLimits) -> Result<Tree, Failure> {
     walk(folder, limits).map_err(|error| Failure::io(&folder.display().to_string(), &error))
 }
 
-fn look_in(tree: &Tree) -> Look {
+pub(super) fn look_in(tree: &Tree) -> Look {
     let kind = detect::kind(tree).framework;
     match kind {
         Kind::Packaged => Look::HasSiteFile,
@@ -162,7 +162,7 @@ pub fn look(folder: &Path) -> Result<Look, Failure> {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// The project that is meant: the one that was recognised, or the one that the person names.
-fn chosen(tree: &Tree, shown: &str, found: Recognised, wanted: &Wanted<'_>) -> Result<Project, Failure> {
+pub(super) fn chosen(tree: &Tree, shown: &str, found: Recognised, wanted: &Wanted<'_>) -> Result<Project, Failure> {
     let list = match (found, wanted.framework) {
         (Recognised::Known(project), _) => vec![project],
         (Recognised::Several(projects), _) => projects,
@@ -193,12 +193,16 @@ pub fn is_finished(folder: &Path, place: &str, framework: Framework) -> bool {
     framework.start_pages().iter().any(|name| folder.join(place).join(name).is_file())
 }
 
+/// The folder of the finished pages, whether they are there or not.
+pub(super) fn place_of(shown: &str, project: &Project, wanted: &Wanted<'_>) -> Result<String, Failure> {
+    let said = wanted.output.clone().or_else(|| project.output.folder().map(str::to_string));
+    said.ok_or_else(|| refused("project-output", format!("{shown} is {}, and its files do not say where the finished pages lie. Name the folder: --output DIR", project.text())))
+}
+
 /// The folder of the finished pages, which are there.
 fn finished(folder: &Path, shown: &str, project: &Project, wanted: &Wanted<'_>) -> Result<String, Failure> {
     let name = project.text();
-    let Some(place) = wanted.output.clone().or_else(|| project.output.folder().map(str::to_string)) else {
-        return Err(refused("project-output", format!("{shown} is {name}, and its files do not say where the finished pages lie. Name the folder: --output DIR")));
-    };
+    let place = place_of(shown, project, wanted)?;
     if is_finished(folder, &place, project.framework) {
         return Ok(place);
     }
@@ -263,6 +267,57 @@ fn is_code(tree: &Tree, dir: &str) -> bool {
     ends(&[".js", ".ts", ".mjs", ".mts", ".tsx", ".jsx"]) && !ends(&[".html", ".htm"])
 }
 
+/// What the two files of rules say, and what of the folder is no page.
+struct HostFiles {
+    redirects: Option<String>,
+    headers: Option<String>,
+    /// The HTML files, from the top of the finished folder with a slash.
+    pages: Vec<String>,
+    exclude: Vec<String>,
+    /// More than one file of a name: which one the tool takes is not known.
+    several: Vec<Aside>,
+}
+
+/// Reads them from the finished folder.
+fn of_the_finished(tree: &Tree, place: &str) -> Result<HostFiles, Failure> {
+    let dir = tree.root.join(place);
+    let pages = tree_of(&dir, PAGES_WALK)?.files.into_iter().filter(|file| is_page(&file.path)).map(|file| format!("/{}", file.path)).collect();
+    Ok(HostFiles { redirects: host_file(&dir, HostFile::Redirects)?, headers: host_file(&dir, HostFile::Headers)?, pages, exclude: left_out(tree, place)?, several: Vec::new() })
+}
+
+/// Reads them from the folder that the tool copies as it is (`public`, `static`): the project is not built yet.
+fn of_the_sources(tree: &Tree, project: &Project, place: &str) -> Result<HostFiles, Failure> {
+    let mut found = HostFiles { redirects: None, headers: None, pages: Vec::new(), exclude: Vec::new(), several: Vec::new() };
+    let below = |path: &str, dir: &str| dir.is_empty() || dir == "." || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
+    for file in [HostFile::Redirects, HostFile::Headers] {
+        let of_the_name = |path: &str| path.rsplit('/').next() == Some(file.name()) && below(path, &project.folder) && (place == "." || !below(path, place));
+        let paths: Vec<&str> = tree.files.iter().map(|walked| walked.path.as_str()).filter(|path| of_the_name(path)).collect();
+        if !paths.is_empty() {
+            found.exclude.push(format!("/{}", file.name()));
+        }
+        let [path] = paths.as_slice() else {
+            found.several.extend(paths.iter().map(|path| Aside::Settings((*path).to_string())));
+            continue;
+        };
+        let dir = walk::parent(path);
+        let start = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+        found.pages.extend(tree.starting(&start).filter(|walked| is_page(&walked.path)).map(|walked| format!("/{}", &walked.path[start.len()..])));
+        let text = host_file(&tree.root.join(dir), file)?;
+        match file {
+            HostFile::Redirects => found.redirects = text,
+            HostFile::Headers => found.headers = text,
+        }
+    }
+    found.pages.sort();
+    found.pages.dedup();
+    found.exclude.sort();
+    Ok(found)
+}
+
+fn is_page(path: &str) -> bool {
+    path.ends_with(".html") || path.ends_with(".htm")
+}
+
 /// What of the finished folder is no page.
 fn left_out(tree: &Tree, place: &str) -> Result<Vec<String>, Failure> {
     let dir = tree.root.join(place);
@@ -310,7 +365,7 @@ fn rules_of(template: &Template) -> Result<usize, Failure> {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
 /// A folder whose `azproxy.json` is there: it decides, and a folder that the person names has to be the one in it.
-fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
+pub(super) fn has_site_file(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, err: &mut dyn Write) -> Result<(), Failure> {
     let site = site_of(folder, limits)?;
     let root = walk::join("", &site.meta.package.root).map(shown_folder);
     if let Some(output) = wanted.output.as_ref().filter(|output| root.as_ref() != Some(*output)) {
@@ -346,26 +401,40 @@ pub fn ready(folder: &Path, wanted: &Wanted<'_>, limits: &SdtLimits, rng: &mut d
         Look::Web(found) => found,
     };
     let project = chosen(&tree, &shown, found, wanted)?;
+    let host = new_host(&shown, &project, wanted)?;
+    let place = finished(folder, &shown, &project, wanted)?;
+    write_file(&tree, &project, host, &place, rng, err)
+}
+
+/// The host of a project whose `azproxy.json` is about to be written; a framework that has no template is refused before it.
+pub(super) fn new_host<'a>(shown: &str, project: &Project, wanted: &Wanted<'a>) -> Result<&'a str, Failure> {
     let name = project.text();
-    let template = project.framework.template().ok_or_else(|| refused("project-no-template", format!("{shown} is {name}, and azproxy cannot serve it as it is yet. A folder of finished pages goes with --framework static --output DIR")))?;
+    template_of(shown, project)?;
     let host = wanted.host.ok_or_else(|| Failure::usage(format!("{}: {shown} is {name} and has no azproxy.json: name the host of the site with --site HOST, and azproxy writes one", wanted.verb)))?;
     if !crate::store::valid_site_name(host) {
         return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
     }
-    let place = finished(folder, &shown, &project, wanted)?;
-    let dir = folder.join(&place);
-    let pages: Vec<String> = tree_of(&dir, PAGES_WALK)?.files.into_iter().filter(|file| file.path.ends_with(".html") || file.path.ends_with(".htm")).map(|file| format!("/{}", file.path)).collect();
-    let (redirects, headers) = (host_file(&dir, HostFile::Redirects)?, host_file(&dir, HostFile::Headers)?);
-    let rules = hostfiles::read(redirects.as_deref(), headers.as_deref(), host, &pages, rules_of(template)?);
-    let exclude = left_out(&tree, &place)?;
-    let facts = ProjectFacts { name: host, host, root: &place, exclude: &exclude, not_found: rules.not_found.as_deref(), redirects: &rules.redirects, rewrites: &rules.rewrites, headers: &rules.headers };
+    Ok(host)
+}
+
+fn template_of(shown: &str, project: &Project) -> Result<&'static Template, Failure> {
+    project.framework.template().ok_or_else(|| refused("project-no-template", format!("{shown} is {}, and azproxy cannot serve it as it is yet. A folder of finished pages goes with --framework static --output DIR", project.text())))
+}
+
+/// Writes the `azproxy.json` of a project whose pages lie in `place`, or will once it is built.
+pub(super) fn write_file(tree: &Tree, project: &Project, host: &str, place: &str, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
+    let folder = tree.root.as_path();
+    let template = template_of(&folder.display().to_string(), project)?;
+    let files = if is_finished(folder, place, project.framework) { of_the_finished(tree, place)? } else { of_the_sources(tree, project, place)? };
+    let rules = hostfiles::read(files.redirects.as_deref(), files.headers.as_deref(), host, &files.pages, rules_of(template)?);
+    let facts = ProjectFacts { name: host, host, root: place, exclude: &files.exclude, not_found: rules.not_found.as_deref(), redirects: &rules.redirects, rewrites: &rules.rewrites, headers: &rules.headers };
     let text = sitefill::of_project(template, &facts, PROGRAM_VERSION).map_err(|error| failure(&error))?;
     let path = sitefile::keep(folder, &text, rng).map_err(|error| failure(&error))?;
-    let _ = writeln!(err, "azproxy: {} is new: {name}, the pages are in {place}", path.display());
+    let _ = writeln!(err, "azproxy: {} is new: {}, the pages are in {place}", path.display(), project.text());
     for left in &rules.left {
         let _ = writeln!(err, "azproxy: {}", left.text());
     }
-    for aside in asides(&tree, &project, &place) {
+    for aside in files.several.iter().chain(&asides(tree, project, place)) {
         let _ = writeln!(err, "azproxy: {}", aside.text());
     }
     Ok(())

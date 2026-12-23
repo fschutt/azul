@@ -44,6 +44,11 @@ folder of the finished pages, and fills in the template of the framework. The ru
 that has no equal is named with the reason (`src/package/hostfiles.rs`). `--framework NAME` and `--output DIR` say it when the files do not.
 Nothing of the project is run: build it first.
 
+azci builds it as well: `azproxy workflow write FOLDER --site HOST` writes `.github/workflows/pages.yml` (the packages by the lock file, the
+version of Node, Python or Ruby that the project states, the command of the framework, the folder of the finished pages) and the
+`azproxy.json` of a project that has none. Commit both. azci takes the `azproxy.json` of the commit it built and gives it to `azproxy deploy`
+with the pages. The text of the workflow is one function, `libs/sdt/src/workflow.rs`.
+
 `package --valid-days N` (from 1 to 366) writes an end into the signed `sdt.toml` (`[build] until`). A proxy refuses the file after that end,
 keeps the floor of the versions it has seen, and `azproxy status` shows a live version whose end has passed as expired. Only a proxy of this
 version reads the end.

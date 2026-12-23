@@ -261,6 +261,12 @@ static CHANGES_FLAGS: [Flag; 7] = [
 ];
 
 const ALLOW_FOUND_FLAG: Flag = Flag { name: "allow-found", value: None, help: "with a folder: you have looked at the files that the packager lists as secrets, and they belong to the site: each is written into package.allow of azproxy.json. A .env, an id_* and .git/ still need --allow" };
+static WORKFLOW_FLAGS: [Flag; 3] = [
+    Flag { name: "site", value: Some("HOST"), help: "for a project without azproxy.json: the host of the site" },
+    FRAMEWORK_FLAG,
+    OUTPUT_FLAG,
+];
+
 static PACKAGE_FLAGS: [Flag; 17] = [
     Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
@@ -409,7 +415,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 43] = [
+pub static COMMANDS: [Command; 44] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -616,6 +622,15 @@ pub static COMMANDS: [Command; 43] = [
         flags: &[],
         positionals: 3,
         examples: &["azproxy template list", "azproxy template init static docs", "azproxy template init spa my-app", "azproxy template schema"],
+    },
+    Command {
+        name: "workflow",
+        summary: "write the workflow with which azci builds a project and deploys its pages",
+        usage: "workflow write [FOLDER] [--site HOST] [--framework NAME] [--output DIR]",
+        details: "Writes .github/workflows/pages.yml at the top of the git repository that FOLDER (default: the folder you are in) lies in. azproxy reads from the files of the project which framework makes the pages, which program installs its packages (the lock file, requirements.txt or Gemfile), and which version of Node, Python or Ruby it states. The workflow installs, builds and hands over the folder of the finished pages, for each push to the branch that the repository is on. Nothing of the project is run here.\n\nA project without azproxy.json gets one, with the host of --site and the folder that the build will fill; the rules of _redirects and _headers go into it, and each line that has no equal is named. azci takes the azproxy.json of the commit that it built, so commit both files.\n\nA workflow that is there already stays as it is. A project whose program azci does not have is refused, and nothing is written.",
+        flags: &WORKFLOW_FLAGS,
+        positionals: 2,
+        examples: &["azproxy workflow write --site docs.example.org", "azproxy workflow write ./website --site docs.example.org --framework docusaurus"],
     },
     Command {
         name: "package",
