@@ -15,7 +15,7 @@ const HOST: &str = "site.example.org";
 const DAYS: u64 = 30;
 
 fn sample() -> Release {
-    Release { network: "main".to_string(), host: HOST.to_string(), new: [0xaa; 32], old: Some([0xbb; 32]), percent: 5, issued: NOW }
+    Release { network: "main".to_string(), host: HOST.to_string(), new: [0xaa; 32], old: Some([0xbb; 32]), percent: 5, database: Database::NotOnAFile, issued: NOW }
 }
 
 /// A server that trusts the owner and is in the network `main`, with a site in the mode staged.
@@ -83,7 +83,7 @@ impl Bench {
 }
 
 fn release(new: [u8; 32], old: Option<[u8; 32]>, percent: u8, issued: u64) -> Release {
-    Release { network: "main".to_string(), host: HOST.to_string(), new, old, percent, issued }
+    Release { network: "main".to_string(), host: HOST.to_string(), new, old, percent, database: Database::NotOnAFile, issued }
 }
 
 #[test]
@@ -92,12 +92,15 @@ fn a_release_is_written_the_one_way_and_anything_else_is_refused() {
     let text = one.body();
     assert_eq!(Release::parse_body(&text).unwrap(), one);
     let all = Release { old: None, percent: 100, ..sample() };
-    assert!(all.body().contains("\nold -\npercent 100\n"));
+    assert!(all.body().contains("\nold -\npercent 100\ndatabase -\n"));
+    let on_a_file = Release { database: Database::OnAFile, ..sample() };
+    assert_eq!(Release::parse_body(&on_a_file.body()).unwrap(), on_a_file);
     assert_eq!(Release::parse_body(&all.body()).unwrap(), all);
     for (what, bad) in [
         ("another header", text.replace("azproxy-release 1", "azproxy-release 2")),
         ("a share over 100", text.replace("percent 5", "percent 101")),
         ("a zero in front", text.replace("percent 5", "percent 05")),
+        ("another word for the database", text.replace("database -", "database none")),
         ("a line more", format!("{text}note x\n")),
         ("no line break at the end", text.trim_end().to_string()),
         ("a capital digit", text.replace(&"aa".repeat(32), &"AA".repeat(32))),
@@ -252,7 +255,7 @@ fn a_rollback_reaches_a_server_that_never_had_the_version_that_was_taken_back() 
 fn a_site_that_is_taken_away_takes_its_release_with_it() {
     let bench = bench();
     bench.take(&sample()).unwrap();
-    assert_eq!(list_text(&bench.store, "main"), format!("{HOST} {NOW}\n"));
+    assert_eq!(list_text(&bench.store, "main"), format!("{HOST} {NOW} -\n"));
     assert_eq!(list_text(&bench.store, "other"), "", "a member of another network learns nothing");
     forget(&bench.store, HOST, NOW + 60).unwrap();
     assert!(held(bench.store.root(), HOST).is_none() && list_text(&bench.store, "main").is_empty());
@@ -470,4 +473,13 @@ fn an_order_of_the_owner_is_dated_after_the_last_release() {
     let (one, two) = (bench.push(1), bench.push(2));
     let _ = one;
     assert!(bench.follow(&release(two, None, 100, after_last(&home, HOST, NOW + 120))).is_some());
+}
+
+#[test]
+fn a_line_of_the_list_is_read_as_a_whole() {
+    assert_eq!(read_line("site.example.org 12 file"), Some(("site.example.org", 12, Database::OnAFile)));
+    assert_eq!(read_line("site.example.org 12 -"), Some(("site.example.org", 12, Database::NotOnAFile)));
+    for line in ["", "site.example.org", "site.example.org 12", "site.example.org x -", "site.example.org 12 sqlite", "site.example.org 12 - -"] {
+        assert_eq!(read_line(line), None, "{line}");
+    }
 }

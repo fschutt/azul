@@ -45,6 +45,8 @@ azlin-deliver = { path = "../../libs/deliver" }
 # thread only).
 azlin-storage = { path = "../../libs/storage" }
 azlin-storage-azul = { path = "../../libs/storage-azul" }
+# A workspace that several people have (`ws_team_work`): a space with members, keys, join codes and a signed log.
+azlin-space-kit = { path = "../../libs/space-kit" }
 # The members of an Azlin drive: who leaves is taken out at the token server (`ws_access_real`), with the calls AzDrive uses. In
 # the tree already (azproxy, through azdrive).
 azlin-cloud-kit = { path = "../../libs/cloud-kit" }

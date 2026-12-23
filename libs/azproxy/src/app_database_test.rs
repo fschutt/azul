@@ -104,17 +104,52 @@ fn a_site_that_lived_without_a_file_does_not_start_with_one() {
     assert!(bench.site.current().unwrap().unwrap().ends_with(format!("{:020}-{}", 1, azlin_sdt::text::hex(&bench.root_of(1)))));
 }
 
+/// The other server of the network lives on a file too, or it has an address that this one was not given.
 #[test]
-fn what_the_owner_released_on_the_network_lives_there_already() {
+fn what_the_owner_released_goes_live_when_the_network_keeps_it_in_a_file() {
+    for database in [Database::OnAFile, Database::NotOnAFile] {
+        let bench = bench();
+        bench.put(1, ON_A_FILE, Put::AsSet);
+        let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: bench.root_of(1), old: None, percent: 100, database, issued: NOW };
+        std::fs::create_dir_all(released::dir(bench.proxy.root())).unwrap();
+        std::fs::write(released::dir(bench.proxy.root()).join(format!("{HOST}.txt")), format!("{}sig 00\n", release.body())).unwrap();
+        assert!(released::held(bench.proxy.root(), HOST).is_some());
+        bench.plan(1);
+        let note = crate::rollout::take(&bench.site, &Limits::default(), &Shared::new(None));
+        match database {
+            Database::OnAFile => assert!(note.is_none() && bench.is_live(), "{note:?}"),
+            Database::NotOnAFile => assert!(note.unwrap().contains("no database address") && !bench.is_live(), "it would begin with an empty file"),
+        }
+    }
+}
+
+#[test]
+fn the_release_goes_to_who_took_the_rollout_and_to_who_may_follow_it() {
+    let refusal = crate::records::Refusal::new(NEEDS_ONE, Holds::NoAddress { host: HOST.to_string() }.to_string());
+    let needs = Rolled::of(false, &format!("two: refused: {refusal}"));
+    assert_eq!(needs, Rolled::NeedsAddress);
+    let on_a_file = Rolled::of(true, &format!("one: applied rollout seq 3: site {HOST}: everyone gets the new version (100%) {}", super::ON_A_FILE));
+    let elsewhere = Rolled::of(true, "one: applied rollout seq 3");
+    // The same from the rows of a command; the word is cut off from a sentence that is too long.
+    let row = |why: crate::outcome::Cause, text: &str| Rolled::of_row(&Answer::Refused(crate::outcome::Reason::new(why, text)));
+    assert_eq!((row(Cause::NeedsDatabase, ""), row(Cause::Unlisted("refused".to_string()), &refusal.text), row(Cause::Busy, "")), (needs, needs, Rolled::NotDone));
+    assert_eq!(Rolled::of_row(&Answer::Done(vec![format!("applied rollout seq 3 {}", super::ON_A_FILE)])), on_a_file);
+    let gets = |answers: &[(&str, Rolled)]| release_for(&answers.iter().map(|(name, answer)| ((*name).to_string(), *answer)).collect::<Vec<_>>());
+    assert_eq!(gets(&[("one", on_a_file), ("two", needs)]), (Database::OnAFile, vec!["one".to_string(), "two".to_string()]));
+    assert_eq!(gets(&[("one", on_a_file), ("two", needs), ("three", Rolled::of(false, "not reached"))]), (Database::NotOnAFile, vec!["one".to_string()]), "three may have the address");
+    assert_eq!(gets(&[("one", on_a_file), ("two", needs), ("three", elsewhere)]), (Database::NotOnAFile, vec!["one".to_string(), "three".to_string()]), "the address of three is where the database is");
+    assert_eq!(gets(&[("one", elsewhere), ("two", needs)]), (Database::NotOnAFile, vec!["one".to_string()]));
+    assert_eq!(gets(&[("one", needs), ("two", needs)]), (Database::NotOnAFile, Vec::new()), "a new site waits for its address everywhere");
+}
+
+#[test]
+fn a_server_says_where_the_app_keeps_its_database() {
     let bench = bench();
-    bench.put(1, ON_A_FILE, Put::AsSet);
-    let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: bench.root_of(1), old: None, percent: 100, issued: NOW };
-    std::fs::create_dir_all(released::dir(bench.proxy.root())).unwrap();
-    std::fs::write(released::dir(bench.proxy.root()).join(format!("{HOST}.txt")), format!("{}sig 00\n", release.body())).unwrap();
-    assert!(released::held(bench.proxy.root(), HOST).is_some());
-    bench.plan(1);
-    assert_eq!(crate::rollout::take(&bench.site, &Limits::default(), &Shared::new(None)), None);
-    assert!(bench.is_live());
+    bench.put(1, ON_A_FILE, Put::Known);
+    let dir = bench.site.version_dir(&bench.root_of(1)).unwrap();
+    assert_eq!(database_of(&bench.site, &dir), Database::OnAFile);
+    bench.give_an_address();
+    assert_eq!(database_of(&bench.site, &dir), Database::NotOnAFile);
 }
 
 #[test]

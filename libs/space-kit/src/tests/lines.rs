@@ -412,11 +412,16 @@ fn whoever_signs_lines_that_do_not_follow_is_taken_out_and_the_log_goes_on() {
     forge_loose(&mine, &anna, 1);
     assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"]);
     assert_eq!(mine.append("two").unwrap(), 3);
+    let lines = mine.read(1, 10).unwrap();
+    assert!(lines.iter().all(|line| mine.mark(line.number).unwrap() == Some(line.mark.clone())));
+    assert_eq!(mine.held_up_by().unwrap(), None);
     assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one", "two"]);
     forge_loose(&mine, &anna, 1);
     forge_loose(&mine, &anna, 1);
     damaged(mine.read(1, 10));
     damaged(mine.append("three"));
+    let her_id = owner.members().unwrap().into_iter().find(|one| one.name == "anna").map(|one| one.id);
+    assert_eq!(mine.held_up_by().unwrap(), her_id);
     space.revoke("anna").unwrap();
     // The program did not get to close the log when the role ended: it does when the space is opened next.
     let again = owner.space("books", false).unwrap();

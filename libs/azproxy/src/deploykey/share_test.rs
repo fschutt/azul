@@ -287,7 +287,7 @@ fn a_version_that_waited_on_a_server_that_was_off_and_was_taken_back_meanwhile_d
     assert_eq!(take::tickets(&two.site_b()).len(), 1, "it waits on both");
     // b is off. The owner lets it live, and goes back from it on the whole network.
     two.give(&two.bed.yes(&waits), &[&two.bed.proxy, &two.b], &[&two.bed.proxy], NOW + 1);
-    let release = Release { network: "main".to_string(), host: HOST.to_string(), new: waits.ticket.build, old: Some(old), percent: 0, issued: NOW + 5 };
+    let release = Release { network: "main".to_string(), host: HOST.to_string(), new: waits.ticket.build, old: Some(old), percent: 0, database: crate::released::Database::NotOnAFile, issued: NOW + 5 };
     released::accept(&two.bed.proxy, &released::sign(&release, &two.bed.owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
     two.bed.site.set_current(&first).unwrap();
     take::settle(&two.bed.site, &Limits::default(), NOW);

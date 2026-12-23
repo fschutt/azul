@@ -26,8 +26,9 @@ fn home(name: &str) -> (TempDir, AccountsHere, String, String, MemoryKeyStore) {
     let own = folder_of(dir.path(), &second.key_id);
     for (at, file) in [(dir.path(), &first.file), (own.as_path(), &second.file)] {
         fs::create_dir_all(at.join("page-requests")).expect("a folder");
+        fs::create_dir_all(at.join("space/index")).expect("a folder");
         save_file(at, file, &Limits::default()).expect("saved");
-        for name in ["workspace.json", "signed-in.json", "known_hosts", "page-requests/one.sdt", "move-example.org.json", "example.org.zone"] {
+        for name in ["workspace.json", "team.json", "space/index/one", "signed-in.json", "known_hosts", "page-requests/one.sdt", "move-example.org.json", "example.org.zone"] {
             fs::write(at.join(name), "x").expect("written");
         }
     }

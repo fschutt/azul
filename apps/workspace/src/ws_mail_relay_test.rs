@@ -341,6 +341,26 @@ fn the_spf_line_of_a_domain_follows_its_relay() {
     assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx ~all");
 }
 
+/// At the start: in a workspace of several people the signed list says which relay a domain has, and the older settings of this computer do not.
+#[test]
+fn the_relay_of_this_computer_does_not_overwrite_the_one_of_the_list() {
+    use azworkspace_core::team_file::{Place, TeamFile};
+    let (mut ws, _) = window();
+    fill(&mut ws, "example.org", Some("mailgun"));
+    press(&mut ws, RelayAct::SwitchOn);
+    assert!(ws.workspace.set_spf_include("example.org", Some("spf.example.net")), "somebody else chose another one");
+    ws.team.file = Some(TeamFile::new(Place::Folder(NOWHERE.to_string()), "a1", "key"));
+    plan_all_spf(&mut ws);
+    assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx include:spf.example.net ~all");
+    ws.team.file = None;
+    plan_all_spf(&mut ws);
+    assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx include:mailgun.org ~all");
+    // she shares it anew, and another computer has the settings of the relay
+    ws.mail_ui.relay.settings = RelaySettings::default();
+    plan_all_spf(&mut ws);
+    assert_eq!(spf_line(&ws, "example.org"), "v=spf1 mx include:mailgun.org ~all");
+}
+
 #[test]
 fn a_relay_that_is_not_ready_is_not_switched_on() {
     for sample in [RelaySample::Blocked, RelaySample::WrongPassword, RelaySample::NoTls] {

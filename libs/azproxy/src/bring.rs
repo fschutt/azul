@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use crate::{
     outcome::End,
+    push::Put,
     sitelist::{Listing, SiteInfo},
 };
 
@@ -22,8 +23,9 @@ pub enum Step {
     Follow { host: String, link: String, from: String },
     /// The build of this computer goes to the new server and is live there; `staged` keeps the site in the mode staged, `acme` brings
     /// the certificate that the authority gave the network. A site that has the certificate of another one (`shares`) is not asked for: it
-    /// comes with that one, on the new server too.
-    Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String> },
+    /// comes with that one, on the new server too. `put` says what is known there of the database of its app: a site that has an address on a
+    /// server of the network does not begin with an empty file on the new server.
+    Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String>, put: Put },
     /// The new server has this version live already. `acme` names a server that has the certificate of the authority which this one lacks.
     Have { host: String, version: u64, acme: Option<String> },
     /// Not brought, with the reason.
@@ -165,7 +167,11 @@ pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf
                 (Some(link), _) if link.starts_with("https://") || link.starts_with("http://") => Step::Follow { host, link: link.clone(), from },
                 (Some(object), _) => Step::Skip { why: Skipped::PlaceOfDrive { from, object: object.clone() }, host },
                 (None, Some((file, root))) if root == live.root => {
-                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares }
+                    let put = match address_in(listing, new, &host) {
+                        Address::There | Address::NotSaid => Put::AsSet,
+                        Address::Nowhere => Put::Known,
+                    };
+                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares, put }
                 }
                 (None, Some(_)) => Step::Skip { why: Skipped::OtherBuild { from, version: live.version }, host },
                 (None, None) => Step::Skip { why: Skipped::NoBuild { from, version: live.version }, host },
@@ -179,6 +185,27 @@ pub fn plan(listing: &Listing, new: &str, kept: &dyn Fn(&str) -> Option<(PathBuf
         }
     }
     steps
+}
+
+/// Whether a server of the network has a database address for a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Address {
+    /// The database of the site is there, also when another server still has a file.
+    There,
+    /// No server that answered has one, and one of them did not answer.
+    NotSaid,
+    Nowhere,
+}
+
+/// The [`Address`] of `host` as the servers of `listing` say it; `new` is the one that comes to them.
+#[must_use]
+pub fn address_in(listing: &Listing, new: &str, host: &str) -> Address {
+    let mut sites = listing.proxies.iter().filter_map(|proxy| proxy.sites.as_ref().ok()).flatten();
+    match (sites.any(|site| site.host == host && site.services.relay.is_some()), unread(listing, new).is_empty()) {
+        (true, _) => Address::There,
+        (false, false) => Address::NotSaid,
+        (false, true) => Address::Nowhere,
+    }
 }
 
 /// What is done about the certificate of a site that was brought.
