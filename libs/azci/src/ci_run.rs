@@ -43,6 +43,7 @@ use crate::{
     runner, system,
     plan,
     terminal::plain,
+    tool_version::{self, Program},
     verdict::{self, JobVerdict, Lane},
     workflow::{Job, Os, Workflow},
 };
@@ -1868,6 +1869,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     let mut entries: Vec<Entry> = Vec::new();
     // what the restore steps of the step cache would say: only a plan that is shown asks the index of the entries
     let mut step_lines: Vec<String> = Vec::new();
+    let mut versions = tool_version::Told::default();
     let mut step_cache = options.dry.then(|| {
         let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), at.map(RunRef::full), options.bust.clone());
         (crate::step_plan::open_cache(), run_info)
@@ -1900,10 +1902,15 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                 entry.reads = ci_cache::Reads::Whole;
             }
         }
+        let ours = |program: Program| if native.is_some() { own_lane::own_version(program) } else { catalogue.get(program.tool()).map(|entry| entry.version.clone()).filter(|version| !version.is_empty()) };
+        for (_, job) in entries[from..].iter().zip(&workflow.jobs).filter(|(entry, _)| entry.fate == Fate::Run) {
+            versions.add(&job.id, &tool_version::of_job(job, Some(root), &ours));
+        }
         if let Some((cache, run_info)) = step_cache.as_mut() {
             step_lines.extend(crate::step_plan::lines_for(&workflow, root, &mut **cache, run_info));
         }
     }
+    versions.lines().for_each(|line| eprintln!("AzCI: {}", plain(&line)));
     tell_apart(&mut entries);
     if entries.len() > MOST_JOBS {
         return Err(format!("{} jobs: at most {MOST_JOBS} are run at once", entries.len()));

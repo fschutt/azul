@@ -232,6 +232,7 @@ mod step_place;
 mod step_plan;
 mod stepwise;
 mod tool_use;
+mod tool_version;
 mod trace_cmd;
 mod tools;
 mod tools_list;

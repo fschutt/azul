@@ -35,6 +35,7 @@ use crate::{
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, program_base, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
+    tool_version::{self, Fit, Program},
     verdict,
     workflow::{self, ActionKind, Job, Os, Step, What, Workflow},
 };
@@ -715,22 +716,21 @@ impl Checker<'_> {
         }
     }
 
-    /// What the inputs of `ruby/setup-ruby` ask of the tool ruby: a version or a flavour other than the tool, and a bundler cache.
-    fn ruby_inputs(&self, with: &BTreeMap<String, String>) -> Vec<(Verdict, String)> {
-        let have = self.catalogue.get("ruby").map(|entry| entry.version.clone()).unwrap_or_default();
+    /// What the inputs of an action ask of the program that it sets up: a version, and for Ruby a bundler cache.
+    fn setup_inputs(&self, program: Program, with: &BTreeMap<String, String>) -> Vec<(Verdict, String)> {
+        let have = self.catalogue.get(program.tool()).map(|entry| entry.version.clone()).unwrap_or_default();
         let mut found = Vec::new();
         if have.is_empty() {
             return found;
         }
-        if let Some(asked) = with.get("ruby-version").map(|v| v.trim()).filter(|v| !v.is_empty()) {
-            let number = asked.strip_prefix("ruby-").unwrap_or(asked);
-            if asked.contains("${{") {
-                found.push((Verdict::Unsure, format!("ruby-version {asked} is known when the job runs; the tool ruby is {have}")));
-            } else if number != have && !have.starts_with(&format!("{number}.")) {
-                found.push((Verdict::Missing, format!("ruby-version {asked} is asked; the tool ruby is MRI {have}")));
-            }
+        let fit = tool_version::fit(program, &tool_version::asked(program, with, self.root), &have);
+        match &fit {
+            Fit::Same | Fit::Instead { .. } | Fit::NotStated => {}
+            Fit::Other { .. } => found.extend(tool_version::refusal(program, &fit, &have).map(|why| (Verdict::Missing, why))),
+            Fit::InTheRun { asked } => found.push((Verdict::Unsure, format!("{} {asked} is known when the job runs; azci has {} {have}", program.input(), program.name()))),
+            Fit::FileNotRead { file, why } => found.push((Verdict::Unsure, format!("the version in {file} was not read ({why}); azci has {} {have}", program.name()))),
         }
-        if with.get("bundler-cache").is_some_and(|v| v.trim() == "true") {
+        if program == Program::Ruby && with.get("bundler-cache").is_some_and(|v| v.trim() == "true") {
             found.push((Verdict::Missing, "bundler-cache: true runs bundle install, which azci leaves to a step of the job".to_string()));
         }
         found
@@ -1292,8 +1292,8 @@ impl Checker<'_> {
             Some(Rule::Builtin(note)) => (Verdict::Ok, format!("built in: {note}")),
             Some(Rule::Tools(tools)) => {
                 let mut answers: Vec<(Verdict, String)> = tools.iter().map(|t| self.tool(t)).collect();
-                if matches!(rule.map(|(name, _)| *name), Some("ruby/setup-ruby" | "actions/setup-ruby")) {
-                    answers.extend(self.ruby_inputs(with));
+                if let Some(program) = rule.and_then(|(name, _)| Program::of_action(name)) {
+                    answers.extend(self.setup_inputs(program, with));
                 }
                 let worst = answers.iter().map(|(v, _)| *v).max().unwrap_or(Verdict::Ok);
                 let notes: Vec<String> = answers.into_iter().map(|(_, n)| n).collect();
