@@ -164,7 +164,7 @@ fn error_of(why: &RelayError) -> Vec<u8> {
         RelayError::Denied { .. } => error(1142, "42000", &text),
         RelayError::BadRequest(_) => error(1210, "HY000", &text),
         RelayError::RateLimited { .. } => error(1226, "42000", &text),
-        RelayError::Busy { .. } => error(1205, "HY000", &text),
+        RelayError::Busy { .. } | RelayError::Full(_) => error(1205, "HY000", &text),
         RelayError::Backend(said) => {
             let number = said.strip_prefix("MySQL error ").and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u16>().ok()).filter(|number| *number >= 1000);
             match number {
