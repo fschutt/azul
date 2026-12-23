@@ -395,6 +395,15 @@
   },
   "steps": [
    {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
     "op": "set_system_language",
     "locale": "en-US"
    },
@@ -458,7 +467,7 @@
    {
     "op": "assert_response",
     "path": "rect.width",
-    "at_most": 390
+    "at_most": 412
    },
    {
     "op": "print",
@@ -571,6 +580,15 @@
   },
   "steps": [
    {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
     "op": "set_system_language",
     "locale": "de-DE"
    },
@@ -634,7 +652,7 @@
    {
     "op": "assert_response",
     "path": "rect.width",
-    "at_most": 390
+    "at_most": 412
    },
    {
     "op": "print",
