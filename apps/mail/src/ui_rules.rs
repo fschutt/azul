@@ -20,6 +20,7 @@ use azul::{
 };
 use azul_appkit::{
     backstage::{command_button, note, page as backstage_page, section},
+    help::with_help,
     l10n::{self, t, t_args, Arg},
 };
 
@@ -210,7 +211,7 @@ pub(crate) fn folder_names(s: &MailApp, account_id: &str) -> Vec<String> {
 
 /// The page's content.
 pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
-    let mut children = vec![note("azmail-rules-intro")];
+    let mut children = Vec::new();
     let Some(state) = s.rules_page.as_ref() else {
         children.push(note("azmail-rules-no-server"));
         return backstage_page("azmail-rules-title", children);
@@ -219,7 +220,7 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
         children.push(note("azmail-rules-no-server"));
         return backstage_page("azmail-rules-title", children);
     };
-    children.push(note(&t_args("azmail-rules-of", &[("account", Arg::from(account.sender()))])));
+    children.push(with_help(note(&t_args("azmail-rules-of", &[("account", Arg::from(account.sender()))])), "azmail-rules-intro"));
     if let Some(why) = &state.unreadable {
         children.push(note(&t_args("azmail-rules-unreadable", &[("why", Arg::from(why.as_str()))])));
         return backstage_page("azmail-rules-title", children);

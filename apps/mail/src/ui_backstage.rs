@@ -756,7 +756,7 @@ fn print_page(s: &MailApp, app: &RefAny) -> Dom {
         card(
             "description",
             "azmail-print-memo",
-            &["azmail-print-memo-what"],
+            &[],
             true,
         ),
     ];

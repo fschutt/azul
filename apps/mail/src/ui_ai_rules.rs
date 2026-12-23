@@ -14,6 +14,7 @@ use azul::{
     widgets::{CheckBox, CheckBoxState, NumberInput, NumberInputState},
 };
 use azul_appkit::{
+    help::with_help,
     l10n::{self, t, t_args, Arg},
     look::{note, row},
 };
@@ -97,7 +98,7 @@ pub(crate) fn set_sensitivity(rules: &mut [Rule], id: &str, value: f64) {
 
 /// The section's content: the intro and a row for each rule.
 pub(crate) fn section(s: &MailApp, app: &RefAny) -> Dom {
-    let mut children = vec![note("azmail-ai-sort-intro"), note("azmail-ai-sort-no-model")];
+    let mut children = vec![with_help(note("azmail-ai-sort-no-model"), "azmail-ai-sort-intro")];
     if s.accounts.is_empty() {
         children.push(note("azmail-ai-sort-no-account"));
         return azul_appkit::pieces::column("", children);
