@@ -528,7 +528,7 @@ fn popover_panel(d: &Draft, app: &RefAny) -> Dom {
     }
     panel.with_child(
         Dom::create_div()
-            .with_css("display: flex; flex-direction: row; align-items: center; margin-top: 16px;")
+            .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px;")
             .with_child(
                 Button::create(label("azcalendar-more-options"))
                     .with_on_click(app.clone(), on_draft_more)
@@ -540,8 +540,7 @@ fn popover_panel(d: &Draft, app: &RefAny) -> Dom {
                 Button::create(label("kit-button-cancel"))
                     .with_on_click(app.clone(), on_draft_cancel)
                     .dom()
-                    .with_id(ids::DRAFT_CANCEL)
-                    .with_css("margin-right: 8px;"),
+                    .with_id(ids::DRAFT_CANCEL),
             )
             .with_child(
                 Button::with_type(label("azcalendar-save"), ButtonType::Primary)
