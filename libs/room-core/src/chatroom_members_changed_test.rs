@@ -624,12 +624,25 @@ fn a_device_whose_copy_of_a_key_is_broken_makes_a_new_one_for_everybody() {
 fn a_room_goes_on_with_a_service_that_was_set_back() {
     let (id, invite) = room();
     let mut service = Service::new(&id, &invite);
-    let (mut ada, ben, cleo) = three(&mut service, &id, &invite);
+    let (mut ada, mut ben, cleo) = three(&mut service, &id, &invite);
+    for text in ["one", "two", "three"] {
+        ada.room.send(&ada.me, text, service.now);
+        settle(&mut ada, &mut service);
+        settle(&mut ben, &mut service);
+    }
+    ben.room.mark_stored();
+    assert_ne!(ben.room.stored(), 0);
     service.rows.remove(cleo.me.device());
     service.rev = 1;
+    service.seq = 0;
     service.keys.clear();
     service.envelopes.clear();
     service.messages.clear();
+    for _ in 0..3 {
+        service.now += 5000;
+        settle(&mut ben, &mut service);
+    }
+    assert_eq!(ben.room.stored(), 0, "nothing of what the service has now is stored");
     let sent = ada.room.send(&ada.me, "still here", service.now).unwrap();
     for _ in 0..6 {
         service.now += 5000;
@@ -637,6 +650,73 @@ fn a_room_goes_on_with_a_service_that_was_set_back() {
     }
     assert_eq!(ada.room.standing(&sent.id), Standing::Sent);
     assert_eq!(readers(&service, 0), linked(&[&ada, &ben]));
+    settle(&mut ben, &mut service);
+    assert_eq!((says(&ben, "still here"), says(&ben, "one")), (1, 1), "the new one is read, the old ones stand once");
+}
+
+/// Mallory posts a good key for Ben and herself with a high epoch, and a broken one for all of them right under it.
+#[test]
+fn a_good_key_for_some_does_not_hide_a_broken_one_for_all() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben, mallory) = three(&mut service, &id, &invite);
+    let all = linked(&[&ada, &ben, &mallory]);
+    let some = linked(&[&ben, &mallory]);
+    let held = |epoch, members: &BTreeSet<String>| HeldKey {
+        key: RoomKey::generate().unwrap(),
+        epoch,
+        sender: mallory.me.device().to_string(),
+        members: members.clone(),
+    };
+    let good = held(900, &some);
+    ben.room.keys.insert(good.key.id().to_string(), good);
+    let broken = held(899, &all);
+    ada.room.max_epoch = 900;
+    ben.room.max_epoch = 900;
+    ben.room.bad_copies.insert(broken.key.id().to_string(), 899);
+    ada.room.keys.insert(broken.key.id().to_string(), broken.clone());
+    service.keys.push(json!({
+        "key_id": broken.key.id(), "epoch": 899, "sender": broken.sender, "members": all.iter().collect::<Vec<_>>(), "sig": "",
+    }));
+    ada.room.send(&ada.me, "lost", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    // Ben waits a moment for somebody else's key before he makes one
+    service.now += 5000;
+    settle(&mut ben, &mut service);
+    settle(&mut ada, &mut service);
+    ada.room.send(&ada.me, "found", service.now);
+    settle(&mut ada, &mut service);
+    settle(&mut ben, &mut service);
+    assert_eq!((says(&ben, "lost"), says(&ben, "found")), (0, 1));
+}
+
+/// The service was set back so far that it does not take the epochs this device has reached.
+#[test]
+fn a_key_after_a_set_back_has_an_epoch_the_service_takes() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, _ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.max_epoch = 5000;
+    ada.room.new_key = NewKey::Now;
+    let sent = ada.room.send(&ada.me, "after it", service.now).unwrap();
+    settle(&mut ada, &mut service);
+    assert_eq!(ada.room.standing(&sent.id), Standing::Sent);
+}
+
+/// The copy that was broken comes again and opens: the messages under its key are read.
+#[test]
+fn a_good_copy_that_comes_later_counts() {
+    let (id, invite) = room();
+    let mut service = Service::new(&id, &invite);
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
+    ada.room.send(&ada.me, "first", service.now);
+    settle(&mut ada, &mut service);
+    let key = service.messages[0]["key_id"].as_str().unwrap().to_string();
+    ben.room.bad_copies.insert(key, 1);
+    settle(&mut ben, &mut service);
+    assert!(ben.room.bad_copies.is_empty());
+    assert_eq!((says(&ben, "first"), ben.room.new_key), (1, NewKey::NotAsked));
 }
 
 /// Ben gets the message over the connection first, and its copy in the log after that.
