@@ -136,6 +136,24 @@ fn a_job_with_a_key_deploys_a_folder_and_makes_a_preview() {
 }
 
 #[test]
+fn a_job_deploys_a_project_that_has_no_site_file_for_the_site_of_its_key() {
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Live).to_text().to_string();
+    let docs = bed.dir.path().join("docs");
+    fs::create_dir_all(docs.join("site")).unwrap();
+    fs::write(docs.join("mkdocs.yml"), "site_name: Docs\n").unwrap();
+    fs::write(docs.join("site/index.html"), "<h1>from mkdocs</h1>").unwrap();
+    served(&[&bed.proxy], &|addresses| {
+        let at = format!("http://{}", addresses[0]);
+        let (code, out, err) = azproxy(&bed, &["deploy", docs.to_str().unwrap(), "--key-env", "KEY", "--at", &at], &[("KEY", secret.as_str())]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(err.contains("MkDocs, the pages are in site"), "{err}");
+        assert!(get(addresses[0], "/", "").1.contains("from mkdocs"));
+    });
+    assert!(fs::read_to_string(docs.join("azproxy.json")).unwrap().contains(HOST));
+}
+
+#[test]
 fn a_job_without_a_right_or_with_an_old_key_is_told_in_words() {
     let bed = Bed::new();
     let previews = bed.key("previews", May::Preview).to_text().to_string();

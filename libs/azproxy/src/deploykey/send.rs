@@ -42,6 +42,7 @@ use crate::{
     firstrun_order::{self, AppRow, AppStand, End},
     limits::Limits,
     outcome::{self, Answers, Cause, Left, Net, Reason, Sent},
+    package::project::{self, Wanted},
     packager::{self, FolderRequest, PhpRequest},
     plan::{self, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     records::{Refusal, FINGERPRINT_DIGITS},
@@ -747,6 +748,9 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
             all
         }
     };
+    let wanted = Wanted::of(parsed, "deploy", Some(&secret.site))?;
+    let mut rng = azul_crypto::rng::OsRng;
+    project::ready(folder, &wanted, &limits.sdt, &mut rng, err)?;
     let step = azlin_sdt::sitefile::read(folder, env!("CARGO_PKG_VERSION"), &limits.sdt).map_err(|error| packager::failure(&error))?.meta.run.and_then(|run| run.setup);
     let setup = match parsed.value("setup") {
         Some(_) if what.is_some() => return Err(Failure::usage("deploy: --setup goes with a version that is live at once, not with --preview or --ask")),
@@ -763,7 +767,7 @@ fn deploy(secret: &Secret, parsed: &Parsed, env: &Env, out: &mut dyn Write, err:
         },
     };
     let job = Job { secret, folder, what, minutes, commit, servers, roots: Arc::new(crate::certlook::browser_roots()), allow: &allow, secret_ok: &secret_ok, limits: &limits, now: env.now };
-    let sent = job.send(&home_of(env)?, &mut azul_crypto::rng::OsRng)?;
+    let sent = job.send(&home_of(env)?, &mut rng)?;
     for note in &sent.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
