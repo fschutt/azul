@@ -68,9 +68,12 @@ impl fmt::Display for DatabasesError {
 
 /// Which proxies took a relay binding change and which missed it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[must_use]
 pub struct DbDelivery {
     pub done: Vec<String>,
     pub missed: Vec<String>,
+    /// The networks and single servers that said nothing: nobody knows whether they have the website.
+    pub silent: Vec<String>,
 }
 
 impl DbDelivery {
@@ -331,7 +334,7 @@ pub trait DatabasesBackend: Send + Sync {
     /// # Errors
     ///
     /// [`DatabasesError::Unreachable`], [`DatabasesError::Refused`], or [`DatabasesError::Failed`].
-    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError>;
+    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<DbDelivery, DatabasesError>;
 
     /// Checks connectivity for `(host, alias)`.
     ///

@@ -363,7 +363,7 @@ impl DatabasesBackend for FakeDatabases {
             },
         );
         append_audit(site, now, "bind", Some(&plan.alias), None, "ok");
-        Ok(DbDelivery { done: vec![host], missed: Vec::new() })
+        Ok(DbDelivery { done: vec![host], missed: Vec::new(), silent: Vec::new() })
     }
 
     fn unbind(&self, host: &str) -> Result<DbDelivery, DatabasesError> {
@@ -375,10 +375,10 @@ impl DatabasesBackend for FakeDatabases {
             site.bindings.clear();
             append_audit(site, now, "unbind", None, None, "ok");
         }
-        Ok(DbDelivery { done: vec!["sample".to_string()], missed: Vec::new() })
+        Ok(DbDelivery { done: vec!["sample".to_string()], missed: Vec::new(), silent: Vec::new() })
     }
 
-    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError> {
+    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<DbDelivery, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
@@ -389,10 +389,10 @@ impl DatabasesBackend for FakeDatabases {
         let mut world = self.world();
         let now = world.now;
         world.start(format!("set_secret {host} {name}"))?;
-        let site = world.sites.entry(host).or_default();
+        let site = world.sites.entry(host.clone()).or_default();
         site.secrets.insert(name.to_string(), Zeroizing::new(value.expose().to_string()));
         append_audit(site, now, "set_secret", None, None, "ok");
-        Ok(())
+        Ok(DbDelivery { done: vec![host], missed: Vec::new(), silent: Vec::new() })
     }
 
     fn check(&self, host: &str, alias: &str) -> Result<DbHealth, DatabasesError> {

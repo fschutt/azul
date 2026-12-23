@@ -137,7 +137,11 @@ pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
 /// Another company keeps the names of `domain` now: nothing the old one said is on the card, neither its lines in the way nor the button that
 /// replaces them.
 pub(crate) fn company_changed(ws: &mut Ws, domain: &str) {
-    ws.drafts.cf_token = PastedKey::None;
+    match &ws.drafts.cf_token {
+        PastedKey::For(owner, _) if owner.domain == domain => ws.drafts.cf_token = PastedKey::None,
+        // the key of another domain stays in its field
+        PastedKey::For(..) | PastedKey::None => {}
+    }
     ws.domain_view(domain).cf = Cf::Idle;
 }
 

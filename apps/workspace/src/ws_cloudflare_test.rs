@@ -358,6 +358,10 @@ fn nothing_of_the_old_company_stays_on_the_card_when_another_one_keeps_the_names
     ws_jobs::apply(&mut ws, answer);
     assert_eq!(company_of(&ws, CASE_NO_TEMPLATE), Some(Company::Other(ProviderId::GoDaddy)));
     assert_eq!(ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").cf, Cf::Idle);
+    // the key that is being pasted for another domain stays
+    paste(&mut ws, CASE_CONNECT, SAMPLE_CF_TOKEN);
+    company_changed(&mut ws, CASE_NO_TEMPLATE);
+    assert_eq!(ws.drafts.cf_token.text(), SAMPLE_CF_TOKEN);
     // an answer of Gandi that was still on its way
     let late = ws_jobs::WsResult::CfChecked { domain: CASE_NO_TEMPLATE.to_string(), company: Company::Other(ProviderId::Gandi), result: Ok(Works::At(ProviderId::Gandi)) };
     ws_jobs::apply(&mut ws, late);

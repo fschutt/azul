@@ -502,6 +502,7 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
         Some(Pick::Advanced) => (None, Some(ConnectPath::Checklist)),
         None => (None, None),
     };
+    let before = crate::ws_cloudflare::company_of(ws, domain);
     if let Some(entry) = ws.workspace.domain_mut(domain) {
         if provider.is_some() {
             entry.provider = provider;
@@ -509,6 +510,9 @@ fn keep_pick(ws: &mut Ws, domain: &str) {
         if let Some(path) = path {
             entry.path = path;
         }
+    }
+    if before != crate::ws_cloudflare::company_of(ws, domain) {
+        crate::ws_cloudflare::company_changed(ws, domain);
     }
 }
 

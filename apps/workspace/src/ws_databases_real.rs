@@ -44,6 +44,13 @@ pub(crate) struct AzproxyDatabases {
 /// What each server answered to a call, by its name.
 type Answers = Vec<(String, Result<Value, DatabasesError>)>;
 
+/// What came back from the servers of a website.
+struct Told {
+    answers: Answers,
+    /// Who said nothing when it was asked for the website ([`Found::silent`]), and was told nothing.
+    silent: Vec<String>,
+}
+
 impl AzproxyDatabases {
     /// Creates the backend using `azproxy`'s home, ssh folder, and owner keyring.
     pub(crate) fn new(azproxy: AzproxyConnect) -> AzproxyDatabases {
@@ -74,23 +81,20 @@ impl AzproxyDatabases {
     }
 
     /// Runs the relay command `args` on the servers of `host`, one after the other. `value` goes to its standard input.
-    fn on_each(&self, host: &str, reach: Reach, args: &[String], value: Option<&Secret>) -> Result<Answers, DatabasesError> {
+    fn on_each(&self, host: &str, reach: Reach, args: &[String], value: Option<&Secret>) -> Result<Told, DatabasesError> {
         let found = self.servers_of(host, reach)?;
         let mut answers = Vec::new();
         for server in found.servers {
             let ran = self.azproxy.run(self.keychain()?, &on_server(args, &server), value);
             answers.push((server, answer_of(&ran)));
         }
-        match reach {
-            Reach::Look | Reach::Change => {}
-            Reach::TakeBack => answers.extend(found.silent.into_iter().map(|name| (name, Err(DatabasesError::Unreachable)))),
-        }
-        Ok(answers)
-    }
-
-    /// The same for a change that every server has to take.
-    fn change(&self, host: &str, args: &[String], value: Option<&Secret>) -> Result<(), DatabasesError> {
-        all_of(self.on_each(host, Reach::Change, args, value)?)
+        Ok(match reach {
+            Reach::Look | Reach::Change => Told { answers, silent: found.silent },
+            Reach::TakeBack => {
+                answers.extend(found.silent.into_iter().map(|name| (name, Err(DatabasesError::Unreachable))));
+                Told { answers, silent: Vec::new() }
+            }
+        })
     }
 }
 
@@ -99,7 +103,8 @@ impl AzproxyDatabases {
 enum Reach {
     /// The servers of the first network that has the website: each of them can tell.
     Look,
-    /// The servers of every network that has it. A network that says nothing may have nothing to do with the website: it stops no change.
+    /// The servers of every network that has it. A network that says nothing may have nothing to do with the website: it stops no change, and
+    /// is named beside it.
     Change,
     /// The same, and a network that says nothing missed it: it may still have what is taken back.
     TakeBack,
@@ -268,6 +273,12 @@ pub(crate) fn delivery_of(answers: Answers) -> Result<DbDelivery, DatabasesError
     Ok(delivery)
 }
 
+/// The same, with the ones that said nothing.
+fn delivered(told: Told) -> Result<DbDelivery, DatabasesError> {
+    let delivery = delivery_of(told.answers)?;
+    Ok(DbDelivery { silent: told.silent, ..delivery })
+}
+
 /// Parses `azproxy relay statements --site HOST --json` (accepts `{"statements":[...]}` or `[...]`).
 pub(crate) fn parse_statements(value: Value) -> Result<Vec<StatementRow>, DatabasesError> {
     let list = match value {
@@ -318,17 +329,17 @@ impl DatabasesBackend for AzproxyDatabases {
             }
         }
         read_address(&plan.url, MAX_URL_BYTES).map_err(DatabasesError::Refused)?;
-        delivery_of(self.on_each(&plan.host, Reach::Change, &plan.args(), None)?)
+        delivered(self.on_each(&plan.host, Reach::Change, &plan.args(), None)?)
     }
 
     fn unbind(&self, host: &str) -> Result<DbDelivery, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        delivery_of(self.on_each(host, Reach::TakeBack, &BindPlan::unbind_args(host), None)?)
+        delivered(self.on_each(host, Reach::TakeBack, &BindPlan::unbind_args(host), None)?)
     }
 
-    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<(), DatabasesError> {
+    fn set_secret(&self, host: &str, name: &str, value: &Secret) -> Result<DbDelivery, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
@@ -336,7 +347,7 @@ impl DatabasesBackend for AzproxyDatabases {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-secret-name-invalid")));
         }
         // `value` is passed strictly via in-memory stdin (`Zeroizing<Vec<u8>>`), never argv or env.
-        self.change(host, &BindPlan::set_secret_args(host, name), Some(value))
+        delivered(self.on_each(host, Reach::Change, &BindPlan::set_secret_args(host, name), Some(value))?)
     }
 
     fn check(&self, host: &str, alias: &str) -> Result<DbHealth, DatabasesError> {
@@ -346,28 +357,29 @@ impl DatabasesBackend for AzproxyDatabases {
         if !valid_alias(alias) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-alias-invalid")));
         }
-        worst_of(host, alias, self.on_each(host, Reach::Look, &BindPlan::check_args(host, alias), None)?)
+        worst_of(host, alias, self.on_each(host, Reach::Look, &BindPlan::check_args(host, alias), None)?.answers)
     }
 
     fn statements(&self, host: &str) -> Result<Vec<StatementRow>, DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        parse_statements(first_of(self.on_each(host, Reach::Look, &BindPlan::statements_args(host), None)?)?)
+        parse_statements(first_of(self.on_each(host, Reach::Look, &BindPlan::statements_args(host), None)?.answers)?)
     }
 
     fn approve_statement(&self, host: &str, id: &str) -> Result<(), DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        self.change(host, &BindPlan::approve_args(host, id), None)
+        all_of(self.on_each(host, Reach::Change, &BindPlan::approve_args(host, id), None)?.answers)
     }
 
     fn disable_statement(&self, host: &str, id: &str) -> Result<(), DatabasesError> {
         if !valid_site_host(host) {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
-        self.change(host, &BindPlan::disable_args(host, id), None)
+        // a server that says nothing may still run the statement: it is named
+        all_of(self.on_each(host, Reach::TakeBack, &BindPlan::disable_args(host, id), None)?.answers)
     }
 
     fn audit_read(&self, host: &str, limit: usize) -> Result<AuditSummary, DatabasesError> {
@@ -375,7 +387,7 @@ impl DatabasesBackend for AzproxyDatabases {
             return Err(DatabasesError::Refused(Words::new("azworkspace-databases-bind-host-invalid")));
         }
         let capped = limit.min(MAX_AUDIT_ENTRIES);
-        parse_audit(first_of(self.on_each(host, Reach::Look, &BindPlan::audit_args(host, capped), None)?)?)
+        parse_audit(first_of(self.on_each(host, Reach::Look, &BindPlan::audit_args(host, capped), None)?.answers)?)
     }
 
     fn audit_verify(&self, host: &str) -> Result<AuditVerify, DatabasesError> {
@@ -384,7 +396,7 @@ impl DatabasesBackend for AzproxyDatabases {
         }
         // every server has a log of its own: one that is broken is the answer
         let mut intact = None;
-        for (_, answer) in self.on_each(host, Reach::Look, &BindPlan::audit_verify_args(host), None)? {
+        for (_, answer) in self.on_each(host, Reach::Look, &BindPlan::audit_verify_args(host), None)?.answers {
             let verify = parse_audit_verify(answer?)?;
             if !verify.ok {
                 return Ok(verify);
