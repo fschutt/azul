@@ -712,6 +712,8 @@ pub(crate) mod owner_side {
         said.clear();
         let refused = owner::before_push(&ssh, &home, "d", HOST, NOW, &mut OsRng, &mut said).unwrap_err();
         assert!(refused.code == "access-unsure" && refused.message.contains("a, b, c did not answer"), "{}", refused.message);
+        // The way on: again later, or without the server that is gone.
+        assert!(refused.message.contains("Try again when") && ["a", "b", "c"].iter().all(|gone| refused.message.contains(&format!("azproxy network remove main {gone}"))), "{}", refused.message);
         assert_eq!(serial_on(&ssh, "d"), 0);
         // The owner says that everybody may see it: that word goes to the server first, and then the site may.
         let open = Change::Settings(json!({ "mode": "anonymous" }));

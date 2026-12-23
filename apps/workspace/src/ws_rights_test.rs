@@ -12,7 +12,7 @@ use crate::{
     ws::Services,
     ws_actions::{reduce, Effect},
     ws_groups::{GroupSheet, PeopleAct},
-    ws_login::{Answer, Doing, LoginAct, Step},
+    ws_login::{Answer, Came, Doing, LoginAct, SignedIn, Step},
 };
 
 /// A workspace with an owner and a member, each with the account that is given.
@@ -36,6 +36,11 @@ fn start(dir: &TempDir) -> Ws {
 /// An account that was made now, and its sign-in.
 fn made_now() -> (Account, SignedInFile) {
     account::create_with_session_now(&MemoryKeyStore::default(), azul_appkit::update::unix_now(), account::SESSION_MAX_SECONDS).unwrap()
+}
+
+/// The answer of the work that made the account.
+fn came_in(account: Account, expires_at: u64, accounts: azworkspace_core::accounts_here::AccountsHere) -> Came {
+    Came::SignedIn(Box::new(SignedIn { account, expires_at, accounts, proof: None }))
 }
 
 /// An account of the computer with the folder `dir`, signed in there; the id of its key.
@@ -131,7 +136,8 @@ fn a_new_account_in_a_copy_of_the_folder_stays_a_stranger() {
     let (made, session) = made_now();
     account::save_file(copy.path(), &made.file, &Limits::default()).unwrap();
     account::save_session(copy.path(), &session, &Limits::default()).unwrap();
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None, asks: false, accounts: None });
+    let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, dir, stop });
     assert!(ws.is_stranger());
     let ws = start(&copy);
     assert!(ws.is_stranger(), "after a restart too");
@@ -190,7 +196,8 @@ fn sign_in(ws: &mut Ws) -> String {
     let id = made.key_id.clone();
     account::save_file(&ws.dir, &made.file, &Limits::default()).unwrap();
     account::save_session(&ws.dir, &session, &Limits::default()).unwrap();
-    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None, asks: false, accounts: None });
+    let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
+    crate::ws_host_login::apply(ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, dir, stop });
     id
 }
 
@@ -266,7 +273,8 @@ fn whoever_makes_a_workspace_is_its_owner() {
     reduce(&mut ws, Act::Login(LoginAct::Create));
     let (made, session) = made_now();
     let anna = made.key_id.clone();
-    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)), proof: None, said: None, asks: false, accounts: None });
+    let (dir, stop, accounts) = (ws.dir.clone(), ws.login.wait.stop.clone(), ws.login.accounts.clone());
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, came: came_in(made, session.expires_at, accounts), said: None, dir, stop });
     assert_eq!((ws.actor_role(), ws.workspace.maker.as_deref()), (Some(Role::Owner), Some(anna.as_str())));
     ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
     for name in ["anna", "ben"] {

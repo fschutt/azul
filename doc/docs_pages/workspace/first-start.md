@@ -7,8 +7,8 @@ The first start takes you from an empty Azlin Workspace to a working mail addres
 Your account is a key kept in the key store of this device: the Mac keychain, the computer's keyring or the phone's keystore. One press creates it and signs you in. The first setup then asks for what mail needs: a domain, a server that is always on, an SSH key for that server, the DNS lines of the domain, and the first mailbox. The rail on the left shows the seven chapters: Start, Storage, Address, Server, Set up, Connect, First mail.
 
 ## Set up
-1. Open Azlin Workspace. The first screen offers Create Account and Sign in.
-2. Press Create Account. The Overview opens. On a later start the first screen names your account and when you used it last; press its button, for example "Sign in with account 2f55". When the system has to ask you for Touch ID, your password or access to the key, the screen says so first. The device remembers a sign-in for up to 8 hours.
+1. Open Azlin Workspace. The first screen offers Create new account and Log in.
+2. Press Create new account. The Overview opens. On a later start the first screen names your account and when you used it last: press Log in beside it. When the system has to ask you for Touch ID, your password or access to the key, the screen says so first. Cancel brings the buttons back at any time. The device remembers a login for up to 8 hours.
 3. Step 1 of 13: on the card "Mail on your own address" of the Overview press Let's start.
 4. Step 2, "What do you want to do?": pick "Mail on my own address", or "Only look around" to open the app with nothing set up.
 5. Step 3, "Mail backup": mail stays on your server. Optionally add an encrypted backup in Azlin Storage, or press Skip storage. Storage can be added later under Settings, Storage.
@@ -30,16 +30,19 @@ Press "Stop for now" on any page to leave. The card "Continue setup" on the Over
 
 Steps 3, 4 and 6 end with a "Quick check": one question with two answers, for example "In ben@shop.example, which part is the web address?". The page goes on whichever answer you press.
 
-Press "Name this account" on the first screen or under Settings to call the account "Anna's work", for example. The name stays on this computer, and the question of the system shows it.
+Press "Name this account" under Settings to call the account "Anna's work", for example. The name stays on this computer, and the question of the system shows it.
 
 Press Sign out under the account entry when the device is shared. The key stays on the device.
 
-Press "Remove this account" under Settings to take the key away from this computer. Write down the recovery code first: it brings the account back. The workspace, the servers and the mail stay.
+Several people can use one computer: each presses Create new account and gets a workspace of their own. The first screen then has a list of the accounts, the one that was used last first. Pick one and press Log in.
+
+Press "Remove this account" under Settings, or the last line of the list on the first screen, to take an account away from this computer. Azlin Workspace reads its key first, then asks once. The key and the files of the account on this computer go. The servers, the drives and the other accounts stay. Write down the recovery code first: it brings the account back.
 
 If the key of the account is no longer on this computer, press "Use the recovery code" on the first screen. On a Mac, a reset of the keychain deletes every password that all programs saved there, and it brings no account back.
 
 ## Reference
-Buttons of the first screen: Create Account, Sign in. With an account: "Sign in as" and its name, Name this account, Details, Use the recovery code.
+Buttons of the first screen: Log in, Create new account. While a login runs: Cancel, and Try again when the system does not answer. After an error: Try again, Details, Use the recovery code.
+The file `sign-in.log` in the workspace folder says what happened at each login. It holds no key and no code.
 Chapters: Start, Storage, Address, Server, Set up, Connect, First mail.
 Buttons on every page: Back, Next, Stop for now.
 The answers are kept on this computer in the workspace folder. Keys are kept in the key store of the device.
