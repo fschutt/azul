@@ -36,6 +36,12 @@ pub struct Limits {
     pub ran_well_seconds: u64,
     /// The seconds between the TERM and the KILL that end an app.
     pub kill_after_seconds: u64,
+    /// The processes of one app at the same moment, never more than the machine has processors ([`crate::workers`]); 1 is the first process alone.
+    pub workers: usize,
+    /// The seconds without a request after which a worker ends.
+    pub worker_rest_seconds: u64,
+    /// The MiB of memory that stay free when a worker starts.
+    pub room_mb: u64,
     /// The bytes of the log of a site in one file, and the files kept.
     pub log_file_bytes: u64,
     pub log_files: usize,
@@ -81,6 +87,9 @@ impl Default for Limits {
             memory_grace_seconds: 10,
             ran_well_seconds: 60,
             kill_after_seconds: 10,
+            workers: 8,
+            worker_rest_seconds: 300,
+            room_mb: 256,
             log_file_bytes: 10 * 1024 * 1024,
             log_files: 3,
             log_ring_lines: 1000,
@@ -126,6 +135,9 @@ impl Limits {
             "failed-starts" => self.failed_starts = check(1, 100)? as usize,
             "memory-grace-seconds" => self.memory_grace_seconds = check(1, 600)?,
             "kill-after-seconds" => self.kill_after_seconds = check(1, 600)?,
+            "workers" => self.workers = check(1, 256)? as usize,
+            "worker-rest-seconds" => self.worker_rest_seconds = check(1, 86_400)?,
+            "room-mb" => self.room_mb = check(0, 1024 * 1024)?,
             "sandboxes" => self.sandboxes = check(1, 1024)? as usize,
             "sandboxes-per-site" => self.sandboxes_per_site = check(1, 256)? as usize,
             "sandboxes-ahead" => self.sandboxes_ahead = check(1, 64)? as usize,
@@ -134,7 +146,7 @@ impl Limits {
             "function-queue-seconds" => self.function_queue_seconds = check(1, 120)?,
             "start-wait-seconds" => self.start_wait_seconds = check(0, 60)?,
             "start-waiting" => self.start_waiting = check(0, 4096)? as usize,
-            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds, start-wait-seconds, start-waiting)")),
+            _ => return Err(format!("{name} is no setting of azrun (the settings are instances, instances-per-site, port-first, port-last, idle-minutes, connections, head-bytes, read-seconds, memory-body-bytes, failed-starts, memory-grace-seconds, kill-after-seconds, workers, worker-rest-seconds, room-mb, sandboxes, sandboxes-per-site, sandboxes-ahead, function-connections, function-queue, function-queue-seconds, start-wait-seconds, start-waiting)")),
         }
         if self.port_first > self.port_last {
             return Err(format!("port-first {} is above port-last {}", self.port_first, self.port_last));

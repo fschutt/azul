@@ -1,0 +1,135 @@
+use super::*;
+use crate::{
+    instance::{Reached, State},
+    limits::Limits,
+    mounts,
+    testkit::{plan, rig, test_limits, Rig},
+};
+
+fn limits() -> Limits {
+    Limits { workers: 3, worker_rest_seconds: 2, room_mb: 0, ..test_limits() }
+}
+
+fn start(rig: &Rig, many: bool) -> Arc<Instance> {
+    let plan = plan(rig, 1, "memory_mb = 1024, concurrency = 1", "");
+    let paths = mounts::prepare(&rig.ctx.home, &plan, false, 10_000).unwrap();
+    let instance = Instance::start_as(plan, &rig.ctx, &rig.site, paths, many).unwrap();
+    instance.wait_ready(Duration::from_secs(30)).unwrap();
+    instance
+}
+
+fn soon(what: &str, mut condition: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Takes the place of one request and its process, as the forwarder does.
+fn request(instance: &Arc<Instance>) -> Option<(crate::gate::Permit, Reached)> {
+    let permit = instance.gate().acquire(1, 100, Duration::from_secs(30)).ok()?;
+    let reached = instance.reach(Instant::now() + Duration::from_secs(30))?;
+    Some((permit, reached))
+}
+
+fn stop(instance: &Arc<Instance>) {
+    instance.stop();
+    assert!(instance.wait_ended(Duration::from_secs(20)));
+}
+
+#[test]
+fn requests_that_wait_get_workers_up_to_the_limit_each_with_a_process_of_its_own_and_they_end_when_nothing_is_to_do() {
+    let rig = rig(limits());
+    let cores = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    if cores < 3 {
+        return;
+    }
+    let instance = start(&rig, true);
+    let asks: Vec<_> = (0..4)
+        .map(|_| {
+            let instance = Arc::clone(&instance);
+            thread::spawn(move || request(&instance).unwrap())
+        })
+        .collect();
+    soon("two workers at work", || instance.workers.view().iter().filter(|worker| worker["works"] == true).count() == 2);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!((instance.workers.view().len(), instance.gate().waiting(), instance.gate().total()), (2, 1, 3), "three processes at most, and the fourth request waits");
+    // Any of the four can be the one that waits: it gets its process when the others are done.
+    let (done, waits): (Vec<_>, Vec<_>) = asks.into_iter().partition(thread::JoinHandle::is_finished);
+    assert_eq!((done.len(), waits.len()), (3, 1));
+    let held: Vec<_> = done.into_iter().map(|ask| ask.join().unwrap()).collect();
+    let mut ports: Vec<u16> = held.iter().map(|(_, reached)| reached.port()).collect();
+    drop(held);
+    for ask in waits {
+        drop(ask.join().unwrap());
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    assert_eq!(ports.len(), 3, "each request had a process for itself: {ports:?}");
+    soon("the end of the workers", || instance.workers.view().is_empty());
+    assert_eq!((instance.gate().total(), instance.state()), (1, State::Ready), "the first process stays");
+    stop(&instance);
+    assert_eq!(rig.ctx.ports.leased(), 0);
+}
+
+#[test]
+fn an_app_that_may_have_no_workers_has_one_process_however_many_wait() {
+    let rig = rig(limits());
+    let instance = start(&rig, false);
+    let held = request(&instance).unwrap();
+    let other = {
+        let instance = Arc::clone(&instance);
+        thread::spawn(move || drop(request(&instance)))
+    };
+    soon("the other request in the queue", || instance.gate().waiting() == 1);
+    thread::sleep(Duration::from_millis(800));
+    assert_eq!((instance.workers.view().len(), instance.gate().total()), (0, 1));
+    drop(held);
+    other.join().unwrap();
+    stop(&instance);
+}
+
+#[test]
+fn a_worker_over_its_time_ends_alone_and_the_version_ends_with_all_its_processes() {
+    let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
+    if thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) < 2 {
+        return;
+    }
+    let instance = start(&rig, true);
+    let first = request(&instance).unwrap();
+    let (place, second) = request(&instance).unwrap();
+    assert_ne!(first.1.port(), second.port());
+    let pid = instance.view()["pid"].clone();
+    instance.over_time(&second);
+    drop((second, place));
+    soon("the end of the worker", || instance.workers.view().is_empty());
+    assert_eq!((&instance.view()["pid"], instance.view()["restarts"].as_u64()), (&pid, Some(0)), "the first process goes on");
+    // One more request, one more worker; then the version stops.
+    let third = request(&instance).unwrap();
+    let worker = u32::try_from(instance.workers.view()[0]["pid"].as_u64().unwrap()).unwrap();
+    drop((first, third));
+    stop(&instance);
+    assert!(crate::leftover::started_at(worker).is_none(), "no process outlives its version");
+    assert_eq!((instance.workers.view().len(), instance.gate().total(), rig.ctx.ports.leased()), (0, 1, 0));
+}
+
+#[test]
+fn while_the_first_process_is_exchanged_a_worker_answers() {
+    let rig = rig(Limits { worker_rest_seconds: 600, ..limits() });
+    if thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) < 2 {
+        return;
+    }
+    let instance = start(&rig, true);
+    let first = request(&instance).unwrap();
+    drop(request(&instance).unwrap());
+    let first_port = first.1.port();
+    instance.restart("asked by the test");
+    drop(first);
+    soon("the exchange", || instance.port() != Some(first_port));
+    let (_place, reached) = request(&instance).unwrap();
+    assert!(instance.admit().is_ok());
+    assert_ne!(reached.port(), first_port);
+    drop((_place, reached));
+    stop(&instance);
+}

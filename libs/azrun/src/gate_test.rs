@@ -88,3 +88,58 @@ fn more_places_than_the_gate_has_are_taken_as_all_of_them() {
     assert_eq!(gate.acquire(9, 8, LONG).unwrap().places(), 2);
     assert_eq!(Gate::new(0).total(), 1);
 }
+
+/// Who writes goes before a reader who came a moment earlier, and nobody is overtaken for ever.
+#[test]
+fn a_writer_goes_before_a_reader_and_a_reader_before_a_page_made_ahead() {
+    let gate = Gate::new(1);
+    let held = gate.acquire(1, 8, LONG).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let mut callers = Vec::new();
+    for (waiting, (rank, name)) in [(Rank::Ahead, "ahead"), (Rank::Reader, "reader"), (Rank::First, "writer"), (Rank::First, "second writer")].into_iter().enumerate() {
+        let (gate_of, sender) = (Arc::clone(&gate), sender.clone());
+        callers.push(thread::spawn(move || {
+            let permit = gate_of.acquire_as(rank, 1, 8, Duration::from_secs(20)).unwrap();
+            sender.send(name).unwrap();
+            drop(permit);
+        }));
+        while gate.waiting() <= waiting {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    drop(held);
+    for caller in callers {
+        caller.join().unwrap();
+    }
+    assert_eq!(receiver.try_iter().collect::<Vec<_>>(), ["writer", "second writer", "reader", "ahead"]);
+}
+
+#[test]
+fn a_place_that_is_added_lets_the_next_one_through_and_goes_again() {
+    let gate = Gate::new(1);
+    let first = gate.acquire(1, 8, LONG).unwrap();
+    gate.add_place();
+    let second = gate.acquire(1, 8, SHORT).unwrap();
+    assert_eq!((gate.base(), gate.total(), gate.free()), (1, 2, 0));
+    gate.take_place();
+    drop(first);
+    assert!(gate.acquire(1, 8, SHORT).is_err(), "one place is left and it is held");
+    drop(second);
+    assert_eq!((gate.total(), gate.free()), (1, 1));
+    gate.take_place();
+    assert_eq!(gate.total(), 1, "the places from the start stay");
+    // "All of them" is what the gate has when the turn comes.
+    let held = gate.acquire(1, 8, LONG).unwrap();
+    let all = {
+        let gate = Arc::clone(&gate);
+        thread::spawn(move || gate.acquire(usize::MAX, 8, LONG).map(|permit| permit.places()))
+    };
+    while gate.waiting() < 1 {
+        thread::sleep(Duration::from_millis(2));
+    }
+    gate.add_place();
+    thread::sleep(SHORT);
+    assert_eq!(gate.waiting(), 1);
+    drop(held);
+    assert_eq!(all.join().unwrap().unwrap(), 2);
+}

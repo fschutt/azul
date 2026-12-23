@@ -1,0 +1,377 @@
+//! The workers of an app: more processes of the same version, for the requests that come at the same moment. PHP makes one page at a time, so
+//! an app with one process makes its pages one after the other however many processors the server has.
+//!
+//! The first process is the one of the [`Instance`]; it is always there, and its supervisor looks after the others ([`Instance::tend`]).
+//! When requests have waited for a moment, one more worker starts, as long as there are processors and memory for it: it makes the front page
+//! once before it takes a request, so no visitor waits for its first page. A worker that had nothing to do for some minutes ends. A worker
+//! that ends for any reason is not started again; the queue asks for the next one.
+//!
+//! Only an app whose data is safe with several processes gets workers ([`crate::phpwire::may_have_workers`]): WordPress on the database of the
+//! relay. An app on a SQLite file keeps one process, because the engine has no file locks. Every worker belongs to one version of one site and
+//! runs in the sandbox, with the memory limit, of its first process.
+
+use std::{
+    io::Write,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    sync::{atomic::Ordering, Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::{child, engine, http, instance::Instance, phpwire, room};
+
+/// How long requests wait before one more worker starts.
+const WAITED: Duration = Duration::from_millis(300);
+/// The time after a worker that did not come up, before the next one is tried.
+const AFTER_A_FAILURE: Duration = Duration::from_secs(60);
+/// The first process in the list of who works.
+const FIRST: u64 = 0;
+
+/// The processes of one app, and who of them works.
+#[derive(Debug, Default)]
+pub struct Workers {
+    team: Mutex<Team>,
+    changed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Team {
+    first_works: bool,
+    list: Vec<Worker>,
+    next: u64,
+    /// No worker starts before this moment.
+    not_before: Option<Instant>,
+    /// Since when requests wait.
+    waited_since: Option<Instant>,
+    closed: bool,
+}
+
+#[derive(Debug)]
+struct Worker {
+    id: u64,
+    port: u16,
+    /// The MiB of its cache of compiled files.
+    cache_mb: u64,
+    pid: Option<u32>,
+    ready: bool,
+    works: bool,
+    rested_since: Instant,
+    /// It takes no more requests and ends, for this reason; at once, or when it has answered.
+    leaves: Option<(String, bool)>,
+}
+
+/// The process that makes a page now. It is free for the next request when this is dropped.
+#[derive(Debug)]
+pub struct Hold {
+    workers: Arc<Workers>,
+    id: u64,
+    port: u16,
+}
+
+impl Hold {
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Whether this is the first process of the app.
+    #[must_use]
+    pub fn is_first(&self) -> bool {
+        self.id == FIRST
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut team = self.workers.lock();
+        if self.id == FIRST {
+            team.first_works = false;
+        } else if let Some(worker) = team.list.iter_mut().find(|worker| worker.id == self.id) {
+            worker.works = false;
+            worker.rested_since = Instant::now();
+        }
+        drop(team);
+        self.workers.changed.notify_all();
+    }
+}
+
+impl Workers {
+    fn lock(&self) -> MutexGuard<'_, Team> {
+        self.team.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Something changed that a request may wait for (the first process is ready).
+    pub fn wake(&self) {
+        self.changed.notify_all();
+    }
+
+    /// The process for one request: the first one, else the worker that is there longest, so that the last ones rest when little is to do.
+    /// `first` gives the port of the first process while it is ready. Waits until `deadline`.
+    #[must_use]
+    pub fn take(self: &Arc<Workers>, first: &dyn Fn() -> Option<u16>, deadline: Instant) -> Option<Hold> {
+        let mut team = self.lock();
+        loop {
+            if !team.first_works {
+                if let Some(port) = first() {
+                    team.first_works = true;
+                    return Some(Hold { workers: Arc::clone(self), id: FIRST, port });
+                }
+            }
+            if let Some(worker) = team.list.iter_mut().find(|worker| worker.ready && !worker.works && worker.leaves.is_none()) {
+                worker.works = true;
+                return Some(Hold { workers: Arc::clone(self), id: worker.id, port: worker.port });
+            }
+            let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+            // The first process gets ready without a word to this list, so nobody sleeps for long.
+            team = self.changed.wait_timeout(team, left.min(Duration::from_millis(100))).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Takes the first process out of the work, when it has answered. `None` when it works for longer than `wait`.
+    #[must_use]
+    pub fn rest_first(self: &Arc<Workers>, wait: Duration) -> Option<Hold> {
+        let deadline = Instant::now() + wait;
+        let mut team = self.lock();
+        while team.first_works {
+            let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
+            team = self.changed.wait_timeout(team, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        team.first_works = true;
+        Some(Hold { workers: Arc::clone(self), id: FIRST, port: 0 })
+    }
+
+    /// Whether a worker takes requests now.
+    #[must_use]
+    pub fn any_ready(&self) -> bool {
+        self.lock().list.iter().any(|worker| worker.ready && worker.leaves.is_none())
+    }
+
+    /// The process of this request ends at once: it held the request over its time.
+    pub fn end_now(&self, hold: &Hold, why: &str) {
+        if let Some(worker) = self.lock().list.iter_mut().find(|worker| worker.id == hold.id) {
+            worker.leaves = Some((why.to_string(), true));
+        }
+        self.changed.notify_all();
+    }
+
+    /// The workers that started with a smaller cache of compiled files than the first process has now end when they have answered.
+    pub fn renew_below(&self, cache_mb: u64) {
+        for worker in self.lock().list.iter_mut().filter(|worker| worker.cache_mb < cache_mb && worker.leaves.is_none()) {
+            worker.leaves = Some(("it gets a larger cache of compiled files".to_string(), false));
+        }
+        self.changed.notify_all();
+    }
+
+    /// Ends every worker at once and lets no other start. Waits until they are gone, at most `wait`.
+    pub fn close(&self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        let mut team = self.lock();
+        team.closed = true;
+        for worker in &mut team.list {
+            worker.leaves = Some(("the version stops".to_string(), true));
+        }
+        self.changed.notify_all();
+        while !team.list.is_empty() {
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) else { break };
+            team = self.changed.wait_timeout(team, left).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// The workers for the state: port, process, whether each is ready and works.
+    #[must_use]
+    pub fn view(&self) -> Vec<serde_json::Value> {
+        self.lock().list.iter().map(|worker| serde_json::json!({ "port": worker.port, "pid": worker.pid, "ready": worker.ready, "works": worker.works, "rss_kib": worker.pid.and_then(child::rss_kib) })).collect()
+    }
+
+    /// The place for one more worker, when requests have waited long enough and there is none that is starting.
+    fn wants_more(&self, waiting: usize, most: usize) -> bool {
+        let mut team = self.lock();
+        if waiting == 0 {
+            team.waited_since = None;
+            return false;
+        }
+        let since = *team.waited_since.get_or_insert_with(Instant::now);
+        !team.closed && since.elapsed() >= WAITED && team.list.len() + 1 < most && team.list.iter().all(|worker| worker.ready) && team.not_before.is_none_or(|at| Instant::now() >= at)
+    }
+
+    fn enter(&self, port: u16, cache_mb: u64) -> Option<u64> {
+        let mut team = self.lock();
+        if team.closed {
+            return None;
+        }
+        team.next += 1;
+        let id = team.next;
+        team.list.push(Worker { id, port, cache_mb, pid: None, ready: false, works: false, rested_since: Instant::now(), leaves: None });
+        Some(id)
+    }
+
+    fn with<T>(&self, id: u64, change: impl FnOnce(&mut Worker) -> T) -> Option<T> {
+        let mut team = self.lock();
+        let result = team.list.iter_mut().find(|worker| worker.id == id).map(change);
+        drop(team);
+        self.changed.notify_all();
+        result
+    }
+
+    fn gone(&self, id: u64, failed: bool) {
+        let mut team = self.lock();
+        team.list.retain(|worker| worker.id != id);
+        if failed {
+            team.not_before = Some(Instant::now() + AFTER_A_FAILURE);
+        }
+        drop(team);
+        self.changed.notify_all();
+    }
+
+    fn nap(&self, how_long: Duration) {
+        let team = self.lock();
+        drop(self.changed.wait_timeout(team, how_long).unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
+/// The front page once, as the proxy asks for a page that everybody gets, so that the files of the app are compiled. What it answers does not
+/// matter.
+fn warm(port: u16, host: &str, limit: Duration) {
+    let run = || -> std::io::Result<()> {
+        let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(5))?;
+        stream.set_read_timeout(Some(limit))?;
+        write!(stream, "GET / HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\n{}: 1\r\nConnection: close\r\n\r\n", crate::bridge::EVERYBODY)?;
+        let mut reader = std::io::BufReader::new(stream);
+        if http::read_answer(&mut reader, 64 * 1024).is_ok() {
+            // At most 16 MiB: a front page is far below, and an endless answer ends here.
+            std::io::copy(&mut std::io::Read::take(&mut reader, 16 * 1024 * 1024), &mut std::io::sink())?;
+        }
+        Ok(())
+    };
+    let _ = run();
+}
+
+impl Instance {
+    /// One look of the supervisor: starts one more worker when requests wait and there is room for it.
+    pub(crate) fn tend(self: &Arc<Instance>, first_kib: Option<u64>) {
+        if !self.many {
+            return;
+        }
+        let limits = &self.ctx.limits;
+        let cores = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        if !self.workers.wants_more(self.site.gate.waiting(), limits.workers.min(cores)) {
+            return;
+        }
+        // A worker takes about what the first process holds, and never more than the limit of the app.
+        let most = self.plan.run.limits.memory_mb;
+        let needs = first_kib.map_or(most, |kib| (kib / 1024).max(256)).min(most) + limits.room_mb;
+        if room::free_mib().is_some_and(|free| free < needs) {
+            if !self.no_room.swap(true, Ordering::Relaxed) {
+                self.note(&format!("requests wait, and there is no memory for one more worker (it needs {needs} MiB)"));
+            }
+            return;
+        }
+        self.no_room.store(false, Ordering::Relaxed);
+        let Some(lease) = self.ctx.ports.lease() else { return };
+        let Some(id) = self.workers.enter(lease.port(), phpwire::cache_mb(&self.plan, &self.run_dir)) else { return };
+        let this = Arc::clone(self);
+        let started = thread::Builder::new().name(format!("azrun-worker-v{}-{id}", self.plan.version)).spawn(move || {
+            let failed = this.work(id, lease.port());
+            drop(lease);
+            this.workers.gone(id, failed);
+        });
+        if started.is_err() {
+            self.workers.gone(id, true);
+        }
+    }
+
+    /// The life of one worker. True when it did not come up.
+    fn work(self: &Arc<Instance>, id: u64, port: u16) -> bool {
+        let (plan, limits) = (&self.plan, &self.ctx.limits);
+        let began = Instant::now();
+        let line = match engine::line(&self.ctx.engine, plan, &self.mounts, &self.secrets_dir, &self.run_dir, Some(port), &plan.run.command) {
+            Ok(line) => line,
+            Err(error) => {
+                self.note(&format!("worker {id}: cannot start: {error}"));
+                return true;
+            }
+        };
+        let mut spawned = match child::spawn(&line, &self.site.logs, &plan.secret_values(), limits.log_line_bytes) {
+            Ok(spawned) => spawned.noted_in(&self.run_dir),
+            Err(error) => {
+                self.note(&format!("worker {id}: the engine cannot be started: {error}"));
+                return true;
+            }
+        };
+        let pid = spawned.pid();
+        self.workers.with(id, |worker| worker.pid = Some(pid));
+        let leaves = || self.workers.with(id, |worker| worker.leaves.clone().map(|(why, now)| (why, now || !worker.works))).flatten();
+        let start_by = began + Duration::from_secs(plan.run.limits.start_seconds);
+        let mut failed = true;
+        let why = loop {
+            if let Some((why, _)) = leaves() {
+                failed = false;
+                break why;
+            }
+            if !matches!(spawned.try_wait(), Ok(None)) {
+                break "the process ended on its own".to_string();
+            }
+            if crate::instance::probe(port, &plan.host, &plan.health.path, Duration::from_secs(5)).is_ok_and(|said| plan.health.expect.contains(&said.status)) {
+                warm(port, &plan.host, Duration::from_secs(plan.run.limits.request_seconds));
+                failed = false;
+                break String::new();
+            }
+            if Instant::now() >= start_by {
+                break "it did not get healthy".to_string();
+            }
+            self.workers.nap(Duration::from_millis(250));
+        };
+        if !why.is_empty() {
+            spawned.end(Duration::from_secs(limits.kill_after_seconds));
+            self.note(&format!("worker {id}: {why}"));
+            return failed;
+        }
+        self.workers.with(id, |worker| {
+            worker.ready = true;
+            worker.rested_since = Instant::now();
+        });
+        self.site.gate.add_place();
+        self.note(&format!("worker {id} is ready after {:.1} seconds", began.elapsed().as_secs_f32()));
+        let memory_kib = plan.run.limits.memory_mb * 1024;
+        let (mut next_memory, mut over_since) = (Instant::now(), None::<Instant>);
+        let why = loop {
+            if let Some((why, true)) = leaves() {
+                break why;
+            }
+            if !matches!(spawned.try_wait(), Ok(None)) {
+                break "the process ended on its own".to_string();
+            }
+            let now = Instant::now();
+            if now >= next_memory {
+                next_memory = now + Duration::from_secs(2);
+                match spawned.rss_kib().filter(|rss| *rss > memory_kib) {
+                    Some(rss) => {
+                        let held = now.duration_since(*over_since.get_or_insert(now));
+                        if held >= Duration::from_secs(limits.memory_grace_seconds) {
+                            // It answers first, but not for longer than a request may take.
+                            let at_once = held >= Duration::from_secs(limits.memory_grace_seconds + plan.run.limits.request_seconds + 5);
+                            self.workers.with(id, |worker| worker.leaves = Some((format!("it held {} MiB and the limit is {}", rss / 1024, plan.run.limits.memory_mb), at_once)));
+                        }
+                    }
+                    None => over_since = None,
+                }
+                self.workers.with(id, |worker| {
+                    if !worker.works && worker.leaves.is_none() && worker.rested_since.elapsed() >= Duration::from_secs(limits.worker_rest_seconds) {
+                        worker.leaves = Some(("it had nothing to do".to_string(), false));
+                    }
+                });
+            }
+            self.workers.nap(Duration::from_millis(200));
+        };
+        // It takes no request from here on: the word that it leaves stands in the list, or the process is gone.
+        self.workers.with(id, |worker| worker.ready = false);
+        self.site.gate.take_place();
+        spawned.end(Duration::from_secs(limits.kill_after_seconds));
+        self.note(&format!("worker {id} ended: {why}"));
+        false
+    }
+}
+
+#[cfg(test)]
+#[path = "workers_test.rs"]
+mod tests;

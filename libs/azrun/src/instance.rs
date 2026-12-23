@@ -38,6 +38,7 @@ use crate::{
     plan::Plan,
     ports::PortPool,
     stands::Stands,
+    workers::{Hold, Workers},
 };
 
 /// What every instance of a runner shares.
@@ -114,11 +115,16 @@ struct Live {
 /// One version of a site that runs.
 pub struct Instance {
     pub plan: Plan,
-    ctx: Arc<Context>,
-    site: Arc<SiteShared>,
-    mounts: Vec<MountPath>,
-    run_dir: PathBuf,
-    secrets_dir: PathBuf,
+    pub(crate) ctx: Arc<Context>,
+    pub(crate) site: Arc<SiteShared>,
+    pub(crate) mounts: Vec<MountPath>,
+    pub(crate) run_dir: PathBuf,
+    pub(crate) secrets_dir: PathBuf,
+    /// Whether more processes of this version may work beside the first one, and the ones that do.
+    pub(crate) many: bool,
+    pub(crate) workers: Arc<Workers>,
+    /// The log has the word that there is no memory for one more.
+    pub(crate) no_room: AtomicBool,
     /// Somebody waits for a moment without a request to have the process started anew.
     waits_for_rest: AtomicBool,
     /// The port to the database of the site; it closes with the instance. The jobs of the version use it too.
@@ -132,6 +138,25 @@ pub struct Instance {
 impl std::fmt::Debug for Instance {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "Instance({} v{}: {})", self.plan.site, self.plan.version, self.state().word())
+    }
+}
+
+/// The process that a request goes to.
+#[derive(Debug)]
+pub enum Reached {
+    /// The one process of an app that has no workers.
+    Only(u16),
+    /// One of several; no other request goes to it until this is dropped.
+    Worker(Hold),
+}
+
+impl Reached {
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        match self {
+            Reached::Only(port) => *port,
+            Reached::Worker(hold) => hold.port(),
+        }
     }
 }
 
@@ -181,7 +206,13 @@ impl Instance {
     /// # Errors
     ///
     /// A sentence when a folder or a file cannot be made.
-    pub fn start(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>) -> Result<Arc<Instance>, String> {
+    pub fn start(plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>) -> Result<Arc<Instance>, String> {
+        let many = phpwire::may_have_workers(&plan);
+        Instance::start_as(plan, ctx, site, mounts, many)
+    }
+
+    /// [`Instance::start`] for an app that may have workers, or not.
+    pub(crate) fn start_as(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>, many: bool) -> Result<Arc<Instance>, String> {
         let door = match &mut plan.relay {
             Some(relay) => {
                 let door = DbDoor::open(&ctx.ports, &relay.socket)?;
@@ -192,6 +223,7 @@ impl Instance {
         };
         let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
+        mounts::make_private_dir(&run_dir.join("sessions")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
         let now = Instant::now();
         let live = Live { state: State::Starting, port: None, pid: None, restarts: 0, anew: false, last_end: String::new(), since: now, last_request: now, health_misses: 0, restart_wanted: None, stopping: false };
@@ -202,6 +234,9 @@ impl Instance {
             mounts,
             run_dir,
             secrets_dir,
+            many,
+            workers: Arc::default(),
+            no_room: AtomicBool::new(false),
             waits_for_rest: AtomicBool::new(false),
             _door: door,
             inner: Mutex::new(live),
@@ -231,14 +266,33 @@ impl Instance {
         self.lock().state.clone()
     }
 
-    /// The loopback port of the app while it is ready.
+    /// The loopback port of the app while it is ready and nobody asked for a new start.
     #[must_use]
     pub fn port(&self) -> Option<u16> {
         let live = self.lock();
-        if live.state == State::Ready {
+        if live.state == State::Ready && live.restart_wanted.is_none() {
             live.port
         } else {
             None
+        }
+    }
+
+    /// The process that makes the page of a request that has its place at the gate; waits until `deadline` for one.
+    #[must_use]
+    pub fn reach(&self, deadline: Instant) -> Option<Reached> {
+        if self.many {
+            self.workers.take(&|| self.port(), deadline).map(Reached::Worker)
+        } else {
+            self.port().map(Reached::Only)
+        }
+    }
+
+    /// The process that held a request over its time ends and is started again: a thread of PHP cannot be interrupted.
+    pub fn over_time(&self, reached: &Reached) {
+        let why = "a request ran over its time";
+        match reached {
+            Reached::Worker(hold) if !hold.is_first() => self.workers.end_now(hold, why),
+            _ => self.restart(why),
         }
     }
 
@@ -318,9 +372,10 @@ impl Instance {
     ///
     /// A [`Refusal`] with the status, the `Retry-After` and the sentence of the answer.
     pub fn admit(self: &Arc<Instance>) -> Result<Inflight, Refusal> {
+        let others = self.many && self.workers.any_ready();
         let mut live = self.lock();
         match &live.state {
-            State::Starting if !live.anew => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string(), app: Stands::Starting }),
+            State::Starting if !live.anew && !others => Err(Refusal { status: 503, retry_after: Some(5), text: "the app is starting: try again in a moment".to_string(), app: Stands::Starting }),
             // One that comes while the process is exchanged waits at the gate.
             State::Ready | State::Starting => {
                 live.last_request = Instant::now();
@@ -383,13 +438,13 @@ impl Instance {
         }
         let (this, before, text) = (Arc::clone(self), self.lock().restarts, why.to_string());
         let rest = move || {
-            if let Ok(permit) = this.site.gate.acquire(usize::MAX, usize::MAX, wait) {
-                // Somebody else may have had it started anew by now.
-                if this.lock().restarts == before {
-                    this.start_anew(&text, crate::jobs::NEW_START);
-                }
-                drop(permit);
+            // The other workers go on while the first process is exchanged.
+            let (first, permit) = if this.many { (this.workers.rest_first(wait), None) } else { (None, this.site.gate.acquire(usize::MAX, usize::MAX, wait).ok()) };
+            // Somebody else may have had it started anew by now.
+            if (first.is_some() || permit.is_some()) && this.lock().restarts == before {
+                this.start_anew(&text, crate::jobs::NEW_START);
             }
+            drop((first, permit));
             this.waits_for_rest.store(false, Ordering::SeqCst);
         };
         if thread::Builder::new().name(format!("azrun-rest-v{}", self.plan.version)).spawn(rest).is_err() {
@@ -443,6 +498,7 @@ impl Instance {
     /// The state as JSON, for `GET /v1/state`.
     #[must_use]
     pub fn view(&self) -> serde_json::Value {
+        let workers = self.many.then(|| self.workers.view());
         let live = self.lock();
         let rss = live.pid.and_then(child::rss_kib);
         let mut value = json!({
@@ -461,6 +517,9 @@ impl Instance {
             "own_folders": self.on_own_folders(),
             "dir": self.plan.dir.display().to_string(),
         });
+        if let Some(workers) = workers {
+            value["workers"] = json!(workers);
+        }
         if let Some(relay) = &self.plan.relay {
             value["relay"] = json!(relay.id());
         }
@@ -489,7 +548,7 @@ impl Instance {
         live.stopping
     }
 
-    fn note(&self, text: &str) {
+    pub(crate) fn note(&self, text: &str) {
         self.site.logs.line("runner", &format!("v{}: {text}", self.plan.version));
     }
 
@@ -607,6 +666,8 @@ impl Instance {
     }
 
     fn finish(&self, state: State) {
+        // A version that has ended has no process left.
+        self.workers.close(Duration::from_secs(self.ctx.limits.kill_after_seconds + 5));
         let mut live = self.lock();
         live.port = None;
         live.pid = None;
@@ -634,8 +695,10 @@ impl Instance {
         let mut over_since: Option<Instant> = None;
         // The size with which this process has started.
         let cache_mb = phpwire::cache_mb(plan, &self.run_dir);
+        self.workers.renew_below(cache_mb);
         let mut next_memory = Instant::now() + Duration::from_secs(2);
         let memory_kib = plan.run.limits.memory_mb * 1024;
+        let mut first_kib = None;
         loop {
             {
                 let mut live = self.lock();
@@ -669,39 +732,40 @@ impl Instance {
                 }
             } else if now >= next_probe {
                 // A probe waits for its place in the gate, so it never runs beside a job on the database; a busy app is a live app.
-                match self.site.gate.acquire(1, 1000, Duration::from_secs(2)) {
-                    Err(_) => {}
-                    // Somebody asked for a new process while the probe waited for its place: the old one, which may hang, is not asked first.
-                    Ok(_) if self.lock().restart_wanted.is_some() => continue,
-                    Ok(permit) => {
-                        let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
-                        drop(permit);
-                        match answer {
-                            Ok(said) if plan.health.expect.contains(&said.status) => {
-                                misses = 0;
-                                if said.cache_full {
-                                    if let Some(size) = phpwire::grow(plan, &self.run_dir, cache_mb) {
-                                        self.start_anew_at_rest(&format!("the cache of compiled files is full: it gets {size} MiB"), Duration::from_secs(plan.run.limits.request_seconds));
-                                    }
+                let wait = Duration::from_secs(2);
+                let (first, permit) = if self.many { (self.workers.rest_first(wait), None) } else { (None, self.site.gate.acquire(1, 1000, wait).ok()) };
+                if first.is_some() || permit.is_some() {
+                    let answer = probe(port, &plan.host, &plan.health.path, Duration::from_secs(10));
+                    drop((first, permit));
+                    match answer {
+                        Ok(said) if plan.health.expect.contains(&said.status) => {
+                            misses = 0;
+                            if said.cache_full {
+                                if let Some(size) = phpwire::grow(plan, &self.run_dir, cache_mb) {
+                                    self.start_anew_at_rest(&format!("the cache of compiled files is full: it gets {size} MiB"), Duration::from_secs(plan.run.limits.request_seconds));
                                 }
                             }
-                            other => {
-                                misses += 1;
-                                self.note(&format!("health check {misses} of {}: {}", plan.health.fail_after, other.map_or_else(|error| error, |said| format!("status {}", said.status))));
-                            }
                         }
-                        self.lock().health_misses = misses;
-                        if misses >= plan.health.fail_after {
-                            return Outcome::Restart(format!("the health check failed {misses} times in a row"));
+                        other => {
+                            misses += 1;
+                            self.note(&format!("health check {misses} of {}: {}", plan.health.fail_after, other.map_or_else(|error| error, |said| format!("status {}", said.status))));
                         }
+                    }
+                    self.lock().health_misses = misses;
+                    if misses >= plan.health.fail_after {
+                        return Outcome::Restart(format!("the health check failed {misses} times in a row"));
                     }
                 }
                 // From the start of this check: one without an answer takes ten seconds, and three of them are to tell soon that the app hangs.
                 next_probe = now + interval;
             }
+            if ready {
+                self.tend(first_kib);
+            }
             if now >= next_memory {
                 next_memory = now + Duration::from_secs(2);
-                match spawned.rss_kib() {
+                first_kib = spawned.rss_kib();
+                match first_kib {
                     Some(rss) if rss > memory_kib => {
                         let since = *over_since.get_or_insert(now);
                         let (held, grace, longest) = (now.duration_since(since), Duration::from_secs(self.ctx.limits.memory_grace_seconds), Duration::from_secs(plan.run.limits.request_seconds));

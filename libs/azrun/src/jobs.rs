@@ -35,11 +35,11 @@ impl JobResult {
     }
 }
 
-/// The places a job takes at the gate: all of them when a folder is exclusive.
+/// The places a job takes at the gate: all of them when a folder is exclusive. The database of an app that may have workers is in no folder.
 #[must_use]
 pub fn places_of(instance: &Instance) -> usize {
     let exclusive = instance.mounts().iter().any(|mount| mount.persist.as_ref().is_some_and(|persist| persist.exclusive));
-    if exclusive {
+    if exclusive && !instance.many {
         instance.gate().total()
     } else {
         1

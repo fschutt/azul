@@ -323,7 +323,7 @@ impl Runner {
         if running_total >= limits.instances {
             return Err(ApiError::new(429, format!("this runner already runs {running_total} versions and the most is {}: stop a preview first", limits.instances)));
         }
-        if site.shared.gate.total() as u64 != plan.run.limits.concurrency && !site.versions.values().any(|instance| running(instance) || instance.state() == State::Draining) {
+        if site.shared.gate.base() as u64 != plan.run.limits.concurrency && !site.versions.values().any(|instance| running(instance) || instance.state() == State::Draining) {
             site.shared = Arc::new(SiteShared { logs: Arc::clone(&site.shared.logs), gate: Gate::new(usize::try_from(plan.run.limits.concurrency).unwrap_or(1)) });
         }
         let paths = mounts::prepare(&self.ctx.home, &plan, has_live, limits.quota_walk_entries).map_err(|text| ApiError::new(500, text))?;
