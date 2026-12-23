@@ -53,7 +53,7 @@ fn an_answer_for_a_workflow_that_is_not_open_any_more_is_dropped() {
     press(&mut ws, Act::Ci(CiAct::Close));
     let before = ws.ci_ui.clone();
     let next = apply(&mut ws, late);
-    assert_eq!((ws.ci_ui, next.jobs.len()), (before, 0));
+    assert_eq!((ws.ci_ui.clone(), next.jobs.len()), (before, 0));
 }
 
 #[test]
@@ -66,5 +66,5 @@ fn a_folder_or_a_workflow_file_that_is_dropped_is_opened() {
     // from another page
     let mut ws = window();
     press(&mut ws, Act::Ci(CiAct::Open(PathBuf::from("/no/such/ci.yml"))));
-    assert_eq!((ws.view(), ws.ci_ui.shown), (View::CiJobs, Shown::Not(PathBuf::from("/no/such/ci.yml"), NotOpened::Gone)));
+    assert_eq!((ws.view(), ws.ci_ui.shown.clone()), (View::CiJobs, Shown::Not(PathBuf::from("/no/such/ci.yml"), NotOpened::Gone)));
 }
