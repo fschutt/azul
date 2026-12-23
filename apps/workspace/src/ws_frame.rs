@@ -46,6 +46,7 @@ use azworkspace_core::{account, checks::Level};
 
 use crate::{
     ws::Ws,
+    ws_access::{AccessAct, LastSave},
     ws_actions::{self, Act},
     ws_lines::{self, Line},
     ws_login::LoginAct,
@@ -81,6 +82,9 @@ pub(crate) fn window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(content);
+    if let Some(line) = not_saved(ws, None).filter(|_| ws.onboarding_open) {
+        column.add_child(line);
+    }
     if !ws.phone {
         if let Some(modal) = ws_sheet::desktop(ws, app) {
             column.add_child(modal);
@@ -109,6 +113,9 @@ pub(crate) fn login_window(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo)
     let mut column = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
         .with_child(clear_of_bars(crate::ws_login_ui::screen(&m.ws, app), info));
+    if let Some(line) = not_saved(&m.ws, None) {
+        column.add_child(line);
+    }
     // Where the buttons of the window are at the right (not on a Mac) they lie over the picture: they get the window's ground.
     let insets = azul_appkit::ui::title_insets(info);
     if !m.ws.phone && insets.right > insets.left {
@@ -273,6 +280,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     // the install of apps lies over the page until it is finished or left
     let page = if m.install_open { crate::wizard::flow(m, app) } else { page(m, app, lines) };
     let mut column = vec![];
+    column.extend(not_saved(ws, Some(crate::ws_look::button(app, "azworkspace-access-again", "workspace-save-again", Act::Access(AccessAct::Tick)))));
     if let Some(words) = ws.notice.as_ref().filter(|_| !ws_sheet::is_open(ws) && !crate::has_id(&page, crate::ws_group_sheets::SAID)) {
         column.push(notice(app, &crate::ws_look::say(words)));
     }
@@ -325,6 +333,17 @@ fn notice(app: &RefAny, text: &str) -> Dom {
         ],
     )
     .with_id(s("workspace-notice"))
+}
+
+/// The workspace is not on the disk: the line stays until it is, whatever is pressed. `again` is the button, where somebody may press it.
+fn not_saved(ws: &Ws, again: Option<Dom>) -> Option<Dom> {
+    let why = match &ws.access_ui.last_save {
+        LastSave::Failed { why, .. } => why,
+        LastSave::Kept => return None,
+    };
+    let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(crate::ws_look::say(why).as_str()))];
+    row.extend(again);
+    Some(pieces::flex_row("gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;", row).with_id(s("workspace-not-saved")))
 }
 
 /// The line over a page whose first look needs the saved keys: nothing was read at the start, and the
@@ -414,3 +433,7 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
     m.ws.close_sheet();
     Update::RefreshDom
 }
+
+#[cfg(test)]
+#[path = "ws_frame_test.rs"]
+mod ws_frame_test;

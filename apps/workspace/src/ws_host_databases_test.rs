@@ -376,3 +376,14 @@ fn the_guides_runner_step_opens_the_runners_and_the_form_of_a_server_that_is_a_r
     assert!(matches!(m.ws.sheet, Sheet::AddServer));
     assert_eq!(m.ws.drafts.server_role, Some(ServerRole::Runner));
 }
+
+/// An approval reads the list again. That second job was counted twice, and the window never believed that it was over.
+#[test]
+fn nothing_runs_any_more_when_a_statement_is_approved() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager(sample());
+    m.ws.open_section(Section::Databases);
+    crate::ws_e2e::press(&mut m.ws, Act::Databases(DatabasesAct::ApproveStatement { host: "wp.azlin.io".to_string(), statement: "stmt-1".to_string() }));
+    assert!(m.ws.databases_ui.statements.contains_key("wp.azlin.io"), "read again");
+    assert_eq!(m.ws.running, 0);
+}

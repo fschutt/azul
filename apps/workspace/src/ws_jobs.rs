@@ -820,13 +820,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
     match result {
         WsResult::Saved(result) => {
             ws.saving = false;
-            let written = result.is_ok();
-            if let Err(words) = result {
-                ws.notice = Some(words);
-            }
             let again = std::mem::take(&mut ws.save_again);
             // what was decided about access is carried out once the newest state is on the disk
-            let next = crate::ws_access::saved(ws, written, again);
+            let next = crate::ws_access::saved(ws, result, again);
             Next { save: next.save || again, ..next }
         }
         WsResult::Identified { typed, result } => {
@@ -1389,7 +1385,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
         || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer))
         || matches!(&result, WsResult::Drive(answer) if crate::ws_drive::is_progress(answer));
-    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::Monitor(_) | WsResult::Runs(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let next = settle(&mut m.ws, result);
