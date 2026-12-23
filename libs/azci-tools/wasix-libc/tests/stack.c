@@ -24,7 +24,7 @@ static void look(void) {
 static void *thread(void *x) { look(); return x; }
 int main(void) {
   look();
-  pthread_t t; T(pthread_create(&t, NULL, thread, NULL) == 0); T(pthread_join(t, NULL) == 0);
+  pthread_t t; int made = pthread_create(&t, NULL, thread, NULL); T(pthread_join(t, NULL) == 0); T(made == 0);
   CHILD("a child", look());
   return 0;
 }

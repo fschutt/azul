@@ -3,7 +3,7 @@
 #include <sys/select.h>
 #include "t.h"
 static void on(int s) { (void)s; }
-static void until(clockid_t c, const char *n, long ms) { struct timespec t; clock_gettime(c, &t); t.tv_nsec += ms % 1000 * 1000000; t.tv_sec += ms / 1000 + t.tv_nsec / 1000000000; t.tv_nsec %= 1000000000; double a = seconds(); int r = clock_nanosleep(c, TIMER_ABSTIME, &t, 0); a = seconds() - a; printf("until %s + %ld ms: %s, %s\n", n, ms, r ? err(r) : "0", ms < 0 ? (a < 0.2 ? "at once" : "LATE") : (a > ms / 1000.0 - 0.02 && a < ms / 1000.0 + 1 ? "in time" : "WRONG TIME")); fflush(stdout); }
+static void until(clockid_t c, const char *n, long ms) { struct timespec t; clock_gettime(c, &t); t.tv_nsec += ms % 1000 * 1000000; t.tv_sec += ms / 1000 + t.tv_nsec / 1000000000; t.tv_nsec %= 1000000000; if (t.tv_nsec < 0) { t.tv_nsec += 1000000000; t.tv_sec--; } double a = seconds(); int r = clock_nanosleep(c, TIMER_ABSTIME, &t, 0); a = seconds() - a; printf("until %s + %ld ms: %s, %s\n", n, ms, r ? err(r) : "0", ms < 0 ? (a < 0.2 ? "at once" : "LATE") : (a > ms / 1000.0 - 0.02 && a < ms / 1000.0 + 1 ? "in time" : "WRONG TIME")); fflush(stdout); }
 int main(void) {
   alarm(20); until(CLOCK_MONOTONIC, "monotonic", 300); until(CLOCK_MONOTONIC, "monotonic", -300); until(CLOCK_REALTIME, "realtime", 300); until(CLOCK_REALTIME, "realtime", -5000); alarm(0);
   struct sigaction a = {.sa_handler = on}; sigaction(SIGUSR1, &a, 0); fflush(stdout); pid_t me = getpid(), p = fork(); if (!p) { nap(200); kill(me, SIGUSR1); _exit(0); }
