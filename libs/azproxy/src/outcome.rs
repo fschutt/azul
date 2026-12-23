@@ -141,6 +141,29 @@ pub fn one<T>(answer: Answer<T>) -> Result<T, Failure> {
     }
 }
 
+/// Whether the server of a row has what was sent to it, or may have it: what this computer notes of the servers has to count it then.
+#[must_use]
+pub fn may_have<T>(answer: &Answer<T>) -> bool {
+    match answer {
+        Answer::Done(_) | Answer::Partly { .. } | Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => true,
+        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => false,
+    }
+}
+
+/// The rows again when at least one server has `what`, or may have it; else the failure of a command that changed nothing anywhere, with every row
+/// in its sentence and the status of the rows.
+///
+/// # Errors
+///
+/// `code`, when it is known of every server that it does not have it.
+pub fn somebody<T>(answers: Answers<T>, code: &str, what: &str) -> Result<Answers<T>, Failure> {
+    if answers.rows().iter().any(|(_, answer)| may_have(answer)) {
+        return Ok(answers);
+    }
+    let rows: Vec<String> = answers.rows().iter().map(|(server, answer)| format!("{server}: {}", answer.trouble().unwrap_or_default())).collect();
+    Err(Failure::new(answers.end().code(), code, format!("no server took {what}; {}", rows.join("; "))))
+}
+
 /// The words for a group of rows in the summary line.
 fn group_words<T>(answer: &Answer<T>) -> Option<&'static str> {
     match answer {

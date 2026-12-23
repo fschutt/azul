@@ -2316,14 +2316,6 @@ fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodie
     Ok(answers)
 }
 
-/// Whether the server of a row has the record, or may have it.
-fn may_have(answer: &Answer<()>) -> bool {
-    match answer {
-        Answer::Done(()) | Answer::Partly { .. } | Answer::NoAnswer { sent: Sent::Maybe, .. } | Answer::NotKnown(_) => true,
-        Answer::Refused(_) | Answer::Failed(_) | Answer::NoAnswer { sent: Sent::No, .. } | Answer::NotAsked(_) => false,
-    }
-}
-
 /// A server of the network holds the release, so that one that was not reached hears of it from there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Told {
@@ -3081,7 +3073,7 @@ fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, 
     let answers = send_records_all(parsed, env, &aims, &home, &[Body::Approval { host: host.to_string(), build: build.clone() }], false, out, err)?;
     // A server that joins the network gets it before it gets a file, and AzWorkspace sees who the site was given to last. An approval that no
     // server took, and none can have taken, is not remembered.
-    if answers.rows().iter().any(|(_, answer)| may_have(answer)) {
+    if answers.rows().iter().any(|(_, answer)| outcome::may_have(answer)) {
         crate::approval::remember(&home, host, build.as_ref())?;
     }
     Ok(answers.end().code())
