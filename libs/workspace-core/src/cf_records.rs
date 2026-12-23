@@ -14,7 +14,7 @@ use azul_storage::transport::Method;
 use serde_json::{json, Value};
 
 use crate::{
-    cloudflare::{record_of, safe_id, txt_text, CfRecord, Cloudflare, Fault},
+    cloudflare::{record_of, safe_id, txt_text, CfRecord, Cloudflare, Fault, TxtForm},
     words::{Outcome, Words},
 };
 
@@ -223,6 +223,15 @@ fn host_value(typed: &str) -> Result<String, DraftFault> {
     }
 }
 
+/// The text that somebody typed, or pasted as it stands in a zone file.
+fn text_typed(typed: &str) -> Result<String, DraftFault> {
+    match TxtForm::of(typed) {
+        TxtForm::Plain => Ok(typed.trim().to_string()),
+        TxtForm::Strings(text) => Ok(text),
+        TxtForm::Unreadable => Err(DraftFault::TextUnreadable),
+    }
+}
+
 impl RecordDraft {
     /// The fields as a new record of `zone`.
     ///
@@ -230,7 +239,7 @@ impl RecordDraft {
     ///
     /// The first field that is wrong.
     pub fn read(&self, zone: &str) -> Result<NewRecord, DraftFault> {
-        self.read_with(zone, |typed| txt_text(typed))
+        self.read_with(zone, text_typed)
     }
 
     /// The fields as what the record `shown` is changed to. A text that was not touched stays as it is, with the space and the
@@ -241,19 +250,21 @@ impl RecordDraft {
     /// The first field that is wrong.
     pub fn read_change(&self, zone: &str, shown: &ZoneRecord) -> Result<NewRecord, DraftFault> {
         let before = shown.value();
+        // quotes that the text has are its own, but not the ones of a value that cannot be read and is shown as it stands
+        let own_quotes = before.starts_with('"') && TxtForm::of(&shown.record.content) != TxtForm::Unreadable;
         self.read_with(zone, |typed| {
             if typed == before {
-                before.clone()
-            } else if before.starts_with('"') {
-                typed.trim().to_string()
+                Ok(before.clone())
+            } else if own_quotes {
+                Ok(typed.trim().to_string())
             } else {
-                txt_text(typed)
+                text_typed(typed)
             }
         })
     }
 
     /// `text_of`: the value of a TXT record that the field stands for.
-    fn read_with(&self, zone: &str, text_of: impl Fn(&str) -> String) -> Result<NewRecord, DraftFault> {
+    fn read_with(&self, zone: &str, text_of: impl Fn(&str) -> Result<String, DraftFault>) -> Result<NewRecord, DraftFault> {
         let name = full_name(&self.name, zone)?;
         let typed = self.value.trim();
         if typed.is_empty() {
@@ -264,7 +275,7 @@ impl RecordDraft {
             RecordKind::Aaaa => typed.parse::<Ipv6Addr>().map_err(|_| DraftFault::NotIpv6)?.to_string(),
             RecordKind::Cname | RecordKind::Mx => host_value(typed)?,
             RecordKind::Txt => {
-                let text = text_of(&self.value);
+                let text = text_of(&self.value)?;
                 if text.is_empty() {
                     return Err(DraftFault::ValueEmpty);
                 }

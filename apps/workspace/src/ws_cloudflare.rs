@@ -52,6 +52,21 @@ pub(crate) enum Cf {
     Problem(Words),
 }
 
+/// Whether the key that a write would take now was checked. What stands on the card ([`Cf`]) is about the last call and stays there when
+/// the key changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KeyCheck {
+    /// It was not, or another key took its place.
+    #[default]
+    Open,
+    /// It works.
+    Good,
+}
+
+/// How often this window saved or removed a token in the keychain. A check of the saved token is about the one that was there then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SavedTokens(u64);
+
 /// The longest a key may be: Cloudflare's are 40 characters.
 const KEY_MAX: usize = 256;
 
@@ -132,8 +147,8 @@ pub(crate) fn open(ws: &mut Ws, domain: Option<String>) {
     }
     ws.drafts.cf_token = PastedKey::None;
     leave_zone(ws);
-    if let Some(name) = before {
-        check_again(ws, &name);
+    if let Some(view) = before.and_then(|name| ws.domains.iter_mut().find(|view| view.name == name)) {
+        check_again(view);
     }
 }
 
@@ -151,6 +166,7 @@ pub(crate) fn type_key(ws: &mut Ws, owner: &KeyFor, text: &str) {
     if ws.drafts.cf_token.text_for(owner) != text {
         if let Some(view) = ws.domains.iter_mut().find(|view| view.name == owner.domain) {
             view.cf = Cf::Idle;
+            view.cf_key = KeyCheck::Open;
         }
     }
     ws.drafts.cf_token = PastedKey::typed(owner, text);
@@ -164,7 +180,9 @@ pub(crate) fn company_changed(ws: &mut Ws, domain: &str) {
         // the key of another domain stays in its field
         PastedKey::For(..) | PastedKey::None => {}
     }
-    ws.domain_view(domain).cf = Cf::Idle;
+    let view = ws.domain_view(domain);
+    view.cf = Cf::Idle;
+    view.cf_key = KeyCheck::Open;
     if ws.zone_ui.open.as_deref() == Some(domain) {
         match company_of(ws, domain) {
             Some(Company::Other(_)) => leave_zone(ws),
@@ -180,14 +198,20 @@ pub(crate) fn said(ws: &mut Ws, domain: &str, company: Company, cf: Cf) {
     }
 }
 
-/// The key of `domain` that was checked is gone: the next one is checked before anything is written.
-fn check_again(ws: &mut Ws, domain: &str) {
-    if let Some(view) = ws.domains.iter_mut().find(|view| view.name == domain) {
-        match view.cf {
-            Cf::Ready { .. } | Cf::ReadyAt { .. } => view.cf = Cf::Idle,
-            Cf::Idle | Cf::Done(_) | Cf::Problem(_) => {}
-        }
+/// The key of this domain that was checked is gone: the next one is checked before anything is written.
+fn check_again(view: &mut DomainView) {
+    view.cf_key = KeyCheck::Open;
+    match view.cf {
+        Cf::Ready { .. } | Cf::ReadyAt { .. } => view.cf = Cf::Idle,
+        Cf::Idle | Cf::Done(_) | Cf::Problem(_) => {}
     }
+}
+
+/// A token in the keychain was saved or removed, or that was tried. A domain may get another one now, also from a name above it: each is
+/// checked again, and a check that still runs says nothing about the new one.
+pub(crate) fn saved_tokens_changed(ws: &mut Ws) {
+    ws.saved_tokens = SavedTokens(ws.saved_tokens.0.wrapping_add(1));
+    ws.domains.iter_mut().for_each(check_again);
 }
 
 /// The line at the bottom names the company that is asked.
@@ -197,19 +221,26 @@ pub(crate) fn name_company(ws: &mut Ws, company: Company) {
     }
 }
 
-/// Whether the key that "Add DNS records" would take now was checked.
-pub(crate) fn may_write(ws: &Ws, domain: &str) -> bool {
-    match ws.domain_view_of(domain).map(|view| &view.cf) {
-        Some(Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_)) => true,
-        Some(Cf::Idle | Cf::Problem(_)) | None => false,
+/// Whether "Add DNS records" may write: the key it would take now was checked, and the last call worked.
+pub(crate) fn may_write(view: &DomainView) -> bool {
+    match (view.cf_key, &view.cf) {
+        (KeyCheck::Good, Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_)) => true,
+        (KeyCheck::Good, Cf::Idle | Cf::Problem(_)) | (KeyCheck::Open, _) => false,
     }
 }
 
-/// Puts the end of a check on the card, unless another key stands in the field by now.
+/// Puts the end of a check on the card, unless another key stands in the field or in the keychain by now.
 pub(crate) fn check_ended(ws: &mut Ws, domain: &str, company: Company, key: &KeyFrom, cf: Cf) {
-    if token(ws, domain).is_ok_and(|(_, now)| now == *key) {
-        said(ws, domain, company, cf);
+    if !token(ws, domain).is_ok_and(|(of, now)| of == company && now == *key) {
+        return;
     }
+    let good = match cf {
+        Cf::Ready { .. } | Cf::ReadyAt { .. } => KeyCheck::Good,
+        Cf::Idle | Cf::Done(_) | Cf::Problem(_) => KeyCheck::Open,
+    };
+    let view = ws.domain_view(domain);
+    view.cf = cf;
+    view.cf_key = good;
 }
 
 /// Where the key for a call comes from.
@@ -218,7 +249,7 @@ pub(crate) enum KeyFrom {
     /// The field.
     Typed(Secret),
     /// The field is empty: the token that "Advanced" or "Connect" of a page saved for the zone. The job reads it.
-    Saved,
+    Saved(SavedTokens),
 }
 
 impl KeyFrom {
@@ -226,7 +257,7 @@ impl KeyFrom {
     pub(crate) fn read(self, keyring: &dyn KeyringStore, domain: &str) -> Result<Secret, Words> {
         match self {
             KeyFrom::Typed(key) => Ok(key),
-            KeyFrom::Saved => match ws_zone::load(keyring, domain)? {
+            KeyFrom::Saved(_) => match ws_zone::load(keyring, domain)? {
                 LoadEnd::Found(kept) => Ok(kept.token),
                 LoadEnd::Nothing => Err(Words::new("azworkspace-cf-no-token")),
             },
@@ -247,7 +278,7 @@ pub(crate) fn token(ws: &Ws, domain: &str) -> Result<(Company, KeyFrom), Words> 
             }
             SavedKey::new(id, &pasted_fields(id, text)?)?;
         }
-        Company::Cloudflare if text.is_empty() => return Ok((company, KeyFrom::Saved)),
+        Company::Cloudflare if text.is_empty() => return Ok((company, KeyFrom::Saved(ws.saved_tokens))),
         Company::Cloudflare => {
             if text.len() > KEY_MAX || text.chars().any(char::is_whitespace) {
                 return Err(Words::new("azworkspace-cf-token-shape"));
@@ -367,7 +398,7 @@ pub(crate) fn card(ws: &Ws, app: &RefAny, view: &DomainView, preset: &Preset, li
     let mut out = vec![heading(&t_args("azworkspace-cf-title", &[("host", Arg::from(preset.name))]))];
     out.extend(key_part(ws, app, &owner));
     let running = ws.running > 0;
-    let ready = matches!(view.cf, Cf::Ready { .. } | Cf::ReadyAt { .. } | Cf::Done(_));
+    let ready = may_write(view);
     let check = if running {
         idle_button(app, "azworkspace-cf-check", "workspace-cf-check", Act::CfCheck(domain.clone()), "azworkspace-busy")
     } else {

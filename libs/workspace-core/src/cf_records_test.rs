@@ -93,6 +93,23 @@ fn a_text_that_was_not_touched_stays_as_it_is() {
     assert_eq!(change(&there("TXT", "wp.example.org", "\"old\"", None), "\"new\""), Ok("new".to_string()), "pasted as it stands in a zone file");
 }
 
+/// Such a value is shown as it stands. It goes back untouched, or not at all: its quotes and backslashes never become the text.
+#[test]
+fn a_text_that_cannot_be_read_is_not_written_as_another_one() {
+    for text in ["\"\\200abc\"", "\"\\999\"", "\"a\\19\"", "\"a\\1\" \"b\""] {
+        assert_eq!(draft(RecordKind::Txt, "wp", text).read("example.org"), Err(DraftFault::TextUnreadable), "{text}");
+        let shown = there("TXT", "wp.example.org", text, None);
+        let fields = RecordDraft::of(&shown).expect("a text");
+        assert_eq!(fields.value, text);
+        assert!(fields.read_change("example.org", &shown).expect("untouched").is(&shown), "{text}");
+        let touched = RecordDraft { value: text.replacen('"', "\"x", 1), ..fields.clone() };
+        assert_eq!(touched.read_change("example.org", &shown), Err(DraftFault::TextUnreadable), "{text}");
+        let new = RecordDraft { value: "\"v=spf1 -all\"".to_string(), ..fields };
+        assert_eq!(new.read_change("example.org", &shown).map(|r| r.value), Ok("v=spf1 -all".to_string()));
+    }
+    assert_eq!(draft(RecordKind::Txt, "wp", "\"a\\\\19\"").read("example.org").map(|r| r.value), Ok("a\\19".to_string()), "a backslash of the text, then digits");
+}
+
 #[test]
 fn the_zone_stands_behind_a_short_name_only() {
     for (typed, added) in [("wp", true), ("", true), ("notexample.org", true), ("@", false), (" @ ", false), ("example.org", false), ("WP.example.org", false), ("wp.example.org.", false)] {
