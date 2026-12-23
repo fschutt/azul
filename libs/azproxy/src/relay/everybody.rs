@@ -25,12 +25,12 @@ use std::{
 use super::{
     backend::RelayError,
     dialect::{self, Translator},
-    front::{commands, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, SILENT_MOST, WHOLE_PACKET},
+    front::{commands, Begun, end_of_rows, error_packet, frame, next_command, ok_packet, pass_answer, reading, refused, Command, Held, InUse, Passed, Shared, Taken, Target, COM_INIT_DB, COM_PING, COM_QUERY, COM_QUIT, SERVER_STATUS_CURSOR_EXISTS, SILENT_MOST, WHOLE_PACKET},
     mysql::{Login, SERVER_MORE_RESULTS_EXISTS},
     watch::{word_of, Watch},
 };
 use crate::{
-    answers::{ahead::{Ahead, Plain, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Question, Said, MOST_ANSWER},
+    answers::{ahead::{Ahead, Closed, Named, Plain, Reader, Visit}, judge::{self, Does}, key_of, rows::Room, Again, Answers, Behind, Changed, Found, Key, Question, Said, MOST_ANSWER},
     sqlgate::{allowlist::Kind, resultcache::{tables_of, Tables}, tokens::{tokens, verb}},
 };
 
@@ -50,9 +50,12 @@ const LOOK_IN_TURN: Duration = Duration::from_secs(600);
 /// How long the connections that asked ahead rest for the next request of a person, who reads a page before he opens another.
 const REST_FOR_PERSONS: Duration = Duration::from_secs(240);
 const REST_AS_IT_IS: Duration = Duration::from_secs(30);
-/// How often a silent connection of a person looks whether his request has ended, and how long it is kept after that.
-const LOOK_FOR_THE_END: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(2) };
-const KEPT_FOR: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(30) };
+/// How often a silent connection looks whether its request has ended, and how long after the end it counts as one that the app leaves open. The app closes
+/// its connections as soon as the script ends.
+const LOOK_FOR_THE_END: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_millis(500) };
+const OPEN_AFTER: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(1) };
+/// How long the ones stay of an app that is known to keep them.
+const KEPT_FOR: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(10) };
 static COUNT: &str = "SELECT FOUND_ROWS()";
 /// What the columns take ([`Room`]); the ones of other types are not in the answer.
 static ROOMS: &str = "SELECT CONCAT(COALESCE(character_maximum_length, data_type), '|', table_name, '|', column_name) FROM information_schema.columns WHERE table_schema = DATABASE() AND data_type IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', 'tinyint', 'smallint', 'mediumint', 'int', 'bigint')";
@@ -210,13 +213,6 @@ enum Before {
     Counts(Key, u64),
 }
 
-/// Who the page is for that the app makes with a connection.
-pub(super) enum Reader {
-    Everybody,
-    Visitor,
-    Person(Arc<Visit>),
-}
-
 /// The way to the database for a reader. It takes a connection with the first question that needs one. After a connection failed the app of a visitor or
 /// a person has to have one before it hears that it is signed in: WordPress signs in again after a question without an answer, and takes a yes for a
 /// database that is there. What it asks then and does not get it takes for empty, a cart above all, and it would write that down.
@@ -288,11 +284,11 @@ fn asks(text: &str) -> bool {
     }
 }
 
-/// The person whose request a connection is for.
+/// The request that a connection is for.
 #[derive(Clone, Copy)]
 pub(super) struct Owner<'a> {
-    ahead: &'a Ahead,
-    visit: &'a Visit,
+    pub ahead: &'a Ahead,
+    pub named: &'a Named,
 }
 
 /// What the wait for a command came to.
@@ -303,25 +299,45 @@ pub(super) enum Waited {
     GivenUp,
 }
 
+/// Whether a connection holds something that its end would undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Holds {
+    Nothing,
+    /// A transaction that has written.
+    Writes,
+}
+
+/// Sets the time that a read may take. macOS refuses that when the other side has closed; the next read says so by itself.
+fn patience(stream: &UnixStream, time: Duration) -> io::Result<()> {
+    match stream.set_read_timeout(Some(time)) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        other => other,
+    }
+}
+
 impl Owner<'_> {
-    /// Waits for the next command. An app that keeps its connections has one for each request here, for no later one has the same name: they do not
-    /// stay until they take the places of others. A script that goes on after its visitor left has its time.
-    pub(super) fn wait(self, input: &mut BufReader<&UnixStream>, stream: &UnixStream) -> io::Result<Waited> {
+    /// Waits for the next command, as long as any connection may be silent. An app that keeps its connections for later requests is found here: its
+    /// names were for one request each, so what it kept ends soon, but for a transaction.
+    pub(super) fn wait(self, input: &mut BufReader<&UnixStream>, stream: &UnixStream, holds: Holds) -> io::Result<Waited> {
         if !input.buffer().is_empty() {
             return Ok(Waited::Comes);
         }
         let begun = Instant::now();
-        let mut kept = None;
-        stream.set_read_timeout(Some(LOOK_FOR_THE_END))?;
+        // When its request was found to be over, and whether that was told.
+        let mut over: Option<(Instant, bool)> = None;
+        patience(stream, LOOK_FOR_THE_END)?;
         let waited = loop {
             match input.fill_buf() {
                 Ok(_) => break Waited::Comes,
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
                 Err(error) => return Err(error),
             }
-            if self.visit.has_ended() {
-                let (_, since) = kept.get_or_insert_with(|| (self.ahead.keeps(), Instant::now()));
-                if since.elapsed() >= KEPT_FOR {
+            if self.named.has_ended() {
+                let (since, is_told) = over.get_or_insert_with(|| (Instant::now(), false));
+                if since.elapsed() >= OPEN_AFTER && !std::mem::replace(is_told, true) {
+                    self.ahead.left_open();
+                }
+                if since.elapsed() >= KEPT_FOR && holds == Holds::Nothing && self.ahead.is_kept() {
                     break Waited::GivenUp;
                 }
             }
@@ -329,13 +345,19 @@ impl Owner<'_> {
                 break Waited::GivenUp;
             }
         };
-        stream.set_read_timeout(Some(SILENT_MOST))?;
+        patience(stream, SILENT_MOST)?;
         Ok(waited)
     }
 }
 
+/// Whether a command asks for the count of the rows of the one before, in whatever words.
+fn says_found_rows(message: &[u8]) -> bool {
+    static NAME: &[u8] = b"FOUND_ROWS";
+    message.windows(NAME.len()).any(|part| part.eq_ignore_ascii_case(NAME))
+}
+
 /// Serves a connection until the app leaves.
-pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream): (&Shared, &UnixStream), reader: &Reader, mut line: Line) -> io::Result<()> {
+pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&UnixStream>, target: &Arc<Target>, login: Login, (shared, stream, named): (&Shared, &UnixStream, Option<&Named>), reader: &Reader, mut line: Line) -> io::Result<()> {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(answers) = target.answers().cloned() else { return Ok(()) };
     let answers: &Answers = &answers;
@@ -343,7 +365,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         Reader::Everybody | Reader::Visitor => None,
         Reader::Person(visit) => Some(visit),
     };
-    let owner = visit.map(|visit| Owner { ahead: &answers.ahead, visit });
+    let owner = named.map(|named| Owner { ahead: &answers.ahead, named });
     let mut sets: Vec<String> = Vec::new();
     // What a person writes takes the answers of these tables from his own request. After the write they are asked again, where another connection is
     // sure to see it.
@@ -374,7 +396,8 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     let mut before = Before::There;
     let begun = loop {
         let mut held = Held::of(shared);
-        let (last, message) = match next_command(input, out, (shared, stream, owner), &mut held)? {
+        let holds = if within.is_some() { Holds::Writes } else { Holds::Nothing };
+        let (last, message) = match next_command(input, out, (shared, stream, owner), &mut held, holds)? {
             Command::Is(last, message) => (last, message),
             Command::Refused => continue,
             Command::Left => {
@@ -388,6 +411,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let say = |out: &mut BufWriter<&UnixStream>, packet: &[u8]| out.write_all(&frame(reply, packet)).and_then(|()| out.flush());
         let text = match message.first() {
             Some(&COM_QUIT) => {
+                answers.ahead.closed(owner.map_or(Closed::Another, |_| Closed::OfANamedOne));
                 line.rest(target);
                 return Ok(());
             }
@@ -626,7 +650,18 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         answers.miss();
         return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}")))).and_then(|()| out.flush());
     }
+    // It asks in its own words how many rows the statement before has, and that one was given without the database.
+    if let (Before::Given(_, counted), true) = (&before, says_found_rows(&begun.1)) {
+        if line.ask(target, counted, &mut io::sink(), &mut |conn| target.wait_for(conn, input)).is_err() {
+            shared.failed.fetch_add(1, Relaxed);
+            target.has_failed();
+            answers.miss();
+            return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", "MySQL server has gone away"))).and_then(|()| out.flush());
+        }
+    }
+    let words = std::mem::take(&mut line.words);
     let Some(conn) = line.used.as_mut().and_then(|used| used.conn.as_mut()) else { return Ok(()) };
+    let begun = Begun { last: begun.0, message: begun.1, words };
     if commands(input, out, conn, target, login, (shared, stream, owner), Some(begun)).unwrap_or(false) {
         line.rest(target);
     } else {
@@ -635,18 +670,26 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     Ok(())
 }
 
+/// What is known of what stands behind the tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    /// It was never read.
+    Never,
+    Since(Instant),
+    /// It was read then, and the database did not say it when it was asked after that: nobody knows what is another since.
+    Lost(Instant),
+}
+
 /// When what stands behind the tables is read.
 struct Reading {
     /// Not before this.
     next: Instant,
-    last: Option<Instant>,
-    /// The database did not say it when it was asked, so nobody knows what is another since the last time.
-    is_lost: bool,
+    known: Known,
 }
 
 impl Reading {
     fn new() -> Reading {
-        Reading { next: Instant::now(), last: None, is_lost: false }
+        Reading { next: Instant::now(), known: Known::Never }
     }
 
     /// Reads when somebody asked for it, and in its turn while the site has visitors: a trigger or a key that somebody adds in a console is told by nobody.
@@ -656,24 +699,33 @@ impl Reading {
             return;
         }
         let is_asked = answers.take_look();
-        let is_due = answers.is_visited() && self.last.is_some_and(|last| now.duration_since(last) >= LOOK_IN_TURN);
+        let is_due = match self.known {
+            Known::Never => false,
+            Known::Since(last) | Known::Lost(last) => answers.is_visited() && now.duration_since(last) >= LOOK_IN_TURN,
+        };
         if !is_asked && !is_due {
             return;
         }
         // A page may ask for a name that is no table each time.
         self.next = now + LOOK_AGAIN;
-        let changed = match behind(target) {
-            Ok(behind) => {
-                self.last = Some(now);
+        let changed = match (behind(target), self.known) {
+            (Ok(behind), before) => {
+                self.known = Known::Since(now);
                 let changed = answers.set_behind(Some(behind));
-                if std::mem::take(&mut self.is_lost) { Changed::Everything } else { changed }
+                match before {
+                    Known::Never | Known::Since(_) => changed,
+                    Known::Lost(_) => Changed::Everything,
+                }
             }
-            Err(_) if is_asked => {
-                self.is_lost = self.last.is_some();
+            (Err(_), before) if is_asked => {
+                self.known = match before {
+                    Known::Never => Known::Never,
+                    Known::Since(last) | Known::Lost(last) => Known::Lost(last),
+                };
                 answers.set_behind(None)
             }
             // Nobody says that anything is another: what is known stays until the next try.
-            Err(_) => Changed::Nothing,
+            (Err(_), _) => Changed::Nothing,
         };
         match changed {
             Changed::Nothing => {}

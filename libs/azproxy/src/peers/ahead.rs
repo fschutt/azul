@@ -13,17 +13,19 @@ use std::{
 };
 
 use azlin_sdt::{sitemeta::SiteMeta, sitemeta_run::Cookies};
-use azrun::http::{percent_decode, Request};
+use azrun::{
+    bridge::RENDERER,
+    http::{percent_decode, Request},
+};
 
 use super::{hub::Hub, pass::status_of};
 use crate::answers::{
-    ahead::{Ahead, Names, Page, Running, Who},
+    ahead::{Ahead, Guest, Names, Page, Running, Who},
     key_of, Key,
 };
 use crate::{
     backstage::backstage_of,
     kept::rules::{has_name, is_harmless},
-    relay::front::VISITOR,
     visitor::COOKIE_PREFIX,
 };
 
@@ -33,6 +35,18 @@ static OURS: &str = "azp-";
 static SIGNS: [&str; 2] = ["authorization", "proxy-authorization"];
 /// The ends of the names of headers that a signed-in page sends with what it asks for.
 static ENDS_OF_SIGNS: [&str; 3] = ["-nonce", "-token", "-key"];
+/// Parts of the names in a query that may say who somebody is, words of such names, and the end of one. They count where a site does not name the cookies
+/// of its sign-in: there nobody said how a person is known.
+static SIGNS_OF_A_QUERY: [&str; 12] = ["auth", "credential", "hmac", "invit", "jwt", "login", "nonce", "pass", "secret", "sess", "ticket", "token"];
+static WORDS_OF_A_QUERY: [&str; 14] = ["code", "email", "hash", "mail", "member", "otp", "pin", "sid", "sig", "sign", "signature", "state", "uid", "user"];
+static END_OF_A_QUERY: &str = "key";
+/// The headers that browsers and the networks before a server send with every request. At such a site another one may say who somebody is.
+static HEADERS: [&str; 57] = [
+    "accept*", "access-control-request-*", "cache-control", "cdn-loop", "cf-connecting*", "cf-ip*", "cf-ray", "cf-visitor", "cf-worker", "client-ip", "connection", "content-*", "cookie", "date", "device-memory",
+    "dnt", "downlink", "dpr", "early-data", "ect", "expect", "fastly-client-ip", "forwarded", "host", "if-*", "keep-alive", "origin", "pragma", "priority", "purpose", "range", "referer", "rtt", "save-data",
+    "sec-ch-*", "sec-fetch-*", "sec-gpc", "sec-purpose", "te", "traceparent", "tracestate", "trailer", "transfer-encoding", "true-client-ip", "upgrade", "upgrade-insecure-requests", "user-agent", "via",
+    "viewport-width", "width", "x-forwarded-for", "x-forwarded-host", "x-forwarded-port", "x-forwarded-proto", "x-real-ip", "x-request-id", "x-requested-with",
+];
 /// The cookies of the services that ask about cookies: they may make another page and say nothing of who somebody is.
 static CONSENTS: [&str; 5] = ["hu-consent", "cookieyes-consent", "CookieConsent", "OptanonConsent", "OptanonAlertBoxClosed"];
 /// Names of a query that are another one each time.
@@ -139,7 +153,7 @@ pub enum Whose {
     /// The ones that are asked for this request alone, ahead of the app.
     Person(Running, Jar),
     /// The ones that are kept for everybody.
-    Visitor,
+    Guest(Running),
     /// Each question is asked when the app asks it.
     Each,
 }
@@ -149,8 +163,7 @@ impl Whose {
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         match self {
-            Whose::Person(running, _) => Some(running.id()),
-            Whose::Visitor => Some(VISITOR),
+            Whose::Person(running, _) | Whose::Guest(running) => Some(running.id()),
             Whose::Each => None,
         }
     }
@@ -162,7 +175,7 @@ impl Whose {
                 let page = if status_of(head).is_some_and(|status| status < 400) { Page::Made } else { Page::NotMade };
                 running.answered(page, jar.after(head));
             }
-            Whose::Visitor | Whose::Each => {}
+            Whose::Guest(_) | Whose::Each => {}
         }
     }
 }
@@ -203,6 +216,23 @@ fn is_path(value: &str) -> bool {
     percent_decode(value).is_none_or(|value| value.starts_with('/'))
 }
 
+/// Whether the name of a value in a query may say who somebody is. It is a guess, and a mistake costs a kept answer.
+fn may_be_a_sign(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SIGNS_OF_A_QUERY.iter().any(|part| name.contains(part)) || name.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| WORDS_OF_A_QUERY.contains(&word) || word.ends_with(END_OF_A_QUERY))
+}
+
+/// Whether something in a request may say who asks, apart from its cookies, at a site that does not say how a person is known: a session in the address
+/// (`?sid=1`), a page behind the site (`?mode=login`), or a header that no browser sends by itself.
+fn may_say_who_asks(request: &Request, query: &str) -> bool {
+    let is_sign = |pair: &str| percent_decode(name_of(pair)).is_none_or(|name| may_be_a_sign(&name)) || percent_decode(value_of(pair)).is_none_or(|value| backstage_of(&value).is_some());
+    query.split('&').any(is_sign) || request.headers.iter().any(|(name, _)| !has_name(HEADERS.into_iter(), &name.to_ascii_lowercase()))
+}
+
+fn name_of(pair: &str) -> &str {
+    pair.split('=').next().unwrap_or("")
+}
+
 fn value_of(pair: &str) -> &str {
     pair.split_once('=').map_or("", |(_, value)| value)
 }
@@ -213,8 +243,11 @@ fn is_of_a_visitor(request: &Request, said: &Said) -> bool {
         return false;
     }
     let (path, query) = request.target.split_once('?').unwrap_or((&request.target, ""));
-    // Behind a path in the query is the interface of an app for programs, or a page that nobody looked at here.
-    if percent_decode(path).is_none_or(|path| backstage_of(&path).is_some()) || query.split('&').map(value_of).any(is_path) {
+    // Behind a path in the query (`?route=/x`, `?/x`) is the interface of an app for programs, or a page that nobody looked at here.
+    if percent_decode(path).is_none_or(|path| backstage_of(&path).is_some()) || query.split('&').any(|pair| is_path(name_of(pair)) || is_path(value_of(pair))) {
+        return false;
+    }
+    if said.cookies.person.is_empty() && may_say_who_asks(request, query) {
         return false;
     }
     let is_sign = |name: &str| {
@@ -228,7 +261,7 @@ fn is_of_a_visitor(request: &Request, said: &Said) -> bool {
 fn page(request: &Request) -> (Key, Key) {
     let (path, query) = request.target.split_once('?').unwrap_or((&request.target, ""));
     let method = request.method.as_bytes();
-    let parts = query.split('&').filter(|pair| !has_name(EACH_TIME.into_iter(), pair.split('=').next().unwrap_or(""))).map(str::as_bytes);
+    let parts = query.split('&').filter(|pair| !has_name(EACH_TIME.into_iter(), name_of(pair))).map(str::as_bytes);
     // An app without plain addresses has all its paths in the query of its first page.
     let is_first = path.ends_with('/') || path.ends_with("/index.php");
     let route = query.split('&').find(|pair| is_first && percent_decode(value_of(pair)).is_some_and(|value| value.contains('/'))).unwrap_or("");
@@ -236,20 +269,30 @@ fn page(request: &Request) -> (Key, Key) {
 }
 
 impl Hub {
-    /// Whose answers the app `app` gets for a request, until the value is dropped. Each question is asked while the database is away, and `ask_ahead` in
-    /// the `azproxy.json` of the site says whether something is asked ahead.
+    /// Whose answers the app `app` gets for a request, until the value is dropped. For a visitor and a person each question is asked while the database is
+    /// away, and `ask_ahead` in the `azproxy.json` of the site says whether something is asked ahead.
     pub fn whose(&self, app: &str, request: &Request, from: IpAddr) -> Whose {
         let Some(site) = self.sites().and_then(|sites| sites.get(app)) else { return Whose::Each };
-        let Some(answers) = self.answers_of(app).into_iter().next().filter(|answers| !answers.is_down()) else { return Whose::Each };
+        // An app that keeps its connections would keep the name of the first request with them.
+        let Some(answers) = self.answers_of(app).into_iter().next().filter(|answers| answers.ahead.may_name()) else { return Whose::Each };
+        // Without a name for it, and when too many run, its questions are asked one after the other.
+        let Ok(id) = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 10) else { return Whose::Each };
+        // The pages for everybody are made from the kept answers while the database is away.
+        if from == RENDERER {
+            return Ahead::begin_guest(&answers, id, Guest::Everybody).map_or(Whose::Each, Whose::Guest);
+        }
+        if answers.is_down() {
+            return Whose::Each;
+        }
         let live = site.get();
         let meta = live.as_ref().and_then(|live| live.meta.as_deref());
         let said = Said::of(meta);
-        let Some(jar) = Jar::of(request, &said) else { return if is_of_a_visitor(request, &said) { Whose::Visitor } else { Whose::Each } };
+        let Some(jar) = Jar::of(request, &said) else {
+            return if is_of_a_visitor(request, &said) { Ahead::begin_guest(&answers, id, Guest::Visitor).map_or(Whose::Each, Whose::Guest) } else { Whose::Each };
+        };
         if meta.and_then(|meta| meta.run.as_ref()).is_some_and(|run| !run.ask_ahead) {
             return Whose::Each;
         }
-        // Without a name for it, and when too many run, his questions are asked one after the other.
-        let Ok(id) = crate::random::hex_token(&mut azul_crypto::rng::OsRng, 10) else { return Whose::Each };
         let (page, path) = page(request);
         let running = Ahead::begin(&answers, id, Who { name: jar.name(), from }, page, path, !matches!(request.method.as_str(), "GET" | "HEAD"));
         running.map_or(Whose::Each, |running| Whose::Person(running, jar))

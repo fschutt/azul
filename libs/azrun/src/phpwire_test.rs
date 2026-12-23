@@ -351,7 +351,8 @@ fn an_app_signs_in_at_the_relay_with_the_name_of_its_request() {
     assert!(words.contains("-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/first.php\" /app/router.php") && !words.contains("-d open_basedir="), "{words}");
     let text = prepend_for(&plan).unwrap();
     assert!(text.contains("foreach (['AZL_DB_USER', 'DB_USER', 'DB_USERNAME', 'DATABASE_URL'] as $name)") && text.contains("~^((?:mysql://)?azl)(?:"), "{text}");
-    assert!(text.contains("$end = ($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e'") && text.ends_with(THEN), "{text}");
+    assert!(text.contains(&format!("$end = {END};")) && text.ends_with(THEN), "{text}");
+    assert!(!text.contains("'.e'"), "that name is good for ever, and an app may write its settings down: {text}");
     for part in ["DB_ENGINE", "wp-config", "phpmailer", "set_error_handler", "define(", "THE_", "NAMES_WITH"] {
         assert!(!text.contains(part), "{part} is for another app, or was not filled in: {text}");
     }

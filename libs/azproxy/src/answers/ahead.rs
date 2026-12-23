@@ -11,14 +11,14 @@
 //! gives him a new name, which belongs to the same person ([`Running::answered`]). Who somebody is decides which questions are asked ahead and nothing
 //! more: an answer is given only when the app asks that very question while it makes the page, so one who has the name of another sees nothing of him.
 //! What a stranger can do is to come under many names. So a name has a place only once a page answered it, a person who came once or twice takes no
-//! place from one who is known, and of many the ones from the address that holds most of the places go first.
+//! place from one who is known, and of too many the ones from the line that has the most places go first.
 //!
 //! The list of questions holds personal values. It is in memory alone, for a person and a page, with a cap of size and age, and no log names a text.
 //! Only what [`super::judge`] calls a plain read is on it, and never a statement whose rows are counted for the next one.
 
 use std::{
     collections::{hash_map, BTreeSet, HashMap, HashSet, VecDeque},
-    net::{IpAddr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -46,10 +46,14 @@ const AGE: Duration = Duration::from_secs(4 * 3600);
 const POOR_FOR: Duration = Duration::from_secs(600);
 /// The most requests at a time that something is asked ahead for.
 const MOST_RUNNING: usize = 64;
-/// As many connections as these, kept open at once after their requests, are an app that keeps every connection for the next request; and how long
-/// nothing is asked ahead for it then.
-const MOST_KEPT: usize = 16;
-const KEPT_REST: Duration = Duration::from_secs(6 * 3600);
+/// The most of them from one line.
+const MOST_OF_A_LINE: usize = 16;
+/// The most requests of visitors and of the proxy itself that have a name at a time.
+const MOST_GUESTS: usize = 512;
+/// An app gets names once it closed so many connections itself, and none for a while after so many in a row stayed open when their requests were over.
+const CLOSES_FROM: u32 = 3;
+const LEFT_OPEN: u32 = 3;
+const NAMELESS_FOR: Duration = Duration::from_secs(3600);
 /// The longest wait of a request for an answer that is on its way: then the app asks itself, this question and all others.
 const MOST_WAIT: Duration = Duration::from_secs(3);
 /// How long an answer is good for after it was asked. A page with twenty plugins runs for ten seconds and more, and WordPress itself reads its settings
@@ -152,11 +156,11 @@ impl Standing {
     }
 }
 
-/// The part of an address that one line has: whoever has a line with IPv6 has all addresses of a /64.
+/// The part of an address that one line has. Whoever has several addresses has them side by side: a /24, and with IPv6 up to a /48.
 fn line_of(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
-        IpAddr::V4(address) => IpAddr::V4(address),
-        IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from(u128::from(address) & !u128::from(u64::MAX))),
+        IpAddr::V4(address) => IpAddr::V4(Ipv4Addr::from(u32::from(address) & (u32::MAX << 8))),
+        IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from(u128::from(address) & (u128::MAX << 80))),
     }
 }
 
@@ -201,9 +205,35 @@ struct Inner {
     names: HashMap<Key, Place>,
     persons: HashMap<Place, Person>,
     next: Place,
-    running: HashMap<String, Arc<Visit>>,
-    /// Until when no request gets a name, for the app keeps its connections.
-    rests: Option<Instant>,
+    running: HashMap<String, Named>,
+    habit: Habit,
+}
+
+/// What the app does with a connection when its request is over. One that it keeps for the next request has the name of the first: the next would open
+/// another one, and none of them would ever be used again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Habit {
+    /// It closed so many itself, and nothing says that it keeps one.
+    Unknown { closed: u32 },
+    /// It closes them; so many in a row stayed open, as when a script goes on after its visitor left.
+    Closes { left_open: u32 },
+    /// It keeps them, so no request has a name before this.
+    Keeps { until: Instant },
+}
+
+/// Which connection the app closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// The one of a request that has a name.
+    OfANamedOne,
+    /// Another, as the one of a job. It says nothing of what the pages do.
+    Another,
+}
+
+impl Default for Habit {
+    fn default() -> Habit {
+        Habit::Unknown { closed: 0 }
+    }
 }
 
 impl Inner {
@@ -248,8 +278,8 @@ impl Inner {
         }
     }
 
-    /// Who of these goes first, when they are too many: one from the line that holds more than half of the places or of the bytes, then the one who came
-    /// last the longest ago.
+    /// Who of these goes first, when they are too many: one from the line that holds the most of the places, or of the bytes when these are too many, and
+    /// of several the one who came last the longest ago. So the names that somebody makes up at a few lines take the places of each other.
     fn one_too_many(&self, standing: Standing) -> Option<Place> {
         let (most, most_bytes) = standing.most();
         let (mut count, mut bytes) = (0, 0);
@@ -261,8 +291,46 @@ impl Inner {
         if count <= most && bytes <= most_bytes {
             return None;
         }
-        let crowds = |person: &Person| lines.get(&person.from).is_some_and(|line| line.0 * 2 > count || line.1 * 2 > bytes);
-        self.persons.iter().filter(|(_, person)| person.standing() == standing).min_by_key(|(_, person)| (!crowds(person), person.last)).map(|(place, _)| *place)
+        let share = |line: &IpAddr| lines.get(line).map_or(0, |line| if count > most { line.0 } else { line.1 });
+        self.persons.iter().filter(|(_, person)| person.standing() == standing).min_by_key(|(_, person)| (std::cmp::Reverse(share(&person.from)), person.last)).map(|(place, _)| *place)
+    }
+}
+
+/// For whom the app makes a page with a connection.
+#[derive(Clone)]
+pub enum Reader {
+    /// The proxy asks for a page that everybody gets: the answers are kept.
+    Everybody,
+    /// He gets the kept answers, and none of his is kept.
+    Visitor,
+    /// He gets the ones that were asked ahead for this request.
+    Person(Arc<Visit>),
+}
+
+/// Who has no list of his own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guest {
+    Everybody,
+    Visitor,
+}
+
+/// A request that runs, as the relay finds it by its name. The name is drawn by lot for this request alone: an app that writes it down has a name later
+/// that nobody knows, and is asked for like any other.
+#[derive(Clone)]
+pub struct Named {
+    pub reader: Reader,
+    ended: Arc<AtomicBool>,
+}
+
+impl Named {
+    fn new(reader: Reader) -> Named {
+        Named { reader, ended: Arc::default() }
+    }
+
+    /// Whether the visitor has his answer, or left.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
     }
 }
 
@@ -274,17 +342,6 @@ pub struct Ahead {
     held: Arc<AtomicUsize>,
     asked: AtomicU64,
     used: AtomicU64,
-    /// The connections that are open after their requests.
-    kept: AtomicUsize,
-}
-
-/// A connection that the app keeps after its request, until this is dropped.
-pub struct Kept<'a>(&'a AtomicUsize);
-
-impl Drop for Kept<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 /// Rows that wait to be used; they count until they are dropped.
@@ -372,7 +429,6 @@ pub struct Visit {
     held: Arc<AtomicUsize>,
     state: Mutex<State>,
     turned: Condvar,
-    ended: AtomicBool,
 }
 
 impl Visit {
@@ -391,12 +447,6 @@ impl Visit {
     #[must_use]
     pub fn is_over(&self) -> bool {
         self.lock().over
-    }
-
-    /// Whether the visitor has his answer, or left.
-    #[must_use]
-    pub fn has_ended(&self) -> bool {
-        self.ended.load(Ordering::Relaxed)
     }
 
     /// Whether a question waits to be asked again since the last call.
@@ -525,7 +575,7 @@ impl Visit {
     }
 }
 
-/// A request that something is asked ahead for, until it is dropped.
+/// A request that has a name, until it is dropped.
 pub struct Running {
     answers: Arc<super::Answers>,
     id: String,
@@ -541,7 +591,10 @@ impl Running {
     /// The head of the answer is there. A new name counts before the visitor has it, for his next request may come before this one ends.
     pub fn answered(&self, page: Page, names: Names) {
         let mut inner = self.answers.ahead.lock();
-        let Some(visit) = inner.running.get(&self.id).cloned() else { return };
+        let visit = match inner.running.get(&self.id).map(|named| named.reader.clone()) {
+            Some(Reader::Person(visit)) => visit,
+            Some(Reader::Everybody | Reader::Visitor) | None => return,
+        };
         visit.lock().answer = (page, names);
         let Some(place) = visit.place.or_else(|| inner.person(&visit.who.name)) else { return };
         match names {
@@ -565,19 +618,62 @@ impl Ahead {
 
     /// The request with the name `id`, while it runs.
     #[must_use]
-    pub fn find(&self, id: &str) -> Option<Arc<Visit>> {
+    pub fn find(&self, id: &str) -> Option<Named> {
         self.lock().running.get(id).cloned()
     }
 
-    /// A connection is open after its request. A script that goes on when its visitor has left does that, one for each process of the app. An app that
-    /// keeps its connections for the next request does it each time, and no later request has the same name: it would hold one more for each, so its
-    /// questions are not asked ahead for a while.
-    #[must_use]
-    pub fn keeps(&self) -> Kept<'_> {
-        if self.kept.fetch_add(1, Ordering::Relaxed) + 1 >= MOST_KEPT {
-            self.lock().rests = Some(Instant::now() + KEPT_REST);
+    /// The same for a request of a person.
+    #[cfg(test)]
+    pub(crate) fn visit(&self, id: &str) -> Option<Arc<Visit>> {
+        match self.find(id)?.reader {
+            Reader::Person(visit) => Some(visit),
+            Reader::Everybody | Reader::Visitor => None,
         }
-        Kept(&self.kept)
+    }
+
+    /// Whether a request of this app may have a name: once it is seen that the app closes its connections, and not when it keeps them.
+    #[must_use]
+    pub fn may_name(&self) -> bool {
+        let mut inner = self.lock();
+        match inner.habit {
+            Habit::Closes { .. } => true,
+            Habit::Unknown { .. } => false,
+            Habit::Keeps { until } => {
+                if Instant::now() >= until {
+                    inner.habit = Habit::default();
+                }
+                false
+            }
+        }
+    }
+
+    /// The app closed a connection itself.
+    pub fn closed(&self, what: Closed) {
+        let mut inner = self.lock();
+        inner.habit = match (inner.habit, what) {
+            (Habit::Unknown { closed }, _) if closed + 1 < CLOSES_FROM => Habit::Unknown { closed: closed + 1 },
+            (Habit::Unknown { .. }, Closed::OfANamedOne | Closed::Another) | (Habit::Closes { .. }, Closed::OfANamedOne) => Habit::Closes { left_open: 0 },
+            (as_before @ (Habit::Closes { .. } | Habit::Keeps { .. }), Closed::OfANamedOne | Closed::Another) => as_before,
+        };
+    }
+
+    /// A connection of a request that is over is open, and nothing comes from it.
+    pub fn left_open(&self) {
+        let mut inner = self.lock();
+        inner.habit = match inner.habit {
+            Habit::Closes { left_open } if left_open + 1 < LEFT_OPEN => Habit::Closes { left_open: left_open + 1 },
+            Habit::Unknown { .. } | Habit::Closes { .. } => Habit::Keeps { until: Instant::now() + NAMELESS_FOR },
+            keeps @ Habit::Keeps { .. } => keeps,
+        };
+    }
+
+    /// Whether the app keeps its connections, so that nothing comes from the one of a request that is over.
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        match self.lock().habit {
+            Habit::Keeps { .. } => true,
+            Habit::Unknown { .. } | Habit::Closes { .. } => false,
+        }
     }
 
     /// How many questions were asked ahead, and how many of them the apps asked.
@@ -606,12 +702,20 @@ impl Ahead {
     }
 
     /// A request of the person `who` for `page` begins, whose path alone is `path`: what it asked the last time is asked ahead when the app comes to its
-    /// database ([`Visit::begins`]). `changes`: it is no `GET`. `None` when too many run, and for an app that keeps its connections ([`Ahead::keeps`]).
+    /// database ([`Visit::begins`]). `changes`: it is no `GET`. `None` when too many run.
     #[must_use]
     pub fn begin(answers: &Arc<super::Answers>, id: String, who: Who, page: Key, path: Key, changes: bool) -> Option<Running> {
         let ahead = &answers.ahead;
         let mut inner = ahead.lock();
-        if inner.running.len() >= MOST_RUNNING || inner.rests.is_some_and(|until| Instant::now() < until) {
+        let line = line_of(who.from);
+        let (mut all, mut own) = (0, 0);
+        for named in inner.running.values() {
+            match &named.reader {
+                Reader::Person(visit) => (all, own) = (all + 1, own + usize::from(line_of(visit.who.from) == line)),
+                Reader::Everybody | Reader::Visitor => {}
+            }
+        }
+        if all >= MOST_RUNNING || own >= MOST_OF_A_LINE {
             return None;
         }
         let place = inner.person(&who.name);
@@ -621,8 +725,24 @@ impl Ahead {
         let person = place.and_then(|place| inner.persons.get(&place));
         let list: Vec<(Asked, u8)> = person.map(|person| Ahead::list(person, &page, &path)).unwrap_or_default().into_iter().map(|one| (one, 0)).collect();
         let state = State { queue: (0..list.len()).collect(), list, ..State::default() };
-        let visit = Arc::new(Visit { who, place, page, path, good_for: if changes { GOOD_FOR_A_CHANGE } else { GOOD_FOR }, held: Arc::clone(&ahead.held), state: Mutex::new(state), turned: Condvar::new(), ended: AtomicBool::new(false) });
-        inner.running.insert(id.clone(), visit);
+        let visit = Arc::new(Visit { who, place, page, path, good_for: if changes { GOOD_FOR_A_CHANGE } else { GOOD_FOR }, held: Arc::clone(&ahead.held), state: Mutex::new(state), turned: Condvar::new() });
+        inner.running.insert(id.clone(), Named::new(Reader::Person(visit)));
+        drop(inner);
+        Some(Running { answers: Arc::clone(answers), id })
+    }
+
+    /// A request that is no person's begins. `None` when too many run.
+    #[must_use]
+    pub fn begin_guest(answers: &Arc<super::Answers>, id: String, guest: Guest) -> Option<Running> {
+        let mut inner = answers.ahead.lock();
+        if inner.running.len() >= MOST_GUESTS {
+            return None;
+        }
+        let reader = match guest {
+            Guest::Everybody => Reader::Everybody,
+            Guest::Visitor => Reader::Visitor,
+        };
+        inner.running.insert(id.clone(), Named::new(reader));
         drop(inner);
         Some(Running { answers: Arc::clone(answers), id })
     }
@@ -660,8 +780,12 @@ impl Ahead {
 
     fn finish(&self, id: &str) {
         let mut inner = self.lock();
-        let Some(visit) = inner.running.remove(id) else { return };
-        visit.ended.store(true, Ordering::Relaxed);
+        let Some(named) = inner.running.remove(id) else { return };
+        named.ended.store(true, Ordering::Relaxed);
+        let visit = match named.reader {
+            Reader::Person(visit) => visit,
+            Reader::Everybody | Reader::Visitor => return,
+        };
         let mut state = visit.lock();
         state.over = true;
         state.queue.clear();

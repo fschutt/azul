@@ -492,6 +492,11 @@ fn the_cookie_of_a_sign_in_is_never_one_of_a_visitor() {
     for wrong in ["visitor = [\"wordpress_*\"]", "visitor = [\"PHPSESSID\"]", "visitor = [\"*\"]", "person = [\"*\"]", "person = [\"\"]", "visitor = [\"a*b\"]", "others = [\"x\"]"] {
         assert!(with(wrong).is_err(), "{wrong}");
     }
+    // The example has `_ga*` in `allow_cookies`.
+    for both in ["_ga_member", "_ga*", "_g*", "*_ga_"] {
+        let error = with(&format!("person = [\"{both}\"]")).unwrap_err();
+        assert!(error.detail.contains("remove one of the two"), "{both}: {error}");
+    }
 }
 
 #[test]

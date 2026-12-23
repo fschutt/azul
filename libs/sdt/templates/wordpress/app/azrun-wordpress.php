@@ -13,11 +13,16 @@
     if ((string) getenv('AZL_DB_HOST') === '') {
         return;
     }
+    // The user has the name of the request already. The page that warms a process up has none: it is one for everybody, and the relay keeps its answers.
+    $user = (string) getenv('AZL_DB_USER');
+    if (($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' && !str_contains($user, '.')) {
+        $user .= '.e';
+    }
     $values = [
         'DB_ENGINE' => 'mysql',
         'DB_HOST' => (string) getenv('AZL_DB_HOST'),
         'DB_NAME' => (string) getenv('AZL_DB_NAME'),
-        'DB_USER' => (string) getenv('AZL_DB_USER'),
+        'DB_USER' => $user,
         'DB_PASSWORD' => (string) getenv('AZL_DB_PASSWORD'),
     ];
     foreach ($values as $name => $value) {

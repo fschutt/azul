@@ -12,7 +12,7 @@ fn plain(text: &str, table: &str) -> Plain {
 fn begin(answers: &Arc<Answers>, id: &str, who: &str, page: &str) -> (Running, Arc<Visit>) {
     let path = page.split('?').next().unwrap();
     let running = Ahead::begin(answers, id.to_string(), Who { name: key(who), from: [192, 0, 2, 1].into() }, key(page), key(path), false).unwrap();
-    let visit = answers.ahead.find(running.id()).unwrap();
+    let visit = answers.ahead.visit(running.id()).unwrap();
     running.answered(Page::Made, Names::Same);
     (running, visit)
 }
@@ -20,7 +20,7 @@ fn begin(answers: &Arc<Answers>, id: &str, who: &str, page: &str) -> (Running, A
 /// A page that asks one question, for a name from an address; how many were asked ahead.
 fn open(answers: &Arc<Answers>, (who, from): (&str, IpAddr), page: Page, names: Names) -> usize {
     let running = Ahead::begin(answers, format!("page of {who}"), Who { name: key(who), from }, key("/list"), key("/list"), false).unwrap();
-    let visit = answers.ahead.find(running.id()).unwrap();
+    let visit = answers.ahead.visit(running.id()).unwrap();
     let waiting = visit.waiting();
     visit.saw(plain("options", "options"));
     running.answered(page, names);
@@ -231,12 +231,69 @@ fn names_that_somebody_makes_up_take_no_place_from_the_others() {
     assert!(inner.persons.len() <= Standing::New.most().0 + Standing::Known.most().0, "{}", inner.persons.len());
 }
 
+/// All places are taken by real persons, each at a line of his own, when somebody comes with made-up names from three lines.
+#[test]
+fn made_up_names_from_a_few_lines_take_a_place_or_two_of_a_full_site() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let (most, _) = Standing::Known.most();
+    let visit = |who: &str, from: [u8; 4]| (0..KNOWN_FROM).for_each(|_| drop(open(&answers, (who, from.into()), Page::Made, Names::Same)));
+    let persons: Vec<(String, [u8; 4])> = (0..most).map(|at| (format!("person {at}"), [10, 0, u8::try_from(at).unwrap(), 1])).collect();
+    persons.iter().for_each(|(who, from)| visit(who, *from));
+    for at in 0..60u8 {
+        (1..=3).for_each(|line| visit(&format!("made up {at} at {line}"), [203, 0, line, at]));
+    }
+    let there = persons.iter().filter(|(who, _)| place(&answers, who).is_some()).count();
+    assert!(there + 6 >= most, "{there} of {most}");
+}
+
 #[test]
 fn all_addresses_of_a_line_are_one() {
     let line = |text: &str| line_of(text.parse().unwrap());
-    assert_eq!(line("2001:db8:1:2::1"), line("2001:db8:1:2:ffff::9"));
-    assert_ne!(line("2001:db8:1:2::1"), line("2001:db8:1:3::1"));
-    assert_eq!((line("::ffff:192.0.2.1"), line("192.0.2.2")), ([192, 0, 2, 1].into(), [192, 0, 2, 2].into()));
+    assert_eq!(line("2001:db8:1:2::1"), line("2001:db8:1:ffff::9"));
+    assert_ne!(line("2001:db8:1:2::1"), line("2001:db8:2:2::1"));
+    assert_eq!((line("::ffff:192.0.2.1"), line("192.0.2.200")), (line("192.0.2.2"), line("192.0.2.2")));
+    assert_ne!(line("192.0.2.1"), line("192.0.3.1"));
+}
+
+/// Slow requests from one line leave places for the others.
+#[test]
+fn one_line_has_only_a_part_of_the_requests_that_run() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let begins = |at: usize, from: [u8; 4]| Ahead::begin(&answers, format!("{from:?} {at}"), Who { name: key("x"), from: from.into() }, key("/"), key("/"), false);
+    let running: Vec<Option<Running>> = (0..MOST_RUNNING).map(|at| begins(at, [203, 0, 113, 1])).collect();
+    assert_eq!(running.iter().flatten().count(), MOST_OF_A_LINE);
+    assert!(begins(0, [192, 0, 2, 1]).is_some());
+}
+
+/// An app that closes its connections gets names, and one that keeps them does not: no later request has the name of an earlier one, so each would cost
+/// it another connection.
+#[test]
+fn an_app_that_keeps_its_connections_gets_no_names() {
+    let answers = Arc::new(Answers::new(1 << 20));
+    let ahead = &answers.ahead;
+    assert!(!ahead.may_name(), "nobody knows yet");
+    (1..CLOSES_FROM).for_each(|_| ahead.closed(Closed::Another));
+    assert!(!ahead.may_name());
+    ahead.closed(Closed::Another);
+    assert!(ahead.may_name());
+    // Scripts that go on after their visitors left: the others close theirs.
+    for _ in 0..10 {
+        (1..LEFT_OPEN).for_each(|_| ahead.left_open());
+        ahead.closed(Closed::OfANamedOne);
+    }
+    assert!(ahead.may_name() && !ahead.is_kept());
+    // A job closes its own between the pages.
+    (0..LEFT_OPEN).for_each(|_| {
+        ahead.left_open();
+        ahead.closed(Closed::Another);
+    });
+    assert!(!ahead.may_name() && ahead.is_kept());
+    ahead.closed(Closed::OfANamedOne);
+    assert!(!ahead.may_name(), "one that is closed says little now");
+    ahead.lock().habit = Habit::Keeps { until: Instant::now() };
+    assert!(!ahead.may_name() && !ahead.is_kept(), "it is looked at anew");
+    ahead.left_open();
+    assert!(ahead.is_kept());
 }
 
 #[test]
@@ -325,23 +382,4 @@ fn a_request_waits_once_for_a_database_that_is_silent() {
     let started = Instant::now();
     ["a", "b", "c", "d"].iter().for_each(|text| assert!(visit.take(&key(text)).is_none()));
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
-}
-
-/// An app that keeps its connections has one for each name, for no later request has the same. It gets no more names, and each of its questions is
-/// asked when it asks it.
-#[test]
-fn an_app_that_keeps_every_connection_gets_no_more_names() {
-    let answers = Arc::new(Answers::new(1 << 20));
-    let begins = || Ahead::begin(&answers, "one".to_string(), Who { name: key("ann"), from: [192, 0, 2, 1].into() }, key("/"), key("/"), false).is_some();
-    let mut kept: Vec<Kept<'_>> = (1..MOST_KEPT).map(|_| answers.ahead.keeps()).collect();
-    assert!(begins(), "scripts that go on after their visitors left");
-    kept.truncate(3);
-    let _one = answers.ahead.keeps();
-    assert!(begins(), "the ones that closed do not count");
-    kept.extend((0..MOST_KEPT).map(|_| answers.ahead.keeps()));
-    assert!(!begins());
-    drop(kept);
-    assert!(!begins(), "not before the rest is over");
-    answers.ahead.lock().rests = Some(Instant::now());
-    assert!(begins());
 }

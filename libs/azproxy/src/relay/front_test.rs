@@ -293,10 +293,12 @@ impl App {
 
     /// Whether the relay closed the connection. It says nothing by itself.
     pub(in crate::relay) fn is_closed(&mut self) -> bool {
-        self.stream.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        // macOS refuses to set the time of one that the other side has closed.
+        if self.stream.set_read_timeout(Some(Duration::from_millis(1))).is_err() {
+            return true;
+        }
         let closed = matches!(self.stream.read(&mut [0]), Ok(0));
-        self.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        closed
+        closed || self.stream.set_read_timeout(Some(Duration::from_secs(5))).is_err()
     }
 
     fn packets(&mut self, count: usize) -> Packets {

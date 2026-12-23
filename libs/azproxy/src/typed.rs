@@ -11,7 +11,7 @@ use std::{
 use azrun::http::{framing, percent_decode, Framing, Request};
 
 use crate::{
-    backstage::{backstage_of, Backstage},
+    backstage::has_a_sign_in,
     relay::route::{same_origin, Head},
     visitor::page::escaped,
 };
@@ -72,10 +72,7 @@ fn is_text(name: &str, value: &str) -> bool {
 /// Whether the form goes to a page where people sign in. One whose address cannot be read may be.
 fn is_a_sign_in(target: &str) -> bool {
     let path = percent_decode(target.split('?').next().unwrap_or(""));
-    path.is_none_or(|path| match backstage_of(&path) {
-        Some(Backstage::SignIn) => true,
-        Some(Backstage::Work | Backstage::Programs | Backstage::Setup) | None => false,
-    })
+    path.is_none_or(|path| has_a_sign_in(&path))
 }
 
 /// Reads the form of `request` from `body`. What is no form to show again is not read.

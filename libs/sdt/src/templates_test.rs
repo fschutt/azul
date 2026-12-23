@@ -99,7 +99,7 @@ fn the_wordpress_template_brings_the_file_that_joins_it_to_the_app_runner() {
     let text = |path: &str| wordpress.files.iter().find(|file| file.path == path).unwrap().text;
     assert!(text("app/azrun.ini").lines().any(|line| line == "auto_prepend_file = /app/azrun-wordpress.php"));
     let own = text("app/azrun-wordpress.php");
-    for part in ["'DB_ENGINE' => 'mysql'", "phpmailer_init", "'WP_PROXY_HOST'", "'DISALLOW_FILE_MODS' => true"] {
+    for part in ["'DB_ENGINE' => 'mysql'", "$user .= '.e'", "phpmailer_init", "'WP_PROXY_HOST'", "'DISALLOW_FILE_MODS' => true"] {
         assert!(own.contains(part), "{part}");
     }
     let meta = author(&text(FILE).replace("@NAME@", "Blog").replace("@HOST@", "blog.example.org")).unwrap();

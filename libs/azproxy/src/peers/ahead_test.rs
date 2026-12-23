@@ -86,6 +86,10 @@ fn a_visitor_with_a_cart_is_nobody_and_one_who_may_be_signed_in_is_not() {
     let wordpress = wordpress();
     let is = |target: &str, cookie: &str| is_of_a_visitor(&request(target, cookie), &wordpress);
     assert!(is("/", "") && is("/?p=6", "sbjs_session=pgs%3D2") && is("/cart/", "woocommerce_cart_hash=1; wp_woocommerce_session_0a=t_1; cookie_notice_accepted=true"));
+    assert!(is("/checkout/order-received/7/?key=wc_order_1", "") && is("/?s=login", ""), "the site says how a person is known");
+    let mut watched = request("/", "");
+    watched.headers.push(("X-Monitor".to_string(), "1".to_string()));
+    assert!(is_of_a_visitor(&watched, &wordpress));
     for cookie in ["wordpress_logged_in_1=ann", "PHPSESSID=1", "session=1", "azp-fresh=1", "woocommerce_cart_hash=1; member=7", "wp-postpass_1=x", "__Host-azl-session=1"] {
         assert!(!is("/", cookie), "{cookie}");
     }
@@ -104,10 +108,20 @@ fn a_site_that_says_nothing_gives_nobody_a_kept_answer_who_may_be_signed_in() {
         assert!(!is(target, ""), "{target}");
     }
     assert!(is("/wp-administration/", "") && is("/how-to-login-to-your-account/", "") && is("/?p=1&utm_source=a", ""), "pages of the site");
+    assert!(is("/list?page=2&orderby=price&keyword=shoes&design=7", ""));
+    // Some apps have the session in the address, all paths in the query, or a page behind the site as a value.
+    for target in ["/?sid=1", "/?PHPSESSID=1", "/?%73id=1", "/?access_token=x", "/?apikey=1", "/order?key=wc_1", "/back?code=1&state=2", "/?user=ann", "/?mode=login", "/?page=admin", "/index.php?/orders/7", "/?%2Forders", "/?%zz=1"] {
+        assert!(!is(target, ""), "{target}");
+    }
     let mut post = request("/", "");
     post.method = "POST".to_string();
     assert!(!is_of_a_visitor(&post, &nothing));
-    for header in ["Authorization", "Proxy-Authorization", "X-WP-Nonce", "X-CSRF-Token", "X-Api-Key"] {
+    let mut plain = request("/", "");
+    for header in ["Host", "User-Agent", "Accept", "Accept-Language", "Referer", "Sec-Fetch-Mode", "Sec-CH-UA-Platform", "Upgrade-Insecure-Requests", "If-None-Match", "CF-Connecting-IP", "CF-IPCountry", "X-Forwarded-For", "X-Real-IP", "Via", "DNT"] {
+        plain.headers.push((header.to_string(), "x".to_string()));
+    }
+    assert!(is_of_a_visitor(&plain, &nothing));
+    for header in ["Authorization", "Proxy-Authorization", "X-WP-Nonce", "X-CSRF-Token", "X-Api-Key", "X-Forwarded-User", "X-Forwarded-Email", "Cf-Access-Authenticated-User-Email", "X-User-Id", "Sec-WebSocket-Protocol"] {
         let mut signed = request("/", "");
         signed.headers.push((header.to_string(), "x".to_string()));
         assert!(!is_of_a_visitor(&signed, &nothing), "{header}");
@@ -143,7 +157,7 @@ fn a_person_of_an_app_whose_cookie_changes_with_each_answer_has_his_questions_as
         let (page, path) = page(&request);
         let who = Who { name: jar.name(), from: [192, 0, 2, 7].into() };
         let whose = Whose::Person(Ahead::begin(&answers, cookie.to_string(), who, page, path, false).unwrap(), jar);
-        let visit = answers.ahead.find(whose.name().unwrap()).unwrap();
+        let visit = answers.ahead.visit(whose.name().unwrap()).unwrap();
         let waiting = visit.waiting();
         let question = Question { flags: 0, charset: 45, sets: Vec::new(), text: "SELECT 1 FROM orders".to_string(), counts: false };
         visit.saw(Plain { key: key_of([&b"orders"[..]].into_iter()), question, tables: vec!["orders".to_string()] });

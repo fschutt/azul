@@ -612,6 +612,18 @@ fn parse_cookies(rd: &Rd<'_>) -> Result<Cookies> {
     Ok(cookies)
 }
 
+/// A cookie of `cookies.person` is none of `allow_cookies`: who has it would get the pages of a visitor.
+pub(crate) fn check_cookies(root: &Rd<'_>, run: Option<&Run>, cache: Option<&AppCache>) -> Result<()> {
+    let (Some(run), Some(cache)) = (run, cache) else { return Ok(()) };
+    let is_same = |allowed: &str, person: &str| glob_matches(allowed, person.trim_matches('*')) || glob_matches(person, allowed.trim_matches('*'));
+    for person in &run.cookies.person {
+        if let Some(allowed) = cache.allow_cookies.iter().find(|allowed| is_same(allowed, person)) {
+            return Err(root.fail("sdt-toml-value", "app_cache", format!("{allowed} in allow_cookies would match the cookie {person} of cookies.person and show a person the page of the visitors: remove one of the two")));
+        }
+    }
+    Ok(())
+}
+
 fn parse_mounts(rd: &Rd<'_>) -> Result<Vec<Mount>> {
     let mut mounts: Vec<Mount> = Vec::new();
     let mut names: HashSet<String> = HashSet::new();

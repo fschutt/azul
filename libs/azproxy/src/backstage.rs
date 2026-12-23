@@ -21,8 +21,8 @@ pub enum Backstage {
 static WORDS: [(Backstage, &[&str]); 4] = [
     (Backstage::SignIn, &["auth", "login", "logon", "logout", "oauth", "password", "register", "saml", "signin", "signout", "signup", "sso"]),
     (Backstage::Work, &["admin", "administrator", "backend"]),
-    (Backstage::Programs, &["api", "callback", "cron", "graphql", "json", "jsonrpc", "rpc", "soap", "webhook", "webhooks", "xmlrpc"]),
-    (Backstage::Setup, &["install", "installation", "installer", "setup"]),
+    (Backstage::Programs, &["api", "callback", "cron", "cronjob", "cronjobs", "crontab", "graphql", "json", "jsonrpc", "queue", "rpc", "scheduler", "soap", "webcron", "webhook", "webhooks", "worker", "xmlrpc"]),
+    (Backstage::Setup, &["install", "installation", "installer", "migrate", "setup"]),
 ];
 
 /// What a word is for, or several that are written as one.
@@ -48,12 +48,22 @@ pub fn backstage_of(path: &str) -> Option<Backstage> {
     path.split('/').rev().find_map(backstage_of_part)
 }
 
-/// The same for an address as it stands in a `Location` header, with its host or without.
+/// Whether a part of a path, decoded, is for a sign-in, also when a later one is for something else (`/login/api`).
+#[must_use]
+pub fn has_a_sign_in(path: &str) -> bool {
+    path.split('/').any(|part| match backstage_of_part(part) {
+        Some(Backstage::SignIn) => true,
+        Some(Backstage::Work | Backstage::Programs | Backstage::Setup) | None => false,
+    })
+}
+
+/// The same as [`backstage_of`] for an address as it stands in a `Location` header, with its host or without.
 #[must_use]
 pub fn backstage_of_address(address: &str) -> Option<Backstage> {
-    let address = address.trim();
-    let path = address.split_once("://").map_or(address, |(_, rest)| rest.split_once('/').map_or("", |(_, path)| path));
-    backstage_of(path.split(['?', '#']).next().unwrap_or(""))
+    let address = address.trim().split(['?', '#']).next().unwrap_or("");
+    let after_the_scheme = address.split_once("://").filter(|(scheme, _)| !scheme.contains('/')).map(|(_, rest)| rest);
+    let with_host = after_the_scheme.or_else(|| address.strip_prefix("//"));
+    backstage_of(with_host.map_or(address, |rest| rest.split_once('/').map_or("", |(_, path)| path)))
 }
 
 #[cfg(test)]

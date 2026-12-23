@@ -154,14 +154,19 @@ static HEAD: &str = r"<?php
 })();
 ";
 
-/// The end of the user for the request that runs, as PHP says it: a page that is made for everybody gets the kept answers of the relay, and a request
-/// that has a name there the ones that were asked for it.
-static END: &str = r"($_SERVER['HTTP_X_AZPROXY_EVERYBODY'] ?? '') === '1' ? '.e' : (preg_match('/^[0-9a-f]{20}$/D', $_SERVER['HTTP_X_AZPROXY_AHEAD'] ?? '') === 1 ? '.' . $_SERVER['HTTP_X_AZPROXY_AHEAD'] : '')";
+/// The end of the user for the request that runs, as PHP says it: the name that the proxy has drawn for this request. The relay knows from it whether
+/// kept answers or the ones that were asked ahead are for it, and once the request is over the name says nothing any more.
+static END: &str = r"preg_match('/^[0-9a-f]{20}$/D', $_SERVER['HTTP_X_AZPROXY_AHEAD'] ?? '') === 1 ? '.' . $_SERVER['HTTP_X_AZPROXY_AHEAD'] : ''";
 
 /// The variables with the user get the name of the request. PHP gives them their old values when the request ends; here they never keep the name of an
-/// earlier one, whatever it does.
+/// earlier one, whatever it does. An app that may not call these functions stays as it is.
 static NAME: &str = r"// The relay of the database knows the request by its user.
 (static function (): void {
+    foreach (['getenv', 'putenv', 'preg_match', 'preg_replace'] as $needed) {
+        if (!function_exists($needed)) {
+            return;
+        }
+    }
     $end = END_OF_THE_USER;
     foreach ([NAMES_WITH_THE_USER] as $name) {
         $value = getenv($name);
@@ -169,7 +174,7 @@ static NAME: &str = r"// The relay of the database knows the request by its user
         if ($named === null || $named === $value) {
             continue;
         }
-        function_exists('putenv') && putenv($name . '=' . $named);
+        putenv($name . '=' . $named);
         if (isset($_ENV[$name])) {
             $_ENV[$name] = $named;
         }
